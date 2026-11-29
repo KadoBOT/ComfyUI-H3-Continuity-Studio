@@ -5,7 +5,7 @@ Implementation plan: `docs/superpowers/plans/2026-11-29-phase-b-magnetic-cut-tim
 
 Note: Feature IDs use `MU1`..`MU4` (avoiding collision with existing `MC1`..`MC6` in `2026-11-15-mcp-story-tools.md`). Starts after Phase 24 (`HS1`–`HS6`) passes.
 
-- [ ] **MU1** (State: `not_started` | Verification: `node --test tests/web/combo_field.test.mjs tests/js/presets.test.mjs`)
+- [ ] **MU1** (State: `active` | Verification: `node --test tests/web/combo_field.test.mjs tests/js/presets.test.mjs`)
   - *Behavior:* Build the reusable vanilla-DOM `ComboField` combobox (~90 LOC, zero deps, full keyboard nav, searchable plain-English labels + 3–6 word visual explanations, always allowing custom typing) and curated 10-field preset catalog + 4 advanced-cue preset bindings (`Effect`, `Camera speed`, `Camera amplitude`, `Retention scope`).
   - *Evidence:* None
 - [ ] **MU2** (State: `not_started` | Verification: `node --test tests/js/*.test.mjs tests/web/*.test.mjs`)

@@ -1,7 +1,7 @@
 # v1.0.0 modular Timeline
 
 **Status:** Phase 23 closed (DP2 reconciled to passing via merged PR #94 `e6ba305` and DP5 `10bca59`). Approved design spec for H3-Story rewrite, unified `h3c_projects/` persistence, and `Magnetic Cut` Timeline UI (`docs/superpowers/specs/2026-11-29-h3-story-rewrite-and-magnetic-cut-design.md`); Phase 24 (`HS1`) active awaiting user plan review and execution-mode selection.
-**Current Phase:** Phase 24: H3-Story & Unified Persistence Rewrite
+**Current Phase:** Phase 25: Magnetic Cut Timeline UI & ComboField Presets
 
 ## Phase Ledgers
 
@@ -59,36 +59,37 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 259,
-  "phase": "Phase 24: H3-Story & Unified Persistence Rewrite",
+  "revision": 260,
+  "phase": "Phase 25: Magnetic Cut Timeline UI & ComboField Presets",
   "active_features": [
-    "HS6"
+    "MU1"
   ],
-  "focus_feature": "HS6",
-  "goal": "Implement HS6 clean agent_api, mcp_adapter, delete retired legacy Python Story/Storage modules, and verify full Phase A suite.",
-  "done_when": "HS6 tests (JS + Python + MCP) pass 100% and task review is approved clean.",
-  "last_completed": "HS5 thin H3C_Story shim & coupled AI helpers approved clean (24dcd37..f125c9e).",
-  "in_progress": "Dispatching hs6-impl for Task 6 (HS6).",
+  "focus_feature": "MU1",
+  "goal": "Implement MU1 reusable ComboField component and 10 curated non-cineast preset fields (+ 4 advanced cue presets).",
+  "done_when": "MU1 tests (combo_field.test.mjs + presets.test.mjs + node tests/run.mjs) pass and task review is approved clean.",
+  "last_completed": "Phase 24 complete (HS1-HS6 all passing & reviewed clean; commits 83b994e..aa5eb94).",
+  "in_progress": "Starting Phase 25 Task 1 (MU1).",
   "next": {
-    "action": "Migrate agent_api/projects.py, regeneration.py, mcp_adapter, delete retired Python modules & legacy tests, verify full JS/Python/MCP suites.",
-    "reason": "HS5 is passing; HS6 completes Phase 24."
+    "action": "Implement web/h3c_combo_field.mjs, web/h3c_presets.mjs, wire guided presets into dialogue/cast/audio/bridges with TDD.",
+    "reason": "Phase 24 (HS1-HS6) is complete; MU1 is the first task of Phase 25."
   },
   "files": [],
   "repository": {
     "branch": "feat/h3-story-rewrite-magnetic-cut",
-    "head": "f125c9e750e3",
+    "head": "4c48f49ef48c",
     "dirty": [],
     "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "node tests/run.mjs; uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v; uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/phase-a-docs; git diff --check",
+    "required": "node --test tests/web/combo_field.test.mjs tests/js/presets.test.mjs",
     "last_run": "roadmap.mjs check && roadmap.mjs resume",
     "status": "not_run",
     "detail": "Phase 23 reconciled; Phase 24/25 ledgers linked and validated with 0 errors; no product code edited yet"
   },
   "blockers": [],
   "reload": [
-    "docs/roadmap-discipline/phases/2026-11-29-h3-story-persistence-rewrite.md"
+    "docs/roadmap-discipline/features.md",
+    "docs/roadmap-discipline/phases/2026-11-29-magnetic-cut-timeline-ui.md"
   ]
 }
 ```
