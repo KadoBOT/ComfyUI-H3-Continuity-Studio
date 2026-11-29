@@ -538,3 +538,171 @@ test('StoryDrawer AI settings contract: pictures & thinking string semantics, SV
   studio.close();
   host.editor.destroy();
 });
+
+test('Header Story/Project switcher lists, switches, creates, deletes, imports legacy, guards Managed API, and stays mutually exclusive with Checkpoints', async () => {
+  const flushTick = () => new Promise((resolve) => setTimeout(resolve, 10));
+  let projects = [
+    {id: 'proj-1', title: 'Rainy Porch', sequence: 'rainy_porch', boxes: 2, updated: Math.floor(Date.now() / 1000) - 120},
+    {id: 'proj-2', title: '', sequence: 'neon_alley', boxes: 5, updated: Math.floor(Date.now() / 1000) - 3600},
+  ];
+  const switchedTo = [];
+  const createdTitles = [];
+  const deletedIds = [];
+  let listCalls = 0;
+
+  const host = makeHost();
+  host.projectStore.listProjects = async () => {
+    listCalls += 1;
+    return {projects: projects.map((p) => ({...p}))};
+  };
+  host.projectStore.deleteProject = async (id) => {
+    deletedIds.push(id);
+    projects = projects.filter((p) => p.id !== id);
+    return {ok: true, id};
+  };
+  host.projectStore.migrateLegacy = async () => {
+    projects = [
+      ...projects,
+      {id: 'proj-legacy', title: 'Old Harbor', sequence: 'old_harbor', boxes: 3, updated: Math.floor(Date.now() / 1000) - 10},
+    ];
+    return {imported: [{id: 'proj-legacy', title: 'Old Harbor'}]};
+  };
+  host.projectStore.duplicate = async () => ({
+    project: {id: 'proj-dup', title: 'Rainy Porch (copy)', sequence: 'rainy_porch_copy', revision: 1, timeline: {version: 1, prompt: '', boxes: []}},
+  });
+  host.switchProject = async (id) => {
+    switchedTo.push(id);
+    host.projectStore.projectId = id;
+    const found = projects.find((p) => p.id === id);
+    if (found) {
+      host.title = () => found.title || found.sequence;
+      host.sequenceName = () => found.sequence;
+    }
+    studio.onProjectSwitched();
+    return found ?? {id};
+  };
+  host.createNewProject = async (title) => {
+    createdTitles.push(title);
+    const created = {id: 'proj-new', title: title || 'Untitled story', sequence: 'midnight_train_1234', boxes: 0, updated: Math.floor(Date.now() / 1000)};
+    projects = [created, ...projects];
+    host.projectStore.projectId = created.id;
+    host.title = () => title || created.sequence;
+    host.sequenceName = () => created.sequence;
+    studio.onProjectSwitched();
+    return created;
+  };
+
+  const studio = new Studio();
+  studio.open(host);
+
+  // 1. Trigger button uses crisp 1.5px stroke chevron SVG via decorateIcon and proper ARIA menu attributes.
+  assert.equal(studio.nameEl.tagName, 'BUTTON');
+  assert.equal(studio.nameEl.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(studio.nameEl.getAttribute('aria-expanded'), 'false');
+  assert.equal(studio.projectPopover.hidden, true);
+  const triggerSvg = findAll(studio.nameEl, (n) => n.tagName === 'SVG')[0];
+  assert.ok(triggerSvg, 'header switcher trigger has SVG chevron');
+  assert.equal(triggerSvg.getAttribute('stroke-width'), '1.5');
+  assert.equal(studio.nameLabelEl.textContent, 'Rainy Porch');
+
+  // 2. Opening switcher calls listProjects() and renders active badge, fallback sequence title, metadata without middle dots, and delete only on inactive rows.
+  studio.nameEl.click();
+  await flushTick();
+  assert.equal(studio.projectPopover.hidden, false);
+  assert.equal(studio.nameEl.getAttribute('aria-expanded'), 'true');
+  assert.equal(listCalls, 1);
+
+  const rows = findAll(studio.projectListEl, (n) => n.classList?.contains?.('h3m-project-row'));
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].classList.contains('is-active'), true);
+  assert.ok(findAll(rows[0], (n) => n.classList?.contains?.('h3m-project-active-badge'))[0], 'active row shows Active badge');
+  assert.equal(findAll(rows[0], (n) => n.classList?.contains?.('h3m-project-delete')).length, 0, 'active row has no Delete button');
+
+  assert.equal(rows[1].classList.contains('is-active'), false);
+  const secondTitle = findAll(rows[1], (n) => n.classList?.contains?.('h3m-project-item-title'))[0];
+  assert.equal(secondTitle.textContent, 'neon_alley', 'empty title falls back to sequence name');
+  const secondMeta = findAll(rows[1], (n) => n.classList?.contains?.('h3m-project-item-meta'))[0];
+  assert.equal(secondMeta.textContent.includes('·'), false, 'secondary metadata avoids middle-dot soup');
+  assert.match(secondMeta.textContent, /5 clips/);
+  assert.equal(findAll(rows[1], (n) => n.classList?.contains?.('h3m-project-delete')).length, 1, 'inactive row shows Delete icon button');
+
+  // 3. Mutual exclusion with Saved · Checkpoints popover.
+  studio.savedPopoverBtn.click();
+  assert.equal(studio.savedPopover.hidden, false, 'Saved popover opens');
+  assert.equal(studio.projectPopover.hidden, true, 'opening Saved closes Story switcher');
+  assert.equal(studio.nameEl.getAttribute('aria-expanded'), 'false');
+
+  studio.nameEl.click();
+  await flushTick();
+  assert.equal(studio.projectPopover.hidden, false, 'opening Story switcher re-opens it');
+  assert.equal(studio.savedPopover.hidden, true, 'opening Story switcher closes Saved popover');
+  assert.equal(studio.savedPopoverBtn.getAttribute('aria-expanded'), 'false');
+
+  // 4. Import legacy migrates and refreshes list immediately.
+  studio.importLegacyBtn.click();
+  await flushTick();
+  assert.match(studio.projectSwitcherNote.textContent, /Imported 1 legacy story/i);
+  const afterMigrateRows = findAll(studio.projectListEl, (n) => n.classList?.contains?.('h3m-project-row'));
+  assert.equal(afterMigrateRows.length, 3, 'migrated legacy story immediately appears in list');
+
+  // 5. Deleting an inactive story requires inline confirmation, calls deleteProject, and refreshes list.
+  const legacyRow = afterMigrateRows.find((r) => r.dataset.projectId === 'proj-legacy');
+  const delTrigger = findAll(legacyRow, (n) => n.classList?.contains?.('h3m-project-delete'))[0];
+  delTrigger.click();
+  const delConfirm = findAll(legacyRow, (n) => n.classList?.contains?.('h3m-project-delete-confirm'))[0];
+  assert.ok(delConfirm, 'delete icon reveals inline confirmation button');
+  delConfirm.click();
+  await flushTick();
+  assert.deepEqual(deletedIds, ['proj-legacy']);
+  assert.match(studio.projectSwitcherNote.textContent, /Deleted “Old Harbor”/);
+  assert.equal(findAll(studio.projectListEl, (n) => n.classList?.contains?.('h3m-project-row')).length, 2);
+
+  // 6. Clicking an inactive project switches to it and closes the popover.
+  const secondRowBtn = findAll(studio.projectListEl, (n) => n.classList?.contains?.('h3m-project-row'))[1]
+    .querySelector('.h3m-project-item');
+  secondRowBtn.click();
+  await flushTick();
+  assert.deepEqual(switchedTo, ['proj-2']);
+  assert.equal(studio.projectPopover.hidden, true, 'switching story closes popover');
+  assert.equal(studio.nameLabelEl.textContent, 'neon_alley', 'header title updates to switched story');
+
+  // 7. Creating a + New story via inline form calls createNewProject(title) and closes popover.
+  studio.nameEl.click();
+  await flushTick();
+  studio.newStoryBtn.click();
+  assert.equal(studio.newStoryForm.hidden, false, 'New story inline form opens');
+  studio.newStoryInput.value = 'Midnight Train';
+  studio.newStoryCreateBtn.click();
+  await flushTick();
+  assert.deepEqual(createdTitles, ['Midnight Train']);
+  assert.equal(studio.projectPopover.hidden, true, 'creating story closes popover');
+  assert.equal(studio.nameLabelEl.textContent, 'Midnight Train', 'header title updates to new story');
+
+  // 8. Escape closes open project switcher popover without closing Studio.
+  studio.nameEl.click();
+  await flushTick();
+  assert.equal(studio.projectPopover.hidden, false);
+  studio.key({key: 'Escape', target: studio.root, preventDefault() {}, stopPropagation() {}});
+  assert.equal(studio.projectPopover.hidden, true, 'Escape closes project switcher');
+  assert.equal(studio.root.hidden, false, 'Escape does not close Studio when closing popover');
+
+  // 9. Project settings -> Duplicate project switches cleanly via host.switchProject.
+  studio.openProjectSettings();
+  const dupBtn = buttonNamed(studio.projectFiles, 'Duplicate project');
+  dupBtn.click();
+  await flushTick();
+  assert.equal(switchedTo.at(-1), 'proj-dup', 'Duplicate project switches to newly duplicated project');
+  studio.projectDialog.close();
+
+  // 10. Guard when Managed API project is attached: hides native actions/list and shows note without calling listProjects().
+  const callsBeforeAttached = listCalls;
+  host.editor.host.projectAttached = true;
+  studio.nameEl.click();
+  await flushTick();
+  assert.equal(listCalls, callsBeforeAttached, 'does not call listProjects() when Managed API is attached');
+  assert.equal(studio.projectPopoverHead.hidden, true, 'native New/Import actions hidden when Managed API is attached');
+  assert.match(studio.projectSwitcherNote.textContent, /Managed API project attached/i);
+
+  studio.close();
+  host.editor.destroy();
+});

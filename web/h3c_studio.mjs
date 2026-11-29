@@ -3,7 +3,7 @@
 // flat 4-tab Right Contextual Inspector (Clip / Join / Audio / Text / Overlap), and 160px magnetic Timeline dock.
 import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=4aaa4f271bad';
-import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=da50350d3147';
+import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=bfc5305f08ec';
 import {MediaDrawer} from './h3c_media_drawer.mjs?v=0aa28f65a1a9';
 import {StoryDrawer} from './h3c_story_drawer.mjs?v=fbc0a19671f4';
 import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
@@ -56,6 +56,22 @@ function link(className, text, title) {
   const node = el('a', `h3ct-link ${className}`, text);
   node.title = title;
   return node;
+}
+
+function formatProjectTime(updated) {
+  const sec = Number(updated);
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  const ms = sec > 1e12 ? sec : sec * 1000;
+  const diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (diffSec < 60) return 'Just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)}d ago`;
+  try {
+    return new Date(ms).toLocaleDateString(undefined, {month: 'short', day: 'numeric'});
+  } catch {
+    return '';
+  }
 }
 
 export class Studio {
@@ -113,6 +129,8 @@ export class Studio {
       event.stopPropagation();
       const wrap = this.host?.editor?.trackEditor?.addTrackWrap;
       if (wrap && !wrap.contains(event.target)) this.host.editor.trackEditor.closeTrackMenu();
+      if (this.projectPopover && !this.projectPopover.hidden && !this.projectWrap.contains(event.target)) this.closeProjectPopover();
+      if (this.savedPopover && !this.savedPopover.hidden && !this.savedWrap.contains(event.target)) this.closeSavedPopover();
     });
     root.addEventListener('pointerdown', (event) => {
       if (event.button === 0 && this.mobileMedia.matches && this.mobilePage === 'timeline'
@@ -160,16 +178,66 @@ export class Studio {
       this._handleClipStoryAction(event.detail);
     });
 
-    // 44px Header: [X] project_name [Saved · Checkpoints ▾] [Undo][Redo][Hist] [Download] [⚙]
+    // 44px Header: [X] [project_name ▾] [Saved · Checkpoints ▾] [Undo][Redo][Hist] [Download] [⚙]
     const close = this.closeButton = button('✕', 'Close the Studio (Esc)', () => this.close(), 'h3cx-close');
-    this.nameEl = el('span', 'h3cx-name');
+    this.nameEl = button('', 'Switch story or project', () => this.toggleProjectPopover(), 'h3cx-name h3m-project-trigger');
+    decorateIcon(this.nameEl, 'expand', 'Timeline', {text: true});
+    this.nameLabelEl = this.nameEl.querySelector('.h3ci-caption');
+    this.nameEl.setAttribute('aria-haspopup', 'menu');
+    this.nameEl.setAttribute('aria-expanded', 'false');
+    this.nameEl.setAttribute('aria-controls', 'h3m-project-popover');
+
+    this.projectPopover = el('div', 'h3m-project-popover');
+    this.projectPopover.id = 'h3m-project-popover';
+    this.projectPopover.setAttribute('aria-label', 'Stories and projects');
+    this.projectPopover.hidden = true;
+    this.projectPopoverHead = el('div', 'h3m-project-popover-head');
+    this.newStoryBtn = button('New story', 'Create a new empty story', () => this._toggleNewStoryForm(true), 'h3ct-primary h3m-project-new');
+    decorateIcon(this.newStoryBtn, 'plus', 'New story', {text: true});
+    this.importLegacyBtn = button('Import legacy', 'Import saved legacy stories into Studio', () => this._importLegacyInSwitcher(), 'h3m-project-legacy');
+    this.projectPopoverHead.append(this.newStoryBtn, this.importLegacyBtn);
+
+    this.newStoryForm = el('div', 'h3m-project-new-form');
+    this.newStoryForm.hidden = true;
+    this.newStoryInput = el('input', 'h3m-project-new-input');
+    this.newStoryInput.type = 'text';
+    this.newStoryInput.placeholder = 'Story title (optional)';
+    this.newStoryInput.setAttribute('aria-label', 'New story title');
+    this.newStoryInput.maxLength = 120;
+    this.newStoryInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        this._submitNewStory();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this._toggleNewStoryForm(false);
+        this.newStoryBtn.focus();
+      }
+    });
+    this.newStoryCreateBtn = button('Create', 'Create this story', () => this._submitNewStory(), 'h3ct-primary');
+    this.newStoryCancelBtn = button('Cancel', 'Cancel new story', () => {
+      this._toggleNewStoryForm(false);
+      this.newStoryBtn.focus();
+    });
+    const newStoryActions = el('div', 'h3m-project-new-actions');
+    newStoryActions.append(this.newStoryCreateBtn, this.newStoryCancelBtn);
+    this.newStoryForm.append(this.newStoryInput, newStoryActions);
+
+    this.projectSwitcherNote = el('p', 'h3cx-note h3m-project-note');
+    this.projectSwitcherNote.setAttribute('aria-live', 'polite');
+    this.projectSwitcherNote.hidden = true;
+    this.projectListEl = el('div', 'h3m-project-list');
+    this.projectListEl.setAttribute('role', 'menu');
+    this.projectListEl.setAttribute('aria-label', 'Saved stories');
+    this.projectPopover.append(this.projectPopoverHead, this.newStoryForm, this.projectSwitcherNote, this.projectListEl);
+    this.projectWrap = el('div', 'h3m-project-wrap');
+    this.projectWrap.append(this.nameEl, this.projectPopover);
+
     this.summarySlot = el('span', 'h3cx-slot');
     this.savedSlot = el('span', 'h3cx-slot');
-    this.savedPopoverBtn = button('Saved · Checkpoints ▾', 'Save or restore lightweight JSON checkpoints', () => {
-      this.savedPopover.hidden = !this.savedPopover.hidden;
-      this.savedPopoverBtn.setAttribute('aria-expanded', String(!this.savedPopover.hidden));
-      if (!this.savedPopover.hidden) this.refreshCheckpoints();
-    }, 'h3m-saved-trigger');
+    this.savedPopoverBtn = button('Saved · Checkpoints ▾', 'Save or restore lightweight JSON checkpoints', () => this.toggleSavedPopover(), 'h3m-saved-trigger');
     this.savedPopoverBtn.setAttribute('aria-expanded', 'false');
     this.savedPopover = el('div', 'h3m-saved-popover');
     this.savedPopover.hidden = true;
@@ -178,8 +246,8 @@ export class Studio {
     this.projectActionNote.setAttribute('aria-live', 'polite');
     this.saveCheckpointBtn = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', () => this._saveCheckpointPrompt(), 'h3ct-primary');
     this.savedPopover.append(this.savedSlot, this.saveCheckpointBtn, this.projectActionNote, this.checkpointList);
-    const savedWrap = el('div', 'h3m-saved-wrap');
-    savedWrap.append(this.savedPopoverBtn, this.savedPopover);
+    this.savedWrap = el('div', 'h3m-saved-wrap');
+    this.savedWrap.append(this.savedPopoverBtn, this.savedPopover);
 
     this.undoButton = button('Undo', 'Undo the last Timeline edit (Ctrl/Cmd+Z outside text fields)', () => this.host?.undo());
     this.redoButton = button('Redo', 'Redo the last undone edit (Ctrl/Cmd+Shift+Z or Ctrl+Y outside text fields)', () => this.host?.redo());
@@ -205,7 +273,7 @@ export class Studio {
       [this.inspectorToggle, 'settings', 'Show inspector'],
     ]) decorateIcon(control, name, label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton, this.downloadVideo, this.projectButton);
-    bar.append(close, this.inspectorToggle, this.nameEl, savedWrap, this.summarySlot, el('span', 'h3cx-grow'), this.projectActions);
+    bar.append(close, this.inspectorToggle, this.projectWrap, this.savedWrap, this.summarySlot, el('span', 'h3cx-grow'), this.projectActions);
 
     this.buildHistory();
     this.buildProjectSettingsDialog();
@@ -819,7 +887,264 @@ export class Studio {
     this.setZoom(this.layout.zoom * factor, anchorX);
   }
 
-  // Project actions & lightweight checkpoints
+  // Project switcher, project actions & lightweight checkpoints
+
+  _isManagedAttached(host = this.host) {
+    return Boolean(host?.projectAttached === true || host?.editor?.host?.projectAttached === true);
+  }
+
+  _setProjectSwitcherNote(text) {
+    const clean = String(text ?? '').trim();
+    setText(this.projectSwitcherNote, clean);
+    this.projectSwitcherNote.hidden = !clean;
+  }
+
+  toggleSavedPopover(force) {
+    const next = force !== undefined ? !!force : this.savedPopover.hidden;
+    if (next) this.closeProjectPopover();
+    this.savedPopover.hidden = !next;
+    this.savedPopoverBtn.setAttribute('aria-expanded', String(next));
+    if (next) this.refreshCheckpoints();
+  }
+
+  closeSavedPopover() {
+    if (!this.savedPopover || this.savedPopover.hidden) return;
+    this.savedPopover.hidden = true;
+    this.savedPopoverBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  toggleProjectPopover(force) {
+    const next = force !== undefined ? !!force : this.projectPopover.hidden;
+    if (next) this.closeSavedPopover();
+    this.projectPopover.hidden = !next;
+    this.nameEl.setAttribute('aria-expanded', String(next));
+    if (next) {
+      this._toggleNewStoryForm(false);
+      this.refreshProjectList();
+    }
+  }
+
+  closeProjectPopover() {
+    if (!this.projectPopover || this.projectPopover.hidden) return;
+    this.projectPopover.hidden = true;
+    this.nameEl.setAttribute('aria-expanded', 'false');
+    this._toggleNewStoryForm(false);
+  }
+
+  _toggleNewStoryForm(show) {
+    const open = !!show && !this._isManagedAttached();
+    this.newStoryForm.hidden = !open;
+    if (open) {
+      this.newStoryInput.value = '';
+      this.newStoryInput.focus();
+    }
+  }
+
+  async _submitNewStory() {
+    const host = this.host;
+    if (!host || this._isManagedAttached(host)) return;
+    const creator = typeof host.createNewProject === 'function'
+      ? (title) => host.createNewProject(title)
+      : typeof host.editor?.host?.createNewProject === 'function'
+        ? (title) => host.editor.host.createNewProject(title)
+        : null;
+    if (!creator) {
+      this._setProjectSwitcherNote('Creating stories is unavailable on this host.');
+      return;
+    }
+    const title = this.newStoryInput.value.trim();
+    this.newStoryCreateBtn.disabled = true;
+    this.newStoryCancelBtn.disabled = true;
+    this.newStoryInput.disabled = true;
+    try {
+      this._setProjectSwitcherNote('');
+      await creator(title);
+      this.newStoryInput.value = '';
+      this.closeProjectPopover();
+    } catch (err) {
+      this._setProjectSwitcherNote(err?.message || 'Could not create story.');
+    } finally {
+      this.newStoryCreateBtn.disabled = false;
+      this.newStoryCancelBtn.disabled = false;
+      this.newStoryInput.disabled = false;
+    }
+  }
+
+  async _importLegacyInSwitcher() {
+    const host = this.host;
+    if (!host?.projectStore?.migrateLegacy || this._isManagedAttached(host)) return;
+    this.importLegacyBtn.disabled = true;
+    try {
+      const res = await host.projectStore.migrateLegacy();
+      const count = res?.imported?.length ?? 0;
+      const msg = count
+        ? `Imported ${count} legacy ${count === 1 ? 'story' : 'stories'}.`
+        : 'No new legacy stories found.';
+      this._setProjectSwitcherNote(msg);
+      setText(this.projectActionNote, msg);
+      await this.refreshProjectList({preserveNote: true});
+    } catch (err) {
+      this._setProjectSwitcherNote(err?.message || 'Could not import legacy stories.');
+    } finally {
+      this.importLegacyBtn.disabled = false;
+    }
+  }
+
+  async refreshProjectList({preserveNote = false} = {}) {
+    const host = this.host;
+    if (!host) return;
+    const attached = this._isManagedAttached(host);
+    this.projectPopoverHead.hidden = attached;
+    this.newStoryForm.hidden = true;
+    this.projectListEl.replaceChildren();
+    if (attached) {
+      this._setProjectSwitcherNote('Managed API project attached. Detach from the Timeline node to switch or create local stories.');
+      return;
+    }
+    if (!preserveNote) this._setProjectSwitcherNote('');
+    if (typeof host.projectStore?.listProjects !== 'function') {
+      this.projectListEl.append(el('p', 'h3cx-note', 'Saved stories list is unavailable.'));
+      return;
+    }
+    const reqId = (this._projectListReq = (this._projectListReq ?? 0) + 1);
+    this.projectListEl.append(el('p', 'h3cx-note', 'Loading stories…'));
+    try {
+      const res = await host.projectStore.listProjects();
+      if (host !== this.host || reqId !== this._projectListReq) return;
+      const items = Array.isArray(res) ? res : (res?.projects ?? []);
+      this._renderProjectList(items);
+    } catch (err) {
+      if (host !== this.host || reqId !== this._projectListReq) return;
+      this.projectListEl.replaceChildren();
+      this._setProjectSwitcherNote(err?.message || 'Could not load saved stories.');
+    }
+  }
+
+  _renderProjectList(items) {
+    const host = this.host;
+    this.projectListEl.replaceChildren();
+    if (!items.length) {
+      this.projectListEl.append(el('p', 'h3cx-note h3m-project-empty', 'No saved stories yet. Start one with New story.'));
+      return;
+    }
+    const activeId = String(host?.projectStore?.projectId ?? host?.ensureProjectId?.() ?? '');
+    for (const item of items) {
+      const pid = String(item.id ?? item.project_id ?? '').trim();
+      if (!pid) continue;
+      const isActive = Boolean(activeId && pid === activeId);
+      const displayTitle = String(item.title || item.sequence || 'Untitled story').trim();
+      const row = el('div', `h3m-project-row${isActive ? ' is-active' : ''}`);
+      row.dataset.projectId = pid;
+
+      const selectBtn = el('button', 'h3m-project-item');
+      selectBtn.type = 'button';
+      selectBtn.setAttribute('role', 'menuitem');
+      if (isActive) selectBtn.setAttribute('aria-current', 'true');
+
+      const head = el('span', 'h3m-project-item-head');
+      head.append(el('span', 'h3m-project-item-title', displayTitle));
+      if (isActive) head.append(el('span', 'h3m-project-active-badge', 'Active'));
+
+      const meta = el('span', 'h3m-project-item-meta');
+      if (item.sequence) meta.append(el('span', 'h3m-project-meta-seq', item.sequence));
+      const clipCount = Number.isFinite(item.boxes) ? item.boxes : (Number.isFinite(item.clips) ? item.clips : null);
+      if (clipCount != null) {
+        meta.append(el('span', 'h3m-project-meta-clips h3m-tabular', `${clipCount} ${clipCount === 1 ? 'clip' : 'clips'}`));
+      }
+      const when = formatProjectTime(item.updated);
+      if (when) meta.append(el('span', 'h3m-project-meta-time', when));
+
+      selectBtn.append(head);
+      if (meta.childNodes.length) selectBtn.append(meta);
+      selectBtn.addEventListener('click', async (event) => {
+        event.preventDefault();
+        if (isActive) {
+          this.closeProjectPopover();
+          return;
+        }
+        const switcher = typeof host?.switchProject === 'function'
+          ? (id) => host.switchProject(id)
+          : typeof host?.editor?.host?.switchProject === 'function'
+            ? (id) => host.editor.host.switchProject(id)
+            : null;
+        if (!switcher) {
+          this._setProjectSwitcherNote('Switching stories is unavailable on this host.');
+          return;
+        }
+        selectBtn.disabled = true;
+        try {
+          this._setProjectSwitcherNote('');
+          await switcher(pid);
+          this.closeProjectPopover();
+        } catch (err) {
+          selectBtn.disabled = false;
+          this._setProjectSwitcherNote(err?.message || 'Could not switch story.');
+        }
+      });
+      row.append(selectBtn);
+
+      if (!isActive && typeof host?.projectStore?.deleteProject === 'function') {
+        const actionSlot = el('span', 'h3m-project-row-actions');
+        const renderDeleteTrigger = () => {
+          const delBtn = button('', `Delete ${displayTitle}`, () => renderDeleteConfirm(), 'h3m-project-delete');
+          decorateIcon(delBtn, 'trash', `Delete ${displayTitle}`);
+          actionSlot.replaceChildren(delBtn);
+        };
+        const renderDeleteConfirm = () => {
+          const confirmBtn = button('Delete', `Confirm deleting ${displayTitle}`, async () => {
+            confirmBtn.disabled = true;
+            cancelBtn.disabled = true;
+            try {
+              await host.projectStore.deleteProject(pid);
+              this._setProjectSwitcherNote(`Deleted “${displayTitle}”.`);
+              await this.refreshProjectList({preserveNote: true});
+            } catch (err) {
+              this._setProjectSwitcherNote(err?.message || 'Could not delete story.');
+              renderDeleteTrigger();
+            }
+          }, 'h3m-project-delete-confirm');
+          const cancelBtn = button('Cancel', 'Keep this story', () => renderDeleteTrigger(), 'h3m-project-delete-cancel');
+          actionSlot.replaceChildren(confirmBtn, cancelBtn);
+          confirmBtn.focus();
+        };
+        renderDeleteTrigger();
+        row.append(actionSlot);
+      }
+
+      this.projectListEl.append(row);
+    }
+  }
+
+  onProjectSwitched() {
+    const host = this.host;
+    if (!host || this.root.hidden) return;
+    this.remembered = null;
+    this.historySignature = null;
+    this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = null;
+    this.moving = false;
+    this.pinMenu.hidden = true;
+    this.pinNote.textContent = '';
+    this.pinNoteBox = null;
+    this.hideConflictBanner();
+    this._cancelStageFramePick();
+    this.setScreen();
+    const editor = host.editor;
+    this._appliedVisualStyle = editor?.state?.bible?.style ?? '';
+    this.visualStyleCombo?.setValue(this._appliedVisualStyle);
+    this.inspectorTarget = {kind: 'clip', box: editor?.box()?.id ?? null};
+    editor?.attachBridgeTo?.('continuity');
+    host.storyClient?.loadSettings?.({
+      project_id: host.projectStore?.projectId || undefined,
+      timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
+    }).then((res) => {
+      if (host !== this.host) return;
+      this.storyDrawer.applySettings(res);
+    }).catch(() => {});
+    this.refreshNativeStory({checkpoints: false});
+    if (this.activeDrawer === 'media') this.refreshMediaDrawer();
+    this.refreshCheckpoints();
+    this.refresh();
+  }
 
   async _saveCheckpointPrompt() {
     const host = this.host;
@@ -842,18 +1167,30 @@ export class Studio {
     this.projectFiles.replaceChildren();
     const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', async () => {
       try {
-        await host.saved.flush();
+        await host.saved?.flush?.();
         const res = await host.projectStore.duplicate();
-        if (res?.project) {
-          host.applyLoadedProject?.(res.project);
-          setText(this.projectActionNote, `Duplicated into “${res.project.title}” (${res.project.sequence}).`);
+        const nextProject = res?.project ?? (res?.project_id ? {id: res.project_id, ...res} : null);
+        const nextId = nextProject?.id ?? nextProject?.project_id;
+        if (nextId && typeof host.switchProject === 'function') {
+          await host.switchProject(nextId);
+        } else if (nextProject) {
+          host.applyLoadedProject?.(nextProject);
+          this.onProjectSwitched();
+        }
+        if (nextProject) {
+          const msg = `Duplicated into “${nextProject.title || nextProject.sequence || nextId}”${nextProject.sequence ? ` (${nextProject.sequence})` : ''}.`;
+          setText(this.projectActionNote, msg);
+          setText(this.projectFileNote, msg);
           await this.refreshCheckpoints();
         }
-      } catch (err) { setText(this.projectActionNote, err.message); }
+      } catch (err) {
+        setText(this.projectActionNote, err.message);
+        setText(this.projectFileNote, err.message);
+      }
     });
     const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', async () => {
       try {
-        await host.saved.flush();
+        await host.saved?.flush?.();
         const archive = await host.projectStore.exportJson();
         const blob = new Blob([JSON.stringify(archive, null, 2)], {type: 'application/json'});
         const url = URL.createObjectURL(blob);
@@ -861,7 +1198,11 @@ export class Studio {
         document.body.append(dl); dl.click(); dl.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         setText(this.projectActionNote, 'Exported lightweight project JSON.');
-      } catch (err) { setText(this.projectActionNote, err.message); }
+        setText(this.projectFileNote, 'Exported lightweight project JSON.');
+      } catch (err) {
+        setText(this.projectActionNote, err.message);
+        setText(this.projectFileNote, err.message);
+      }
     });
     const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
       const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
@@ -871,12 +1212,24 @@ export class Studio {
         try {
           const parsed = JSON.parse(await file.text());
           const res = await host.projectStore.importJson(parsed);
-          if (res?.project) {
-            host.applyLoadedProject?.(res.project);
-            setText(this.projectActionNote, `Imported “${res.project.title}”.`);
+          const nextProject = res?.project ?? (res?.project_id ? {id: res.project_id, ...res} : null);
+          const nextId = nextProject?.id ?? nextProject?.project_id;
+          if (nextId && typeof host.switchProject === 'function') {
+            await host.switchProject(nextId);
+          } else if (nextProject) {
+            host.applyLoadedProject?.(nextProject);
+            this.onProjectSwitched();
+          }
+          if (nextProject) {
+            const msg = `Imported “${nextProject.title || nextProject.sequence || nextId}”.`;
+            setText(this.projectActionNote, msg);
+            setText(this.projectFileNote, msg);
             await this.refreshCheckpoints();
           }
-        } catch (err) { setText(this.projectActionNote, err.message); }
+        } catch (err) {
+          setText(this.projectActionNote, err.message);
+          setText(this.projectFileNote, err.message);
+        }
       };
       picker.click();
     });
@@ -884,8 +1237,16 @@ export class Studio {
       try {
         const res = await host.projectStore.migrateLegacy();
         const count = res?.imported?.length ?? 0;
-        setText(this.projectActionNote, count ? `Imported ${count} legacy project(s).` : 'No new legacy projects found.');
-      } catch (err) { setText(this.projectActionNote, err.message); }
+        const msg = count
+          ? `Imported ${count} legacy ${count === 1 ? 'story' : 'stories'}.`
+          : 'No new legacy stories found.';
+        setText(this.projectActionNote, msg);
+        setText(this.projectFileNote, msg);
+        if (!this.projectPopover.hidden) await this.refreshProjectList({preserveNote: true});
+      } catch (err) {
+        setText(this.projectActionNote, err.message);
+        setText(this.projectFileNote, err.message);
+      }
     });
     this.projectFiles.append(dupBtn, exportBtn, importBtn, migrateBtn);
     await this.refreshCheckpoints();
@@ -1005,7 +1366,8 @@ export class Studio {
       this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = null;
       this.moving = false;
       this.pinMenu.hidden = true;
-      this.savedPopover.hidden = true;
+      this.closeProjectPopover();
+      this.closeSavedPopover();
       this.pinNote.textContent = '';
       this.pinNoteBox = null;
       this.hideConflictBanner();
@@ -1144,7 +1506,8 @@ export class Studio {
     this._stopShuttle();
     this.historyDialog.close();
     this.projectDialog.close();
-    this.savedPopover.hidden = true;
+    this.closeProjectPopover();
+    this.closeSavedPopover();
     this.host?.editor?.trackEditor?.closeTrackMenu?.();
     this.host?.history.endGroup();
     this.trimmingPointer = null;
@@ -1286,8 +1649,12 @@ export class Studio {
     const watch = host.watch();
     this.showStory(host);
     if (this.activeDrawer === 'media') this.refreshMediaDrawer();
-    setText(this.nameEl, host.title());
-    this.nameEl.title = host.sequenceName?.() ?? '';
+    const title = host.title();
+    setText(this.nameLabelEl, title);
+    const seq = host.sequenceName?.() ?? '';
+    this.nameEl.title = seq && seq !== title ? `${title} (${seq}) — Switch story or project` : `${title} — Switch story or project`;
+    this.nameEl.setAttribute('aria-label', `${title} — Switch story or project`);
+    this.nameEl.classList.toggle('is-managed', this._isManagedAttached(host));
     setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
     this.stopButton.hidden = host.editor.host.projectAttached === true || !(watch.running && !watch.turn);
     this._syncActivityVisibility();
@@ -1577,7 +1944,8 @@ export class Studio {
       if (editor?.trackEditor?.addTrackMenu && !editor.trackEditor.addTrackMenu.hidden) editor.trackEditor.closeTrackMenu();
       else if (editor?.overflowMenu && !editor.overflowMenu.hidden) { editor.overflowMenu.hidden = true; editor.overflowButton?.setAttribute('aria-expanded', 'false'); }
       else if (editor?.aiPopover && !editor.aiPopover.hidden) { editor.aiPopover.hidden = true; editor.aiTrigger?.setAttribute('aria-expanded', 'false'); }
-      else if (!this.savedPopover.hidden) { this.savedPopover.hidden = true; this.savedPopoverBtn.setAttribute('aria-expanded', 'false'); }
+      else if (!this.projectPopover.hidden) { this.closeProjectPopover(); this.nameEl.focus(); }
+      else if (!this.savedPopover.hidden) { this.closeSavedPopover(); this.savedPopoverBtn.focus(); }
       else if (!this.pinMenu.hidden) this.pinMenu.hidden = true;
       else if (this._framePick) this._cancelStageFramePick();
       else if (editor?.card.root.isConnected) editor.card.hide();

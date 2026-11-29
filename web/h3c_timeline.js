@@ -11,7 +11,7 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=0550cdd67acf';
+import { studio } from './h3c_studio.mjs?v=b9230715dc3d';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a62915614ca';
 import { TimelineEditor } from './h3c_timeline_editor.mjs?v=6a38004595aa';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d652a0483f1d';
@@ -62,6 +62,17 @@ function setTimelineControl(control, value) {
 
 function generateProjectId() {
   return (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`).replace(/-/g, '').slice(0, 16);
+}
+
+function makeSequenceSlug(title, projectId) {
+  const shortId = String(projectId || generateProjectId()).slice(0, 8);
+  const clean = String(title ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+  return clean ? `${clean}_${shortId}` : `story_${shortId}`;
 }
 
 const NODE_TYPE = 'H3C_Timeline';
@@ -207,7 +218,7 @@ export class TimelineHost {
     this.storyProgress = '';
     this.history = new TimelineHistory({
       read: () => this.historyState(),
-      identity: () => `${this.sequenceName()}/${this.node.properties?.h3c_project?.id ?? ''}`,
+      identity: () => `${this.sequenceName()}/${this.node.properties?.h3c_project?.id ?? this.node.properties?.h3c_project_id ?? ''}`,
       apply: value => this.restoreHistory(value),
       notify: () => { const shown = studio(); if (shown.host === this) shown.refreshHistory(); },
       group: () => {
@@ -294,6 +305,8 @@ export class TimelineHost {
       },
       check: async (boxes) => this.runCheck(boxes),
       rendered: () => this.showProgress(),
+      switchProject: (projectId) => this.switchProject(projectId),
+      createNewProject: (title) => this.createNewProject(title),
     });
     this.editor = editor;
     this.stillClient=new StillClient({context:()=>stringifyJSON([this.node.graph?.id,findWidget(this.node,'name')?.value,this.project?.project?.sequence,!!this.removed]),capture:request=>this.prepareStill(request),read:()=>this.readState(),
@@ -380,6 +393,8 @@ export class TimelineHost {
 
   title() {
     if (this.project?.project) return this.project.project.name;
+    const storyTitle = String(this.readState()?.story?.title || '').trim();
+    if (storyTitle) return storyTitle;
     const name = this.sequenceName();
     return name || this.node.title || 'Timeline';
   }
@@ -536,6 +551,13 @@ export class TimelineHost {
       bar,
       get ready() { return ready; },
       syncConflictBanner: () => notifyStudioConflict(),
+      clearConflict: () => {
+        mismatchProject = null;
+        choices.hidden = true;
+        setText(label, 'Saved');
+        const shown = studio();
+        if (shown.host === this) shown.hideConflictBanner();
+      },
       sync: () => {
         ready = loadCurrent();
         return ready;
@@ -574,6 +596,113 @@ export class TimelineHost {
     return handle;
   }
 
+  _bindProjectState({id, sequence, revision = 0, timeline, record = null}) {
+    this.saved?.clearConflict?.();
+    const pidWidget = this.projectIdWidget ?? findWidget(this.node, 'project_id');
+    if (pidWidget) pidWidget.value = id;
+    this.node.properties ??= {};
+    this.node.properties.h3c_project_id = id;
+    this.node.properties.h3c_project_revision = revision;
+    const nameWidget = findWidget(this.node, 'name');
+    if (sequence && nameWidget) nameWidget.value = sequence;
+    this.projectStore.bind(id, revision);
+    if (record) this.projectStore.lastLoaded = record;
+    const text = typeof timeline === 'string'
+      ? timeline
+      : stringifyJSON(timeline && typeof timeline === 'object' ? timeline : {version: 1, prompt: '', boxes: []});
+    this.writeTimeline(text, true, true);
+    this.editor.selected = 0;
+    this.editor.selectedShot = 1;
+    this.editor.selectedSeamIndex = null;
+    this.editor.setStatus(null);
+    this.editor.load();
+    this.history.reset(this.historyState());
+    this.node.setDirtyCanvas?.(true, true);
+    this.schedule(0);
+    this._projectStatus?.('Saved');
+    const shown = studio();
+    if (shown.host === this) shown.onProjectSwitched?.();
+  }
+
+  async switchProject(projectId) {
+    if (this.project) throw new Error('Project switching is unavailable while attached to a Managed API project.');
+    if (this.projectLoading) throw new Error('Another project operation is already in progress.');
+    const reason = this.newProjectBusy?.();
+    if (reason) throw new Error(reason);
+    const targetId = String(projectId ?? '').trim();
+    if (!targetId) throw new Error('Choose a story to open.');
+    this.projectLoading = true;
+    try {
+      await this.saved?.flush?.();
+      const data = await this.projectStore.loadProject(targetId);
+      const proj = data?.project ?? data;
+      if (!proj || typeof proj !== 'object') throw new Error(`Project ${targetId} could not be loaded.`);
+      const pid = String(proj.id ?? proj.project_id ?? targetId).trim();
+      const rev = typeof proj.revision === 'number' ? proj.revision : 0;
+      const seq = String(proj.sequence ?? '').trim();
+      const timeline = proj.timeline && typeof proj.timeline === 'object'
+        ? proj.timeline
+        : {version: 1, prompt: '', boxes: []};
+      this._bindProjectState({id: pid, sequence: seq, revision: rev, timeline, record: proj});
+      return proj;
+    } finally {
+      this.projectLoading = false;
+    }
+  }
+
+  async createNewProject(title = '') {
+    if (this.project) throw new Error('Creating a new local story is unavailable while attached to a Managed API project.');
+    if (this.projectLoading) throw new Error('Another project operation is already in progress.');
+    const reason = this.newProjectBusy?.();
+    if (reason) throw new Error(reason);
+    this.projectLoading = true;
+    try {
+      await this.saved?.flush?.();
+      const cleanTitle = String(title ?? '').trim().slice(0, 120);
+      const newPid = generateProjectId();
+      const sequence = makeSequenceSlug(cleanTitle, newPid);
+      const projectTitle = cleanTitle || 'Untitled story';
+      const timeline = {
+        version: 1,
+        prompt: '',
+        story: {
+          title: cleanTitle,
+          premise: '',
+          rules: '',
+          template: '',
+          idea_images: [],
+          continuity_notes: '',
+        },
+        boxes: [],
+      };
+      const prevPid = this.projectStore.projectId;
+      const prevRev = this.projectStore.revision;
+      this.projectStore.bind(newPid, 0);
+      let res;
+      try {
+        res = await this.projectStore.saveNow({title: projectTitle, sequence, timeline});
+      } catch (error) {
+        this.projectStore.bind(prevPid, prevRev);
+        throw error;
+      }
+      const rev = typeof res?.revision === 'number' ? res.revision : 1;
+      const record = {
+        version: 1,
+        id: newPid,
+        title: projectTitle,
+        sequence,
+        revision: rev,
+        updated: res?.updated ?? Date.now() / 1000,
+        timeline,
+        story_settings: {},
+      };
+      this._bindProjectState({id: newPid, sequence, revision: rev, timeline, record});
+      return record;
+    } finally {
+      this.projectLoading = false;
+    }
+  }
+
   applyLoadedProject(project) {
     if (!project || typeof project !== 'object') return;
     if (project.id) {
@@ -595,6 +724,8 @@ export class TimelineHost {
     this.editor.load();
     this.schedule(0);
     this.node.setDirtyCanvas?.(true, true);
+    const shown = studio();
+    if (shown.host === this) shown.onProjectSwitched?.();
   }
 
   migrateLegacyStoryOnce() {

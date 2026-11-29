@@ -114,6 +114,13 @@ window.showStudio = () => {
   const checkpoints = [
     {id: 'cp1', label: 'Before re-cut', created_at: '2026-11-29T10:00:00Z', clips: 3},
   ];
+  const savedProjects = [
+    {id: 'p1', title: 'Magnetic Smoke', sequence: 'magnetic_smoke', boxes: 3, updated: Math.floor(Date.now() / 1000) - 90},
+    {id: 'p2', title: 'Harbor Fog', sequence: 'harbor_fog', boxes: 2, updated: Math.floor(Date.now() / 1000) - 7200},
+  ];
+  let activeProjectId = 'p1';
+  let activeTitle = 'Magnetic Smoke';
+  let activeSequence = 'magnetic_smoke';
   const host = {
     read: () => stored,
     write: (text) => { stored = text; },
@@ -128,8 +135,8 @@ window.showStudio = () => {
     viewUrl: () => PIXEL,
     watch: () => ({running: false}),
     runningBox: () => null,
-    title: () => 'Magnetic Smoke',
-    sequenceName: () => 'magnetic_smoke',
+    title: () => activeTitle,
+    sequenceName: () => activeSequence,
     titleOf: (id) => id,
     changed() {},
     story: () => null,
@@ -137,7 +144,17 @@ window.showStudio = () => {
     hasVideo: () => true,
     queue: async () => {},
     prepareStillPrompts: async () => null,
+    saved: {flush: async () => {}},
     projectStore: {
+      get projectId() { return activeProjectId; },
+      listProjects: async () => ({projects: savedProjects.map(p => ({...p}))}),
+      loadProject: async () => ({project: {id: activeProjectId, revision: 1}, checkpoints}),
+      deleteProject: async (id) => {
+        const idx = savedProjects.findIndex(p => p.id === id);
+        if (idx >= 0) savedProjects.splice(idx, 1);
+        return {ok: true, id};
+      },
+      migrateLegacy: async () => ({imported: []}),
       listCheckpoints: async () => ({ok: true, checkpoints}),
       saveCheckpoint: async (label) => {
         const next = {id: 'cp2', label: label || 'Checkpoint', created_at: '2026-11-29T11:00:00Z', clips: 3};
@@ -145,6 +162,25 @@ window.showStudio = () => {
         return {ok: true, checkpoint: next};
       },
       restoreCheckpoint: async () => ({ok: true}),
+    },
+    switchProject: async (id) => {
+      const target = savedProjects.find(p => p.id === id);
+      if (target) {
+        activeProjectId = target.id;
+        activeTitle = target.title || target.sequence;
+        activeSequence = target.sequence;
+        studio.onProjectSwitched();
+      }
+      return target;
+    },
+    createNewProject: async (title) => {
+      const next = {id: 'p_new', title: title || 'Untitled story', sequence: 'story_new', boxes: 0, updated: Math.floor(Date.now() / 1000)};
+      savedProjects.unshift(next);
+      activeProjectId = next.id;
+      activeTitle = title || next.sequence;
+      activeSequence = next.sequence;
+      studio.onProjectSwitched();
+      return next;
     },
     storyClient: {
       getSettings: async () => ({
@@ -430,8 +466,48 @@ def check_desktop(browser, width, height):
         assert page.get_by_label('How this clip joins the clip before', exact=True).is_visible()
         assert page.get_by_label('Join note', exact=True).is_visible()
 
-        # 10. [Saved · Checkpoints ▾] popover opens cleanly
+        # 10. Header Story/Project switcher opens unclipped, shows Active + inactive rows, and is mutually exclusive with Checkpoints
+        project_trigger = page.locator('.h3m-project-trigger')
+        project_trigger.click()
+        project_popover = page.locator('.h3m-project-popover')
+        assert project_popover.is_visible(), 'Header project switcher popover did not open'
+        project_popover_check = page.evaluate('''() => {
+          const pop = document.querySelector('.h3m-project-popover');
+          const r = pop.getBoundingClientRect();
+          const cs = getComputedStyle(pop);
+          let clippedBy = null;
+          let node = pop.parentElement;
+          while (node && node !== document.body) {
+            const ncs = getComputedStyle(node);
+            if (['hidden', 'clip', 'auto', 'scroll'].includes(ncs.overflowY) || ['hidden', 'clip'].includes(ncs.overflowX)) {
+              const nr = node.getBoundingClientRect();
+              if (r.top < nr.top - 1 || r.bottom > nr.bottom + 1 || r.left < nr.left - 1 || r.right > nr.right + 1) {
+                clippedBy = node.className || node.tagName;
+                break;
+              }
+            }
+            node = node.parentElement;
+          }
+          return {
+            inViewport: r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth,
+            clippedBy,
+            borderTopWidth: cs.borderTopWidth,
+            boxShadow: cs.boxShadow,
+            rows: pop.querySelectorAll('.h3m-project-row').length,
+            activeBadges: pop.querySelectorAll('.h3m-project-active-badge').length,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          };
+        }''')
+        assert project_popover_check['inViewport'], f'Project popover outside viewport: {project_popover_check}'
+        assert project_popover_check['clippedBy'] is None, f'Project popover clipped: {project_popover_check}'
+        assert project_popover_check['borderTopWidth'] == '0px', f'Project popover must not use ghost-card border+shadow: {project_popover_check}'
+        assert project_popover_check['rows'] == 2 and project_popover_check['activeBadges'] == 1, f'Unexpected project list: {project_popover_check}'
+        assert project_popover_check['scrollWidth'] <= project_popover_check['innerWidth'], f'Horizontal overflow with project popover open: {project_popover_check}'
+
+        # 10b. [Saved · Checkpoints ▾] popover opens cleanly and closes project switcher
         page.locator('.h3m-saved-trigger').click()
+        assert project_popover.is_hidden(), 'Opening Checkpoints popover must close Project switcher'
         assert page.locator('.h3m-saved-popover').is_visible(), 'Checkpoints popover did not open'
         assert page.locator('.h3m-saved-popover').get_by_role('button', name='Save checkpoint…', exact=True).is_visible()
         page.locator('.h3m-saved-trigger').click()
@@ -522,6 +598,34 @@ def check_mobile(browser, width, height):
             assert more_pane.get_by_role('button', name=needed, exact=True).is_visible(), (
                 f'Mobile More pane missing {needed} button at {width}x{height}'
             )
+
+        # Verify mobile header Story/Project switcher opens unclipped with >= 44px touch targets and zero overflow
+        page.locator('.h3m-project-trigger').click()
+        page.wait_for_timeout(80)
+        mobile_pop = page.evaluate('''() => {
+          const pop = document.querySelector('.h3m-project-popover');
+          const r = pop.getBoundingClientRect();
+          const small = [];
+          for (const btn of pop.querySelectorAll('button')) {
+            if (btn.closest('[hidden]')) continue;
+            const br = btn.getBoundingClientRect();
+            if (br.width > 0 && br.height > 0 && br.height < 43.5) {
+              small.push({text: btn.innerText.trim(), height: Number(br.height.toFixed(1))});
+            }
+          }
+          return {
+            visible: !pop.hidden && r.width > 0 && r.height > 0,
+            inViewport: r.left >= 0 && r.right <= window.innerWidth + 1 && r.top >= 0 && r.bottom <= window.innerHeight + 1,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            small,
+          };
+        }''')
+        assert mobile_pop['visible'] and mobile_pop['inViewport'], f'Mobile {width}x{height} project popover clipped: {mobile_pop}'
+        assert mobile_pop['scrollWidth'] <= mobile_pop['innerWidth'], f'Mobile {width}x{height} project popover overflow: {mobile_pop}'
+        assert not mobile_pop['small'], f'Mobile {width}x{height} project popover buttons < 44px: {mobile_pop}'
+        page.keyboard.press('Escape')
+        assert page.locator('.h3m-project-popover').is_hidden(), 'Mobile project popover did not close on Escape'
 
         page.screenshot(path=str(OUT / f'magnetic-cut-mobile-{width}x{height}.png'), animations='disabled')
         assert not page_errors, f'Mobile {width}x{height} page errors: {page_errors}'
