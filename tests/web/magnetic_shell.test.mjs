@@ -154,8 +154,8 @@ function makeHost({boxes, deleteResult} = {}) {
     message: '2/2 done',
     full_video: {filename: 'full.mp4', subfolder: 's', type: 'output'},
     boxes: [
-      {id: 'b1', status: 'done', video: {filename: 'b1.mp4', subfolder: 's', type: 'output'}},
-      {id: 'b2', status: 'done', video: {filename: 'b2.mp4', subfolder: 's', type: 'output'}},
+      {id: 'b1', status: 'done', video: {file: {filename: 'b1.mp4', subfolder: 's', type: 'output'}}},
+      {id: 'b2', status: 'done', video: {file: {filename: 'b2.mp4', subfolder: 's', type: 'output'}}},
     ],
   });
   const savedBar = document.createElement('div');
@@ -428,21 +428,34 @@ test('Fix Round 1: promptEl <-> PromptForm sync, Visual style preset, MediaDrawe
     assert.equal(studio.framePickBar.hidden, true);
     assert.equal(host.editor.memoryDraft.frame, 48);
 
-    // Fix 7b: When no full video exists, startStageFramePick displays the chosen earlier clip's own take on Stage.
+    // Fix 7b: When no full video exists, startStageFramePick resolves real entry.video.file (or stack.file)
+    // and refreshPlayer() keeps Stage pinned to the chosen earlier clip during background refreshes.
     host.editor.setStatus({
       ok: true,
-      message: '1/2 done',
-      boxes: [{id: 'b1', status: 'done', video: {filename: 'b1.mp4', subfolder: 's', type: 'output'}}],
+      message: '2/2 done',
+      boxes: [
+        {id: 'b1', status: 'done', video: {file: {filename: 'b1.mp4', subfolder: 's', type: 'output'}}},
+        {id: 'b2', status: 'done', video: {file: {filename: 'b2.mp4', subfolder: 's', type: 'output'}}},
+      ],
     });
     studio.refresh();
     pickBtn.click();
     assert.equal(studio.view, 'take');
-    const takeVideo = studio.screen.querySelector('video:not(.h3cx-live)');
+    let takeVideo = studio.screen.querySelector('video:not(.h3cx-live)');
     assert.ok(takeVideo);
-    assert.match(takeVideo.getAttribute('src'), /b1\.mp4/, 'Stage plays chosen earlier clip take instead of selected clip');
+    assert.match(takeVideo.getAttribute('src'), /b1\.mp4/, 'Stage plays chosen earlier clip take from video.file');
+    assert.equal(takeVideo.dataset.box, 'b1');
+    // Background refresh while frame-pick is active must NOT clobber Stage back to selected clip b2
+    studio.refresh();
+    takeVideo = studio.screen.querySelector('video:not(.h3cx-live)');
+    assert.ok(takeVideo);
+    assert.match(takeVideo.getAttribute('src'), /b1\.mp4/, 'refreshPlayer keeps Stage pinned to frame-pick source b1');
+    assert.equal(takeVideo.dataset.box, 'b1');
     takeVideo.currentTime = 1.0; // 24 frames into Clip 1
     studio.framePickConfirm.click();
     assert.equal(host.editor.memoryDraft.frame, 24);
+    const restoredVideo = studio.screen.querySelector('video:not(.h3cx-live)');
+    assert.match(restoredVideo.getAttribute('src'), /b2\.mp4/, 'after confirming pick, Stage returns to selected clip b2');
 
     // Fix 8: Magnetic theme includes <= 1150px header compaction & summary truncation.
     const themeCss = document.getElementById('h3m-style').textContent;

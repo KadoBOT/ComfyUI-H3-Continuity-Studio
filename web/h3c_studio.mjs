@@ -582,6 +582,10 @@ export class Studio {
     if (kind === 'join') this.host?.editor.renderJoinPanel();
   }
 
+  _takeFileOf(entry) {
+    return entry?.stack?.file ?? entry?.video?.file ?? (entry?.video?.filename ? entry.video : null);
+  }
+
   startStageFramePick(onPick, opts = {}) {
     if (typeof onPick !== 'function') return;
     const editor = this.host?.editor;
@@ -590,15 +594,16 @@ export class Studio {
     const startFrame = Number.isFinite(opts.startFrame)
       ? opts.startFrame
       : (sourceIndex >= 0 && editor ? boxStart(editor.state, sourceIndex) : 0);
-    this._framePick = {onPick, startFrame, source: sourceId, prevView: this.view};
+    const sourceFile = sourceId && editor ? this._takeFileOf(editor.statusOf({id: sourceId})) : null;
+    const takeFallback = !!(editor && sourceId && editor.fullLink.hidden && sourceFile);
+    this._framePick = {onPick, startFrame, source: sourceId, prevView: this.view, takeFallback};
     if (editor && sourceId) {
-      const sourceTake = editor.statusOf({id: sourceId})?.video ?? null;
       if (!editor.fullLink.hidden) {
         this.setView('full');
         this.seekTimeline(startFrame);
-      } else if (sourceTake?.filename) {
+      } else if (sourceFile) {
         this.view = 'take';
-        this.showVideo(this.host.viewUrl(sourceTake), {view: 'take', box: sourceId});
+        this.showVideo(this.host.viewUrl(sourceFile), {view: 'take', box: sourceId});
       }
     }
     this.framePickBar.hidden = false;
@@ -616,11 +621,14 @@ export class Studio {
     const absFrame = video ? this.timelineFrameOf(video) : null;
     const relFrame = absFrame != null ? Math.max(0, Math.round(absFrame - pick.startFrame)) : Math.max(0, Math.round((video?.currentTime ?? 0) * FPS));
     pick.onPick(relFrame);
+    if (pick.takeFallback) this.refresh();
   }
 
   _cancelStageFramePick() {
+    const pick = this._framePick;
     this._framePick = null;
     this.framePickBar.hidden = true;
+    if (pick?.takeFallback) this.refresh();
   }
 
   showConflictBanner({onKeepSaved, onLoadWorkflow, message = 'Saved draft differs from workflow.'} = {}) {
@@ -1562,7 +1570,10 @@ export class Studio {
 
     const runningBox = this.host.runningBox();
     const preview = watch.running && box && runningBox === editor.selected + 1 ? watch.preview : null;
-    const pinnable = view === 'take' && !layer && !!takeUrl && entry.status === 'done' && !preview
+    const pickSource = view === 'take' && this._framePick?.takeFallback ? this._framePick.source : null;
+    const pickTake = pickSource ? this._takeFileOf(editor.statusOf({id: pickSource})) : null;
+    const pickUrl = pickTake ? this.host.viewUrl(pickTake) : null;
+    const pinnable = !pickUrl && view === 'take' && !layer && !!takeUrl && entry?.status === 'done' && !preview
       && editor.cast.pinTargets(editor.selected).length > 0;
     this.pinButton.hidden = !pinnable;
     if (!pinnable || this.pinMenu.dataset.box !== box.id) this.pinMenu.hidden = true;
@@ -1581,15 +1592,16 @@ export class Studio {
     } else {
       this.endLive();
       if (editor.status == null && this.screen.querySelector('video:not(.h3cx-live)')) return;
-      const src = view === 'full' ? fullUrl : takeUrl;
+      const src = view === 'full' ? fullUrl : (pickUrl ?? takeUrl);
+      const shownBox = view === 'bridge' ? this.bridgeBox : (pickUrl ? pickSource : box?.id ?? '');
       const playing = this.screen.querySelector('video:not(.h3cx-live)');
       if (view === 'full' && src && !this.resumeAt && playing?.dataset.view === 'full' && playing.getAttribute('src') !== src) {
         this.resumeAt = {time: playing.currentTime, playing: !playing.paused};
       }
-      if (src) this.showVideo(src, {view, box: view === 'bridge' ? this.bridgeBox : box?.id ?? ''});
+      if (src) this.showVideo(src, {view, box: shownBox});
       else this.showMessage(view === 'full' ? (this.exportMessage.textContent
         || 'No video yet: render the first clip to watch the video so far.') : 'Not rendered yet');
-      setText(this.badge, view === 'chosen' ? this.chosenLabel(chosen) : view === 'candidate' ? this.candidate.label
+      setText(this.badge, pickUrl ? '' : view === 'chosen' ? this.chosenLabel(chosen) : view === 'candidate' ? this.candidate.label
         : view === 'bridge'
         ? `Bridge before clip ${editor.selected + 1}${!entry || entry.status === 'done' ? '' : ' · older take'}`
         : view === 'take' && takeUrl && (layer ? layerEntry : entry).status !== 'done'
