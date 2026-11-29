@@ -128,6 +128,7 @@ class StoryBackendTest(unittest.TestCase):
         self.assertIn("text_generator", inputs_by_id)
         tg_input = inputs_by_id["text_generator"]
         self.assertTrue(tg_input.optional)
+        self.assertTrue(tg_input.force_input)
         self.assertTrue(tg_input.rawLink)
         self.assertTrue(tg_input.lazy)
         self.assertIn("MiniMax H3", tg_input.tooltip or "")
@@ -642,6 +643,37 @@ class StoryBackendTest(unittest.TestCase):
         self.assertNotIn("image", legacy_prompt["2"]["inputs"])
         self.assertNotIn("system_prompt", legacy_prompt["2"]["inputs"])
         self.assertNotIn("50", legacy_prompt)
+
+    def test_idea_images_accept_canonical_and_bare_file_shapes_on_comfy_and_http(self):
+        pic_dir = self.input_dir / "h3_pictures"
+        pic_dir.mkdir(parents=True, exist_ok=True)
+        wrapped_path = pic_dir / "wrapped.png"
+        bare_path = pic_dir / "bare.png"
+        Image.new("RGB", (4, 4), (200, 40, 40)).save(wrapped_path, format="PNG")
+        Image.new("RGB", (4, 4), (40, 200, 40)).save(bare_path, format="PNG")
+
+        images = [
+            {"file": {"filename": "wrapped.png", "subfolder": "h3_pictures", "type": "input"}, "label": "Wrapped"},
+            {"filename": "bare.png", "subfolder": "h3_pictures", "type": "input", "label": "Bare"},
+        ]
+
+        # 1. ComfyUI TextGenerateV2 receives both images as H3C_StillImageSource nodes.
+        snap = _text_generate_v2_snapshot()
+        prompt, node_id, _ = story_backend.build_comfy_prompt(snap, "3", "sys", "usr", images=images)
+        tg_in = prompt[node_id]["inputs"]
+        self.assertIn("images.image1", tg_in)
+        self.assertIn("images.image2", tg_in)
+        src1 = json.loads(prompt[tg_in["images.image1"][0]]["inputs"]["source"])
+        src2 = json.loads(prompt[tg_in["images.image2"][0]]["inputs"]["source"])
+        self.assertEqual(src1["file"]["filename"], "wrapped.png")
+        self.assertEqual(src2["file"]["filename"], "bare.png")
+
+        # 2. HTTP backend prepares data URLs for both wrapped and bare idea images.
+        prepared = asyncio.run(story_backend._prepare_http_pictures(images))
+        self.assertEqual(len(prepared), 2)
+        self.assertEqual([p["label"] for p in prepared], ["Wrapped", "Bare"])
+        for entry in prepared:
+            self.assertTrue(entry["url"].startswith("data:image/"))
 
 
 if __name__ == "__main__":

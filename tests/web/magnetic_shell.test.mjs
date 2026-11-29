@@ -1041,3 +1041,228 @@ test('Write tab passive "Revise clip with AI" disclosure invokes runStoryExpand 
   studio.close();
   host.editor.destroy();
 });
+
+test('Parity fixes: bible.style {look}, idea_images canonical/bare, takeDownload, Forget key, Autosave/live status/Managed conflict, Audio/Text drawers, ripple notes, and MediaDrawer expand', async () => {
+  const flushTick = () => new Promise((resolve) => setTimeout(resolve, 10));
+  const {readFileSync} = await import('node:fs');
+
+  // 0. Static check: H3Continuity.Autosave setting is registered in web/h3c_timeline.js
+  const timelineJs = readFileSync(new URL('../../web/h3c_timeline.js', import.meta.url), 'utf8');
+  assert.match(timelineJs, /AUTOSAVE_SETTING\s*=\s*['"]H3Continuity\.Autosave['"]/);
+  assert.match(timelineJs, /id:\s*AUTOSAVE_SETTING/);
+
+  const host = makeHost();
+  // Seed bible with {style: {look}} and audio_clips + timed_text
+  host.editor.state.bible = {version: 1, entities: [], style: {look: '35mm Kodak'}};
+  host.editor.state.audio_clips = [
+    {slot: 'audio1', title: 'Rain ambience', start: 0, source_start: 0, duration: 5, file: {filename: 'rain.wav', subfolder: '', type: 'input'}},
+  ];
+  host.editor.state.timed_text = {
+    version: 1, enabled: true, sync_audio: false, start: 0, source_start: 0, duration: 5,
+    source_name: 'subs.json', source_sha256: 'abc',
+    cues: [{start: 0.5, end: 2.0, text: 'Hello on the platform.'}],
+  };
+
+  // Wire autosave, saved status, Forget key, ripple notes, idea image upload, and ref prep
+  let autosaveState = true;
+  let savedStatus = 'Saved';
+  host.isAutosaveEnabled = () => autosaveState;
+  host.setAutosave = (v) => { autosaveState = v; savedStatus = v ? 'Saved' : 'Autosave off'; };
+  host.saved = {
+    flush: async () => {},
+    statusText: () => savedStatus,
+    get hasConflict() { return false; },
+  };
+  const keyCalls = [];
+  let savedHosts = ['api.openai.com'];
+  host.storyClient.loadSettings = async () => ({
+    ok: true,
+    active_backend: 'http',
+    host: 'api.openai.com',
+    has_key: savedHosts.includes('api.openai.com'),
+    hosts: [...savedHosts],
+    settings: {preferred_backend: 'http', base_url: 'https://api.openai.com/v1', model: 'gpt-4o', pictures: true, thinking: 'off'},
+  });
+  host.storyClient.saveApiKey = async (baseUrl, key) => {
+    keyCalls.push({baseUrl, key});
+    if (!key) savedHosts = [];
+    return {ok: true, hosts: [...savedHosts]};
+  };
+  const rippleCalls = [];
+  host.runStoryRipple = async (boxId, opts) => {
+    rippleCalls.push({boxId, opts});
+    if (!opts?.includeProtected) {
+      return {
+        updated: [],
+        skipped: [{box_id: 'b2', reason: 'manual', manual: true, rendered: false}],
+        failed: [],
+        notes: ['Skipped clip 2 (b2): protected (manual).'],
+      };
+    }
+    return {updated: ['b2'], skipped: [], failed: [], notes: []};
+  };
+  host.editor.host.uploadPicture = async () => ({
+    file: {filename: 'mood.png', subfolder: 'h3_pictures', type: 'input'},
+  });
+  let refPrepCalled = 0;
+  host.editor.host.openReferencePreparation = () => {
+    refPrepCalled += 1;
+    // Simulate async h3c-show-page: cast event WITHOUT expand
+    studio.root.dispatchEvent(new CustomEvent('h3c-show-page', {bubbles: true, detail: {page: 'cast'}}));
+  };
+
+  const studio = new Studio();
+  studio.open(host);
+  await flushTick();
+
+  // 1. bible.style stays {look: string} and never renders [object Object], deletes cleanly when cleared
+  studio.openProjectSettings();
+  assert.equal(studio.visualStyleCombo.value, '35mm Kodak', 'reads bible.style.look cleanly');
+  studio.visualStyleCombo.input.value = 'Noir monochrome';
+  studio.visualStyleCombo.input.fire('input');
+  studio.visualStyleCombo.input.fire('change');
+  assert.deepEqual(host.editor.state.bible.style, {look: 'Noir monochrome'}, 'writes bible.style as {look} object');
+  studio.visualStyleCombo.input.value = '';
+  studio.visualStyleCombo.input.fire('input');
+  studio.visualStyleCombo.input.fire('change');
+  assert.equal('style' in host.editor.state.bible, false, 'clears bible.style cleanly when empty');
+  studio.projectDialog.close();
+
+  // 2. takeDownload visible inside takeLinks on clip take view, hidden on full view
+  assert.ok(studio.takeLinks.contains(studio.takeDownload), 'takeDownload mounted inside takeLinks');
+  assert.equal(studio.takeDownload.hidden, true, 'takeDownload hidden while viewing full video');
+  studio.setView('take');
+  assert.equal(studio.takeLinks.hidden, false);
+  assert.equal(studio.takeDownload.hidden, false, 'takeDownload visible while viewing clip take');
+  assert.equal(studio.takeDownload.download, 'b1.mp4');
+  assert.match(studio.takeDownload.href, /filename=b1\.mp4/);
+  studio.setView('full');
+  assert.equal(studio.takeDownload.hidden, true, 'takeDownload hides again on full video');
+
+  // 3. StoryDrawer API key saved-host indicator & Forget key
+  studio.openDrawer('story');
+  await flushTick();
+  assert.match(studio.storyDrawer.keyStatus.textContent, /Key saved for api\.openai\.com/);
+  assert.equal(studio.storyDrawer.forgetKeyBtn.hidden, false);
+  studio.storyDrawer.forgetKeyBtn.click();
+  await flushTick();
+  assert.deepEqual(keyCalls, [{baseUrl: 'https://api.openai.com/v1', key: ''}]);
+  assert.match(studio.storyDrawer.keyStatus.textContent, /No API key saved/);
+  assert.equal(studio.storyDrawer.forgetKeyBtn.hidden, true);
+
+  // 4. StoryDrawer idea_images: canonical {file} and legacy/bare both render thumbnails; upload stores canonical {file}
+  host.editor.state.story.idea_images = [
+    {file: {filename: 'legacy.png', subfolder: 'h3_pictures', type: 'input'}},
+    {filename: 'bare.png', subfolder: 'h3_pictures', type: 'input'},
+  ];
+  studio.refreshNativeStory({checkpoints: false});
+  const thumbImgs = findAll(studio.storyDrawer.ideaGrid, (n) => n.tagName === 'IMG');
+  assert.equal(thumbImgs.length, 2);
+  assert.match(thumbImgs[0].src, /filename=legacy\.png/);
+  assert.match(thumbImgs[1].src, /filename=bare\.png/);
+
+  // Simulate upload via _pickIdeaImage()
+  const origCreate = document.createElement;
+  let capturedPicker = null;
+  document.createElement = (tag) => {
+    const node = origCreate(tag);
+    if (tag === 'input') {
+      node.click = () => { capturedPicker = node; };
+    }
+    return node;
+  };
+  try {
+    studio.storyDrawer._pickIdeaImage();
+    assert.ok(capturedPicker, 'file picker created');
+    capturedPicker.files = [{name: 'mood.png'}];
+    capturedPicker.fire('change');
+    await flushTick();
+  } finally {
+    document.createElement = origCreate;
+  }
+  assert.deepEqual(
+    host.editor.state.story.idea_images.at(-1),
+    {file: {filename: 'mood.png', subfolder: 'h3_pictures', type: 'input'}},
+    'uploaded idea image stored in canonical {file: {...}} wrapper',
+  );
+
+  // 5. Autosave checkbox inside Saved popover & live status on savedPopoverBtn + Managed conflict labels
+  studio.savedPopoverBtn.click();
+  assert.equal(studio.savedPopover.hidden, false);
+  assert.equal(studio.autosaveInput.checked, true);
+  studio.autosaveInput.checked = false;
+  studio.autosaveInput.fire('change');
+  assert.equal(autosaveState, false);
+  assert.match(studio.savedPopoverBtn.textContent, /Autosave off/);
+  savedStatus = 'Saving…';
+  studio.syncSaveStatus();
+  assert.match(studio.savedPopoverBtn.textContent, /Saving…/);
+  savedStatus = 'Save failed: disk full';
+  studio.syncSaveStatus();
+  assert.match(studio.savedPopoverBtn.textContent, /Save error/);
+  studio.autosaveInput.checked = true;
+  studio.autosaveInput.fire('change');
+  assert.match(studio.savedPopoverBtn.textContent, /^Saved · Checkpoints/);
+
+  let managedAction = null;
+  studio.showConflictBanner({
+    message: 'Attached project changed.',
+    keepLabel: 'Load project edits',
+    loadLabel: 'Keep my edits',
+    onKeepSaved: () => { managedAction = 'load'; },
+    onLoadWorkflow: () => { managedAction = 'keep'; },
+  });
+  assert.equal(studio.conflictBanner.hidden, false);
+  assert.ok(buttonNamed(studio.conflictBanner, 'Load project edits'));
+  assert.ok(buttonNamed(studio.conflictBanner, 'Keep my edits'));
+  buttonNamed(studio.conflictBanner, 'Load project edits').click();
+  assert.equal(managedAction, 'load');
+
+  // 6. Audio & Text Left Rail drawers: quick actions & clickable lists
+  studio.openDrawer('audio');
+  assert.ok(buttonNamed(studio.drawerPanes.audio, '+ Add audio lane'));
+  assert.ok(buttonNamed(studio.drawerPanes.audio, 'Open Dialogue cues'));
+  const audioItem = findAll(studio.audioDrawerList, (n) => n.dataset?.audioSlot === 'audio1')[0];
+  assert.ok(audioItem, 'Audio drawer lists audio1 clip');
+  audioItem.click();
+  assert.equal(studio.inspectorTarget.kind, 'audio');
+  assert.equal(studio.inspectorTarget.slot, 'audio1');
+  buttonNamed(studio.drawerPanes.audio, 'Open Dialogue cues').click();
+  assert.equal(host.editor.dialogue.root.open, true);
+
+  studio.openDrawer('text');
+  assert.ok(buttonNamed(studio.drawerPanes.text, '+ Add timed text lane'));
+  assert.ok(buttonNamed(studio.drawerPanes.text, 'Import Whisper JSON'));
+  const textItem = findAll(studio.textDrawerList, (n) => n.dataset?.textCue === '0')[0];
+  assert.ok(textItem, 'Text drawer lists timed text cue');
+  textItem.click();
+  assert.equal(studio.inspectorTarget.kind, 'text');
+
+  // 7. Update downstream surfaces result.notes & offers Include protected clips retry
+  studio.openDrawer('story');
+  studio.storyDrawer.rippleBtn.click();
+  await flushTick();
+  assert.equal(rippleCalls.length, 1);
+  assert.equal(rippleCalls[0].opts.includeProtected, false);
+  assert.equal(studio.storyDrawer.rippleNotesEl.hidden, false);
+  assert.match(studio.storyDrawer.rippleNotesEl.textContent, /Skipped clip 2/);
+  const includeBtn = buttonNamed(studio.storyDrawer.rippleNotesEl, 'Include protected clips');
+  assert.ok(includeBtn, 'StoryDrawer offers Include protected clips retry');
+  includeBtn.click();
+  await flushTick();
+  assert.equal(rippleCalls.length, 2);
+  assert.equal(rippleCalls[1].opts.includeProtected, true);
+  assert.equal(studio.storyDrawer.rippleNotesEl.hidden, true);
+
+  // 8. MediaDrawer "Open reference preparation sheets" preserves drawerExpanded=true
+  studio.openDrawer('media');
+  const prepBtn = buttonNamed(studio.drawerPanes.media, 'Open reference preparation sheets');
+  assert.ok(prepBtn, 'MediaDrawer exposes Open reference preparation sheets');
+  prepBtn.click();
+  assert.equal(refPrepCalled, 1);
+  assert.equal(studio.activeDrawer, 'cast');
+  assert.equal(studio.drawerExpanded, true, 'Cast drawer stays expanded after h3c-show-page: cast');
+
+  studio.close();
+  host.editor.destroy();
+});

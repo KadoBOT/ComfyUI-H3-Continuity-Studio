@@ -287,6 +287,22 @@ def _sha256_file(path_str: str) -> str | None:
     return None
 
 
+def _extract_file_dict(item: dict) -> dict | None:
+    """Accept canonical {file: {filename, subfolder, type}} or bare {filename, subfolder, type}."""
+    if not isinstance(item, dict):
+        return None
+    if isinstance(item.get("file"), dict):
+        return item["file"]
+    filename = item.get("filename")
+    if isinstance(filename, str) and filename.strip():
+        return {
+            "filename": filename.strip(),
+            "subfolder": str(item.get("subfolder") or ""),
+            "type": str(item.get("type") or "input"),
+        }
+    return None
+
+
 def _to_still_image_source(item: dict) -> dict | None:
     """Build a valid H3C_StillImageSource payload satisfying stills.load_pixel_source, or None if invalid/unreadable."""
     if not isinstance(item, dict):
@@ -303,9 +319,10 @@ def _to_still_image_source(item: dict) -> dict | None:
         if isinstance(item.get("size"), dict):
             source["size"] = copy.deepcopy(item["size"])
         return source
-    if isinstance(item.get("file"), dict):
+    file_dict = _extract_file_dict(item)
+    if file_dict is not None:
         try:
-            resolved = studio_pictures.path(item["file"])
+            resolved = studio_pictures.path(file_dict)
         except ValueError:
             return None
         if not resolved:
@@ -314,7 +331,7 @@ def _to_still_image_source(item: dict) -> dict | None:
         digest = sha.strip() if isinstance(sha, str) and sha.strip() else _sha256_file(resolved)
         if not digest:
             return None
-        source = {"file": copy.deepcopy(item["file"]), "sha256": digest}
+        source = {"file": copy.deepcopy(file_dict), "sha256": digest}
         if isinstance(item.get("size"), dict):
             source["size"] = copy.deepcopy(item["size"])
         return source
@@ -498,11 +515,13 @@ async def _prepare_http_pictures(images, job=None) -> list[dict]:
         path = None
         if isinstance(image.get("path"), str) and image["path"].strip():
             path = image["path"].strip()
-        elif isinstance(image.get("file"), dict):
-            try:
-                path = studio_pictures.path(image["file"])
-            except ValueError:
-                path = None
+        else:
+            file_dict = _extract_file_dict(image)
+            if file_dict is not None:
+                try:
+                    path = studio_pictures.path(file_dict)
+                except ValueError:
+                    path = None
         if not path:
             continue
         try:

@@ -3,15 +3,15 @@
 // flat 4-tab Right Contextual Inspector (Clip / Join / Audio / Text / Overlap), and 160px magnetic Timeline dock.
 import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=4aaa4f271bad';
-import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=edf9618fdb87';
+import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=e10393711f5c';
 import {MediaDrawer} from './h3c_media_drawer.mjs?v=0aa28f65a1a9';
-import {StoryDrawer} from './h3c_story_drawer.mjs?v=fbc0a19671f4';
+import {StoryDrawer} from './h3c_story_drawer.mjs?v=70aada4a8f7a';
 import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
 import {VISUAL_STYLE} from './h3c_presets.mjs?v=66b78c1439bb';
 import {liveBadge, progressText} from './h3c_render_watch.mjs?v=7c8222569836';
 import {soundtrackLine, soundtrackSlots} from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoSeconds} from './h3c_partial_video.mjs?v=201bf0f48645';
-import {historyShortcut} from './h3c_history.mjs?v=a3b5f0d772f7';
+import {historyShortcut} from './h3c_history.mjs?v=7630c72b8749';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
 
@@ -56,6 +56,24 @@ function link(className, text, title) {
   const node = el('a', `h3ct-link ${className}`, text);
   node.title = title;
   return node;
+}
+
+function readBibleStyle(bible) {
+  const style = bible?.style;
+  if (typeof style === 'string') return style;
+  return typeof style?.look === 'string' ? style.look : '';
+}
+
+function writeBibleStyle(bible, raw) {
+  if (!bible || typeof bible !== 'object') return '';
+  const look = String(raw ?? '').trim();
+  if (look) {
+    const existing = bible.style;
+    bible.style = {...(typeof existing === 'object' && existing ? existing : {}), look};
+  } else {
+    delete bible.style;
+  }
+  return look;
 }
 
 function formatProjectTime(updated) {
@@ -147,7 +165,9 @@ export class Studio {
       if (this.focusedField === event.target && event.target.getClientRects?.().length) this.focusedField = null;
     });
     root.addEventListener('h3c-inspect', (event) => this.inspect(event.detail));
-    root.addEventListener('h3c-show-page', (event) => this.setPage(event.detail?.page));
+    root.addEventListener('h3c-show-page', (event) => this.setPage(event.detail?.page, {
+      expand: event.detail?.expand,
+    }));
     root.addEventListener('h3c-play-bridge', (event) => {
       this.bridgeBox = event.detail?.box ?? null;
       this.setView('bridge');
@@ -241,11 +261,20 @@ export class Studio {
     this.savedPopoverBtn.setAttribute('aria-expanded', 'false');
     this.savedPopover = el('div', 'h3m-saved-popover');
     this.savedPopover.hidden = true;
+    this.autosaveInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
+    this.autosaveInput.setAttribute('aria-label', 'Autosave');
+    this.autosaveInput.addEventListener('change', () => {
+      const enabled = !!this.autosaveInput.checked;
+      this.host?.setAutosave?.(enabled);
+      this.syncSaveStatus();
+    });
+    this.autosaveRow = el('label', 'h3m-autosave-row');
+    this.autosaveRow.append(this.autosaveInput, el('span', null, 'Autosave'));
     this.checkpointList = el('div');
     this.projectActionNote = el('p', 'h3cx-note');
     this.projectActionNote.setAttribute('aria-live', 'polite');
     this.saveCheckpointBtn = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', () => this._saveCheckpointPrompt(), 'h3ct-primary');
-    this.savedPopover.append(this.savedSlot, this.saveCheckpointBtn, this.projectActionNote, this.checkpointList);
+    this.savedPopover.append(this.savedSlot, this.autosaveRow, this.saveCheckpointBtn, this.projectActionNote, this.checkpointList);
     this.savedWrap = el('div', 'h3m-saved-wrap');
     this.savedWrap.append(this.savedPopoverBtn, this.savedPopover);
 
@@ -307,8 +336,13 @@ export class Studio {
       stop?.();
     });
     this.activityStopBtn.hidden = true;
+    this.activityActionBtn = button('', '', () => {
+      const action = this._activityOverride?.onAction;
+      action?.();
+    });
+    this.activityActionBtn.hidden = true;
     this.writerMessage = el('span', 'h3cx-writer-message');
-    activity.append(this.progressEl, this.stopButton, this.writerMessage, this.activityStopBtn);
+    activity.append(this.progressEl, this.stopButton, this.writerMessage, this.activityActionBtn, this.activityStopBtn);
 
     // 56px Left Icon Rail: 6 icons [Media, Story, Cast, Audio, Text, Stills]
     this.rail = el('nav', 'h3m-rail');
@@ -356,14 +390,35 @@ export class Studio {
     }
     this.mediaDrawer.mount(this.drawerPanes.media);
     this.storyDrawer.mount(this.drawerPanes.story);
-    this.audioDrawerHint = el('p', 'h3cx-note', 'Click an audio clip on the Timeline to edit its timing, gain, and dialogue cues.');
-    this.drawerPanes.audio.append(this.audioDrawerHint);
-    this.textDrawerHint = el('p', 'h3cx-note', 'Click a timed text track on the Timeline to edit captions and styles.');
-    this.drawerPanes.text.append(this.textDrawerHint);
+
+    // Audio drawer: quick actions + clickable list of current audio clips
+    this.audioDrawerActions = el('div', 'h3m-drawer-actions');
+    this.addAudioLaneBtn = button('+ Add audio lane', 'Add an audio lane and choose a recording', () => {
+      this.host?.editor?.trackEditor?.addLane('audio');
+    }, 'h3ct-primary');
+    this.openDialogueCuesBtn = button('Open Dialogue cues', 'Open the Dialogue cues editor in the Inspector', () => {
+      this._openDialogueCues();
+    });
+    this.audioDrawerActions.append(this.addAudioLaneBtn, this.openDialogueCuesBtn);
+    this.audioDrawerList = el('div', 'h3m-drawer-list');
+    this.drawerPanes.audio.append(this.audioDrawerActions, this.audioDrawerList);
+
+    // Text drawer: quick actions + clickable list of current timed text cues
+    this.textDrawerActions = el('div', 'h3m-drawer-actions');
+    this.addTextLaneBtn = button('+ Add timed text lane', 'Add a timed text lane and import Whisper JSON', () => {
+      this.host?.editor?.trackEditor?.addLane('text');
+    }, 'h3ct-primary');
+    this.importWhisperBtn = button('Import Whisper JSON', 'Import a timed Whisper JSON transcript', () => {
+      this._triggerWhisperImport();
+    });
+    this.textDrawerActions.append(this.addTextLaneBtn, this.importWhisperBtn);
+    this.textDrawerList = el('div', 'h3m-drawer-list');
+    this.drawerPanes.text.append(this.textDrawerActions, this.textDrawerList);
+
     this.stillsDrawerHint = el('p', 'h3cx-note', 'Prepare and manage still frame guides across all clips.');
     this.drawerPanes.stills.append(this.stillsDrawerHint);
 
-    // Always-visible Dominant Stage: [Full video | Clip N take | Compare] [Pin] [Tab]
+    // Always-visible Dominant Stage: [Full video | Clip N take | Compare] [Pin] [Tab] [Download]
     const views = el('div', 'h3cx-switch');
     this.fullButton = button('Full video', 'Play the whole Timeline', () => this.setView('full'));
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
@@ -372,12 +427,11 @@ export class Studio {
     this.takeOpen = link('h3cx-take-open', 'Tab', 'Open this take in a new tab');
     this.takeOpen.target = '_blank';
     this.takeOpen.rel = 'noopener';
-    // Kept hidden for viewer_selection.test.mjs compatibility (single Download lives in header)
     this.takeDownload = link('h3cx-take-download', 'Download', 'Download this take');
     this.takeDownload.hidden = true;
     this.pinButton = button('Pin', 'Remember the paused moment of this take for a character or place', () => this.togglePins(), 'h3cx-pin');
     this.takeLinks = el('span', 'h3cx-links');
-    this.takeLinks.append(this.pinButton, this.takeOpen);
+    this.takeLinks.append(this.pinButton, this.takeOpen, this.takeDownload);
     this.pinMenu = el('span', 'h3cx-links h3cx-pin-menu');
     this.pinMenu.hidden = true;
     views.append(this.fullButton, this.takeButton, this.switchButton, el('span', 'h3cx-grow'), this.fullLinks, this.takeLinks, this.pinMenu);
@@ -540,7 +594,7 @@ export class Studio {
         if (!editor) return;
         if (this.visualStyleCombo._filtering) {
           if (editor.state.bible) {
-            editor.state.bible.style = val.trim();
+            writeBibleStyle(editor.state.bible, val);
             editor.typed();
           }
           return;
@@ -587,8 +641,11 @@ export class Studio {
     if (!editor) return;
     const trimmed = String(raw ?? '').trim();
     if (editor.state.bible) {
-      if ((editor.state.bible.style ?? '') === trimmed) return;
-      editor.state.bible.style = trimmed;
+      const existingValid = trimmed
+        ? (typeof editor.state.bible.style === 'object' && editor.state.bible.style !== null && editor.state.bible.style.look === trimmed)
+        : !('style' in editor.state.bible);
+      if (existingValid) return;
+      writeBibleStyle(editor.state.bible, trimmed);
       this._appliedVisualStyle = trimmed;
       editor.commit(false);
       return;
@@ -610,7 +667,7 @@ export class Studio {
   openProjectSettings() {
     if (!this.host) return;
     this.refreshProjectActions();
-    const currentStyle = this.host.editor?.state?.bible?.style ?? '';
+    const currentStyle = readBibleStyle(this.host.editor?.state?.bible);
     this._appliedVisualStyle = currentStyle;
     this.visualStyleCombo.setValue(currentStyle);
     this.projectDialog.showModal();
@@ -639,6 +696,8 @@ export class Studio {
     for (const [k, pane] of Object.entries(this.drawerPanes)) pane.hidden = k !== railKey;
     if (railKey === 'story') this.refreshNativeStory({checkpoints: false});
     if (railKey === 'media') this.refreshMediaDrawer();
+    if (railKey === 'audio') this.refreshAudioDrawer();
+    if (railKey === 'text') this.refreshTextDrawer();
     if (railKey === 'cast') {
       const prep = this.host?.editor.cast?.preparation;
       if (prep) {
@@ -720,9 +779,17 @@ export class Studio {
     if (pick?.takeFallback) this.refresh();
   }
 
-  showConflictBanner({onKeepSaved, onLoadWorkflow, message = 'Saved draft differs from workflow.'} = {}) {
+  showConflictBanner({
+    onKeepSaved,
+    onLoadWorkflow,
+    message = 'Saved draft differs from workflow.',
+    keepLabel = 'Keep saved draft',
+    loadLabel = 'Load from workflow',
+  } = {}) {
     this._conflictCallbacks = {onKeepSaved, onLoadWorkflow};
     setText(this.conflictText, message);
+    setText(this.keepSavedBtn, keepLabel);
+    setText(this.loadWorkflowBtn, loadLabel);
     this.conflictBanner.hidden = false;
   }
 
@@ -731,10 +798,16 @@ export class Studio {
     this.conflictBanner.hidden = true;
   }
 
-  showActivity({text = '', onStop = null} = {}) {
-    this._activityOverride = text ? {text, onStop} : null;
+  showActivity({text = '', onStop = null, actionLabel = '', onAction = null} = {}) {
+    this._activityOverride = text ? {text, onStop, actionLabel, onAction} : null;
     setText(this.writerMessage, text);
     this.activityStopBtn.hidden = !(text && typeof onStop === 'function');
+    if (text && actionLabel && typeof onAction === 'function') {
+      setText(this.activityActionBtn, actionLabel);
+      this.activityActionBtn.hidden = false;
+    } else {
+      this.activityActionBtn.hidden = true;
+    }
     this._syncActivityVisibility();
   }
 
@@ -742,11 +815,13 @@ export class Studio {
     this._activityOverride = null;
     setText(this.writerMessage, '');
     this.activityStopBtn.hidden = true;
+    this.activityActionBtn.hidden = true;
     this._syncActivityVisibility();
   }
 
   _syncActivityVisibility() {
-    const empty = !this.progressEl.textContent && !this.writerMessage.textContent && this.stopButton.hidden && this.activityStopBtn.hidden;
+    const empty = !this.progressEl.textContent && !this.writerMessage.textContent
+      && this.stopButton.hidden && this.activityStopBtn.hidden && this.activityActionBtn.hidden;
     this.activity.classList.toggle('h3cx-empty', empty);
   }
 
@@ -778,11 +853,26 @@ export class Studio {
         detail.onDone?.();
         this.showActivity({text: updatePremise ? `Clip ${num} and story premise updated.` : `Clip ${num} revised.`});
       } else if (action === 'ripple') {
-        this.showActivity({text: 'Updating downstream clips…', onStop});
-        await host.runStoryRipple?.(boxId, {
+        const includeProtected = Boolean(detail.includeProtected);
+        this.showActivity({
+          text: includeProtected ? 'Updating downstream clips (including protected)…' : 'Updating downstream clips…',
+          onStop,
+        });
+        const result = await host.runStoryRipple?.(boxId, {
+          includeProtected,
           onProgress: (v) => this.showActivity({text: v?.progress || 'Updating downstream clips…', onStop}),
         });
-        this.showActivity({text: 'Downstream clips updated.'});
+        const summary = this.storyDrawer.showRippleResult(result, {boxId});
+        const notes = Array.isArray(result?.notes) ? result.notes.filter((n) => typeof n === 'string' && n.trim()) : [];
+        const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
+        const activityText = notes.length ? `${summary} ${notes[0]}` : summary;
+        this.showActivity({
+          text: activityText,
+          ...(skipped.length ? {
+            actionLabel: 'Include protected clips',
+            onAction: () => this._handleClipStoryAction({action: 'ripple', boxId, index, includeProtected: true}),
+          } : {}),
+        });
       }
       this.refreshNativeStory({checkpoints: false});
     } catch (err) {
@@ -912,12 +1002,44 @@ export class Studio {
     this.projectSwitcherNote.hidden = !clean;
   }
 
+  syncSaveStatus(explicitStatus) {
+    const host = this.host;
+    const raw = String(explicitStatus ?? host?.saved?.statusText?.() ?? host?.savedBar?.textContent ?? '').trim();
+    const autosaveOn = typeof host?.isAutosaveEnabled === 'function'
+      ? host.isAutosaveEnabled() !== false
+      : !/autosave off/i.test(raw);
+    if (this.autosaveInput) this.autosaveInput.checked = autosaveOn;
+    let label = 'Saved · Checkpoints ▾';
+    let state = 'saved';
+    if (host?.saved?.hasConflict || /\b(?:conflict|differs)\b/i.test(raw)) {
+      label = 'Conflict · Checkpoints ▾';
+      state = 'warn';
+    } else if (/\bsaving\b/i.test(raw)) {
+      label = 'Saving… · Checkpoints ▾';
+      state = 'saving';
+    } else if (/\b(?:error|failed|could not|unable|cannot)\b/i.test(raw)) {
+      label = 'Save error · Checkpoints ▾';
+      state = 'error';
+    } else if (!autosaveOn || /autosave off/i.test(raw)) {
+      label = 'Autosave off · Checkpoints ▾';
+      state = 'off';
+    }
+    setText(this.savedPopoverBtn, label);
+    this.savedPopoverBtn.dataset.saveState = state;
+    this.savedPopoverBtn.title = raw
+      ? `${raw} — Save or restore lightweight JSON checkpoints`
+      : 'Save or restore lightweight JSON checkpoints';
+  }
+
   toggleSavedPopover(force) {
     const next = force !== undefined ? !!force : this.savedPopover.hidden;
     if (next) this.closeProjectPopover();
     this.savedPopover.hidden = !next;
     this.savedPopoverBtn.setAttribute('aria-expanded', String(next));
-    if (next) this.refreshCheckpoints();
+    if (next) {
+      this.syncSaveStatus();
+      this.refreshCheckpoints();
+    }
   }
 
   closeSavedPopover() {
@@ -1165,8 +1287,9 @@ export class Studio {
     this._cancelStageFramePick();
     this.setScreen();
     const editor = host.editor;
-    this._appliedVisualStyle = editor?.state?.bible?.style ?? '';
+    this._appliedVisualStyle = readBibleStyle(editor?.state?.bible);
     this.visualStyleCombo?.setValue(this._appliedVisualStyle);
+    this.syncSaveStatus();
     this.inspectorTarget = {kind: 'clip', box: editor?.box()?.id ?? null};
     editor?.attachBridgeTo?.('continuity');
     this._loadStorySettings(host);
@@ -1636,14 +1759,16 @@ export class Studio {
     this.refresh();
   }
 
-  setPage(page, {link = true} = {}) {
+  setPage(page, {link = true, expand} = {}) {
     if (page === 'project') { this.openProjectSettings(); return; }
     if (page === 'story' || page === 'cast' || page === 'audio' || page === 'text' || page === 'stills') {
-      this.openDrawer(page);
+      const keepExpanded = expand !== undefined ? !!expand : (this.activeDrawer === page && this.drawerExpanded);
+      this.openDrawer(page, {expand: keepExpanded});
       return;
     }
     if (page === 'assets' || page === 'pictures' || page === 'refmods' || page === 'references' || page === 'media') {
-      this.openDrawer('media');
+      const keepExpanded = expand !== undefined ? !!expand : (this.activeDrawer === 'media' && this.drawerExpanded);
+      this.openDrawer('media', {expand: keepExpanded});
       return;
     }
     this.setInspectorContext('clip', {box: this.host?.editor.box()?.id ?? null});
@@ -1691,7 +1816,10 @@ export class Studio {
     }
     const watch = host.watch();
     this.showStory(host);
+    this.syncSaveStatus();
     if (this.activeDrawer === 'media') this.refreshMediaDrawer();
+    if (this.activeDrawer === 'audio') this.refreshAudioDrawer();
+    if (this.activeDrawer === 'text') this.refreshTextDrawer();
     const title = host.title();
     setText(this.nameLabelEl, title);
     const seq = host.sequenceName?.() ?? '';
@@ -1724,6 +1852,113 @@ export class Studio {
         this.openDrawer('cast', {expand: true});
         host.editor.host.openReferencePreparation?.();
       },
+    });
+  }
+
+  _openDialogueCues() {
+    const editor = this.host?.editor;
+    if (!editor) return;
+    const clips = editor.audioLanes?.clips ?? [];
+    const slot = editor.audioLanes?.selected && clips.some((c) => c.slot === editor.audioLanes.selected)
+      ? editor.audioLanes.selected
+      : clips[0]?.slot ?? null;
+    if (slot) {
+      editor.audioLanes.selectAudio(slot);
+    } else {
+      this.setInspectorContext('audio', {slot: 'audio1'});
+    }
+    if (editor.dialogue?.root) {
+      editor.dialogue.root.hidden = false;
+      editor.dialogue.root.open = true;
+      editor.dialogue.root.scrollIntoView?.({block: 'nearest'});
+    }
+  }
+
+  _triggerWhisperImport() {
+    const editor = this.host?.editor;
+    if (!editor || editor.readOnly?.length) return;
+    const state = editor.state;
+    if (tracks.enabled(state) && !(state.tracks ?? []).some((t) => t.type === 'text')) {
+      editor.trackEditor?.addLane('text');
+      return;
+    }
+    editor.audioLanes?.textUpload?.click();
+  }
+
+  refreshAudioDrawer() {
+    const editor = this.host?.editor;
+    if (!editor) return;
+    const locked = Boolean(editor.readOnly?.length);
+    this.addAudioLaneBtn.disabled = locked;
+    const clips = editor.state?.audio_clips ?? [];
+    this.audioDrawerList.replaceChildren();
+    if (!clips.length) {
+      this.audioDrawerList.append(el('p', 'h3cx-note', 'No audio clips yet. Add an audio lane or drop an audio file onto the Timeline.'));
+      return;
+    }
+    const activeSlot = this.inspectorTarget.kind === 'audio' ? this.inspectorTarget.slot : null;
+    for (const clip of clips) {
+      const title = clip.title || clip.name || clip.file?.filename || 'Audio';
+      const item = el('button', 'h3m-drawer-item');
+      item.type = 'button';
+      item.dataset.audioSlot = clip.slot;
+      item.setAttribute('aria-pressed', String(activeSlot === clip.slot));
+      item.append(
+        el('span', 'h3m-drawer-item-title', `@${clip.slot} · ${title}`),
+        el('span', 'h3m-drawer-item-meta h3m-tabular', `${Number(clip.start || 0).toFixed(1)}s · ${Number(clip.duration || 0).toFixed(1)}s${clip.layer ? ` · ${clip.layer}` : ''}`),
+      );
+      item.addEventListener('click', (event) => {
+        event.preventDefault();
+        editor.audioLanes?.selectAudio(clip.slot);
+        this.refreshAudioDrawer();
+      });
+      this.audioDrawerList.append(item);
+    }
+  }
+
+  refreshTextDrawer() {
+    const editor = this.host?.editor;
+    if (!editor) return;
+    const state = editor.state ?? {};
+    const locked = Boolean(editor.readOnly?.length);
+    this.addTextLaneBtn.disabled = locked;
+    this.importWhisperBtn.disabled = locked;
+    const entries = [];
+    if (tracks.enabled(state)) {
+      const trackNames = new Map((state.tracks ?? []).map((t) => [t.id, t.name]));
+      for (const lane of state.text_lanes ?? []) {
+        const label = trackNames.get(lane.track) || lane.track;
+        for (const cue of lane.attachment?.cues ?? []) {
+          entries.push({track: lane.track, trackName: label, cue});
+        }
+      }
+    } else if (state.timed_text?.cues?.length) {
+      for (const cue of state.timed_text.cues) {
+        entries.push({track: null, trackName: '', cue});
+      }
+    }
+    this.textDrawerList.replaceChildren();
+    if (!entries.length) {
+      this.textDrawerList.append(el('p', 'h3cx-note', 'No timed text cues yet. Import a Whisper JSON transcript to add timed captions.'));
+      return;
+    }
+    entries.forEach(({track, trackName, cue}, idx) => {
+      const item = el('button', 'h3m-drawer-item');
+      item.type = 'button';
+      item.dataset.textCue = String(idx);
+      const start = Number(cue.start || 0).toFixed(2);
+      const end = Number(cue.end || 0).toFixed(2);
+      item.append(
+        el('span', 'h3m-drawer-item-title', String(cue.text || '(empty cue)')),
+        el('span', 'h3m-drawer-item-meta h3m-tabular', `${start}–${end}s${trackName ? ` · ${trackName}` : ''}`),
+      );
+      item.addEventListener('click', (event) => {
+        event.preventDefault();
+        if (track && editor.audioLanes) editor.audioLanes.selectedTextTrack = track;
+        editor.audioLanes?.renderText();
+        editor.audioLanes?.selectText();
+      });
+      this.textDrawerList.append(item);
     });
   }
 
@@ -2141,6 +2376,7 @@ export class Studio {
       else node.removeAttribute('href');
     }
     if (this.takeDownload) {
+      this.takeDownload.hidden = view === 'full' || !takeUrl;
       if (takeUrl) this.takeDownload.download = take.filename;
       else this.takeDownload.removeAttribute('download');
     }

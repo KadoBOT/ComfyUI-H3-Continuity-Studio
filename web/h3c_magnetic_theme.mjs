@@ -334,6 +334,17 @@ const CSS = `
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
 }
 .h3m-saved-popover .h3cx-note { color: var(--h3m-ink-muted); font-size: 0.75rem; }
+.h3m-autosave-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--h3m-ink);
+  cursor: pointer;
+}
+.h3m-autosave-row input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
+.h3cx-studio .h3ct-button.h3m-saved-trigger[data-save-state="warn"] { color: #F0C674; }
+.h3cx-studio .h3ct-button.h3m-saved-trigger[data-save-state="error"] { color: #F6A29F; }
 
 /* Conditional strips: Activity, Read-only, Non-blocking Conflict Banner */
 .h3cx-activity {
@@ -454,6 +465,52 @@ const CSS = `
 .h3m-drawer:not(.is-expanded) .h3cr-workspace {
   grid-template-columns: minmax(0, 1fr);
 }
+.h3m-drawer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.h3m-drawer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.h3m-drawer-item {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--h3m-hairline);
+  border-radius: 8px;
+  background: var(--h3m-canvas);
+  color: var(--h3m-ink);
+  font: 0.8125rem/1.35 var(--h3m-font);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms var(--h3m-ease), border-color 120ms var(--h3m-ease);
+}
+.h3m-drawer-item:hover { background: var(--h3m-elevated); border-color: var(--h3m-hairline-strong); }
+.h3m-drawer-item[aria-pressed="true"] { background: var(--h3m-signal-soft); border-color: var(--h3m-signal); }
+.h3m-drawer-item-title {
+  width: 100%;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--h3m-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.h3m-drawer-item-meta {
+  font-size: 0.75rem;
+  color: var(--h3m-ink-muted);
+}
+.h3m-drawer-item[aria-pressed="true"] .h3m-drawer-item-meta { color: var(--h3m-signal-tint); }
 
 /* Dominant Stage */
 .h3cx-center {

@@ -1,4 +1,4 @@
-import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=9773fd8680c8';
+import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=03a62144f9ba';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=96adbc29f06d';
@@ -12,9 +12,9 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=bdde8e5ede9f';
+import { studio } from './h3c_studio.mjs?v=1603ea6c43a9';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a62915614ca';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=0de5e2aec2bc';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=6cb837d909e2';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=a18bca991459';
 import { pictureRefs } from './h3c_pictures.mjs?v=15ca840bbf11';
@@ -24,15 +24,30 @@ import {boundarySnapshot} from './h3c_frame_images.mjs?v=4ddfbbb40489';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=9ea1bfd9b6b5';
 import { TakesClient } from './h3c_takes.mjs?v=df02020bb637';
 import {ProjectSession, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=a3b5f0d772f7';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=7630c72b8749';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=943010b9fd43';
 
-const AUTOSAVE_SETTING = 'H3C.Autosave';
+const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
+const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
 const AUTOSAVE_OFF = 'Autosave off';
 const AUTOSAVE_IDLE_MS = 1200;
 
 function autosaveEnabled(comfyApp) {
-  return comfyApp?.ui?.settings?.getSettingValue?.(AUTOSAVE_SETTING) !== false;
+  const settings = comfyApp?.ui?.settings;
+  const current = settings?.getSettingValue?.(AUTOSAVE_SETTING);
+  if (current !== undefined) return current !== false;
+  const legacy = settings?.getSettingValue?.(LEGACY_AUTOSAVE_SETTING);
+  if (legacy !== undefined) return legacy !== false;
+  return true;
+}
+
+function setAutosaveSetting(comfyApp, enabled) {
+  const next = Boolean(enabled);
+  const settings = comfyApp?.ui?.settings;
+  if (typeof settings?.setSettingValue === 'function') {
+    Promise.resolve(settings.setSettingValue(AUTOSAVE_SETTING, next)).catch(() => {});
+  }
+  return next;
 }
 
 function timelineControl(node, name) {
@@ -200,6 +215,7 @@ export class TimelineHost {
       onStatus: (status) => { this._projectStatus?.(status); },
     });
     this.storyJob = null;
+    this.checkJob = null;
     this.storyAbort = null;
     this.storyProgress = '';
     this.history = new TimelineHistory({
@@ -280,6 +296,7 @@ export class TimelineHost {
       changed: () => this.changed(),
       loaded: () => this.history.capture(true),
       story: () => this.story(),
+      storyBusy: () => Boolean(this.storyJob || this.checkJob),
       bible: async (body) => (await api.fetchApi(BIBLE_URL, {method: 'POST',
         headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).json(),
       storyPlan: () => null,
@@ -290,6 +307,7 @@ export class TimelineHost {
         throw new Error('Use Studio Story (Outline / Expand / Update downstream) to edit beats and clip prompts.');
       },
       check: async (boxes) => this.runCheck(boxes),
+      runStoryCheck: async (boxes, onProgress) => this.runCheck(boxes, onProgress),
       rendered: () => this.showProgress(),
       switchProject: (projectId) => this.switchProject(projectId),
       createNewProject: (title) => this.createNewProject(title),
@@ -389,6 +407,24 @@ export class TimelineHost {
     return this.saved.bar;
   }
 
+  isAutosaveEnabled() {
+    return this._autosaveOverride !== undefined ? this._autosaveOverride : autosaveEnabled(app);
+  }
+
+  setAutosave(enabled) {
+    const next = setAutosaveSetting(app, enabled);
+    this._autosaveOverride = next;
+    this.onAutosaveChanged(next);
+    return next;
+  }
+
+  onAutosaveChanged(enabled) {
+    this._autosaveOverride = Boolean(enabled);
+    this.saved?.onAutosaveChanged?.(this._autosaveOverride);
+    const shown = studio();
+    if (shown.host === this) shown.syncSaveStatus?.();
+  }
+
   watch() {
     return watch;
   }
@@ -434,7 +470,12 @@ export class TimelineHost {
     choices.hidden = true;
     bar.append(label, choices);
     container.append(bar);
-    this._projectStatus = (status) => { setText(label, status); };
+    const updateLabel = (status) => {
+      setText(label, status);
+      const shown = studio();
+      if (shown.host === this) shown.syncSaveStatus?.(status);
+    };
+    this._projectStatus = (status) => { updateLabel(status); };
 
     let mismatchProject = null;
     let loadToken = 0;
@@ -448,7 +489,7 @@ export class TimelineHost {
       mismatchProject = null;
       dirty = false;
       choices.hidden = true;
-      setText(label, 'Saved');
+      updateLabel('Saved');
     };
     const loadBtn = document.createElement('button');
     loadBtn.type = 'button';
@@ -462,7 +503,7 @@ export class TimelineHost {
           this.node.properties.h3c_project_revision = res.revision;
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
-      }).catch((err) => setText(label, err.message));
+      }).catch((err) => updateLabel(err.message));
     };
     choices.append(keepBtn, loadBtn);
 
@@ -492,7 +533,7 @@ export class TimelineHost {
           const check = this.projectStore.checkMismatch(this.widget.value, revNow, loaded?.project);
           if (check.mismatch && loaded?.project) {
             mismatchProject = loaded.project;
-            setText(label, 'Saved draft differs from workflow');
+            updateLabel('Saved draft differs from workflow');
             choices.hidden = false;
             notifyStudioConflict();
           } else {
@@ -500,12 +541,12 @@ export class TimelineHost {
               this.node.properties ??= {};
               this.node.properties.h3c_project_revision = loaded.project.revision;
             }
-            setText(label, 'Saved');
+            updateLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
           }
         } catch {
           if (this.removed || token !== loadToken) return;
           // First time this project_id is opened: not yet persisted on disk.
-          setText(label, '');
+          updateLabel(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
         }
       })();
     };
@@ -527,7 +568,7 @@ export class TimelineHost {
       const res = await this.projectStore.saveNow(this.projectPayload());
       if (res?.conflict && res.project) {
         mismatchProject = res.project;
-        setText(label, 'Saved draft differs from workflow');
+        updateLabel('Saved draft differs from workflow');
         choices.hidden = false;
         notifyStudioConflict();
         if (throwOnConflict) throw new Error('Resolve the saved draft conflict before switching stories.');
@@ -539,7 +580,7 @@ export class TimelineHost {
     };
 
     const onBlur = () => {
-      if (!autosaveEnabled(app) || this.removed || mismatchProject) return;
+      if (!this.isAutosaveEnabled() || this.removed || mismatchProject) return;
       if (this.projectStore._pendingPayload) saveNow().catch(() => {});
     };
     document.addEventListener('focusout', onBlur, true);
@@ -558,11 +599,21 @@ export class TimelineHost {
       },
       statusText: () => label.textContent,
       syncConflictBanner: () => notifyStudioConflict(),
+      onAutosaveChanged: (enabled) => {
+        if (mismatchProject) return;
+        if (!enabled) {
+          updateLabel(AUTOSAVE_OFF);
+        } else if (handle.isDirty) {
+          handle.changed();
+        } else {
+          updateLabel('Saved');
+        }
+      },
       clearConflict: () => {
         mismatchProject = null;
         dirty = false;
         choices.hidden = true;
-        setText(label, 'Saved');
+        updateLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
         const shown = studio();
         if (shown.host === this) shown.hideConflictBanner();
       },
@@ -573,7 +624,7 @@ export class TimelineHost {
       changed: () => {
         if (this.removed) return;
         dirty = true;
-        if (!autosaveEnabled(app)) { setText(label, AUTOSAVE_OFF); return; }
+        if (!this.isAutosaveEnabled()) { updateLabel(AUTOSAVE_OFF); return; }
         if (mismatchProject) return;
         const pidNow = this.ensureProjectId();
         if (this.projectStore.projectId !== pidNow) {
@@ -583,7 +634,7 @@ export class TimelineHost {
         this.projectStore.scheduleSave(this.projectPayload()).then((res) => {
           if (res?.conflict && res.project) {
             mismatchProject = res.project;
-            setText(label, 'Saved draft differs from workflow');
+            updateLabel('Saved draft differs from workflow');
             choices.hidden = false;
             notifyStudioConflict();
           } else if (typeof res?.revision === 'number') {
@@ -888,20 +939,47 @@ export class TimelineHost {
   }
 
   async runCheck(boxes = null, onProgress = null) {
+    if (this.checkJob) throw new Error('A continuity check is already running.');
     await this.saved.flush();
     const { snapshot, timelineId } = await this.captureSnapshotForStory();
     snapshot[timelineId].inputs.timeline = serialize(parseState(this.widget.value));
-    const started = await this.stillRequest('/h3c/story/check', {
-      prompt: snapshot,
-      timeline_id: timelineId,
-      boxes,
-      sequence: this.sequenceName(),
-    });
-    if (!started?.ok || !started.job) throw new Error(started?.error ?? 'Could not start continuity check.');
-    const view = await this.storyClient.pollJob(started.job, onProgress);
-    await this.refresh();
-    if (view?.state !== 'done') throw new Error(view?.error || view?.progress || 'Continuity check failed.');
-    return view.result;
+    this.checkJob = { id: null, starting: true };
+    const report = (view) => {
+      if (typeof onProgress === 'function') {
+        onProgress(view);
+      } else {
+        const shown = studio();
+        if (shown.host === this && !shown.root.hidden) {
+          shown.showActivity({text: view?.progress || 'Checking clip continuity…'});
+        }
+      }
+    };
+    try {
+      const started = await this.stillRequest('/h3c/story/check', {
+        prompt: snapshot,
+        timeline_id: timelineId,
+        boxes,
+        sequence: this.sequenceName(),
+      });
+      if (!started?.ok || !started.job) throw new Error(started?.error ?? 'Could not start continuity check.');
+      this.checkJob = { id: started.job };
+      const view = await this.storyClient.pollJob(started.job, report);
+      await this.refresh();
+      if (view?.state !== 'done') throw new Error(view?.error || view?.progress || 'Continuity check failed.');
+      if (typeof onProgress !== 'function') {
+        const shown = studio();
+        if (shown.host === this && !shown.root.hidden) shown.hideActivity();
+      }
+      return view.result;
+    } finally {
+      this.checkJob = null;
+      this.editor?.checks?.render();
+      this.showProgress();
+    }
+  }
+
+  runStoryCheck(boxes = null, onProgress = null) {
+    return this.runCheck(boxes, onProgress);
   }
 
   // Clearing the queue first means the next pending run can't start between the two calls.
@@ -1680,6 +1758,37 @@ export class TimelineHost {
     bar.append(label, choices); this.face.root.append(bar);
     const key = `${node.graph?.id ?? ''}/${node.id}/${metadata.id}`;
     if (!projectSessions.has(key)) projectSessions.set(key, {});
+    let hasConflict = false;
+    let conflictMsg = '';
+    const resolveManaged = (loadProjectEdits) => project.resolve(loadProjectEdits).catch((error) => {
+      updateManagedStatus(error.message, hasConflict);
+    });
+    const notifyManagedConflict = () => {
+      const shown = studio();
+      if (shown.host !== this || shown.root.hidden) return;
+      if (hasConflict) {
+        shown.showConflictBanner({
+          message: conflictMsg || 'Attached project changed on the server.',
+          keepLabel: 'Load project edits',
+          loadLabel: 'Keep my edits',
+          onKeepSaved: () => resolveManaged(true),
+          onLoadWorkflow: () => resolveManaged(false),
+        });
+      } else {
+        shown.hideConflictBanner();
+      }
+    };
+    const updateManagedStatus = (message, conflict = false) => {
+      hasConflict = Boolean(conflict);
+      conflictMsg = hasConflict ? (message || 'Attached project changed on the server.') : '';
+      setText(label, message);
+      choices.hidden = !hasConflict;
+      const shown = studio();
+      if (shown.host === this) {
+        shown.syncSaveStatus?.(message);
+        if (!shown.root.hidden) notifyManagedConflict();
+      }
+    };
     const project = this.project = new ProjectSession({metadata, session: projectSessions.get(key),
       read: () => ({timeline: this.widget.value, settings: this.requestBody().settings,
         assets: node.properties.h3c_asset_bindings ?? []}),
@@ -1691,7 +1800,7 @@ export class TimelineHost {
         node.properties.h3c_asset_bindings = structuredClone(value.assets ?? []);
         this.editor.load(); node.setDirtyCanvas?.(true, true);
       },
-      status: (message, conflict = false) => {setText(label, message); choices.hidden = !conflict;},
+      status: (message, conflict = false) => { updateManagedStatus(message, conflict); },
       request: async (path, options = {}) => {
         if (options.method === 'PUT') await this.registerProjectFiles(options.body);
         const response = await api.fetchApi(path, {...options,
@@ -1705,18 +1814,18 @@ export class TimelineHost {
     this.editor.host.projectAttached = true;
     for (const [text, saved] of [['Load project edits', true], ['Keep my edits', false]]) {
       const button = document.createElement('button'); button.textContent = text;
-      button.onclick = () => project.resolve(saved).catch(error => {label.textContent = error.message;}); choices.append(button);
+      button.onclick = () => resolveManaged(saved); choices.append(button);
     }
     choices.hidden = true;
-    const ready = project.load({preserveLocal}); ready.catch(error => {label.textContent = error.message;});
+    const ready = project.load({preserveLocal}); ready.catch(error => { updateManagedStatus(error.message, hasConflict); });
     let timer, dirty = false;
     // Saves after a pause in editing, or when focus leaves the field the edit was made in.
     const save = () => {
       dirty = false;
-      if (autosaveEnabled(app)) project.save().catch(() => {});
+      if (this.isAutosaveEnabled()) project.save().catch(() => {});
     };
     const later = () => {
-      if (!autosaveEnabled(app)) return;
+      if (!this.isAutosaveEnabled()) return;
       save();
     };
     const leave = () => {
@@ -1725,11 +1834,26 @@ export class TimelineHost {
     };
     document.addEventListener('focusout', leave, true);
     this.saved = {bar, ready,
+      get hasConflict() { return hasConflict; },
+      get isDirty() { return dirty; },
+      statusText: () => label.textContent,
+      syncConflictBanner: () => notifyManagedConflict(),
+      onAutosaveChanged: (enabled) => {
+        if (hasConflict) return;
+        if (!enabled) {
+          clearTimeout(timer);
+          updateManagedStatus(AUTOSAVE_OFF, false);
+        } else if (dirty) {
+          save();
+        } else {
+          updateManagedStatus('Saved', false);
+        }
+      },
       flush: async () => {await ready; await project.save();},
       changed: () => {
         clearTimeout(timer);
-        if(!autosaveEnabled(app)){setText(label,AUTOSAVE_OFF);return;}
         dirty = true;
+        if (!this.isAutosaveEnabled()) { updateManagedStatus(AUTOSAVE_OFF, false); return; }
         timer = setTimeout(later, AUTOSAVE_IDLE_MS);
       },
       destroy: () => {clearTimeout(timer); document.removeEventListener('focusout', leave, true); project.destroy(); bar.remove();}};
@@ -1822,6 +1946,16 @@ app.registerExtension({
     type: 'number',
     attrs: {min: 0, max: 100, step: 1},
     defaultValue: DEFAULT_AHEAD,
+  }, {
+    id: AUTOSAVE_SETTING,
+    category: ['H3 Continuity', 'Timeline', 'Autosave'],
+    name: 'Autosave Timeline edits',
+    tooltip: 'Automatically save Timeline edits to disk (or the attached Managed API project) after a short pause.',
+    type: 'boolean',
+    defaultValue: true,
+    onChange: (value) => {
+      for (const host of mounted) host.onAutosaveChanged?.(value !== false);
+    },
   }],
   setup() {
     const graphToPrompt = app.graphToPrompt;

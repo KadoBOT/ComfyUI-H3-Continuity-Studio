@@ -133,30 +133,94 @@ export function cuesFromTranscript(data, clip, existing) {
   return {cues, skipped};
 }
 
-// {cues, skipped}: the dialogue Story planned for each box, mapped from the box's generation clock (its carried
-// frames first) through `clip`'s placement onto the recording. Planned timing still needs checking; lines that don't
-// lie wholly inside the placed window are skipped.
+const DIALOGUE_TAG = /<d>([\s\S]*?)<\/d>/gi;
+const LANG_PREFIX = /^\[([^\]\r\n]+)\]\s*/;
+const SPEAKER_BEFORE = /([^\n.:;!?]{1,48}?)(?:\s*\(S\d+[^)]*\))?(?:,\s*[^:,]{1,40},)?\s+(?:says(?:\s+in\s+an\s+off-screen\s+voiceover)?|sings|whispers|shouts|asks|replies|calls)\s*:\s*$/i;
+
+// Extract spoken <d>[Lang] ...</d> and <d>...</d> lines directly from a box prompt.
+export function promptDialogueLines(prompt) {
+  if (typeof prompt !== 'string' || !/<d>/i.test(prompt)) return [];
+  const lines = [];
+  for (const match of prompt.matchAll(DIALOGUE_TAG)) {
+    let raw = String(match[1] ?? '').trim();
+    let language = '';
+    const langMatch = LANG_PREFIX.exec(raw);
+    if (langMatch) {
+      language = langMatch[1].trim();
+      raw = raw.slice(langMatch[0].length).trim();
+    }
+    if (!raw || CONTROL.test(raw)) continue;
+    const before = prompt.slice(Math.max(0, match.index - 160), match.index);
+    const clause = before.split(/\r?\n/).at(-1) ?? '';
+    const voiceover = /\b(?:voiceover|off[- ]screen)\b/i.test(clause);
+    const sp = SPEAKER_BEFORE.exec(clause);
+    let speaker = sp ? sp[1].replace(/^\[Shot\s+\d+\]\s*/i, '').trim() : '';
+    if (speaker.length > 40 || /^(?:he|she|they|someone|a voice|the voice)$/i.test(speaker)) speaker = '';
+    lines.push({text: raw, language, speaker, portrayal: voiceover ? 'voiceover' : 'on_screen'});
+  }
+  return lines;
+}
+
+export function hasStoryDialogue(state) {
+  return (state?.boxes ?? []).some((box) =>
+    box.source?.reply?.shots?.some((shot) => shot.dialogue?.length)
+    || promptDialogueLines(box.prompt).length > 0,
+  );
+}
+
+// {cues, skipped}: the dialogue Story planned for each box (legacy source.reply.shots or <d> tags in box.prompt),
+// mapped onto the recording through `clip`'s placement. Planned timing still needs checking; lines that don't lie
+// wholly inside the placed window are skipped.
 export function cuesFromStory(state, clip, existing, context) {
   const next = freeIds(existing), cues = [];
   const windows=coalesceWindows(resolveWindows(clip,model.audioBoxSpans(state)));
   const names = new Map((state.bible?.entities ?? []).map((entity) => [entity.id, entity.name]));
   let skipped = 0, start = 0;
   state.boxes.forEach((box, index) => {
-    const planned = box.source?.frame?.carried;
-    const carried = Number.isFinite(planned) ? planned : model.isFresh(state, index) ? 0 : context;
-    const origin = (start - carried) / model.FPS;
-    for (const shot of box.source?.reply?.shots ?? []) {
-      for (const line of shot.dialogue ?? []) {
-        const first = origin + line.start_ms / 1000, last = origin + line.end_ms / 1000;
-        const text = String(line.text ?? '').trim();
-        const window=windows.find(w=>first>=w.start-EPSILON && last<=w.start+w.duration+EPSILON);
-        if (!text || !(last > first) || !window
-          || CONTROL.test(text)) { skipped += 1; continue; }
-        const offset = window.source_start-window.start;
-        cues.push({id: next(), recording: recording(clip), start: Math.max(0, first + offset), end: last + offset, text,
-          speaker: String(line.speaker ?? '').trim() || names.get(line.subject) || line.subject || '',
-          ...(typeof line.language === 'string' && line.language ? {language: line.language} : {}),
-          portrayal: line.voiceover ? 'voiceover' : 'on_screen', origin: 'story'});
+    const legacyShots = box.source?.reply?.shots ?? [];
+    const hasLegacy = legacyShots.some((shot) => shot.dialogue?.length);
+    if (hasLegacy) {
+      const planned = box.source?.frame?.carried;
+      const carried = Number.isFinite(planned) ? planned : model.isFresh(state, index) ? 0 : context;
+      const origin = (start - carried) / model.FPS;
+      for (const shot of legacyShots) {
+        for (const line of shot.dialogue ?? []) {
+          const first = origin + line.start_ms / 1000, last = origin + line.end_ms / 1000;
+          const text = String(line.text ?? '').trim();
+          const window=windows.find(w=>first>=w.start-EPSILON && last<=w.start+w.duration+EPSILON);
+          if (!text || !(last > first) || !window
+            || CONTROL.test(text)) { skipped += 1; continue; }
+          const offset = window.source_start-window.start;
+          cues.push({id: next(), recording: recording(clip), start: Math.max(0, first + offset), end: last + offset, text,
+            speaker: String(line.speaker ?? '').trim() || names.get(line.subject) || line.subject || '',
+            ...(typeof line.language === 'string' && line.language ? {language: line.language} : {}),
+            portrayal: line.voiceover ? 'voiceover' : 'on_screen', origin: 'story'});
+        }
+      }
+    } else {
+      const promptLines = promptDialogueLines(box.prompt);
+      if (promptLines.length) {
+        const boxStart = start / model.FPS;
+        const boxDur = (box.frames || 0) / model.FPS;
+        const slice = boxDur / promptLines.length;
+        promptLines.forEach((line, i) => {
+          const first = boxStart + i * slice;
+          const last = boxStart + (i + 1) * slice;
+          const window = windows.find((w) => first >= w.start - EPSILON && last <= w.start + w.duration + EPSILON);
+          if (!(last > first) || !window) { skipped += 1; return; }
+          const offset = window.source_start - window.start;
+          cues.push({
+            id: next(),
+            recording: recording(clip),
+            start: Math.max(0, first + offset),
+            end: last + offset,
+            text: line.text,
+            speaker: line.speaker,
+            ...(line.language ? {language: line.language} : {}),
+            portrayal: line.portrayal,
+            origin: 'story',
+          });
+        });
       }
     }
     start += box.frames;
@@ -464,7 +528,7 @@ export class DialoguePanel {
     setText(this.summary, `Dialogue cues${cues.length ? ` · ${cues.length}${this.editor.stale ? '' : `, ${checked} checked`}` : ''}`);
     this.root.hidden = !clips.length && !cues.length;
     const signature = JSON.stringify([state.dialogue, clips.map((clip) => [clip.slot, clip.file, clip.locked, clip.box_windows]),
-      state.boxes.map(box=>[box.id,box.frames]),
+      state.boxes.map(box=>[box.id,box.frames,promptDialogueLines(box.prompt).length]),
       this.editor.stale ? null : this.editor.status?.dialogue]);
     const typing = this.root.contains(document.activeElement) && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
     if (!force && (this.signature === signature || typing)) return;
@@ -478,7 +542,7 @@ export class DialoguePanel {
     if (clips.some((clip) => clip.slot === chosen)) this.slotSelect.value = chosen;
     const clip = this.clip();
     for (const node of [this.importButton, this.storyButton]) node.disabled = !clip;
-    this.storyButton.hidden = !state.boxes.some((box) => box.source?.reply?.shots?.some((shot) => shot.dialogue?.length));
+    this.storyButton.hidden = !hasStoryDialogue(state);
     this.lockButton.hidden = !clip || clip.locked === true;
     if (!clip) this.message.textContent = 'Upload a recording to an audio lane to add its cues.';
     for (const combo of this._combos) combo.destroy();

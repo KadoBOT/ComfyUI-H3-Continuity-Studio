@@ -233,7 +233,7 @@ export class ReferencePreparationPanel {
   destroy() {this.asked++;}
   async open(keys=[]) {
     this.highlight=new Set(keys);this.root.open=true;await this.refresh();
-    this.root.dispatchEvent(new CustomEvent('h3c-show-page',{bubbles:true,detail:{page:'cast'}}));
+    this.root.dispatchEvent(new CustomEvent('h3c-show-page',{bubbles:true,detail:{page:'cast',expand:true}}));
     this.root.scrollIntoView?.({block:'nearest'});
   }
   async refresh() {

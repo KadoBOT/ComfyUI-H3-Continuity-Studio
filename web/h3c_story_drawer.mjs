@@ -38,6 +38,11 @@ const CSS = `
 .h3sd-idea-thumb button { position: absolute; top: 2px; right: 2px; display: inline-flex; align-items: center; justify-content: center; min-height: 20px; padding: 2px; font-size: 0.7rem; }
 .h3sd-check-row { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--h3m-ink-muted, #9595A3); }
 .h3sd-check-row input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
+.h3sd-key-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.h3sd-key-meta .h3cx-note { margin: 0; }
+.h3sd-ripple-notes { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; background: var(--h3m-canvas, #151518); }
+.h3sd-ripple-notes .h3cx-note { margin: 0; }
+.h3sd-ripple-notes button { align-self: flex-start; }
 `;
 
 function injectStyle() {
@@ -75,6 +80,9 @@ export class StoryDrawer {
     this._state = null;
     this._templateHost = null;
     this._backend = 'comfy_node';
+    this._savedHosts = [];
+    this._settingsHost = null;
+    this._settingsHasKey = false;
 
     this.briefCol = el('div', 'h3sd-col');
     this.outlineCol = el('div', 'h3sd-col');
@@ -130,10 +138,16 @@ export class StoryDrawer {
     this.apiFields = el('div', 'h3sd-col');
     this.urlInput = Object.assign(el('input'), {type: 'text', placeholder: 'http://localhost:1234/v1'});
     this.urlInput.setAttribute('aria-label', 'API URL');
+    this.urlInput.addEventListener('input', () => this._syncKeyStatus());
     this.modelInput = Object.assign(el('input'), {type: 'text', placeholder: 'Model ID'});
     this.modelInput.setAttribute('aria-label', 'API model');
     this.keyInput = Object.assign(el('input'), {type: 'password', placeholder: 'API key (saved by host)'});
     this.keyInput.setAttribute('aria-label', 'API key');
+    this.keyStatus = el('p', 'h3cx-note', 'No API key saved');
+    this.forgetKeyBtn = btn('Forget key', 'Remove the saved API key for this host', () => this._forgetApiKey());
+    this.forgetKeyBtn.hidden = true;
+    const keyMeta = el('div', 'h3sd-key-meta');
+    keyMeta.append(this.keyStatus, this.forgetKeyBtn);
     this.picturesInput = this.sendPicturesInput = Object.assign(el('input'), {type: 'checkbox'});
     this.thinkingInput = Object.assign(el('input'), {type: 'checkbox'});
     const picCheck = el('label', 'h3sd-check-row');
@@ -141,13 +155,15 @@ export class StoryDrawer {
     const thinkCheck = el('label', 'h3sd-check-row');
     thinkCheck.append(this.thinkingInput, el('span', null, 'Thinking'));
     this.saveAiBtn = btn('Save AI settings', 'Save Studio AI backend settings', () => this._saveAiSettings());
+    const apiOptionsRow = el('div', 'h3sd-actions');
+    apiOptionsRow.append(picCheck, thinkCheck);
     this.apiFields.append(
       this._wrap('API URL', this.urlInput),
       this._wrap('Model', this.modelInput),
       this._wrap('API key', this.keyInput),
-      el('div', 'h3sd-actions'),
+      keyMeta,
+      apiOptionsRow,
     );
-    this.apiFields.children[3].append(picCheck, thinkCheck);
 
     // Outline controls & rows
     this.secondsInput = Object.assign(el('input', 'h3ct-number'), {type: 'number', min: '0', step: '5', value: '0', placeholder: 'Auto s'});
@@ -158,6 +174,8 @@ export class StoryDrawer {
     this.cancelBtn = btn('Cancel', 'Cancel running story job', () => this._ctx.host?.cancelStoryJob?.());
     this.cancelBtn.hidden = true;
     this.outlineList = el('div', 'h3sd-outline-list');
+    this.rippleNotesEl = el('div', 'h3sd-ripple-notes');
+    this.rippleNotesEl.hidden = true;
 
     // Continuity notes & check
     this.notesInput = el('textarea');
@@ -192,7 +210,7 @@ export class StoryDrawer {
     );
     const outlineActions = el('div', 'h3sd-actions');
     outlineActions.append(this.outlineBtn, this.secondsInput, this.rippleBtn, this.cancelBtn);
-    const outlineSection = section('Outline & beats', outlineActions, this.statusEl, this.outlineList);
+    const outlineSection = section('Outline & beats', outlineActions, this.statusEl, this.rippleNotesEl, this.outlineList);
     const continuitySection = section('Continuity notes', this.notesInput, this.checkBtn);
 
     this.briefCol.append(briefSection, ideaSection, aiSection);
@@ -238,6 +256,37 @@ export class StoryDrawer {
     this.apiFields.hidden = this._backend !== 'http';
   }
 
+  _hostFromUrl(rawUrl) {
+    const cleaned = String(rawUrl ?? '').trim();
+    if (!cleaned) return '';
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      return parsed.host.toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+
+  _syncKeyStatus() {
+    const typedHost = this._hostFromUrl(this.urlInput.value);
+    const activeHost = typedHost || this._settingsHost || '';
+    const hasKey = Boolean(
+      (activeHost && this._savedHosts.includes(activeHost))
+      || (this._settingsHasKey && (!typedHost || typedHost === this._settingsHost)),
+    );
+    if (hasKey && activeHost) {
+      setText(this.keyStatus, `Key saved for ${activeHost}`);
+    } else if (hasKey) {
+      setText(this.keyStatus, 'API key saved');
+    } else if (this._savedHosts.length) {
+      setText(this.keyStatus, `No API key saved for this host (saved: ${this._savedHosts.join(', ')})`);
+    } else {
+      setText(this.keyStatus, 'No API key saved');
+    }
+    this.forgetKeyBtn.hidden = !hasKey;
+  }
+
   applySettings(res) {
     if (!res?.settings) return;
     const s = res.settings;
@@ -251,6 +300,10 @@ export class StoryDrawer {
     this.thinkingInput.checked = thinking === true || (
       typeof thinking === 'string' && !['', 'off', 'none', 'false'].includes(thinking.trim().toLowerCase())
     );
+    this._savedHosts = Array.isArray(res.hosts) ? [...res.hosts] : [];
+    this._settingsHost = typeof res.host === 'string' && res.host ? res.host : this._hostFromUrl(s.base_url);
+    this._settingsHasKey = Boolean(res.has_key);
+    this._syncKeyStatus();
     setText(this.backendNote, `Active backend: ${this._backend === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`);
     this._syncBackendUI();
   }
@@ -271,11 +324,21 @@ export class StoryDrawer {
     this._ctx.commit?.(false);
   }
 
+  async _refreshAiSettings() {
+    const host = this._ctx.host;
+    if (!host?.storyClient?.loadSettings) return;
+    const refreshed = await host.storyClient.loadSettings({
+      project_id: host.projectStore?.projectId || undefined,
+      timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
+    });
+    if (refreshed?.settings) this.applySettings(refreshed);
+  }
+
   async _saveAiSettings() {
     const client = this._ctx.host?.storyClient;
     if (!client) return;
     try {
-      await client.saveSettings({
+      const saved = await client.saveSettings({
         preferred_backend: this._backend,
         base_url: this.urlInput.value.trim(),
         model: this.modelInput.value.trim(),
@@ -283,10 +346,43 @@ export class StoryDrawer {
         thinking: this.thinkingInput.checked ? 'on' : 'off',
       });
       if (this.keyInput.value.trim() && this.urlInput.value.trim()) {
-        await client.saveApiKey?.(this.urlInput.value.trim(), this.keyInput.value.trim());
+        const keyRes = await client.saveApiKey?.(this.urlInput.value.trim(), this.keyInput.value.trim());
         this.keyInput.value = '';
+        if (Array.isArray(keyRes?.hosts)) this._savedHosts = [...keyRes.hosts];
+      }
+      if (client.loadSettings) {
+        await this._refreshAiSettings().catch(() => {
+          if (saved?.settings) this.applySettings(saved);
+        });
+      } else if (saved?.settings) {
+        this.applySettings(saved);
+      } else {
+        this._syncKeyStatus();
       }
       setText(this.backendNote, 'AI settings saved.');
+    } catch (err) {
+      setText(this.backendNote, err.message);
+    }
+  }
+
+  async _forgetApiKey() {
+    const client = this._ctx.host?.storyClient;
+    if (!client?.saveApiKey) return;
+    const baseUrl = this.urlInput.value.trim() || (this._settingsHost ? `https://${this._settingsHost}` : '');
+    if (!baseUrl) return;
+    try {
+      const res = await client.saveApiKey(baseUrl, '');
+      const removedHost = this._hostFromUrl(baseUrl) || this._settingsHost;
+      if (Array.isArray(res?.hosts)) this._savedHosts = [...res.hosts];
+      else if (removedHost) this._savedHosts = this._savedHosts.filter((h) => h !== removedHost);
+      this._settingsHasKey = false;
+      this.keyInput.value = '';
+      if (client.loadSettings) {
+        await this._refreshAiSettings().catch(() => this._syncKeyStatus());
+      } else {
+        this._syncKeyStatus();
+      }
+      setText(this.backendNote, removedHost ? `Forgot API key for ${removedHost}.` : 'API key forgotten.');
     } catch (err) {
       setText(this.backendNote, err.message);
     }
@@ -304,7 +400,8 @@ export class StoryDrawer {
         if (uploaded?.file) {
           this._state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
           this._state.story.idea_images ??= [];
-          this._state.story.idea_images.push(uploaded.file);
+          const fileObj = uploaded.file.file ?? uploaded.file;
+          this._state.story.idea_images.push({file: fileObj});
           this._ctx.commit?.(false);
           this.render(this._state, this._ctx);
         }
@@ -353,20 +450,53 @@ export class StoryDrawer {
     }
   }
 
-  async _runRipple() {
+  showRippleResult(result, {boxId = null} = {}) {
+    const updated = Array.isArray(result?.updated) ? result.updated.length : 0;
+    const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
+    const failed = Array.isArray(result?.failed) ? result.failed : [];
+    const notes = Array.isArray(result?.notes) ? result.notes.filter((n) => typeof n === 'string' && n.trim()) : [];
+    const summary = skipped.length
+      ? `Updated ${updated} downstream ${updated === 1 ? 'clip' : 'clips'}; skipped ${skipped.length} protected.`
+      : failed.length
+        ? `Updated ${updated} downstream ${updated === 1 ? 'clip' : 'clips'}; ${failed.length} failed.`
+        : updated > 0
+          ? `Updated ${updated} downstream ${updated === 1 ? 'clip' : 'clips'}.`
+          : 'Downstream clips updated.';
+    this.setStatus(summary);
+    this.rippleNotesEl.replaceChildren();
+    if (notes.length || skipped.length) {
+      for (const note of notes) this.rippleNotesEl.append(el('p', 'h3cx-note', note));
+      if (skipped.length && boxId) {
+        this.rippleNotesEl.append(btn(
+          'Include protected clips',
+          'Also rewrite skipped hand-edited or already-rendered downstream clips',
+          () => this._runRipple({boxId, includeProtected: true}),
+        ));
+      }
+      this.rippleNotesEl.hidden = false;
+    } else {
+      this.rippleNotesEl.hidden = true;
+    }
+    return summary;
+  }
+
+  async _runRipple({boxId = null, includeProtected = false} = {}) {
     const host = this._ctx.host;
-    const box = this._ctx.editor?.box?.();
-    if (!host?.runStoryRipple || !box) {
+    const targetId = boxId ?? this._ctx.editor?.box?.()?.id ?? null;
+    if (!host?.runStoryRipple || !targetId) {
       this.setStatus('Select a clip first.');
       return;
     }
     this.cancelBtn.hidden = false;
-    this.setStatus('Updating downstream clips…');
+    this.rippleNotesEl.hidden = true;
+    this.rippleNotesEl.replaceChildren();
+    this.setStatus(includeProtected ? 'Updating downstream clips (including protected)…' : 'Updating downstream clips…');
     try {
-      await host.runStoryRipple(box.id, {
+      const result = await host.runStoryRipple(targetId, {
+        includeProtected,
         onProgress: (v) => this.setStatus(v?.progress || 'Updating downstream clips…'),
       });
-      this.setStatus('Downstream clips updated.');
+      this.showRippleResult(result, {boxId: targetId});
       this._ctx.onAfterStory?.();
     } catch (err) {
       this.setStatus(err.message);
@@ -414,15 +544,16 @@ export class StoryDrawer {
       );
     }
 
-    // Idea images
+    // Idea images (unwrap canonical {file: {...}} and legacy/bare {filename, subfolder, type})
     this.ideaGrid.replaceChildren();
     const ideaImages = story.idea_images ?? [];
     for (let i = 0; i < ideaImages.length; i += 1) {
-      const imgFile = ideaImages[i];
+      const imgEntry = ideaImages[i];
+      const imgFile = imgEntry?.file ?? imgEntry;
       const thumb = el('div', 'h3sd-idea-thumb');
       const img = el('img');
       img.alt = `Idea image ${i + 1}`;
-      img.src = ctx.host?.viewUrl?.(imgFile) ?? '';
+      img.src = imgFile && typeof imgFile === 'object' ? (ctx.host?.viewUrl?.(imgFile) ?? '') : '';
       const del = decorateIcon(btn('', 'Remove idea image', () => {
         state.story.idea_images.splice(i, 1);
         ctx.commit?.(false);

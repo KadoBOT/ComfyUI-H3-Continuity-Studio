@@ -633,6 +633,7 @@ class H3C_Timeline(io.ComfyNode):
                 io.String.Input(
                     "text_generator",
                     optional=True,
+                    force_input=True,
                     raw_link=True,
                     lazy=True,
                     tooltip="Optional Generate Text (TextGenerateV2) or LLM node for Studio Story writing. "

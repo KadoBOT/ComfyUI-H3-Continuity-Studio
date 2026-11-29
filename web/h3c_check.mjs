@@ -19,7 +19,7 @@ const CSS = `
 .h3sw-body > .h3ck-root { padding: 0; background: transparent; border: 0; }
 .h3sw-body > .h3ck-root .h3ck-title { visibility: hidden; }
 `;
-const IDLE = "Check this render against the bible with the Story's Vision model, and measure its drift";
+const IDLE = "Check this render against the Cast and scene with Studio's AI vision backend, and measure its drift";
 const STALE = "Wait for the Timeline's status to catch up with the last edit.";
 
 function el(tag, className, text) {
@@ -107,11 +107,12 @@ export function checkState(check, numberOf = () => null) {
 }
 
 export class CheckPanel {
-  // editor: the Timeline editor, whose host.check(boxes) starts a check and throws why it can't.
+  // editor: the Timeline editor, whose host.runStoryCheck / host.check starts a check and throws why it can't.
   constructor(editor) {
     injectStyle();
     this.editor = editor;
     this.note = null;
+    this.checking = false;
     this.root = el('div', 'h3ck-root');
     this.root.setAttribute('aria-label', 'Continuity check');
     this.checkButton = button('Check', '', () => this.check());
@@ -133,10 +134,20 @@ export class CheckPanel {
     this.note = this.editor.stale ? {box: box.id, text: STALE} : null;
     this.render();
     if (this.note) return;
+    const run = this.editor.host?.runStoryCheck ?? this.editor.host?.check;
+    if (typeof run !== 'function') {
+      this.note = {box: box.id, text: 'Continuity check is unavailable on this host.'};
+      this.render();
+      return;
+    }
+    this.checking = true;
+    this.render();
     try {
-      await this.editor.host.check([box.id]);
+      await run.call(this.editor.host, [box.id]);
     } catch (error) {
       this.note = {box: box.id, text: error?.message ?? String(error)};
+    } finally {
+      this.checking = false;
       this.render();
     }
   }
@@ -144,9 +155,9 @@ export class CheckPanel {
   // Why Check is off, or '' when it is on.
   blocked() {
     const editor = this.editor;
-    const story = editor.host.story?.();
-    if (!story) return 'Link an H3 Story node to check boxes.';
-    if (story.job) return "Wait for the Story's job to end.";
+    const run = editor.host?.runStoryCheck ?? editor.host?.check;
+    if (typeof run !== 'function') return 'Continuity check is unavailable on this host.';
+    if (this.checking || editor.host?.storyBusy?.()) return 'Wait for the current Story job to finish.';
     if (editor.queuing) return 'Wait until the box is queued.';
     if (editor.stale) return STALE;
     return '';
