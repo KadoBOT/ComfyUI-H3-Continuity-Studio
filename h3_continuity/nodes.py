@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import threading
+import time
 from dataclasses import dataclass
 
 import torch
@@ -883,16 +884,24 @@ def full_video_state(folder, kind="full"):
 
 def wait_full_video(folder, timeout=None):
     """Waits for the background builds of `folder`, if any (tests and shutdown)."""
-    with _BUILDS_LOCK:
-        threads = [(_BUILDS.get((os.path.normcase(folder), kind)) or {}).get("thread") for kind in VIDEO_KINDS]
+    deadline = None if timeout is None else time.monotonic() + timeout
+    norm = os.path.normcase(folder)
     from . import partial_video, track_output
-    with partial_video._BUILDS_LOCK:
-        threads.append((partial_video._BUILDS.get(os.path.normcase(folder)) or {}).get("thread"))
-    with track_output._LOCK:
-        threads.extend(job.get('thread') for key,job in track_output._JOBS.items() if key[0]==os.path.normcase(folder))
-    for thread in threads:
-        if thread is not None:
-            thread.join(timeout)
+    while True:
+        with _BUILDS_LOCK:
+            threads = [(_BUILDS.get((norm, kind)) or {}).get("thread") for kind in VIDEO_KINDS]
+        with partial_video._BUILDS_LOCK:
+            threads.append((partial_video._BUILDS.get(norm) or {}).get("thread"))
+        with track_output._LOCK:
+            threads.extend(job.get('thread') for key, job in track_output._JOBS.items() if key[0] == norm)
+        alive = [thread for thread in threads if thread is not None and thread.is_alive()]
+        if not alive:
+            return
+        for thread in alive:
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            thread.join(remaining)
+            if deadline is not None and time.monotonic() >= deadline:
+                return
 
 
 def _start_full_video(plan):

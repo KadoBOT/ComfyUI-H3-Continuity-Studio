@@ -387,6 +387,104 @@ class PartialVideoTest(unittest.TestCase):
         self.assertEqual(os.path.basename(kw["seams"][2]["overlap"]), ov_file)
         self.assertIsNone(kw["seams"][3])
 
+    def test_stale_build_does_not_overwrite_existing_partial_video_or_leave_staged_files(self):
+        # Start with only box a rendered and build fp0 into seq_partial.mp4.
+        self.keep()
+        seg_a = self.manifest["segments"][0]
+        seg_c = self.manifest["segments"][1]
+        self.manifest["segments"] = [seg_a]
+        store.write_manifest(self.folder, self.manifest)
+        fp0_record, note = partial_video.build(self.folder, "seq", self.parsed, self.manifest, {0}, [], 16)
+        self.assertEqual(note, "")
+        partial_path = os.path.join(self.folder, fp0_record["file"])
+        with open(partial_path, "rb") as f:
+            orig_bytes = f.read()
+
+        # Add box c (fp1) and start a background build that pauses before returning.
+        manifest_fp1 = store.load_manifest(self.folder)
+        manifest_fp1["segments"] = [seg_a, seg_c]
+        store.write_manifest(self.folder, manifest_fp1)
+        started = threading.Event()
+        release = threading.Event()
+        real_build = media.build_full_video
+
+        def slow_build(*args, **kwargs):
+            started.set()
+            release.wait(10)
+            return real_build(*args, **kwargs)
+
+        with mock.patch.object(media, "build_full_video", side_effect=slow_build):
+            status = timeline_node._status("seq", self.folder, self.parsed, manifest_fp1,
+                                           lambda index, entry: True, materialize=True)
+            self.assertTrue(status.get("partial_video_building"))
+            self.assertTrue(started.wait(5))
+
+            # Revert manifest on disk back to fp0 while fp1 is encoding, so fp1 is stale on commit.
+            reverted = store.load_manifest(self.folder)
+            reverted["segments"] = [seg_a]
+            store.write_manifest(self.folder, reverted)
+
+            release.set()
+            nodes.wait_full_video(self.folder, 30)
+
+        with open(partial_path, "rb") as f:
+            after_bytes = f.read()
+        self.assertEqual(after_bytes, orig_bytes, "stale build must not overwrite existing seq_partial.mp4")
+        self.assertEqual(store.load_manifest(self.folder)["partial_video"], fp0_record)
+        leftovers = [f for f in os.listdir(self.folder) if "_partial_stage_" in f or f.endswith(".tmp.mp4")]
+        self.assertEqual(leftovers, [], f"unexpected leftover staged/tmp files: {leftovers}")
+
+    def test_newer_signature_chains_automatically_while_stale_build_is_inflight(self):
+        # Box a rendered (fp1); while fp1 encodes, box b renders (fp2) and a status call arrives.
+        self.keep()
+        seg_a = self.manifest["segments"][0]
+        self.manifest["segments"] = [seg_a]
+        store.write_manifest(self.folder, self.manifest)
+
+        started_first = threading.Event()
+        release_first = threading.Event()
+        call_count = 0
+        real_build = media.build_full_video
+
+        def gated_build(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                started_first.set()
+                release_first.wait(10)
+            return real_build(*args, **kwargs)
+
+        with mock.patch.object(media, "build_full_video", side_effect=gated_build):
+            s1 = timeline_node._status("seq", self.folder, self.parsed, store.load_manifest(self.folder),
+                                       lambda index, entry: True, materialize=True)
+            self.assertTrue(s1.get("partial_video_building"))
+            self.assertTrue(started_first.wait(5))
+
+            # Save box b (fp2) while fp1 is still encoding, then issue a status call for fp2.
+            seg_b = self.segment(2, "b", 22, 5, 2, 0.4)
+            latest = store.load_manifest(self.folder)
+            latest["segments"] = [seg_a, seg_b]
+            store.write_manifest(self.folder, latest)
+            s2 = timeline_node._status("seq", self.folder, self.parsed, latest,
+                                       lambda index, entry: True, materialize=True)
+            self.assertTrue(s2.get("partial_video_building"))
+
+            # Release fp1; worker must discard fp1 and automatically chain fp2 before wait_full_video returns.
+            release_first.set()
+            nodes.wait_full_video(self.folder, 30)
+
+        self.assertEqual(call_count, 2, "fp2 should automatically run after fp1 finishes")
+        self.assertFalse(partial_video.state(self.folder)["building"])
+        saved = store.load_manifest(self.folder).get("partial_video")
+        self.assertIsNotNone(saved)
+        self.assertEqual((saved["rendered"], saved["boxes"]), (2, 3))
+        self.assertEqual(saved["file"], "seq_partial.mp4")
+        _, labels = decoded(os.path.join(self.folder, saved["file"]))
+        self.assertEqual(labels, [(0, i) for i in range(22)] + [(2, i) for i in range(17)]
+                         + [(1, 39 + i) for i in range(17)])
+        leftovers = [f for f in os.listdir(self.folder) if "_partial_stage_" in f or f.endswith(".tmp.mp4")]
+        self.assertEqual(leftovers, [], f"unexpected leftover staged/tmp files: {leftovers}")
+
     def test_partial_video_stamps_and_passes_adjacent_overlap_seams(self):
         self.keep()
         parsed = parse([box("a", 22), box("b", 17), box("c", 17)], video_slices=["video1"])
