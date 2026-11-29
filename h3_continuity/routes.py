@@ -6,7 +6,7 @@ import json
 from aiohttp import web
 from .timeline_api.contracts import APIError
 
-from . import prompt_fields, reference_assets, saved_state, story_library, story_names, story_bible, story_job, story_keys, story_templates, refmods, audio_tracks, takes, stills, timeline_prepare as preparation
+from . import project_store, prompt_fields, reference_assets, saved_state, story_library, story_names, story_bible, story_job, story_keys, story_templates, refmods, audio_tracks, takes, stills, timeline_prepare as preparation
 
 STATUS_ROUTE = "/h3c/timeline/status"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
@@ -419,6 +419,164 @@ async def _generation_call(request,call):
         return web.json_response({'ok':False,'error':str(error)},status=400)
 
 
+async def projects_list(request):
+    try:
+        return web.json_response({"projects": await asyncio.to_thread(project_store.list_projects)})
+    except (ValueError, OSError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_load(request):
+    try:
+        pid = request.match_info["id"]
+        project = await asyncio.to_thread(project_store.load_current, pid)
+        if project is None:
+            return web.json_response({"error": f"Project {pid!r} not found."}, status=404)
+        checkpoints = await asyncio.to_thread(project_store.list_checkpoints, pid)
+        snapshot = await asyncio.to_thread(project_store.load_workflow_snapshot, pid)
+        payload = {"project": project, "checkpoints": checkpoints}
+        if snapshot is not None:
+            payload["workflow_snapshot"] = snapshot
+        return web.json_response(payload)
+    except (ValueError, OSError, KeyError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_save(request):
+    try:
+        pid = request.match_info["id"]
+        body = await _object(request)
+        if body is None:
+            raise ValueError("Project save request must be a JSON object.")
+        sequence = body.get("sequence")
+        if sequence is None:
+            existing = await asyncio.to_thread(project_store.load_current, pid)
+            sequence = (existing.get("sequence") if existing else None) or "timeline"
+        result = await asyncio.to_thread(
+            project_store.save_current,
+            pid,
+            title=body.get("title"),
+            sequence=sequence,
+            timeline=body.get("timeline"),
+            story_settings=body.get("story_settings"),
+            expected_revision=body.get("expected_revision"),
+        )
+        return web.json_response(result, status=409 if result.get("conflict") else 200)
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_snapshot(request):
+    try:
+        pid = request.match_info["id"]
+        body = await _object(request)
+        if body is None:
+            raise ValueError("Workflow snapshot request must be a JSON object.")
+        result = await asyncio.to_thread(
+            project_store.save_workflow_snapshot,
+            pid,
+            body.get("workflow_ui"),
+            body.get("workflow_api"),
+        )
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_checkpoint_save(request):
+    try:
+        pid = request.match_info["id"]
+        body = await _object(request)
+        if body is None:
+            raise ValueError("Checkpoint request must be a JSON object.")
+        timeline = body.get("timeline")
+        sequence = body.get("sequence")
+        if timeline is None or sequence is None:
+            current = await asyncio.to_thread(project_store.load_current, pid)
+            if current is not None:
+                if timeline is None:
+                    timeline = current.get("timeline")
+                if sequence is None:
+                    sequence = current.get("sequence")
+        checkpoint = await asyncio.to_thread(
+            project_store.save_checkpoint,
+            pid,
+            body.get("name"),
+            timeline=timeline,
+            sequence=sequence,
+        )
+        return web.json_response({"checkpoint": checkpoint})
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_checkpoint_restore(request):
+    try:
+        pid = request.match_info["id"]
+        cid = request.match_info["cid"]
+        result = await asyncio.to_thread(project_store.restore_checkpoint, pid, cid)
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_checkpoint_delete(request):
+    try:
+        pid = request.match_info["id"]
+        cid = request.match_info["cid"]
+        result = await asyncio.to_thread(project_store.delete_checkpoint, pid, cid)
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_duplicate(request):
+    try:
+        pid = request.match_info["id"]
+        body = await _object(request) or {}
+        project = await asyncio.to_thread(project_store.duplicate_project, pid, body.get("title"))
+        return web.json_response({"project": project})
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_delete(request):
+    try:
+        pid = request.match_info["id"]
+        result = await asyncio.to_thread(project_store.delete_project, pid)
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_export(request):
+    try:
+        pid = request.match_info["id"]
+        archive = await asyncio.to_thread(project_store.export_json, pid)
+        return web.json_response(archive)
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_import(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            raise ValueError("Project import request must be a JSON object.")
+        project = await asyncio.to_thread(project_store.import_json, body)
+        return web.json_response({"project": project})
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def projects_migrate_legacy(request):
+    try:
+        imported = await asyncio.to_thread(project_store.import_legacy_h3c_state)
+        return web.json_response({"imported": imported})
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
 def register():
     """Adds the routes to the running ComfyUI server; returns False when there is none."""
     try:
@@ -481,6 +639,18 @@ def register():
     routes.post('/h3c/prompts/fields')(prompt_field_view)
     routes.post('/h3c/stories/delete')(story_library_delete)
     routes.post('/h3c/stories/rename')(story_library_rename)
+    routes.get("/h3c/projects")(projects_list)
+    routes.post("/h3c/projects/import")(project_import)
+    routes.post("/h3c/projects/migrate-legacy")(projects_migrate_legacy)
+    routes.get("/h3c/projects/{id}")(project_load)
+    routes.delete("/h3c/projects/{id}")(project_delete)
+    routes.post("/h3c/projects/{id}/save")(project_save)
+    routes.post("/h3c/projects/{id}/snapshot")(project_snapshot)
+    routes.post("/h3c/projects/{id}/checkpoints")(project_checkpoint_save)
+    routes.post("/h3c/projects/{id}/checkpoints/{cid}/restore")(project_checkpoint_restore)
+    routes.delete("/h3c/projects/{id}/checkpoints/{cid}")(project_checkpoint_delete)
+    routes.post("/h3c/projects/{id}/duplicate")(project_duplicate)
+    routes.get("/h3c/projects/{id}/export")(project_export)
     from .timeline_api import routes as project_routes
     api = project_routes.runtime(instance)
     project_routes.register(instance, api)

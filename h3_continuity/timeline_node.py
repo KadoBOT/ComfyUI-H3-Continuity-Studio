@@ -628,6 +628,8 @@ class H3C_Timeline(io.ComfyNode):
                     names=rules.VIDEO_AUDIO_SLOTS, min=0)),
                 io.Int.Input('audio_context_frames', optional=True, default=0, min=0,
                              tooltip='Incoming audio context in 24 fps frames; 0 follows video. Bounded to video context. Following-neighbour ending pins stay full length.'),
+                io.String.Input("project_id", default="", optional=True, advanced=True,
+                                tooltip="Unified Studio project identifier under user/__system/h3c_projects."),
             ],
             outputs=[
                 io.Conditioning.Output(display_name="positive"),
@@ -692,7 +694,7 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def execute(cls, clip=None, vae=None, name="h3_story", width=1024, height=576, context_frames=39, carry_audio=True, ref_image_size="match", timeline="{}",
-                audio_vae=None, images=None, audios=None, negative=None, story=None, videos=None, video_audios=None, still_recipe=None, audio_context_frames=0, still_image=None) -> io.NodeOutput:
+                audio_vae=None, images=None, audios=None, negative=None, story=None, videos=None, video_audios=None, still_recipe=None, audio_context_frames=0, still_image=None, project_id="") -> io.NodeOutput:
         from .timeline_api.service import authorize_sequence, sequence_owner
         owner_job = authorize_sequence(name, sequence_owner(cls), "conditioning")
         if clip is None or vae is None:

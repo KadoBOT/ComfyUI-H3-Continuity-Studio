@@ -526,20 +526,38 @@ def _chosen(sequence, body):
 
 
 def delete(body):
-    """{"ok": True, "count", "bytes"} for the takes `body["scope"]` names (see `_chosen`), removed only with
-    `"apply": true`. Every folder must sit directly in takes/ before any is removed, and the manifest keeps the
-    entries of folders that couldn't be removed."""
+    """{"ok": True, "count", "bytes", "protected_by_checkpoints"} for the takes `body["scope"]` names (see `_chosen`),
+    removed only with `"apply": true`. Any take whose immutable `entry["created"]` ID is referenced by a saved
+    checkpoint in `h3c_projects/` is skipped. Every folder must sit directly in takes/ before any is removed, and the
+    manifest keeps the entries of folders that couldn't be removed."""
     with continuity.SEQUENCE_LOCK:
         try:
+            from . import project_store
             from .timeline_api.service import authorize_sequence
             authorize_sequence(body.get("name"), None, "take_delete")
             sequence = _Sequence(body)
             if busy(sequence.folder):
                 return {"ok": False, "error": BUSY}
             chosen = _chosen(sequence, body)
+            protected = project_store.referenced_takes(sequence.name)
+            protected_count = 0
+            if protected:
+                eligible = []
+                for take in chosen:
+                    created = (take.get("entry") or {}).get("created")
+                    if created and created in protected:
+                        protected_count += 1
+                    else:
+                        eligible.append(take)
+                chosen = eligible
             if body.get("apply") is True and chosen:
                 _remove(sequence, chosen)
-            return {"ok": True, "count": len(chosen), "bytes": sum(take["bytes"] for take in chosen)}
+            return {
+                "ok": True,
+                "count": len(chosen),
+                "bytes": sum(take["bytes"] for take in chosen),
+                "protected_by_checkpoints": protected_count,
+            }
         except ERRORS as error:
             return {"ok": False, "error": str(error)}
 
