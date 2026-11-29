@@ -1,5 +1,5 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
-import {joinKind} from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
+import {joinKind} from './h3c_timeline_model.mjs?v=6d49103a0823';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 export const FACE_HEIGHT = 120;
 const STYLE_ID = 'h3ct-face-style';
@@ -19,12 +19,6 @@ const CSS = `
 .h3ct-face button:disabled { opacity: .45; cursor: default; }
 .h3ct-face .h3ct-primary { border-color: #2AA9A1; }
 `;
-
-function normalizeFaceCopy(text) {
-  return String(text ?? '')
-    .replace(/\b(\d+\s+)boxes\b/gi, '$1clips')
-    .replace(/\ball\s+boxes\b/gi, 'All clips');
-}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -60,8 +54,8 @@ export class TimelineFace {
     this.summaryEl = el('div', 'h3ct-face-summary');
     this.progressEl = el('div', 'h3ct-face-progress');
     this.progressEl.setAttribute('aria-live', 'polite');
-    this.nextButton = button('Render next', 'Queue one run, for the next clip that is not rendered yet', renderNext);
-    this.allButton = button('▶ Render', 'Queue one run per clip that is not rendered yet', renderAll, 'h3ct-primary');
+    this.nextButton = button('Render next', 'Queue one run, for the next box that is not rendered yet', renderNext);
+    this.allButton = button('▶ Render', 'Queue one run per box that is not rendered yet', renderAll, 'h3ct-primary');
     this.generateButton = button('Generate clip', 'Generate the selected clip using its seed mode',
       (event) => editor.queueBox(1, {rebuild: !!(event?.ctrlKey || event?.metaKey)}));
     const actions = el('div', 'h3ct-face-actions');
@@ -127,10 +121,9 @@ export class TimelineFace {
 
   update({summary, progress, allLabel, canRender}) {
     this.settings();
-    const cleanSummary = normalizeFaceCopy(summary);
-    setText(this.summaryEl, cleanSummary);
-    this.summaryEl.title = cleanSummary;
-    setText(this.progressEl, this.seedError || normalizeFaceCopy(progress));
+    setText(this.summaryEl, summary);
+    this.summaryEl.title = summary;
+    setText(this.progressEl, this.seedError || progress);
     setText(this.allButton, allLabel);
     this.nextButton.disabled = !canRender;
     this.allButton.disabled = !canRender;

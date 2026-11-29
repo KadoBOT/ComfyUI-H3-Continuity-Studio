@@ -1,11 +1,9 @@
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
-import * as model from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=a1df8fb0ba6b';
+import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=3b742b6b5053';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cdefbd77b246';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {createComboField} from './h3c_combo_field.mjs?v=d97c2ea8834d';
-import {SOUNDSCAPE, TIMED_TEXT_LOOKS} from './h3c_presets.mjs?v=66b78c1439bb';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -259,11 +257,9 @@ export class AudioLanes {
     this.textSelect.hidden = !value;
     const signature = JSON.stringify([value, this.clips]);
     const sameState = this.textState === state && this.textValue === value;
-    const typing = sameState && this.textSettings.contains(document.activeElement)
-      && (document.activeElement === this.textDirectionCombo?.input || document.activeElement.tagName === 'TEXTAREA');
+    const typing = sameState && this.textSettings.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
     if ((!sameState || this.textKey !== signature) && !typing) {
       this.textKey = signature; this.textState = state; this.textValue = value;
-      this.textDirectionCombo?.destroy(); this.textDirectionCombo = null;
       this.textSettings.replaceChildren(node('summary', null, 'Timed text · Whisper JSON'), button('Remove text', () => {
         this.text = null; this.textMessage.textContent = ''; this.editor.commit(); this.editor.inspectClip();
       }));
@@ -303,20 +299,11 @@ export class AudioLanes {
             });
             field.append(input); timing.append(field);
           }
-          this.textDirectionCombo = createComboField({
-            value: value.direction ?? '',
-            placeholder: 'Choose a timed text look or describe placement, typography, motion…',
-            options: TIMED_TEXT_LOOKS,
-            ariaLabel: 'Text direction',
-            disabled: !!this.editor.readOnly?.length,
-            onChange: (text) => { value.direction = text; this.editor.typed?.(); },
-          });
-          this.textDirectionCombo.input.addEventListener('change', () => {
-            value.direction = this.textDirectionCombo.value;
-            this.editor.commit(false);
-          });
-          const treatment = node('div', 'h3ct-field');
-          treatment.append(node('span', 'h3ct-label', 'Text visual direction'), this.textDirectionCombo.root);
+          const direction = node('textarea', 'h3ct-text'); direction.rows = 2; direction.value = value.direction;
+          direction.setAttribute('aria-label', 'Text direction'); direction.placeholder = 'Describe how these exact words appear: placement, typography, motion…';
+          direction.addEventListener('input', () => { value.direction = direction.value; this.editor.typed(); });
+          direction.addEventListener('change', () => { value.direction = direction.value; this.editor.commit(false); });
+          const treatment = node('label', 'h3ct-field', 'Text visual direction'); treatment.append(direction);
           this.textSettings.append(timing, treatment);
         } catch { /* The removable attachment's precise error is displayed below. */ }
       }
@@ -490,10 +477,9 @@ export class AudioLanes {
       item.addEventListener('pointerdown', event => this.drag(event, clip, event.shiftKey ? 'source' : 'move'));
       item.addEventListener('click', () => this.selectAudio(clip.slot,clip.box??null));
       item.addEventListener('keydown', event => {
-        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); item.click(); }
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); item.click(); }
         if (!recording.box_windows && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
-          event.preventDefault(); event.stopPropagation();
-          Object.assign(clip, model.editAudioClip(clip, 'move', (event.key === 'ArrowLeft' ? -1 : 1) / model.FPS));
+          event.preventDefault(); Object.assign(clip, model.editAudioClip(clip, 'move', (event.key === 'ArrowLeft' ? -1 : 1) / model.FPS));
           this.editor.commit();
         }
       });
@@ -560,13 +546,11 @@ export class AudioLanes {
     const file = this.sourceFile(clip);
     const signature = JSON.stringify([this.clips, clip?.slot, this.editor.state.boxes.map(b=>[b.id,b.frames]),this.editor.state.bridges,this.auditionBox,file,reference?.replaced]);
     const typing = this.settingsClip === clip && this.settingsState === this.editor.state
-      && this.settings.contains(document.activeElement)
-      && (document.activeElement === this.audioDescriptionCombo?.input || document.activeElement.tagName === 'TEXTAREA');
+      && this.settings.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
     if (typing) { this.renderPlayer(file, clip); return; }
     if (this.settingsKey === signature && this.settingsClip === clip) return;
     this.settingsState = this.editor.state;
     this.settingsKey = signature; this.settingsClip = clip;
-    this.audioDescriptionCombo?.destroy(); this.audioDescriptionCombo = null;
     this.settings.replaceChildren(node('summary', null, clip?.box_windows?'Audio settings · audio ranges follow boxes':'Audio settings · move clips and trim their edges above the clips'));
     this.settings.hidden = !this.clips.length;
     if (!clip) return;
@@ -650,16 +634,12 @@ export class AudioLanes {
     }
     layer.value = clip.layer ?? 'music'; layer.addEventListener('change', () => { clip.layer = layer.value; this.editor.commit(); });
     timing.append(layer); this.settings.append(timing);
-    this.audioDescriptionCombo = createComboField({
-      value: clip.description ?? '',
-      placeholder: `Describe @${clip.slot} for H3 Story: instruments, mood, rhythm, ambience or voice. Story Text descriptions can override this.`,
-      options: SOUNDSCAPE,
-      multi: true,
-      ariaLabel: `Audio description for @${clip.slot}`,
-      disabled: !!this.editor.readOnly?.length,
-      onChange: (text) => { clip.description = text; this.editor.typed?.(); },
-    });
-    this.settings.append(this.audioDescriptionCombo.root);
+    const description = node('textarea', 'h3ct-text'); description.rows = 2;
+    description.setAttribute('aria-label', `Audio description for @${clip.slot}`);
+    description.placeholder = `Describe @${clip.slot} for H3 Story: instruments, mood, rhythm, ambience or voice. Story Text descriptions can override this.`;
+    description.value = clip.description ?? '';
+    description.addEventListener('input', () => { clip.description = description.value; this.editor.typed(); });
+    this.settings.append(description);
     this.renderPlayer(file, clip);
     const video = model.totalFrames(this.editor.state) / model.FPS;
     this.settings.append(node('div', 'h3ct-hint', (reference?.replaced ? 'Replaced source · current clip timing preserved. ' : (sourceDuration === null ? 'Source duration unavailable; source trimming is disabled until the audio file can be read. ' : `${sourceDuration.toFixed(3)} s source · original playback speed. `))
@@ -688,12 +668,5 @@ export class AudioLanes {
     if (player.dataset.source !== key) {
       player.pause(); player.src = this.editor.host.viewUrl(file); player.dataset.source = key;
     }
-  }
-
-  destroy() {
-    this.textDirectionCombo?.destroy();
-    this.textDirectionCombo = null;
-    this.audioDescriptionCombo?.destroy();
-    this.audioDescriptionCombo = null;
   }
 }

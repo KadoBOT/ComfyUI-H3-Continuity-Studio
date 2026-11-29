@@ -1,12 +1,10 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=f7c00cfa72fa';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=17ba11d9271e';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
+import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
 import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=d22dd1e96c60';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=16666f5fbbdb';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
-import { createComboField } from './h3c_combo_field.mjs?v=d97c2ea8834d';
-import { CHARACTER_VOICE, VISUAL_STYLE } from './h3c_presets.mjs?v=66b78c1439bb';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
 const STALE = 'The Timeline changed while Cast was updating; try again.';
@@ -298,8 +296,6 @@ export class CastPage {
     this.choosingLook = null;
     this.lengths = new Map();
     this.playing = null;
-    this._combos = [];
-    this._pendingCombos = [];
     this.busy = false;
     this.refreshing = false;
     this.timer = null;
@@ -314,8 +310,6 @@ export class CastPage {
   }
 
   destroy() {
-    for (const combo of this._combos) combo.destroy();
-    this._combos = [];
     this.preparation?.destroy();
     clearTimeout(this.timer);
     this.timer = null;
@@ -688,7 +682,6 @@ export class CastPage {
     this.noteEl.hidden = !this.note;
     this.fieldset.disabled = this.busy;
     const parts = [];
-    this._pendingCombos = [];
     const addActions = el('div', 'h3cc-actions');
     addActions.append(button('+ Add entity', 'Add a character, place, or prop to Cast', () => this.addEntity(), 'h3ct-primary'));
     if (!bible || !(bible.entities ?? []).length) {
@@ -705,14 +698,9 @@ export class CastPage {
     // The controls' listeners hold the state they were drawn from; while it is the same, equal markup keeps them.
     const drawn = parts.filter(Boolean), from = [this.editor.state, bible, this.view];
     if (from.every((item, index) => item === this.drawnFrom?.[index]) && drawsSame(this.fieldset, drawn)) {
-      for (const combo of this._pendingCombos) combo.destroy();
-      this._pendingCombos = [];
       this.editor.renderCastChips();
       return;
     }
-    for (const combo of this._combos) combo.destroy();
-    this._combos = this._pendingCombos;
-    this._pendingCombos = [];
     this.drawnFrom = from;
     this.fieldset.replaceChildren(...drawn);
     const again = focused && [...this.fieldset.querySelectorAll('[data-key]')].find((node) => node.dataset.key === focused);
@@ -755,43 +743,13 @@ export class CastPage {
   }
 
   styleRow(bible) {
-    const [combo, apply] = this.draftCombo('bible|style', bible.style?.look ?? '', 'Style of every clip',
-      'The look every clip shares, such as the medium, light and colour', VISUAL_STYLE,
+    const [text, apply] = this.draft('bible|style', bible.style?.look ?? '', 2, 'Style of every clip',
       (value) => this.change({action: 'apply', bible: withStyle(this.editor.state.bible, value)},
         {clear: ['bible|style'], note: STYLE_SAVED}), 'style-apply', SAVE_TITLE);
+    text.placeholder = 'The look every clip shares, such as the medium, light and colour';
     const row = el('div', 'h3cc-field h3cc-bible-style');
-    row.append(el('span', 'h3ct-label', 'Style'), combo.root, apply);
+    row.append(el('span', 'h3ct-label', 'Style'), text, apply);
     return row;
-  }
-
-  // A ComboField that keeps its draft across renders; Esc closes suggestions first, then puts the saved text back.
-  draftCombo(key, saved, label, placeholder, options, onApply, applyKey, title = SAVE_TITLE) {
-    const apply = button('Save', title, () => onApply(combo.value), 'h3ct-primary');
-    apply.dataset.key = applyKey;
-    const initial = this.drafts.get(key) ?? saved;
-    apply.hidden = initial === saved;
-    const combo = createComboField({
-      id: `h3cc-${key.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
-      value: initial,
-      placeholder,
-      options,
-      ariaLabel: label,
-      disabled: this.busy || !!this.editor.readOnly?.length,
-      onChange: (value) => {
-        if (value === saved) this.drafts.delete(key);
-        else this.drafts.set(key, value);
-        apply.hidden = value === saved;
-      },
-    });
-    combo.input.dataset.key = key.split('|')[1];
-    combo.input.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      this.drafts.delete(key);
-      combo.setValue(saved);
-      apply.hidden = true;
-    });
-    this._pendingCombos.push(combo);
-    return [combo, apply];
   }
 
   // A text control that keeps its draft across renders; Esc puts the saved text back.
@@ -1020,7 +978,6 @@ export class CastPage {
           this.render();
         }),
         button('×', `Remove @${picture} from ${entity.name}`, () => {
-          this.addingPicture = false;
           this.replacing = null;
           this.applyEntity({...structuredClone(entity), pictures: entity.pictures.filter((slot) => slot !== picture)});
         }));
@@ -1084,12 +1041,12 @@ export class CastPage {
         {clear: [`${entity.id}|description`]}), 'description-apply');
     const describe = el('div', 'h3cc-field');
     describe.append(el('span', 'h3ct-label', 'Description'), description, applyDescription);
-    const [voice, applyVoice] = this.draftCombo(`${entity.id}|voice`, entity.voice ?? '', `${entity.name} voice`,
-      'How they sound when they speak', CHARACTER_VOICE,
+    const [voice, applyVoice] = this.draft(`${entity.id}|voice`, entity.voice ?? '', 1, `${entity.name} voice`,
       (text) => this.applyEntity(withVoice(entity, text), {clear: [`${entity.id}|voice`], note: VOICE_SAVED}),
       'voice-apply', SAVE_TITLE);
+    voice.placeholder = 'How they sound when they speak';
     const speaks = el('div', 'h3cc-field');
-    speaks.append(el('span', 'h3ct-label', 'Voice'), voice.root, applyVoice);
+    speaks.append(el('span', 'h3ct-label', 'Voice'), voice, applyVoice);
     parts.push(describe, speaks);
     if (entity.kind === 'character') parts.push(this.voiceClipRow(entity));
 

@@ -70,11 +70,12 @@ with sync_playwright() as p:
         'rows':rows.count()==2,
         'picker':picker.locator('button').all_inner_texts()==['2 · main','2b','+ Video'],
         'stack plays':page.evaluate('screenVideo()').endswith('stack@b2.mp4'),
-        'videos together':page.locator('text=Clip 2 videos').count()>0,
+        'videos together':page.locator('text=Clip 2 · videos together').count()>0,
     }
     page.screenshot(path=str(ROOT/'.tmp'/'video-layers-1440.png'))
     picker.get_by_role('button',name='2b',exact=True).click();settle()
-    prompt=page.locator('textarea[aria-label="Clip prompt"]')
+    page.get_by_role('button',name='Raw text',exact=True).click();settle()
+    prompt=page.locator('textarea[aria-label="Clip prompt (raw text)"]')
     found['picked prompt']=prompt.input_value()=='Close on her hands.'
     found['picked row']=page.locator('.h3ct-stack-row.picked[data-video="b2v1"]').count()==1
     found['layer plays']=page.evaluate('screenVideo()').endswith('b2v1.mp4')

@@ -1,7 +1,7 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
+import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
 
@@ -187,7 +187,7 @@ class Section {
     this.drawnPart = part;
     this.actions.hidden = !!part.error || this.panel.editor.host.projectAttached === true;
     this.otherButton.disabled = !!off;
-    this.otherButton.title = off || `Delete every saved take of this ${this.bridge ? 'bridge' : 'clip'}, keeping the take in use`;
+    this.otherButton.title = off || `Delete every saved take of this ${this.bridge ? 'bridge' : 'box'}, keeping the take in use`;
     if (this.unusableButton) {
       this.unusableButton.disabled = !!off;
       this.unusableButton.title = off || 'Delete every saved take in this sequence that can’t be used';

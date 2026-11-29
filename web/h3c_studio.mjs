@@ -1,37 +1,319 @@
-// Magnetic Cut Studio: 44px header, conditional Activity/Read-only/Conflict strips, collapsed 56px Left Icon Rail
-// with expandable 300px contextual drawers (Media, Story, Cast, Audio, Text, Stills), always-visible dominant Stage,
-// flat 4-tab Right Contextual Inspector (Clip / Join / Audio / Text / Overlap), and 160px magnetic Timeline dock.
-import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
-import {rememberDisclosures} from './h3c_switch_section.mjs?v=4aaa4f271bad';
-import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=b6f852e16ae0';
-import {MediaDrawer} from './h3c_media_drawer.mjs?v=e89c1ee5707c';
-import {StoryDrawer} from './h3c_story_drawer.mjs?v=d65046fd8049';
-import {createComboField} from './h3c_combo_field.mjs?v=d97c2ea8834d';
-import {VISUAL_STYLE} from './h3c_presets.mjs?v=66b78c1439bb';
-import {liveBadge, progressText} from './h3c_render_watch.mjs?v=273020090d55';
-import {soundtrackLine, soundtrackSlots} from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
-import {partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoSeconds} from './h3c_partial_video.mjs?v=1b3768127daa';
-import {historyShortcut} from './h3c_history.mjs?v=54010043766c';
-import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {decorateIcon} from './h3c_icons.mjs?v=cded590ffdc9';
+import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
+// The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
+// Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
+// closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
+import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
+import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
+import { soundtrackLine, soundtrackSlots } from './h3c_timeline_model.mjs?v=6d49103a0823';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
 
-const RAIL_ITEMS = [
-  {key: 'media', label: 'Media', icon: 'media'},
-  {key: 'story', label: 'Story', icon: 'story'},
-  {key: 'cast', label: 'Cast', icon: 'cast'},
-  {key: 'audio', label: 'Audio', icon: 'audio'},
-  {key: 'text', label: 'Text', icon: 'text'},
-  {key: 'stills', label: 'Stills', icon: 'stills'},
-];
-const RAIL_KEYS = RAIL_ITEMS.map((item) => item.key);
+import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoSeconds } from './h3c_partial_video.mjs?v=1b3768127daa';
+import {historyShortcut} from './h3c_history.mjs?v=51379ac92fc6';
+import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+
+const LIBRARY = ['references', 'cast', 'story', 'pictures', 'refmods', 'assets'];
+const CENTER = ['viewer', 'story', 'cast', 'assets'];
+const FOCUS = ['cast', 'story', 'assets', 'project'];
 const CORE_HINT = 'For a moving preview, add KJNodes’ Model Preview Override before the sampler.';
 const OLDER_TAKE = 'Outdated take: this clip changed after it rendered. It still plays in the full video; regenerate the clip to update it.';
 const MOVING = 'Moving the take…';
 const FPS = 24;
+// The Timeline frame where box `index` starts (Track Mode aware).
+const boxStart = (state, index) => {
+  const box = state?.boxes?.[index];
+  if (!box) return 0;
+  return tracks.startFrame(state, box.id);
+};
+const STORY_TABS = [['brief', 'Brief'], ['outline', 'Outline'], ['continuity', 'Continuity'], ['saved', 'Checkpoints']];
+const STYLE_ID = 'h3cx-style';
 const LAYOUT_KEY = 'h3cx-layout';
-const TRACK_MIN = 160;
+const TRACK_MIN = 250;
 const ZOOM_MAX = 16;
 const MOBILE_QUERY = '(max-width:600px), (max-width:1100px) and (max-height:500px)';
+const CSS = `
+.h3cx-inspector .h3ct-panelhead{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
+.h3cx-inspector .h3ct-panelhead>.h3ct-title{flex-basis:100%;font-size:12px;line-height:1.5;color:#c3cad4}
+.h3cx-inspector .h3ct-panelhead>.h3ct-grow{display:none}.h3cx-inspector .h3ct-clip-actions{flex:1}.h3cx-inspector .h3ct-clip-actions>.h3ct-row{gap:3px}
+.h3cx-studio .h3ct-panel-tabs{flex-wrap:nowrap;overflow-x:auto;gap:0;border-bottom:1px solid #434b58;margin-bottom:10px}
+.h3cx-studio .h3ct-panel-tabs [role=tab]{white-space:nowrap;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;font-size:12px;min-height:38px;padding:6px!important}
+.h3cx-studio .h3ct-panel-tabs [aria-selected=true]{border-bottom-color:#9dbef1;color:#d6e5ff;background:#293342}
+.h3cx-library-nav{gap:0!important;margin:0!important;padding:0 10px;background:#1d2027;border-bottom:1px solid #343a46;flex-wrap:nowrap!important;overflow-x:auto}
+.h3cx-library-nav [role=tab]{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;white-space:nowrap;padding:8px 10px!important;min-height:40px}
+.h3cx-library-nav [aria-selected=true]{background:#283342;border-bottom-color:#9dbef1;color:#d6e5ff}
+.h3cx-inspector .h3ct-panel{border:0;background:transparent;padding:0}
+.h3cx-inspector .h3ct-tabpanel>details,.h3cx-inspector .h3ct-audio-settings{border:0;border-top:1px solid #343a46;border-radius:0;padding:8px 0;margin:0}
+.h3cx-inspector summary{font-size:13px;font-weight:500;padding:4px 0;cursor:pointer}.h3cx-inspector details[open]>summary{margin-bottom:6px}
+.h3cx-inspector input:not([type=checkbox]),.h3cx-inspector select{min-width:0;width:100%;font-size:13px}
+.h3cx-inspector textarea{font-size:13px;line-height:1.5}.h3ct-overlap-toggle,.h3ct-overlap-sources{display:flex;align-items:center;gap:8px;margin:12px 0}
+.h3ct-overlap-row,.h3ct-overlap-row .h3ct-track-body{min-height:34px}.h3ct-overlap-mark{position:absolute;top:2px;min-height:28px;z-index:2;white-space:nowrap}
+.h3cx-project-actions{gap:3px}.h3cx-track-toolbar{gap:8px}.h3cx-studio ::selection{background:#45648d;color:#fff}.h3cx-studio input,.h3cx-studio textarea{caret-color:#c5dcff}
+@media(pointer:coarse){.h3cx-library-nav [role=tab],.h3cx-studio .h3ct-panel-tabs [role=tab]{min-height:44px}}
+.h3cx-center>.h3cx-library-nav,.h3cx-studio .h3ct-panel-tabs{flex:0 0 auto}
+.h3cx-activity.h3cx-empty{display:none}
+.h3cx-studio{--h3b-bg:#252a33;--h3b-line:#3a414d;--h3b-hover:#2e343f;--h3b-hover-line:#4b5363;--h3b-text:#dfe3ea;--h3b-muted:#aab1bd;--h3b-accent:#3d6bb8;--h3b-accent-line:#5283d6;--h3b-pressed:#2a3a55;--h3b-pressed-line:#5b84c9}
+.h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab],.h3ct-target,.h3ct-image-thumbnail,.h3ct-still){display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:28px;padding:3px 10px;
+  border:1px solid var(--h3b-line);border-radius:5px;background:var(--h3b-bg);color:var(--h3b-text);font-size:13px;font-weight:500;line-height:1.25;cursor:pointer;filter:none;
+  transition:background-color .15s,border-color .15s,color .15s}
+.h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab],.h3ct-target,.h3ct-image-thumbnail,.h3ct-still):hover:not(:disabled){background:var(--h3b-hover);border-color:var(--h3b-hover-line);filter:none}
+.h3cx-studio :is(.h3ct-button,.h3cs-button):active:not(:disabled){background:#21252d}
+.h3cx-studio :is(.h3ct-button,.h3cs-button):focus-visible{outline:2px solid #8fbcff;outline-offset:1px}
+.h3cx-studio :is(.h3ct-button,.h3cs-button):disabled{opacity:.45;cursor:default}
+.h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab])[aria-pressed=true]{background:var(--h3b-pressed);border-color:var(--h3b-pressed-line);color:#e3edff}
+.h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)){background:var(--h3b-accent);border-color:var(--h3b-accent-line);color:#fff}
+.h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)):hover:not(:disabled){background:#4777c6;border-color:#6b97e0}
+.h3cx-studio .h3ci-button svg{width:16px;height:16px;flex:0 0 16px}
+.h3cx-studio .h3ci-button:has(>.h3ci-caption){padding:3px 10px 3px 8px!important}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr){color:var(--h3b-muted);background:transparent;border-color:transparent;border-radius:5px;padding:4px!important}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#e8ecf2;background:#ffffff12;border-color:transparent}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a}
+.h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr){color:#8fbcff}
+.h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr):hover:not(:disabled){color:#c5dcff;background:#3f6fbf33}
+.h3cx-studio .h3ci-button:disabled{opacity:.35}
+.h3cx-studio [role=tab].h3ci-button:not([aria-selected=true]){color:#aab1bd}
+.h3cx-studio .h3ct-video-pick{border-left-width:4px}
+.h3cx-studio :is(.h3cx-history-list,.h3cx-mobile-more) .h3ct-button{justify-content:flex-start;text-align:left}
+.h3cx-studio .h3cx-mobile-nav .h3ct-button{min-height:44px;padding:8px 2px;border-color:transparent;background:transparent;font-size:12px;white-space:nowrap;overflow-wrap:normal}
+.h3cx-studio .h3cx-mobile-nav .h3ct-button[aria-pressed=true]{background:var(--h3b-pressed);border-color:var(--h3b-pressed-line)}
+@media ${MOBILE_QUERY}{.h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab],.h3ct-target,.h3ct-image-thumbnail,.h3ct-still,.h3cx-mobile-nav .h3ct-button){min-height:44px;padding:8px 12px}}
+@media(pointer:coarse){.h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab],.h3ct-target,.h3ct-image-thumbnail,.h3ct-still){min-height:44px}}
+.h3cx-studio :is(.h3cx-subtabs,.h3ct-section-tabs){display:flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:7px;background:#ffffff08;width:fit-content;max-width:100%}
+.h3cx-studio :is(.h3cx-subtabs,.h3ct-section-tabs) [role=tab]{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:3px 10px!important;border:0!important;border-radius:5px;background:transparent;color:var(--h3b-muted);font-size:12px;font-weight:500;white-space:nowrap}
+.h3cx-studio :is(.h3cx-subtabs,.h3ct-section-tabs) [role=tab]:hover{color:#e8ecf2;background:#ffffff0d;filter:none}
+.h3cx-studio :is(.h3cx-subtabs,.h3ct-section-tabs) [role=tab][aria-selected=true]{background:var(--h3b-pressed);color:#e3edff}
+.h3cx-studio :is(.h3cx-subtabs,.h3ct-section-tabs) [role=tab]:focus-visible{outline:2px solid #8fbcff;outline-offset:-2px}
+.h3cx-count:empty{display:none}
+.h3cx-count{min-width:18px;padding:0 5px;border-radius:9px;background:#ffffff14;color:#c9d1dd;font-size:11px;line-height:16px;text-align:center;font-variant-numeric:tabular-nums}
+.h3cx-story{flex-wrap:wrap;margin-bottom:12px}
+.h3cx-story .h3cs-actions{gap:6px}
+.h3cx-story-pane{display:flex;flex-direction:column;gap:10px;padding-top:12px;max-width:760px}
+.h3cx-story-pane .h3cs-title{font-size:15px}
+#h3cx-story-pane-outline .h3cs-heading{display:none}
+.h3cx-story-pane .h3cs-part{gap:4px}
+.h3cx-story-pane .h3cs-heading{text-transform:none;letter-spacing:0;font-size:12px;font-weight:600;color:#c9d1dd}
+.h3cx-story-pane .h3cs-sheet{padding:10px 12px;border:1px solid #2c313c;border-radius:6px;background:#ffffff05;line-height:1.55}
+.h3cx-story-pane .h3cs-suggestions>div{padding:6px 0;border-bottom:1px solid #ffffff0d}
+.h3cx-story-pane .h3cs-notes{font-size:12px;gap:4px}
+.h3cx-story-pane>.h3cs-library>summary{display:none}
+.h3cx-story-pane>.h3cs-library{display:flex;flex-direction:column;gap:8px}
+.h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3b-line);border-radius:5px}
+.h3cx-story-pane>.h3cs-library .h3cs-row{margin-top:0}
+.h3cx-story-page .h3cx-idea-add,.h3cx-story-page .h3cx-field>button{align-self:flex-start}
+.h3cx-page[data-page=assets] > .h3cx-page > details{border:0;padding:0;margin:0 0 16px;background:none}
+.h3cx-page[data-page=assets] > .h3cx-page > details > summary{display:none}
+.h3cx-focus .h3cr-preparation{border:0;padding:0}
+.h3cx-focus .h3cr-preparation>summary{display:none}
+.h3cx-focus .h3cr-body{padding-top:0}
+.h3cx-project-section{display:flex;flex-direction:column;gap:8px;padding:14px 0;border-top:1px solid #2c313c;max-width:760px}
+.h3cx-project-section:first-child{border-top:0;padding-top:0}
+.h3cx-project-section:has(> :only-child:empty){display:none}
+.h3cx-project-prompt>*>.h3ct-label:first-child{display:none}
+.h3cx-project-section>.h3cx-note{font-size:12px}
+.h3cx-project-files{display:flex;flex-wrap:wrap;gap:12px}
+.h3cx-project-files .h3cs-row{flex-wrap:wrap}
+.h3cx-project-section>button{align-self:flex-start}
+.h3cx-project-notes{margin:0;padding-left:18px;color:var(--h3b-muted);font-size:12px;display:flex;flex-direction:column;gap:4px}
+.h3cx-studio .h3ct-callout,.h3cx-inspector .h3ct-mode.problem{margin:0;padding:8px 10px;border:1px solid #ff8a8040;border-radius:6px;background:#ff8a8012;color:#ffc2bb;font-size:12px;line-height:1.5}
+.h3cx-studio :is(.h3ct-label,.h3ct-section-heading,.h3sw-subhead,.h3ck-heading,.h3cs-heading){text-transform:none;letter-spacing:0;font-size:12px}
+.h3cx-studio :is(.h3ct-section-heading,.h3sw-subhead,.h3ck-heading){font-weight:600;color:#c9d1dd}
+:is(.h3cx-inspector,.h3cx-project-section) .h3ct-field{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:12px;min-width:0}
+:is(.h3cx-inspector,.h3cx-project-section) .h3ct-field>.h3ct-label{flex:0 0 92px;text-transform:none;letter-spacing:0;font-size:12px;color:var(--h3b-muted)}
+:is(.h3cx-inspector,.h3cx-project-section) .h3ct-field>:is(input:not([type=checkbox]),select){flex:1 1 auto;width:auto!important;min-width:0}
+:is(.h3cx-inspector,.h3cx-project-section) .h3ct-field>.h3ct-number{flex:0 1 120px}
+:is(.h3cx-inspector,.h3cx-project-section) .h3ct-field>input[type=checkbox]{margin:0}
+.h3cx-inspector .h3ct-field:has(textarea),.h3cx-inspector .h3ct-field:has(.h3ct-picture-picker){flex-direction:column;align-items:stretch}
+.h3cx-inspector .h3ct-field:has(textarea)>.h3ct-label{flex:none}
+.h3cx-inspector :is(input:not([type=checkbox]),select){min-height:28px;padding:3px 8px;border-radius:5px}
+
+.h3cx-studio { position: fixed; inset: 0; z-index: 1500; display: flex; flex-direction: column; outline: none;
+  overflow: hidden; background: #15171c; color: var(--input-text, #ddd); font: 14px/1.45 system-ui, sans-serif; }
+.h3cx-studio * { box-sizing: border-box; }
+.h3cx-studio[hidden], .h3cx-studio [hidden] { display: none !important; }
+.h3cx-new-project { max-width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow:auto; padding:20px; background:#1d2027; color:var(--input-text, #ddd); font:14px/1.45 system-ui,sans-serif; border:1px solid #535b6c; }
+.h3cx-new-project::backdrop { background:#0009; }
+.h3cx-new-project button { margin-right:8px; margin-top:8px; }
+.h3cx-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px;
+  background: #1d2027; border-bottom: 1px solid #2c313c; }
+.h3cx-name { font-weight: 600; white-space: nowrap; }
+.h3cx-slot { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.h3cx-grow { flex: 1 1 auto; }
+.h3cx-progress { color: #aab1bd; white-space: nowrap; }
+.h3cx-main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: var(--h3cx-lib) minmax(0, 1fr) var(--h3cx-insp); position: relative;
+  --h3cx-lib-min: 256px; --h3cx-insp-min: 346px;
+  --h3cx-lib: clamp(var(--h3cx-lib-min), var(--h3cx-lib-w, var(--h3cx-lib-min)), 40vw);
+  --h3cx-insp: clamp(var(--h3cx-insp-min), var(--h3cx-insp-w, var(--h3cx-insp-min)), 40vw); }
+.h3cx-references-hidden .h3cx-main { grid-template-columns:minmax(0,1fr) var(--h3cx-insp); }
+.h3cx-center { display:flex; flex-direction:column; min-width:0; min-height:0; }
+.h3cx-center > .h3cx-player, .h3cx-center > .h3cx-focus { flex:1 1 auto; }
+.h3cx-player { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; overflow-y:auto; padding: 8px 10px; }
+.h3cx-player > * { flex-shrink:0; }
+.h3cx-inspector { display: flex; flex-direction: column; gap: 6px; min-width:0; min-height: 0; overflow-y: auto; padding: 8px 10px;
+  background: #1a1c22; border-left: 1px solid #2c313c; }
+.h3cx-switch { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; overflow-wrap:anywhere; }
+.h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:#729cdd; }
+.h3cx-switch .h3ct-button[aria-pressed="true"] { background: #293e60; border-color: #729cdd; }
+.h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 10px; margin-left: 8px; }
+.h3cx-stage { position: relative; flex: 1 1 auto; min-height: 120px; overflow: hidden;
+  background: #0c0d10; border: 1px solid #2c313c; border-radius: 6px; }
+.h3cx-screen { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #aab1bd; }
+.h3cx-screen video, .h3cx-screen img { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.h3cx-badge { position: absolute; top: 8px; left: 8px; padding: 2px 8px; border-radius: 4px; font-size: 12px;
+  background: rgba(12, 13, 16, .85); pointer-events: none; }
+.h3cx-hint, .h3cx-soundtrack { margin: 0; font-size: 12px; color: #aab1bd; }
+.h3cx-page { display: flex; flex-direction: column; gap: 6px; }
+.h3cx-inputs { display: flex; flex-direction: column; gap: 8px; }
+.h3cx-story-advanced > summary { cursor: pointer; color: #aab1bd; }
+.h3cx-story-advanced > .h3cx-inputs { margin-top: 8px; }
+.h3cx-field { display: flex; flex-direction: column; gap: 2px; }
+.h3cx-check { flex-direction: row; align-items: center; gap: 6px; }
+.h3cx-label, .h3cx-linked, .h3cx-note { color: #aab1bd; }
+.h3cx-linked, .h3cx-note { margin: 0; }
+.h3cx-field textarea, .h3cx-field select, .h3cx-field input[type="number"], .h3cx-field input[type="text"] { padding: 4px 6px; font: inherit; color: inherit;
+  background: var(--comfy-input-bg, #14161a); border: 1px solid var(--border-color, #333); border-radius: 4px; }
+.h3cx-field textarea { width: 100%; min-height: 72px; resize: vertical; }
+.h3cx-field input[type="number"] { width: 120px; }
+.h3cx-template { display: flex; flex-direction: column; gap: 4px; }
+.h3cx-template select { width: 100%; }
+.h3cx-template-details p, .h3cx-template-folder { margin: 0; font-size: 12px; color: #aab1bd; }
+.h3cx-template-folder { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.h3cx-track { flex: 0 0 clamp(250px, var(--h3cx-track-h, 250px), 70vh); min-height: 0; max-height: max(250px, 70vh); overflow-y: auto; padding: 6px 10px 8px;
+  background: #1d2027; border-top: 1px solid #2c313c; }
+.h3cx-track .h3ct-hint { margin-top: 4px; }
+.h3cx-track .h3ct-ruler { height:1.2em; }
+.h3cx-track .h3ct-tick { height:100%; }
+.h3cx-bar { flex: 0 0 auto; min-height: 50px; flex-wrap: wrap; }
+.h3cx-bar > * { min-width:0; max-width:100%; }
+.h3cx-bar .h3cx-slot { flex-wrap:wrap; }
+.h3cx-name { white-space: normal; overflow-wrap: anywhere; }
+.h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:4px 10px; border-bottom:1px solid #2c313c; }
+.h3cx-notice { flex:0 0 auto; padding:0 10px; }
+.h3cx-notice > .h3ct-hint { margin:6px 0; }
+.h3cx-progress { white-space:normal; }
+.h3cx-title { margin:0; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
+.h3cx-library { min-width:0; min-height:0; overflow:auto; padding:12px; border-right:1px solid #2c313c; background:#1a1c22; }
+.h3cx-library-nav { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
+.h3cx-library-nav button[aria-pressed="true"] { background:#293e60; border-color:#729cdd; }
+.h3cx-library .h3ct-row, .h3cx-library .h3cr-actions { flex-wrap:wrap; }
+.h3cx-focus { display:flex; flex-direction:column; min-width:0; min-height:0; }
+.h3cx-focus-head { flex:0 0 auto; display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid #2c313c; }
+.h3cx-focus-body { min-height:0; overflow:auto; padding:16px; }
+.h3cx-focus .h3cx-page { max-width:100%; }
+.h3cx-focus .h3cc-cast { min-width:0; }
+.h3cx-focus .h3cc-name { white-space:normal; overflow-wrap:anywhere; }
+.h3cx-writer-message { min-width:0; overflow-wrap:anywhere; }
+.h3cx-focus textarea { min-width:0; }
+.h3cx-track-toolbar, .h3cx-audio-toolbar, .h3cx-text-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:6px; }
+.h3cx-track-toolbar .h3cx-slot { flex-wrap:wrap; }
+.h3cx-library-toggle { display:inline-block; }
+.h3cx-split { position:absolute; z-index:4; background:transparent; touch-action:none; }
+.h3cx-split:hover, .h3cx-split:focus-visible, .h3cx-split.h3cx-dragging { background:#729cdd88; outline:none; }
+.h3cx-split-v { top:0; bottom:0; width:7px; cursor:col-resize; }
+.h3cx-split-lib { left:calc(var(--h3cx-lib) - 4px); }
+.h3cx-split-insp { right:calc(var(--h3cx-insp) - 3px); }
+.h3cx-references-hidden .h3cx-split-lib { display:none; }
+.h3cx-split-h { flex:0 0 6px; position:relative; margin:-3px 0; z-index:4; cursor:row-resize; }
+.h3cx-zoom { display:inline-flex; align-items:center; gap:4px; margin-left:auto; }
+.h3cx-zoom output { min-width:4ch; text-align:center; font-size:12px; color:#aab1bd; }
+.h3cx-inspector-toggle { display:none; }
+.h3cx-studio button, .h3cx-studio input, .h3cx-studio select, .h3cx-studio textarea { font-size:14px; }
+.h3cx-studio .h3ct-hint, .h3cx-studio .h3ct-label { font-size:12px; }
+.h3cx-studio p, .h3cx-studio summary { overflow-wrap:anywhere; }
+.h3cx-studio .h3ct-panel-tabs { flex-wrap:wrap; }
+.h3cx-studio .h3ct-button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.h3cx-inspector .h3ct-panel { min-width:0; }
+.h3cx-inspector input, .h3cx-inspector select, .h3cx-inspector textarea { max-width:100%; }
+.h3cx-project-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.h3cx-history { width:min(520px,calc(100vw - 24px)); max-height:80dvh; overflow:auto; padding:16px;
+  background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:6px; font:14px/1.45 system-ui,sans-serif; }
+.h3cx-history::backdrop { background:#0009; }
+.h3cx-history-head { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.h3cx-history-list { display:flex; flex-direction:column; gap:4px; padding:0; list-style:none; }
+.h3cx-history-list button { width:100%; text-align:left; padding:8px; }
+.h3cx-history-list [aria-current="step"] { background:#293e60; border-color:#729cdd; }
+.h3cx-history-list .h3cx-future { opacity:.65; }
+.h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
+.h3cx-focus-body { flex:1; min-width:0; }
+@media(max-width:1150px) { .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; } .h3cx-bar .h3cx-slot { font-size:12px; } }
+@media(max-width:899px) {
+ .h3cx-main, .h3cx-references-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
+ .h3cx-split { display:none; }
+ .h3cx-inspector-toggle { display:inline-block; }
+ .h3cx-inspector { display:none; }
+ .h3cx-inspector-open .h3cx-inspector { display:flex; position:absolute; inset:0 0 0 auto; width:min(346px,100%); z-index:3; box-shadow:-8px 0 24px #0008; }
+ .h3cx-library-toggle { display:inline-block; }
+ .h3cx-library { display:none; }
+ .h3cx-library-open .h3cx-library { display:block; position:absolute; inset:0 auto 0 0; width:256px; z-index:2; box-shadow:8px 0 24px #0008; }
+ .h3cx-bar { flex-wrap:wrap; }
+ .h3cx-bar .h3cx-slot { display:none; }
+}
+@media ${MOBILE_QUERY} {
+ .h3cx-studio { height:var(--h3cx-viewport-height,100dvh); top:var(--h3cx-viewport-top,0px); bottom:auto; padding-top:env(safe-area-inset-top); }
+ .h3cx-bar { min-height:56px; flex-wrap:nowrap; padding:6px 12px; }
+ .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-inspector-toggle { display:none; }
+ .h3cx-bar .h3cx-name { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+ .h3cx-bar .h3cx-grow { display:none; }
+ .h3cx-activity { min-height:0; max-height:20dvh; overflow:auto; padding:4px 12px; gap:4px; font-size:12px; }
+ .h3cx-activity.h3cx-empty { display:none; }
+ .h3cx-main { display:flex; overflow:hidden; }
+ .h3cx-main > .h3cx-center, .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { display:none; }
+ .h3cx-studio[data-mobile-page="viewer"] .h3cx-center, .h3cx-studio[data-mobile-page="focus"] .h3cx-center { display:flex; width:100%; }
+ .h3cx-studio[data-mobile-page="references"] .h3cx-library { display:block; }
+ .h3cx-studio[data-mobile-page="clip"] .h3cx-inspector { display:flex; }
+ .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { position:static; width:100%; flex:1; box-shadow:none; border:0; }
+ .h3cx-center > .h3cx-library-nav { display:none; }
+ .h3cx-player { padding:8px 12px; }
+ .h3cx-stage { flex:1 0 120px; }
+ .h3cx-switch { gap:6px; }
+ .h3cx-links { gap:6px; margin-left:0; }
+ .h3cx-focus-head { padding:8px 12px; }
+ .h3cx-focus-body { padding:12px; scroll-padding:12px; }
+ .h3cx-track { display:none; }
+ .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display:none; }
+ .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex:1; min-height:0; max-height:none; padding:12px; }
+ .h3cx-track .h3ct-lane { overscroll-behavior-x:contain; touch-action:pan-x pan-y; }
+ .h3cx-track .h3ct-lane > .h3ct-stills, .h3cx-track .h3ct-lane > .h3ct-ruler,
+ .h3cx-track .h3ct-lane > .h3ct-track, .h3cx-track .h3ct-lane > .h3ct-audio { min-width:var(--h3cx-track-width,480px); }
+ .h3cx-track .h3ct-track { height:68px; touch-action:pan-x pan-y; }
+ .h3cx-track .h3ct-audio { touch-action:pan-x pan-y; }
+ .h3cx-track .h3ct-box, .h3cx-track .h3ct-audio-clip { touch-action:pan-x pan-y; }
+ .h3cx-track .h3ct-audio-lane { height:56px; }
+ .h3cx-track .h3ct-audio-clip { height:48px; }
+ .h3cx-track .h3ct-handle, .h3cx-track .h3ct-audio-handle { width:28px; touch-action:none; }
+ .h3cx-studio button, .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary, .h3cx-studio a.h3ct-link { min-height:44px; }
+ .h3cx-studio button, .h3cx-studio summary { padding:8px 10px; }
+ .h3cx-studio a.h3ct-link { display:inline-flex; align-items:center; }
+ .h3cx-studio input, .h3cx-studio select, .h3cx-studio textarea { font-size:16px; min-width:0; max-width:100%; }
+ .h3cx-studio .h3ct-field { flex-wrap:wrap; }
+ .h3cx-studio textarea { scroll-margin:12px; }
+ .h3cx-new-project { max-height:calc(100dvh - 24px); padding:16px; }
+ .h3cx-new-project button, .h3cx-new-project input { min-height:44px; font-size:16px; max-width:100%; }
+ .h3cx-mobile-nav { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); flex:0 0 auto; gap:2px; padding:6px 4px calc(6px + env(safe-area-inset-bottom)); background:#1d2027; border-top:1px solid #343a46; }
+ .h3cx-mobile-nav button { padding:10px 2px; font-size:12px; border-color:transparent; background:transparent; }
+ .h3cx-mobile-nav button[aria-pressed="true"] { background:#293e60; border-color:#729cdd; }
+ .h3cx-mobile-more { display:flex; flex-direction:column; gap:12px; flex:1; min-width:0; overflow:auto; padding:16px; }
+ .h3cx-mobile-more > button { text-align:left; }
+ .h3cx-mobile-more .h3cx-project-actions { display:flex; flex-direction:column; }
+}
+.h3cx-story-switcher { max-width:220px; min-height:28px; padding:2px 8px; border:1px solid var(--h3b-line); border-radius:5px;
+  background:var(--h3b-bg); color:var(--h3b-text); font-size:13px; cursor:pointer; }
+.h3cx-conflict-banner, .h3cx-sync-notice { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+  padding:6px 12px; font-size:12px; border-bottom:1px solid #2c313c; }
+.h3cx-conflict-banner { background:#3b2629; color:#ffd7d2; border-bottom-color:#6b3940; }
+.h3cx-sync-notice { background:#1d2b3c; color:#d6e5ff; border-bottom-color:#35527a; }
+.h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
+.h3cx-sync-notice-dismiss { margin-left:auto; min-height:22px !important; padding:0 6px !important; }
+.h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
+.h3cx-key-meta, .h3cx-ai-options { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+`;
+
+function ensureStyle() {
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  document.head.append(style);
+}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -46,7 +328,7 @@ function button(text, title, onClick, className = '') {
   if (title) node.title = title;
   node.addEventListener('click', (event) => {
     event.preventDefault();
-    onClick(event);
+    onClick();
   });
   return node;
 }
@@ -57,69 +339,40 @@ function link(className, text, title) {
   return node;
 }
 
-function readBibleStyle(bible) {
-  const style = bible?.style;
-  if (typeof style === 'string') return style;
-  return typeof style?.look === 'string' ? style.look : '';
-}
-
-function writeBibleStyle(bible, raw) {
-  if (!bible || typeof bible !== 'object') return '';
-  const look = String(raw ?? '').trim();
-  if (look) {
-    const existing = bible.style;
-    bible.style = {...(typeof existing === 'object' && existing ? existing : {}), look};
-  } else {
-    delete bible.style;
-  }
-  return look;
-}
-
-function formatProjectTime(updated) {
-  const sec = Number(updated);
-  if (!Number.isFinite(sec) || sec <= 0) return '';
-  const ms = sec > 1e12 ? sec : sec * 1000;
-  const diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
-  if (diffSec < 60) return 'Just now';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)}d ago`;
-  try {
-    return new Date(ms).toLocaleDateString(undefined, {month: 'short', day: 'numeric'});
-  } catch {
-    return '';
-  }
-}
-
 export class Studio {
   constructor() {
-    injectMagneticTheme();
+    ensureStyle();
     this.host = null;
+    // cover(covered), when set, hears when the Studio comes to fill the page and when it leaves it.
     this.cover = null;
     this.page = 'box';
-    this.activeDrawer = null;
-    this.drawerExpanded = false;
+    this.libraryPage = 'references';
+    this.focusPage = null;
     this.inspectorTarget = {kind: 'clip', box: null};
     this.view = null;
     this.bridgeBox = null;
+    // The take Play chose on the Box page, {box, bridge, video, label}; Switch flips between it and the take in use.
     this.chosen = null;
+    // The replacement candidate a bridge panel played, {box, file, label}; it plays while its box is selected.
     this.candidate = null;
     this.resumeAt = null;
     this.moving = false;
     this.borrowed = [];
+    // undefined until the Story slot and page are initialized for a Timeline host.
     this.story = undefined;
     this.before = null;
     this.blob = null;
     this.blobSrc = null;
     this.trackWidth = 0;
-    this._activityOverride = null;
-    this._framePick = null;
-    this.shuttleRate = 0;
-    this._shuttleTimer = null;
     this.mobileMedia = matchMedia(MOBILE_QUERY);
     this.mobileLayout = this.mobileMedia.matches;
     this.narrowMedia = matchMedia('(max-width:899px)');
     this.mobilePage = 'viewer';
+    this._conflictCallbacks = null;
+    this._syncNoticeOnDismiss = null;
+    this._activityOverride = null;
+    this._userToggledBackend = null;
+    this._projectsList = [];
     this.layout = this.loadLayout();
     this.build();
     this.mobileMedia.addEventListener('change', () => this.layoutChanged());
@@ -137,48 +390,33 @@ export class Studio {
     root.setAttribute('aria-label', 'H3 Studio');
     rememberDisclosures(root);
     root.addEventListener('keydown', (event) => this.key(event));
+    // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
+    // Studio nor ComfyUI hears keys, so while the Studio is open the page's keys come to it.
     document.addEventListener('keydown', (event) => {
       if (root.hidden || (event.target !== document.body && event.target !== document.documentElement)) return;
       root.focus({preventScroll: true});
       this.key(event);
     }, true);
-    root.addEventListener('pointerdown', (event) => {
-      event.stopPropagation();
-      const editor = this.host?.editor;
-      const wrap = editor?.trackEditor?.addTrackWrap;
-      if (wrap && !wrap.contains(event.target)) editor.trackEditor.closeTrackMenu();
-      if (editor?.overflowMenu && !editor.overflowMenu.hidden && !editor.clipActions?.contains(event.target)) {
-        editor.overflowMenu.hidden = true;
-        editor.overflowButton?.setAttribute('aria-expanded', 'false');
-      }
-      if (editor?.aiPopover && !editor.aiPopover.hidden && !editor.aiMenuEl?.contains(event.target)) {
-        editor.aiPopover.hidden = true;
-        editor.aiTrigger?.setAttribute('aria-expanded', 'false');
-      }
-      if (this.pinMenu && !this.pinMenu.hidden && !this.pinMenu.contains(event.target) && !this.pinButton?.contains(event.target)) {
-        this.pinMenu.hidden = true;
-      }
-      if (this.projectPopover && !this.projectPopover.hidden && !this.projectWrap.contains(event.target)) this.closeProjectPopover();
-      if (this.savedPopover && !this.savedPopover.hidden && !this.savedWrap.contains(event.target)) this.closeSavedPopover();
-    });
+    root.addEventListener('pointerdown', (event) => event.stopPropagation());
+    // Selecting an edge also updates the inspector; keep the visible track available to measure and finish the trim.
     root.addEventListener('pointerdown', (event) => {
       if (event.button === 0 && this.mobileMedia.matches && this.mobilePage === 'timeline'
-        && event.target.closest?.('.h3ct-handle, .h3ct-audio-handle')) this.trimmingPointer = event.pointerId;
+        && event.target.closest('.h3ct-handle, .h3ct-audio-handle')) this.trimmingPointer = event.pointerId;
     }, true);
     for (const name of ['pointerup', 'pointercancel']) root.addEventListener(name, (event) => {
       if (event.pointerId === this.trimmingPointer) this.trimmingPointer = null;
     }, true);
     root.addEventListener('focusin', (event) => {
-      this.focusedField = event.target.matches?.('input, textarea, select') ? event.target : null;
+      this.focusedField = event.target.matches('input, textarea, select') ? event.target : null;
     });
     root.addEventListener('focusout', (event) => {
       this.host?.history.endGroup();
-      if (this.focusedField === event.target && event.target.getClientRects?.().length) this.focusedField = null;
+      // CSS can hide a field and blur it before the breakpoint's change event arrives.
+      if (this.focusedField === event.target && event.target.getClientRects().length) this.focusedField = null;
     });
     root.addEventListener('h3c-inspect', (event) => this.inspect(event.detail));
-    root.addEventListener('h3c-show-page', (event) => this.setPage(event.detail?.page, {
-      expand: event.detail?.expand,
-    }));
+    root.addEventListener('h3c-show-page', (event) => this.setPage(event.detail?.page));
+    root.addEventListener('h3c-story-action', (event) => this._handleClipStoryAction(event.detail));
     root.addEventListener('h3c-play-bridge', (event) => {
       this.bridgeBox = event.detail?.box ?? null;
       this.setView('bridge');
@@ -192,7 +430,7 @@ export class Studio {
       this.setView('candidate');
     });
     root.addEventListener('h3c-play-region', (event) => this.playRegion(event.detail));
-    root.addEventListener('h3c-seek', (event) => this.seekTimeline(event.detail?.frame, event.detail));
+    root.addEventListener('h3c-seek', (event) => this.seekTimeline(event.detail?.frame));
     root.addEventListener('h3c-takes-listed', () => this.refresh());
     root.addEventListener('h3c-takes-changing', () => this.letGo());
     root.addEventListener('h3c-takes-changed', () => {
@@ -201,131 +439,68 @@ export class Studio {
       if (this.view === 'chosen') this.view = 'take';
       this.refresh();
     });
-    root.addEventListener('h3c-pick-stage-frame', (event) => {
-      const detail = event.detail ?? {};
-      this.startStageFramePick(detail.onPick, detail);
-    });
-    root.addEventListener('h3c-story-action', (event) => {
-      this._handleClipStoryAction(event.detail);
-    });
 
-    // 44px Header: [X] [project_name ▾] [Saved · Checkpoints ▾] [Undo][Redo][Hist] [Download] [⚙]
-    const close = this.closeButton = button('✕', 'Close the Studio (Esc)', () => this.close(), 'h3cx-close');
-    this.nameEl = button('', 'Switch story or project', () => this.toggleProjectPopover(), 'h3cx-name h3m-project-trigger');
-    decorateIcon(this.nameEl, 'expand', 'Timeline', {text: true});
-    this.nameLabelEl = this.nameEl.querySelector('.h3ci-caption');
-    this.nameEl.setAttribute('aria-haspopup', 'menu');
-    this.nameEl.setAttribute('aria-expanded', 'false');
-    this.nameEl.setAttribute('aria-controls', 'h3m-project-popover');
-
-    this.projectPopover = el('div', 'h3m-project-popover');
-    this.projectPopover.id = 'h3m-project-popover';
-    this.projectPopover.setAttribute('aria-label', 'Stories and projects');
-    this.projectPopover.hidden = true;
-    this.projectPopoverHead = el('div', 'h3m-project-popover-head');
-    this.newStoryBtn = button('New story', 'Create a new empty story', () => this._toggleNewStoryForm(true), 'h3ct-primary h3m-project-new');
-    decorateIcon(this.newStoryBtn, 'plus', 'New story', {text: true});
-    this.importLegacyBtn = button('Import legacy', 'Import saved legacy stories into Studio', () => this._importLegacyInSwitcher(), 'h3m-project-legacy');
-    this.projectPopoverHead.append(this.newStoryBtn, this.importLegacyBtn);
-
-    this.newStoryForm = el('div', 'h3m-project-new-form');
-    this.newStoryForm.hidden = true;
-    this.newStoryInput = el('input', 'h3m-project-new-input');
-    this.newStoryInput.type = 'text';
-    this.newStoryInput.placeholder = 'Story title (optional)';
-    this.newStoryInput.setAttribute('aria-label', 'New story title');
-    this.newStoryInput.maxLength = 120;
-    this.newStoryInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        event.stopPropagation();
-        this._submitNewStory();
-      } else if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        this._toggleNewStoryForm(false);
-        this.newStoryBtn.focus();
+    const close = button('✕', 'Close the Studio (Esc)', () => this.close(), 'h3cx-close');
+    close.setAttribute('aria-label', 'Close the Studio');
+    this.nameEl = el('span', 'h3cx-name');
+    this.storySwitcher = el('select', 'h3cx-story-switcher');
+    this.storySwitcher.setAttribute('aria-label', 'Switch story or project');
+    this.storySwitcher.title = 'Switch to another saved story or project';
+    this.storySwitcher.hidden = true;
+    this.storySwitcher.addEventListener('change', async () => {
+      const host = this.host;
+      const targetId = this.storySwitcher.value;
+      const currentId = host?.projectStore?.projectId ?? host?.existingProjectId?.() ?? '';
+      if (!host || !targetId || targetId === currentId) return;
+      this.storySwitcher.disabled = true;
+      try {
+        await host.switchProject?.(targetId);
+      } catch (err) {
+        if (this.host === host) {
+          this.storySwitcher.value = currentId;
+          this.showActivity({text: err?.message ?? String(err)});
+        }
+      } finally {
+        this.storySwitcher.disabled = false;
       }
     });
-    this.newStoryCreateBtn = button('Create', 'Create this story', () => this._submitNewStory(), 'h3ct-primary');
-    this.newStoryCancelBtn = button('Cancel', 'Cancel new story', () => {
-      this._toggleNewStoryForm(false);
-      this.newStoryBtn.focus();
-    });
-    const newStoryActions = el('div', 'h3m-project-new-actions');
-    newStoryActions.append(this.newStoryCreateBtn, this.newStoryCancelBtn);
-    this.newStoryForm.append(this.newStoryInput, newStoryActions);
-
-    this.projectSwitcherNote = el('p', 'h3cx-note h3m-project-note');
-    this.projectSwitcherNote.setAttribute('aria-live', 'polite');
-    this.projectSwitcherNote.hidden = true;
-    this.projectListEl = el('div', 'h3m-project-list');
-    this.projectListEl.setAttribute('role', 'menu');
-    this.projectListEl.setAttribute('aria-label', 'Saved stories');
-    this.projectPopover.append(this.projectPopoverHead, this.newStoryForm, this.projectSwitcherNote, this.projectListEl);
-    this.projectWrap = el('div', 'h3m-project-wrap');
-    this.projectWrap.append(this.nameEl, this.projectPopover);
-
     this.summarySlot = el('span', 'h3cx-slot');
     this.savedSlot = el('span', 'h3cx-slot');
-    this.savedPopoverBtn = button('Saved · Checkpoints ▾', 'Save or restore lightweight JSON checkpoints', () => this.toggleSavedPopover(), 'h3m-saved-trigger');
-    this.savedPopoverBtn.setAttribute('aria-expanded', 'false');
-    this.savedPopover = el('div', 'h3m-saved-popover');
-    this.savedPopover.hidden = true;
-    this.autosaveInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
-    this.autosaveInput.setAttribute('aria-label', 'Autosave');
-    this.autosaveInput.addEventListener('change', () => {
-      const enabled = !!this.autosaveInput.checked;
-      this.host?.setAutosave?.(enabled);
-      this.syncSaveStatus();
-    });
-    this.autosaveRow = el('label', 'h3m-autosave-row');
-    this.autosaveRow.append(this.autosaveInput, el('span', null, 'Autosave'));
-    this.checkpointList = el('div');
-    this.projectActionNote = el('p', 'h3cx-note');
-    this.projectActionNote.setAttribute('aria-live', 'polite');
-    this.saveCheckpointBtn = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', () => this._saveCheckpointPrompt(), 'h3ct-primary');
-    this.savedPopover.append(this.savedSlot, this.autosaveRow, this.saveCheckpointBtn, this.projectActionNote, this.checkpointList);
-    this.savedWrap = el('div', 'h3m-saved-wrap');
-    this.savedWrap.append(this.savedPopoverBtn, this.savedPopover);
-
+    this.progressEl = el('span', 'h3cx-progress');
+    this.progressEl.setAttribute('aria-live', 'polite');
+    this.stopButton = button('Stop', 'Stop this render and clear every pending run in ComfyUI’s queue, including runs that are not H3’s',
+      () => this.host?.stop(), 'h3cx-stop');
+    this.storyEl = el('div', 'h3cx-story h3cx-slot');
+    this.actionsSlot = el('span', 'h3cx-slot');
+    this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
+    this.projectButton = button('Project settings', 'Shared prompt and graph settings', () => this.openFocus('project'));
     this.undoButton = button('Undo', 'Undo the last Timeline edit (Ctrl/Cmd+Z outside text fields)', () => this.host?.undo());
     this.redoButton = button('Redo', 'Redo the last undone edit (Ctrl/Cmd+Shift+Z or Ctrl+Y outside text fields)', () => this.host?.redo());
     this.historyButton = button('History', 'Jump to an earlier or later Timeline state', () => this.openHistory());
-    this.downloadVideo = button('Download', 'Download the assembled video', () => {
+    this.downloadVideo = button('Download video', '', () => {
       const download = this.host?.editor.regions().download;
       if (!this.downloadVideo.disabled) download?.click();
     }, 'h3cx-download-video');
-    this.projectButton = button('Project settings', 'Shared prompt, chain settings, duplicate, export/import', () => this.openProjectSettings());
+    this.referencesVisible = innerWidth >= 900;
+    this.libraryToggle = button('References', 'Show or hide References', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
+    this.libraryToggle.setAttribute('aria-controls', 'h3cx-references');
     this.inspectorVisible = innerWidth >= 900;
-    this.inspectorToggle = button('Inspector', 'Show or hide Inspector', () => this.setInspectorVisible(!this.inspectorVisible), 'h3cx-inspector-toggle');
+    this.inspectorToggle = button('Inspector', 'Show or hide clip, audio and text properties', () => this.setInspectorVisible(!this.inspectorVisible), 'h3cx-inspector-toggle');
     this.inspectorToggle.setAttribute('aria-controls', 'h3cx-inspector');
-
-    const bar = this.bar = el('header', 'h3cx-bar');
+    const bar = el('header', 'h3cx-bar');
     this.projectActions = el('div', 'h3cx-project-actions');
-    for (const [control, name, label] of [
-      [close, 'close', 'Close the Studio'],
-      [this.undoButton, 'undo', 'Undo'],
-      [this.redoButton, 'redo', 'Redo'],
-      [this.historyButton, 'history', 'History'],
-      [this.downloadVideo, 'download', 'Download'],
-      [this.projectButton, 'settings', 'Project settings'],
-      [this.inspectorToggle, 'settings', 'Show inspector'],
-    ]) decorateIcon(control, name, label);
-    this.projectActions.append(this.undoButton, this.redoButton, this.historyButton, this.downloadVideo, this.projectButton);
-    bar.append(close, this.inspectorToggle, this.projectWrap, this.savedWrap, this.summarySlot, el('span', 'h3cx-grow'), this.projectActions);
-
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.libraryToggle,'refs','Show references'],[this.inspectorToggle,'settings','Show inspector']])decorateIcon(control,name,label);
+    this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
+      this.newProjectButton, this.projectButton, this.downloadVideo);
+    bar.append(close, this.libraryToggle, this.inspectorToggle, this.nameEl, this.storySwitcher, this.summarySlot, this.savedSlot,
+      el('span', 'h3cx-grow'), this.projectActions);
+    this.bar = bar;
     this.buildHistory();
-    this.buildProjectSettingsDialog();
-
-    // Conditional strips: Read-only notice, Non-blocking Conflict Banner, Activity strip
-    this.notice = el('div', 'h3cx-notice');
-    this.conflictBanner = el('div', 'h3m-conflict-banner');
-    this.conflictBanner.setAttribute('role', 'status');
+    this.conflictBanner = el('div', 'h3cx-conflict-banner');
+    this.conflictBanner.setAttribute('role', 'alert');
     this.conflictBanner.hidden = true;
-    this.conflictText = el('span', 'h3m-conflict-text', 'Saved draft differs from workflow.');
-    this._conflictCallbacks = null;
-    this.keepSavedBtn = button('Keep saved draft', 'Keep the auto-saved draft from disk', () => {
+    this.conflictText = el('span', null, '');
+    this.keepSavedBtn = button('Keep saved draft', 'Keep the draft stored on disk', () => {
       const cb = this._conflictCallbacks?.onKeepSaved;
       this.hideConflictBanner();
       cb?.();
@@ -337,130 +512,50 @@ export class Studio {
     });
     this.conflictBanner.append(this.conflictText, this.keepSavedBtn, this.loadWorkflowBtn);
 
-    this.syncNoticeBanner = el('div', 'h3m-sync-notice');
+    this.syncNoticeBanner = el('div', 'h3cx-sync-notice');
     this.syncNoticeBanner.setAttribute('role', 'status');
     this.syncNoticeBanner.setAttribute('aria-live', 'polite');
     this.syncNoticeBanner.hidden = true;
-    this.syncNoticeText = el('span', 'h3m-sync-notice-text', '');
-    this._syncNoticeOnDismiss = null;
+    this.syncNoticeText = el('span', 'h3cx-sync-notice-text', '');
     this.syncNoticeDismissBtn = button('×', 'Dismiss update notice', () => {
       const cb = this._syncNoticeOnDismiss;
       this.hideSyncNotice();
       cb?.();
-    }, 'h3m-sync-notice-dismiss');
+    }, 'h3cx-sync-notice-dismiss');
     this.syncNoticeDismissBtn.setAttribute('aria-label', 'Dismiss update notice');
     this.syncNoticeBanner.append(this.syncNoticeText, this.syncNoticeDismissBtn);
 
-    const activity = this.activity = el('div', 'h3cx-activity h3cx-empty');
-    this.progressEl = el('span', 'h3cx-progress');
-    this.progressEl.setAttribute('aria-live', 'polite');
-    this.stopButton = button('Stop', 'Stop this render and clear every pending run in ComfyUI’s queue', () => this.host?.stop(), 'h3cx-stop');
-    this.stopButton.hidden = true;
+    const activity = el('div', 'h3cx-activity');
+    this.writerCancel = el('span', 'h3cx-slot');
+    this.writerMessage = el('span', 'h3cx-writer-message');
     this.activityStopBtn = button('Cancel', 'Cancel current task', () => {
-      const stop = this._activityOverride?.onStop;
-      stop?.();
+      this._activityOverride?.onStop?.();
     });
     this.activityStopBtn.hidden = true;
     this.activityActionBtn = button('', '', () => {
-      const action = this._activityOverride?.onAction;
-      action?.();
+      this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    this.writerMessage = el('span', 'h3cx-writer-message');
-    activity.append(this.progressEl, this.stopButton, this.writerMessage, this.activityActionBtn, this.activityStopBtn);
+    activity.append(this.progressEl, this.stopButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    this.activity = activity;
+    this.notice = el('div', 'h3cx-notice');
 
-    // 56px Left Icon Rail: 6 icons [Media, Story, Cast, Audio, Text, Stills]
-    this.rail = el('nav', 'h3m-rail');
-    this.rail.setAttribute('aria-label', 'Studio drawers');
-    this.railButtons = {};
-    for (const item of RAIL_ITEMS) {
-      const btn = el('button', 'h3m-rail-btn');
-      btn.type = 'button';
-      btn.dataset.rail = item.key;
-      btn.setAttribute('aria-pressed', 'false');
-      decorateIcon(btn, item.icon, item.label, {text: true});
-      btn.addEventListener('click', (event) => {
-        event.preventDefault();
-        this.openDrawer(this.activeDrawer === item.key ? null : item.key);
-      });
-      this.railButtons[item.key] = btn;
-      this.rail.append(btn);
-    }
-
-    // 300px Contextual Side Drawer (collapsed by default; expandable)
-    this.drawer = el('aside', 'h3m-drawer');
-    this.drawer.hidden = true;
-    this.drawer.setAttribute('aria-label', 'Drawer');
-    this.drawerTitle = el('h2', 'h3m-drawer-title');
-    this.drawerExpandBtn = button('Expand', 'Expand or restore drawer width', () => this.setDrawerExpanded(!this.drawerExpanded), 'h3m-drawer-expand');
-    decorateIcon(this.drawerExpandBtn, 'maximize', 'Expand drawer');
-    this.drawerCloseBtn = button('Close', 'Collapse drawer', () => this.openDrawer(null), 'h3m-drawer-close');
-    decorateIcon(this.drawerCloseBtn, 'close', 'Close drawer');
-    const drawerHead = el('div', 'h3m-drawer-head');
-    drawerHead.append(this.drawerTitle, this.drawerExpandBtn, this.drawerCloseBtn);
-    this.drawerBody = el('div', 'h3m-drawer-body');
-    this.drawer.append(drawerHead, this.drawerBody);
-
-    this.mediaDrawer = new MediaDrawer();
-    this.storyDrawer = new StoryDrawer();
-    this._storyInputs = {...this.storyDrawer.inputs};
-
-    this.drawerPanes = {};
-    for (const key of RAIL_KEYS) {
-      const pane = el('div', 'h3cx-page');
-      pane.dataset.drawer = key;
-      pane.hidden = true;
-      this.drawerPanes[key] = pane;
-      this.drawerBody.append(pane);
-    }
-    this.mediaDrawer.mount(this.drawerPanes.media);
-    this.storyDrawer.mount(this.drawerPanes.story);
-
-    // Audio drawer: quick actions + clickable list of current audio clips
-    this.audioDrawerActions = el('div', 'h3m-drawer-actions');
-    this.addAudioLaneBtn = button('+ Add audio lane', 'Add an audio lane and choose a recording', () => {
-      this.host?.editor?.trackEditor?.addLane('audio');
-    }, 'h3ct-primary');
-    this.openDialogueCuesBtn = button('Open Dialogue cues', 'Open the Dialogue cues editor in the Inspector', () => {
-      this._openDialogueCues();
-    });
-    this.audioDrawerActions.append(this.addAudioLaneBtn, this.openDialogueCuesBtn);
-    this.audioDrawerList = el('div', 'h3m-drawer-list');
-    this.drawerPanes.audio.append(this.audioDrawerActions, this.audioDrawerList);
-
-    // Text drawer: quick actions + clickable list of current timed text cues
-    this.textDrawerActions = el('div', 'h3m-drawer-actions');
-    this.addTextLaneBtn = button('+ Add timed text lane', 'Add a timed text lane and import Whisper JSON', () => {
-      this.host?.editor?.trackEditor?.addLane('text');
-    }, 'h3ct-primary');
-    this.importWhisperBtn = button('Import Whisper JSON', 'Import a timed Whisper JSON transcript', () => {
-      this._triggerWhisperImport();
-    });
-    this.textDrawerActions.append(this.addTextLaneBtn, this.importWhisperBtn);
-    this.textDrawerList = el('div', 'h3m-drawer-list');
-    this.drawerPanes.text.append(this.textDrawerActions, this.textDrawerList);
-
-    this.stillsDrawerHint = el('p', 'h3cx-note', 'Prepare and manage still frame guides across all clips.');
-    this.drawerPanes.stills.append(this.stillsDrawerHint);
-
-    // Always-visible Dominant Stage: [Full video | Clip N take | Compare] [Pin] [Tab] [Download]
     const views = el('div', 'h3cx-switch');
     this.fullButton = button('Full video', 'Play the whole Timeline', () => this.setView('full'));
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
-    this.switchButton = button('Compare', 'Compare with active take', () => this.switchTake());
+    this.switchButton = button('Compare with active take', '', () => this.switchTake());
     this.fullLinks = el('span', 'h3cx-links');
-    this.takeOpen = link('h3cx-take-open', 'Tab', 'Open this take in a new tab');
+    this.takeOpen = link('h3cx-take-open', 'Open in new tab', 'Open this take in a new tab');
     this.takeOpen.target = '_blank';
     this.takeOpen.rel = 'noopener';
     this.takeDownload = link('h3cx-take-download', 'Download', 'Download this take');
-    this.takeDownload.hidden = true;
-    this.pinButton = button('Pin', 'Remember the paused moment of this take for a character or place', () => this.togglePins(), 'h3cx-pin');
+    this.pinButton = button('Pin moment for…', 'Remember the paused moment of this take for a character or place',
+      () => this.togglePins(), 'h3cx-pin');
     this.takeLinks = el('span', 'h3cx-links');
-    this.takeLinks.append(this.pinButton, this.takeOpen, this.takeDownload);
+    this.takeLinks.append(this.takeOpen, this.takeDownload, this.pinButton);
     this.pinMenu = el('span', 'h3cx-links h3cx-pin-menu');
     this.pinMenu.hidden = true;
-    views.append(this.fullButton, this.takeButton, this.switchButton, el('span', 'h3cx-grow'), this.fullLinks, this.takeLinks, this.pinMenu);
-
+    views.append(this.fullButton, this.takeButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
     this.exportStatus = el('div', 'h3cx-export-status');
     this.exportStatus.setAttribute('role', 'status');
     this.exportProgress = el('progress');
@@ -468,14 +563,6 @@ export class Studio {
     this.exportMessage = el('span');
     this.exportStatus.append(this.exportProgress, this.exportMessage);
     this.exportStatus.hidden = true;
-
-    this.framePickBar = el('div', 'h3m-frame-pick-bar');
-    this.framePickBar.hidden = true;
-    this.framePickLabel = el('span', null, 'Scrub or pause the video, then click Use current frame.');
-    this.framePickConfirm = button('Use current frame', 'Capture the current Stage video frame', () => this._confirmStageFramePick(), 'h3ct-primary');
-    this.framePickCancel = button('Cancel', 'Cancel frame pick', () => this._cancelStageFramePick());
-    this.framePickBar.append(this.framePickLabel, this.framePickConfirm, this.framePickCancel);
-
     const stage = this.stage = el('div', 'h3cx-stage');
     this.screen = el('div', 'h3cx-screen');
     this.badge = el('span', 'h3cx-badge');
@@ -485,126 +572,101 @@ export class Studio {
     this.pinNote.setAttribute('aria-live', 'polite');
     this.pinNoteBox = null;
     this.soundtrackNote = el('p', 'h3cx-soundtrack');
+    const player = el('section', 'h3cx-player');
+    player.setAttribute('aria-label', 'Viewer');
+    player.id = 'h3cx-page-viewer'; player.setAttribute('role', 'tabpanel');
+    player.setAttribute('aria-labelledby', 'h3cx-tab-viewer');
+    this.player = player;
+    player.append(views, this.exportStatus, stage, this.hint, this.pinNote, this.soundtrackNote);
 
-    const player = this.player = el('section', 'h3cx-player');
-    player.setAttribute('aria-label', 'Stage');
-    player.append(views, this.exportStatus, this.framePickBar, stage, this.hint, this.pinNote, this.soundtrackNote);
-
-    const center = el('section', 'h3cx-center');
-    center.append(player);
-
-    // Right Contextual Inspector (320px): Clip (flat 4-tab), Join & Bridge, Audio, Timed text, Overlap
+    this.library = el('aside', 'h3cx-library');
+    this.library.id = 'h3cx-references';
+    this.library.setAttribute('aria-label', 'References');
+    const nav = el('nav', 'h3cx-library-nav');
+    nav.setAttribute('role', 'tablist'); nav.setAttribute('aria-label', 'Workspace views');
+    this.pageButtons = {};
     this.pages = {};
-    for (const name of ['box', 'join', 'audio', 'text', 'overlap']) {
+    for (const name of ['box', 'audio', 'text', 'overlap', 'timeline', 'pictures', 'refmods', ...FOCUS]) {
       this.pages[name] = el('div', 'h3cx-page');
       this.pages[name].dataset.page = name;
     }
-    this.audioEmptyNote = el('p', 'h3cx-note h3m-audio-empty',
-      'No audio recordings yet. Add an audio lane to attach timed dialogue cues, or type dialogue in a clip’s Write tab.');
-    this.audioEmptyNote.hidden = true;
-    this.pages.audio.append(this.audioEmptyNote);
+    for (const name of CENTER) {
+      const label=name==='assets'?'References':name[0].toUpperCase()+name.slice(1);
+      this.pageButtons[name] = button(label, `Open ${label}`, () => name === 'viewer' ? this.backToViewer() : this.openFocus(name));
+      decorateIcon(this.pageButtons[name],{viewer:'viewer',story:'story',cast:'cast',assets:'refs'}[name],label,{text:true});
+      this.pageButtons[name].setAttribute('role', 'tab');
+      this.pageButtons[name].id = `h3cx-tab-${name}`;
+      this.pageButtons[name].setAttribute('aria-controls', `h3cx-page-${name}`);
+      if (this.pages[name]) {
+        this.pages[name].id = `h3cx-page-${name}`; this.pages[name].setAttribute('role', 'tabpanel');
+        this.pages[name].setAttribute('aria-labelledby', `h3cx-tab-${name}`);
+      }
+      this.pageButtons[name].addEventListener('keydown', event => {
+        if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+        event.preventDefault();
+        const index = CENTER.indexOf(name), next = event.key === 'Home' ? 0 : event.key === 'End' ? CENTER.length - 1
+          : (index + (event.key === 'ArrowRight' ? 1 : -1) + CENTER.length) % CENTER.length;
+        this.pageButtons[CENTER[next]].click(); this.pageButtons[CENTER[next]].focus();
+      });
+      nav.append(this.pageButtons[name]);
+    }
+    this.pages.assets.append(el('h2','h3cx-title','Pictures'),this.pages.pictures,el('h2','h3cx-title','RefMods'),this.pages.refmods);
+    this.library.append(el('h2', 'h3cx-title', 'References'), this.pages.timeline);
+    this.storyPage = el('div', 'h3cx-story-page');
+    this.storyTabs = el('div', 'h3cx-subtabs');
+    this.storyTabs.setAttribute('role', 'tablist');
+    this.storyTabs.setAttribute('aria-label', 'Story sections');
+    this.storyTabButtons = {};
+    this.storyPanes = {};
+    this.storyTab = 'brief';
+    for (const [name, label] of STORY_TABS) {
+      const tab = this.storyTabButtons[name] = button('', `Show ${label}`, () => this.setStoryTab(name), 'h3cx-subtab');
+      tab.setAttribute('role', 'tab');
+      tab.id = `h3cx-story-tab-${name}`;
+      tab.setAttribute('aria-controls', `h3cx-story-pane-${name}`);
+      tab.append(el('span', null, label), el('span', 'h3cx-count'));
+      tab.addEventListener('keydown', event => {
+        const names = STORY_TABS.map(([key]) => key).filter(key => !this.storyTabButtons[key].hidden);
+        if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+        event.preventDefault();
+        const index = names.indexOf(name), next = event.key === 'Home' ? 0 : event.key === 'End' ? names.length - 1
+          : (index + (event.key === 'ArrowRight' ? 1 : -1) + names.length) % names.length;
+        this.setStoryTab(names[next]); this.storyTabButtons[names[next]].focus();
+      });
+      const pane = this.storyPanes[name] = el('div', 'h3cx-story-pane');
+      pane.id = `h3cx-story-pane-${name}`;
+      pane.setAttribute('role', 'tabpanel');
+      pane.setAttribute('aria-labelledby', tab.id);
+      this.storyTabs.append(tab);
+    }
+    this.storyPanes.brief.append(this.storyPage);
+    this.outlineEmpty = el('p', 'h3cx-note', 'Write the story to get one beat per clip.');
+    this.continuityEmpty = el('p', 'h3cx-note', 'Write the story to get the continuity sheet, suggested references and notes.');
+    this.storyPanes.outline.append(this.outlineEmpty);
+    this.storyPanes.continuity.append(this.continuityEmpty);
+    this.pages.story.append(this.storyEl, this.storyTabs, ...Object.values(this.storyPanes));
+    this.setStoryTab('brief');
     this.inspector = el('section', 'h3cx-inspector');
     this.inspector.id = 'h3cx-inspector';
     this.inspector.setAttribute('aria-label', 'Inspector');
     this.inspectorTitle = el('h2', 'h3cx-title h3cx-inspector-title');
-    this.clipPromptButton = button('Back to clip', 'Inspect the selected clip', () => {
+    this.clipPromptButton = button('Clip prompt', 'Inspect the selected clip’s prompt', () => {
       const editor = this.host?.editor;
-      this.setInspectorContext('clip', {box: editor?.box()?.id ?? null});
+      this.inspect({kind:'clip', box:editor?.box()?.id ?? null});
+      editor?.focusClipPrompt();
     });
-    this.clipPromptButton.setAttribute('aria-label', 'Back to selected clip');
+    this.clipPromptButton.setAttribute('aria-label', 'Inspect selected clip prompt');
     this.emptyInspector = el('p', 'h3cx-note h3cx-empty-inspector',
-      'Start with + Clip in the Timeline, or open the Story drawer to write beats.');
-    this.inspector.append(
-      this.inspectorTitle,
-      this.clipPromptButton,
-      this.emptyInspector,
-      this.pages.box,
-      this.pages.join,
-      this.pages.audio,
-      this.pages.text,
-      this.pages.overlap,
-    );
-
-    const main = el('div', 'h3cx-main');
-    main.append(this.rail, this.drawer, center, this.inspector);
-
-    // Mobile 5-tab navigation: Viewer | Clip | Media | Timeline | More
-    this.mobileMore = el('section', 'h3cx-mobile-more');
-    this.mobileMore.setAttribute('aria-label', 'More Studio tools');
-    this.mobileMore.append(el('h2', 'h3cx-title', 'Studio tools'));
-    for (const item of RAIL_ITEMS.filter((r) => r.key !== 'media')) {
-      const toolBtn = button(item.label, `Open ${item.label}`, () => {
-        this.openDrawer(item.key);
-        this.setMobilePage('media');
-      });
-      decorateIcon(toolBtn, item.icon, item.label, {text: true});
-      this.mobileMore.append(toolBtn);
-    }
-    main.append(this.mobileMore);
-
-    this.mobileNav = el('nav', 'h3cx-mobile-nav');
-    this.mobileNav.setAttribute('aria-label', 'Mobile Studio views');
-    this.mobileButtons = {};
-    for (const [page, label, iconName] of [
-      ['viewer', 'Viewer', 'viewer'],
-      ['clip', 'Clip', 'write'],
-      ['media', 'Media', 'media'],
-      ['timeline', 'Timeline', 'video'],
-      ['more', 'More', 'more'],
-    ]) {
-      const control = this.mobileButtons[page] = button(label, `Open ${label}`, () => {
-        if (page === 'media') {
-          this.openDrawer('media');
-          this.setMobilePage('media');
-        } else if (page === 'clip') {
-          this.setInspectorVisible(true);
-          this.setMobilePage('clip');
-        } else {
-          this.setMobilePage(page);
-        }
-      });
-      decorateIcon(control, iconName, label, {text: true});
-      this.mobileNav.append(control);
-    }
-
-    // Bottom Timeline Dock (160px default)
-    this.track = el('footer', 'h3cx-track');
-    this.track.setAttribute('aria-label', 'Timeline');
-    const toolbar = el('div', 'h3cx-track-toolbar');
-    this.actionsSlot = el('span', 'h3cx-slot');
-    this.zoomOut = button('−', 'Zoom the timeline out (Ctrl + scroll)', () => this.zoomBy(1 / 1.25), 'h3cx-zoom-out');
-    this.zoomIn = button('+', 'Zoom the timeline in (Ctrl + scroll)', () => this.zoomBy(1.25), 'h3cx-zoom-in');
-    this.zoomFit = button('Fit', 'Fit the whole timeline in the panel', () => this.setZoom(1), 'h3cx-zoom-fit');
-    this.zoomOut.setAttribute('aria-label', 'Zoom timeline out');
-    this.zoomIn.setAttribute('aria-label', 'Zoom timeline in');
-    this.zoomText = el('output');
-    const zoom = el('span', 'h3cx-zoom');
-    zoom.setAttribute('role', 'group');
-    zoom.setAttribute('aria-label', 'Timeline zoom');
-    zoom.append(this.zoomOut, this.zoomText, this.zoomIn, this.zoomFit);
-    toolbar.append(this.actionsSlot, zoom);
-    this.track.append(toolbar);
-
-    main.append(this.splitter('insp', 'v', 'Inspector width'));
-    this.splitTrack = this.splitter('track', 'h', 'Timeline height');
-    root.append(bar, this.notice, this.conflictBanner, this.syncNoticeBanner, activity, main, this.splitTrack, this.track, this.mobileNav);
-
-    this.applyLayout();
-    this.track.addEventListener('wheel', (event) => {
-      const lane = this.host?.editor.laneEl;
-      if (!event.ctrlKey || !lane?.contains(event.target)) return;
-      event.preventDefault();
-      this.zoomBy(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientX);
-    }, {passive: false});
-    this.setInspectorVisible(this.inspectorVisible);
-    if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.trackResized()).observe(this.track);
-  }
-
-  buildProjectSettingsDialog() {
-    const dialog = this.projectDialog = el('dialog', 'h3m-sheet');
-    dialog.setAttribute('aria-label', 'Project settings');
-    const head = el('div', 'h3m-sheet-head');
-    head.append(el('h2', 'h3cx-title', 'Project settings'), button('Close', 'Close project settings', () => dialog.close()));
+      'Start with + Clip in the Timeline, or open Story to write prompts.');
+    this.inspector.append(this.inspectorTitle, this.clipPromptButton, this.emptyInspector, this.pages.box, this.pages.audio, this.pages.text, this.pages.overlap);
+    this.focus = el('section', 'h3cx-focus');
+    this.focus.setAttribute('aria-label', 'Project focus');
+    this.focusTitle = el('h2', 'h3cx-title');
+    this.focusContext = el('span', 'h3cx-note');
+    const focusHead = el('div', 'h3cx-focus-head');
+    focusHead.append(this.focusTitle, this.focusContext);
+    this.focusBody = el('div', 'h3cx-focus-body');
+    this.focusBody.append(...FOCUS.map(name => this.pages[name]));
     const section = (title, ...children) => {
       const node = el('section', 'h3cx-project-section');
       if (title) node.append(el('h3', 'h3cx-title', title));
@@ -612,209 +674,233 @@ export class Studio {
       return node;
     };
     this.projectPrompt = el('div', 'h3cx-project-prompt');
-    this._appliedVisualStyle = '';
-    this.visualStyleCombo = createComboField({
-      label: 'Visual style preset',
-      placeholder: 'Choose or type a shared visual style…',
-      options: VISUAL_STYLE,
-      ariaLabel: 'Visual style',
-      onChange: (val) => {
-        const editor = this.host?.editor;
-        if (!editor) return;
-        if (this.visualStyleCombo._filtering) {
-          if (editor.state.bible) {
-            writeBibleStyle(editor.state.bible, val);
-            editor.typed();
-          }
-          return;
-        }
-        this._commitVisualStyle(val);
-      },
-    });
-    this.visualStyleCombo.input.addEventListener('change', () => {
-      this._commitVisualStyle(this.visualStyleCombo.value);
-    });
     this.projectChain = el('div');
     this.projectFiles = el('div', 'h3cx-project-files');
-    this.projectFileNote = el('p', 'h3cx-note', 'Lightweight JSON project export (zero media duplication), duplicate, and New project.');
+    this.autosaveInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
+    this.autosaveInput.setAttribute('aria-label', 'Autosave');
+    this.autosaveInput.addEventListener('change', () => {
+      this.host?.setAutosave?.(this.autosaveInput.checked);
+      this.syncSaveStatus();
+    });
+    this.autosaveRow = el('label', 'h3cx-autosave-row');
+    this.autosaveRow.append(this.autosaveInput, el('span', null, 'Autosave'));
+    this.projectFileNote = el('p', 'h3cx-note', 'Lightweight JSON project export (zero media duplication), duplicate, and instant checkpoints.');
+    this.checkpointList = el('div');
+    this.projectActionNote = el('p', 'h3cx-note');
+    this.projectActionNote.setAttribute('aria-live', 'polite');
     this.projectStill = el('div');
-    this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => {
-      dialog.close();
-      this.openNewProject();
-    });
-    const back = decorateIcon(button('', '', () => { dialog.close(); this.close(); }), 'left', 'Back to graph', {text: true});
     const notes = el('ul', 'h3cx-project-notes');
-    for (const note of [
-      'Each Clip is one generation box. Project JSON and backend messages keep the existing box names.',
-      'AI Story settings live in the Story drawer, or wire a ComfyUI Generate Text node directly to H3C_Timeline.text_generator.',
-      'Timeline name, width, height, context frames, carry audio and reference image size stay on the H3 Timeline node.',
-    ]) notes.append(el('li', null, note));
+    for (const note of ['Each Clip is one generation box. Project JSON and backend messages keep the existing box names.',
+      'AI Story settings live in Studio (Story → Brief), or wire a ComfyUI Generate Text node directly to H3C_Timeline.text_generator.',
+      'Timeline name, width, height, context frames, carry audio and reference image size stay on the H3 Timeline node.']) notes.append(el('li', null, note));
+    const back = decorateIcon(button('', '', () => this.close()), 'left', 'Back to graph', {text:true});
+    back.title = 'Close Studio to edit the node settings';
+    this.pages.project.append(
+      section('Shared prompt', el('p', 'h3cx-note', 'Applies to every clip.'), this.projectPrompt),
+      section(null, this.projectChain),
+      section('Project & Checkpoints', this.autosaveRow, this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
+      section(null, this.projectStill),
+      section('Graph settings', notes, back));
+    this.focus.append(focusHead, this.focusBody);
+    const center = el('section', 'h3cx-center');
+    center.append(nav, player, this.focus);
+    const main = el('div', 'h3cx-main');
+    main.append(this.library, center, this.inspector);
+    this.mobileMore = el('section', 'h3cx-mobile-more');
+    this.mobileMore.setAttribute('aria-label', 'More Studio tools');
+    this.mobileMore.append(el('h2', 'h3cx-title', 'Studio tools'));
+    for (const page of FOCUS.filter(name => name !== 'project')) {
+      const label=page==='assets'?'References':page[0].toUpperCase()+page.slice(1);
+      this.mobileMore.append(button(label, `Open ${label}`, () => this.openFocus(page)));
+    }
+    main.append(this.mobileMore);
+    this.mobileNav = el('nav', 'h3cx-mobile-nav');
+    this.mobileNav.setAttribute('aria-label', 'Mobile Studio views');
+    this.mobileButtons = {};
+    for (const [page, label] of [['viewer','Viewer'],['clip','Clip'],['references','References'],['timeline','Timeline'],['more','More']]) {
+      const control = this.mobileButtons[page] = button(label, `Open ${label}`, () => {
+        if (page === 'viewer') this.backToViewer();
+        else if (page === 'clip') this.setPage('box');
+        else if (page === 'references') this.setReferencesVisible(true);
+        else this.setMobilePage(page);
+      });
+      this.mobileNav.append(control);
+    }
+    this.track = el('footer', 'h3cx-track');
+    this.track.setAttribute('aria-label', 'Timeline');
+    const toolbar = el('div', 'h3cx-track-toolbar');
+    this.zoomOut = button('−', 'Zoom the timeline out (Ctrl + scroll)', () => this.zoomBy(1 / 1.25), 'h3cx-zoom-out');
+    this.zoomIn = button('+', 'Zoom the timeline in (Ctrl + scroll)', () => this.zoomBy(1.25), 'h3cx-zoom-in');
+    this.zoomFit = button('Fit', 'Fit the whole timeline in the panel', () => this.setZoom(1), 'h3cx-zoom-fit');
+    this.zoomOut.setAttribute('aria-label', 'Zoom timeline out');
+    this.zoomIn.setAttribute('aria-label', 'Zoom timeline in');
+    this.zoomText = el('output');
+    const zoom = el('span', 'h3cx-zoom');
+    zoom.setAttribute('role', 'group'); zoom.setAttribute('aria-label', 'Timeline zoom');
+    zoom.append(this.zoomOut, this.zoomText, this.zoomIn, this.zoomFit);
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), this.actionsSlot, zoom);
+    this.track.append(toolbar);
+    main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
+    this.splitTrack = this.splitter('track', 'h', 'Timeline height');
+    root.append(bar, this.conflictBanner, this.syncNoticeBanner, this.notice, activity, main, this.splitTrack, this.track, this.mobileNav);
+    this.applyLayout();
+    // Ctrl + scroll over the lane zooms about the pointer; plain scroll still pans.
+    this.track.addEventListener('wheel', (event) => {
+      const lane = this.host?.editor.laneEl;
+      if (!event.ctrlKey || !lane?.contains(event.target)) return;
+      event.preventDefault();
+      this.zoomBy(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientX);
+    }, {passive: false});
+    this.setReferencesVisible(this.referencesVisible);
+    this.setInspectorVisible(this.inspectorVisible);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.trackResized()).observe(this.track);
+    this.setLibrary('references');
+    this.setPage('box');
+  }
 
-    dialog.append(
-      head,
-      section('Shared prompt & visual style', el('p', 'h3cx-note', 'Applies to every clip.'), this.visualStyleCombo.root, this.projectPrompt),
-      section('Chain settings', this.projectChain),
-      section('Project files', this.projectFiles, this.projectFileNote, this.newProjectButton),
-      section('', this.projectStill),
-      section('Graph settings', notes, back),
-    );
-    dialog.addEventListener('keydown', (event) => {
-      event.stopPropagation();
-      if (event.key === 'Escape') { event.preventDefault(); dialog.close(); }
+  // Layout: pane sizes and the timeline zoom survive a refresh. Each is a size the user chose, never below the original.
+
+  loadLayout() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') ?? {}; } catch { saved = {}; }
+    const number = (value, min, max) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : null;
+    return {lib: number(saved.lib, 0, 4000), insp: number(saved.insp, 0, 4000), track: number(saved.track, TRACK_MIN, 4000),
+      zoom: number(saved.zoom, 1, ZOOM_MAX) ?? 1};
+  }
+
+  saveLayout() {
+    try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(this.layout)); } catch { /* storage may be unavailable */ }
+  }
+
+  // The smallest and largest size of a pane right now; the minimums are the sizes it had before it could be resized.
+  paneLimits(name) {
+    const narrow = matchMedia('(max-width:1150px)').matches;
+    if (name === 'track') return {min: TRACK_MIN, max: Math.max(TRACK_MIN, innerHeight * .7)};
+    return {min: name === 'lib' ? (narrow ? 220 : 256) : (narrow ? 310 : 346), max: innerWidth * .4};
+  }
+
+  applyLayout() {
+    const style = this.root.style;
+    for (const [name, prop] of [['lib', '--h3cx-lib-w'], ['insp', '--h3cx-insp-w'], ['track', '--h3cx-track-h']]) {
+      if (this.layout[name] == null) style.removeProperty(prop);
+      else style.setProperty(prop, `${this.layout[name]}px`);
+    }
+    this.zoomText.textContent = `${Math.round(this.layout.zoom * 100)}%`;
+    this.zoomOut.disabled = this.layout.zoom <= 1;
+    this.zoomFit.disabled = this.layout.zoom === 1;
+    this.zoomIn.disabled = this.layout.zoom >= ZOOM_MAX;
+    this.applyLaneView();
+  }
+
+  applyLaneView() {
+    this.host?.editor.setLaneView({zoom: this.layout.zoom});
+  }
+
+  splitter(name, axis, label) {
+    const node = el('div', `h3cx-split h3cx-split-${axis} h3cx-split-${name}`);
+    node.setAttribute('role', 'separator');
+    node.setAttribute('aria-orientation', axis === 'v' ? 'vertical' : 'horizontal');
+    node.setAttribute('aria-label', label);
+    node.title = `${label} — drag, or use the arrow keys · double-click to reset`;
+    node.tabIndex = 0;
+    // Dragging right grows References and shrinks the Inspector; dragging up grows the Timeline.
+    const sign = name === 'lib' ? 1 : -1;
+    const size = () => {
+      const rect = (name === 'track' ? this.track : name === 'lib' ? this.library : this.inspector).getBoundingClientRect();
+      return axis === 'v' ? rect.width : rect.height;
+    };
+    const set = (value) => {
+      const {min, max} = this.paneLimits(name);
+      this.layout[name] = Math.round(Math.min(max, Math.max(min, value)));
+      this.applyLayout();
+    };
+    node.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      node.setPointerCapture(event.pointerId);
+      node.classList.add('h3cx-dragging');
+      const start = axis === 'v' ? event.clientX : event.clientY, base = size();
+      const move = (e) => set(base + sign * ((axis === 'v' ? e.clientX : e.clientY) - start));
+      const stop = () => {
+        node.classList.remove('h3cx-dragging');
+        node.removeEventListener('pointermove', move);
+        node.removeEventListener('pointerup', stop);
+        node.removeEventListener('pointercancel', stop);
+        this.saveLayout();
+      };
+      node.addEventListener('pointermove', move);
+      node.addEventListener('pointerup', stop);
+      node.addEventListener('pointercancel', stop);
     });
+    node.addEventListener('dblclick', () => {
+      this.layout[name] = null;
+      this.applyLayout();
+      this.saveLayout();
+    });
+    node.addEventListener('keydown', (event) => {
+      const grow = name === 'lib' ? 'ArrowRight' : name === 'insp' ? 'ArrowLeft' : 'ArrowUp';
+      const shrink = name === 'lib' ? 'ArrowLeft' : name === 'insp' ? 'ArrowRight' : 'ArrowDown';
+      if (event.key !== grow && event.key !== shrink) return;
+      event.preventDefault();
+      event.stopPropagation();
+      set(size() + (event.key === grow ? 24 : -24));
+      this.saveLayout();
+    });
+    return node;
+  }
+
+  setZoom(zoom, anchorX) {
+    const lane = this.host?.editor.laneEl;
+    const next = Math.min(ZOOM_MAX, Math.max(1, zoom));
+    if (next === this.layout.zoom) return;
+    // Keep the moment under the pointer (or the middle of the view) where it is while the lane grows or shrinks.
+    let fraction = 0, offset = 0;
+    if (lane) {
+      const rect = lane.getBoundingClientRect();
+      offset = anchorX == null ? rect.width / 2 : anchorX - rect.left;
+      fraction = (lane.scrollLeft + offset) / (lane.scrollWidth || 1);
+    }
+    this.layout.zoom = next;
+    this.applyLayout();
+    if (lane) lane.scrollLeft = fraction * lane.scrollWidth - offset;
+    this.saveLayout();
+  }
+
+  zoomBy(factor, anchorX) {
+    this.setZoom(this.layout.zoom * factor, anchorX);
+  }
+
+  openNewProject() {
+    if (!this.host || this.newProjectDialog?.open) return;
+    const host = this.host;
+    const dialog = this.newProjectDialog = el('dialog', 'h3cx-new-project');
+    dialog.setAttribute('aria-labelledby', 'h3cx-new-project-title');
+    dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project'), {id:'h3cx-new-project-title'}),
+      el('p', null, "Start a new project in this workflow with a short project name. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, connected images and audio, your idea, guide and other Story inputs stay available so you can write a new story immediately. Generated files are kept."),
+      el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'));
+    const message = el('p', 'h3cx-note');
+    message.setAttribute('aria-live', 'polite');
+    const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
+    const create = button('Create project', 'Reset this Timeline inside the current workflow', async () => {
+      create.disabled = true;
+      try {
+        await host.newProject();
+        dialog.close();
+      } catch (error) {
+        dialog.close();
+        dialog.remove();
+        this.newProjectDialog = null;
+        this.showProjectError(error);
+      }
+    });
+    const reason = host.newProjectBusy?.();
+    message.textContent = reason ?? '';
+    create.disabled = !!reason;
+    dialog.append(message, cancel, create);
+    dialog.addEventListener('close', () => { dialog.remove(); this.newProjectDialog = null; });
     this.root.append(dialog);
-  }
-
-  _commitVisualStyle(raw) {
-    const editor = this.host?.editor;
-    if (!editor) return;
-    const trimmed = String(raw ?? '').trim();
-    if (editor.state.bible) {
-      const existingValid = trimmed
-        ? (typeof editor.state.bible.style === 'object' && editor.state.bible.style !== null && editor.state.bible.style.look === trimmed)
-        : !('style' in editor.state.bible);
-      if (existingValid) return;
-      writeBibleStyle(editor.state.bible, trimmed);
-      this._appliedVisualStyle = trimmed;
-      editor.commit(false);
-      return;
-    }
-    const prev = this._appliedVisualStyle;
-    let prompt = editor.state.prompt ?? '';
-    if (prev) {
-      if (prompt.startsWith(`${prev}. `)) prompt = prompt.slice(prev.length + 2);
-      else if (prompt === prev) prompt = '';
-    }
-    const next = trimmed ? (prompt ? `${trimmed}. ${prompt}` : trimmed) : prompt;
-    this._appliedVisualStyle = trimmed;
-    if (next === (editor.state.prompt ?? '')) return;
-    editor.state.prompt = next;
-    if (editor.sharedEl) editor.sharedEl.value = next;
-    editor.commit(false);
-  }
-
-  openProjectSettings() {
-    if (!this.host) return;
-    this.refreshProjectActions();
-    const currentStyle = readBibleStyle(this.host.editor?.state?.bible);
-    this._appliedVisualStyle = currentStyle;
-    this.visualStyleCombo.setValue(currentStyle);
-    this.projectDialog.showModal();
-  }
-
-  // Public Magnetic Cut methods consumed by Task 3 & TimelineHost
-
-  openDrawer(railKey = null, {expand = false} = {}) {
-    if (railKey == null || !RAIL_KEYS.includes(railKey)) {
-      this.activeDrawer = null;
-      this.drawerExpanded = false;
-      this.drawer.hidden = true;
-      this.drawer.classList.remove('is-expanded');
-      this.root.classList.remove('h3m-drawer-open', 'h3m-drawer-expanded');
-      for (const btn of Object.values(this.railButtons)) btn.setAttribute('aria-pressed', 'false');
-      if (this.mobileMedia.matches && this.mobilePage === 'media') this.setMobilePage('viewer');
-      return;
-    }
-    this.activeDrawer = railKey;
-    this.drawer.hidden = false;
-    this.root.classList.add('h3m-drawer-open');
-    this.setDrawerExpanded(expand);
-    const meta = RAIL_ITEMS.find((r) => r.key === railKey);
-    setText(this.drawerTitle, meta?.label ?? railKey);
-    for (const [k, btn] of Object.entries(this.railButtons)) btn.setAttribute('aria-pressed', String(k === railKey));
-    for (const [k, pane] of Object.entries(this.drawerPanes)) pane.hidden = k !== railKey;
-    if (railKey === 'story') this.refreshNativeStory({checkpoints: false});
-    if (railKey === 'media') this.refreshMediaDrawer();
-    if (railKey === 'audio') this.refreshAudioDrawer();
-    if (railKey === 'text') this.refreshTextDrawer();
-    if (railKey === 'cast') {
-      const prep = this.host?.editor.cast?.preparation;
-      if (prep) {
-        if (!prep.root.open) prep.root.open = true;
-        else prep.refresh();
-      }
-      this.host?.editor.cast?.refresh({link: true});
-    }
-    if (this.narrowMedia.matches && !this.mobileMedia.matches) this.setInspectorVisible(false);
-  }
-
-  setDrawerExpanded(expanded) {
-    this.drawerExpanded = !!expanded;
-    this.drawer.classList.toggle('is-expanded', this.drawerExpanded);
-    this.root.classList.toggle('h3m-drawer-expanded', this.drawerExpanded);
-    this.drawerExpandBtn.setAttribute('aria-pressed', String(this.drawerExpanded));
-    this.storyDrawer.setExpanded(this.drawerExpanded);
-  }
-
-  setInspectorContext(kind, target = {}) {
-    if (!['clip', 'join', 'audio', 'text', 'overlap'].includes(kind)) return;
-    this.inspectorTarget = {kind, ...target};
-    if (kind !== 'join' && this.host?.editor && this.host.editor.selectedSeamIndex != null) {
-      this.host.editor.selectedSeamIndex = null;
-      this.host.editor.renderTrack();
-    }
-    this.host?.editor.attachBridgeTo?.(kind === 'join' ? 'join' : 'continuity');
-    if (this.trimmingPointer == null) this.setInspectorVisible(true);
-    this.renderNavigation();
-    if (kind === 'join') this.host?.editor.renderJoinPanel();
-  }
-
-  _takeFileOf(entry) {
-    return entry?.stack?.file ?? entry?.video?.file ?? (entry?.video?.filename ? entry.video : null);
-  }
-
-  startStageFramePick(onPick, opts = {}) {
-    if (typeof onPick !== 'function') return;
-    const editor = this.host?.editor;
-    const sourceId = opts.source ?? null;
-    const sourceIndex = sourceId && editor ? editor.state.boxes.findIndex((b) => b.id === sourceId) : -1;
-    const startFrame = Number.isFinite(opts.startFrame)
-      ? opts.startFrame
-      : (sourceIndex >= 0 && editor ? tracks.startFrame(editor.state, sourceId) : 0);
-    const sourceFile = sourceId && editor ? this._takeFileOf(editor.statusOf({id: sourceId})) : null;
-    const hasFull = !!(editor && !editor.fullLink.hidden);
-    if (editor && sourceId && !hasFull && !sourceFile) {
-      this._framePick = null;
-      this.framePickBar.hidden = true;
-      this.showActivity({text: sourceIndex >= 0
-        ? `Render Clip ${sourceIndex + 1} first to pick a frame from Stage.`
-        : 'Render the source clip first.'});
-      return;
-    }
-    const takeFallback = !!(editor && sourceId && !hasFull && sourceFile);
-    this._framePick = {onPick, startFrame, source: sourceId, prevView: this.view, takeFallback};
-    if (editor && sourceId) {
-      if (hasFull) {
-        this.setView('full');
-        this.seekTimeline(startFrame);
-      } else if (sourceFile) {
-        this.view = 'take';
-        this.showVideo(this.host.viewUrl(sourceFile), {view: 'take', box: sourceId});
-      }
-    }
-    this.framePickBar.hidden = false;
-    setText(this.framePickLabel, sourceIndex >= 0
-      ? `Picking frame from Clip ${sourceIndex + 1} — scrub or pause Stage, then click Use current frame.`
-      : 'Scrub or pause the Stage video, then click Use current frame.');
-  }
-
-  _confirmStageFramePick() {
-    const pick = this._framePick;
-    this._framePick = null;
-    this.framePickBar.hidden = true;
-    if (!pick) return;
-    const video = this.screen.querySelector('video:not(.h3cx-live)');
-    const absFrame = video ? this.timelineFrameOf(video) : null;
-    const relFrame = absFrame != null ? Math.max(0, Math.round(absFrame - pick.startFrame)) : Math.max(0, Math.round((video?.currentTime ?? 0) * FPS));
-    pick.onPick(relFrame);
-    if (pick.takeFallback) this.refresh();
-  }
-
-  _cancelStageFramePick() {
-    const pick = this._framePick;
-    this._framePick = null;
-    this.framePickBar.hidden = true;
-    if (pick?.takeFallback) this.refresh();
+    dialog.showModal();
+    cancel.focus();
   }
 
   showConflictBanner({
@@ -837,14 +923,26 @@ export class Studio {
     this.conflictBanner.hidden = true;
   }
 
-  showSyncNotice(message, {onDismiss = null} = {}) {
-    const clean = String(message ?? '').trim();
-    if (!clean) {
+  showSyncNotice(detail, {onDismiss = null} = {}) {
+    let text = '';
+    if (typeof detail === 'string') {
+      text = detail.trim();
+    } else if (detail && typeof detail === 'object') {
+      const title = String(detail.title || '').trim();
+      const parts = [];
+      if (title) parts.push(`“${title}”`);
+      if (Number.isFinite(detail.clipCount)) {
+        parts.push(`${detail.clipCount} ${detail.clipCount === 1 ? 'clip' : 'clips'}`);
+      }
+      const suffix = parts.length ? ` (${parts.join(' · ')})` : '';
+      text = `Updated externally${suffix} — synced.`;
+    }
+    if (!text) {
       this.hideSyncNotice();
       return;
     }
-    this._syncNoticeOnDismiss = typeof onDismiss === 'function' ? onDismiss : null;
-    setText(this.syncNoticeText, clean);
+    setText(this.syncNoticeText, text);
+    this._syncNoticeOnDismiss = onDismiss;
     this.syncNoticeBanner.hidden = false;
   }
 
@@ -855,15 +953,12 @@ export class Studio {
   }
 
   showActivity({text = '', onStop = null, actionLabel = '', onAction = null} = {}) {
-    this._activityOverride = text ? {text, onStop, actionLabel, onAction} : null;
+    this._activityOverride = {text, onStop, actionLabel, onAction};
     setText(this.writerMessage, text);
-    this.activityStopBtn.hidden = !(text && typeof onStop === 'function');
-    if (text && actionLabel && typeof onAction === 'function') {
-      setText(this.activityActionBtn, actionLabel);
-      this.activityActionBtn.hidden = false;
-    } else {
-      this.activityActionBtn.hidden = true;
-    }
+    this.activityStopBtn.hidden = typeof onStop !== 'function';
+    const hasAction = Boolean(actionLabel) && typeof onAction === 'function';
+    setText(this.activityActionBtn, actionLabel);
+    this.activityActionBtn.hidden = !hasAction;
     this._syncActivityVisibility();
   }
 
@@ -876,9 +971,94 @@ export class Studio {
   }
 
   _syncActivityVisibility() {
-    const empty = !this.progressEl.textContent && !this.writerMessage.textContent
-      && this.stopButton.hidden && this.activityStopBtn.hidden && this.activityActionBtn.hidden;
+    const empty = !this.progressEl.textContent
+      && !this.writerMessage.textContent
+      && this.stopButton.hidden
+      && this.activityStopBtn.hidden
+      && this.activityActionBtn.hidden
+      && !this.writerCancel.textContent;
     this.activity.classList.toggle('h3cx-empty', empty);
+  }
+
+  syncSaveStatus(status) {
+    const host = this.host;
+    if (this.autosaveInput && host && typeof host.isAutosaveEnabled === 'function') {
+      this.autosaveInput.checked = Boolean(host.isAutosaveEnabled());
+    }
+    if (status && this.projectActionNote && /Conflict|error|failed/i.test(status)) {
+      setText(this.projectActionNote, status);
+    }
+  }
+
+  async refreshStorySwitcher() {
+    const host = this.host;
+    if (!host?.projectStore?.listProjects || host.project || host.editor?.host?.projectAttached === true) {
+      this.storySwitcher.hidden = true;
+      return;
+    }
+    try {
+      const res = await host.projectStore.listProjects();
+      if (host !== this.host) return;
+      const list = Array.isArray(res?.projects) ? res.projects : [];
+      this._projectsList = list;
+      const currentId = host.projectStore.projectId ?? host.existingProjectId?.() ?? '';
+      this.storySwitcher.replaceChildren();
+      const hasCurrent = list.some((p) => p.id === currentId);
+      if (currentId && !hasCurrent) {
+        const opt = el('option', null, host.title?.() || 'Current story');
+        opt.value = currentId;
+        this.storySwitcher.append(opt);
+      }
+      for (const proj of list) {
+        const clips = Number.isFinite(proj.boxes) ? ` (${proj.boxes})` : '';
+        const opt = el('option', null, `${proj.title || proj.sequence || proj.id}${clips}`);
+        opt.value = proj.id;
+        this.storySwitcher.append(opt);
+      }
+      if (currentId) this.storySwitcher.value = currentId;
+      this.storySwitcher.hidden = this.storySwitcher.options.length === 0;
+    } catch {
+      this.storySwitcher.hidden = true;
+    }
+  }
+
+  onProjectSwitched() {
+    const host = this.host;
+    if (!host) return;
+    this.hideConflictBanner();
+    this.hideSyncNotice();
+    this.hideActivity();
+    this.setScreen();
+    this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = null;
+    this.historySignature = null;
+    this.pinNote.textContent = '';
+    this.pinNoteBox = null;
+    setText(this.projectActionNote, '');
+    this.moving = false;
+    this.pinMenu.hidden = true;
+    this._userToggledBackend = null;
+    this.inspectorTarget = {kind: 'clip', box: host.editor?.box?.()?.id ?? null};
+    this._storyAiControls?.reload?.();
+    this.refreshStorySwitcher();
+    this.refreshNativeStory({checkpoints: false});
+    this.refreshCheckpoints();
+    this.refresh();
+  }
+
+  onExternalProjectSynced(note = 'Synced external update', checkpoints = null) {
+    const host = this.host;
+    if (!host || this.root.hidden) return;
+    this.hideConflictBanner();
+    const activeBoxId = host.editor?.box?.()?.id ?? null;
+    if (this.inspectorTarget?.kind === 'clip') {
+      this.inspectorTarget = {kind: 'clip', box: activeBoxId};
+    }
+    if (note) setText(this.projectActionNote, note);
+    this.syncSaveStatus(note || undefined);
+    this.refreshStorySwitcher();
+    this.refreshNativeStory({checkpoints: false});
+    this.refreshCheckpoints(checkpoints);
+    this.refresh();
   }
 
   async _handleClipStoryAction(detail) {
@@ -918,483 +1098,24 @@ export class Studio {
           includeProtected,
           onProgress: (v) => this.showActivity({text: v?.progress || 'Updating downstream clips…', onStop}),
         });
-        const summary = this.storyDrawer.showRippleResult(result, {boxId});
-        const notes = Array.isArray(result?.notes) ? result.notes.filter((n) => typeof n === 'string' && n.trim()) : [];
-        const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
-        const activityText = notes.length ? `${summary} ${notes[0]}` : summary;
+        const skipped = Array.isArray(result?.skipped)
+          ? result.skipped.length
+          : Number(result?.skipped_protected ?? 0);
+        const msg = skipped > 0 && !includeProtected
+          ? `Downstream updated (${skipped} protected clip${skipped === 1 ? '' : 's'} skipped).`
+          : 'Downstream clips updated.';
         this.showActivity({
-          text: activityText,
-          ...(skipped.length ? {
-            actionLabel: 'Include protected clips',
+          text: msg,
+          ...(skipped > 0 && !includeProtected ? {
+            actionLabel: 'Include protected',
             onAction: () => this._handleClipStoryAction({action: 'ripple', boxId, index, includeProtected: true}),
           } : {}),
         });
       }
       this.refreshNativeStory({checkpoints: false});
+      this.refresh();
     } catch (err) {
-      this.showActivity({text: err.message});
-    }
-  }
-
-  // Layout & zoom persistence
-
-  loadLayout() {
-    let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') ?? {}; } catch { saved = {}; }
-    const number = (value, min, max) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : null;
-    return {
-      insp: number(saved.insp, 0, 4000),
-      track: number(saved.track, TRACK_MIN, 4000),
-      zoom: number(saved.zoom, 1, ZOOM_MAX) ?? 1,
-    };
-  }
-
-  saveLayout() {
-    try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(this.layout)); } catch { /* ignore */ }
-  }
-
-  paneLimits(name) {
-    if (name === 'track') return {min: TRACK_MIN, max: Math.max(TRACK_MIN, innerHeight * 0.7)};
-    return {min: 300, max: innerWidth * 0.42};
-  }
-
-  applyLayout() {
-    const style = this.root.style;
-    for (const [name, prop] of [['insp', '--h3cx-insp-w'], ['track', '--h3cx-track-h']]) {
-      if (this.layout[name] == null) style.removeProperty(prop);
-      else style.setProperty(prop, `${this.layout[name]}px`);
-    }
-    this.zoomText.textContent = `${Math.round(this.layout.zoom * 100)}%`;
-    this.zoomOut.disabled = this.layout.zoom <= 1;
-    this.zoomFit.disabled = this.layout.zoom === 1;
-    this.zoomIn.disabled = this.layout.zoom >= ZOOM_MAX;
-    this.applyLaneView();
-  }
-
-  applyLaneView() {
-    this.host?.editor.setLaneView({zoom: this.layout.zoom});
-  }
-
-  splitter(name, axis, label) {
-    const node = el('div', `h3cx-split h3cx-split-${axis} h3cx-split-${name}`);
-    node.setAttribute('role', 'separator');
-    node.setAttribute('aria-orientation', axis === 'v' ? 'vertical' : 'horizontal');
-    node.setAttribute('aria-label', label);
-    node.title = `${label} — drag, or use the arrow keys · double-click to reset`;
-    node.tabIndex = 0;
-    const size = () => {
-      const rect = (name === 'track' ? this.track : this.inspector).getBoundingClientRect();
-      return axis === 'v' ? rect.width : rect.height;
-    };
-    const set = (value) => {
-      const {min, max} = this.paneLimits(name);
-      this.layout[name] = Math.round(Math.min(max, Math.max(min, value)));
-      this.applyLayout();
-    };
-    node.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      node.setPointerCapture?.(event.pointerId);
-      node.classList.add('h3cx-dragging');
-      const start = axis === 'v' ? event.clientX : event.clientY, base = size();
-      const move = (e) => set(base - ((axis === 'v' ? e.clientX : e.clientY) - start));
-      const stop = () => {
-        node.classList.remove('h3cx-dragging');
-        node.removeEventListener('pointermove', move);
-        node.removeEventListener('pointerup', stop);
-        node.removeEventListener('pointercancel', stop);
-        this.saveLayout();
-      };
-      node.addEventListener('pointermove', move);
-      node.addEventListener('pointerup', stop);
-      node.addEventListener('pointercancel', stop);
-    });
-    node.addEventListener('dblclick', () => {
-      this.layout[name] = null;
-      this.applyLayout();
-      this.saveLayout();
-    });
-    node.addEventListener('keydown', (event) => {
-      const grow = name === 'insp' ? 'ArrowLeft' : 'ArrowUp';
-      const shrink = name === 'insp' ? 'ArrowRight' : 'ArrowDown';
-      if (event.key !== grow && event.key !== shrink) return;
-      event.preventDefault();
-      event.stopPropagation();
-      set(size() + (event.key === grow ? 24 : -24));
-      this.saveLayout();
-    });
-    return node;
-  }
-
-  setZoom(zoom, anchorX) {
-    const lane = this.host?.editor.laneEl;
-    const next = Math.min(ZOOM_MAX, Math.max(1, zoom));
-    if (next === this.layout.zoom) return;
-    let fraction = 0, offset = 0;
-    if (lane) {
-      const rect = lane.getBoundingClientRect();
-      offset = anchorX == null ? rect.width / 2 : anchorX - rect.left;
-      fraction = (lane.scrollLeft + offset) / (lane.scrollWidth || 1);
-    }
-    this.layout.zoom = next;
-    this.applyLayout();
-    if (lane) lane.scrollLeft = fraction * lane.scrollWidth - offset;
-    this.saveLayout();
-  }
-
-  zoomBy(factor, anchorX) {
-    this.setZoom(this.layout.zoom * factor, anchorX);
-  }
-
-  // Project switcher, project actions & lightweight checkpoints
-
-  _isManagedAttached(host = this.host) {
-    return Boolean(host?.projectAttached === true || host?.editor?.host?.projectAttached === true);
-  }
-
-  _setProjectSwitcherNote(text) {
-    const clean = String(text ?? '').trim();
-    setText(this.projectSwitcherNote, clean);
-    this.projectSwitcherNote.hidden = !clean;
-  }
-
-  syncSaveStatus(explicitStatus) {
-    const host = this.host;
-    const raw = String(explicitStatus ?? host?.saved?.statusText?.() ?? host?.savedBar?.textContent ?? '').trim();
-    const autosaveOn = typeof host?.isAutosaveEnabled === 'function'
-      ? host.isAutosaveEnabled() !== false
-      : !/autosave off/i.test(raw);
-    if (this.autosaveInput) this.autosaveInput.checked = autosaveOn;
-    let label = 'Saved · Checkpoints ▾';
-    let state = 'saved';
-    if (host?.saved?.hasConflict || /\b(?:conflict|differs)\b/i.test(raw)) {
-      label = 'Conflict · Checkpoints ▾';
-      state = 'warn';
-    } else if (/\bsaving\b/i.test(raw)) {
-      label = 'Saving… · Checkpoints ▾';
-      state = 'saving';
-    } else if (/\b(?:error|failed|not saved|could not|unable|cannot)\b/i.test(raw)) {
-      label = 'Save error · Checkpoints ▾';
-      state = 'error';
-    } else if (/\bsynced\b/i.test(raw)) {
-      label = 'Synced · Checkpoints ▾';
-      state = 'saved';
-    } else if (!autosaveOn || /autosave off/i.test(raw)) {
-      label = 'Autosave off · Checkpoints ▾';
-      state = 'off';
-    }
-    setText(this.savedPopoverBtn, label);
-    this.savedPopoverBtn.dataset.saveState = state;
-    this.savedPopoverBtn.title = raw
-      ? `${raw} — Save or restore lightweight JSON checkpoints`
-      : 'Save or restore lightweight JSON checkpoints';
-  }
-
-  toggleSavedPopover(force) {
-    const next = force !== undefined ? !!force : this.savedPopover.hidden;
-    if (next) this.closeProjectPopover();
-    this.savedPopover.hidden = !next;
-    this.savedPopoverBtn.setAttribute('aria-expanded', String(next));
-    if (next) {
-      this.syncSaveStatus();
-      this.refreshCheckpoints();
-    }
-  }
-
-  closeSavedPopover() {
-    if (!this.savedPopover || this.savedPopover.hidden) return;
-    this.savedPopover.hidden = true;
-    this.savedPopoverBtn.setAttribute('aria-expanded', 'false');
-  }
-
-  toggleProjectPopover(force) {
-    const next = force !== undefined ? !!force : this.projectPopover.hidden;
-    if (next) this.closeSavedPopover();
-    this.projectPopover.hidden = !next;
-    this.nameEl.setAttribute('aria-expanded', String(next));
-    if (next) {
-      this._toggleNewStoryForm(false);
-      this.refreshProjectList();
-    }
-  }
-
-  closeProjectPopover() {
-    if (!this.projectPopover || this.projectPopover.hidden) return;
-    this.projectPopover.hidden = true;
-    this.nameEl.setAttribute('aria-expanded', 'false');
-    this._toggleNewStoryForm(false);
-  }
-
-  _toggleNewStoryForm(show) {
-    const open = !!show && !this._isManagedAttached();
-    this.newStoryForm.hidden = !open;
-    if (open) {
-      this.newStoryInput.value = '';
-      this.newStoryInput.focus();
-    }
-  }
-
-  async _submitNewStory() {
-    const host = this.host;
-    if (!host || this._isManagedAttached(host)) return;
-    const creator = typeof host.createNewProject === 'function'
-      ? (title) => host.createNewProject(title)
-      : typeof host.editor?.host?.createNewProject === 'function'
-        ? (title) => host.editor.host.createNewProject(title)
-        : null;
-    if (!creator) {
-      this._setProjectSwitcherNote('Creating stories is unavailable on this host.');
-      return;
-    }
-    const title = this.newStoryInput.value.trim();
-    this.newStoryCreateBtn.disabled = true;
-    this.newStoryCancelBtn.disabled = true;
-    this.newStoryInput.disabled = true;
-    try {
-      this._setProjectSwitcherNote('');
-      await creator(title);
-      this.newStoryInput.value = '';
-      this.closeProjectPopover();
-    } catch (err) {
-      this._setProjectSwitcherNote(err?.message || 'Could not create story.');
-    } finally {
-      this.newStoryCreateBtn.disabled = false;
-      this.newStoryCancelBtn.disabled = false;
-      this.newStoryInput.disabled = false;
-    }
-  }
-
-  async _importLegacyInSwitcher() {
-    const host = this.host;
-    if (!host?.projectStore?.migrateLegacy || this._isManagedAttached(host)) return;
-    this.importLegacyBtn.disabled = true;
-    try {
-      const res = await host.projectStore.migrateLegacy();
-      const count = res?.imported?.length ?? 0;
-      const msg = count
-        ? `Imported ${count} legacy ${count === 1 ? 'story' : 'stories'}.`
-        : 'No new legacy stories found.';
-      this._setProjectSwitcherNote(msg);
-      setText(this.projectActionNote, msg);
-      await this.refreshProjectList({preserveNote: true});
-    } catch (err) {
-      this._setProjectSwitcherNote(err?.message || 'Could not import legacy stories.');
-    } finally {
-      this.importLegacyBtn.disabled = false;
-    }
-  }
-
-  async refreshProjectList({preserveNote = false} = {}) {
-    const host = this.host;
-    if (!host) return;
-    const attached = this._isManagedAttached(host);
-    this.projectPopoverHead.hidden = attached;
-    this.newStoryForm.hidden = true;
-    this.projectListEl.replaceChildren();
-    if (attached) {
-      this._setProjectSwitcherNote('Managed API project attached. Detach from the Timeline node to switch or create local stories.');
-      return;
-    }
-    if (!preserveNote) this._setProjectSwitcherNote('');
-    if (typeof host.projectStore?.listProjects !== 'function') {
-      this.projectListEl.append(el('p', 'h3cx-note', 'Saved stories list is unavailable.'));
-      return;
-    }
-    const reqId = (this._projectListReq = (this._projectListReq ?? 0) + 1);
-    this.projectListEl.append(el('p', 'h3cx-note', 'Loading stories…'));
-    try {
-      const res = await host.projectStore.listProjects();
-      if (host !== this.host || reqId !== this._projectListReq) return;
-      const items = Array.isArray(res) ? res : (res?.projects ?? []);
-      this._renderProjectList(items);
-    } catch (err) {
-      if (host !== this.host || reqId !== this._projectListReq) return;
-      this.projectListEl.replaceChildren();
-      this._setProjectSwitcherNote(err?.message || 'Could not load saved stories.');
-    }
-  }
-
-  _renderProjectList(items) {
-    const host = this.host;
-    this.projectListEl.replaceChildren();
-    if (!items.length) {
-      this.projectListEl.append(el('p', 'h3cx-note h3m-project-empty', 'No saved stories yet. Start one with New story.'));
-      return;
-    }
-    const activeId = String(host?.projectStore?.projectId ?? host?.ensureProjectId?.() ?? '');
-    for (const item of items) {
-      const pid = String(item.id ?? item.project_id ?? '').trim();
-      if (!pid) continue;
-      const isActive = Boolean(activeId && pid === activeId);
-      const displayTitle = String(item.title || item.sequence || 'Untitled story').trim();
-      const row = el('div', `h3m-project-row${isActive ? ' is-active' : ''}`);
-      row.dataset.projectId = pid;
-
-      const selectBtn = el('button', 'h3m-project-item');
-      selectBtn.type = 'button';
-      selectBtn.setAttribute('role', 'menuitem');
-      if (isActive) selectBtn.setAttribute('aria-current', 'true');
-
-      const head = el('span', 'h3m-project-item-head');
-      head.append(el('span', 'h3m-project-item-title', displayTitle));
-      if (isActive) head.append(el('span', 'h3m-project-active-badge', 'Active'));
-
-      const meta = el('span', 'h3m-project-item-meta');
-      if (item.sequence) meta.append(el('span', 'h3m-project-meta-seq', item.sequence));
-      const clipCount = Number.isFinite(item.boxes) ? item.boxes : (Number.isFinite(item.clips) ? item.clips : null);
-      if (clipCount != null) {
-        meta.append(el('span', 'h3m-project-meta-clips h3m-tabular', `${clipCount} ${clipCount === 1 ? 'clip' : 'clips'}`));
-      }
-      const when = formatProjectTime(item.updated);
-      if (when) meta.append(el('span', 'h3m-project-meta-time', when));
-
-      selectBtn.append(head);
-      if (meta.childNodes.length) selectBtn.append(meta);
-      let actionSlot = null;
-      const setRowActionsDisabled = (disabled) => {
-        if (!actionSlot) return;
-        for (const btn of actionSlot.querySelectorAll('button')) btn.disabled = disabled;
-      };
-      selectBtn.addEventListener('click', async (event) => {
-        event.preventDefault();
-        if (isActive) {
-          this.closeProjectPopover();
-          return;
-        }
-        const switcher = typeof host?.switchProject === 'function'
-          ? (id) => host.switchProject(id)
-          : typeof host?.editor?.host?.switchProject === 'function'
-            ? (id) => host.editor.host.switchProject(id)
-            : null;
-        if (!switcher) {
-          this._setProjectSwitcherNote('Switching stories is unavailable on this host.');
-          return;
-        }
-        selectBtn.disabled = true;
-        setRowActionsDisabled(true);
-        try {
-          this._setProjectSwitcherNote('');
-          await switcher(pid);
-          this.closeProjectPopover();
-        } catch (err) {
-          selectBtn.disabled = false;
-          setRowActionsDisabled(false);
-          this._setProjectSwitcherNote(err?.message || 'Could not switch story.');
-        }
-      });
-      row.append(selectBtn);
-
-      if (!isActive && typeof host?.projectStore?.deleteProject === 'function') {
-        actionSlot = el('span', 'h3m-project-row-actions');
-        const renderDeleteTrigger = () => {
-          selectBtn.disabled = false;
-          const delBtn = button('', `Delete ${displayTitle}`, () => renderDeleteConfirm(), 'h3m-project-delete');
-          decorateIcon(delBtn, 'trash', `Delete ${displayTitle}`);
-          actionSlot.replaceChildren(delBtn);
-        };
-        const renderDeleteConfirm = () => {
-          selectBtn.disabled = true;
-          const confirmBtn = button('Delete', `Confirm deleting ${displayTitle}`, async () => {
-            confirmBtn.disabled = true;
-            cancelBtn.disabled = true;
-            try {
-              await host.projectStore.deleteProject(pid);
-              this._setProjectSwitcherNote(`Deleted “${displayTitle}”.`);
-              await this.refreshProjectList({preserveNote: true});
-            } catch (err) {
-              this._setProjectSwitcherNote(err?.message || 'Could not delete story.');
-              renderDeleteTrigger();
-            }
-          }, 'h3m-project-delete-confirm');
-          const cancelBtn = button('Cancel', 'Keep this story', () => renderDeleteTrigger(), 'h3m-project-delete-cancel');
-          actionSlot.replaceChildren(confirmBtn, cancelBtn);
-          confirmBtn.focus();
-        };
-        renderDeleteTrigger();
-        row.append(actionSlot);
-      }
-
-      this.projectListEl.append(row);
-    }
-  }
-
-  _loadStorySettings(host) {
-    if (!host?.storyClient?.loadSettings) return;
-    const reqId = (this._settingsReq = (this._settingsReq ?? 0) + 1);
-    const expectedPid = host.projectStore?.projectId ?? null;
-    host.storyClient?.loadSettings?.({
-      project_id: expectedPid || undefined,
-      timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
-    }).then((res) => {
-      if (host !== this.host || reqId !== this._settingsReq || (host.projectStore?.projectId ?? null) !== expectedPid) return;
-      this.storyDrawer.applySettings(res);
-    }).catch(() => {});
-  }
-
-  onProjectSwitched() {
-    const host = this.host;
-    if (!host || this.root.hidden) return;
-    this.remembered = null;
-    this.historySignature = null;
-    this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = null;
-    this.moving = false;
-    this.pinMenu.hidden = true;
-    this.pinNote.textContent = '';
-    this.pinNoteBox = null;
-    setText(this.projectActionNote, '');
-    this.hideConflictBanner();
-    this.hideSyncNotice();
-    this._cancelStageFramePick();
-    this.setScreen();
-    const editor = host.editor;
-    this._appliedVisualStyle = readBibleStyle(editor?.state?.bible);
-    this.visualStyleCombo?.setValue(this._appliedVisualStyle);
-    this.syncSaveStatus();
-    this.inspectorTarget = {kind: 'clip', box: editor?.box()?.id ?? null};
-    editor?.attachBridgeTo?.('continuity');
-    this.storyDrawer.resetBackendSelection?.();
-    this._loadStorySettings(host);
-    this.refreshNativeStory({checkpoints: false});
-    if (this.activeDrawer === 'media') this.refreshMediaDrawer();
-    this.refreshCheckpoints();
-    this.refresh();
-  }
-
-  onExternalProjectSynced(note = 'Synced external update', checkpoints = null) {
-    const host = this.host;
-    if (!host || this.root.hidden) return;
-    this.hideConflictBanner();
-    const editor = host.editor;
-    this._appliedVisualStyle = readBibleStyle(editor?.state?.bible);
-    this.visualStyleCombo?.setValue(this._appliedVisualStyle);
-    const activeBoxId = editor?.box?.()?.id ?? null;
-    if (this.inspectorTarget?.kind === 'clip') {
-      this.inspectorTarget = {kind: 'clip', box: activeBoxId};
-    } else if (this.inspectorTarget?.kind === 'join' && !editor?.state?.boxes?.some((b) => b.id === this.inspectorTarget.box)) {
-      this.inspectorTarget = {kind: 'clip', box: activeBoxId};
-    }
-    if (note) setText(this.projectActionNote, note);
-    this.syncSaveStatus(note || undefined);
-    this.refreshNativeStory({checkpoints: false});
-    if (this.activeDrawer === 'media') this.refreshMediaDrawer();
-    if (this.activeDrawer === 'audio') this.refreshAudioDrawer();
-    if (this.activeDrawer === 'text') this.refreshTextDrawer();
-    this.refreshCheckpoints(checkpoints);
-    this.refresh();
-  }
-
-  async _saveCheckpointPrompt() {
-    const host = this.host;
-    if (!host?.projectStore) return;
-    const name = globalThis.prompt?.('Checkpoint name:', host.title?.() || 'Checkpoint');
-    if (!name || !name.trim()) return;
-    try {
-      await host.saved.flush();
-      await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload?.() ?? {});
-      setText(this.projectActionNote, `Checkpoint “${name.trim()}” saved.`);
-      await this.refreshCheckpoints();
-    } catch (err) {
-      setText(this.projectActionNote, err.message);
+      this.showActivity({text: err?.message ?? String(err)});
     }
   }
 
@@ -1402,46 +1123,49 @@ export class Studio {
     const host = this.host;
     if (!host?.projectStore) return;
     this.projectFiles.replaceChildren();
+    const newStoryBtn = button('+ New story', 'Create a new saved story project', async () => {
+      const title = globalThis.prompt?.('New story title (optional):', '');
+      if (title == null) return;
+      try {
+        await host.createNewProject?.(title.trim());
+        this.projectActionNote.textContent = 'Created new story.';
+        await this.refreshStorySwitcher();
+        await this.refreshCheckpoints();
+      } catch (err) { this.projectActionNote.textContent = err.message; }
+    }, 'h3ct-primary');
+    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', async () => {
+      const name = globalThis.prompt?.('Checkpoint name:', host.title?.() || 'Checkpoint');
+      if (!name || !name.trim()) return;
+      try {
+        await host.saved.flush();
+        await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload());
+        this.projectActionNote.textContent = `Checkpoint “${name.trim()}” saved.`;
+        await this.refreshCheckpoints();
+      } catch (err) { this.projectActionNote.textContent = err.message; }
+    });
     const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', async () => {
       try {
-        if (this._isManagedAttached(host)) throw new Error('Duplicating local projects is unavailable while attached to a Managed API project.');
-        const busy = host.newProjectBusy?.();
-        if (busy) throw new Error(busy);
-        await host.saved?.flush?.({throwOnConflict: true});
+        await host.saved.flush();
         const res = await host.projectStore.duplicate();
-        const nextProject = res?.project ?? (res?.project_id ? {id: res.project_id, ...res} : null);
-        const nextId = nextProject?.id ?? nextProject?.project_id;
-        if (nextId && typeof host.switchProject === 'function') {
-          await host.switchProject(nextId);
-        } else if (nextProject) {
-          host.applyLoadedProject?.(nextProject);
-        }
-        if (nextProject) {
-          const msg = `Duplicated into “${nextProject.title || nextProject.sequence || nextId}”${nextProject.sequence ? ` (${nextProject.sequence})` : ''}.`;
-          setText(this.projectActionNote, msg);
-          setText(this.projectFileNote, msg);
+        if (res?.project) {
+          host.applyLoadedProject(res.project);
+          this.projectActionNote.textContent = `Duplicated into “${res.project.title}” (${res.project.sequence}).`;
+          await this.refreshStorySwitcher();
           await this.refreshCheckpoints();
         }
-      } catch (err) {
-        setText(this.projectActionNote, err.message);
-        setText(this.projectFileNote, err.message);
-      }
+      } catch (err) { this.projectActionNote.textContent = err.message; }
     });
     const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', async () => {
       try {
-        await host.saved?.flush?.();
+        await host.saved.flush();
         const archive = await host.projectStore.exportJson();
         const blob = new Blob([JSON.stringify(archive, null, 2)], {type: 'application/json'});
         const url = URL.createObjectURL(blob);
-        const dl = Object.assign(document.createElement('a'), {href: url, download: `${host.sequenceName?.() || 'project'}.h3c-project.json`});
-        document.body.append(dl); dl.click(); dl.remove();
+        const link = Object.assign(document.createElement('a'), {href: url, download: `${host.sequenceName?.() || 'project'}.h3c-project.json`});
+        document.body.append(link); link.click(); link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        setText(this.projectActionNote, 'Exported lightweight project JSON.');
-        setText(this.projectFileNote, 'Exported lightweight project JSON.');
-      } catch (err) {
-        setText(this.projectActionNote, err.message);
-        setText(this.projectFileNote, err.message);
-      }
+        this.projectActionNote.textContent = 'Exported lightweight project JSON.';
+      } catch (err) { this.projectActionNote.textContent = err.message; }
     });
     const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
       const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
@@ -1449,28 +1173,15 @@ export class Studio {
         const file = picker.files?.[0];
         if (!file) return;
         try {
-          if (this._isManagedAttached(host)) throw new Error('Importing local projects is unavailable while attached to a Managed API project.');
-          const busy = host.newProjectBusy?.();
-          if (busy) throw new Error(busy);
           const parsed = JSON.parse(await file.text());
           const res = await host.projectStore.importJson(parsed);
-          const nextProject = res?.project ?? (res?.project_id ? {id: res.project_id, ...res} : null);
-          const nextId = nextProject?.id ?? nextProject?.project_id;
-          if (nextId && typeof host.switchProject === 'function') {
-            await host.switchProject(nextId);
-          } else if (nextProject) {
-            host.applyLoadedProject?.(nextProject);
-          }
-          if (nextProject) {
-            const msg = `Imported “${nextProject.title || nextProject.sequence || nextId}”.`;
-            setText(this.projectActionNote, msg);
-            setText(this.projectFileNote, msg);
+          if (res?.project) {
+            host.applyLoadedProject(res.project);
+            this.projectActionNote.textContent = `Imported “${res.project.title}”.`;
+            await this.refreshStorySwitcher();
             await this.refreshCheckpoints();
           }
-        } catch (err) {
-          setText(this.projectActionNote, err.message);
-          setText(this.projectFileNote, err.message);
-        }
+        } catch (err) { this.projectActionNote.textContent = err.message; }
       };
       picker.click();
     });
@@ -1478,100 +1189,78 @@ export class Studio {
       try {
         const res = await host.projectStore.migrateLegacy();
         const count = res?.imported?.length ?? 0;
-        const msg = count
-          ? `Imported ${count} legacy ${count === 1 ? 'story' : 'stories'}.`
-          : 'No new legacy stories found.';
-        setText(this.projectActionNote, msg);
-        setText(this.projectFileNote, msg);
-        if (!this.projectPopover.hidden) await this.refreshProjectList({preserveNote: true});
-      } catch (err) {
-        setText(this.projectActionNote, err.message);
-        setText(this.projectFileNote, err.message);
-      }
+        this.projectActionNote.textContent = count ? `Imported ${count} legacy project(s).` : 'No new legacy projects found.';
+        await this.refreshStorySwitcher();
+      } catch (err) { this.projectActionNote.textContent = err.message; }
     });
-    this.projectFiles.append(dupBtn, exportBtn, importBtn, migrateBtn);
+    const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
+      if (host.project) return;
+      const busy = host.newProjectBusy?.();
+      if (busy) { this.projectActionNote.textContent = busy; return; }
+      const currentId = host.projectStore.projectId;
+      if (!currentId) return;
+      const title = host.title?.() || currentId;
+      if (globalThis.confirm && !globalThis.confirm(`Delete saved story “${title}”? Rendered media files on disk are kept.`)) return;
+      try {
+        await host.projectStore.deleteProject(currentId);
+        host.editor?.cancelPendingTyping?.();
+        host.saved?.clearConflict?.();
+        const res = await host.projectStore.listProjects?.();
+        const remaining = (res?.projects ?? []).filter((p) => p.id !== currentId);
+        if (remaining.length && host.switchProject) {
+          await host.switchProject(remaining[0].id);
+        } else if (host.createNewProject) {
+          await host.createNewProject('');
+        }
+        this.projectActionNote.textContent = `Deleted “${title}”.`;
+        await this.refreshStorySwitcher();
+        await this.refreshCheckpoints();
+      } catch (err) { this.projectActionNote.textContent = err.message; }
+    });
+    this.projectFiles.append(newStoryBtn, saveCp, dupBtn, exportBtn, importBtn, migrateBtn, deleteStoryBtn);
     await this.refreshCheckpoints();
   }
 
-  async refreshCheckpoints(preloaded = null) {
+  async refreshCheckpoints(prefetched = null) {
     const host = this.host;
-    const reqId = (this._checkpointsReq = (this._checkpointsReq ?? 0) + 1);
-    const expectedPid = host?.projectStore?.projectId ?? null;
-    if (!expectedPid) {
-      this.checkpointList.replaceChildren();
-      return;
-    }
+    const expectedPid = host?.projectStore?.projectId;
+    if (!expectedPid) return;
     try {
-      const list = Array.isArray(preloaded)
-        ? preloaded
+      const list = Array.isArray(prefetched)
+        ? prefetched
         : ((await host.projectStore.loadProject(expectedPid, {bind: false}))?.checkpoints ?? []);
-      if (host !== this.host || reqId !== this._checkpointsReq || (host.projectStore?.projectId ?? null) !== expectedPid) return;
-      this.checkpointList.replaceChildren();
-      if (!list.length) {
-        this.checkpointList.append(el('p', 'h3cx-note', 'No checkpoints saved yet.'));
-        return;
-      }
-      for (const cp of list) {
-        const row = el('div', 'h3ct-row');
-        row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
-        row.append(button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
-          if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return;
-          try {
-            const res = await host.projectStore.restoreCheckpoint(cp.id);
-            if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return;
-            if (res?.project) host.applyLoadedProject?.(res.project);
-            setText(this.projectActionNote, `Restored “${cp.name}” (safety checkpoint saved).`);
-            await this.refreshCheckpoints();
-          } catch (err) { setText(this.projectActionNote, err.message); }
-        }));
-        row.append(button('Delete', 'Delete this checkpoint', async () => {
-          if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return;
-          try {
-            await host.projectStore.deleteCheckpoint(cp.id);
-            await this.refreshCheckpoints();
-          } catch (err) { setText(this.projectActionNote, err.message); }
-        }));
-        this.checkpointList.append(row);
-      }
+      if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+      const renderInto = (container) => {
+        container.replaceChildren();
+        if (!list.length) {
+          container.append(el('p', 'h3cx-note', 'No checkpoints saved yet.'));
+          return;
+        }
+        for (const cp of list) {
+          const row = el('div', 'h3ct-row');
+          row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
+          row.append(button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
+            try {
+              const res = await host.projectStore.restoreCheckpoint(cp.id);
+              if (res?.project) host.applyLoadedProject(res.project);
+              this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
+              await this.refreshCheckpoints();
+            } catch (err) { this.projectActionNote.textContent = err.message; }
+          }));
+          row.append(button('Delete', 'Delete this checkpoint', async () => {
+            try {
+              await host.projectStore.deleteCheckpoint(cp.id);
+              await this.refreshCheckpoints();
+            } catch (err) { this.projectActionNote.textContent = err.message; }
+          }));
+          container.append(row);
+        }
+      };
+      renderInto(this.checkpointList);
+      if (this.storySavedList) renderInto(this.storySavedList);
     } catch {
-      if (host !== this.host || reqId !== this._checkpointsReq || (host.projectStore?.projectId ?? null) !== expectedPid) return;
       this.checkpointList.replaceChildren();
     }
-  }
-
-  openNewProject() {
-    if (!this.host || this.newProjectDialog?.open) return;
-    const host = this.host;
-    const dialog = this.newProjectDialog = el('dialog', 'h3cx-new-project');
-    dialog.setAttribute('aria-labelledby', 'h3cx-new-project-title');
-    dialog.append(
-      Object.assign(el('h2', 'h3cx-title', 'New project'), {id: 'h3cx-new-project-title'}),
-      el('p', null, 'Start a new project in this workflow. Timeline clips, Cast, and selected references are cleared; uploaded pictures and connected sources stay available. Generated files are kept.'),
-      el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'),
-    );
-    const message = el('p', 'h3cx-note');
-    message.setAttribute('aria-live', 'polite');
-    const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
-    const create = button('Create project', 'Reset this Timeline inside the current workflow', async () => {
-      create.disabled = true;
-      try {
-        await host.newProject();
-        dialog.close();
-      } catch (error) {
-        dialog.close();
-        dialog.remove();
-        this.newProjectDialog = null;
-        this.showProjectError(error);
-      }
-    }, 'h3ct-primary');
-    const reason = host.newProjectBusy?.();
-    message.textContent = reason ?? '';
-    create.disabled = !!reason;
-    dialog.append(message, cancel, create);
-    dialog.addEventListener('close', () => { dialog.remove(); this.newProjectDialog = null; });
-    this.root.append(dialog);
-    dialog.showModal();
-    cancel.focus();
   }
 
   showProjectError(error) {
@@ -1579,7 +1268,7 @@ export class Studio {
     dialog.setAttribute('aria-labelledby', 'h3cx-project-error-title');
     const message = el('p', null, error?.message ?? String(error));
     message.setAttribute('role', 'alert');
-    dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project failed'), {id: 'h3cx-project-error-title'}), message);
+    dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project failed'), {id:'h3cx-project-error-title'}), message);
     dialog.append(button('Back to graph', 'Dismiss the error and return to ComfyUI’s workflow tabs', () => { this.close(); dialog.close(); }));
     dialog.addEventListener('close', () => {
       dialog.remove();
@@ -1588,18 +1277,17 @@ export class Studio {
     });
     document.body.append(dialog);
     dialog.showModal();
-    dialog.querySelector('button')?.focus();
+    dialog.querySelector('button').focus();
   }
 
-  // Open / close / snapshot
-
+  // With `link: false` the Cast page leaves boxes without a cast unlinked, as when the Studio follows an Undo.
   open(host, page, {link = true} = {}) {
     this.openRevision = (this.openRevision ?? 0) + 1;
     if (this.host && this.host !== host) this.close();
     const opening = this.root.hidden;
     const remembered = this.remembered?.host === host ? this.remembered.snapshot : null;
     if (this.root.hidden) {
-      this.scrollBefore = [document.documentElement, document.body].map((node) => ({node, overflow: node.style.overflow}));
+      this.scrollBefore = [document.documentElement, document.body].map(node => ({node, overflow:node.style.overflow}));
       for (const {node} of this.scrollBefore) node.style.overflow = 'hidden';
       this.before = document.activeElement;
       if (!this.root.isConnected) document.body.append(this.root);
@@ -1610,28 +1298,27 @@ export class Studio {
       this.giveBack();
       this.host = host;
       this.historySignature = null;
-      this.activeDrawer = null;
-      this.drawerExpanded = false;
+      this.libraryPage = 'references';
+      this.focusPage = null;
       this.mobilePage = 'viewer';
-      this.inspectorTarget = {kind: 'clip', box: host.editor.box()?.id ?? null};
+      this.inspectorTarget = {kind:'clip', box:host.editor.box()?.id ?? null};
       this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = null;
       this.moving = false;
       this.pinMenu.hidden = true;
-      this.closeProjectPopover();
-      this.closeSavedPopover();
       this.pinNote.textContent = '';
       this.pinNoteBox = null;
+      this._userToggledBackend = null;
       this.hideConflictBanner();
       this.hideSyncNotice();
       this.hideActivity();
-      this._cancelStageFramePick();
       this.borrow();
-      this.openDrawer(null);
-      if (remembered) this.restoreSnapshot(remembered, {link: false});
+      if (remembered) this.restoreSnapshot(remembered, {link:false});
     }
-    if (page != null) this.setPage(page, {link});
+    if (page != null || !remembered) this.setPage(page ?? 'box', {link});
     if (opening && !remembered) this.setInspectorVisible(innerWidth >= 900);
-    this.host.editor.cast?.refresh({link: page == null && remembered ? false : link});
+    if (!['box', 'cast'].includes(this.page)) this.host.editor.cast?.refresh({link:page == null && remembered ? false : link});
+    this.syncSaveStatus();
+    this.refreshStorySwitcher();
     this.refresh();
     this.root.focus();
   }
@@ -1640,65 +1327,61 @@ export class Studio {
     const editor = this.host?.editor;
     const video = this.screen.querySelector('video:not(.h3cx-live)');
     return {
-      activeDrawer: this.activeDrawer,
-      drawerExpanded: this.drawerExpanded,
-      inspectorTarget: {...this.inspectorTarget},
-      inspectorVisible: this.inspectorVisible,
-      mobilePage: this.mobilePage,
-      tab: editor?.activeTab ?? 'write',
-      selectedBoxId: editor?.box()?.id ?? null,
-      selectedIndex: editor?.selected ?? 0,
-      view: this.view,
-      chosen: this.chosen ? {...this.chosen, video: {...this.chosen.video}} : null,
-      candidate: this.candidate ? {...this.candidate, file: {...this.candidate.file}} : null,
-      bridgeBox: this.bridgeBox,
-      resumeAt: video ? video.currentTime : this.resumeAt?.time ?? null,
+      libraryPage:this.libraryPage, focusPage:this.focusPage, inspectorTarget:{...this.inspectorTarget},
+      referencesVisible:this.referencesVisible,
+      inspectorVisible:this.inspectorVisible,
+      mobilePage:this.mobilePage,
+      tab:editor?.activeTab ?? 'prompt', selectedBoxId:editor?.box()?.id ?? null,
+      selectedIndex:editor?.selected ?? 0, view:this.view,
+      chosen:this.chosen ? {...this.chosen, video:{...this.chosen.video}} : null,
+      candidate:this.candidate ? {...this.candidate, file:{...this.candidate.file}} : null,
+      bridgeBox:this.bridgeBox, resumeAt:video ? video.currentTime : this.resumeAt?.time ?? null,
     };
   }
 
   restoreSnapshot(snapshot, {link = false} = {}) {
     if (!this.host || !snapshot) return;
     const editor = this.host.editor, boxes = editor.state.boxes;
-    const byId = boxes.findIndex((box) => box.id === snapshot.selectedBoxId);
-    const index = byId >= 0 ? byId : Math.max(0, Math.min(boxes.length - 1, Number.isInteger(snapshot.selectedIndex) ? snapshot.selectedIndex : 0));
+    const byId = boxes.findIndex(box => box.id === snapshot.selectedBoxId);
+    const index = byId >= 0 ? byId : Math.max(0, Math.min(boxes.length - 1,
+      Number.isInteger(snapshot.selectedIndex) ? snapshot.selectedIndex : 0));
     editor.select(index);
-    editor.setTab(snapshot.tab ?? 'write');
-    const box = editor.box(), fallback = {kind: 'clip', box: box?.id ?? null};
+    editor.setTab(snapshot.tab ?? 'prompt');
+    const box = editor.box(), fallback = {kind:'clip',box:box?.id ?? null};
     const target = snapshot.inspectorTarget;
-    if (target?.kind === 'audio' && editor.audioLanes.clips.some((clip) => clip.slot === target.slot)) {
+    if (target?.kind === 'audio' && editor.audioLanes.clips.some(clip => clip.slot === target.slot)) {
       editor.audioLanes.selectAudio(target.slot);
       this.inspectorTarget = {...target};
-    } else if (target?.kind === 'overlap' && boxes.some((b) => b.id === target.from) && boxes.some((b) => b.id === target.to)) {
-      editor.trackEditor.overlap.show(target.from, target.to);
-      this.inspectorTarget = {...target};
-    } else if (target?.kind === 'text' && (editor.state.timed_text || editor.state.text_lanes?.some((l) => l.track === target.track))) {
-      editor.audioLanes.selectedTextTrack = target.track;
-      editor.audioLanes.renderText();
+    } else if(target?.kind==='overlap'&&boxes.some(b=>b.id===target.from)&&boxes.some(b=>b.id===target.to)){
+      editor.trackEditor.overlap.show(target.from,target.to);this.inspectorTarget={...target};
+    } else if (target?.kind === 'text' && (editor.state.timed_text||editor.state.text_lanes?.some(l=>l.track===target.track))) {
+      editor.audioLanes.selectedTextTrack=target.track;editor.audioLanes.renderText();
       editor.audioLanes.selectText();
-      this.inspectorTarget = {kind: 'text'};
-    } else if (target?.kind === 'join' && box) {
-      this.inspectorTarget = {kind: 'join', box: box.id, index};
-    } else {
-      this.inspectorTarget = fallback;
-    }
-    this.openDrawer(snapshot.activeDrawer ?? null, {expand: !!snapshot.drawerExpanded});
+      this.inspectorTarget = {kind:'text'};
+    } else this.inspectorTarget = fallback;
+    this.setLibrary(snapshot.libraryPage ?? 'references', {link});
+    let focus = snapshot.focusPage ?? (FOCUS.includes(snapshot.page) ? snapshot.page : null);
+    if(focus==='pictures'||focus==='refmods')focus='assets';
+    if (FOCUS.includes(focus)) this.openFocus(focus, {link});
+    else this.backToViewer();
+    this.setReferencesVisible(snapshot.referencesVisible ?? true);
     this.setInspectorVisible(snapshot.inspectorVisible ?? innerWidth >= 900);
-    this.setMobilePage(snapshot.mobilePage ?? 'viewer');
+    this.setMobilePage(snapshot.mobilePage ?? (focus ? 'focus' : 'viewer'));
     const bridge = snapshot.bridgeBox;
-    this.bridgeBox = box?.id === bridge && editor.state.bridges?.some((item) => item.before === bridge)
+    this.bridgeBox = box?.id === bridge && editor.state.bridges?.some(item => item.before === bridge)
       && (editor.status == null || editor.bridgeStatusOf(bridge)?.video) ? bridge : null;
     const chosen = snapshot.chosen;
     this.chosen = chosen?.box === box?.id && this.chosenAvailable(chosen) ? chosen : null;
     const candidate = snapshot.candidate;
     this.candidate = candidate?.box === box?.id && this.candidateAvailable(candidate) ? candidate : null;
-    this.view = ['full', 'take', 'chosen', 'bridge', 'candidate'].includes(snapshot.view) ? snapshot.view : null;
+    this.view = ['full','take','chosen','bridge','candidate'].includes(snapshot.view) ? snapshot.view : null;
     if ((this.view === 'chosen' && !this.chosen) || (this.view === 'bridge' && !this.bridgeBox)
       || (this.view === 'candidate' && !this.candidate)) this.view = 'take';
     const mediaValid = this.view === snapshot.view && (this.view === 'full' ? !editor.fullLink.hidden : this.view === 'chosen' ? !!this.chosen
       : this.view === 'bridge' ? !!this.bridgeBox : this.view === 'candidate' ? !!this.candidate
       : box?.id === snapshot.selectedBoxId && !!editor.statusOf(box)?.video);
     this.resumeAt = mediaValid && Number.isFinite(snapshot.resumeAt) && snapshot.resumeAt >= 0
-      ? {time: snapshot.resumeAt, playing: false} : null;
+      ? {time:snapshot.resumeAt,playing:false} : null;
     editor.cast?.refresh({link});
     this.refresh();
   }
@@ -1712,7 +1395,7 @@ export class Studio {
     dialog.append(head, el('p', 'h3cx-note',
       'Choose a state to restore it. Editing after a jump replaces the later steps. The latest 100 edits are kept for this session.'),
       this.historyList);
-    dialog.addEventListener('keydown', (event) => {
+    dialog.addEventListener('keydown', event => {
       event.stopPropagation();
       const action = historyShortcut(event);
       if (action) { event.preventDefault(); this.host?.[action](); }
@@ -1734,6 +1417,7 @@ export class Studio {
     this.undoButton.disabled = !history?.canUndo;
     this.redoButton.disabled = !history?.canRedo;
     if (!this.historyDialog.open) return;
+    // Status polling must not rebuild the list and steal keyboard focus.
     const signature = JSON.stringify([history.index, history.entries.map(({label, time}) => [label, time])]);
     if (signature === this.historySignature) return;
     this.historySignature = signature;
@@ -1755,38 +1439,56 @@ export class Studio {
 
   close() {
     if (this.root.hidden) return;
-    this._stopShuttle();
+    const closingHost = this.host;
     this.historyDialog.close();
-    this.projectDialog.close();
-    this.closeProjectPopover();
-    this.closeSavedPopover();
-    this.host?.editor?.trackEditor?.closeTrackMenu?.();
     this.host?.history.endGroup();
+    this.hideConflictBanner();
+    this.hideSyncNotice();
+    this.hideActivity();
     this.trimmingPointer = null;
     this.focusedField = null;
-    this.remembered = {host: this.host, snapshot: this.snapshot()};
+    this.remembered = {host:this.host, snapshot:this.snapshot()};
     this.giveBack();
     this.root.hidden = true;
+    closingHost?.saved?.syncPolling?.();
     this.cover?.(false);
     for (const {node, overflow} of this.scrollBefore ?? []) node.style.overflow = overflow;
     this.scrollBefore = null;
+    // The editor's panel goes back to its node, so the Studio won't hear when a take that is moving lands.
     this.moving = false;
     const before = this.before;
     this.before = null;
     if (before?.isConnected && before !== document.body) before.focus();
   }
 
+  setLibrary(page, {link = true} = {}) {
+    this.libraryPage = LIBRARY.includes(page) ? page : 'references';
+    if (this.libraryPage !== 'references') this.openFocus(this.libraryPage, {link});
+    else this.setReferencesVisible(true);
+  }
+
+  setReferencesVisible(visible) {
+    this.referencesVisible = !!visible;
+    this.library.hidden = !this.referencesVisible;
+    this.root.classList.toggle('h3cx-references-hidden', !this.referencesVisible);
+    this.root.classList.toggle('h3cx-library-open', this.referencesVisible);
+    this.libraryToggle.setAttribute('aria-expanded', String(this.referencesVisible));
+    if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.inspectorVisible) this.setInspectorVisible(false);
+    if (this.mobileMedia.matches && visible) this.setMobilePage('references');
+    else if (this.mobilePage === 'references' && !visible) this.setMobilePage('viewer');
+  }
+
   setInspectorVisible(visible) {
     this.inspectorVisible = !!visible;
     this.root.classList.toggle('h3cx-inspector-open', this.inspectorVisible);
     this.inspectorToggle.setAttribute('aria-expanded', String(this.inspectorVisible));
-    if (visible && this.narrowMedia.matches && !this.mobileMedia.matches && this.activeDrawer) this.openDrawer(null);
+    if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.referencesVisible) this.setReferencesVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('clip');
     else if (this.mobilePage === 'clip' && !visible) this.setMobilePage('viewer');
   }
 
   setMobilePage(page) {
-    if (!['viewer', 'clip', 'media', 'timeline', 'more'].includes(page)) return;
+    if (!['viewer','clip','references','timeline','more','focus'].includes(page)) return;
     if (page !== this.mobilePage) this.focusedField = null;
     this.mobilePage = page;
     this.renderMobile();
@@ -1796,15 +1498,16 @@ export class Studio {
     const field = this.focusedField ?? document.activeElement;
     const enteringMobile = this.mobileMedia.matches && !this.mobileLayout;
     this.mobileLayout = this.mobileMedia.matches;
+    if (this.narrowMedia.matches && this.referencesVisible && this.inspectorVisible) this.setReferencesVisible(false);
     if (enteringMobile) {
-      const editing = field?.matches?.('input, textarea, select');
+      const editing = field?.matches('input, textarea, select');
       this.mobilePage = editing && this.inspector.contains(field) ? 'clip'
-        : editing && this.drawer.contains(field) ? 'media' : 'viewer';
+        : editing && this.library.contains(field) ? 'references' : this.focusPage ? 'focus' : 'viewer';
     }
     this.renderMobile();
-    if (this.mobileMedia.matches && field?.isConnected && field.getClientRects?.().length && this.root.contains(field)
-      && field.matches?.('input, textarea, select')) {
-      field.focus({preventScroll: true});
+    if (this.mobileMedia.matches && field?.isConnected && field.getClientRects().length && this.root.contains(field)
+      && field.matches('input, textarea, select')) {
+      field.focus({preventScroll:true});
       this.resizeViewport();
     }
     this.trackResized();
@@ -1815,16 +1518,11 @@ export class Studio {
     const mobile = this.mobileMedia.matches;
     this.root.dataset.mobilePage = this.mobilePage;
     this.mobileMore.hidden = !mobile || this.mobilePage !== 'more';
-    if (this.drawerExpandBtn) this.drawerExpandBtn.hidden = mobile;
     this._syncActivityVisibility();
     const actionParent = mobile ? this.mobileMore : this.bar;
     if (this.projectActions.parentNode !== actionParent) actionParent.append(this.projectActions);
-    const activeNav = this.mobilePage === 'media' && this.activeDrawer && this.activeDrawer !== 'media'
-      ? 'more'
-      : this.mobilePage;
-    for (const [page, control] of Object.entries(this.mobileButtons)) {
-      control.setAttribute('aria-pressed', String(page === activeNav));
-    }
+    for (const [page, control] of Object.entries(this.mobileButtons))
+      control.setAttribute('aria-pressed', String(page === (this.mobilePage === 'focus' ? 'more' : this.mobilePage)));
     this.root.style.setProperty('--h3cx-track-width', `${Math.max(480, (this.host?.editor.state.boxes.length ?? 0) * 96)}px`);
     const editor = this.host?.editor;
     if (editor) {
@@ -1840,63 +1538,87 @@ export class Studio {
     this.root.style.setProperty('--h3cx-viewport-height', `${viewport.height}px`);
     this.root.style.setProperty('--h3cx-viewport-top', `${viewport.offsetTop}px`);
     const field = document.activeElement;
-    if (this.root.contains(field) && field.matches?.('input, textarea, select')) field.scrollIntoView?.({block: 'nearest'});
+    if (this.root.contains(field) && field.matches('input, textarea, select')) field.scrollIntoView({block:'nearest'});
+  }
+
+  openFocus(page, {link = true} = {}) {
+    const referenceSection=page==='pictures'||page==='refmods'?page:null;
+    if(referenceSection)page='assets';
+    if (!FOCUS.includes(page)) return;
+    if (page === 'project') this.refreshProjectActions();
+    if (page === 'story') this.refreshNativeStory();
+    this.focusPage = page;
+    this.libraryPage = page === 'project' ? 'references' : page;
+    this.page = page;
+    this.focusTitle.textContent = page === 'assets' ? 'References' : page === 'project' ? 'Project settings'
+      : page[0].toUpperCase() + page.slice(1);
+    if(page==='assets'&&this.host){this.host.editor.pictures.root.open=true;this.host.editor.refmodsEl.open=true;}
+    if(referenceSection)this.pages[referenceSection].scrollIntoView?.({block:'nearest'});
+    if(page==='cast'){const preparation=this.host?.editor.cast?.preparation;if(preparation){if(!preparation.root.open)preparation.root.open=true;else preparation.refresh();}this.host?.editor.cast?.refresh({link});}
+    if (this.mobileMedia.matches) this.setMobilePage('focus');
+    // Below 900 px the Inspector and References float over the centre, where this page opens.
+    else if (this.narrowMedia.matches) { this.setInspectorVisible(false); this.setReferencesVisible(false); }
+    this.renderNavigation();
+  }
+
+  backToViewer() {
+    this.focusPage = null;
+    this.page = 'box';
+    this.libraryPage = 'references';
+    if (this.mobileMedia.matches) this.setMobilePage('viewer');
+    this.renderNavigation();
   }
 
   inspect(target) {
-    if (!target) return;
-    this.setInspectorContext(target.kind, target);
+    if (!target || !['clip', 'audio', 'text', 'overlap'].includes(target.kind)) return;
+    this.inspectorTarget = target;
+    if (this.trimmingPointer == null) this.setInspectorVisible(true);
     this.refresh();
   }
 
-  setPage(page, {link = true, expand} = {}) {
-    if (page === 'project') { this.openProjectSettings(); return; }
-    if (page === 'story' || page === 'cast' || page === 'audio' || page === 'text' || page === 'stills') {
-      const keepExpanded = expand !== undefined ? !!expand : (this.activeDrawer === page && this.drawerExpanded);
-      this.openDrawer(page, {expand: keepExpanded});
-      return;
-    }
-    if (page === 'assets' || page === 'pictures' || page === 'refmods' || page === 'references' || page === 'media') {
-      const keepExpanded = expand !== undefined ? !!expand : (this.activeDrawer === 'media' && this.drawerExpanded);
-      this.openDrawer('media', {expand: keepExpanded});
-      return;
-    }
-    this.setInspectorContext('clip', {box: this.host?.editor.box()?.id ?? null});
+  setPage(page, {link = true} = {}) {
+    if (FOCUS.includes(page)||page==='pictures'||page==='refmods') return this.openFocus(page, {link});
+    if (page === 'timeline') { this.backToViewer(); this.setLibrary('references'); return; }
+    this.backToViewer();
+    this.inspect({kind: 'clip', box: this.host?.editor.box()?.id ?? null});
     this.host?.editor.cast?.refresh({link});
   }
 
   renderNavigation() {
-    this.player.hidden = false;
+    const focused = !!this.focusPage;
+    this.focus.hidden = !focused;
+    this.player.hidden = focused;
     this.inspector.hidden = false;
+    this.pages.timeline.hidden = false;
+    for (const [name, control] of Object.entries(this.pageButtons)) {
+      const selected = name === (this.focusPage ?? 'viewer');
+      control.setAttribute('aria-pressed', String(selected)); control.setAttribute('aria-selected', String(selected));
+      control.tabIndex = selected ? 0 : -1;
+    }
+    for (const name of FOCUS) this.pages[name].hidden = name !== this.focusPage;
     const target = this.inspectorTarget.kind;
     this.pages.box.hidden = target !== 'clip';
-    this.pages.join.hidden = target !== 'join';
     this.pages.audio.hidden = target !== 'audio';
     this.pages.text.hidden = target !== 'text';
-    this.pages.overlap.hidden = target !== 'overlap';
+    this.pages.overlap.hidden=target!=='overlap';
     const editor = this.host?.editor;
     this.clipPromptButton.hidden = target === 'clip' || !editor?.box();
     this.emptyInspector.hidden = target !== 'clip' || !!editor?.box();
-    const hasAudioClips = (editor?.audioLanes?.clips?.length ?? 0) > 0;
-    if (this.audioEmptyNote) this.audioEmptyNote.hidden = target !== 'audio' || hasAudioClips;
-    this.inspectorTitle.hidden = target === 'clip' && !!editor?.box();
-    setText(this.inspectorTitle, target === 'join' ? `Join before clip ${(editor?.selected ?? 0) + 1}`
-      : target === 'audio' ? (hasAudioClips ? `Audio @${this.inspectorTarget.slot}` : 'Audio & dialogue')
-      : target === 'overlap' ? 'Overlap'
-      : target === 'text' ? 'Timed text'
-      : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected');
+    setText(this.inspectorTitle, target === 'audio' ? `Audio @${this.inspectorTarget.slot}`
+      : target==='overlap'?'Overlap':target === 'text' ? 'Timed text' : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected');
+    setText(this.focusContext, editor?.box() ? `Selected clip ${editor.selected + 1}` : 'No clip selected');
     this.renderMobile();
   }
 
   insertReference(text) {
     const editor = this.host?.editor;
-    this.setInspectorContext('clip', {box: editor?.box()?.id ?? null});
+    this.inspect({kind: 'clip', box: editor?.box()?.id ?? null});
     if (editor?.focusClipPrompt()) editor.insert(text);
   }
 
   setView(view) {
     this.view = view;
-    if (this.mobileMedia.matches) this.setMobilePage('viewer');
+    if (this.mobileMedia.matches) this.backToViewer();
     this.refresh();
   }
 
@@ -1904,21 +1626,13 @@ export class Studio {
     if (this.root.hidden || !this.host) return;
     const host = this.host;
     this.refreshHistory();
-    if (this.inspectorTarget.kind === 'clip') {
+    if (this.inspectorTarget.kind === 'clip')
       this.inspectorTarget = {kind: 'clip', box: host.editor.box()?.id ?? null};
-    }
     const watch = host.watch();
     this.showStory(host);
     this.syncSaveStatus();
-    if (this.activeDrawer === 'media') this.refreshMediaDrawer();
-    if (this.activeDrawer === 'audio') this.refreshAudioDrawer();
-    if (this.activeDrawer === 'text') this.refreshTextDrawer();
-    const title = host.title();
-    setText(this.nameLabelEl, title);
-    const seq = host.sequenceName?.() ?? '';
-    this.nameEl.title = seq && seq !== title ? `${title} (${seq}) — Switch story or project` : `${title} — Switch story or project`;
-    this.nameEl.setAttribute('aria-label', `${title} — Switch story or project`);
-    this.nameEl.classList.toggle('is-managed', this._isManagedAttached(host));
+    setText(this.nameEl, host.title());
+    this.nameEl.title = host.sequenceName?.() ?? '';
     setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
     this.stopButton.hidden = host.editor.host.projectAttached === true || !(watch.running && !watch.turn);
     this._syncActivityVisibility();
@@ -1934,145 +1648,16 @@ export class Studio {
     this.refreshPlayer(watch);
   }
 
-  refreshMediaDrawer() {
-    const host = this.host;
-    if (!host) return;
-    this.mediaDrawer.render(host.editor.state, {
-      editor: host.editor,
-      regions: host.editor.regions(),
-      connected: () => host.editor.host.connected(),
-      commit: (rp) => host.editor.commit(rp),
-      openReferencePreparation: () => {
-        this.openDrawer('cast', {expand: true});
-        host.editor.host.openReferencePreparation?.();
-      },
-    });
-  }
-
-  _openDialogueCues() {
-    const editor = this.host?.editor;
-    if (!editor) return;
-    const clips = editor.audioLanes?.clips ?? [];
-    const slot = editor.audioLanes?.selected && clips.some((c) => c.slot === editor.audioLanes.selected)
-      ? editor.audioLanes.selected
-      : clips[0]?.slot ?? null;
-    if (slot) {
-      editor.audioLanes.selectAudio(slot);
-      if (editor.dialogue?.root) {
-        editor.dialogue.root.hidden = false;
-        editor.dialogue.root.open = true;
-        editor.dialogue.root.scrollIntoView?.({block: 'nearest'});
-      }
-      return;
-    }
-    if (editor.box()) {
-      this.setInspectorContext('clip', {box: editor.box().id});
-      editor.setTab('write');
-      if (editor.promptForm) {
-        editor.promptForm.tier1Open = true;
-        editor.promptForm.render();
-      }
-      return;
-    }
-    this.setInspectorContext('audio', {slot: 'audio1'});
-  }
-
-  _triggerWhisperImport() {
-    const editor = this.host?.editor;
-    if (!editor || editor.readOnly?.length) return;
-    const state = editor.state;
-    if (tracks.enabled(state) && !(state.tracks ?? []).some((t) => t.type === 'text')) {
-      editor.trackEditor?.addLane('text');
-      return;
-    }
-    editor.audioLanes?.textUpload?.click();
-  }
-
-  refreshAudioDrawer() {
-    const editor = this.host?.editor;
-    if (!editor) return;
-    const locked = Boolean(editor.readOnly?.length);
-    this.addAudioLaneBtn.disabled = locked;
-    const clips = editor.state?.audio_clips ?? [];
-    this.audioDrawerList.replaceChildren();
-    if (!clips.length) {
-      this.audioDrawerList.append(el('p', 'h3cx-note', 'No audio clips yet. Add an audio lane or drop an audio file onto the Timeline.'));
-      return;
-    }
-    const activeSlot = this.inspectorTarget.kind === 'audio' ? this.inspectorTarget.slot : null;
-    for (const clip of clips) {
-      const title = clip.title || clip.name || clip.file?.filename || 'Audio';
-      const item = el('button', 'h3m-drawer-item');
-      item.type = 'button';
-      item.dataset.audioSlot = clip.slot;
-      item.setAttribute('aria-pressed', String(activeSlot === clip.slot));
-      item.append(
-        el('span', 'h3m-drawer-item-title', `@${clip.slot} · ${title}`),
-        el('span', 'h3m-drawer-item-meta h3m-tabular', `${Number(clip.start || 0).toFixed(1)}s · ${Number(clip.duration || 0).toFixed(1)}s${clip.layer ? ` · ${clip.layer}` : ''}`),
-      );
-      item.addEventListener('click', (event) => {
-        event.preventDefault();
-        editor.audioLanes?.selectAudio(clip.slot, clip.box ?? null);
-        this.refreshAudioDrawer();
-      });
-      this.audioDrawerList.append(item);
-    }
-  }
-
-  refreshTextDrawer() {
-    const editor = this.host?.editor;
-    if (!editor) return;
-    const state = editor.state ?? {};
-    const locked = Boolean(editor.readOnly?.length);
-    this.addTextLaneBtn.disabled = locked;
-    this.importWhisperBtn.disabled = locked;
-    const entries = [];
-    if (tracks.enabled(state)) {
-      const trackNames = new Map((state.tracks ?? []).map((t) => [t.id, t.name]));
-      for (const lane of state.text_lanes ?? []) {
-        const label = trackNames.get(lane.track) || lane.track;
-        for (const cue of lane.attachment?.cues ?? []) {
-          entries.push({track: lane.track, trackName: label, cue});
-        }
-      }
-    } else if (state.timed_text?.cues?.length) {
-      for (const cue of state.timed_text.cues) {
-        entries.push({track: null, trackName: '', cue});
-      }
-    }
-    this.textDrawerList.replaceChildren();
-    if (!entries.length) {
-      this.textDrawerList.append(el('p', 'h3cx-note', 'No timed text cues yet. Import a Whisper JSON transcript to add timed captions.'));
-      return;
-    }
-    entries.forEach(({track, trackName, cue}, idx) => {
-      const item = el('button', 'h3m-drawer-item');
-      item.type = 'button';
-      item.dataset.textCue = String(idx);
-      const start = Number(cue.start || 0).toFixed(2);
-      const end = Number(cue.end || 0).toFixed(2);
-      item.append(
-        el('span', 'h3m-drawer-item-title', String(cue.text || '(empty cue)')),
-        el('span', 'h3m-drawer-item-meta h3m-tabular', `${start}–${end}s${trackName ? ` · ${trackName}` : ''}`),
-      );
-      item.addEventListener('click', (event) => {
-        event.preventDefault();
-        if (track && editor.audioLanes) editor.audioLanes.selectedTextTrack = track;
-        editor.audioLanes?.renderText();
-        editor.audioLanes?.selectText();
-      });
-      this.textDrawerList.append(item);
-    });
-  }
-
   // Borrowing
 
   place(node, parent, borrowed = this.borrowed) {
     if (!node) return;
+    // Pictures opens as a dedicated page; keep the graph's original disclosure state.
     borrowed.push({node, parent: node.parentNode, next: node.nextSibling, open: node === this.host?.editor.pictures?.root ? node.open : undefined});
     parent.append(node);
   }
 
+  // Each part goes back in the reverse order it left, so every recorded next sibling is in place again.
   restore(borrowed) {
     for (const {node, parent, next, open} of [...borrowed].reverse()) {
       if (open !== undefined) node.open = open;
@@ -2085,40 +1670,37 @@ export class Studio {
     const regions = this.host.editor.regions();
     this.place(regions.summary, this.summarySlot);
     this.place(this.host.savedBar, this.savedSlot);
-    for (const name of ['add', 'addTrack', 'next', 'all']) this.place(regions[name], this.actionsSlot);
-    // Stage toolbar holds ONLY Open in new tab; single Download stays in header
+    for (const name of ['add', 'next', 'all']) this.place(regions[name], this.actionsSlot);
     this.place(regions.open, this.fullLinks);
+    this.place(regions.download, this.fullLinks);
     this.place(regions.panel, this.pages.box);
-    this.place(regions.joinSettings, this.pages.join);
-    this.place(regions.cast, this.drawerPanes.cast);
-    this.place(regions.references, this.mediaDrawer.refsSlot);
-    this.place(regions.pictures, this.mediaDrawer.picturesSlot);
-    this.place(regions.refmods, this.mediaDrawer.refmodsSlot);
+    this.place(regions.cast, this.pages.cast);
+    this.place(regions.feedback, this.storyPanes.brief);
+    this.place(regions.references, this.pages.timeline);
+    this.place(regions.pictures, this.pages.pictures);
+    this.place(regions.refmods, this.pages.refmods);
     this.place(regions.sharedPrompt, this.projectPrompt);
     this.place(regions.chainSettings, this.projectChain);
     this.place(regions.readOnly, this.notice);
-    this.place(regions.stillPrompts, this.drawerPanes.stills);
-    if (regions.stillInstructions) this.place(regions.stillInstructions, this.projectStill);
+    this.place(regions.stillPrompts, this.actionsSlot);
+    if(regions.stillInstructions)this.place(regions.stillInstructions,this.projectStill);
     this.place(regions.lane, this.track);
     this.place(regions.laneFooter, this.track);
     this.place(regions.hint, this.track);
     this.place(regions.audioSettings, this.pages.audio);
     this.place(regions.dialogueSettings, this.pages.audio);
     this.place(regions.timedTextSettings, this.pages.text);
-    if (regions.overlapSettings) this.place(regions.overlapSettings, this.pages.overlap);
+    if(regions.overlapSettings)this.place(regions.overlapSettings,this.pages.overlap);
     regions.references.open = true;
-    regions.pictures.open = true;
     regions.refmods.open = true;
     regions.chainSettings.open = true;
+    this.setLibrary('references');
     this.trackWidth = this.track.clientWidth;
     this.applyLaneView();
     this.host.editor.renderTrack();
   }
 
   giveBack() {
-    this._stopShuttle();
-    this.host?.editor?.trackEditor?.closeTrackMenu?.();
-    this.host?.editor?.attachBridgeTo?.('continuity');
     this.returnStory();
     this.restore(this.borrowed);
     this.borrowed = [];
@@ -2140,196 +1722,348 @@ export class Studio {
     this.host.editor.renderTrack();
   }
 
-  // Studio-native Story bridge (delegating to StoryDrawer; zero H3C_Story DOM borrowing)
+  // Studio-native Story (Phase A bridge powered by host.storyClient & host.projectStore)
+
+  _updateStoryField(key, value, {typing = false} = {}) {
+    const editor = this.host?.editor;
+    if (!editor || editor.readOnly?.length) return;
+    editor.state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
+    if (editor.state.story[key] === value && !typing) {
+      if (editor.typingTimer != null) editor.commit(false);
+      return;
+    }
+    editor.state.story[key] = value;
+    if (typing) editor.typed?.();
+    else editor.commit(false);
+  }
+
+  _hostFromUrl(url) {
+    try {
+      const parsed = new URL(String(url ?? '').trim());
+      return parsed.host || parsed.hostname || '';
+    } catch {
+      return '';
+    }
+  }
 
   showStory(host) {
     if (host === this.story) {
-      if (this.activeDrawer === 'story') this.refreshNativeStory({checkpoints: false});
+      this.syncStoryTabs();
       return;
     }
     this.returnStory();
     this.story = host;
     if (!host) return;
-    this._storyInputs = {
-      title: this.storyDrawer.titleInput,
-      premise: this.storyDrawer.premiseInput,
-      rules: this.storyDrawer.rulesInput,
-      continuity_notes: this.storyDrawer.notesInput,
+
+    const statusEl = this.storyStatusEl = el('p', 'h3cx-note');
+    statusEl.setAttribute('aria-live', 'polite');
+    const setStatus = (msg) => { setText(statusEl, msg || ''); setText(this.writerMessage, msg || ''); this._syncActivityVisibility(); };
+
+    const outlineBtn = button('Generate outline', 'Outline living per-clip beats from premise and rules', async () => {
+      setStatus('Generating story outline…');
+      try {
+        await host.runStoryOutline({ onProgress: (v) => setStatus(v?.progress || 'Generating story outline…') });
+        setStatus('Outline updated.');
+        this.refreshNativeStory();
+      } catch (err) { setStatus(err.message); }
+    }, 'h3ct-primary');
+    const expandBtn = button('Expand selected clip', 'Write the selected clip prompt from its beat and live context', async () => {
+      const box = host.editor.box();
+      if (!box) { setStatus('Select a clip first.'); return; }
+      setStatus(`Expanding clip ${host.editor.selected + 1}…`);
+      try {
+        await host.runStoryExpand(box.id, { onProgress: (v) => setStatus(v?.progress || 'Expanding clip…') });
+        setStatus(`Clip ${host.editor.selected + 1} expanded.`);
+        this.refreshNativeStory();
+      } catch (err) { setStatus(err.message); }
+    });
+    const rippleBtn = button('Update downstream', 'Rewrite eligible AI-owned unrendered clips after the selected clip', async () => {
+      const box = host.editor.box();
+      if (!box) { setStatus('Select a clip first.'); return; }
+      setStatus('Updating downstream clips…');
+      try {
+        await host.runStoryRipple(box.id, { onProgress: (v) => setStatus(v?.progress || 'Updating downstream clips…') });
+        setStatus('Downstream clips updated.');
+        this.refreshNativeStory();
+      } catch (err) { setStatus(err.message); }
+    });
+    const cancelBtn = button('Cancel', 'Cancel running story job', () => host.cancelStoryJob());
+    this.storyEl.replaceChildren(outlineBtn, expandBtn, rippleBtn, cancelBtn, statusEl);
+
+    const form = el('div', 'h3cx-inputs');
+    const story = host.editor.state.story ?? {};
+    const addField = (label, node) => {
+      const wrap = el('label', 'h3cx-field');
+      wrap.append(el('span', 'h3cx-label', label), node);
+      form.append(wrap);
+      return node;
     };
-    this._loadStorySettings(host);
+    const titleInput = Object.assign(el('input'), {type: 'text', value: story.title ?? ''});
+    titleInput.addEventListener('input', () => this._updateStoryField('title', titleInput.value, {typing: true}));
+    titleInput.addEventListener('change', () => this._updateStoryField('title', titleInput.value));
+    addField('Title', titleInput);
+
+    const premiseInput = el('textarea');
+    premiseInput.rows = 3;
+    premiseInput.value = story.premise ?? '';
+    premiseInput.addEventListener('input', () => this._updateStoryField('premise', premiseInput.value, {typing: true}));
+    premiseInput.addEventListener('change', () => this._updateStoryField('premise', premiseInput.value));
+    addField('Premise', premiseInput);
+
+    const rulesInput = el('textarea');
+    rulesInput.rows = 2;
+    rulesInput.value = story.rules ?? '';
+    rulesInput.addEventListener('input', () => this._updateStoryField('rules', rulesInput.value, {typing: true}));
+    rulesInput.addEventListener('change', () => this._updateStoryField('rules', rulesInput.value));
+    addField('Story rules', rulesInput);
+
+    const templateField = el('div', 'h3cx-field');
+    const templateEl = templateRow({
+      label: 'Saved template',
+      value: story.template ?? '',
+      load: () => host.storyClient.getTemplates(),
+    }, (val) => this._updateStoryField('template', val));
+    templateField.append(el('span', 'h3cx-label', 'Template'), templateEl);
+    form.append(templateField);
+
+    const aiBox = el('details');
+    aiBox.append(el('summary', null, 'AI Backend & Settings'));
+    const aiBody = el('div', 'h3cx-inputs');
+    const backendNote = el('p', 'h3cx-note', 'Loading AI settings…');
+    const backendSelect = el('select');
+    backendSelect.setAttribute('aria-label', 'AI backend');
+    for (const [val, lbl] of [['auto', 'Auto (ComfyUI node if wired, else API)'], ['comfy_node', 'ComfyUI Generate Text node'], ['http', 'OpenAI-compatible API endpoint']]) {
+      backendSelect.append(Object.assign(el('option', null, lbl), {value: val}));
+    }
+    const urlInput = Object.assign(el('input'), {type: 'text', placeholder: 'http://localhost:1234/v1'});
+    urlInput.setAttribute('aria-label', 'API URL');
+    const modelInput = Object.assign(el('input'), {type: 'text', placeholder: 'Model ID'});
+    modelInput.setAttribute('aria-label', 'Model ID');
+    const keyInput = Object.assign(el('input'), {type: 'password', placeholder: 'API key (saved by host)'});
+    keyInput.setAttribute('aria-label', 'API key');
+    const keyStatus = el('span', 'h3cx-note', 'No API key saved');
+    let savedHosts = [];
+    let settingsHost = '';
+    let settingsHasKey = false;
+    const syncKeyStatus = () => {
+      const currentHost = this._hostFromUrl(urlInput.value) || settingsHost;
+      const hasKey = Boolean(
+        (currentHost && savedHosts.includes(currentHost))
+        || (settingsHasKey && (!currentHost || currentHost === settingsHost)),
+      );
+      setText(keyStatus, hasKey ? (currentHost ? `API key saved for ${currentHost}` : 'API key saved') : 'No API key saved');
+      forgetKeyBtn.hidden = !hasKey;
+    };
+    const forgetKeyBtn = button('Forget key', 'Remove the saved API key for this host', async () => {
+      const baseUrl = urlInput.value.trim() || (settingsHost ? `https://${settingsHost}` : '');
+      if (!baseUrl || !host.storyClient?.saveApiKey) return;
+      try {
+        const res = await host.storyClient.saveApiKey(baseUrl, '');
+        const removedHost = this._hostFromUrl(baseUrl) || settingsHost;
+        if (Array.isArray(res?.hosts)) savedHosts = [...res.hosts];
+        else if (removedHost) savedHosts = savedHosts.filter((h) => h !== removedHost);
+        settingsHasKey = false;
+        keyInput.value = '';
+        syncKeyStatus();
+        backendNote.textContent = removedHost ? `Forgot API key for ${removedHost}.` : 'API key forgotten.';
+      } catch (err) { backendNote.textContent = err.message; }
+    });
+    forgetKeyBtn.hidden = true;
+    const keyMeta = el('div', 'h3cx-key-meta');
+    keyMeta.append(keyStatus, forgetKeyBtn);
+
+    const picturesInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
+    const thinkingInput = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    const picCheck = el('label', 'h3cx-ai-check');
+    picCheck.append(picturesInput, el('span', null, 'Send pictures'));
+    const thinkCheck = el('label', 'h3cx-ai-check');
+    thinkCheck.append(thinkingInput, el('span', null, 'Thinking'));
+    const aiOptions = el('div', 'h3cx-ai-options');
+    aiOptions.append(picCheck, thinkCheck);
+
+    const applyAiResponse = (res) => {
+      if (host !== this.host || !res?.settings) return;
+      const s = res.settings;
+      backendSelect.value = this._userToggledBackend ?? (s.preferred_backend || 'auto');
+      if (document.activeElement !== urlInput) urlInput.value = s.base_url || '';
+      if (document.activeElement !== modelInput) modelInput.value = s.model || '';
+      const pictures = s.pictures ?? s.send_pictures;
+      picturesInput.checked = pictures !== false;
+      const thinking = s.thinking;
+      thinkingInput.checked = thinking === true || (
+        typeof thinking === 'string' && !['', 'off', 'none', 'false'].includes(thinking.trim().toLowerCase())
+      );
+      savedHosts = Array.isArray(res.hosts) ? [...res.hosts] : [];
+      settingsHost = typeof res.host === 'string' && res.host ? res.host : this._hostFromUrl(s.base_url);
+      settingsHasKey = Boolean(res.has_key);
+      syncKeyStatus();
+      const chosen = this._userToggledBackend ?? res.active_backend ?? backendSelect.value;
+      backendNote.textContent = chosen === 'http' && !urlInput.value.trim()
+        ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
+        : `Active backend: ${chosen === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`;
+    };
+
+    urlInput.addEventListener('input', syncKeyStatus);
+    backendSelect.addEventListener('change', () => {
+      this._userToggledBackend = backendSelect.value;
+      backendNote.textContent = backendSelect.value === 'http' && !urlInput.value.trim()
+        ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
+        : `Selected backend: ${backendSelect.value === 'comfy_node' ? 'ComfyUI Generate Text node' : backendSelect.value === 'http' ? 'HTTP API endpoint' : 'Auto'}`;
+    });
+
+    const saveAiBtn = button('Save AI settings', 'Save Studio AI settings', async () => {
+      try {
+        const saved = await host.storyClient.saveSettings({
+          preferred_backend: backendSelect.value,
+          base_url: urlInput.value.trim(),
+          model: modelInput.value.trim(),
+          pictures: !!picturesInput.checked,
+          thinking: thinkingInput.checked ? 'on' : 'off',
+        });
+        if (keyInput.value.trim() && urlInput.value.trim()) {
+          const keyRes = await host.storyClient.saveApiKey(urlInput.value.trim(), keyInput.value.trim());
+          keyInput.value = '';
+          if (Array.isArray(keyRes?.hosts)) savedHosts = [...keyRes.hosts];
+        }
+        if (host.storyClient?.loadSettings) {
+          const fresh = await host.storyClient.loadSettings({
+            project_id: host.projectStore?.projectId || undefined,
+            timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
+          }).catch(() => saved);
+          applyAiResponse(fresh);
+        } else {
+          syncKeyStatus();
+        }
+        backendNote.textContent = 'AI settings saved.';
+      } catch (err) { backendNote.textContent = err.message; }
+    });
+    aiBody.append(backendNote, backendSelect, urlInput, modelInput, keyInput, keyMeta, aiOptions, saveAiBtn);
+    aiBox.append(aiBody);
+    form.append(aiBox);
+    this.storyPage.replaceChildren(form);
+    const reloadAiSettings = () => {
+      host.storyClient?.loadSettings?.({
+        project_id: host.projectStore?.projectId || undefined,
+        timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
+      }).then((res) => applyAiResponse(res))
+        .catch(() => { backendNote.textContent = 'Configure an API URL & model, or wire a Generate Text node to H3C_Timeline.text_generator.'; });
+    };
+    this._storyAiControls = {backendSelect, urlInput, modelInput, keyInput, picturesInput, thinkingInput, forgetKeyBtn, keyStatus, backendNote, templateEl, reload: reloadAiSettings};
+    reloadAiSettings();
+
+    this.storyOutlineList = el('div');
+    this.storyPanes.outline.replaceChildren(this.outlineEmpty, this.storyOutlineList);
+
+    const notesInput = el('textarea');
+    notesInput.rows = 4;
+    notesInput.value = story.continuity_notes ?? '';
+    notesInput.addEventListener('input', () => this._updateStoryField('continuity_notes', notesInput.value, {typing: true}));
+    notesInput.addEventListener('change', () => this._updateStoryField('continuity_notes', notesInput.value));
+    const checkBtn = button('Check rendered clips', 'Run continuity check on rendered clips', async () => {
+      setStatus('Checking rendered clips…');
+      try {
+        await host.runCheck(null, (v) => setStatus(v?.progress || 'Checking clips…'));
+        setStatus('Continuity check finished.');
+      } catch (err) { setStatus(err.message); }
+    });
+    this.storyPanes.continuity.replaceChildren(el('p', 'h3cx-note', 'Continuity notes'), notesInput, checkBtn);
+    this._storyInputs = { title: titleInput, premise: premiseInput, rules: rulesInput, continuity_notes: notesInput };
+
+    this.storySavedList = el('div');
+    this.storyPanes.saved.replaceChildren(this.storySavedList);
     this.refreshProjectActions();
-    this.refreshNativeStory({checkpoints: false});
+    this.refreshNativeStory({ checkpoints: false });
   }
 
-  refreshNativeStory({checkpoints = true} = {}) {
+  refreshNativeStory({ checkpoints = true } = {}) {
     const host = this.host;
-    if (!host) return;
-    this.storyDrawer.render(host.editor.state, {
-      host,
-      editor: host.editor,
-      commit: (rp) => host.editor.commit(rp),
-      selectBox: (id) => this.selectStoryBox(id),
-      onStatus: (msg) => {
-        const busy = Boolean(host.storyJob || host.checkJob || this.storyDrawer._busy);
-        if (msg) this.showActivity({text: msg, onStop: busy ? () => host.cancelStoryJob?.() : null});
-        else this.hideActivity();
-      },
-      onAfterStory: () => this.refresh(),
+    if (!host || !this.storyOutlineList) return;
+    const story = host.editor.state.story ?? {};
+    for (const [key, input] of Object.entries(this._storyInputs ?? {})) {
+      if (input && document.activeElement !== input) input.value = story[key] ?? '';
+    }
+    this._storyAiControls?.templateEl?.setValue?.(story.template ?? '');
+    const boxes = host.editor.state.boxes ?? [];
+    this.storyOutlineList.replaceChildren();
+    let count = 0;
+    boxes.forEach((box, index) => {
+      const text = (box.beat || '').trim();
+      if (text) count++;
+      const row = el('button', 'h3ct-button');
+      row.type = 'button';
+      row.style.cssText = 'justify-content:flex-start;text-align:left;width:100%;margin-bottom:4px';
+      const badge = box.story_outdated ? ' [Story changed]' : '';
+      row.textContent = `${index + 1}. ${text || '(no beat yet)'}${badge}`;
+      row.onclick = () => this.selectStoryBox(box.id);
+      this.storyOutlineList.append(row);
     });
+    this.outlineEmpty.hidden = boxes.length > 0;
+    this.syncStoryTabs(count);
     if (checkpoints) this.refreshCheckpoints();
   }
 
   returnStory() {
+    this.storyEl.replaceChildren();
+    this.storyPage.replaceChildren();
+    this.storyOutlineList = null;
+    this.storySavedList = null;
+    this._storyInputs = null;
     this.story = undefined;
+    this.syncStoryTabs();
+  }
+
+  setStoryTab(name) {
+    if (!this.storyTabButtons[name] || this.storyTabButtons[name].hidden) name = 'brief';
+    this.storyTab = name;
+    for (const [key, tab] of Object.entries(this.storyTabButtons)) {
+      const selected = key === name;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      this.storyPanes[key].hidden = !selected;
+    }
+    if (name === 'saved') this.refreshCheckpoints();
+  }
+
+  syncStoryTabs(beatCount = null) {
+    const boxes = this.host?.editor?.state?.boxes ?? [];
+    const beats = beatCount ?? boxes.filter((b) => (b.beat || '').trim()).length;
+    const counts = {outline: beats ? String(beats) : '', continuity: '', brief: '', saved: ''};
+    for (const [name, tab] of Object.entries(this.storyTabButtons)) setText(tab.lastChild, counts[name]);
+    this.storyTabButtons.outline.hidden = false;
+    this.storyTabButtons.continuity.hidden = false;
+    this.storyTabButtons.saved.hidden = false;
+    this.outlineEmpty.hidden = boxes.length > 0;
+    if (this.storyTabButtons[this.storyTab].hidden) this.setStoryTab('brief');
   }
 
   selectStoryBox(id) {
     const editor = this.host?.editor;
-    const index = editor?.state.boxes.findIndex((box) => box.id === id) ?? -1;
+    const index = editor?.state.boxes.findIndex(box => box.id === id) ?? -1;
     if (index < 0) return;
     editor.select(index);
-    this.setInspectorContext('clip', {box: id});
+    this.inspect({kind: 'clip', box: id});
   }
 
-  // Keys & CapCut transport / editing shortcuts
-
-  _isEditableNode(node) {
-    if (!node || typeof node !== 'object') return false;
-    const tag = node.tagName?.toUpperCase?.();
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-    if (node.isContentEditable) return true;
-    const ce = node.getAttribute?.('contenteditable');
-    if (ce != null && ce !== 'false') return true;
-    if (node.getAttribute?.('role') === 'combobox') return true;
-    if (node.classList?.contains?.('h3cf-input')) return true;
-    return false;
-  }
-
-  _isTypingTarget(target) {
-    for (let cur = target; cur; cur = cur.parentNode) {
-      if (this._isEditableNode(cur)) return true;
-      if (cur.classList?.contains?.('h3cf') && cur.querySelector?.('.h3cf-input[aria-expanded="true"]')) return true;
-    }
-    const active = document.activeElement;
-    if (active && active !== target) {
-      for (let cur = active; cur; cur = cur.parentNode) {
-        if (this._isEditableNode(cur)) return true;
-        if (cur.classList?.contains?.('h3cf') && cur.querySelector?.('.h3cf-input[aria-expanded="true"]')) return true;
-      }
-    }
-    if (this.root.querySelector?.('.h3cf-input[aria-expanded="true"]')) return true;
-    return false;
-  }
-
-  _stopShuttle() {
-    if (this._shuttleTimer != null) {
-      clearInterval(this._shuttleTimer);
-      this._shuttleTimer = null;
-    }
-    this.shuttleRate = 0;
-  }
-
-  togglePlay() {
-    const video = this.screen.querySelector('video:not(.h3cx-live)');
-    this._stopShuttle();
-    if (!video) return;
-    video.playbackRate = 1;
-    if (video.paused !== false) {
-      this.shuttleRate = 1;
-      video.play?.()?.catch?.(() => {});
-    } else {
-      this.shuttleRate = 0;
-      video.pause?.();
-    }
-  }
-
-  shuttle(direction) {
-    const video = this.screen.querySelector('video:not(.h3cx-live)');
-    if (this._shuttleTimer != null) {
-      clearInterval(this._shuttleTimer);
-      this._shuttleTimer = null;
-    }
-    if (direction === 0) {
-      this.shuttleRate = 0;
-      if (video) {
-        video.playbackRate = 1;
-        video.pause?.();
-      }
-      return;
-    }
-    if (direction > 0) {
-      const next = this.shuttleRate > 0 ? Math.min(4, this.shuttleRate * 2) : 1;
-      this.shuttleRate = next;
-      if (video) {
-        video.playbackRate = next;
-        video.play?.()?.catch?.(() => {});
-      }
-      return;
-    }
-    const next = this.shuttleRate < 0 ? Math.max(-4, this.shuttleRate * 2) : -1;
-    this.shuttleRate = next;
-    if (video) {
-      video.pause?.();
-      video.playbackRate = 1;
-      const stepBack = () => {
-        if (!video.isConnected || this.shuttleRate >= 0) {
-          this._stopShuttle();
-          return;
-        }
-        const t = Math.max(0, (Number(video.currentTime) || 0) - Math.abs(this.shuttleRate) / FPS);
-        video.currentTime = t;
-        this.syncPlayhead(video);
-        if (t <= 0) this._stopShuttle();
-      };
-      this._shuttleTimer = setInterval(stepBack, Math.round(1000 / FPS));
-      this._shuttleTimer?.unref?.();
-    }
-  }
-
-  stepFrame(delta) {
-    const editor = this.host?.editor;
-    if (!editor) return;
-    this._stopShuttle();
-    const video = this.screen.querySelector('video:not(.h3cx-live)');
-    const total = Math.max(0, tracks.durationFrames(editor.state));
-    const cur = editor.playheadFrame != null
-      ? editor.playheadFrame
-      : (video ? (this.timelineFrameOf(video) ?? 0) : 0);
-    const next = Math.max(0, Math.min(total, Math.round(cur) + delta));
-    if (video) video.pause?.();
-    this.seekTimeline(next);
-    if (editor.playheadFrame !== next) editor.setPlayhead?.(next);
-  }
-
+  // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
+  // so ComfyUI's canvas shortcuts (Delete, Backspace and the rest) do not act on the graph behind it.
   key(event) {
     if (this.newProjectDialog?.open) {
       event.stopPropagation();
       if (event.key === 'Escape') { event.preventDefault(); this.newProjectDialog.close(); }
       return;
     }
-    if (this.projectDialog?.open) {
-      event.stopPropagation();
-      if (event.key === 'Escape') { event.preventDefault(); this.projectDialog.close(); }
-      return;
-    }
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      const field = event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
-      const editor = this.host?.editor;
-      if (editor?.trackEditor?.addTrackMenu && !editor.trackEditor.addTrackMenu.hidden) editor.trackEditor.closeTrackMenu();
-      else if (editor?.overflowMenu && !editor.overflowMenu.hidden) { editor.overflowMenu.hidden = true; editor.overflowButton?.setAttribute('aria-expanded', 'false'); }
-      else if (editor?.aiPopover && !editor.aiPopover.hidden) { editor.aiPopover.hidden = true; editor.aiTrigger?.setAttribute('aria-expanded', 'false'); }
-      else if (!this.projectPopover.hidden) { this.closeProjectPopover(); this.nameEl.focus(); }
-      else if (!this.savedPopover.hidden) { this.closeSavedPopover(); this.savedPopoverBtn.focus(); }
-      else if (!this.pinMenu.hidden) this.pinMenu.hidden = true;
-      else if (this._framePick) this._cancelStageFramePick();
-      else if (editor?.card.root.isConnected) editor.card.hide();
+      const field = event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+      if (!this.pinMenu.hidden) this.pinMenu.hidden = true;
+      else if (this.host?.editor.card.root.isConnected) this.host.editor.card.hide();
+      else if (this.host?.editor.clipActions?.open) this.host.editor.clipActions.open = false;
       else if (field) {
         field.blur();
         this.root.focus();
-      } else if (this.activeDrawer) this.openDrawer(null);
-      else if (this.mobileMedia.matches && this.mobilePage !== 'viewer') this.setMobilePage('viewer');
+      } else if (this.focusPage) this.backToViewer();
+      else if (this.mobileMedia.matches && this.mobilePage !== 'viewer') this.backToViewer();
       else this.close();
       return;
     }
@@ -2340,83 +2074,49 @@ export class Studio {
       this.host?.[action]();
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    event.stopPropagation();
-    if (this._isTypingTarget(event.target)) return;
-    if ((!this.projectPopover.hidden && this.projectPopover.contains(event.target))
-      || (!this.savedPopover.hidden && this.savedPopover.contains(event.target))) return;
-
-    const k = event.key;
-    const lower = typeof k === 'string' ? k.toLowerCase() : '';
-    const tag = event.target?.tagName?.toUpperCase?.() ?? '';
-    const role = event.target?.getAttribute?.('role') ?? '';
-    const isInteractiveControl = tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'A'
-      || role === 'button' || role === 'menuitem' || role === 'slider' || role === 'switch';
-    const isTab = role === 'tab';
-    const inDrawer = !!(this.drawer && !this.drawer.hidden && this.drawer.contains(event.target));
-    const inModal = !!event.target?.closest?.('dialog');
-
-    if (k === ' ' && !isInteractiveControl) {
-      event.preventDefault();
-      this.togglePlay();
-    } else if (lower === 'j' && !inDrawer && !inModal) {
-      event.preventDefault();
-      this.shuttle(-1);
-    } else if (lower === 'k' && !inDrawer && !inModal) {
-      event.preventDefault();
-      this.shuttle(0);
-    } else if (lower === 'l' && !inDrawer && !inModal) {
-      event.preventDefault();
-      this.shuttle(1);
-    } else if ((k === 'ArrowLeft' || k === 'ArrowRight') && !isTab && !isInteractiveControl && !inDrawer && !inModal) {
-      event.preventDefault();
-      this.stepFrame(k === 'ArrowRight' ? 1 : -1);
-    } else if (lower === 's' && !isInteractiveControl && !inDrawer && !inModal) {
-      event.preventDefault();
-      this.host?.editor?.splitAtPlayhead();
-    } else if ((k === 'Delete' || k === 'Backspace') && !isInteractiveControl && !inDrawer && !inModal
-      && this.inspectorTarget?.kind === 'clip') {
-      event.preventDefault();
-      const editor = this.host?.editor;
-      if (editor && !editor.readOnly.length && editor.box()) editor.remove();
-    }
+    if (!event.ctrlKey && !event.metaKey && !event.altKey) event.stopPropagation();
   }
 
   // Player
 
+  // A take may reopen before its list arrives. Retain that provisional descriptor,
+  // then reconcile only a successful, idle list for its owner. Failed/busy or
+  // another clip's results do not establish that a file has been deleted.
   chosenAvailable(chosen) {
     const editor = this.host.editor;
-    if (!chosen?.video?.filename || !editor.state.boxes.some((box) => box.id === chosen.box)
-      || (chosen.bridge && !editor.state.bridges?.some((bridge) => bridge.before === chosen.box))) return false;
+    if (!chosen?.video?.filename || !editor.state.boxes.some(box => box.id === chosen.box)
+      || (chosen.bridge && !editor.state.bridges?.some(bridge => bridge.before === chosen.box))) return false;
     const list = editor.takes.list;
     if (list?.box !== chosen.box || !list.found || list.found.ok === false || list.found.busy) return true;
     const section = list.found[chosen.bridge ? 'bridge' : 'box'];
     if (list.found.ok !== true && !Array.isArray(section?.takes)) return true;
-    return (section?.takes ?? []).some((take) => take.video?.filename === chosen.video.filename
+    return (section?.takes ?? []).some(take => take.video?.filename === chosen.video.filename
       && take.video?.subfolder === chosen.video.subfolder && take.video?.type === chosen.video.type);
   }
 
+  // A candidate stays playable while the status lists one of its files; before the status arrives it is kept.
   candidateAvailable(candidate) {
     const editor = this.host.editor;
-    if (!candidate?.file?.filename || !editor.state.bridges?.some((bridge) => bridge.before === candidate.box)) return false;
+    if (!candidate?.file?.filename || !editor.state.bridges?.some(bridge => bridge.before === candidate.box)) return false;
     if (editor.status == null) return true;
-    const same = (file) => file?.filename === candidate.file.filename && file?.subfolder === candidate.file.subfolder;
-    return (editor.bridgeStatusOf(candidate.box)?.candidates ?? []).some((item) =>
+    const same = file => file?.filename === candidate.file.filename && file?.subfolder === candidate.file.subfolder;
+    return (editor.bridgeStatusOf(candidate.box)?.candidates ?? []).some(item =>
       [item.video, item.preview?.file, item.preview?.original].some(same));
   }
 
+  // The full video from `start` to `end` seconds: a replacement's region with a second either side.
   playRegion({start, end} = {}) {
     if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+    this._clearRegionPlayback?.();
     this.setView('full');
     const video = this.screen.querySelector('video:not(.h3cx-live)');
     if (!video) return;
-    this._clearRegionPlayback?.();
-    let active = true;
+    let cleaned = false;
     const cleanup = () => {
-      if (!active) return;
-      active = false;
+      if (cleaned) return;
+      cleaned = true;
       video.removeEventListener('timeupdate', stop);
-      video.removeEventListener('seeking', onSeeking);
+      video.removeEventListener('seeking', onSeek);
       video.removeEventListener('loadedmetadata', begin);
       if (this._clearRegionPlayback === cleanup) this._clearRegionPlayback = null;
     };
@@ -2425,15 +2125,15 @@ export class Studio {
       video.pause();
       cleanup();
     };
-    const onSeeking = () => {
+    const onSeek = () => {
       if (video.currentTime < start || video.currentTime > end) cleanup();
     };
     const begin = () => {
-      if (!active) return;
+      if (cleaned) return;
       video.currentTime = start;
       video.addEventListener('timeupdate', stop);
-      video.addEventListener('seeking', onSeeking);
-      video.play?.()?.catch?.(() => {});
+      video.addEventListener('seeking', onSeek);
+      video.play().catch(() => {});
     };
     this._clearRegionPlayback = cleanup;
     if ((video.readyState ?? 0) >= 1) begin();
@@ -2454,36 +2154,38 @@ export class Studio {
         this.setScreen();
       }
     }
+    // The bridge view plays the take of the selected box's bridge; while the status is fetched again it keeps it.
     if (this.view === 'bridge' && (box?.id !== this.bridgeBox
       || (editor.status != null && !editor.bridgeStatusOf(this.bridgeBox)?.video))) this.view = 'take';
+    // A chosen take plays only while its box is selected.
     const chosen = box && this.chosen?.box === box.id ? this.chosen : null;
     if (this.view === 'chosen' && !chosen) this.view = 'take';
     const entry = this.view === 'bridge' ? editor.bridgeStatusOf(this.bridgeBox) : box ? editor.statusOf(box) : null;
+    // A clip with several videos plays its stack; a picked video of it plays its own take.
     const layer = this.view === 'bridge' ? null : editor.pickedLayer?.();
     const layerEntry = layer ? entry?.videos?.find((video) => video.id === layer.id) ?? null : null;
     const take = this.view === 'chosen' ? chosen.video : this.view === 'candidate' ? this.candidate.file
       : layer ? layerEntry?.video?.file ?? null
-      : (this.view === 'bridge' ? null : entry?.stack?.file) ?? entry?.video?.file ?? null;
+      : (this.view === 'bridge' ? null : entry?.stack?.file) ?? entry?.video?.file ?? (entry?.video?.filename ? entry.video : null);
     const takeUrl = take ? this.host.viewUrl(take) : null;
     const fullUrl = editor.fullLink.hidden ? null : editor.fullLink.getAttribute('href');
     const partial = fullUrl ? editor.partialVideo : null;
+    // The video so far plays once asked for; the take of the selected clip stays the default while clips render.
     const soFar = fullUrl ? editor.previewVideo : null;
     const partialBuilding = !!editor.status?.partial_video_building;
     const building = !!(editor.status?.preview_video_building || partialBuilding || editor.status?.full_video_building);
     const exportError = editor.status?.preview_error || editor.status?.export_error || '';
     const previewPending = !!(editor.status?.preview_video_building || editor.status?.preview_error);
     const exportName = previewPending ? 'video so far' : (partialBuilding || partial) ? 'partial video' : 'full video';
-    setText(this.exportMessage, building ? `${fullUrl ? 'Updating' : 'Building'} the ${exportName}…` : exportError);
+    setText(this.exportMessage, building ? `${fullUrl ? 'Updating' : 'Building'} the ${exportName}…`
+      : exportError);
     this.exportProgress.hidden = !building;
     this.exportStatus.hidden = !this.exportMessage.textContent;
     const view = this.view ?? (fullUrl && !soFar ? 'full' : 'take');
-    const takeActive = ['take', 'chosen', 'bridge', 'candidate'].includes(view);
     this.fullButton.setAttribute('aria-pressed', String(view === 'full'));
-    this.fullButton.classList.toggle('is-active', view === 'full');
-    this.takeButton.setAttribute('aria-pressed', String(takeActive));
-    this.takeButton.classList.toggle('is-active', takeActive);
-    setText(this.takeButton, layer ? `Video ${editor.pickedLabel()} take` : box?.layers?.length
-      ? `Clip ${editor.selected + 1} videos` : box ? `Clip ${editor.selected + 1} take` : 'Clip take');
+    this.takeButton.setAttribute('aria-pressed', String(view === 'take'));
+    setText(this.takeButton, layer ? `Video ${editor.pickedLabel()} · take` : box?.layers?.length
+      ? `Clip ${editor.selected + 1} · videos together` : box ? `Clip ${editor.selected + 1} · active take` : 'Clip take');
     this.fullButton.disabled = !fullUrl;
     this.fullButton.setAttribute('aria-busy', String(building));
     setText(this.fullButton, soFar ? previewLabel(soFar) : previewPending
@@ -2497,27 +2199,21 @@ export class Studio {
     this.takeButton.disabled = !box;
     const inUse = chosen?.bridge ? editor.bridgeStatusOf(chosen.box) : chosen ? editor.statusOf(box) : null;
     this.switchButton.hidden = !inUse?.video || !['chosen', chosen.bridge ? 'bridge' : 'take'].includes(view);
-    setText(this.switchButton, view === 'chosen' ? 'Compare' : 'Back to take');
-    this.switchButton.title = view === 'chosen' ? 'Play the take in use from the same moment' : 'Play the chosen take from the same moment';
+    setText(this.switchButton, view === 'chosen' ? 'Compare with active take' : 'Back to selected take');
+    this.switchButton.title = view === 'chosen' ? 'Play the take in use from the same moment'
+      : 'Play the chosen take from the same moment';
     this.fullLinks.hidden = view !== 'full';
     this.takeLinks.hidden = view === 'full' || !takeUrl;
     for (const node of [this.takeOpen, this.takeDownload]) {
-      if (!node) continue;
       if (takeUrl) node.href = takeUrl;
       else node.removeAttribute('href');
     }
-    if (this.takeDownload) {
-      this.takeDownload.hidden = view === 'full' || !takeUrl;
-      if (takeUrl) this.takeDownload.download = take.filename;
-      else this.takeDownload.removeAttribute('download');
-    }
+    if (takeUrl) this.takeDownload.download = take.filename;
+    else this.takeDownload.removeAttribute('download');
 
     const runningBox = this.host.runningBox();
     const preview = watch.running && box && runningBox === editor.selected + 1 ? watch.preview : null;
-    const pickSource = view === 'take' && this._framePick?.takeFallback ? this._framePick.source : null;
-    const pickTake = pickSource ? this._takeFileOf(editor.statusOf({id: pickSource})) : null;
-    const pickUrl = pickTake ? this.host.viewUrl(pickTake) : null;
-    const pinnable = !pickUrl && view === 'take' && !layer && !!takeUrl && entry?.status === 'done' && !preview
+    const pinnable = view === 'take' && !layer && !!takeUrl && entry?.status === 'done' && !preview
       && editor.cast.pinTargets(editor.selected).length > 0;
     this.pinButton.hidden = !pinnable;
     if (!pinnable || this.pinMenu.dataset.box !== box.id) this.pinMenu.hidden = true;
@@ -2535,20 +2231,21 @@ export class Studio {
       setText(this.badge, '');
     } else {
       this.endLive();
+      // While the status is being fetched again after an edit, the playing video stays as it is.
       if (editor.status == null && this.screen.querySelector('video:not(.h3cx-live)')) return;
-      const src = view === 'full' ? fullUrl : (pickUrl ?? takeUrl);
-      const shownBox = view === 'bridge' ? this.bridgeBox : (pickUrl ? pickSource : box?.id ?? '');
+      const src = view === 'full' ? fullUrl : takeUrl;
+      // A video so far that grows while it plays carries on from the same moment.
       const playing = this.screen.querySelector('video:not(.h3cx-live)');
       if (view === 'full' && src && !this.resumeAt && playing?.dataset.view === 'full' && playing.getAttribute('src') !== src) {
         this.resumeAt = {time: playing.currentTime, playing: !playing.paused};
       }
-      if (src) this.showVideo(src, {view, box: shownBox});
+      if (src) this.showVideo(src, {view, box: view === 'bridge' ? this.bridgeBox : box?.id ?? ''});
       else this.showMessage(view === 'full' ? (this.exportMessage.textContent
         || 'No video yet: render the first clip to watch the video so far.') : 'Not rendered yet');
-      setText(this.badge, pickUrl ? '' : view === 'chosen' ? this.chosenLabel(chosen) : view === 'candidate' ? this.candidate.label
+      setText(this.badge, view === 'chosen' ? this.chosenLabel(chosen) : view === 'candidate' ? this.candidate.label
         : view === 'bridge'
         ? `Bridge before clip ${editor.selected + 1}${!entry || entry.status === 'done' ? '' : ' · older take'}`
-        : view === 'take' && takeUrl && (layer ? layerEntry : entry).status !== 'done'
+        : view === 'take' && takeUrl && (layer ? layerEntry : entry)?.status !== 'done'
         ? (!layer && entry?.reason ? `Outdated take — ${entry.reason}` : OLDER_TAKE)
         : view === 'full' && partial ? partialBadge(partial)
         : view === 'full' && soFar ? previewBadge(soFar) : '');
@@ -2561,12 +2258,14 @@ export class Studio {
     const prefix = chosen.bridge ? `Bridge before clip ${editor.selected + 1}` : `Clip ${editor.selected + 1}`;
     const list = editor.takes.list;
     const section = list?.box === chosen.box ? list.found?.[chosen.bridge ? 'bridge' : 'box'] : null;
-    const sameFile = (file) => file?.filename === chosen.video.filename && file?.subfolder === chosen.video.subfolder
+    const sameFile = file => file?.filename === chosen.video.filename && file?.subfolder === chosen.video.subfolder
       && file?.type === chosen.video.type;
-    const number = (section?.takes ?? []).findIndex((take) => sameFile(take.video)) + 1;
+    const number = (section?.takes ?? []).findIndex(take => sameFile(take.video)) + 1;
+    // A retained event can outlive a refreshed list; keep its descriptive label without inventing a take number.
     return number ? `${prefix} · take ${number}` : `${prefix} · ${chosen.label.replace(/^.*?take /i, 'take ')}`;
   }
 
+  // Switch keeps the moment: the other take starts where this one is, playing if this one was.
   switchTake() {
     const video = this.screen.querySelector('video:not(.h3cx-live)');
     this.resumeAt = video ? {time: video.currentTime, playing: !video.paused} : null;
@@ -2575,15 +2274,15 @@ export class Studio {
     this.setView(this.chosen.bridge ? 'bridge' : 'take');
   }
 
+  // Before a take's files move, the player lets go of its video, which Windows would otherwise keep from moving.
   letGo() {
     this.moving = true;
     this.setScreen();
     this.refresh();
   }
 
+  // A take's video taken off the screen stops loading first, so the server lets go of its file and the take can move.
   setScreen(...nodes) {
-    this._clearRegionPlayback?.();
-    this._stopShuttle();
     for (const video of this.screen.querySelectorAll('video:not(.h3cx-live)')) {
       video.pause();
       video.removeAttribute('src');
@@ -2593,6 +2292,8 @@ export class Studio {
     this.host?.editor.setPlayhead?.(null);
   }
 
+  // The Timeline frame `video` shows: through the full video's clock, or from the start of the take's clip; a bridge
+  // holds at the cut it plays across. Null for a candidate.
   timelineFrameOf(video) {
     const editor = this.host?.editor;
     if (!editor) return null;
@@ -2600,7 +2301,7 @@ export class Studio {
     if (view === 'full') return timelineFrame(editor.videoClock, time);
     const index = editor.state.boxes.findIndex((box) => box.id === video.dataset.box);
     if (index < 0 || !['take', 'chosen', 'bridge'].includes(view)) return null;
-    const start = tracks.startFrame(editor.state, editor.state.boxes[index].id);
+    const start = boxStart(editor.state, index);
     return view === 'bridge' ? start : start + Math.min(time * FPS, editor.state.boxes[index].frames);
   }
 
@@ -2609,40 +2310,21 @@ export class Studio {
     this.host?.editor.setPlayhead?.(this.timelineFrameOf(video));
   }
 
-  seekTimeline(frame, opts = {}) {
+  // The ruler moved the playhead to Timeline `frame`: the selected clip's take seeks there while the moment is inside
+  // that clip; otherwise the video so far (or the full video) plays from there, or from its end when it stops sooner.
+  seekTimeline(frame) {
     const editor = this.host?.editor;
     if (!editor || !Number.isFinite(frame)) return;
     const shown = this.screen.querySelector('video:not(.h3cx-live)');
     if (shown && ['take', 'chosen'].includes(shown.dataset.view)) {
       const index = editor.state.boxes.findIndex((box) => box.id === shown.dataset.box);
-      const start = index >= 0 ? tracks.startFrame(editor.state, editor.state.boxes[index].id) : 0;
+      const start = boxStart(editor.state, index);
       if (index >= 0 && frame >= start && frame < start + editor.state.boxes[index].frames) {
         shown.currentTime = (frame - start) / FPS;
-        this.syncPlayhead(shown);
         return;
       }
     }
     if (editor.fullLink.hidden) {
-      if (opts?.source) {
-        const sourceFile = this._takeFileOf(editor.statusOf({id: opts.source}));
-        if (sourceFile) {
-          const sourceStart = tracks.startFrame(editor.state, opts.source);
-          const localFrame = Number.isFinite(opts.localFrame) ? opts.localFrame : Math.max(0, frame - sourceStart);
-          const targetSeconds = Math.max(0, localFrame / FPS);
-          this.view = 'take';
-          this.showVideo(this.host.viewUrl(sourceFile), {view: 'take', box: opts.source});
-          const video = this.screen.querySelector('video:not(.h3cx-live)');
-          if (video) {
-            const seek = () => {
-              video.currentTime = targetSeconds;
-              this.syncPlayhead(video);
-            };
-            if ((video.readyState ?? 0) >= 1) seek();
-            else video.addEventListener('loadedmetadata', seek, {once: true});
-          }
-          return;
-        }
-      }
       editor.setPlayhead(frame);
       return;
     }
@@ -2669,6 +2351,7 @@ export class Studio {
       button(name, `Pin this moment for ${name}`, () => this.pinFor(id, box.id))));
   }
 
+  // The pin's frame is the paused time of the take, which holds only the box's own frames.
   async pinFor(entityId, boxId) {
     const {editor} = this.host;
     const video = this.screen.querySelector('video:not(.h3cx-live)');
@@ -2678,6 +2361,7 @@ export class Studio {
     this.refresh();
   }
 
+  // `shown` is {view, box}: what the video is, for the playhead.
   showVideo(src, shown = {}) {
     const current = this.screen.firstElementChild;
     const resume = this.resumeAt;
@@ -2695,6 +2379,7 @@ export class Studio {
     video.src = src;
     Object.assign(video.dataset, {view: shown.view ?? '', box: shown.box ?? ''});
     if (resume) [video.currentTime, video.autoplay] = [resume.time, resume.playing];
+    // The playhead follows the video: on each frame while it plays, and whenever it seeks.
     const sync = () => this.syncPlayhead(video);
     for (const type of ['loadedmetadata', 'timeupdate', 'seeking', 'seeked']) video.addEventListener(type, sync);
     video.addEventListener('play', () => {

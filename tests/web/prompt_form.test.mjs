@@ -2,121 +2,41 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {formHarness} from './prompt_form_fixture.mjs';
 import {findAll,buttonNamed} from './fake_dom.mjs';
-import {SHOT_FIELDS,readPromptFields} from '../../web/h3c_prompt_fields.mjs';
-
-const formField=(h,label)=>findAll(h.panel.root,n=>n.getAttribute?.('aria-label')===label)[0];
-const openAll=(h)=>{
-  for(const details of findAll(h.panel.root,n=>n.tagName==='DETAILS'))details.open=true;
-};
-
+import {SHOT_FIELDS} from '../../web/h3c_prompt_fields.mjs';
 test('opening and redrawing an empty form does not invent prompt content or history',()=>{
   const h=formHarness({prompt:''});h.panel.render();
   assert.equal(h.stored().boxes[0].prompt,'');assert.equal(h.history.entries.length,1);
 });
-
-test('all 37 SHOT_FIELDS and structured sections remain editable across the 2-tier disclosure with lossless Shot size and Camera position round-trip',()=>{
-  const empty=formHarness({prompt:''});
-  const tier1Empty=findAll(empty.panel.root,n=>n.tagName==='DETAILS'&&n.classList?.contains?.('h3pf-structured'))[0];
-  const tier2Empty=findAll(empty.panel.root,n=>n.tagName==='DETAILS'&&n.classList?.contains?.('h3pf-advanced'))[0];
-  assert.ok(tier1Empty,'Tier 1 structured <details> exists');
-  assert.ok(tier2Empty,'Tier 2 advanced <details> exists');
-  assert.equal(tier1Empty.open,false,'Tier 1 closed by default');
-  assert.equal(tier2Empty.open,false,'Tier 2 closed by default');
-  assert.equal(findAll(empty.panel.root,n=>n.getAttribute?.('role')==='tab').length,0,'zero horizontal sub-tabs inside PromptFormPanel');
-  assert.equal(empty.stored().boxes[0].prompt,'','empty prompt stays empty');
-
-  const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'});
-  const tier1=findAll(h.panel.root,n=>n.tagName==='DETAILS'&&n.classList?.contains?.('h3pf-structured'))[0];
-  const tier2=findAll(h.panel.root,n=>n.tagName==='DETAILS'&&n.classList?.contains?.('h3pf-advanced'))[0];
-  assert.equal(tier1.open,false);
-  assert.equal(tier2.open,false);
-  openAll(h);
-  h.panel.render();
-
-  const advGroups=findAll(tier2,n=>n.tagName==='DETAILS'&&n.classList?.contains?.('h3pf-adv-group'));
-  assert.equal(advGroups.length,5,'Tier 2 exposes exactly 5 advanced groups');
-  assert.deepEqual(
-    advGroups.map(g=>g.children.find(c=>c.tagName==='SUMMARY')?.textContent?.trim()),
-    ['Action & Timing','Camera Optics','Effects & Lighting','Acting & Performance','Continuity & Analysis'],
-  );
-
-  // Collect every Shot 1 field key across Tier 1 + Tier 2 (plus dialogue control for 'dialogue')
-  const labels=findAll(h.panel.root,n=>/^Shot 1 /.test(n.getAttribute?.('aria-label')??''))
-    .map(n=>n.getAttribute('aria-label').slice(7).replace(/ 1\b/,' N'));
-  const shownPrefixes=new Set(labels);
-  // Dialogue is represented by the dialogue section/button when manual or cues mode
-  const hasDialogueControl=findAll(h.panel.root,n=>/dialogue/i.test(n.textContent||n.getAttribute?.('aria-label')||'')).length>0;
-  if(hasDialogueControl)shownPrefixes.add('Dialogue');
-  const missing=SHOT_FIELDS.map(f=>f.prefix).filter(p=>!shownPrefixes.has(p));
-  assert.deepEqual(missing,[],'all 37 SHOT_FIELDS keys are present with 0 missing');
-
-  // Separate Shot size and Camera position lines round-trip through readPromptFields cleanly
-  h.input('Shot 1 Shot size','Close-up');
-  h.input('Shot 1 Camera position','Low angle');
-  const emitted=h.stored().boxes[0].prompt;
-  assert.match(emitted,/^Shot size: Close-up$/m);
-  assert.match(emitted,/^Camera position: Low angle$/m);
-  const parsed=readPromptFields(emitted);
-  const cues=parsed.sections.flatMap(s=>s.entries).filter(e=>e.kind==='cue');
-  assert.equal(cues.find(e=>e.value.key==='shot_size')?.value.text,'Close-up');
-  assert.equal(cues.find(e=>e.value.key==='camera_position')?.value.text,'Low angle');
-
-  // Closing and reopening Tier 2 never deletes or prompts to delete existing advanced cues
-  let confirmCalls=0;
-  globalThis.confirm=()=>{confirmCalls++;return true;};
-  try {
-    const t2Now=findAll(h.panel.root,n=>n.tagName==='DETAILS'&&n.classList?.contains?.('h3pf-advanced'))[0];
-    t2Now.open=false;
-    h.panel.render();
-    assert.equal(confirmCalls,0,'closing Tier 2 never prompts');
-    assert.equal(h.stored().boxes[0].prompt,emitted,'closing Tier 2 never deletes advanced cues');
-    findAll(h.panel.root,n=>n.tagName==='DETAILS'&&n.classList?.contains?.('h3pf-advanced'))[0].open=true;
-    h.panel.render();
-    assert.equal(formField(h,'Shot 1 Shot size').value,'Close-up');
-    assert.equal(formField(h,'Shot 1 Camera position').value,'Low angle');
-  } finally {
-    delete globalThis.confirm;
-  }
-});
-
 test('new definition rows expose a type selector and source picker',()=>{
   const h=formHarness({prompt:'subject_definitions:\n<Subject 1> is Mara.'});
-  openAll(h);
   buttonNamed(h.panel.root,'Add definition').click();
   const types=findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Definition type')[0];
   assert.ok(types);
   assert.deepEqual(types.options.map(o=>o.value).filter(Boolean),['subject','image','video','audio']);
 });
-
 test('a Basic description field replaces only the selected definition',()=>{
   const h=formHarness({prompt:'subject_definitions:\n<Subject 1> is Mara.\n\ncustom_section: Keep this.'});
-  openAll(h);
   h.input('<Subject 1> description','Mara in a blue coat.');
   assert.equal(h.stored().boxes[0].prompt,'subject_definitions:\n<Subject 1> is Mara in a blue coat.\n\ncustom_section: Keep this.');
 });
-
 test('each duplicate Existing text region edits only its own text',()=>{
   const h=formHarness({prompt:'summary: One.\nsummary: Two.\ndetailed_description:\n[Shot 1] A room.'});
-  openAll(h);
+  h.panel.section='existing';h.panel.render();
   const areas=findAll(h.panel.root,n=>n.tagName==='TEXTAREA'&&n.getAttribute('aria-label')==='Existing text');
   assert.deepEqual(areas.map(a=>a.value),['summary: One.','summary: Two.']);
   areas[1].value='summary: Two, edited.';areas[1].fire('input');
   assert.equal(h.stored().boxes[0].prompt,'summary: One.\nsummary: Two, edited.\ndetailed_description:\n[Shot 1] A room.');
 });
-
 test('summary task types are a multiple selection that generates the expected prefix',()=>{
   const h=formHarness({prompt:'summary:\nA pause.'});
-  openAll(h);
   const input=findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Task types')[0];
   assert.equal(input.multiple,true);
   input.options[0].selected=true;input.options[1].selected=true;input.fire('change');
   assert.equal(h.stored().boxes[0].prompt,'summary:\n[keyframe completion + reference generation] A pause.');
 });
-
 test('invalid shot starts stay local and prevent navigation and generation until discarded',async()=>{
   const prompt='integrated_multimodal_description:\n[Shot 1] A room.\n[Shot 2] At 00:02.000, the camera cuts to a doorway.';
   const h=formHarness({prompt});h.editor.state.boxes.push({...h.editor.state.boxes[0],id:'b'});
-  openAll(h);
   h.input('Shot 2 start (seconds)','-1');
   assert.equal(h.stored().boxes[0].prompt,prompt);assert.equal(h.panel.canLeave(),false);
   h.editor.select(1);assert.equal(h.editor.selected,0);
@@ -124,37 +44,115 @@ test('invalid shot starts stay local and prevent navigation and generation until
   h.panel.render();assert.equal(findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 2 start (seconds)')[0].value,'-1');
   h.panel.discardDrafts();assert.equal(h.panel.canLeave(),true);assert.equal(h.stored().boxes[0].prompt,prompt);
 });
-
 test('later starts serialize clean seconds while Shot 1 never has a timestamp input',()=>{
   const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.\n[Shot 2] At 00:02.000, the camera cuts to a doorway.'});
-  openAll(h);
   assert.equal(findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 start (seconds)').length,0);
   h.input('Shot 2 start (seconds)','2.5');
   assert.match(h.stored().boxes[0].prompt,/At 00:02\.500,/);assert.equal(h.panel.hasDrafts(),false);
 });
-
 test('a project or history reload explicitly discards an incompatible structural draft',()=>{
   const prompt='integrated_multimodal_description:\n[Shot 1] A room.\n[Shot 2] At 00:02.000, the camera cuts to a doorway.';
   const h=formHarness({prompt});const saved=JSON.stringify(h.stored());
-  openAll(h);
   h.input('Shot 2 start (seconds)','-1');
   h.editor.host.read=()=>saved;h.editor.replacements={close(){}};h.editor.cast={changed(){}};h.editor.render=()=>h.panel.render();
   h.editor.load();
   assert.equal(h.panel.hasDrafts(),false);assert.equal(h.stored().boxes[0].prompt,prompt);
   assert.match(h.panel.root.textContent,/discarded.*history/i);
 });
-
-test('effects group supports repeatable Effect N slots',()=>{
-  const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'});
-  openAll(h);
-  assert.ok(formField(h,'Shot 1 Effect 1'));assert.equal(formField(h,'Shot 1 Effect 2'),undefined);
-  buttonNamed(h.panel.root,'Add Shot 1 effect').click();
-  assert.ok(formField(h,'Shot 1 Effect 2 trigger'));
+const advancedSwitch=h=>findAll(h.panel.root,n=>n.getAttribute?.('role')==='switch'&&/^Advanced/.test(n.textContent))[0];
+const formField=(h,label)=>findAll(h.panel.root,n=>n.getAttribute?.('aria-label')===label)[0];
+const tabNames=h=>findAll(h.panel.root,n=>n.getAttribute?.('role')==='tab').map(n=>n.textContent);
+const openTab=(h,name)=>findAll(h.panel.root,n=>n.getAttribute?.('role')==='tab'&&n.textContent===name)[0].click();
+test('Advanced adds a tab per detail category, each listing every shot with all of its fields ready to fill',()=>{
+  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nComposition: Wide shot\n[Shot 2] At 00:03.000, the camera cuts to a doorway.';
+  const h=formHarness({prompt}),field=label=>formField(h,label);
+  assert.deepEqual(tabNames(h),['Subjects & references','Summary','Reference retention','Shots','Soundscape','Background music']);
+  advancedSwitch(h).click();
+  assert.deepEqual(tabNames(h),['Subjects & references','Summary','Reference retention','Shots','Action','Camera','Effects','Lighting','Acting','Continuity','Soundscape','Background music']);
+  assert.equal(h.stored().boxes[0].prompt,prompt);
+  openTab(h,'Camera');
+  for(const shot of [1,2])for(const name of ['Shot size','Camera position','Camera direction','Camera subject','Focus','Depth of field'])
+    assert.equal(field(`Shot ${shot} ${name}`).value,'',`Shot ${shot} ${name}`);
+  assert.equal(field('Shot 1 Lighting'),undefined);
+  h.input('Shot 2 Focus','Rack to the doorway');
+  assert.equal(h.stored().boxes[0].prompt,prompt+'\nFocus: Rack to the doorway');
+  assert.equal(field('Shot 2 Focus').value,'Rack to the doorway');
+  h.input('Shot 2 Focus','Rack to the doorway handle');
+  assert.equal(h.stored().boxes[0].prompt,prompt+'\nFocus: Rack to the doorway handle');
+  openTab(h,'Effects');
+  assert.ok(field('Shot 1 Effect 1'));assert.equal(field('Shot 1 Effect 2'),undefined);
+  findAll(h.panel.root,n=>n.tagName==='BUTTON'&&n.textContent==='Add Shot 1 effect')[0].click();
+  assert.ok(field('Shot 1 Effect 2 trigger'));
+  openTab(h,'Shots');
+  assert.equal(field('Shot 2 Focus'),undefined);
+  assert.equal(field('Shot 1 add detail').options.some(o=>o.value==='lighting'),false);
+  assert.ok(field('Shot 1 Composition'));
 });
-
+test('every advanced shot detail has a category tab',()=>{
+  const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'});
+  advancedSwitch(h).click();
+  const shown=new Set();
+  for(const name of ['Action','Camera','Effects','Lighting','Acting','Continuity']) {
+    openTab(h,name);
+    for(const node of findAll(h.panel.root,n=>/^Shot 1 /.test(n.getAttribute?.('aria-label')??'')))shown.add(node.getAttribute('aria-label').slice(7).replace(/ 1\b/,' N'));
+  }
+  assert.deepEqual(SHOT_FIELDS.filter(f=>f.advanced).map(f=>f.prefix).filter(p=>!shown.has(p)),[]);
+});
+test('Advanced is on while the clip has advanced details; off removes them after confirming until it is on again',()=>{
+  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nComposition: Wide shot\nLighting: Warm window light\nGaze: Down at the floor';
+  const h=formHarness({prompt}),advanced=()=>advancedSwitch(h),field=label=>formField(h,label);
+  const legend=advanced().parentNode.parentNode;
+  assert.equal(legend.tagName,'LEGEND');assert.equal(h.panel.root.childNodes.find(n=>n.tagName==='LEGEND'),legend);
+  assert.equal(advanced().getAttribute('aria-checked'),'true');
+  openTab(h,'Lighting');assert.equal(field('Shot 1 Lighting').value,'Warm window light');
+  openTab(h,'Acting');assert.equal(field('Shot 1 Gaze').value,'Down at the floor');
+  const asked=[];globalThis.confirm=message=>{asked.push(message);return false;};
+  advanced().click();
+  assert.equal(advanced().getAttribute('aria-checked'),'true');assert.equal(h.stored().boxes[0].prompt,prompt);
+  assert.match(asked[0],/Lighting, Gaze/);
+  globalThis.confirm=()=>true;
+  advanced().click();
+  assert.equal(advanced().getAttribute('aria-checked'),'false');
+  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nComposition: Wide shot');
+  assert.deepEqual(tabNames(h).filter(n=>['Lighting','Acting'].includes(n)),[]);
+  assert.equal(field('Shot 1 Gaze'),undefined);assert.ok(field('Shot 1 Composition'));
+  assert.equal(field('Shot 1 add detail').options.some(o=>o.value==='atmosphere'),false);
+  advanced().click();
+  assert.equal(h.stored().boxes[0].prompt,prompt);
+  openTab(h,'Lighting');assert.equal(field('Shot 1 Lighting').value,'Warm window light');
+  assert.equal(h.history.entries.length,3);
+  delete globalThis.confirm;
+});
+test('Advanced brings removed details back into their shot after other edits, and an empty clip turns it on without changing text',()=>{
+  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nComposition: Wide shot\nLighting: Warm window light';
+  const h=formHarness({prompt}),advanced=()=>advancedSwitch(h),field=label=>formField(h,label);
+  globalThis.confirm=()=>true;
+  advanced().click();h.input('Shot 1 Composition','Close-up');advanced().click();
+  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nComposition: Close-up\nLighting: Warm window light');
+  delete globalThis.confirm;
+  const basic=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'});
+  assert.equal(advancedSwitch(basic).getAttribute('aria-checked'),'false');
+  advancedSwitch(basic).click();
+  assert.equal(advancedSwitch(basic).getAttribute('aria-checked'),'true');
+  openTab(basic,'Lighting');assert.equal(formField(basic,'Shot 1 Atmosphere').value,'');
+  advancedSwitch(basic).click();
+  assert.equal(findAll(basic.panel.root,n=>n.getAttribute?.('role')==='tab'&&n.getAttribute('aria-selected')==='true')[0].textContent,'Shots');
+  assert.equal(advancedSwitch(basic).getAttribute('aria-checked'),'false');
+  assert.equal(basic.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.');assert.equal(basic.history.entries.length,1);
+});
+test('on a read-only Timeline Advanced only shows or hides details and never changes the prompt',()=>{
+  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nLighting: Warm window light';
+  const h=formHarness({prompt});Object.defineProperty(h.editor,'readOnly',{value:['scene-map-1']});h.panel.render();
+  assert.equal(advancedSwitch(h).getAttribute('aria-checked'),'true');
+  openTab(h,'Lighting');assert.equal(formField(h,'Shot 1 Lighting').value,'Warm window light');
+  advancedSwitch(h).click();
+  assert.equal(advancedSwitch(h).getAttribute('aria-checked'),'false');assert.equal(formField(h,'Shot 1 Lighting'),undefined);
+  assert.ok(!tabNames(h).includes('Lighting'));
+  assert.match(advancedSwitch(h).textContent,/1 hidden/);assert.equal(h.stored().boxes[0].prompt,prompt);
+});
 test('retention relationship is a choice of H3 markers with a Custom option that keeps imported markers',()=>{
   const h=formHarness({prompt:'subject_definitions:\n<Subject 1> is a woman.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): close_enough - Keeps the coat.\n\ndetailed_description:\n[Shot 1] A room.'});
-  openAll(h);
+  h.panel.section='retention_analysis';h.panel.render();
   const field=label=>formField(h,label),prompt=()=>h.stored().boxes[0].prompt;
   assert.equal(field('Relationship').tagName,'SELECT');
   assert.deepEqual(field('Relationship').options.map(o=>o.value).slice(1),['fully_preserved','partially_preserved','attribute_transfer','weak_reference','__custom']);
@@ -166,11 +164,20 @@ test('retention relationship is a choice of H3 markers with a Custom option that
   h.input('Custom relationship','newly_generated');
   assert.match(prompt(),/\): newly_generated - Keeps the coat\./);
 });
-
+test('prompt section tabs are icon and text tabs in the Studio section tab style',()=>{
+  const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'});
+  const list=findAll(h.panel.root,n=>n.getAttribute?.('role')==='tablist')[0];
+  assert.match(list.className,/h3ct-section-tabs/);
+  const tabs=findAll(list,n=>n.getAttribute?.('role')==='tab');
+  assert.ok(tabs.length>=6);
+  for(const tab of tabs) {
+    assert.equal(tab.childNodes[0].tagName.toLowerCase(),'svg');
+    assert.equal(tab.childNodes[1].className,'h3ci-caption');assert.ok(tab.childNodes[1].textContent);
+  }
+});
 test('manual dialogue is an explicit choice and never duplicates recording-owned lines',()=>{
   const prompt='integrated_multimodal_description:\n[Shot 1] She waits.';
   const h=formHarness({prompt});
-  openAll(h);
   assert.match(h.panel.root.textContent,/recording cues/i);
   assert.equal(findAll(h.panel.root,n=>n.tagName==='BUTTON'&&n.textContent==='Add dialogue').length,0);
   buttonNamed(h.panel.root,'Use typed dialogue').click();
@@ -178,20 +185,16 @@ test('manual dialogue is an explicit choice and never duplicates recording-owned
   buttonNamed(h.panel.root,'Add dialogue').click();
   assert.equal(h.stored().boxes[0].prompt,prompt);
 });
-
 test('dialogue metadata can be filled one field at a time before spoken text is added',()=>{
   const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] She waits.'});
-  openAll(h);
   buttonNamed(h.panel.root,'Use typed dialogue').click();buttonNamed(h.panel.root,'Add dialogue').click();
   h.input('Shot 1 dialogue 1 speaker IDs','S1');h.input('Shot 1 dialogue 1 language','English');
   h.input('Shot 1 dialogue 1 speaker','<Subject 1>');h.input('Shot 1 dialogue 1 words','Hello.');
   assert.ok(h.stored().boxes[0].prompt.includes('<Subject 1> (S1) says: <d>[English] Hello.</d>'));
   assert.equal(h.panel.hasDrafts(),false);
 });
-
-test('core camera movement ComboField writes directly to its shot',()=>{
+test('an optional camera field chosen from the form writes to its own shot',()=>{
   const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] She waits.'});
-  openAll(h);
-  h.input('Shot 1 Camera movement','A slow orbit');
+  h.input('Shot 1 add detail','camera_movement');h.input('Shot 1 Camera movement','A slow orbit');
   assert.match(h.stored().boxes[0].prompt,/\[Shot 1\] She waits\.\nCamera movement: A slow orbit/);
 });

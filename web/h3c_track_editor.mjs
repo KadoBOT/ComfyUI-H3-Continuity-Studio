@@ -1,9 +1,8 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=23a402286b84';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=75795a184586';
 import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
-import * as model from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
-import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=951ac31ac8a3';
-import {renderSeamPills} from './h3c_seam_pill.mjs?v=5d57c1e742d2';
+import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
+import {icon,iconButton} from './h3c_icons.mjs?v=cded590ffdc9';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -49,10 +48,8 @@ const CSS=`
 .h3ci-button svg{flex-shrink:0;pointer-events:none}.h3ci-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .h3ci-button:focus-visible,.h3ct-track-clip:focus-visible{outline:2px solid #9dbef1;outline-offset:2px}
 .h3ct-track-editor{position:relative;min-height:48px;background:#15171c;--track-head:var(--h3ct-track-head,96px)}
-.h3ct-track-rows-wrap{position:relative}
-.h3ct-track-playhead-layer{position:absolute;top:0;bottom:0;left:var(--track-head);right:0;pointer-events:none;z-index:7;overflow:hidden}
 .h3ct-track-row{display:grid;grid-template-columns:var(--track-head) minmax(0,1fr);min-height:48px;border-bottom:1px solid #343a46}
-.h3ct-track-head{position:sticky;left:0;z-index:8;display:flex;align-items:center;gap:2px;padding:0 2px 0 8px;background:#242932;min-width:0;font-size:12px;color:#aab1bd}
+.h3ct-track-head{position:sticky;left:0;z-index:3;display:flex;align-items:center;gap:2px;padding:0 2px 0 8px;background:#242932;min-width:0;font-size:12px;color:#aab1bd}
 .h3ct-track-name{flex:1;display:flex;align-items:center;gap:3px;min-width:0;overflow:hidden;white-space:nowrap}.h3ct-track-name svg{flex:0 0 auto;width:15px;height:15px}
 .h3ct-track-number{font:600 11px/1 system-ui;color:#c3cad4}.h3ct-track-body{position:relative;min-height:48px;min-width:0;background:#13161b}
 .h3ct-lane .h3ci-button.h3ct-lane-action{min-width:22px;min-height:22px;padding:3px!important;color:#8b93a1;background:transparent;border-color:transparent}
@@ -67,56 +64,25 @@ const CSS=`
 .h3ct-track-footer{flex:0 0 auto;background:#1d2027;border-top:1px solid #3c4350}.h3ct-track-message{margin:0;padding:0 8px;max-width:80ch;color:#edbd83;font-size:12px}.h3ct-track-message:empty{display:none}.h3ct-snap-guide{position:absolute;top:0;bottom:0;width:1px;background:#c8dfff;pointer-events:none;z-index:5}
 .h3ct-track-editor .h3ct-empty{position:static;padding:8px;display:inline-flex;align-items:center;gap:6px;pointer-events:auto}.h3ct-track-editor .h3ct-button{white-space:nowrap}
 .h3ct-lane.h3ct-independent>.h3ct-track{display:none!important}
-.h3ct-lane.h3ct-independent>.h3ct-ruler{margin-left:var(--h3ct-track-head,96px);width:calc(100% * var(--h3ct-zoom,1) - var(--h3ct-track-head,96px))}
+.h3ct-lane.h3ct-independent>.h3ct-stills,.h3ct-lane.h3ct-independent>.h3ct-ruler{margin-left:var(--h3ct-track-head,96px);width:calc(100% * var(--h3ct-zoom,1) - var(--h3ct-track-head,96px))}
 .h3ct-lane>.h3ct-track-editor{width:calc(100% * var(--h3ct-zoom,1))}
 .h3ct-independent>.h3ct-audio .h3ct-audio-lanes>.h3ct-audio-lane{margin-left:var(--h3ct-track-head,96px);overflow:visible}
-.h3ct-independent .h3ct-lane-header{position:sticky;left:0;margin-left:calc(-1 * var(--h3ct-track-head,96px));width:var(--h3ct-track-head,96px);height:40px;display:flex;align-items:center;gap:2px;background:#242932;padding:0 2px 0 8px;z-index:8;font-size:12px;color:#aab1bd}
+.h3ct-independent .h3ct-lane-header{position:sticky;left:0;margin-left:calc(-1 * var(--h3ct-track-head,96px));width:var(--h3ct-track-head,96px);height:40px;display:flex;align-items:center;gap:2px;background:#242932;padding:0 2px 0 8px;z-index:3;font-size:12px;color:#aab1bd}
 .h3ct-lane.h3ct-independent{--h3ct-track-head:68px}
 .h3ct-independent .h3ct-audio>.h3ct-row,.h3ct-independent .h3ct-text-lane{display:none!important}
 .h3ct-independent .h3ct-audio .h3ct-audio-lanes>.h3ct-row{display:none!important}
 .h3cx-track{display:flex;flex-direction:column}.h3cx-track>.h3ct-lane{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;border-radius:3px}.h3cx-track>.h3ct-lane>*{flex-shrink:0}.h3cx-track>.h3ct-lane>.h3ct-track-editor{flex:0 0 auto;min-height:0}.h3cx-track>.h3ct-hint{margin-bottom:0}.h3ct-track-editor .h3ct-text-cue{position:absolute;top:8px;bottom:8px;background:#4b405e;color:#f0e7fc;border:1px solid #847297;padding:3px;overflow:hidden;font:12px system-ui}
 @media(pointer:coarse){.h3ci-button,.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:44px;min-width:44px}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:96px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}}
 `;
- export class TrackEditor {
+export class TrackEditor {
  constructor(editor) {
   this.editor=editor;this.expanded=false;this.selectedTrack=null;
-  this.root=el('div','h3ct-track-editor');this.rowsWrap=el('div','h3ct-track-rows-wrap');this.rows=el('div');this.playheadLayer=el('div','h3ct-track-playhead-layer');this.rowsWrap.append(this.rows,this.playheadLayer);this.add=el('div','h3ct-track-add');this.message=el('p','h3ct-track-message');this.message.setAttribute('role','status');
-  this.addTrackWrap=el('div','h3m-track-add-wrap');
-  this.addTrackButton=el('button','h3ct-button h3m-add-track-btn','+ Track ▾');
-  this.addTrackButton.type='button';
-  this.addTrackButton.title='Add an opt-in video, audio, or timed text lane';
-  this.addTrackButton.setAttribute('aria-haspopup','menu');
-  this.addTrackButton.setAttribute('aria-expanded','false');
-  this.addTrackMenu=el('div','h3m-track-menu');
-  this.addTrackMenu.hidden=true;
-  this.addTrackMenu.setAttribute('role','menu');
-  this.addTrackButton.addEventListener('click',(event)=>{
-   event.preventDefault();event.stopPropagation();
-   this.addTrackMenu.hidden=!this.addTrackMenu.hidden;
-   this.addTrackButton.setAttribute('aria-expanded',String(!this.addTrackMenu.hidden));
-  });
-  const TRACK_LABELS={video:'Video lane',audio:'Audio lane',text:'Timed text lane'};
-  for(const type of tracks.TYPES){
-   const item=el('button','h3ct-button',TRACK_LABELS[type]??`Add ${type} lane`);
-   item.type='button';item.dataset.laneType=type;item.setAttribute('role','menuitem');
-   decorateIcon(item,type,TRACK_LABELS[type]??`Add ${type} lane`,{text:true});
-   item.setAttribute('aria-label',`Add ${type} lane`);
-   item.addEventListener('click',(event)=>{
-    event.preventDefault();event.stopPropagation();
-    this.closeTrackMenu();
-    this.addLane(type);
-   });
-   this.addTrackMenu.append(item);
-  }
-  this.addTrackWrap.append(this.addTrackButton,this.addTrackMenu);
-  this.footer=el('div','h3ct-track-footer');this.footer.append(this.message);
-  this.overlap=new OverlapInspector(editor);this.root.append(this.rowsWrap,this.overlap.root);
+  this.root=el('div','h3ct-track-editor');this.rows=el('div');this.add=el('div','h3ct-track-add');this.message=el('p','h3ct-track-message');this.message.setAttribute('role','status');
+  this.add.append(el('span',null,'Add lane'));
+  for(const type of tracks.TYPES){const button=iconButton(type,`Add ${type} lane`,()=>this.addLane(type));button.dataset.laneType=type;this.add.append(button);}
+  this.footer=el('div','h3ct-track-footer');this.footer.append(this.add,this.message);
+  this.overlap=new OverlapInspector(editor);this.root.append(this.rows,this.overlap.root);
   if(!document.getElementById('h3ct-track-editor-style')){const style=el('style');style.id='h3ct-track-editor-style';style.textContent=CSS;document.head.append(style);}
- }
- closeTrackMenu() {
-  if(!this.addTrackMenu)return;
-  this.addTrackMenu.hidden=true;
-  this.addTrackButton?.setAttribute('aria-expanded','false');
  }
  mutate(operation) {
   if(this.editor.promptDraftsReady?.()===false)return false;
@@ -160,7 +126,7 @@ const CSS=`
    const {continues,frames}=resolveAt(start);
    const box={id:model.newId(state),track:id,start,frames,cut:!continues,memory:state.bible?'cast':'scene',prompt:'',seed:model.newSeed(),first:'',last:''};
    state.boxes.push(box);return box.id;
-  });this.editor.inspectClip();this.editor.focusBeatInput?.();
+  });this.editor.inspectClip();
  }
  move(delta) {
   this.mutate(state=>{
@@ -208,21 +174,16 @@ const CSS=`
    lane._trackHeader=header;lane._trackSignature=signature;lane.prepend(header);
   }
  }
-  render(span) {
+ render(span) {
   this.span=span??Math.max(1,model.totalFrames(this.editor.state));
   const state=this.editor.state,active=tracks.enabled(state),rows=[];
   this.editor.laneEl.classList.toggle('h3ct-independent',active);
-  const locked=this.editor.readOnly.length>0;
-  this.add.querySelectorAll?.('button').forEach(b=>b.disabled=locked);
-  if(this.addTrackButton)this.addTrackButton.disabled=locked;
-  this.addTrackMenu?.querySelectorAll?.('button').forEach(b=>b.disabled=locked);
+  this.add.querySelectorAll?.('button').forEach(b=>b.disabled=this.editor.readOnly.length>0);
   if(!active){if(this.rows.firstChild)this.rows.replaceChildren();return;}
   const videoTracks=state.tracks.filter(t=>t.type==='video');
   const master=this.row({id:'combined',type:'video',name:'All video lanes'},false);
   const toggle=laneAction(this.expanded?'collapse':'expand',this.expanded?'Collapse video lanes':'Expand video lanes',()=>{this.expanded=!this.expanded;this.render(this.span);});toggle.setAttribute('aria-expanded',String(this.expanded));master.head.append(toggle);
-  const bodyWidth=Math.max(0,(this.editor.laneEl?.clientWidth||0)*(this.editor.zoom??1)-68);
   for(const p of visibleSpans(state))if(p.id)this.clip(master.body,state.boxes.findIndex(b=>b.id===p.id),p.start,p.end,false);
-  renderSeamPills(master.body,state,{totalFrames:this.span,containerWidth:bodyWidth,selectedSeamIndex:this.editor.selectedSeamIndex??null,selectedBoxIndex:this.editor.selected,onSelectSeam:(idx)=>this.editor.inspectJoin(idx),bridgeStatusOf:(id)=>this.editor.bridgeStatusOf?.(id)});
   rows.push(master.root);
   const placements=tracks.placements(state),pairs=[];
   for(let i=0;i<placements.length;i++)for(let j=i+1;j<placements.length;j++){
@@ -240,7 +201,6 @@ const CSS=`
    row.root.classList.toggle('selected',this.selectedTrack===track.id);
    row.head.addEventListener('click',()=>{this.selectedTrack=track.id;this.render(this.span);});
    for(const p of tracks.placements(state).filter(p=>p.track===track.id))this.clip(row.body,state.boxes.findIndex(b=>b.id===p.id),p.start,p.end,true);
-   renderSeamPills(row.body,state,{totalFrames:this.span,containerWidth:bodyWidth,trackId:track.id,selectedSeamIndex:this.editor.selectedSeamIndex??null,selectedBoxIndex:this.editor.selected,onSelectSeam:(idx)=>this.editor.inspectJoin(idx),bridgeStatusOf:(id)=>this.editor.bridgeStatusOf?.(id)});
    if(!state.boxes.some(b=>b.track===track.id)){const add=iconButton('plus',`Add clip to ${track.name}`,()=>{this.selectedTrack=track.id;this.addClip();});add.classList.add('h3ct-empty');row.body.append(add);}
    rows.push(row.root);
   }
@@ -272,29 +232,16 @@ const CSS=`
   item.classList.toggle('warning',hasWarning);
   item.classList.toggle('cut',cutMark);
   item.classList.toggle('new-scene',cutMark&&!!box.new_scene);
-  item.classList.toggle('story-outdated',!!box.story_outdated);
   item.style.left=`${100*start/this.span}%`;item.style.width=`${100*(end-start)/this.span}%`;
   item.title=[`Clip ${index+1}: ${model.lengthLabel(this.editor.state,index,context)}`,info.mode,
    status?.status==='outdated'?`Outdated take, still playing: ${status.reason??'the box changed since it was rendered'} Regenerate it to update it.`:status?.reason,
    box.prompt.trim().slice(0,160),...info.problems,...seamWarnings.map(w=>w.message),
    checkIssue?'Continuity check found issues (open Takes → Continuity check).':'',...info.warnings].filter(Boolean).join('\n');
   const thumb=status?.thumb;if(thumb){const img=el('img');img.src=this.editor.host.viewUrl(thumb);img.alt='';img.draggable=false;item.append(img);}
-  const guideInfo=this.editor.clipGuideSummary?.(index);
-  if(guideInfo?.hasGuides){
-   const bar=el('button','h3m-guide-bar');bar.type='button';bar.style.height='4px';
-   bar.setAttribute('aria-label',`Clip ${index+1} guides: ${guideInfo.label}`);
-   bar.title=`Open Guides tab for Clip ${index+1} (${guideInfo.label})`;
-   bar.dataset.guideCount=String(guideInfo.count);
-   bar.addEventListener('pointerdown',(event)=>event.stopPropagation());
-   bar.addEventListener('click',(event)=>{event.preventDefault();event.stopPropagation();this.selectedTrack=box.track;this.editor.select(index);this.editor.setTab('guides');this.editor.renderPrompt?.();});
-   item.append(bar);
-  }
   const mark={done:' ✓',next:' ●',outdated:' ⟳'}[status?.status]??'';
-  const warn=!info.problems.length&&(seamWarnings.length>0||checkIssue);
-  item.append(el('span',null,`${cutMark?'✂ ':''}#${index+1} · ${model.seconds(box.frames)} s${mark}`));
-  if(warn){const w=el('span','h3ct-box-warn','⚠');w.title='Clip has seam or continuity warnings';item.append(w);}
-  if(box.story_outdated){const badge=el('span','h3m-clip-story-badge h3m-badge-warn','Story changed');badge.dataset.storyOutdated='true';item.append(badge);}
-  item.addEventListener('click',()=>{this.selectedTrack=box.track;this.editor.select(index);});item.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();this.editor.select(index);}});
+  const warn=!info.problems.length&&(seamWarnings.length>0||checkIssue)?' ⚠':'';
+  item.append(el('span',null,`${cutMark?'✂ ':''}#${index+1} · ${model.seconds(box.frames)} s${mark}${warn}`));
+  item.addEventListener('click',()=>{this.selectedTrack=box.track;this.editor.select(index);});item.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();this.editor.select(index);}});
   if(editable){item.addEventListener('pointerdown',event=>this.drag(event,index,item,body));const handle=el('div','h3ct-handle');handle.addEventListener('pointerdown',event=>this.drag(event,index,item,body,true));item.append(handle);}
   body.append(item);
  }

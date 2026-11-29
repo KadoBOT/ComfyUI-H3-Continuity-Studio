@@ -1,4 +1,4 @@
-import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=951ac31ac8a3';
+import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=cded590ffdc9';
 // One explicit batch owns the editable prompts; previews and render jobs do not invalidate its source.
 import {replaceChanged,setText} from './h3c_dom.mjs?v=584a9bf55653';
 const canonical = target => target?.kind==='shot'&&target.shot===1?{kind:'first'}:target;
@@ -84,7 +84,7 @@ export class StillPromptPreparation {
       el('p','Prepare all First, Last and Shot prompts in one batch. Review or edit each final prompt before generating images.','h3ct-hint'),this.instructionsEl);
     this.components=el('details',null,'h3ct-image-details');this.components.append(el('summary','Prepared visual details'));
     this.componentBody=el('div');this.components.append(this.componentBody);
-    decorateIcon(this.button,'stills','Prepare all still prompts',{text:true});
+    decorateIcon(this.button,'stills','Prepare all still prompts');
     this.root.append(this.button,this.cancelButton,this.useAllButton,this.status,details);
     this.context=this.host.referenceContext?.();
   }

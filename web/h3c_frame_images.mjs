@@ -1,12 +1,12 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=cc7e1fa1bbbb';
-import {parseState, serialize, newSeed} from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
-import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=760523ec2118';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=6d49103a0823';
+import {parseState, serialize, newSeed} from './h3c_timeline_model.mjs?v=6d49103a0823';
+import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=be88e3c046ac';
 
 import {seedValue, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=951ac31ac8a3';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=cded590ffdc9';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {SwitchSection} from './h3c_switch_section.mjs?v=4aaa4f271bad';
+import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 
 const key = target => target.kind === 'shot' ? `shot:${target.shot}` : target.kind;
@@ -288,7 +288,7 @@ export class FrameImages {
     const preview=guide??reference?.mediaFile??saved?.images?.[0]?.file??saved?.image;
     if(preview||reference?.preview) {
       this.acceptedEl.append(this.image(preview,reference?`Frame @${reference.name}`:guide?(frameMode?'Accepted frame':'Accepted guide'):'Candidate',reference?.preview));
-      const caption=el('div',null,'h3ct-row');caption.append(el('span',reference?`Frame in use · @${reference.name} · Change in Guides`:guide?(frameMode?'Frame in use':'Guide in use'):'Candidate preview',guide||reference?'h3ct-guide-status':'h3ct-hint'));
+      const caption=el('div',null,'h3ct-row');caption.append(el('span',reference?`Frame in use · @${reference.name} · Change in Settings`:guide?(frameMode?'Frame in use':'Guide in use'):'Candidate preview',guide||reference?'h3ct-guide-status':'h3ct-hint'));
       const previewed=!guide&&!reference?saved?.images?.[0]:null;
       if(previewed){const use=button('Use as guide',()=>this.accept(previewed.file,{candidate:previewed}));use.classList.add('h3ct-primary');caption.append(use);}
       if(guide) caption.append(button(frameMode?'Remove frame':'Remove guide',()=>this.removeGuide()),button('Use as scene anchor',()=>this.useSceneAnchor(guide)));

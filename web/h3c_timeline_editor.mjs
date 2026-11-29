@@ -1,32 +1,31 @@
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=951ac31ac8a3';
-import {TrackEditor} from './h3c_track_editor.mjs?v=08ff0213912e';
-import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=4aaa4f271bad';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0a03906eabc1';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=cded590ffdc9';
+import {TrackEditor} from './h3c_track_editor.mjs?v=b6ab8fc98275';
+import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=97ce6114a0c6';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
-import {JoinBridgeInspector, renderSeamPills} from './h3c_seam_pill.mjs?v=5d57c1e742d2';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=eea4c818c3c3';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=85b0cf5492ed';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel} from './h3c_prompt_form.mjs?v=3278902360e9';
-import * as model from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
-import * as videoLayers from './h3c_layers.mjs?v=cc7e1fa1bbbb';
+import {PromptFormPanel} from './h3c_prompt_form.mjs?v=43ef3279b428';
+import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
+import * as videoLayers from './h3c_layers.mjs?v=6d49103a0823';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=21e0345b4ddf';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=cc7e1fa1bbbb';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=a32e75a703c0';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=c4f6883d0ee7';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=e2f650ebe5c1';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=6d49103a0823';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=5addca527bcd';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=16c776f9712c';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=ad41553a2007';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=0dbfe60a5bda';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=f57da50e25cc';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=31e163ec675a';
+import { CastPage } from './h3c_cast.mjs?v=f7db07143f5b';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=d13577315428';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel } from './h3c_bridges.mjs?v=2e953f49dc08';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=a50fdf3d83ae';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=1c0e7d8a5377';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=208c589cbca9';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=1b3768127daa';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=3a5a96cd1df2';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=a3360f1f6062';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 
 const STYLE_ID = 'h3ct-style';
@@ -55,7 +54,7 @@ const CSS = `
 .h3ct-lane > .h3ct-stills, .h3ct-lane > .h3ct-ruler, .h3ct-lane > .h3ct-track, .h3ct-lane > .h3ct-stack, .h3ct-lane > .h3ct-audio { width: calc(100% * var(--h3ct-zoom, 1)); }
 .h3ct-stack { position: relative; padding: 6px 0; border-top: 1px solid #262a33; }
 .h3ct-stack[hidden] { display: none; }
-.h3ct-stack-title { position: absolute; left: 6px; top: 6px; font-size: 11px;
+.h3ct-stack-title { position: absolute; left: 6px; top: 6px; font-size: 10px; letter-spacing: .04em; text-transform: uppercase;
   color: #aab1bd; pointer-events: none; }
 .h3ct-stack-rows { display: flex; flex-direction: column; gap: 6px; min-width: 150px; }
 .h3ct-stack-row { position: relative; border: 1px solid #465066; border-radius: 4px; background: #1a1f29; font-size: 11px; }
@@ -84,6 +83,8 @@ const CSS = `
 .h3ct-video-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 4px 8px; margin: 4px 0;
   border: 1px solid #343a46; border-left-width: 4px; border-radius: 4px; }
 .h3ct-video-label { min-width: 54px; font-weight: 600; }
+.h3ct-moment-player { width: 100%; max-height: 220px; background: #000; border-radius: 4px; }
+.h3ct-moment-player[hidden] { display: none; }
 .h3ct-field > input.h3ct-moment-time.h3ct-number { width: 72px; flex: 0 0 72px; }
 .h3ct-field > .h3ct-moment-time + .h3ct-hint { white-space: nowrap; }
 .h3ct-moment-text { flex: 1 1 180px; min-width: 0; }
@@ -198,7 +199,7 @@ const CSS = `
 .h3ct-note { width: 180px; }
 .h3ct-field { display: flex; align-items: center; gap: 4px; }
 .h3ct-wide { flex: 1 1 100%; flex-wrap: wrap; }
-.h3ct-label { font-size: 12px; color: #aab1bd; }
+.h3ct-label { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #aab1bd; }
 .h3ct-chip { padding: 0 7px; font-size: 11px; border-radius: 10px; }
 .h3ct-mode { font-size: 12px; }
 .h3ct-shared { display: flex; flex-direction: column; gap: 3px; }
@@ -312,13 +313,19 @@ const CSS = `
 .h3ct-subject-thumbs img { height: 44px; }
 .h3ct-subject-card:has(.h3ct-subject-thumbs:empty) { grid-template-columns: minmax(0, 1fr); }
 .h3ct-subject-thumbs:empty { display: none; }
+.h3ct-revise-details { border: 1px solid #353b48; border-radius: 5px; background: rgba(0,0,0,.14); padding: 4px 8px; }
+.h3ct-revise-details > summary { cursor: pointer; font-size: 12px; color: #c7cdd8; user-select: none; }
+.h3ct-revise-body { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.h3ct-revise-input { width: 100%; padding: 5px 8px; background: #14171d; color: #e2e6ee; border: 1px solid #3a414d; border-radius: 4px; font: inherit; }
+.h3ct-revise-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.h3ct-revise-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #aab1bd; cursor: pointer; }
 .h3ct-refmod { margin-top: 6px; padding: 6px; border: 1px solid #465066; border-radius: 4px; }
 .h3ct-refmod img { max-width: 120px; max-height: 90px; object-fit: contain; }
 .h3ct-refmod-controls { display: grid; grid-template-columns: minmax(140px,1fr); gap: 6px; margin: 6px 0; }
 .h3ct-refmod-controls > select { width: 100%; }
 .h3ct-refmod-controls .h3ct-field { justify-content: space-between; }
 .h3ct-drop-over { outline: 2px dashed #729cdd; outline-offset: -2px; }
-.h3ct-section-heading { margin: 2px 0 0; font-size: 12px; font-weight: 600; color: #aab1bd; }
+.h3ct-section-heading { margin: 2px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #aab1bd; }
 `;
 
 function el(tag, className, text) {
@@ -394,7 +401,6 @@ export class TimelineEditor {
     this.replacements = new ReferenceReplacements(this);
     this.selected = 0;
     this.selectedShot = 1;
-    this.selectedSeamIndex = null;
     this.picked = null;
     this.instanceId = Math.random().toString(36).slice(2, 8);
     this.status = null;
@@ -406,19 +412,10 @@ export class TimelineEditor {
     this.span = null;
     this.draft = null;
     this.sectionMarks = [];
-    this.activeTab = 'write';
+    this.rawPrompt = false;
+    this.activeTab = 'prompt';
     this.root = el('div', 'h3ct-root');
-    this.root.addEventListener('pointerdown', (event) => {
-      event.stopPropagation();
-      if (this.overflowMenu && !this.overflowMenu.hidden && !this.clipActions?.contains(event.target)) {
-        this.overflowMenu.hidden = true;
-        this.overflowButton?.setAttribute('aria-expanded', 'false');
-      }
-      if (this.aiPopover && !this.aiPopover.hidden && !this.aiMenuEl?.contains(event.target)) {
-        this.aiPopover.hidden = true;
-        this.aiTrigger?.setAttribute('aria-expanded', 'false');
-      }
-    });
+    this.root.addEventListener('pointerdown', (event) => event.stopPropagation());
     this.root.addEventListener('keydown', (event) => {
       if (!event.ctrlKey && !event.metaKey && !event.altKey) event.stopPropagation();
     });
@@ -444,6 +441,22 @@ export class TimelineEditor {
     this.pins = new Pins();
     // What a switch turned off cleared, by pin key, so turning it back on brings it back.
     this.stash = new Map();
+    this.feedbackSection = new SwitchSection('Story feedback', {onToggle: (on) => {
+      this.pins.set('feedback', on);
+      if (!on) this.feedbackInput.value = '';
+      this.renderFeedback();
+      if (on) this.feedbackInput.focus();
+    }});
+    this.feedbackEl = this.feedbackSection.root;
+    this.feedbackInput = el('textarea', 'h3ct-text');
+    this.feedbackInput.rows = 2;
+    this.feedbackInput.placeholder = 'Make subject 1 kneel after stubbing his toe…';
+    this.feedbackInput.setAttribute('aria-label', 'Story feedback');
+    this.feedbackInput.addEventListener('input', () => this.renderFeedback());
+    this.editMessage = el('div', 'h3ct-hint');
+    this.feedbackButton = button('Apply feedback', 'Keep the existing story while incorporating this suggestion',
+      () => this.editStory({kind: 'feedback', text: this.feedbackInput.value, box: this.box()?.id}));
+    this.feedbackSection.body.append(this.feedbackInput, this.feedbackButton, this.editMessage);
 
     const lane = this.laneEl = el('div', 'h3ct-lane');
     this.rulerEl = el('div', 'h3ct-ruler');
@@ -452,16 +465,13 @@ export class TimelineEditor {
     this.trackEl = el('div', 'h3ct-track');
     // The playhead: where the playing video is on the Timeline, drawn over the ruler, the clips and the audio lanes.
     this.playheadFrame = null;
-    this.playheads = [0, 1, 2, 3].map(() => {
+    this.playheads = [0, 1, 2].map(() => {
       const line = el('div', 'h3ct-playhead');
       line.hidden = true;
       line.setAttribute('aria-hidden', 'true');
       return line;
     });
     this.trackEl.addEventListener('pointerdown', (event) => this.drawStart(event));
-    this.seamOverlayEl = el('div', 'h3m-seam-layer');
-    this.seamOverlayEl.setAttribute('aria-label', 'Seam pills');
-    // Detached off-DOM container retained for renderStills() API compatibility; permanent Stills strip is replaced by 4px clip-top guide bars.
     this.stillsEl = el('div', 'h3ct-stills');
     // The selected clip's videos, one row each, when it has several.
     this.stackEl = el('div', 'h3ct-stack');
@@ -470,7 +480,7 @@ export class TimelineEditor {
     this.trackEditor = new TrackEditor(this);
     this.dialogue = new DialoguePanel(this);
     this.chain = new ChainSettings(this);
-    lane.append(this.rulerEl, this.trackEl, this.trackEditor.root, this.stackEl, this.audioLanes.root, this.audioLanes.settings,
+    lane.append(this.stillsEl, this.rulerEl, this.trackEl, this.trackEditor.root, this.stackEl, this.audioLanes.root, this.audioLanes.settings,
       this.dialogue.root);
     this.hintEl = el('p', 'h3ct-hint');
     this.readOnlyEl = el('p', 'h3ct-hint problem');
@@ -480,21 +490,30 @@ export class TimelineEditor {
     this.panelEl = el('div', 'h3ct-panel');
     const panelHead = el('div', 'h3ct-panelhead');
     this.titleEl = el('span', 'h3ct-title');
-    this.joinChipButton = button('← Continue ▾', 'Edit how this clip joins the clip before (Continue, Cut, New scene, Bridge)', () => this.inspectJoin(this.selected), 'h3ct-join-chip');
-    this.joinChipButton.hidden = true;
-    this.leftButton = button('Move earlier', 'Move the clip earlier', () => this.move(-1));
-    this.rightButton = button('Move later', 'Move the clip later', () => this.move(1));
+    this.leftButton = button('◀', 'Move the clip earlier', () => this.move(-1));
+    this.rightButton = button('▶', 'Move the clip later', () => this.move(1));
     this.duplicateButton = button('Duplicate', 'Copy the clip after itself, with a new seed', () => this.duplicate());
-    this.rebuildButton = button('Rebuild ending', 'Render clip with a new ending for downstream continuations', () => {
-      if (this.rebuildButton.disabled) return;
-      return this.queueBox(1, {rebuild: true});
-    });
     this.deleteButton = button('Delete', 'Delete the clip', () => this.remove());
-    // Ctrl or ⌘ with Render clip gives the clip a new ending, even when the next clip continues the one it has.
-    this.boxRenderButton = button('Render clip 1', '', async (event) => {
-      await this.queueBox(1, {rebuild: !!(event.ctrlKey || event.metaKey)});
+    this.countInput = el('input', 'h3ct-number h3ctk-count');
+    this.countInput.type = 'number';
+    this.countInput.min = '1';
+    this.countInput.max = String(MAX_TAKES);
+    this.countInput.step = '1';
+    this.countInput.value = '1';
+    this.countInput.setAttribute('aria-label', 'Takes to render');
+    this.countInput.title = 'How many takes to render using the clip’s seed mode';
+    this.countInput.addEventListener('input', () => {
+      setIconLabel(this.boxRenderButton,this.generateLabel());
+    });
+    // Ctrl or ⌘ with Generate gives the clip a new ending, even when the next clip continues the one it has.
+    this.boxRenderButton = button('Generate clip', '', async (event) => {
+      const outcome = await this.queueBox(1, {rebuild: !!(event.ctrlKey || event.metaKey)});
+      if (outcome.queued === outcome.requested) this.countInput.value = '1';
+      else if (outcome.queued > 0 && outcome.retryable) this.countInput.value = String(outcome.remaining);
       this.renderPanelInfo();
-    }, 'h3ct-primary h3ct-write-render');
+    }, 'h3ct-primary');
+    const render = el('span', 'h3ctk-render');
+    render.append(this.boxRenderButton);
     this.playJoinButton = button('Play join', 'Play across the join into this clip in the Studio viewer', () => {
       const region = this.joinPreviewRegion();
       if (!region) return;
@@ -503,33 +522,17 @@ export class TimelineEditor {
     });
     decorateIcon(this.playJoinButton, 'play', 'Play join', {text: true});
     this.playJoinButton.hidden = true;
-    this.overflowMenu = el('div', 'h3ct-overflow-menu');
-    this.overflowMenu.hidden = true;
-    this.overflowMenu.addEventListener('click', (event) => {
-      if (event.target?.closest?.('button')) {
-        this.overflowMenu.hidden = true;
-        this.overflowButton?.setAttribute('aria-expanded', 'false');
-      }
-    });
-    this.overflowMenu.append(this.playJoinButton, this.leftButton, this.rightButton, this.duplicateButton, this.rebuildButton, this.deleteButton);
-    this.overflowButton = button('•••', 'Clip actions', () => {
-      this.overflowMenu.hidden = !this.overflowMenu.hidden;
-      this.overflowButton.setAttribute('aria-expanded', String(!this.overflowMenu.hidden));
-    });
-    this.overflowButton.setAttribute('aria-expanded', 'false');
-    decorateIcon(this.overflowButton, 'more', 'Clip actions');
-    this.clipActions = el('div', 'h3ct-clip-actions h3ct-overflow-wrap');
-    this.clipActions.append(this.overflowButton, this.overflowMenu);
-    panelHead.append(this.titleEl, this.joinChipButton, this.clipActions);
-
+    this.clipActions = el('div', 'h3ct-clip-actions');
+    const actions = el('div', 'h3ct-row');
+    actions.append(this.playJoinButton, this.leftButton, this.rightButton, this.duplicateButton, this.deleteButton);
+    this.clipActions.append(actions);
+    panelHead.append(this.titleEl, el('span', 'h3ct-grow'), this.clipActions, render);
     this.panelTabsEl = el('div', 'h3ct-panel-tabs');
     this.panelTabsEl.setAttribute('role', 'tablist');
-    this.panelTabsEl.setAttribute('aria-label', 'Clip inspector');
     this.tabButtons = {};
     this.tabPanels = {};
-    const TAB_DEFS = [['write', 'Write', 'write'], ['guides', 'Guides', 'guides'], ['takes', 'Takes', 'takes'], ['continuity', 'Continuity', 'continuity']];
-    for (const [key, label, iconName] of TAB_DEFS) {
-      const tab = button(label, `${label} tab`, () => {
+    for (const [key, label] of [['prompt', 'Prompt'], ['still', 'Shots'], ['takes', 'Takes'], ['box', 'Settings']]) {
+      const tab = button(label, `${label} settings`, () => {
         this.setTab(key);
         this.renderPrompt();
         this.renderReferenceOverview();
@@ -537,14 +540,12 @@ export class TimelineEditor {
       tab.setAttribute('role', 'tab');
       tab.id = `h3ct-tab-${key}-${this.instanceId}`;
       this.tabButtons[key] = tab;
-      decorateIcon(tab, iconName, label, {text: true});
-      tab.addEventListener('keydown', (event) => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-        event.preventDefault();
-        const keys = TAB_DEFS.map(([k]) => k), at = keys.indexOf(key);
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? keys.length - 1 : (at + (event.key === 'ArrowRight' ? 1 : -1) + keys.length) % keys.length;
-        this.tabButtons[keys[next]].click();
-        this.tabButtons[keys[next]].focus();
+      decorateIcon(tab,{prompt:'prompt',still:'shots',takes:'takes',box:'settings'}[key],label,{text:true});
+      tab.addEventListener('keydown',event=>{
+        if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+        event.preventDefault();const keys=['prompt','still','takes','box'],at=keys.indexOf(key);
+        const next=event.key==='Home'?0:event.key==='End'?keys.length-1:(at+(event.key==='ArrowRight'?1:-1)+keys.length)%keys.length;
+        this.tabButtons[keys[next]].click();this.tabButtons[keys[next]].focus();
       });
       this.panelTabsEl.append(tab);
       const panel = el('div', 'h3ct-tabpanel');
@@ -554,126 +555,38 @@ export class TimelineEditor {
       tab.setAttribute('aria-controls', panel.id);
       this.tabPanels[key] = panel;
     }
-
-    // Beat (Story) + AI menu (free-text only, never ComboField)
-    this.beatOutdatedBadge = el('span', 'h3m-badge-warn', 'Story changed');
-    this.beatOutdatedBadge.hidden = true;
-    this.aiPopover = el('div', 'h3ct-ai-popover');
-    this.aiPopover.hidden = true;
-    const fireStory = (action) => {
-      this.aiPopover.hidden = true;
-      this.aiTrigger.setAttribute('aria-expanded', 'false');
-      const box = this.box();
-      if (!box) return;
-      this.panelEl.dispatchEvent(new CustomEvent('h3c-story-action', {bubbles: true, detail: {action, boxId: box.id, index: this.selected}}));
-    };
-    this.aiPopover.append(
-      button('Expand beat', 'Write clip prompt from beat and preceding context', () => fireStory('expand')),
-      button('Rewrite clip', 'Rewrite this clip prompt from its beat', () => fireStory('rewrite')),
-      button('Update downstream', 'Update eligible downstream clips after this clip', () => fireStory('ripple')),
-    );
-    this.aiTrigger = button('AI ▾', 'AI Story actions for this clip', () => {
-      this.aiPopover.hidden = !this.aiPopover.hidden;
-      this.aiTrigger.setAttribute('aria-expanded', String(!this.aiPopover.hidden));
-    });
-    this.aiTrigger.setAttribute('aria-expanded', 'false');
-    decorateIcon(this.aiTrigger, 'sparkles', 'AI', {text: true});
-    this.aiMenuEl = el('div', 'h3ct-ai-menu');
-    this.aiMenuEl.append(this.aiTrigger, this.aiPopover);
-    this.beatInput = el('textarea', 'h3ct-text');
-    this.beatInput.rows = 2;
-    this.beatInput.setAttribute('aria-label', 'Clip beat');
-    this.beatInput.placeholder = '1-line story beat for what happens in this clip…';
-    this.beatInput.addEventListener('input', () => {
-      const box = this.box();
-      if (!box) return;
-      const next = this.beatInput.value;
-      if ((box.beat ?? '') === next) return;
-      box.beat = next;
-      model.markDownstreamOutdated(this.state, box.id);
-      this.typed();
-    });
-    this.beatInput.addEventListener('change', () => {
-      const box = this.box();
-      if (!box) return;
-      const next = this.beatInput.value;
-      const changed = (box.beat ?? '') !== next;
-      if (changed) {
-        box.beat = next;
-        model.markDownstreamOutdated(this.state, box.id);
-      }
-      if (changed || this.typingTimer != null) this.commit(false);
-    });
-    const beatHead = el('div', 'h3ct-beat-head');
-    beatHead.append(el('span', 'h3ct-label', 'Beat (Story)'), this.beatOutdatedBadge, this.aiMenuEl);
-    this.beatBlock = el('div', 'h3ct-beat-block');
-    this.beatBlock.append(beatHead, this.beatInput);
-
-    // Compact passive disclosure: Revise clip with AI (closed by default, zero clutter)
-    this.reviseDetails = el('details', 'h3ct-revise-details');
-    this.reviseSummary = el('summary', null, 'Revise clip with AI');
-    this.reviseInput = el('input', 'h3ct-revise-input');
-    this.reviseInput.type = 'text';
-    this.reviseInput.placeholder = 'e.g. make her angry, switch to night rain';
-    this.reviseInput.setAttribute('aria-label', 'Revision instruction');
-    this.revisePremiseCheckbox = el('input');
-    this.revisePremiseCheckbox.type = 'checkbox';
-    const revisePremiseLabel = el('label', 'h3ct-revise-check');
-    revisePremiseLabel.append(this.revisePremiseCheckbox, el('span', null, 'Also update story premise'));
-    const applyRevision = () => {
-      const box = this.box();
-      if (!box || this.readOnly.length) return;
-      const instruction = this.reviseInput.value.trim();
-      if (!instruction) {
-        this.reviseInput.focus?.();
-        return;
-      }
-      this.panelEl.dispatchEvent(new CustomEvent('h3c-story-action', {
-        bubbles: true,
-        detail: {
-          action: 'revise',
-          boxId: box.id,
-          index: this.selected,
-          instruction,
-          updatePremise: !!this.revisePremiseCheckbox.checked,
-          onDone: () => { this.reviseInput.value = ''; },
-        },
-      }));
-    };
-    this.reviseInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        event.stopPropagation();
-        applyRevision();
-      }
-    });
-    this.reviseApplyBtn = button('Apply change', 'Rewrite this clip in place using your instruction (full Undo)', applyRevision, 'h3ct-primary');
-    const reviseRow = el('div', 'h3ct-revise-row');
-    reviseRow.append(revisePremiseLabel, this.reviseApplyBtn);
-    const reviseBody = el('div', 'h3ct-revise-body');
-    reviseBody.append(this.reviseInput, reviseRow);
-    this.reviseDetails.append(this.reviseSummary, reviseBody);
-
+    // Keep legacy reference DOM IDs and a programmatic button for old navigation.
+    this.tabPanels.references = el('div', 'h3ct-tabpanel');
+    this.tabPanels.references.id = `h3ct-panel-references-${this.instanceId}`;
+    this.tabButtons.references = button('References', 'References used by this clip', () => this.setTab('references'));
+    this.tabButtons.references.id = `h3ct-tab-references-${this.instanceId}`;
+    this.tabButtons.references.hidden = true;
+    this.tabPanels.references.setAttribute('aria-labelledby', this.tabButtons.references.id);
     this.promptEl = el('textarea', 'h3ct-text');
     this.promptEl.rows = 4;
-    this.promptEl.setAttribute('aria-label', 'Clip prompt');
+    this.promptEl.setAttribute('aria-label', 'Clip prompt (raw text)');
     this.promptEl.placeholder = 'What happens in this clip. Mention references as @image1 or @audio1.';
     this.promptEl.addEventListener('input', () => {
       this.video().prompt = this.promptEl.value;
-      if (!this.pickedLayer()) this.box().prompt_origin = 'manual';
+      this.sectionsButton.disabled = false;
       this.typed();
     });
-    this.promptEl.addEventListener('change', () => this.syncPromptForm());
-    this.promptEl.addEventListener('blur', (event) => this.syncPromptForm(event?.relatedTarget));
     this.promptEl.addEventListener('focus', () => { this.activePromptEl = this.promptEl; });
+    const promptTabs = el('div', 'h3ct-prompt-tabs');
+    this.sectionsButton = button('Sections', 'Edit subjects, shots and sound separately', () => {
+      if(this.promptDraftsReady?.()===false)return;
+      this.rawPrompt = false;
+      this.renderPrompt();
+    });
+    this.rawButton = button('Raw text', 'Edit the complete H3 prompt', () => {
+      if(this.promptDraftsReady?.()===false)return;
+      this.rawPrompt = true;
+      this.renderPrompt();
+    });
+    promptTabs.append(el('span', 'h3ct-label', 'Clip prompt'), this.sectionsButton, this.rawButton);
     this.promptRefsEl = el('div', 'h3cp-strip');
     this.promptRefsEl.setAttribute('aria-label', 'References in this prompt');
     this.structureEl = el('div', 'h3ct-structure');
-    this._promptFormPointerDown = false;
-    this.structureEl.addEventListener('pointerdown', () => {
-      this._promptFormPointerDown = true;
-      setTimeout(() => { this._promptFormPointerDown = false; }, 0);
-    }, true);
     this.previewsEl = el('div', 'h3ct-previews');
     this.platesEl = el('div', 'h3ct-plates');
     this.referenceOverviewEl = el('div');
@@ -785,15 +698,26 @@ export class TimelineEditor {
     this.cutField.title = 'Start a new shot. Visual memory supplies the preceding video as context while the new shot starts immediately';
     this.sceneField = field('New scene', this.sceneInput);
     this.sceneField.title = 'This cut moves to another place or time. The preceding video supplies history; the new prompt defines the setting';
-    this.joinInspector = new JoinBridgeInspector();
-    this.joinPanelEl = this.joinInspector.root;
-    this.joinField = this.joinInspector.joinField;
-    this.joinSelect = this.joinInspector.joinSelect;
-    this.joinNoteCombo = this.joinInspector.joinNoteCombo;
-    this.joinNote = this.joinInspector.joinNote;
-    this.joinPlayButton = this.joinInspector.playButton;
-    this.joinPanelBridgeSlot = this.joinInspector.bridgeSlot;
-    this.exactField = field('Exact', this.exactInput);
+    this.joinSelect = el('select', 'h3ct-select');
+    this.joinSelect.setAttribute('aria-label', 'How this clip joins the clip before');
+    this.joinSelect.append(...model.JOINS.map((kind) => option(kind, JOIN_LABELS[kind])));
+    // The Join switch is the Continue choice: on, the select offers only the joins that change something.
+    this.joinSelect.options[0].hidden = true;
+    this.joinNote = el('input', 'h3ct-note');
+    this.joinNote.type = 'text';
+    this.joinNote.placeholder = 'Note (optional)';
+    this.joinNote.setAttribute('aria-label', 'Join note');
+    const join = () => {
+      model.setJoin(this.state, this.selected, this.joinSelect.value, this.joinNote.value, this.host.context());
+      this.commit();
+    };
+    this.joinSelect.addEventListener('change', join);
+    this.joinNote.addEventListener('change', join);
+    this.joinField = el('div', 'h3ct-field');
+    this.joinField.title = 'How this clip follows the one before: Continue and Transition carry its last frames, and a '
+      + 'transition stages a move; Cut starts a new shot of the same scene; New scene moves to another place or time';
+    this.joinField.append(el('span', 'h3ct-label', 'Join'), this.joinSelect, this.joinNote);
+    this.exactField = field('Exact length', this.exactInput);
     this.exactField.title = 'Play exactly the frames you set. H3 generates the next length on its frame grid, '
       + 'and the frames after yours are dropped';
     this.framesField = field('Frames', this.framesInput);
@@ -815,10 +739,24 @@ export class TimelineEditor {
     imageDrop(this.firstField, file => this.dropGuide(file, 'first'));
     imageDrop(lastField, file => this.dropGuide(file, 'last'));
     frames.append(this.firstField, lastField);
-    this.framePickersSection = disclosure('First & last frame references', frames, this.uploadNote);
+    const joins = el('div', 'h3ct-row'); joins.append(this.sceneField, this.joinField);
+    this.frameSettings = section('First & last frame', (on) => this.toggleFrames(on), frames);
+    this.joinSettings = section('Cut', (on) => {
+      if (this.state.bible) model.setJoin(this.state, this.selected, on ? 'cut' : 'continue', '', this.host.context());
+      else model.setCut(this.state, this.selected, on, this.host.context());
+      this.commit();
+    }, joins);
+    this.lengthSettings = section('Exact length', (on) => {
+      model.setExact(this.state, this.selected, on, this.host.context());
+      this.commit();
+    }, this.framesField);
+    this.seedSettings = section('Fixed seed', (on) => {
+      if (on) { delete this.box().seed_mode; this.video().seed = 42; }
+      else this.box().seed_mode = 'randomize';
+      this.commit();
+    }, field('Seed', this.seedInput, roll));
     this.bridgeDetails = section('Bridge', (on) => this.toggleBridge(on), this.bridges.root);
     this.bridgeDetails.titleEl.title = 'New frames across the cut';
-
     this.videoPickerEl = el('div', 'h3ct-video-picker');
     this.videoPickerEl.setAttribute('role', 'group');
     this.videoPickerEl.setAttribute('aria-label', 'Video to edit');
@@ -836,7 +774,7 @@ export class TimelineEditor {
 
     const shared = this.sharedRoot = el('div', 'h3ct-shared');
     this.sharedEl = el('textarea', 'h3ct-text');
-    this.sharedEl.rows = 4;
+    this.sharedEl.rows = 2;
     this.sharedEl.placeholder = 'Added before every clip’s prompt: style, place, who @image1 is…';
     this.sharedEl.setAttribute('aria-label', 'Shared prompt');
     this.sharedEl.addEventListener('input', () => {
@@ -846,47 +784,61 @@ export class TimelineEditor {
     this.sharedMarks = new MentionLayer(this.sharedEl, this.mentionHooks());
     shared.append(el('span', 'h3ct-label', 'Shared prompt'), this.sharedMarks.root);
 
-    // Guides tab: First/Shot/Last filmstrip, plates, and First/Last reference pickers (kept visible for secondary video layers)
+    this.reviseDetails = el('details', 'h3ct-revise-details');
+    this.reviseSummary = el('summary', null, 'Revise clip with AI');
+    this.reviseInput = el('input', 'h3ct-revise-input');
+    this.reviseInput.type = 'text';
+    this.reviseInput.placeholder = 'e.g. make her angry, switch to night rain';
+    this.reviseInput.setAttribute('aria-label', 'Revision instruction');
+    this.revisePremiseCheckbox = el('input');
+    this.revisePremiseCheckbox.type = 'checkbox';
+    const revisePremiseLabel = el('label', 'h3ct-revise-check');
+    revisePremiseLabel.append(this.revisePremiseCheckbox, el('span', null, 'Also update story premise'));
+    const applyRevision = () => {
+      const box = this.box();
+      if (!box || this.readOnly.length) return;
+      const instruction = this.reviseInput.value.trim();
+      if (!instruction) {
+        this.reviseInput.focus?.();
+        return;
+      }
+      this.panelEl.dispatchEvent(new CustomEvent('h3c-story-action', {
+        bubbles: true,
+        detail: {
+          action: 'revise',
+          boxId: box.id,
+          index: this.selected,
+          instruction,
+          updatePremise: !!this.revisePremiseCheckbox.checked,
+          onDone: () => { this.reviseInput.value = ''; },
+        },
+      }));
+    };
+    this.reviseInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        applyRevision();
+      }
+    });
+    this.reviseApplyBtn = button('Apply change', 'Rewrite this clip in place using your instruction (full Undo)', applyRevision, 'h3ct-primary');
+    const reviseRow = el('div', 'h3ct-revise-row');
+    reviseRow.append(revisePremiseLabel, this.reviseApplyBtn);
+    const reviseBody = el('div', 'h3ct-revise-body');
+    reviseBody.append(this.reviseInput, reviseRow);
+    this.reviseDetails.append(this.reviseSummary, reviseBody);
+
     this.clipShotsEl = el('div');
     this.clipShotsEl.append(this.previewsEl, this.platesDetails);
-    this.tabPanels.guides.append(this.layerShotsNote, this.clipShotsEl, this.framePickersSection);
-
-    // Compact Length & Seed rows on Write tab
-    const lengthRow = el('div', 'h3ct-compact-row');
-    lengthRow.append(el('span', 'h3ct-label', 'Length'), this.framesInput, this.exactField);
-    const seedRow = el('div', 'h3ct-compact-row');
-    seedRow.append(el('span', 'h3ct-label', 'Seed'), this.seedInput, roll, this.seedMode);
-
-    this.castChipsEl = el('div', 'h3cc-chips');
-    this.castChipsEl.setAttribute('aria-label', 'Characters, places and props in this clip');
-    const cast = this.castSection = el('section');
-    cast.append(el('div', 'h3ct-section-heading', 'In this clip'), this.castChipsEl);
-
+    this.tabPanels.still.append(this.layerShotsNote, this.clipShotsEl);
+    this.tabPanels.prompt.append(promptTabs, this.promptRefsEl, this.structureEl, this.promptMarks.root, this.reviseDetails, shared);
     this.effectivePromptEl = el('details');
-    this.promptReferencesDetails = disclosure('References mentioned in this clip', this.referenceOverviewEl, this.chipsEl);
-
-    // Write tab: Beat + AI menu -> Cast chips -> Prompt -> 2-tier passive disclosure -> Length/Seed -> H3 Mode -> Render clip N
-    const promptHead = el('span', 'h3ct-label', 'Prompt (@ to mention refs)');
-    this.tabPanels.write.append(
-      this.beatBlock,
-      this.reviseDetails,
-      cast,
-      this.promptProblemEl,
-      this.dialogueField,
-      promptHead,
-      this.promptRefsEl,
-      this.promptMarks.root,
-      this.structureEl,
-      this.promptReferencesDetails,
-      this.effectivePromptEl,
-      lengthRow,
-      seedRow,
-      this.modeEl,
-      this.convertRow,
-      this.boxRenderButton,
-    );
-
-    // Continuity tab: Visual memory (Stage frame-picker), FLF2VA + RefMods, Bridge, Scene map, Multiple videos
+    this.promptReferencesDetails = disclosure('References mentioned in this clip', this.tabPanels.references);
+    this.tabPanels.references.append(this.referenceOverviewEl, this.chipsEl,
+      button('Accepted appearance plates', 'Open Shots to inspect accepted plates', () => this.setTab('still')));
+    this.tabPanels.prompt.append(this.promptReferencesDetails, this.effectivePromptEl);
+    this.tabPanels.box.append(this.modeEl, this.convertRow, this.videoSettings, this.frameSettings.root, this.uploadNote,
+      this.joinSettings.root, this.lengthSettings.root, this.seedSettings.root, this.bridgeDetails.root);
     this.memoryEl = el('div');
     this.memoryDetails = section('Visual memory', (on) => {
       this.video().memory = on ? (this.state.bible ? 'cast' : 'scene') : 'off';
@@ -899,15 +851,12 @@ export class TimelineEditor {
     }, el('p', 'h3ct-hint', 'Experimental. Needs FLF2VA video model weights.'));
     this.refmodSection.titleEl.title = this.refmodFramesField.title;
     this.sceneMap = new SceneMapSection(this);
-    this.tabPanels.continuity.append(
-      this.memoryDetails.root,
-      this.refmodSection.root,
-      this.bridgeDetails.root,
-      this.sceneMap.root,
-      this.videoSettings,
-    );
-
-    // Takes tab: Clip & Bridge takes + Continuity check
+    this.tabPanels.box.append(this.refmodSection.root, this.memoryDetails.root, this.sceneMap.root);
+    this.castChipsEl = el('div', 'h3cc-chips');
+    this.castChipsEl.setAttribute('aria-label', 'Characters, places and props in this clip');
+    const cast = el('section');
+    cast.append(el('div', 'h3ct-section-heading', 'In this clip'), this.castChipsEl);
+    this.tabPanels.prompt.prepend(cast, this.promptProblemEl, this.dialogueField);
     this.checks = new CheckPanel(this);
     this.continuityDetails = new SwitchSection('Continuity check', {auto: true});
     this.continuityDetails.body.append(this.checks.root);
@@ -917,25 +866,14 @@ export class TimelineEditor {
     this.clipTakesEl = el('div');
     this.takesEmpty = el('div', 'h3ct-empty-state');
     this.takesEmptyTitle = el('strong', null, 'No takes yet');
-    this.takesEmptyBody = el('span', null, 'Render this clip to make its first take. Every render is kept here so you can compare and switch.');
+    this.takesEmptyBody = el('span', null, 'Generate this clip to make its first take. Every render is kept here so you can compare and switch.');
     this.takesEmpty.append(icon('takes'), this.takesEmptyTitle, this.takesEmptyBody);
     this.clipTakesEl.append(this.takesEmpty, this.takes.root, this.takes.bridgeRoot, this.continuityDetails.root);
     this.clipTakesEl.addEventListener('h3c-takes-listed', () => this.syncTakesEmpty());
     this.tabPanels.takes.append(this.layerTakesNote, this.clipTakesEl);
-
-    for (const [control, name, label, showText] of [
-      [this.addButton, 'plus', 'Add clip', true],
-      [this.renderNextButton, 'next', 'Render next', true],
-      [this.renderButton, 'all', 'Render remaining', true],
-      [this.boxRenderButton, 'play', 'Render clip 1', true],
-      [this.leftButton, 'left', 'Move earlier', true],
-      [this.rightButton, 'right', 'Move later', true],
-      [this.duplicateButton, 'duplicate', 'Duplicate', true],
-      [this.deleteButton, 'trash', 'Delete', true],
-    ]) decorateIcon(control, name, label, {text: showText});
-
-    this.panelEl.append(panelHead, this.videoPickerEl, this.panelTabsEl,
-      ...['write', 'guides', 'takes', 'continuity'].map(key => this.tabPanels[key]));
+    for(const [control,name,label] of [[this.addButton,'plus','Add clip'],[this.renderNextButton,'next','Render next'],[this.renderButton,'all','Render remaining'],[this.boxRenderButton,'play','Generate clip'],[this.leftButton,'left','Move clip earlier'],[this.rightButton,'right','Move clip later'],[this.duplicateButton,'duplicate','Duplicate'],[this.deleteButton,'trash','Delete']])decorateIcon(control,name,label);
+    this.panelEl.append(panelHead, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
+      ...['prompt', 'still', 'takes', 'box'].map(key => this.tabPanels[key]));
     this.setTab(this.activeTab);
 
     this.refmodsEl = el('details', 'h3ct-advanced');
@@ -943,54 +881,23 @@ export class TimelineEditor {
     this.pictures = new PicturesPanel(this);
     this.cast = new CastPage(this);
     this.castEl = this.cast.root;
-    this.root.append(head, this.readOnlyEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, this.sharedRoot, this.joinPanelEl, lane, this.trackEditor.footer, this.hintEl,
+    this.root.append(head, this.readOnlyEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, lane, this.trackEditor.footer, this.hintEl,
       this.panelEl);
     this.renderRefmods();
   }
 
   setTab(key) {
-    if (key === 'references') { key = 'write'; if (this.promptReferencesDetails) this.promptReferencesDetails.open = true; }
-    if (key === 'prompt') key = 'write';
-    if (key === 'still') key = 'guides';
-    if (key === 'box') key = 'continuity';
-    if (!this.tabButtons?.[key]) return;
+    if (key === 'references') { key = 'prompt'; this.promptReferencesDetails.open = true; }
+    if (!this.tabButtons[key]) return;
     this.activeTab = key;
-    for (const name of ['write', 'guides', 'takes', 'continuity']) {
+    for (const name of ['prompt', 'still', 'takes', 'box']) {
       const selected = name === key, tab = this.tabButtons[name];
       tab.setAttribute('aria-selected', String(selected));
-      tab.tabIndex = selected ? 0 : -1;
+      tab.tabIndex = selected?0:-1;
       this.tabPanels[name].hidden = !selected;
     }
-    if (key === 'continuity') this.attachBridgeTo('continuity');
     this.takes?.render();
     this.syncTakesEmpty();
-  }
-
-  attachBridgeTo(where = 'continuity') {
-    if (!this.bridgeDetails?.root) return;
-    if (where === 'join') {
-      if (this.joinPanelBridgeSlot && this.bridgeDetails.root.parentNode !== this.joinPanelBridgeSlot) {
-        this.joinPanelBridgeSlot.append(this.bridgeDetails.root);
-      }
-      this.bridges?.render();
-      this.renderBridgeSwitch();
-      return;
-    }
-    const target = this.tabPanels?.continuity;
-    if (target && this.bridgeDetails.root.parentNode !== target) {
-      if (this.sceneMap?.root?.parentNode === target) target.insertBefore(this.bridgeDetails.root, this.sceneMap.root);
-      else target.append(this.bridgeDetails.root);
-    }
-  }
-
-  syncPromptForm(relatedTarget = null) {
-    const video = this.video?.();
-    if (!video || !this.promptForm || this.promptForm.hasDrafts()) return;
-    if (this.promptForm.source === video.prompt) return;
-    if (this._promptFormPointerDown) return;
-    if (this.promptForm.root.contains(document.activeElement)) return;
-    if (relatedTarget && this.promptForm.root.contains(relatedTarget)) return;
-    this.promptForm.render();
   }
 
   syncTakesEmpty() {
@@ -1004,25 +911,21 @@ export class TimelineEditor {
       return;
     }
     setText(this.takesEmptyTitle, 'No takes yet');
-    setText(this.takesEmptyBody, 'Render this clip to make its first take. Every render is kept here so you can compare and switch.');
+    setText(this.takesEmptyBody, 'Generate this clip to make its first take. Every render is kept here so you can compare and switch.');
     this.takesEmpty.hidden = !this.takes || !this.takes.root.hidden || !this.takes.bridgeRoot.hidden;
   }
 
   focusClipPrompt() {
     if (!this.box()) return null;
-    this.setTab('write');
-    const usable = (area) => area?.isConnected && !area.closest?.('[hidden]');
-    const area = usable(this.activePromptEl) ? this.activePromptEl : this.promptEl;
+    this.setTab('prompt');
+    const usable = (area) => area?.isConnected && !area.closest('[hidden], .h3sw-section:not(.on)');
+    const area = usable(this.activePromptEl) ? this.activePromptEl
+      : this.structureEl.querySelector('.h3sw-section:not([hidden]) textarea') ?? this.structureEl.querySelector('textarea') ?? this.promptEl;
+    const section = area.closest('.h3sw-section')?.h3swSection;
+    if (section && !section.open) { this.pins.set(section.pin, true); section.set(true); }
     this.activePromptEl = area;
     area.focus();
     return area;
-  }
-
-  focusBeatInput() {
-    if (!this.box() || this.readOnly.length || !this.tabButtons) return null;
-    this.setTab('write');
-    if (this.beatInput && !this.beatInput.disabled) this.beatInput.focus?.();
-    return this.beatInput ?? null;
   }
 
   inspect(target) {
@@ -1031,24 +934,7 @@ export class TimelineEditor {
   }
 
   inspectClip() {
-    if (this.selectedSeamIndex != null) {
-      this.selectedSeamIndex = null;
-      this.renderTrack();
-    }
     this.inspect({kind: 'clip', box: this.box()?.id ?? null});
-  }
-
-  inspectJoin(boxIndex = this.selected) {
-    if (Number.isInteger(boxIndex) && boxIndex >= 0 && boxIndex < this.state.boxes.length && boxIndex !== this.selected) {
-      this.selected = boxIndex;
-      this.renderPanel();
-    }
-    const box = this.box();
-    if (!box) return;
-    this.selectedSeamIndex = this.selected;
-    this.renderTrack();
-    this.renderJoinPanel();
-    this.inspect({kind: 'join', box: box.id, index: this.selected});
   }
 
   box() {
@@ -1133,16 +1019,12 @@ export class TimelineEditor {
 
   destroy() {
     this.promptForm?.destroy();
-    this.joinInspector?.destroy();
     clearTimeout(this.typingTimer);
     this.frameImages.destroy();
     this.replacements.destroy();
     for (const marks of [...this.sectionMarks, this.promptMarks, this.sharedMarks]) marks.destroy();
     this.card.hide();
     this.cast.destroy();
-    this.dialogue?.destroy();
-    this.bridges?.destroy();
-    this.audioLanes?.destroy();
   }
 
   connectedSets() {
@@ -1225,10 +1107,9 @@ export class TimelineEditor {
 
   // The parts the Studio places in its own layout.
   regions() {
-    return {summary: this.summaryEl, add: this.addButton, addTrack: this.trackEditor.addTrackWrap, next: this.renderNextButton, all: this.renderButton,
-      open: this.fullLink, download: this.fullDownloadLink, references: this.referencesEl,
+    return {summary: this.summaryEl, add: this.addButton, next: this.renderNextButton, all: this.renderButton,
+      open: this.fullLink, download: this.fullDownloadLink, feedback: this.feedbackEl, references: this.referencesEl,
       pictures: this.pictures.root, refmods: this.refmodsEl, lane: this.laneEl, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, panel: this.panelEl,
-      joinSettings: this.joinPanelEl,
       cast: this.castEl, sharedPrompt: this.sharedRoot, clipTakes: this.takes.root, videoPicker: this.videoPickerEl,
       bridgeTakes: this.takes.bridgeRoot, continuity: this.checks.root, bridgeSettings: this.bridges.root,
       overlapSettings:this.trackEditor.overlap.root, audioSettings: this.audioLanes.settings, dialogueSettings: this.dialogue.root, timedTextSettings: this.audioLanes.textSettings,
@@ -1353,7 +1234,7 @@ export class TimelineEditor {
     this.renderTrack();
     this.renderHead();
     if (renderPanel) this.renderPanel();
-    else { this.renderReferenceOverview(); this.renderPanelInfo(); this.syncPromptForm(); }
+    else { this.renderReferenceOverview(); this.renderPanelInfo(); }
     this.host.changed();
     this.cast.changed();
   }
@@ -1420,133 +1301,6 @@ export class TimelineEditor {
     this.selected = model.addBox(this.state, this.host.context());
     this.commit();
     this.inspectClip();
-    this.focusBeatInput();
-  }
-
-  // Splits the clip containing `frame` (respecting exact or MiniMax H3 17k+5 / 17k grid).
-  splitAtPlayhead(frame = this.playheadFrame) {
-    if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
-    if (!Number.isFinite(frame)) return false;
-    const placements = tracks.placements(this.state);
-    const chosenId = this.box()?.id;
-    let targetIndex = -1;
-    if (chosenId) {
-      const idx = this.state.boxes.findIndex((b) => b.id === chosenId);
-      const p = placements[idx];
-      if (p && frame > p.start && frame < p.end) targetIndex = idx;
-    }
-    if (targetIndex < 0) {
-      targetIndex = placements.findIndex((p) => frame > p.start && frame < p.end);
-    }
-    if (targetIndex < 0) return false;
-    const origBox = this.state.boxes[targetIndex];
-    if (origBox.layers?.length) return false;
-    const start = placements[targetIndex].start;
-    const localCut = Math.round(frame - start);
-    if (localCut <= 0 || localCut >= origBox.frames) return false;
-
-    const context = this.host.context();
-    const fresh = model.isFresh(this.state, targetIndex);
-    const max = model.maxFrames(this.state);
-    let leftFrames, rightFrames;
-    if (origBox.exact) {
-      leftFrames = Math.max(1, Math.min(origBox.frames - 1, localCut));
-      rightFrames = origBox.frames - leftFrames;
-    } else {
-      leftFrames = model.snapFrames(localCut, fresh, context, max);
-      rightFrames = model.snapFrames(Math.max(1, origBox.frames - localCut), true, context, max);
-    }
-
-    const buildRight = (state, box) => ({
-      id: model.newId(state),
-      frames: rightFrames,
-      prompt: box.prompt,
-      seed: model.newSeed(),
-      cut: true,
-      first: '',
-      last: box.last || '',
-      ...(box.exact ? {exact: true} : {}),
-      ...(box.memory ? {memory: box.memory} : {}),
-      ...(box.beat ? {beat: box.beat} : {}),
-      ...(tracks.enabled(state) ? {track: box.track, start: box.start + leftFrames} : {}),
-    });
-
-    if (tracks.enabled(this.state)) {
-      const origId = origBox.id;
-      const ok = this.trackEditor.mutate((state) => {
-        const idx = state.boxes.findIndex((b) => b.id === origId);
-        const box = state.boxes[idx];
-        const origStart = box.start;
-        const origEnd = box.start + box.frames;
-        const extra = leftFrames + rightFrames - box.frames;
-        const right = buildRight(state, box);
-        box.frames = leftFrames;
-        box.last = '';
-        if (extra !== 0) {
-          for (const other of state.boxes) {
-            if (other !== box && other.track === box.track && other.start >= origEnd) {
-              other.start = Math.max(0, other.start + extra);
-            }
-          }
-        }
-        state.boxes.splice(idx + 1, 0, right);
-        const leftEnd = origStart + leftFrames;
-        const rightEnd = right.start + right.frames;
-        for (const sw of state.overlap_switches ?? []) {
-          if (sw.from !== origId && sw.to !== origId) continue;
-          const lo = sw.at - Math.floor(sw.fade / 2);
-          const hi = sw.at + Math.ceil(sw.fade / 2);
-          const fitsLeft = lo >= origStart && hi <= leftEnd && sw.at > origStart && sw.at < leftEnd;
-          const fitsRight = lo >= right.start && hi <= rightEnd && sw.at > right.start && sw.at < rightEnd;
-          if (fitsRight && !fitsLeft) {
-            if (sw.from === origId) sw.from = right.id;
-            if (sw.to === origId) sw.to = right.id;
-            if (sw.sound === origId) sw.sound = right.id;
-          } else if (!fitsLeft) {
-            throw new Error('Split conflicts with an overlap switch on this clip. Adjust or remove the overlap switch first.');
-          }
-        }
-        return right.id;
-      });
-      if (!ok) return false;
-      this.statusById.delete(origId);
-      this.inspectClip();
-      return true;
-    }
-
-    const right = buildRight(this.state, origBox);
-    this.host.undoStep?.();
-    origBox.frames = leftFrames;
-    origBox.last = '';
-    this.state.boxes.splice(targetIndex + 1, 0, right);
-    this.statusById.delete(origBox.id);
-    this.selected = targetIndex + 1;
-    this.commit();
-    this.host.undoStep?.();
-    this.inspectClip();
-    return true;
-  }
-
-  clipGuideSummary(index) {
-    const box = this.state.boxes[index];
-    if (!box) return {hasGuides: false, count: 0, label: ''};
-    const context = this.host.context();
-    const images = this.host.connected().images;
-    const labels = [];
-    const hasFirst = !!(endpointGuide(this.state, index, context, 'first')?.guide
-      || endpointReference(this.state, index, 'first', images));
-    const hasLast = !!(endpointGuide(this.state, index, context, 'last')?.guide
-      || endpointReference(this.state, index, 'last', images));
-    if (hasFirst) labels.push('First');
-    const shotGuides = (box.previews ?? []).filter((p) => {
-      if (!p.guide) return false;
-      if (p.target?.kind === 'first' || p.target?.kind === 'last') return false;
-      if (!p.target && p.shot === 1) return false;
-      return true;
-    });
-    for (const s of shotGuides) labels.push(s.target?.kind === 'shot' ? `Shot ${s.target.shot}` : `Frame ${s.frame ?? 0}`);
-    if (hasLast) labels.push('Last');
-    return {hasGuides: labels.length > 0, count: labels.length, label: labels.join(', ')};
   }
 
   // Moves the selected clip. A Continue clip that lands after a clip with several videos must become a Cut, so that
@@ -1633,9 +1387,15 @@ export class TimelineEditor {
   }
 
   generateLabel() {
-    const label = this.pickedLabel();
-    if (!label) return `Render clip ${this.selected + 1}`;
-    return `Generate video ${label}`;
+    const count = this.takeCount(), label = this.pickedLabel();
+    if (!label) return renderLabel(this.selected + 1, count);
+    return count > 1 ? `Generate ${count} takes of ${label}` : `Generate video ${label}`;
+  }
+
+  // The takes Render box queues: the count beside it, from 1 to MAX_TAKES.
+  takeCount() {
+    const count = Math.round(Number(this.countInput.value));
+    return Number.isFinite(count) ? Math.min(MAX_TAKES, Math.max(1, count)) : 1;
   }
 
   async queueBridge() {
@@ -1789,7 +1549,7 @@ export class TimelineEditor {
     const frame = this.playheadFrame;
     for (const line of this.playheads) {
       line.hidden = frame == null;
-      if (frame != null) line.style.left = `${100 * Math.min(frame, span) / span}%`;
+      if (frame != null) line.style.left = percent(Math.min(frame, span) / span);
     }
   }
 
@@ -1862,7 +1622,7 @@ export class TimelineEditor {
     fillReferenceSwitches(this.referencesEl, this.referenceOptions(), this.state.disabled_refs ?? [],
       (names, enabled) => this.setReferencesEnabled(names, enabled), {
         replace:ref=>this.replacements.open(ref.name),restore:ref=>this.replacements.restore(ref.name),preview:ref=>this.replacements.preview(ref),
-        replacementProblem:ref=>audioSourceLocked(this.state,ref.name)?'Unlock audio from clips before replacing its source.':'',
+        replacementProblem:ref=>audioSourceLocked(this.state,ref.name)?'Unlock audio from boxes before replacing its source.':'',
         clearDescriptions:this.host.describeImage?()=>this.replacements.clearAll():undefined,
       });
     const occupied = new Set([...connected.images, ...connected.audios].filter(ref => !ref.refmod).map(ref => ref.name));
@@ -1939,6 +1699,8 @@ export class TimelineEditor {
 
   renderHead() {
     this.frameImages.preparation.render();
+    this.feedbackEl.hidden = !this.host.story?.() || !this.state.boxes.some(box => box.prompt.trim());
+    this.feedbackButton.disabled = !!this.host.story?.()?.job || !this.box();
     const count = this.state.boxes.length;
     const ok = this.status?.ok === true;
     const remaining = this.remaining();
@@ -1952,12 +1714,7 @@ export class TimelineEditor {
       summary += ` · ${inserted} ${inserted === 1 ? 'bridge' : 'bridges'}, +${model.seconds(model.insertedFrames(this.state))} s`;
     }
     if (replaced) summary += ` · ${replaced} ${replaced === 1 ? 'replacement' : 'replacements'}`;
-    if (ok && !this.stale) {
-      const msg = String(this.status.message ?? '')
-        .replace(/\b(\d+\s+)boxes\b/gi, '$1clips')
-        .replace(/\ball\s+boxes\b/gi, 'All clips');
-      summary += ` · ${msg}`;
-    }
+    if (ok && !this.stale) summary += ` · ${this.status.message}`;
     const seamCount = ok && !this.stale ? (this.status.seam_warnings?.length ?? 0) : 0;
     if (seamCount) summary += ` · ${seamCount} seam ${seamCount === 1 ? 'warning' : 'warnings'}`;
     if (ok && !this.stale && this.status.full_video_building) summary += ' · Building the full video in the background…';
@@ -2057,9 +1814,8 @@ export class TimelineEditor {
       item.classList.toggle('warning', info.warnings.length > 0 || seamWarnings.length > 0 || checkIssue);
       item.classList.toggle('cut', index > 0 && !!box.cut);
       item.classList.toggle('new-scene', index > 0 && !!box.cut && !!box.new_scene);
-      item.classList.toggle('story-outdated', !!box.story_outdated);
-      item.style.left = `${100 * start / span}%`;
-      item.style.width = `${100 * box.frames / span}%`;
+      item.style.left = percent(start / span);
+      item.style.width = percent(box.frames / span);
       if (status?.thumb) {
         const image = el('img');
         image.dataset.src = this.host.viewUrl(status.thumb);
@@ -2067,39 +1823,11 @@ export class TimelineEditor {
         image.draggable = false;
         item.append(image);
       }
-      const guideInfo = this.clipGuideSummary(index);
-      if (guideInfo.hasGuides) {
-        const bar = el('button', 'h3m-guide-bar');
-        bar.type = 'button';
-        bar.style.height = '4px';
-        bar.dataset.guideCount = String(guideInfo.count);
-        bar.setAttribute('aria-label', `Clip ${index + 1} guides: ${guideInfo.label}`);
-        bar.title = `Open Guides tab for Clip ${index + 1} (${guideInfo.label})`;
-        bar.addEventListener('pointerdown', (event) => event.stopPropagation());
-        bar.addEventListener('click', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          this.select(index);
-          this.setTab('guides');
-          this.renderPrompt();
-        });
-        item.append(bar);
-      }
       const mark = { done: ' ✓', next: ' ●', outdated: ' ⟳' }[status?.status] ?? '';
-      const warn = !info.problems.length && (seamWarnings.length > 0 || checkIssue);
+      const warn = !info.problems.length && (seamWarnings.length > 0 || checkIssue) ? ' ⚠' : '';
       const label = el('span', 'h3ct-boxlabel',
-        `${index > 0 && box.cut ? '✂ ' : ''}#${index + 1} · ${model.seconds(box.frames)} s${mark}`);
+        `${index > 0 && box.cut ? '✂ ' : ''}#${index + 1} · ${model.seconds(box.frames)} s${mark}${warn}`);
       item.append(label);
-      if (warn) {
-        const warnBadge = el('span', 'h3ct-box-warn', '⚠');
-        warnBadge.title = 'Clip has seam or continuity warnings';
-        item.append(warnBadge);
-      }
-      if (box.story_outdated) {
-        const badge = el('span', 'h3m-clip-story-badge h3m-badge-warn', 'Story changed');
-        badge.dataset.storyOutdated = 'true';
-        item.append(badge);
-      }
       if (box.layers?.length) this.drawStack(item, label, index);
       item.title = [`Clip ${index + 1}: ${model.lengthLabel(this.state, index, context)}`, info.mode,
         status?.status === 'outdated' ? `Outdated take, still playing: ${status.reason ?? 'the box changed since it was rendered'} Regenerate it to update it.` : status?.reason,
@@ -2132,50 +1860,53 @@ export class TimelineEditor {
       const index = this.state.boxes.findIndex((box) => box.id === bridge.before);
       const status = this.bridgeStatusOf(bridge.before);
       const replacing = model.isReplacement(bridge);
+      const line = bridgeLine(status, model.bridgeProblem(this.state, index));
       if (replacing) {
         const region = el('div', 'h3ct-replace-region');
         region.classList.toggle('plays', !!status?.plays);
-        region.style.left = `${100 * Math.max(0, starts[index] - bridge.left) / span}%`;
-        region.style.width = `${100 * (bridge.left + bridge.right) / span}%`;
+        region.style.left = percent(Math.max(0, starts[index] - bridge.left) / span);
+        region.style.width = percent((bridge.left + bridge.right) / span);
         nodes.push(region);
       }
+      const mark = el('button', 'h3ct-bridge-mark');
+      mark.type = 'button';
+      if (status) mark.classList.add(status.status);
+      mark.classList.toggle('problem', line.problem);
+      mark.setAttribute('aria-label', `Bridge before clip ${index + 1}`);
+      const what = replacing
+        ? `replaces ${bridge.left + bridge.right} frames across the cut, keeping the Timeline's time`
+        : `${bridge.frames} frames, outside the Timeline's time`;
+      mark.title = `Bridge before clip ${index + 1}: ${what}\n${line.text}`;
+      mark.style.left = percent(starts[index] / span);
+      mark.addEventListener('pointerdown', (event) => event.stopPropagation());
+      mark.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.setTab('box');
+        this.bridgeDetails.open = true;
+        // From the track, which stays in the page when select() draws new marks.
+        this.trackEl.dispatchEvent(new CustomEvent('h3c-show-page', {bubbles: true, detail: {page: 'box'}}));
+        this.select(index);
+      });
+      nodes.push(mark);
     }
     if (this.draft != null) {
       const ghost = el('div', 'h3ct-draft', `${model.seconds(this.draft)} s`);
-      ghost.style.left = `${100 * start / span}%`;
-      ghost.style.width = `${100 * this.draft / span}%`;
+      ghost.style.left = percent(start / span);
+      ghost.style.width = percent(this.draft / span);
       nodes.push(ghost);
     } else if (!this.state.boxes.length) {
       nodes.push(el('span', 'h3ct-empty', 'Start with + Clip or drag here. Use Story in Studio to write prompts.'));
-    } else {
-      const trailing = button('+ Clip', 'Add a clip at the end and focus its Story beat', () => this.addBox(), 'h3m-trailing-add');
-      trailing.disabled = this.readOnly.length > 0;
-      trailing.setAttribute('aria-label', 'Add clip at end');
-      trailing.style.left = `${100 * start / span}%`;
-      trailing.addEventListener('pointerdown', (event) => event.stopPropagation());
-      nodes.push(trailing);
     }
-    // Clips' listeners use only their place, which their label names. Zero-width seam pills overlay in seamOverlayEl.
-    const trackWidthPx = this.trackEl.clientWidth || ((this.laneEl.clientWidth || 0) * (this.zoom ?? 1));
-    replaceChanged(this.trackEl, [...nodes, this.playheads[1], this.seamOverlayEl], (node) => node.getAttribute('aria-label'));
-    renderSeamPills(this.seamOverlayEl, this.state, {
-      totalFrames: span,
-      containerWidth: trackWidthPx,
-      selectedSeamIndex: this.selectedSeamIndex,
-      selectedBoxIndex: this.selected,
-      onSelectSeam: (idx) => this.inspectJoin(idx),
-      bridgeStatusOf: (id) => this.bridgeStatusOf(id),
-    });
+    // Clips' and bridges' listeners use only their place, which their label names.
+    replaceChanged(this.trackEl, [...nodes, this.playheads[1]], (node) => node.getAttribute('aria-label'));
     this.renderStack(span);
     this.renderRuler(span);
-    if (this.stillsEl?.isConnected) this.renderStills(span, stillsWidth);
+    this.renderStills(span, stillsWidth);
     // AudioLanes guards typing by state/clip identity, including after its settings root is borrowed.
     this.audioLanes.render(span, laneWidth);
     this.trackEditor.render(span);
     this.trackEditor.decorateAudio();
-    if (this.trackEditor.playheadLayer && this.playheads[3]?.parentNode !== this.trackEditor.playheadLayer) {
-      this.trackEditor.playheadLayer.append(this.playheads[3]);
-    }
     if (this.audioLanes.lanes.lastChild !== this.playheads[2]) this.audioLanes.lanes.append(this.playheads[2]);
     this.placePlayhead(span);
     this.dialogue.render();
@@ -2223,8 +1954,8 @@ export class TimelineEditor {
     const start = tracks.startFrame(this.state, box.id);
     const bars = videoLayers.onScreenBars(box, this.played(index)), status = this.statusOf(box);
     const rows = el('div', 'h3ct-stack-rows');
-    rows.style.marginLeft = `${100 * start / span}%`;
-    rows.style.width = `${100 * box.frames / span}%`;
+    rows.style.marginLeft = percent(start / span);
+    rows.style.width = percent(box.frames / span);
     videoLayers.videosOf(this.state, index).forEach((video, number) => {
       const row = el('div', `h3ct-stack-row ${video.main ? 'main' : 'layer'}`);
       row.dataset.video = video.id;
@@ -2377,8 +2108,9 @@ export class TimelineEditor {
       state: bridge ? (model.isReplacement(bridge) ? 'Replacing around the cut' : `${bridge.frames} frames inserted`) : why});
   }
 
-  renderJoinPanel() {
-    this.joinInspector?.render(this.state, this.selected, this);
+  renderFeedback() {
+    const text = this.feedbackInput.value.trim();
+    this.feedbackSection.set(!!text || this.pins.has('feedback'));
   }
 
   // The Studio sets how wide the lane draws (zoom, 1 = fit the panel).
@@ -2395,7 +2127,7 @@ export class TimelineEditor {
     const step = [1, 2, 5, 10, 15, 30, 60, 120].find((s) => total / (this.zoom ?? 1) / s <= 10) ?? 300;
     for (let t = 0; t < total; t += step) {
       const tick = el('span', 'h3ct-tick', `${t}s`);
-      tick.style.left = `${100 * (t * model.FPS) / span}%`;
+      tick.style.left = percent((t * model.FPS) / span);
       ticks.push(tick);
     }
     replaceChanged(this.rulerEl, [...ticks, this.playheads[0]], () => 'tick');
@@ -2433,44 +2165,49 @@ export class TimelineEditor {
       this.fillEndpointNote(this.firstNote, this.selected, 'first');
       this.fillEndpointNote(this.lastNote, this.selected, 'last');
     }
-    const locked = this.readOnly.length > 0, kind = model.joinKind(box);
-    if (document.activeElement !== this.beatInput) this.beatInput.value = box.beat ?? '';
-    this.beatInput.disabled = locked;
-    this.reviseInput.disabled = locked;
-    this.revisePremiseCheckbox.disabled = locked;
-    this.reviseApplyBtn.disabled = locked;
-    this.beatOutdatedBadge.hidden = !box.story_outdated;
-    this.joinChipButton.hidden = this.selected === 0;
-    setText(this.joinChipButton, `← ${JOIN_LABELS[kind] ?? 'Continue'} ▾`);
+    const bible = !!this.state.bible, locked = this.readOnly.length > 0, kind = model.joinKind(box);
+    const framesKey = `frames:${video.id}`;
+    this.frameSettings.set(!!(video.first || video.last) || this.pins.has(framesKey), {disabled: locked,
+      state: [video.first && `@${video.first}`, video.last && `@${video.last}`].filter(Boolean).join(' → ')});
+    this.cutField.hidden = true;
     this.cutInput.checked = !!box.cut;
+    this.sceneField.hidden = !box.cut || bible;
     this.sceneInput.checked = !!box.new_scene;
+    this.joinField.hidden = !bible;
     this.joinSelect.value = kind;
-    if (document.activeElement !== this.joinNote) this.joinNoteCombo.setValue(box.join?.note ?? '');
+    this.joinNote.value = box.join?.note ?? '';
+    this.joinSettings.hidden = this.selected === 0;
+    this.joinSettings.titleEl.textContent = bible ? 'Transition or cut' : 'Cut';
+    this.joinSettings.set(kind !== 'continue', {disabled: locked,
+      state: kind === 'continue' ? `Continues clip ${this.selected}` : bible ? JOIN_LABELS[kind] : ''});
     this.refmodFramesInput.checked = !!box.flf_refmods;
     this.refmodSection.set(!!box.flf_refmods, {disabled: locked});
     this.exactInput.checked = !!box.exact;
-    this.exactInput.disabled = locked;
-    this.framesInput.disabled = locked;
+    this.framesField.hidden = false;
+    this.lengthSettings.set(!!box.exact, {disabled: locked,
+      state: box.exact ? `${box.frames} frames` : `${model.seconds(box.frames)} s on H3’s frame grid`});
     this.framesInput.max = String(model.limits(model.isFresh(this.state, this.selected), this.host.context(),
       model.maxFrames(this.state)).max);
     this.framesInput.value = String(box.frames);
     this.seedInput.setCustomValidity('');
     this.seedInput.value = video.seed ?? '';
-    this.seedInput.disabled = locked;
     this.seedMode.value = box.seed_mode ?? 'fixed';
-    this.seedMode.disabled = locked;
+    const randomSeed = box.seed_mode === 'randomize';
+    this.seedSettings.set(!randomSeed, {disabled: locked, state: randomSeed ? 'Random each render' : String(video.seed ?? 'auto')});
     const memory = video.memory ?? 'off';
     this.memoryDetails.set(memory !== 'off', {disabled: locked,
       state: {off: 'Off', scene: 'Same scene', scene_tail: 'Scene tail (latest)', selected: 'Selected moments', cast: 'Cast'}[memory] ?? memory});
     this.sceneMap.render();
     this.renderBridgeSwitch();
-    this.renderJoinPanel();
+    this.renderFeedback();
     this.leftButton.disabled = locked || this.selected === 0;
     this.rightButton.disabled = locked || this.selected >= this.state.boxes.length - 1;
     this.duplicateButton.disabled = locked;
     this.deleteButton.disabled = locked;
-    this.aiTrigger.disabled = locked;
     this.rollSeedButton.disabled = locked;
+    this.reviseInput.disabled = locked;
+    this.revisePremiseCheckbox.disabled = locked;
+    this.reviseApplyBtn.disabled = locked;
     this.renderChips(connected);
     this.renderVideoSettings();
     this.renderPanelInfo();
@@ -2617,9 +2354,11 @@ export class TimelineEditor {
     const clipOf = (id) => this.state.boxes.findIndex(item => item.id === id) + 1;
     const at = (frame) => `${(frame / model.FPS).toFixed(2)} s`;
 
-    // The draft is the moment being picked: which earlier clip and frame, picked from the main Stage or typed directly.
+    // The draft is the moment being picked: which earlier clip plays, where its playhead is, and what to keep there.
+    let seek = false;
     if (this.memoryDraft?.clip !== box.id || !earlier.some(item => item.id === this.memoryDraft.source)) {
       this.memoryDraft = {clip: box.id, source: earlier.at(-1).id, frame: 0, label: ''};
+      seek = true;
     }
     const draft = this.memoryDraft, source = earlier.find(item => item.id === draft.source);
     draft.last = Math.max(0, source.frames - 1);
@@ -2634,45 +2373,28 @@ export class TimelineEditor {
       this.renderMemory();
     });
 
-    const hasFullVideo = !this.fullLink.hidden;
-    const hasSourceTake = (id) => {
-      const st = this.statusOf({id});
-      return !!(st?.stack?.file || st?.video?.file || st?.video?.filename);
-    };
-    const canPickSource = hasFullVideo || hasSourceTake(draft.source);
-    const pickFromStage = button('Pick frame from Stage',
-      canPickSource
-        ? 'Scrub the main Stage video to choose a frame to remember'
-        : 'Render this earlier clip first to pick a frame from Stage',
-      () => {
-        if (!canPickSource) return;
-        const startFrame = tracks.startFrame(this.state, draft.source);
-        this.memoryEl.dispatchEvent(new CustomEvent('h3c-pick-stage-frame', {
-          bubbles: true,
-          detail: {
-            source: draft.source,
-            startFrame,
-            maxFrame: draft.last,
-            onPick: (pickedFrame) => {
-              const clamped = Math.min(draft.last, Math.max(0, Math.round(pickedFrame)));
-              draft.frame = clamped;
-              if (this.memoryTimeEl) this.memoryTimeEl.value = (clamped / model.FPS).toFixed(2);
-            },
-          },
-        }));
-      });
-    pickFromStage.disabled = !canPickSource;
+    const player = this.memoryPlayer ??= this.createMemoryPlayer();
+    const file = this.statusById.get(draft.source)?.video?.file, url = file ? this.host.viewUrl(file) : '';
+    if (player.dataset.url !== url) {
+      player.dataset.url = url;
+      if (url) player.src = url;
+      else { player.removeAttribute('src'); player.load(); }
+      seek = true;
+    }
+    if (seek && url) player.currentTime = draft.frame / model.FPS;
+    player.hidden = !url;
 
     const time = this.memoryTimeEl = el('input', 'h3ct-number h3ct-moment-time');
     Object.assign(time, {type: 'number', min: '0', max: String(draft.last / model.FPS), step: String(1 / model.FPS),
       value: (draft.frame / model.FPS).toFixed(2)});
     time.setAttribute('aria-label', 'Time in the earlier clip, seconds');
-    time.title = 'Time in the earlier clip (or click Pick frame from Stage)';
+    time.title = url ? 'Follows the video’s playhead; type a time to jump there' : 'Time in the earlier clip';
     time.addEventListener('change', () => {
       const frame = Math.round(Number(time.value) * model.FPS);
       if (!Number.isFinite(frame)) return;
       draft.frame = Math.min(draft.last, Math.max(0, frame));
       time.value = (draft.frame / model.FPS).toFixed(2);
+      if (url) player.currentTime = draft.frame / model.FPS;
     });
 
     const full = memories.length >= MAX_MOMENTS;
@@ -2699,15 +2421,14 @@ export class TimelineEditor {
 
     const capture = el('div', 'h3ct-row');
     capture.append(text, remember);
-    root.append(field('Earlier clip', picker), pickFromStage);
-    if (!canPickSource) {
-      root.append(el('p', 'h3ct-hint', 'Render this earlier clip first to pick a frame from Stage, or type a time below.'));
-    }
-    root.append(field('At', time, el('span', 'h3ct-hint', 's')), capture, el('p', 'h3ct-hint', 'H3 snaps each moment to a 17-frame boundary and reads 5 frames, so it '
+    root.append(field('Earlier clip', picker), player);
+    if (!url) root.append(el('p', 'h3ct-hint', `Render Clip ${clipOf(draft.source)} to watch it here; until then, type the time.`));
+    root.append(field('At', time, el('span', 'h3ct-hint', url ? 's · follows the video' : 's')), capture, el('p', 'h3ct-hint', 'H3 snaps each moment to a 17-frame boundary and reads 5 frames, so it '
       + 'can start slightly before the time you picked.'));
 
     root.append(el('span', 'h3ct-label', `Remembered (${memories.length} of ${MAX_MOMENTS})`));
-    if (!memories.length) root.append(el('p', 'h3ct-hint', 'Nothing yet. Click Pick frame from Stage or type a time, describe what to keep, and press Remember.'));
+    if (!memories.length) root.append(el('p', 'h3ct-hint', 'Nothing yet. Play an earlier clip, stop where it shows '
+      + 'what to keep, describe it and press Remember.'));
     for (const [index, memory] of memories.entries()) {
       const row = el('div', 'h3ct-row h3ct-moment');
       const label = el('input', 'h3ct-select h3ct-moment-text');
@@ -2715,28 +2436,35 @@ export class TimelineEditor {
       label.placeholder = 'What to remember';
       label.setAttribute('aria-label', `What remembered moment ${index + 1} keeps`);
       label.addEventListener('change', () => { memory.label = label.value; this.commit(); });
-      const canShow = hasFullVideo || hasSourceTake(memory.box);
-      const showBtn = button('Show',
-        canShow ? 'Seek the Stage video to this moment' : 'Render this earlier clip first to preview this moment in Stage',
-        () => {
-          if (!canShow) return;
+      row.append(el('span', 'h3ct-moment-at', `Clip ${clipOf(memory.box) || '?'} · ${at(memory.frame)}`), label,
+        button('Show', 'Play the earlier clip from this moment', () => {
           Object.assign(draft, {source: memory.box, frame: memory.frame});
           this.renderMemory();
-          const absFrame = tracks.startFrame(this.state, memory.box) + memory.frame;
-          this.memoryEl.dispatchEvent(new CustomEvent('h3c-seek', {
-            bubbles: true,
-            detail: {frame: absFrame, source: memory.box, localFrame: memory.frame},
-          }));
-        });
-      showBtn.disabled = !canShow;
-      row.append(el('span', 'h3ct-moment-at', `Clip ${clipOf(memory.box) || '?'} · ${at(memory.frame)}`), label,
-        showBtn,
+          if (player.dataset.url) player.currentTime = memory.frame / model.FPS;
+        }),
         button('Remove', 'Forget this moment', () => { box.memories.splice(index, 1); this.commit(); }));
       root.append(row);
     }
     const automatic = sources.filter(item => !memories.includes(item));
     if (automatic.length) root.append(el('p', 'h3ct-hint', `Also remembered at the cut: ${automatic.map(item =>
       `Clip ${clipOf(item.box)} · ${item.whole ? 'Full video' : at(item.frame)} · ${item.label}`).join(' / ')}`));
+  }
+
+  // One player for picking moments, kept across redraws so pressing Remember doesn't reset it. Its playhead drives the
+  // draft moment's time.
+  createMemoryPlayer() {
+    const player = el('video', 'h3ct-moment-player');
+    Object.assign(player, {controls: true, muted: true, preload: 'metadata', playsInline: true});
+    const follow = () => {
+      const draft = this.memoryDraft;
+      if (!draft || !player.dataset.url) return;
+      draft.frame = Math.min(draft.last, Math.max(0, Math.round(player.currentTime * model.FPS)));
+      if (this.memoryTimeEl && document.activeElement !== this.memoryTimeEl) {
+        this.memoryTimeEl.value = (draft.frame / model.FPS).toFixed(2);
+      }
+    };
+    for (const event of ['timeupdate', 'seeked']) player.addEventListener(event, follow);
+    return player;
   }
 
   renderPromptReferences() {
@@ -2842,22 +2570,40 @@ export class TimelineEditor {
     this.previewsEl.append(this.shotSplit(selected),this.savedStills(shots));
     const box = this.video();
     const source = box.prompt;
-    this.structureEl.hidden = false;
-    this.promptMarks.root.hidden = false;
+    const sections = promptSections(source);
+    const structured = !this.rawPrompt;
+    this.sectionsButton.disabled = false;
+    this.sectionsButton.title = 'Edit optional subjects, shots and sound fields';
+    this.sectionsButton.setAttribute('aria-pressed', String(structured));
+    this.rawButton.setAttribute('aria-pressed', String(!structured));
+    this.structureEl.hidden = !structured;
+    this.promptMarks.root.hidden = structured;
     if (this.promptEl.value !== source) this.promptEl.value = source;
     this.activePromptEl = this.promptEl;
     this.promptMarks.render();
+    if (!structured) return;
 
     this.promptForm ??= new PromptFormPanel(this);
-    if (this.promptForm.root.parentNode !== this.structureEl) this.structureEl.append(this.promptForm.root);
+    if(this.promptForm.root.parentNode!==this.structureEl)this.structureEl.append(this.promptForm.root);
     this.promptForm.render();
+  }
+
+  async editStory(edit) {
+    try {
+      if (!this.host.editStory) throw new Error('Connect an H3 Story node.');
+      this.editMessage.textContent = 'Starting revision…';
+      await this.host.editStory(edit);
+      this.editMessage.textContent = 'Revision is running. Progress and Undo are in H3 Story.';
+      this.feedbackButton.disabled = true;
+    } catch (error) {
+      this.editMessage.textContent = error.message;
+    }
   }
 
   renderCastChips() {
     const box = this.box();
     const focused = this.castChipsEl.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     const chips = box ? this.cast.chips(box.id) : [];
-    if (this.castSection) this.castSection.hidden = chips.length === 0;
     // The chips' listeners hold the clip and Cast view they were drawn from; while those are the same, equal markup keeps them.
     const from = [this.state, this.state.bible, this.cast.view, box];
     if (from.every((item, index) => item === this.castChipsFrom?.[index]) && drawsSame(this.castChipsEl, chips)) return;
@@ -2885,7 +2631,7 @@ export class TimelineEditor {
     if(!guide) return;
     const img=el('img');img.src=this.host.viewUrl(guide);img.alt='';img.draggable=false;
     img.style.cssText='height:32px;width:auto;vertical-align:middle;margin-right:6px;border-radius:3px';
-    note.append(img,`The accepted ${kind} still is this clip's ${kind} frame. Change it in the Guides tab.`);
+    note.append(img,`The accepted ${kind} still is this clip's ${kind} frame. Change it in the Shots tab.`);
   }
 
   fillStill(mark,box,target,label,images) {
@@ -3169,8 +2915,7 @@ export class TimelineEditor {
     this.clipActions.setAttribute('aria-label',`Clip ${this.selected+1} actions`);
     const layer = this.pickedLayer(), label = this.pickedLabel();
     const info = this.pickedInfo(this.connectedSets(), context);
-    const inStudio = !!(this.clipActions.closest?.('.h3cx-studio') || this.clipActions.closest?.('.h3cs'));
-    const joinRegion = inStudio ? this.joinPreviewRegion() : null;
+    const joinRegion = this.clipActions.closest?.('.h3cs') ? this.joinPreviewRegion() : null;
     this.playJoinButton.hidden = !joinRegion;
     if (joinRegion) {
       this.playJoinButton.title = `Play ${(joinRegion.end - joinRegion.start).toFixed(1)} s across the join into clip ${this.selected + 1}`;
@@ -3195,15 +2940,13 @@ export class TimelineEditor {
     this.boxRenderButton.title = keptEnding ? `${this.generateTitle}. Clip ${following + 1} continues from this clip, so `
       + 'the ending stays. Ctrl+click (⌘+click on Mac) to make a new ending.' : this.generateTitle;
     setText(this.layerShotsNote, layer ? `Shot images for video ${label} come in a later version; its First and Last `
-      + 'frames are below in this Guides tab.' : '');
+      + 'frames are in Settings.' : '');
     setText(this.layerTakesNote, layer ? `Takes of video ${label} aren’t listed yet: each Generate keeps the one before `
       + 'in the takes folder.' : '');
     this.layerShotsNote.hidden = this.layerTakesNote.hidden = !layer;
     this.clipShotsEl.hidden = this.clipTakesEl.hidden = !!layer;
-    const renderDisabled = this.host.hasVideo?.() === false || this.queuing || blocking.length > 0
+    this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || blocking.length > 0
       || !this.seedInput.validity.valid || this.readOnly.length > 0;
-    this.boxRenderButton.disabled = renderDisabled;
-    this.rebuildButton.disabled = renderDisabled || !!layer;
     const tags = info.tags.map((item) => `${item.tag} = ${item.name}`).join(', ');
     const guides = info.guides.map((item) => ` · ${item.name} guides the ${item.frame} frame`).join('');
     const problems = info.problems.length ? ` · ${info.problems.join(' ')}` : '';
@@ -3231,10 +2974,8 @@ export class TimelineEditor {
     this.checks.render();
     this.bridges.render();
     this.renderBridgeSwitch();
-    this.renderJoinPanel();
     this.takes.render();
     this.syncTakesEmpty();
-    if (this.video()?.memory === 'selected' && !this.memoryEl.contains(document.activeElement)) this.renderMemory();
   }
 
   renderChips(connected) {

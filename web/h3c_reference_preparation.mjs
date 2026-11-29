@@ -1,4 +1,4 @@
-import {icon,iconButton} from './h3c_icons.mjs?v=951ac31ac8a3';
+import {icon,iconButton} from './h3c_icons.mjs?v=cded590ffdc9';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=c02f98fb5ed8';
@@ -233,7 +233,7 @@ export class ReferencePreparationPanel {
   destroy() {this.asked++;}
   async open(keys=[]) {
     this.highlight=new Set(keys);this.root.open=true;await this.refresh();
-    this.root.dispatchEvent(new CustomEvent('h3c-show-page',{bubbles:true,detail:{page:'cast',expand:true}}));
+    this.root.dispatchEvent(new CustomEvent('h3c-show-page',{bubbles:true,detail:{page:'cast'}}));
     this.root.scrollIntoView?.({block:'nearest'});
   }
   async refresh() {

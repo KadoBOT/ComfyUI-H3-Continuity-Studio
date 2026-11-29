@@ -22,40 +22,31 @@ function editor() {
     context: () => 39, connected: () => ({images: [], audios: []}), viewUrl: () => '/view', changed() {}, async queue() {}};
   return new TimelineEditor(host);
 }
+const tabs = (editor) => findAll(editor.structureEl, (node) => node.getAttribute?.('role') === 'tab');
+const shown = (editor) => findAll(editor.structureEl, (node) => node.getAttribute?.('role') === 'tabpanel' && !node.hidden);
 
-const inspectorTabs = (ed) => findAll(ed.panelTabsEl, (node) => node.getAttribute?.('role') === 'tab');
-const shownPanel = (ed) => ['write', 'guides', 'takes', 'continuity'].filter((k) => !ed.tabPanels[k]?.hidden);
-
-test('Clip Inspector exposes flat 4 tabs [Write, Guides, Takes, Continuity] and maps legacy aliases', () => {
+test('prompt sections are tabs that show one section at a time and keep the choice across redraws', () => {
   const timeline = editor();
-  assert.deepEqual(inspectorTabs(timeline).map((tab) => tab.textContent.trim()),
-    ['Write', 'Guides', 'Takes', 'Continuity']);
-  assert.deepEqual(shownPanel(timeline), ['write']);
-
-  timeline.setTab('guides');
-  assert.deepEqual(shownPanel(timeline), ['guides']);
-  timeline.setTab('takes');
-  assert.deepEqual(shownPanel(timeline), ['takes']);
-  timeline.setTab('continuity');
-  assert.deepEqual(shownPanel(timeline), ['continuity']);
-
-  // Legacy aliases map cleanly
-  timeline.setTab('prompt');
-  assert.deepEqual(shownPanel(timeline), ['write']);
-  timeline.setTab('still');
-  assert.deepEqual(shownPanel(timeline), ['guides']);
-  timeline.setTab('box');
-  assert.deepEqual(shownPanel(timeline), ['continuity']);
+  assert.deepEqual(tabs(timeline).map((tab) => tab.getAttribute('title')),
+    ['Subjects & references', 'Summary', 'Reference retention', 'Shots', 'Soundscape', 'Background music']);
+  assert.equal(shown(timeline).length, 1);
+  assert.equal(shown(timeline)[0].getAttribute('aria-label'), 'Subjects & references');
+  tabs(timeline)[1].click();
+  assert.equal(shown(timeline).length, 1);
+  assert.equal(shown(timeline)[0].getAttribute('aria-label'), 'Summary');
+  timeline.renderPrompt();
+  assert.equal(shown(timeline)[0].getAttribute('aria-label'), 'Summary');
+  assert.equal(tabs(timeline)[1].getAttribute('aria-selected'), 'true');
 });
 
-test('Write tab uses passive 2-tier <details> without nested sub-tabs and preserves open state across redraws', () => {
+test('turning a section tab off clears it, marks the tab empty, and on brings the text back', () => {
   const timeline = editor();
-  assert.equal(findAll(timeline.structureEl, (node) => node.getAttribute?.('role') === 'tab').length, 0);
-  const tier1 = findAll(timeline.structureEl, (node) => node.tagName === 'DETAILS' && node.classList?.contains?.('h3pf-structured'))[0];
-  assert.ok(tier1);
-  assert.equal(tier1.open, false);
-  tier1.open = true;
-  timeline.renderPrompt();
-  const tier1After = findAll(timeline.structureEl, (node) => node.tagName === 'DETAILS' && node.classList?.contains?.('h3pf-structured'))[0];
-  assert.equal(tier1After.open, true);
+  tabs(timeline)[1].click();
+  const toggle = () => findAll(shown(timeline)[0], (node) => node.getAttribute?.('role') === 'switch')[0];
+  toggle().click();
+  assert.doesNotMatch(JSON.parse(timeline.host.text).boxes[0].prompt, /She climbs the deck/);
+  assert.equal(tabs(timeline)[1].classList.contains('empty'), true);
+  assert.equal(shown(timeline)[0].getAttribute('aria-label'), 'Summary');
+  toggle().click();
+  assert.match(JSON.parse(timeline.host.text).boxes[0].prompt, /She climbs the deck/);
 });

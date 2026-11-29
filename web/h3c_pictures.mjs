@@ -1,9 +1,9 @@
 // Studio pictures: files uploaded into the Timeline itself, in slots numbered after the node's 16 wired inputs,
 // with no last slot. Every picture list shows them through the host's connected(), and the node loads them with
 // ComfyUI's Load Image.
-import * as model from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
+import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
 import { referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { decorateIcon } from './h3c_icons.mjs?v=951ac31ac8a3';
+import { decorateIcon } from './h3c_icons.mjs?v=cded590ffdc9';
 
 const FIRST_SLOT = 17;
 const STYLE_ID = 'h3cq-style';
@@ -226,7 +226,7 @@ export class PicturesPanel {
     const actions = el('div', 'h3ct-row');
     actions.append(add, this.input);
     const hint = el('p', this.problem ? 'h3ct-hint problem' : 'h3ct-hint',
-      this.note || 'Pictures saved in the Timeline work like connected ones, in any clip.');
+      this.note || 'Pictures saved in the Timeline work like connected ones, in any box.');
     hint.setAttribute('role', 'status');
     this.root.append(actions, hint);
     const refs = new Map(this.editor.host.connected().images.map((ref) => [ref.name, ref]));

@@ -17,7 +17,6 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const timelineSrc = fs.readFileSync(path.join(root, 'web/h3c_timeline.js'), 'utf8');
 const storyShimSrc = fs.readFileSync(path.join(root, 'web/h3c_story.js'), 'utf8');
 const studioSrc = fs.readFileSync(path.join(root, 'web/h3c_studio.mjs'), 'utf8');
-const themeSrc = fs.readFileSync(path.join(root, 'web/h3c_magnetic_theme.mjs'), 'utf8');
 
 test('exportedVideo preserves status.partial_video.clock instead of hardcoding null', () => {
   const clock = [[0, 107, 0, 1], [107, 107, 107, 1]];
@@ -348,8 +347,8 @@ test('TimelineHost, Studio, and theme wire sequence-matched sync, visible banner
   assert.match(timelineSrc, /syncNotifier\.flushDeferred\(\)/);
   assert.match(timelineSrc, /showSyncedNote\(loaded\.project\)/);
   assert.match(timelineSrc, /syncNotifier\.destroy\(\)/);
-  assert.match(studioSrc, /h3m-sync-notice/);
+  assert.match(studioSrc, /h3cx-sync-notice/);
   assert.match(studioSrc, /showSyncNotice\(/);
   assert.match(studioSrc, /hideSyncNotice\(/);
-  assert.match(themeSrc, /\.h3m-sync-notice\b/);
+  assert.match(studioSrc, /\.h3cx-sync-notice\b/);
 });

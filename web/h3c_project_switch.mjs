@@ -32,7 +32,6 @@ export function resetEditorForProject(editor) {
   }
   editor.selected = 0;
   editor.selectedShot = 1;
-  editor.selectedSeamIndex = null;
   editor.picked = null;
   editor.lastGoodStatus = null;
   editor.followNote = '';

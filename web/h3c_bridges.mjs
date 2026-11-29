@@ -3,10 +3,8 @@
 // so the video keeps its length and recordings stay in place. Plain DOM without ComfyUI imports; the editor's host
 // queues the run, and Play asks the Studio to show a take or candidate. Every region, protection and choice comes from
 // the Timeline's status.
-import * as model from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
-import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
-import {createComboField} from './h3c_combo_field.mjs?v=d97c2ea8834d';
-import {JOIN_BRIDGE_CUE} from './h3c_presets.mjs?v=66b78c1439bb';
+import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
+import {decorateIcon} from './h3c_icons.mjs?v=cded590ffdc9';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
@@ -241,22 +239,19 @@ export class BridgePanel {
     this.noteEl = el('div', 'h3ct-hint h3cb-note', EXPERIMENTAL);
     this.replaceRoot = el('div', 'h3cb-prompt');
     this.replaceRoot.append(this.allowedEl, this.regionEl, this.protectedEl, this.protectForm, review, this.candidatesEl, this.noteEl);
-    this.promptCombo = createComboField({
-      value: '',
-      placeholder: 'How the shot moves from the box before into this one',
-      options: JOIN_BRIDGE_CUE,
-      ariaLabel: 'Bridge prompt',
-      onChange: (text) => {
-        const bridge = model.bridgeOf(this.editor.state, this.editor.selected);
-        if (!bridge) return;
-        bridge.prompt = text;
-        this.editor.typed?.();
-      },
-    });
-    this.promptEl = this.promptCombo.input;
+    this.promptEl = el('textarea', 'h3ct-text');
+    this.promptEl.rows = 3;
+    this.promptEl.setAttribute('aria-label', 'Bridge prompt');
+    this.promptEl.placeholder = 'How the shot moves from the box before into this one';
     this.promptEl.title = 'Sent after the shared prompt, with no pictures or sounds: a mention reads as the described subject or sound';
+    this.promptEl.addEventListener('input', () => {
+      const bridge = model.bridgeOf(this.editor.state, this.editor.selected);
+      if (!bridge) return;
+      bridge.prompt = this.promptEl.value;
+      this.editor.typed();
+    });
     const prompt = el('div', 'h3cb-prompt');
-    prompt.append(el('span', 'h3ct-label', 'Bridge prompt'), this.promptCombo.root);
+    prompt.append(el('span', 'h3ct-label', 'Bridge prompt'), this.promptEl);
     this.stateEl = el('div', 'h3cb-state');
     this.stateEl.setAttribute('role', 'status');
     this.panel = el('div', 'h3cb-root');
@@ -477,8 +472,7 @@ export class BridgePanel {
     this.suggestButton.hidden = !replacing;
     this.replaceRoot.hidden = !replacing || item?.status === 'unavailable';
     this.seedInput.value = bridge.seed ?? '';
-    this.promptCombo.setDisabled(!!editor.readOnly?.length);
-    if (this.promptCombo.value !== (bridge.prompt ?? '')) this.promptCombo.setValue(bridge.prompt ?? '');
+    if (this.promptEl.value !== (bridge.prompt ?? '')) this.promptEl.value = bridge.prompt ?? '';
     this.stateEl.textContent = line.text;
     this.stateEl.classList.toggle('problem', line.problem);
     this.panel.classList.toggle('problem', line.problem);
@@ -499,9 +493,5 @@ export class BridgePanel {
     this.playButton.hidden = replacing;
     this.playButton.disabled = !take;
     this.playButton.title = take ? 'Play the bridge’s take in the player' : 'The bridge has no take yet';
-  }
-
-  destroy() {
-    this.promptCombo.destroy();
   }
 }
