@@ -229,9 +229,9 @@ export async function syncExternalProjectUpdate(host, {
   }
   const store = host.projectStore;
   const pid = store?.projectId;
-  if (!pid) return {status: 'skipped'};
+  if (!pid || store._inFlightSave) return {status: 'skipped'};
   const gen = store._bindGen;
-  const stillBound = () => !host.removed && !host.project && store.projectId === pid && store._bindGen === gen;
+  const stillBound = () => !host.removed && !host.project && store.projectId === pid && store._bindGen === gen && !store._inFlightSave;
 
   if (!forceLoad) {
     let check;
@@ -279,6 +279,7 @@ export async function syncExternalProjectUpdate(host, {
     isDirty()
     || host.editor?.hasPendingTyping
     || host.editor?.typingTimer != null
+    || host.editor?.cast?.drafts?.size > 0
     || store._pendingPayload
     || store._inFlightSave
     || store._queuedPayload,

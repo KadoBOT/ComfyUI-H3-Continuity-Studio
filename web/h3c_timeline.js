@@ -6,15 +6,15 @@ import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=e2ad793333f0';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf59b061cf58';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate } from './h3c_project_switch.mjs?v=7ec49429b5ed';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate } from './h3c_project_switch.mjs?v=d2e00fa0a421';
 import { StoryClient } from './h3c_story_client.mjs?v=e1b2cd0a5ff3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=97931f66f3fe';
+import { studio } from './h3c_studio.mjs?v=3983e5db8531';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a62915614ca';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=31ac2839d263';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=892fed8c11c3';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=a18bca991459';
 import { pictureRefs } from './h3c_pictures.mjs?v=15ca840bbf11';
@@ -512,7 +512,14 @@ export class TimelineHost {
       dirty
       || this.editor?.hasPendingTyping
       || this.editor?.typingTimer != null
+      || this.editor?.cast?.drafts?.size > 0
       || isMidSave(),
+    );
+
+    const hasPersistedProject = () => Boolean(
+      this.projectStore.lastLoaded
+      || typeof this.projectStore.revision === 'number'
+      || this.projectStore.diskSig,
     );
 
     const setStatusLabel = (status) => {
@@ -553,7 +560,7 @@ export class TimelineHost {
     loadBtn.type = 'button';
     loadBtn.textContent = 'Load from workflow';
     loadBtn.onclick = () => {
-      this.editor?.cancelPendingTyping?.();
+      this.editor?.flushTyping?.();
       mismatchProject = null;
       choices.hidden = true;
       const shown = studio();
@@ -634,9 +641,9 @@ export class TimelineHost {
     };
 
     const runExternalSync = async ({forceLoad = false} = {}) => {
-      if (this.removed || this.project || this.projectLoading) return {status: 'skipped'};
+      if (this.removed || this.project || this.projectLoading || this.projectStore._inFlightSave) return {status: 'skipped'};
       await ready;
-      if (this.removed || this.project || this.projectLoading) return {status: 'skipped'};
+      if (this.removed || this.project || this.projectLoading || this.projectStore._inFlightSave) return {status: 'skipped'};
       return syncExternalProjectUpdate(this, {
         forceLoad,
         isDirty: () => isLocallyDirty(),
@@ -700,7 +707,7 @@ export class TimelineHost {
       pollTimer = setTimeout(async () => {
         pollTimer = null;
         if (this.removed || this.project || document.hidden) return;
-        if (!isMidSave() && !this.projectLoading) {
+        if (!isMidSave() && !this.projectLoading && hasPersistedProject()) {
           await syncExternalUpdate({forceLoad: false}).catch(() => {});
         }
         schedulePoll();
@@ -744,7 +751,9 @@ export class TimelineHost {
     };
     const onWindowFocus = () => {
       if (this.removed || this.project || document.hidden) return;
-      syncExternalUpdate({forceLoad: false}).catch(() => {});
+      if (!this.projectStore._inFlightSave && hasPersistedProject()) {
+        syncExternalUpdate({forceLoad: false}).catch(() => {});
+      }
       schedulePoll();
     };
     const onVisibilityChange = () => {
@@ -752,7 +761,9 @@ export class TimelineHost {
       if (document.hidden) {
         clearPoll();
       } else {
-        syncExternalUpdate({forceLoad: false}).catch(() => {});
+        if (!this.projectStore._inFlightSave && hasPersistedProject()) {
+          syncExternalUpdate({forceLoad: false}).catch(() => {});
+        }
         schedulePoll();
       }
     };
@@ -1181,7 +1192,7 @@ export class TimelineHost {
     shown.cover ??= coverCanvas;
     shown.open(this, page, options);
     this.saved?.syncConflictBanner?.();
-    if (!this.project) this.saved?.syncExternalUpdate?.({forceLoad: false}).catch?.(() => {});
+    if (!this.project && !this.projectStore._inFlightSave) this.saved?.syncExternalUpdate?.({forceLoad: false}).catch?.(() => {});
     this.editor.frameImages.refreshControls();
   }
 

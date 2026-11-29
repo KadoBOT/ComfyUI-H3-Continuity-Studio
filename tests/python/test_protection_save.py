@@ -120,6 +120,7 @@ class ProtectionSaveTest(unittest.TestCase):
 
     def test_save_segment_notifies_after_manifest_write_on_all_four_paths(self):
         import sys
+        import threading
         import types
 
         temp = tempfile.TemporaryDirectory()
@@ -128,12 +129,26 @@ class ProtectionSaveTest(unittest.TestCase):
         video_tensor, audio_tensor = latent['samples'].tensors
         emitted = []
 
+        def lock_is_free(lock):
+            result = {}
+
+            def probe():
+                acquired = lock.acquire(blocking=False)
+                result["free"] = acquired
+                if acquired:
+                    lock.release()
+
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(timeout=5)
+            return result.get("free", False)
+
         class FakePromptServer:
             class _Inst:
                 @staticmethod
                 def send_sync(event, payload, sid=None):
                     manifest_exists = store.load_manifest(temp.name) is not None
-                    emitted.append((event, payload, sid, manifest_exists))
+                    emitted.append((event, payload, sid, manifest_exists, lock_is_free(nodes.SEQUENCE_LOCK)))
 
             instance = _Inst()
 
@@ -173,11 +188,12 @@ class ProtectionSaveTest(unittest.TestCase):
             )
 
         self.assertEqual(len(emitted), 4)
-        for event, payload, sid, manifest_exists in emitted:
+        for event, payload, sid, manifest_exists, seq_lock_free in emitted:
             self.assertEqual(event, "h3c-full-video")
             self.assertEqual(payload, {"name": "seq_notify"})
             self.assertIsNone(sid)
             self.assertTrue(manifest_exists)
+            self.assertTrue(seq_lock_free, "_notify must run outside SEQUENCE_LOCK")
 
 
 

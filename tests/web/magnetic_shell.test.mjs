@@ -1513,6 +1513,80 @@ test('Live external sync auto-applies clean WS & disk_sig updates preserving cli
   assert.equal(conflictChoice, 'external');
 
   editor.cancelPendingTyping();
+
+  // 6. Uncommitted typing in StoryDrawer inputs, editor.beatInput, and cast.drafts guards against auto-apply
+  conflictProj = null;
+  dirty = false;
+  studio.hideConflictBanner();
+
+  // 6a. StoryDrawer titleInput 'input' marks pending typing immediately
+  studio.storyDrawer.titleInput.value = 'Unsaved drawer title';
+  studio.storyDrawer.titleInput.fire('input');
+  assert.equal(editor.hasPendingTyping, true, 'StoryDrawer title input marks hasPendingTyping');
+  const titleGuardRes = await syncExternalProjectUpdate(host, {
+    forceLoad: true,
+    isDirty: () => dirty,
+    hasConflict: () => Boolean(conflictProj),
+    onConflict: (p) => { conflictProj = p; },
+  });
+  assert.equal(titleGuardRes.status, 'conflict', 'external sync must not overwrite uncommitted StoryDrawer title');
+  assert.equal(editor.state.story.title, 'Unsaved drawer title');
+  editor.cancelPendingTyping();
+  conflictProj = null;
+
+  // 6b. StoryDrawer outline beatInput 'input' marks pending typing immediately
+  const outlineBeats = findAll(studio.storyDrawer.outlineList, (n) => n.tagName === 'TEXTAREA');
+  assert.ok(outlineBeats.length >= 1, 'StoryDrawer renders outline beat textareas');
+  outlineBeats[0].value = 'Unsaved outline beat';
+  outlineBeats[0].fire('input');
+  assert.equal(editor.hasPendingTyping, true, 'StoryDrawer outline beat input marks hasPendingTyping');
+  const beatGuardRes = await syncExternalProjectUpdate(host, {
+    forceLoad: true,
+    isDirty: () => dirty,
+    hasConflict: () => Boolean(conflictProj),
+    onConflict: (p) => { conflictProj = p; },
+  });
+  assert.equal(beatGuardRes.status, 'conflict', 'external sync must not overwrite uncommitted outline beat');
+  assert.equal(editor.state.boxes[0].beat, 'Unsaved outline beat');
+  editor.cancelPendingTyping();
+  conflictProj = null;
+
+  // 6c. TimelineEditor beatInput 'input' marks pending typing immediately
+  editor.beatInput.value = 'Unsaved inspector beat';
+  editor.beatInput.fire('input');
+  assert.equal(editor.hasPendingTyping, true, 'TimelineEditor beatInput input marks hasPendingTyping');
+  editor.cancelPendingTyping();
+
+  // 6d. Cast drafts guard against auto-apply
+  editor.cast.drafts.set('e1', {name: 'Draft character'});
+  assert.equal(editor.hasPendingTyping, true, 'cast.drafts marks hasPendingTyping');
+  const castGuardRes = await syncExternalProjectUpdate(host, {
+    forceLoad: true,
+    isDirty: () => dirty,
+    hasConflict: () => Boolean(conflictProj),
+    onConflict: (p) => { conflictProj = p; },
+  });
+  assert.equal(castGuardRes.status, 'conflict', 'external sync must not overwrite uncommitted cast drafts');
+  editor.cast.drafts.clear();
+  conflictProj = null;
+
+  // 7. In-flight self-save skips external sync (prevents false conflict race)
+  store._inFlightSave = true;
+  const inFlightRes = await syncExternalProjectUpdate(host, {
+    forceLoad: false,
+    isDirty: () => true,
+    hasConflict: () => false,
+    onConflict: () => { throw new Error('must not fire false conflict during in-flight save'); },
+  });
+  assert.equal(inFlightRes.status, 'skipped');
+  store._inFlightSave = false;
+
+  // 8. refreshCheckpoints() fetches with {bind: false} so store.revision/diskSig stay at local base (3)
+  assert.equal(store.revision, 3);
+  await studio.refreshCheckpoints();
+  assert.equal(store.revision, 3, 'refreshCheckpoints must not silently advance store.revision');
+  assert.equal(store.diskSig, 'sig_direct_disk_edit', 'refreshCheckpoints must not silently advance store.diskSig');
+
   studio.close();
   host.editor.destroy();
 });

@@ -674,15 +674,36 @@ class ProjectStoreTest(unittest.TestCase):
 
     def test_save_and_restore_emit_ws_event_with_client_id(self):
         import sys
+        import threading
         import types
 
         emitted = []
+
+        def lock_is_free(lock):
+            result = {}
+
+            def probe():
+                acquired = lock.acquire(blocking=False)
+                result["free"] = acquired
+                if acquired:
+                    lock.release()
+
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(timeout=5)
+            return result.get("free", False)
 
         class FakePromptServer:
             class _Inst:
                 @staticmethod
                 def send_sync(event, payload, sid=None):
-                    emitted.append((event, payload, sid))
+                    emitted.append((
+                        event,
+                        payload,
+                        sid,
+                        lock_is_free(project_store.LOCK),
+                        lock_is_free(nodes.SEQUENCE_LOCK),
+                    ))
 
             instance = _Inst()
 
@@ -751,6 +772,9 @@ class ProjectStoreTest(unittest.TestCase):
                 "sequence": "seq_ws",
                 "client_id": "tab-gamma",
             })
+            for _, _, _, store_lock_free, seq_lock_free in emitted:
+                self.assertTrue(store_lock_free, "_notify_project_updated must run outside project_store.LOCK")
+                self.assertTrue(seq_lock_free, "_notify_project_updated must run outside nodes.SEQUENCE_LOCK")
 
     def test_meta_endpoint_detects_direct_disk_edit_without_revision_bump(self):
         class FakeRequest:

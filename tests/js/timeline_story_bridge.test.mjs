@@ -89,6 +89,10 @@ test('timeline live-sync wires WS push, focus/visibility/openStudio, visibility-
   assert.match(timelineSrc, /Keep external changes/);
   assert.match(timelineSrc, /Keep my local edits/);
   assert.match(timelineSrc, /Synced external update/);
+  assert.match(timelineSrc, /loadBtn\.onclick\s*=\s*\(\)\s*=>\s*\{[\s\S]*?flushTyping\?\.\(\)/);
+  assert.match(timelineSrc, /hasPersistedProject\s*=\s*\(\)\s*=>/);
+  assert.match(timelineSrc, /projectStore\._inFlightSave/);
+  assert.match(studioSrc, /loadProject\(expectedPid,\s*\{bind:\s*false\}\)/);
 });
 
 test('timeline refreshes on all RUN_ENDS and uses bounded retry backoff on transient status failures', () => {

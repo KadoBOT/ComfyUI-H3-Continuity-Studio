@@ -262,6 +262,7 @@ def save_current(
     story_settings=None,
     expected_revision=None,
     client_id: str = "",
+    _notify: bool = True,
 ) -> dict:
     """Atomically overwrite h3c_projects/<project_id>/current.json; returns {id, revision, updated, disk_sig, conflict?}."""
     pid = _validate_id(project_id, "project_id")
@@ -311,7 +312,8 @@ def save_current(
         write_json(target, record)
         disk_sig = _disk_sig(target)
 
-    _notify_project_updated(pid, revision=revision, sequence=seq, client_id=clean_client_id)
+    if _notify:
+        _notify_project_updated(pid, revision=revision, sequence=seq, client_id=clean_client_id)
     return {"id": pid, "revision": revision, "updated": updated, "disk_sig": disk_sig}
 
 
@@ -657,13 +659,22 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
             timeline=cp.get("timeline") or {},
             story_settings=story_settings,
             client_id=client_id,
+            _notify=False,
         )
         updated_project = load_current(pid)
-        return {
+        result = {
             "project": updated_project,
             "safety_checkpoint": safety_checkpoint,
             "checkpoints": list_checkpoints(pid),
         }
+
+    _notify_project_updated(
+        pid,
+        revision=updated_project["revision"],
+        sequence=seq,
+        client_id=client_id,
+    )
+    return result
 
 
 def delete_checkpoint(project_id, checkpoint_id) -> dict:

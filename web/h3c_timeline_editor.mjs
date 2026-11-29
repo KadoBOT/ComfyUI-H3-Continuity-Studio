@@ -565,14 +565,25 @@ export class TimelineEditor {
     this.beatInput.rows = 2;
     this.beatInput.setAttribute('aria-label', 'Clip beat');
     this.beatInput.placeholder = '1-line story beat for what happens in this clip…';
-    this.beatInput.addEventListener('change', () => {
+    this.beatInput.addEventListener('input', () => {
       const box = this.box();
       if (!box) return;
       const next = this.beatInput.value;
       if ((box.beat ?? '') === next) return;
       box.beat = next;
       model.markDownstreamOutdated(this.state, box.id);
-      this.commit(false);
+      this.typed();
+    });
+    this.beatInput.addEventListener('change', () => {
+      const box = this.box();
+      if (!box) return;
+      const next = this.beatInput.value;
+      const changed = (box.beat ?? '') !== next;
+      if (changed) {
+        box.beat = next;
+        model.markDownstreamOutdated(this.state, box.id);
+      }
+      if (changed || this.typingTimer != null) this.commit(false);
     });
     const beatHead = el('div', 'h3ct-beat-head');
     beatHead.append(el('span', 'h3ct-label', 'Beat (Story)'), this.beatOutdatedBadge, this.aiMenuEl);
@@ -1331,7 +1342,9 @@ export class TimelineEditor {
   }
 
   get hasPendingTyping() {
-    return this.typingTimer != null || Boolean(this.promptForm?.hasDrafts?.());
+    return this.typingTimer != null
+      || Boolean(this.promptForm?.hasDrafts?.())
+      || Boolean(this.cast?.drafts?.size > 0);
   }
 
   cancelPendingTyping() {

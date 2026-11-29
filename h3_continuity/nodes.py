@@ -432,7 +432,6 @@ class H3C_SaveSegment(io.ComfyNode):
                 bridges.keep(folder, manifest, keys, now)
             if not segment.regeneration:
                 store.write_manifest(folder, manifest)
-            _notify(sequence.name)
             spliced = bridges.spliced(folder, manifest, keys) if keys else []
 
             new = store.played_frames(entry)
@@ -451,7 +450,8 @@ class H3C_SaveSegment(io.ComfyNode):
                                                  background=segment.timeline is not None, restack=segment.restack))
             if notes:
                 info += " " + " ".join(notes)
-            return io.NodeOutput(info, ui=ui.PreviewText(info))
+        _notify(sequence.name)
+        return io.NodeOutput(info, ui=ui.PreviewText(info))
 
     @classmethod
     def save_bridge(cls, segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate, description,
@@ -487,7 +487,6 @@ class H3C_SaveSegment(io.ComfyNode):
             manifest.setdefault("bridges", []).append(entry)
             bridges.keep(folder, manifest, keys, now)
             store.write_manifest(folder, manifest)
-            _notify(sequence.name)
 
             played = entry["played"]
             info = (f"Saved the bridge before box {sequence.index} of '{sequence.name}': {played} new frames "
@@ -504,7 +503,8 @@ class H3C_SaveSegment(io.ComfyNode):
                                                  restack=segment.restack))
             if notes:
                 info += " " + " ".join(notes)
-            return io.NodeOutput(info, ui=ui.PreviewText(info))
+        _notify(sequence.name)
+        return io.NodeOutput(info, ui=ui.PreviewText(info))
 
 
     @classmethod
@@ -543,7 +543,6 @@ class H3C_SaveSegment(io.ComfyNode):
             manifest.setdefault("layers", []).append(entry)
             layers.keep(folder, manifest, set(record.get("layer_ids", [record["layer"]])), now)
             store.write_manifest(folder, manifest)
-            _notify(sequence.name)
 
             played = store.played_frames(entry)
             info = (f"Saved video {record['layer']} of clip {sequence.index} of '{sequence.name}': {played} frames "
@@ -560,7 +559,8 @@ class H3C_SaveSegment(io.ComfyNode):
                                                   restack=segment.restack))
             if notes:
                 info += " " + " ".join(notes)
-            return io.NodeOutput(info, ui=ui.PreviewText(info))
+        _notify(sequence.name)
+        return io.NodeOutput(info, ui=ui.PreviewText(info))
 
     @classmethod
     def save_replacement(cls, segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate,
@@ -608,7 +608,6 @@ class H3C_SaveSegment(io.ComfyNode):
                     notes.append(note)
             replacement_candidates.add(manifest, entry)
             store.write_manifest(folder, manifest)
-            _notify(sequence.name)
             info = (f"Saved replacement candidate {candidate} before box {sequence.index} of '{sequence.name}': "
                     f"{entry['played']} frames ({timing.seconds(entry['played']):.2f} s) in place of the same number. "
                     "Select it in the Studio to play it in the full video.")
@@ -616,7 +615,8 @@ class H3C_SaveSegment(io.ComfyNode):
                 info += " No images were connected, so it has no video to review or play."
             if notes:
                 info += " " + " ".join(notes)
-            return io.NodeOutput(info, ui=ui.PreviewText(info))
+        _notify(sequence.name)
+        return io.NodeOutput(info, ui=ui.PreviewText(info))
 
 
 def guide_frame(frames, entry):

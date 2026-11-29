@@ -95,18 +95,21 @@ export class StoryDrawer {
     // Brief fields (Premise & Rules are pure free-text; Story format uses ComboField)
     this.titleInput = Object.assign(el('input'), {type: 'text', placeholder: 'Untitled story'});
     this.titleInput.setAttribute('aria-label', 'Story title');
+    this.titleInput.addEventListener('input', () => this._typeStory('title', this.titleInput.value));
     this.titleInput.addEventListener('change', () => this._updateStory('title', this.titleInput.value));
 
     this.premiseInput = el('textarea');
     this.premiseInput.rows = 3;
     this.premiseInput.placeholder = 'What is the story about? Characters, setting, conflict…';
     this.premiseInput.setAttribute('aria-label', 'Story premise');
+    this.premiseInput.addEventListener('input', () => this._typeStory('premise', this.premiseInput.value));
     this.premiseInput.addEventListener('change', () => this._updateStory('premise', this.premiseInput.value));
 
     this.rulesInput = el('textarea');
     this.rulesInput.rows = 2;
     this.rulesInput.placeholder = 'Optional style direction, pacing or continuity rules…';
     this.rulesInput.setAttribute('aria-label', 'Story rules');
+    this.rulesInput.addEventListener('input', () => this._typeStory('rules', this.rulesInput.value));
     this.rulesInput.addEventListener('change', () => this._updateStory('rules', this.rulesInput.value));
 
     this.formatCombo = createComboField({
@@ -182,6 +185,7 @@ export class StoryDrawer {
     this.notesInput.rows = 3;
     this.notesInput.placeholder = 'Continuity notes carried across clips…';
     this.notesInput.setAttribute('aria-label', 'Continuity notes');
+    this.notesInput.addEventListener('input', () => this._typeStory('continuity_notes', this.notesInput.value));
     this.notesInput.addEventListener('change', () => this._updateStory('continuity_notes', this.notesInput.value));
     this.checkBtn = btn('Check rendered clips', 'Run vision continuity check on rendered clips', () => this._runCheck());
 
@@ -309,7 +313,7 @@ export class StoryDrawer {
   }
 
   _typeStory(key, value) {
-    const state = this._state;
+    const state = this._ctx?.editor?.state ?? this._state;
     if (!state) return;
     state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
     state.story[key] = value;
@@ -317,7 +321,7 @@ export class StoryDrawer {
   }
 
   _updateStory(key, value) {
-    const state = this._state;
+    const state = this._ctx?.editor?.state ?? this._state;
     if (!state) return;
     state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
     state.story[key] = value;
@@ -614,18 +618,36 @@ export class StoryDrawer {
       controls.append(upBtn, downBtn, addAfterBtn, expandBtn, delBtn);
       head.append(controls);
 
+      const boxId = box.id;
       const beatInput = el('textarea', 'h3ct-text');
       beatInput.rows = 2;
       beatInput.placeholder = `Beat for clip ${index + 1}…`;
       beatInput.setAttribute('aria-label', `Outline beat for clip ${index + 1}`);
       beatInput.value = box.beat ?? '';
-      beatInput.addEventListener('change', () => {
+      beatInput.addEventListener('input', () => {
+        const liveState = this._ctx?.editor?.state ?? this._state;
+        const liveBox = liveState?.boxes?.find((b) => b.id === boxId);
+        if (!liveBox) return;
         const next = beatInput.value;
-        if ((box.beat ?? '') === next) return;
-        box.beat = next;
-        model.markDownstreamOutdated(state, box.id);
-        ctx.commit?.(false);
-        this.render(this._state, this._ctx);
+        if ((liveBox.beat ?? '') === next) return;
+        liveBox.beat = next;
+        model.markDownstreamOutdated(liveState, boxId);
+        this._ctx?.editor?.typed?.();
+      });
+      beatInput.addEventListener('change', () => {
+        const liveState = this._ctx?.editor?.state ?? this._state;
+        const liveBox = liveState?.boxes?.find((b) => b.id === boxId);
+        if (!liveBox) return;
+        const next = beatInput.value;
+        const changed = (liveBox.beat ?? '') !== next;
+        if (changed) {
+          liveBox.beat = next;
+          model.markDownstreamOutdated(liveState, boxId);
+        }
+        if (changed || this._ctx?.editor?.typingTimer != null) {
+          this._ctx?.commit?.(false);
+          this.render(this._ctx?.editor?.state ?? this._state, this._ctx);
+        }
       });
 
       row.append(head, beatInput);
