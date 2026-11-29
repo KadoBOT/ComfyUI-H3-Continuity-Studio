@@ -15,8 +15,10 @@ enable_comfy_cpu()
 import folder_paths  # noqa: E402
 from h3_continuity import (  # noqa: E402
     llm,
+    nodes,
     project_store,
     routes,
+    store,
     story_backend,
     story_templates,
     story_writer,
@@ -536,6 +538,144 @@ class StoryWriterTest(unittest.TestCase):
                 self.assertEqual(cview["state"], "cancelled")
 
         asyncio.run(scenario())
+
+    def test_real_manifest_protects_rendered_clips_on_ripple_route_and_attaches_previous_last_frame(self):
+        from PIL import Image
+
+        seq_name = "demo_seq"
+        seq_dir = Path(store.sequence_dir(nodes.sequences_root(), seq_name))
+        seq_dir.mkdir(parents=True, exist_ok=True)
+        last_png = seq_dir / "seg_0001_last.png"
+        Image.new("RGB", (8, 8), (30, 60, 90)).save(last_png, format="PNG")
+        store.write_manifest(
+            str(seq_dir),
+            {
+                "version": 1,
+                "name": seq_name,
+                "segments": [
+                    {"index": 1, "stem": "seg_0001", "timeline": {"box": "c1"}},
+                    {"index": 2, "stem": "seg_0002", "timeline": {"box": "c2"}},
+                ],
+                "takes": [],
+            },
+        )
+
+        tl = _base_timeline([
+            {"id": "c1", "frames": 107, "prompt": "Clip 1 prompt", "seed": 1, "cut": False,
+             "first": "", "last": "", "beat": "Beat 1", "ending_summary": "End 1"},
+            {"id": "c2", "frames": 102, "prompt": "Rendered clip 2 prompt", "seed": 2, "cut": False,
+             "first": "", "last": "", "beat": "Beat 2", "ending_summary": "End 2",
+             "prompt_origin": "ai", "story_outdated": True},
+            {"id": "c3", "frames": 102, "prompt": "Old clip 3 prompt", "seed": 3, "cut": False,
+             "first": "", "last": "", "beat": "Beat 3", "ending_summary": "",
+             "prompt_origin": "ai", "story_outdated": True},
+        ])
+        project_store.save_current("proj_manifest", title="Manifest Test", sequence=seq_name, timeline=tl)
+
+        # 1. expand_clip on c2 with sequence="demo_seq" attaches seg_0001_last.png from c1
+        seen_images = []
+
+        async def fake_expand(system, user, images=(), **kwargs):
+            seen_images.append(list(images))
+            return json.dumps({
+                "prompt": "Clip 2 expanded with visual continuity.",
+                "ending_summary": "End 2 updated.",
+                "cast": [],
+                "place": "",
+                "sound_note": "",
+            })
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_expand):
+            asyncio.run(story_writer.expand_clip(tl, "c2", backend_ctx={"sequence": seq_name}, force=True))
+
+        self.assertEqual(len(seen_images), 1)
+        self.assertTrue(
+            any(img.get("path") == str(last_png) for img in seen_images[0]),
+            f"Expected seg_0001_last.png in images, got {seen_images[0]!r}",
+        )
+
+        # 2. POST /h3c/story/ripple with project_id (NO explicit rendered_ids) protects c2 via manifest.json
+        async def ripple_scenario():
+            async def fake_ripple(system, user, images=(), **kwargs):
+                return json.dumps({
+                    "prompt": "Updated clip 3 prompt.",
+                    "ending_summary": "End 3 updated.",
+                    "cast": [],
+                    "place": "",
+                    "sound_note": "",
+                })
+
+            with mock.patch.object(story_backend, "generate_text", side_effect=fake_ripple):
+                resp = await routes.story_ripple(_FakeRequest({
+                    "project_id": "proj_manifest",
+                    "from_box_id": "c1",
+                }))
+                started = json.loads(resp.text)
+                self.assertTrue(started["ok"])
+                for _ in range(50):
+                    view = json.loads((await routes.story_job_view(_FakeRequest(query={"id": started["job"]}))).text)
+                    if view["state"] != "running":
+                        break
+                    await asyncio.sleep(0.01)
+
+            self.assertEqual(view["state"], "done")
+            result = view["result"]
+            self.assertEqual(result["updated"], ["c3"])
+            self.assertEqual(len(result["skipped"]), 1)
+            self.assertEqual(result["skipped"][0]["box_id"], "c2")
+            self.assertEqual(result["skipped"][0]["reason"], "rendered")
+            boxes_by_id = {b["id"]: b for b in result["timeline"]["boxes"]}
+            self.assertEqual(boxes_by_id["c2"]["prompt"], "Rendered clip 2 prompt")
+            self.assertEqual(boxes_by_id["c3"]["prompt"], "Updated clip 3 prompt.")
+
+        asyncio.run(ripple_scenario())
+
+    def test_expand_clears_stale_cast_when_rewritten_without_subject_definitions(self):
+        tl = _base_timeline(
+            [{
+                "id": "b1",
+                "frames": 107,
+                "prompt": "subject_definitions:\n<Subject 1> is Elena (@image1).\n\nOld prompt.",
+                "seed": 1,
+                "cut": False,
+                "first": "",
+                "last": "",
+                "beat": "Empty hallway in moonlight.",
+                "cast": {"<Subject 1>": "e1"},
+                "prompt_origin": "ai",
+            }],
+            bible={
+                "entities": [
+                    {"id": "e1", "kind": "character", "name": "Elena", "description": "Coat",
+                     "pictures": ["image1"], "looks": []},
+                ],
+                "next": 2,
+            },
+        )
+
+        async def fake_gen(system, user, images=(), **kwargs):
+            return json.dumps({
+                "prompt": "Wide static shot of an empty moonlit hallway.",
+                "ending_summary": "The hallway stays empty.",
+                "cast": [],
+                "place": "Hallway",
+                "sound_note": "",
+            })
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+            res = asyncio.run(story_writer.expand_clip(tl, "b1", backend_ctx={}))
+
+        rewritten_box = res["timeline"]["boxes"][0]
+        self.assertNotIn("subject_definitions:", rewritten_box["prompt"])
+        self.assertNotIn("cast", rewritten_box, "Stale box['cast'] must be cleared when no subject_definitions exist")
+
+        # Empty JSON object returned twice must raise ValueError rather than storing "{}" as a video prompt
+        async def fake_empty_json(system, user, images=(), **kwargs):
+            return "{}"
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_empty_json):
+            with self.assertRaises(ValueError):
+                asyncio.run(story_writer.expand_clip(tl, "b1", backend_ctx={}))
 
 
 if __name__ == "__main__":

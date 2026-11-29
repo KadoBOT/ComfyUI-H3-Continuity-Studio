@@ -11,7 +11,7 @@ import secrets
 import time
 import traceback
 
-from . import project_store, store, story_backend, story_lengths, story_templates, timeline as rules
+from . import nodes, project_store, store, story_backend, story_lengths, story_templates, timeline as rules
 from .prompt_guidance import SELF_CONTAINED
 from .timing import FPS
 
@@ -484,6 +484,14 @@ def _apply_cast_bindings(
     return f"{header}\n\n{prompt}", cast_map, schedule
 
 
+def _segment_box_id(seg: dict) -> str | None:
+    bid = store.box_of(seg)
+    if isinstance(bid, str) and bid:
+        return bid
+    fallback = (seg.get("timeline") or {}).get("box_id") or seg.get("box_id")
+    return fallback if isinstance(fallback, str) and fallback else None
+
+
 def _previous_rendered_frame(prev_box_id: str | None, ctx) -> dict | None:
     if not prev_box_id:
         return None
@@ -494,19 +502,18 @@ def _previous_rendered_frame(prev_box_id: str | None, ctx) -> dict | None:
     if not isinstance(sequence, str) or not sequence.strip():
         return None
     try:
-        folder = store.sequence_dir(sequence)
+        folder = store.sequence_dir(nodes.sequences_root(), sequence)
         manifest = store.load_manifest(folder)
         for seg in manifest.get("segments") or []:
             if not isinstance(seg, dict):
                 continue
-            tl_info = seg.get("timeline") or {}
-            if tl_info.get("box_id") == prev_box_id or seg.get("box_id") == prev_box_id:
+            if _segment_box_id(seg) == prev_box_id:
                 stem = seg.get("stem")
                 if stem:
                     candidate = os.path.join(folder, f"{stem}_last.png")
                     if os.path.isfile(candidate):
                         return {"label": f"Previous clip last frame ({prev_box_id})", "path": candidate}
-    except Exception:
+    except (OSError, ValueError):
         return None
     return None
 
@@ -515,17 +522,17 @@ def _rendered_box_ids_from_sequence(sequence: str | None) -> set[str]:
     if not isinstance(sequence, str) or not sequence.strip():
         return set()
     try:
-        folder = store.sequence_dir(sequence)
+        folder = store.sequence_dir(nodes.sequences_root(), sequence)
         manifest = store.load_manifest(folder)
         found = set()
         for seg in manifest.get("segments") or []:
             if not isinstance(seg, dict):
                 continue
-            bid = (seg.get("timeline") or {}).get("box_id") or seg.get("box_id")
-            if isinstance(bid, str) and bid:
+            bid = _segment_box_id(seg)
+            if bid:
                 found.add(bid)
         return found
-    except Exception:
+    except (OSError, ValueError):
         return set()
 
 
@@ -1080,8 +1087,8 @@ async def expand_clip(
         parsed_clip = _parse_clip_reply(retry_reply)
         if parsed_clip is None:
             prose = _clean_prose(retry_reply) or _clean_prose(first_reply)
-            if not prose:
-                raise ValueError(f"Model returned an empty reply for clip {box_id}.")
+            if not prose or (prose.lstrip().startswith(("{", "[")) and isinstance(_extract_json(prose), (dict, list))):
+                raise ValueError(f"Model returned an unusable reply for clip {box_id}.")
             used_prose_fallback = True
             notes.append("Model returned plain prose after retry; accepted directly as clip prompt.")
             parsed_clip = {
@@ -1117,6 +1124,8 @@ async def expand_clip(
     box["prompt_origin"] = "ai"
     if cast_map:
         box["cast"] = cast_map
+    elif "subject_definitions:" not in final_prompt:
+        box.pop("cast", None)
     if schedule is not None:
         box["schedule"] = schedule
 
