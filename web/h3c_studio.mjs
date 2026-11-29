@@ -3,7 +3,7 @@
 // flat 4-tab Right Contextual Inspector (Clip / Join / Audio / Text / Overlap), and 160px magnetic Timeline dock.
 import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=4aaa4f271bad';
-import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=f2b9fdaa4667';
+import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=9959c745c29c';
 import {MediaDrawer} from './h3c_media_drawer.mjs?v=0aa28f65a1a9';
 import {StoryDrawer} from './h3c_story_drawer.mjs?v=b4e12a515665';
 import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
@@ -1553,14 +1553,9 @@ export class Studio {
       ? editor.playheadFrame
       : (video ? (this.timelineFrameOf(video) ?? 0) : 0);
     const next = Math.max(0, Math.min(total, Math.round(cur) + delta));
-    if (video) {
-      video.pause?.();
-      video.currentTime = Math.max(0, (Number(video.currentTime) || 0) + delta / FPS);
-      editor.setPlayhead?.(next);
-    } else {
-      this.seekTimeline(next);
-      if (editor.playheadFrame !== next) editor.setPlayhead?.(next);
-    }
+    if (video) video.pause?.();
+    this.seekTimeline(next);
+    if (editor.playheadFrame !== next) editor.setPlayhead?.(next);
   }
 
   key(event) {
@@ -1607,10 +1602,12 @@ export class Studio {
 
     const k = event.key;
     const lower = typeof k === 'string' ? k.toLowerCase() : '';
-    const isButton = event.target?.tagName?.toUpperCase?.() === 'BUTTON';
-    const isTab = event.target?.getAttribute?.('role') === 'tab';
+    const tag = event.target?.tagName?.toUpperCase?.() ?? '';
+    const role = event.target?.getAttribute?.('role') ?? '';
+    const isInteractiveControl = tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'A' || role === 'button';
+    const isTab = role === 'tab';
 
-    if (k === ' ' && !isButton) {
+    if (k === ' ' && !isInteractiveControl) {
       event.preventDefault();
       this.togglePlay();
     } else if (lower === 'j') {
@@ -1846,6 +1843,7 @@ export class Studio {
       const start = boxStart(editor.state, index);
       if (index >= 0 && frame >= start && frame < start + editor.state.boxes[index].frames) {
         shown.currentTime = (frame - start) / FPS;
+        this.syncPlayhead(shown);
         return;
       }
     }

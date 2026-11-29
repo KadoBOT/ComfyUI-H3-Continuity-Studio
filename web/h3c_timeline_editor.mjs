@@ -1,9 +1,9 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=951ac31ac8a3';
-import {TrackEditor} from './h3c_track_editor.mjs?v=b6896edc897e';
+import {TrackEditor} from './h3c_track_editor.mjs?v=ed43cfd718ca';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=4aaa4f271bad';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=7b48c18d98a8';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
-import {JoinBridgeInspector, renderSeamPills} from './h3c_seam_pill.mjs?v=08891c26e45e';
+import {JoinBridgeInspector, renderSeamPills} from './h3c_seam_pill.mjs?v=614eafc1a8b7';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=5318a51e2a48';
@@ -12,7 +12,7 @@ import {PromptFormPanel} from './h3c_prompt_form.mjs?v=ea0eed3d55ed';
 import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import * as videoLayers from './h3c_layers.mjs?v=d652a0483f1d';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=a9b32b07b2fa';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=bc379aa19907';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=d652a0483f1d';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=4ddfbbb40489';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=2303b200dae2';
@@ -1330,25 +1330,26 @@ export class TimelineEditor {
       targetIndex = placements.findIndex((p) => frame > p.start && frame < p.end);
     }
     if (targetIndex < 0) return false;
-    const box = this.state.boxes[targetIndex];
-    if (box.layers?.length) return false;
+    const origBox = this.state.boxes[targetIndex];
+    if (origBox.layers?.length) return false;
     const start = placements[targetIndex].start;
     const localCut = Math.round(frame - start);
-    if (localCut <= 0 || localCut >= box.frames) return false;
+    if (localCut <= 0 || localCut >= origBox.frames) return false;
 
     const context = this.host.context();
     const fresh = model.isFresh(this.state, targetIndex);
     const max = model.maxFrames(this.state);
     let leftFrames, rightFrames;
-    if (box.exact) {
-      leftFrames = Math.max(1, Math.min(box.frames - 1, localCut));
-      rightFrames = box.frames - leftFrames;
+    if (origBox.exact) {
+      leftFrames = Math.max(1, Math.min(origBox.frames - 1, localCut));
+      rightFrames = origBox.frames - leftFrames;
     } else {
       leftFrames = model.snapFrames(localCut, fresh, context, max);
-      rightFrames = model.snapFrames(Math.max(1, box.frames - localCut), true, context, max);
+      rightFrames = model.snapFrames(Math.max(1, origBox.frames - localCut), true, context, max);
     }
-    const right = {
-      id: model.newId(this.state),
+
+    const buildRight = (state, box) => ({
+      id: model.newId(state),
       frames: rightFrames,
       prompt: box.prompt,
       seed: model.newSeed(),
@@ -1358,21 +1359,58 @@ export class TimelineEditor {
       ...(box.exact ? {exact: true} : {}),
       ...(box.memory ? {memory: box.memory} : {}),
       ...(box.beat ? {beat: box.beat} : {}),
-      ...(tracks.enabled(this.state) ? {track: box.track, start: box.start + leftFrames} : {}),
-    };
-    this.host.undoStep?.();
-    const extra = leftFrames + rightFrames - box.frames;
-    box.frames = leftFrames;
-    box.last = '';
-    if (tracks.enabled(this.state) && extra > 0) {
-      for (const other of this.state.boxes) {
-        if (other !== box && other.track === box.track && other.start >= start + leftFrames) {
-          other.start += extra;
+      ...(tracks.enabled(state) ? {track: box.track, start: box.start + leftFrames} : {}),
+    });
+
+    if (tracks.enabled(this.state)) {
+      const origId = origBox.id;
+      const ok = this.trackEditor.mutate((state) => {
+        const idx = state.boxes.findIndex((b) => b.id === origId);
+        const box = state.boxes[idx];
+        const origStart = box.start;
+        const origEnd = box.start + box.frames;
+        const extra = leftFrames + rightFrames - box.frames;
+        const right = buildRight(state, box);
+        box.frames = leftFrames;
+        box.last = '';
+        if (extra !== 0) {
+          for (const other of state.boxes) {
+            if (other !== box && other.track === box.track && other.start >= origEnd) {
+              other.start = Math.max(0, other.start + extra);
+            }
+          }
         }
-      }
+        state.boxes.splice(idx + 1, 0, right);
+        const leftEnd = origStart + leftFrames;
+        const rightEnd = right.start + right.frames;
+        for (const sw of state.overlap_switches ?? []) {
+          if (sw.from !== origId && sw.to !== origId) continue;
+          const lo = sw.at - Math.floor(sw.fade / 2);
+          const hi = sw.at + Math.ceil(sw.fade / 2);
+          const fitsLeft = lo >= origStart && hi <= leftEnd && sw.at > origStart && sw.at < leftEnd;
+          const fitsRight = lo >= right.start && hi <= rightEnd && sw.at > right.start && sw.at < rightEnd;
+          if (fitsRight && !fitsLeft) {
+            if (sw.from === origId) sw.from = right.id;
+            if (sw.to === origId) sw.to = right.id;
+            if (sw.sound === origId) sw.sound = right.id;
+          } else if (!fitsLeft) {
+            throw new Error('Split conflicts with an overlap switch on this clip. Adjust or remove the overlap switch first.');
+          }
+        }
+        return right.id;
+      });
+      if (!ok) return false;
+      this.statusById.delete(origId);
+      this.inspectClip();
+      return true;
     }
+
+    const right = buildRight(this.state, origBox);
+    this.host.undoStep?.();
+    origBox.frames = leftFrames;
+    origBox.last = '';
     this.state.boxes.splice(targetIndex + 1, 0, right);
-    this.statusById.delete(box.id);
+    this.statusById.delete(origBox.id);
     this.selected = targetIndex + 1;
     this.commit();
     this.host.undoStep?.();

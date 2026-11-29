@@ -598,7 +598,7 @@ const CSS = `
   flex: 0 0 clamp(var(--h3m-dock-h), var(--h3cx-track-h, var(--h3m-dock-h)), 70vh);
   min-height: 0;
   max-height: 70vh;
-  overflow-y: auto;
+  overflow: visible;
   padding: 6px 12px 8px;
   background: var(--h3m-surface);
   border-top: 1px solid var(--h3m-hairline);
@@ -637,10 +637,10 @@ const CSS = `
   margin-left: 4px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(212, 154, 58, 0.22);
-  border: 1px solid rgba(212, 154, 58, 0.55);
+  background: #2D2212;
+  border: 1px solid rgba(212, 154, 58, 0.65);
   color: #F3CA7A;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
@@ -651,7 +651,7 @@ const CSS = `
   bottom: 6px;
   margin-left: 6px;
   padding: 0 10px !important;
-  min-height: 0 !important;
+  min-height: 0;
   border: 1px dashed var(--h3m-hairline-strong) !important;
   background: transparent !important;
   color: var(--h3m-ink-muted) !important;
@@ -769,6 +769,7 @@ const CSS = `
   .h3cx-track { display: none; }
   .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display: none; }
   .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display: flex; flex-direction: column; flex: 1; min-height: 0; max-height: none; padding: 10px; }
+  .h3cx-studio[data-mobile-page="timeline"] .h3m-track-menu { top: calc(100% + 4px); bottom: auto; }
   .h3cx-studio button:not(.h3m-guide-bar):not(.h3m-seam-pill), .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary { min-height: 44px; }
   .h3cx-mobile-nav {
     display: grid;

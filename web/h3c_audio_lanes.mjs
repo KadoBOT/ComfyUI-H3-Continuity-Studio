@@ -490,9 +490,10 @@ export class AudioLanes {
       item.addEventListener('pointerdown', event => this.drag(event, clip, event.shiftKey ? 'source' : 'move'));
       item.addEventListener('click', () => this.selectAudio(clip.slot,clip.box??null));
       item.addEventListener('keydown', event => {
-        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); item.click(); }
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); item.click(); }
         if (!recording.box_windows && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
-          event.preventDefault(); Object.assign(clip, model.editAudioClip(clip, 'move', (event.key === 'ArrowLeft' ? -1 : 1) / model.FPS));
+          event.preventDefault(); event.stopPropagation();
+          Object.assign(clip, model.editAudioClip(clip, 'move', (event.key === 'ArrowLeft' ? -1 : 1) / model.FPS));
           this.editor.commit();
         }
       });

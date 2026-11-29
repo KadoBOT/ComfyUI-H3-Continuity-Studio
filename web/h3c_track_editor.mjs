@@ -3,7 +3,7 @@ import {hasCheckIssue} from './h3c_check.mjs?v=e094466f59ac';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
 import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=951ac31ac8a3';
-import {renderSeamPills} from './h3c_seam_pill.mjs?v=08891c26e45e';
+import {renderSeamPills} from './h3c_seam_pill.mjs?v=614eafc1a8b7';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -290,7 +290,7 @@ const CSS=`
   const warn=!info.problems.length&&(seamWarnings.length>0||checkIssue)?' ⚠':'';
   item.append(el('span',null,`${cutMark?'✂ ':''}#${index+1} · ${model.seconds(box.frames)} s${mark}${warn}`));
   if(box.story_outdated){const badge=el('span','h3m-clip-story-badge h3m-badge-warn','Story changed');badge.dataset.storyOutdated='true';item.append(badge);}
-  item.addEventListener('click',()=>{this.selectedTrack=box.track;this.editor.select(index);});item.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();this.editor.select(index);}});
+  item.addEventListener('click',()=>{this.selectedTrack=box.track;this.editor.select(index);});item.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();this.editor.select(index);}});
   if(editable){item.addEventListener('pointerdown',event=>this.drag(event,index,item,body));const handle=el('div','h3ct-handle');handle.addEventListener('pointerdown',event=>this.drag(event,index,item,body,true));item.append(handle);}
   body.append(item);
  }

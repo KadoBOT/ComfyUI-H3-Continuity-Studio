@@ -70,7 +70,7 @@ const CSS = `
 }
 .h3m-seam-pill.is-selected {
   border-color: var(--h3m-signal, #2AA9A1);
-  background: rgba(42, 169, 161, 0.24);
+  background: #1B3D3B;
   color: var(--h3m-ink, #EAEAEF);
 }
 .h3m-seam-pill[data-join-kind="cut"] {
@@ -151,7 +151,7 @@ function seamSvg(kind, bridge) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     for (const [k, v] of Object.entries({
       viewBox: '0 0 24 24', width: '12', height: '12', fill: 'none', stroke: 'currentColor',
-      'stroke-width': '1.75', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+      'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
     })) svg.setAttribute(k, v);
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     // Diamond bridge glyph (solid outline for insert, split diamond for replace)

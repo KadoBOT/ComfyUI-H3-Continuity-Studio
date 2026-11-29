@@ -514,3 +514,136 @@ test('CapCut shortcuts fire on stage/timeline and stay silent while typing in Be
   studio.close();
   editor.destroy();
 });
+
+test('Fix Round 1: track menu overflow, opaque Story changed contrast, stepFrame videoClock clamp, focus isolation, and validated multi-track split', () => {
+  const host = makeHost();
+  const studio = new Studio();
+  studio.open(host);
+  const editor = host.editor;
+
+  // 1. CSS checks: .h3cx-track uses overflow: visible so [+ Track ▾] is never clipped; mobile opens downward;
+  //    .h3m-clip-story-badge uses opaque #2D2212 background (WCAG > 8:1 contrast).
+  const themeCss = document.getElementById('h3m-style')?.textContent ?? '';
+  assert.match(themeCss, /\.h3cx-track\s*\{[^}]*overflow:\s*visible;/, '.h3cx-track allows [+ Track] popover overflow');
+  assert.match(themeCss, /\.h3cx-studio\[data-mobile-page="timeline"\]\s+\.h3m-track-menu\s*\{[^}]*top:\s*calc\(100%\s*\+\s*4px\)/, 'mobile [+ Track] opens downward');
+  assert.match(themeCss, /\.h3m-clip-story-badge\s*\{[^}]*background:\s*#2D2212;/, '.h3m-clip-story-badge uses opaque dark amber surface');
+
+  // 2. stepFrame routes through seekTimeline/videoClock and clamps video.currentTime at upper bound (even with insertion bridge clock)
+  editor.setStatus({
+    ok: true,
+    message: '3/3 done',
+    full_video: {file: {filename: 'full.mp4', subfolder: 's', type: 'output'}},
+    // 48f clip 1 (0..48), 24f insertion bridge (48..72 output, stays at timeline frame 48), 96f clips 2+3 (72..168 output)
+    full_video_clock: [[0, 48, 0, 1], [48, 24, 48, 0], [72, 96, 48, 1]],
+    boxes: [
+      {id: 'b1', status: 'done', video: {file: {filename: 'b1.mp4', subfolder: 's', type: 'output'}}},
+      {id: 'b2', status: 'done', video: {file: {filename: 'b2.mp4', subfolder: 's', type: 'output'}}},
+      {id: 'b3', status: 'done', video: {file: {filename: 'b3.mp4', subfolder: 's', type: 'output'}}},
+    ],
+  });
+  studio.setView('full');
+  const video = studio.screen.querySelector('video:not(.h3cx-live)');
+  assert.ok(video);
+
+  // Step across the insertion bridge boundary: timeline frame 48 maps to output frame 72 (3.0s) in videoClock!
+  editor.setPlayhead(47);
+  studio.key(makeKeyEvent('ArrowRight', studio.root));
+  assert.equal(editor.playheadFrame, 48);
+  assert.equal(video.currentTime, 3, 'stepFrame routes through seekTimeline/videoClock past insertion bridge');
+
+  // Step past upper bound (total = 144) must clamp video.currentTime instead of advancing unbounded
+  editor.setPlayhead(144);
+  studio.key(makeKeyEvent('ArrowRight', studio.root));
+  const clampedTime = video.currentTime;
+  studio.key(makeKeyEvent('ArrowRight', studio.root));
+  assert.equal(video.currentTime, clampedTime, 'stepFrame clamps video.currentTime at timeline end');
+  assert.equal(editor.playheadFrame, 144);
+
+  // 3. Space on <summary>, <a>, and [role="button"] does not toggle Stage playback;
+  //    ArrowLeft/Right on focused audio clip stops propagation without stepping Stage playhead.
+  video.paused = true;
+  const summary = document.createElement('summary');
+  const link = document.createElement('a');
+  const roleBtn = document.createElement('div');
+  roleBtn.setAttribute('role', 'button');
+  studio.root.append(summary, link, roleBtn);
+  for (const target of [summary, link, roleBtn]) {
+    document.activeElement = target;
+    studio.key(makeKeyEvent(' ', target));
+    assert.equal(video.paused, true, `Space on <${target.tagName}> does not toggle Stage playback`);
+  }
+  document.activeElement = studio.root;
+  studio.close();
+  editor.destroy();
+
+  // Audio clip ArrowRight nudges audio clip and stops propagation; TrackEditor clip Space stops propagation.
+  const trackDoc = {
+    version: 1,
+    requires: [tracks.FEATURE],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+      {id: 'a1', type: 'audio', name: 'Audio 1'},
+    ],
+    boxes: [
+      {id: 'b1', track: 'v1', start: 0, frames: 73, exact: false, cut: true, prompt: 'Clip 1.'},
+      {id: 'b2', track: 'v1', start: 73, frames: 48, exact: true, cut: false, prompt: 'Clip 2.'},
+      {id: 'b3', track: 'v2', start: 24, frames: 48, exact: true, cut: true, prompt: 'Overlap clip.'},
+    ],
+    audio_clips: [
+      {slot: 'audio1', track: 'a1', title: 'Rain', start: 1, source_start: 0, duration: 2, source_duration: 10, peaks: [0.5]},
+    ],
+    overlap_switches: [
+      {id: 'sw1', from: 'b1', to: 'b3', at: 39, fade: 6, sound: 'screen'},
+    ],
+  };
+  const trackHost = makeHost(trackDoc);
+  const trackStudio = new Studio();
+  trackStudio.open(trackHost);
+  const tEd = trackHost.editor;
+  trackStudio.setView('full');
+  const tVideo = trackStudio.screen.querySelector('video:not(.h3cx-live)');
+  tVideo.paused = true;
+  tEd.setPlayhead(10);
+
+  const audioClipEl = findAll(tEd.audioLanes.lanes, (n) => n.classList?.contains?.('h3ct-audio-clip'))[0];
+  assert.ok(audioClipEl);
+  const arrowEv = makeKeyEvent('ArrowRight', audioClipEl);
+  audioClipEl.dispatchEvent(arrowEv);
+  assert.equal(arrowEv.propagationStopped, true, 'audio clip ArrowRight stops propagation');
+  assert.equal(tEd.playheadFrame, 10, 'audio clip ArrowRight does not step Stage playhead');
+
+  const trackClipEl = findAll(tEd.trackEditor.rows, (n) => n.classList?.contains?.('h3ct-track-clip'))[0];
+  assert.ok(trackClipEl);
+  const spaceEv = makeKeyEvent(' ', trackClipEl);
+  trackClipEl.dispatchEvent(spaceEv);
+  assert.equal(spaceEv.propagationStopped, true, 'TrackEditor clip Space stops propagation');
+  assert.equal(tVideo.paused, true, 'TrackEditor clip Space does not toggle Stage playback');
+
+  // 4. Multi-track splitAtPlayhead validates overlap_switches (rejects conflicting split cleanly without mutation)
+  const beforeConflict = JSON.stringify(tEd.state);
+  tEd.select(0);
+  const conflictResult = tEd.splitAtPlayhead(39); // lands on snapped boundary 39, right through sw1 (at: 39, fade: 6)
+  assert.equal(conflictResult, false, 'split conflicting with overlap_switch is refused');
+  assert.equal(JSON.stringify(tEd.state), beforeConflict, 'refused split leaves state untouched');
+  assert.match(tEd.trackEditor.message.textContent, /overlap switch/i, 'refused split surfaces clear message');
+
+  // 5. Multi-track splitAtPlayhead with extra !== 0 shifts downstream clips so adjacent Continue stays abutting and valid
+  tEd.state.overlap_switches = [];
+  tEd.commit();
+  tEd.select(0); // b1: frames=73 (non-exact, fresh), cut at 25 -> leftFrames=22, rightFrames=56 (22+56=78, extra=+5)
+  // Also test negative extra: set b1 frames=90 (17*5+5), cut at 45 -> snapFrames(45, true)=39, snapFrames(45, true)=39 -> 39+39=78, extra=-12!
+  tEd.state.boxes[0].frames = 90;
+  tEd.state.boxes[1].start = 90;
+  tEd.commit();
+  const splitOk = tEd.splitAtPlayhead(45);
+  assert.equal(splitOk, true, 'non-exact multi-track split with negative extra succeeds');
+  assert.doesNotThrow(() => tracks.validate(tEd.state), 'split result passes tracks.validate');
+  const [leftBox, rightBox, downstreamBox] = [tEd.state.boxes[0], tEd.state.boxes[1], tEd.state.boxes[2]];
+  assert.equal(leftBox.frames + rightBox.frames, 78, 'non-exact split lands on valid H3 17k+5 grid');
+  assert.equal(rightBox.start, leftBox.start + leftBox.frames);
+  assert.equal(downstreamBox.start, rightBox.start + rightBox.frames, 'downstream Continue clip shifts cleanly to stay abutting with zero gap');
+
+  trackStudio.close();
+  tEd.destroy();
+});
