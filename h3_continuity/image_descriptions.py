@@ -5,8 +5,11 @@ import asyncio
 import hashlib
 import os
 import re
+import shutil
+import tempfile
 
 import aiohttp
+import folder_paths
 
 from . import llm, project_store, story_backend, story_keys
 
@@ -206,11 +209,35 @@ async def handle(body):
     if timeline_id is not None:
         timeline_id = str(timeline_id).strip() or None
     raw_settings = body.get("settings") if isinstance(body.get("settings"), dict) else None
-    effective_settings = {**(raw_settings or {}), "pictures": True}
+    effective_settings = {**story_backend.load_ai_settings(), **(raw_settings or {}), "pictures": True}
+
+    backend = story_backend.resolve_backend(prompt_snapshot, timeline_id, effective_settings)
+    if backend == "comfy_node":
+        info = story_backend.detect_text_generator(prompt_snapshot, timeline_id)
+        if info is None or not info.get("supports_images"):
+            ctype = info.get("class_type") if isinstance(info, dict) else "unknown"
+            notes.append(f"Wired text_generator node ({ctype}) does not support image inputs; keeping image binding.")
+            return {"ok": True, "description": result, "notes": notes}
 
     image_item = {"label": "Image", "path": path}
     if isinstance(body.get("file"), dict):
         image_item["file"] = body["file"]
+
+    temp_copy = None
+    if backend == "comfy_node" and "file" not in image_item:
+        if story_backend._file_descriptor_for_path(path) is None:
+            try:
+                temp_root = folder_paths.get_temp_directory()
+                os.makedirs(temp_root, exist_ok=True)
+                ext = os.path.splitext(path)[1] or ".png"
+                fd, temp_copy = tempfile.mkstemp(dir=temp_root, prefix="h3c_desc_", suffix=ext)
+                os.close(fd)
+                shutil.copyfile(path, temp_copy)
+                image_item["path"] = temp_copy
+            except OSError:
+                if temp_copy and os.path.exists(temp_copy):
+                    os.unlink(temp_copy)
+                temp_copy = None
 
     system = IDEA_INSTRUCTION if purpose == SCENE else DESCRIPTION_INSTRUCTION
 
@@ -224,6 +251,7 @@ async def handle(body):
                 snapshot=prompt_snapshot,
                 timeline_id=timeline_id,
                 settings=effective_settings,
+                require_vision=True,
             )
             text = _strip_reasoning(reply)
             if not text:
@@ -234,6 +262,12 @@ async def handle(body):
                 raise ValueError("The image changed while it was being described; try again.")
         except (llm.ChatError, ValueError, OSError) as error:
             notes.append(f"Could not describe the image: {error}")
+        finally:
+            if temp_copy and os.path.exists(temp_copy):
+                try:
+                    os.unlink(temp_copy)
+                except OSError:
+                    pass
 
         if text:
             saved = await asyncio.to_thread(save, source, text, purpose, revision=revision)

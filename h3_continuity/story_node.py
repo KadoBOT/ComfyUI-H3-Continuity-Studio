@@ -108,6 +108,27 @@ def _api_resolve_text(prompt: dict, value, depth: int = 0) -> str:
     return ""
 
 
+_SCHEMA_WIDGET_ORDER = (
+    "idea",
+    "base_url",
+    "model",
+    "pictures",
+    "scope",
+    "state",
+    "free_vram",
+    "total_seconds",
+    "thinking",
+    "writing_mode",
+    "vision_base_url",
+    "vision_model",
+    "template",
+    "story_thinking",
+    "idea_images",
+    "story_model",
+    "story_base_url",
+)
+
+
 def _ui_widget_map(node: dict, nodes_by_id: dict, links_by_id: dict) -> dict:
     values = {}
     named = node.get("widgets_values_named")
@@ -119,6 +140,10 @@ def _ui_widget_map(node: dict, nodes_by_id: dict, links_by_id: dict) -> dict:
         wname = (port.get("widget") or {}).get("name")
         if wname and index < len(raw_list) and wname not in values:
             values[wname] = raw_list[index]
+    if not ports and raw_list:
+        for index, wname in enumerate(_SCHEMA_WIDGET_ORDER):
+            if index < len(raw_list) and wname not in values:
+                values[wname] = raw_list[index]
     for port in node.get("inputs") or ():
         if not isinstance(port, dict) or port.get("link") is None:
             continue

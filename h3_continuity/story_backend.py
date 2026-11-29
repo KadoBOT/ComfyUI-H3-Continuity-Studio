@@ -524,6 +524,7 @@ async def _generate_via_http(
     comfy=None,
     job=None,
     response_format=None,
+    require_vision: bool = False,
 ) -> str:
     base_url = str(effective_settings.get("base_url") or "").strip()
     model = str(effective_settings.get("model") or "").strip()
@@ -594,7 +595,7 @@ async def _generate_via_http(
                 if error.refuses_stream and stream:
                     stream = False
                     changed = True
-                if error.refuses_pictures and use_pictures:
+                if error.refuses_pictures and use_pictures and not require_vision:
                     use_pictures = False
                     changed = True
                 if not changed:
@@ -621,6 +622,7 @@ async def generate_text(
     response_format=None,
     min_max_length: int | None = None,
     seed_offset: int = 0,
+    require_vision: bool = False,
 ) -> str:
     """Generate text via the wired ComfyUI text_generator node or the Studio OpenAI-compatible HTTP endpoint."""
     base_settings = load_ai_settings()
@@ -628,6 +630,11 @@ async def generate_text(
     backend = resolve_backend(snapshot, timeline_id, effective_settings)
 
     if backend == "comfy_node":
+        if require_vision:
+            info = detect_text_generator(snapshot, timeline_id)
+            if info is None or not info.get("supports_images"):
+                ctype = info.get("class_type") if isinstance(info, dict) else "unknown"
+                raise ValueError(f"Wired text_generator node ({ctype}) does not support image inputs.")
         comfy_images = images if effective_settings.get("pictures", True) else ()
         built_prompt, node_id, output_slot = build_comfy_prompt(
             snapshot,
@@ -657,4 +664,5 @@ async def generate_text(
         comfy=comfy,
         job=job,
         response_format=response_format,
+        require_vision=require_vision,
     )

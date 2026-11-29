@@ -19,6 +19,7 @@ enable_comfy_cpu()
 from h3_continuity import (  # noqa: E402
     box_checks,
     image_descriptions,
+    llm,
     nodes,
     project_store,
     still_prompt_preparation,
@@ -171,6 +172,43 @@ class LegacyStoryShimTest(unittest.TestCase):
         self.assertEqual(story_templates.plan_rule(True), story_templates.plan_rule(False))
         self.assertEqual(story_templates.write_rule(True), story_templates.write_rule(False))
 
+    def test_extract_legacy_story_positional_widgets_values_fallback(self):
+        legacy_state = {"title": "Positional Film", "outline": [{"box": "b1", "beat": "Walk through fog."}]}
+        ui_workflow = {
+            "nodes": [
+                {
+                    "id": 7,
+                    "type": "H3C_Story",
+                    "inputs": [],
+                    "widgets_values": [
+                        "Positional premise",        # idea
+                        "http://localhost:8080/v1",  # base_url
+                        "local-vl",                  # model
+                        True,                        # pictures
+                        "empty boxes",               # scope
+                        json.dumps(legacy_state),    # state
+                        True,                        # free_vram
+                        0,                           # total_seconds
+                        "low",                       # thinking
+                        "fast",                      # writing_mode
+                        "",                          # vision_base_url
+                        "",                          # vision_model
+                        "example:music-video.md",    # template
+                        "same as boxes",             # story_thinking
+                        json.dumps([{"file": {"filename": "ref.png", "subfolder": "", "type": "input"}}]),
+                    ],
+                },
+                {"id": 8, "type": "H3C_Timeline", "inputs": [{"name": "story", "link": 1}]},
+            ],
+            "links": [[1, 7, 0, 8, 0, "H3C_STORY"]],
+        }
+        extracted = story_node.extract_legacy_story(ui_workflow, timeline_id="8")
+        self.assertEqual(extracted["story"]["premise"], "Positional premise")
+        self.assertEqual(extracted["story"]["title"], "Positional Film")
+        self.assertEqual(extracted["story"]["template"], "example:music-video.md")
+        self.assertEqual(extracted["beats"]["b1"], "Walk through fog.")
+        self.assertEqual(extracted["ai_settings"]["model"], "local-vl")
+
 
 class StillPromptPreparationPortedTest(unittest.TestCase):
     def test_still_prompt_preparation_works_via_generate_text_without_story_node_or_box_source(self):
@@ -247,8 +285,50 @@ class StillPromptPreparationPortedTest(unittest.TestCase):
         call_kwargs = mock_gen.call_args.kwargs
         self.assertEqual(call_kwargs["timeline_id"], "20")
         self.assertEqual(call_kwargs["snapshot"], snapshot)
+        self.assertGreaterEqual(call_kwargs["min_max_length"], 2048)
         self.assertEqual(len(result["prompts"]), len(prepared["prompts"]))
         self.assertIn("brass lantern", result["prompts"][0]["prompt"])
+
+    def test_still_prompt_preparation_handles_linked_context_frames_and_min_max_length(self):
+        document = {
+            "version": 1,
+            "prompt": "Rainy city night.",
+            "boxes": [
+                {"id": f"b{i}", "frames": 48, "prompt": f"Shot {i} in the rain.", "seed": i}
+                for i in range(1, 5)
+            ],
+        }
+        # context_frames is linked (["99", 0]) instead of an int literal
+        snapshot = {
+            "10": {"class_type": "TextGenerateV2", "inputs": {"prompt": "", "max_length": 512}},
+            "20": {
+                "class_type": "H3C_Timeline",
+                "inputs": {
+                    "name": "rain-seq",
+                    "context_frames": ["99", 0],
+                    "timeline": json.dumps(document),
+                    "text_generator": ["10", 0],
+                },
+            },
+        }
+        ctx, prepared = still_prompt_preparation.read({"prompt": snapshot, "timeline_id": "20", "context_frames": 39})
+        self.assertEqual(ctx.context_frames, 39)
+        rows = [
+            {
+                "id": row["id"],
+                "members": row["members"],
+                "prompt": "Rainy city night scene.",
+                "components": {key: "Detail." for key in still_prompt_preparation.COMPONENTS},
+                "issues": [],
+            }
+            for row in prepared["prompts"]
+        ]
+        mock_gen = mock.AsyncMock(return_value=json.dumps({"prompts": rows}))
+        job = SimpleNamespace(still_plan=prepared, report=mock.Mock(), ctx=ctx, notes=[])
+        with mock.patch.object(story_backend, "generate_text", mock_gen):
+            asyncio.run(still_prompt_preparation.convert(job, ctx))
+        expected_min = max(2048, len(prepared["prompts"]) * 350)
+        self.assertEqual(mock_gen.call_args.kwargs["min_max_length"], expected_min)
 
 
 class ImageDescriptionsPortedTest(unittest.TestCase):
@@ -293,6 +373,57 @@ class ImageDescriptionsPortedTest(unittest.TestCase):
                 self.assertTrue(second["ok"])
                 self.assertEqual(second["description"]["text"], "Young woman, auburn hair, green eyes, freckles.")
                 self.assertEqual(mock_gen.await_count, 1)
+
+    def test_image_descriptions_refuses_non_vision_backend_without_poisoning_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir = os.path.join(tmp, "input")
+            projects_dir = os.path.join(tmp, "h3c_projects")
+            os.makedirs(projects_dir, exist_ok=True)
+            _write_png(os.path.join(input_dir, "char.png"), color=(80, 160, 200))
+
+            # 1) Text-only wired ComfyUI node (supports_images=False) must NOT call generate_text or cache
+            text_only_snapshot = {
+                "10": {"class_type": "CustomTextOnlyNode", "inputs": {"prompt": ""}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"text_generator": ["10", 0]}},
+            }
+            body_comfy = {
+                "action": "resolve",
+                "file": {"filename": "char.png", "subfolder": "", "type": "input"},
+                "prompt": text_only_snapshot,
+                "timeline_id": "20",
+            }
+            mock_gen = mock.AsyncMock(return_value="Hallucinated description")
+            with mock.patch.object(project_store, "projects_root", return_value=projects_dir), \
+                 mock.patch("folder_paths.get_directory_by_type", side_effect=lambda kind: input_dir if kind == "input" else tmp), \
+                 mock.patch.object(story_backend, "generate_text", mock_gen):
+                res = asyncio.run(image_descriptions.handle(body_comfy))
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["description"]["format"], "binding")
+                self.assertEqual(res["description"]["text"], "")
+                self.assertEqual(mock_gen.await_count, 0)
+                self.assertFalse((Path(projects_dir) / "_image_descriptions.json").exists())
+
+            # 2) HTTP text-only model returning refuses_pictures=True must NOT retry text-only or cache
+            body_http = {
+                "action": "resolve",
+                "file": {"filename": "char.png", "subfolder": "", "type": "input"},
+                "settings": {"base_url": "https://api.example.com/v1", "model": "text-only-llm", "preferred_backend": "http"},
+            }
+            complete_mock = mock.AsyncMock(
+                side_effect=llm.ChatError("Model does not support image inputs.", refuses_pictures=True, reached=True)
+            )
+            with mock.patch.object(project_store, "projects_root", return_value=projects_dir), \
+                 mock.patch("folder_paths.get_directory_by_type", side_effect=lambda kind: input_dir if kind == "input" else tmp), \
+                 mock.patch("h3_continuity.story_keys.key_for", return_value="sk-test"), \
+                 mock.patch("h3_continuity.story_vram.on_this_pc", return_value=False), \
+                 mock.patch.object(llm, "complete", complete_mock):
+                res_http = asyncio.run(image_descriptions.handle(body_http))
+                self.assertTrue(res_http["ok"])
+                self.assertEqual(res_http["description"]["format"], "binding")
+                self.assertEqual(res_http["description"]["text"], "")
+                # Must fail fast on the single vision attempt — never retry without pictures!
+                self.assertEqual(complete_mock.await_count, 1)
+                self.assertFalse((Path(projects_dir) / "_image_descriptions.json").exists())
 
 
 class StoryCheckPortedTest(unittest.TestCase):

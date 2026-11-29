@@ -1482,7 +1482,10 @@ export class Studio {
     form.append(aiBox);
     this.storyPage.replaceChildren(form);
 
-    host.storyClient?.loadSettings?.().then((res) => {
+    host.storyClient?.loadSettings?.({
+      project_id: host.projectStore?.projectId || undefined,
+      timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
+    }).then((res) => {
       if (host !== this.host || !res?.settings) return;
       backendSelect.value = res.settings.preferred_backend || 'auto';
       urlInput.value = res.settings.base_url || '';
@@ -1505,16 +1508,21 @@ export class Studio {
       } catch (err) { setStatus(err.message); }
     });
     this.storyPanes.continuity.replaceChildren(el('p', 'h3cx-note', 'Continuity notes'), notesInput, checkBtn);
+    this._storyInputs = { title: titleInput, premise: premiseInput, rules: rulesInput, continuity_notes: notesInput };
 
     this.storySavedList = el('div');
     this.storyPanes.saved.replaceChildren(this.storySavedList);
     this.refreshProjectActions();
-    this.refreshNativeStory();
+    this.refreshNativeStory({ checkpoints: false });
   }
 
-  refreshNativeStory() {
+  refreshNativeStory({ checkpoints = true } = {}) {
     const host = this.host;
     if (!host || !this.storyOutlineList) return;
+    const story = host.editor.state.story ?? {};
+    for (const [key, input] of Object.entries(this._storyInputs ?? {})) {
+      if (input && document.activeElement !== input) input.value = story[key] ?? '';
+    }
     const boxes = host.editor.state.boxes ?? [];
     this.storyOutlineList.replaceChildren();
     let count = 0;
@@ -1531,7 +1539,7 @@ export class Studio {
     });
     this.outlineEmpty.hidden = boxes.length > 0;
     this.syncStoryTabs(count);
-    this.refreshCheckpoints();
+    if (checkpoints) this.refreshCheckpoints();
   }
 
   returnStory() {
@@ -1539,6 +1547,7 @@ export class Studio {
     this.storyPage.replaceChildren();
     this.storyOutlineList = null;
     this.storySavedList = null;
+    this._storyInputs = null;
     this.story = undefined;
     this.syncStoryTabs();
   }

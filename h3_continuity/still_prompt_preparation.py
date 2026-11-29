@@ -485,6 +485,17 @@ def response_format(prepared):
     return _reply_format('h3_still_prompts', _schema_obj({'prompts': {'type': 'array', 'items': row}}))
 
 
+def _coerce_context_frames(value, fallback=39) -> int:
+    for candidate in (value, fallback, 39):
+        if isinstance(candidate, bool):
+            continue
+        if isinstance(candidate, (int, float)):
+            return int(candidate)
+        if isinstance(candidate, str) and candidate.strip().isdigit():
+            return int(candidate.strip())
+    return 39
+
+
 def read(body):
     snapshot = copy.deepcopy(body.get('prompt') if isinstance(body.get('prompt'), dict) else body.get('snapshot'))
     tl_inputs = {}
@@ -496,14 +507,14 @@ def read(body):
         if not isinstance(raw_timeline, str):
             raise ValueError('The Timeline input must be a JSON string.')
         document = json.loads(raw_timeline)
-        context_frames = int(tl_inputs.get('context_frames', body.get('context_frames', 39)))
+        context_frames = _coerce_context_frames(tl_inputs.get('context_frames'), body.get('context_frames', 39))
         image_model = body.get('image_model') or _detect_image_model(snapshot, timeline_id)
     elif body.get('timeline') is not None:
         raw_timeline = body['timeline']
         document = json.loads(raw_timeline) if isinstance(raw_timeline, str) else copy.deepcopy(raw_timeline)
         if not isinstance(document, dict):
             raise ValueError('The still prompt request timeline must be a JSON object.')
-        context_frames = int(body.get('context_frames', 39))
+        context_frames = _coerce_context_frames(body.get('context_frames'), 39)
         image_model = str(body.get('image_model') or '')
     else:
         raise ValueError('The still prompt request has no workflow snapshot or timeline.')
@@ -637,5 +648,6 @@ async def convert(job, backend_ctx=None):
             comfy=comfy,
             job=job,
             response_format=fmt,
+            min_max_length=max(2048, len(contexts) * 350),
         )
     return parse(reply, prepared)

@@ -47,6 +47,7 @@ function readInput(node, name) {
 export class StoryShim {
   constructor(node) {
     this.node = node;
+    this.configured = false;
     for (const name of HIDDEN_WIDGETS) hide(findWidget(node, name));
     node.h3cStory = this;
 
@@ -78,10 +79,13 @@ export class StoryShim {
     dom.computeSize = (width) => [width ?? node.size?.[0] ?? 320, 92];
     dom.computeLayoutSize = () => ({ minHeight: 86, maxHeight: 110, minWidth: 0 });
 
+    const self = this;
     const prevConfigure = node.onConfigure;
     node.onConfigure = function (...args) {
       const res = prevConfigure?.apply(this, args);
+      self.configured = true;
       for (const name of HIDDEN_WIDGETS) hide(findWidget(node, name));
+      for (const tl of self.timelines()) tl.h3cTimeline?.migrateLegacyStoryOnce();
       return res;
     };
   }
@@ -133,12 +137,15 @@ export class StoryShim {
     const ai_settings = {};
     const base_url = String(readInput(this.node, 'base_url') || '').trim();
     const model = String(readInput(this.node, 'model') || '').trim();
-    if (base_url) ai_settings.base_url = base_url;
+    const isDefaultUrl = base_url === 'https://api.openai.com/v1';
+    if (base_url && (model || !isDefaultUrl)) ai_settings.base_url = base_url;
     if (model) ai_settings.model = model;
-    const picturesWidget = findWidget(this.node, 'pictures');
-    if (typeof picturesWidget?.value === 'boolean') ai_settings.pictures = picturesWidget.value;
-    const thinking = String(readInput(this.node, 'thinking') || '').trim().toLowerCase();
-    if (thinking) ai_settings.thinking = thinking;
+    if (ai_settings.base_url || ai_settings.model) {
+      const picturesWidget = findWidget(this.node, 'pictures');
+      if (typeof picturesWidget?.value === 'boolean') ai_settings.pictures = picturesWidget.value;
+      const thinking = String(readInput(this.node, 'thinking') || '').trim().toLowerCase();
+      if (thinking) ai_settings.thinking = thinking;
+    }
 
     return {
       story_node_id: String(this.node.id),
