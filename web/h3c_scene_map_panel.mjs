@@ -4,7 +4,7 @@ import * as maps from './h3c_scene_maps.mjs?v=bcaf35949d73';
 import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=2cf054593719';
 import {drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
-import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
+import {SwitchSection} from './h3c_switch_section.mjs?v=4aaa4f271bad';
 
 const MARKER_LOOK = ['label', 'icon', 'color', 'size', 'legend', 'text'];
 const CAMERA_LOOK = ['fov', 'height', 'label', 'color'];

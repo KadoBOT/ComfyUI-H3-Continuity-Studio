@@ -1,0 +1,486 @@
+// Studio-native Story Drawer for Magnetic Cut: Brief (Premise, Rules, Idea images, Story format ComboField / Templates),
+// AI Source ([ComfyUI node | API endpoint] + MiniMax H3 50-layer CLIP hint), Living Outline CRUD with per-clip beats
+// and non-destructive downstream ripple, plus Continuity notes & check. Zero raw fetch bypasses.
+import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {createComboField} from './h3c_combo_field.mjs?v=5b6cea068763';
+import {STORY_FORMATS} from './h3c_presets.mjs?v=66b78c1439bb';
+import {templateRow} from './h3c_templates.mjs?v=ff7103cdcba7';
+import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
+
+const STYLE_ID = 'h3sd-style';
+const CLIP_HINT = "MiniMax H3's CLIP is truncated at layer 50 and cannot generate text — wire a generative CLIP (such as Qwen3-VL or Gemma 3/4) into Generate Text.";
+const CSS = `
+.h3sd-root { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.h3sd-root.is-expanded { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(260px, 1.15fr); gap: 16px; align-items: start; }
+.h3sd-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.h3sd-section { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--h3m-hairline, rgba(234,234,239,.09)); min-width: 0; }
+.h3sd-section:first-child { border-top: 0; padding-top: 0; }
+.h3sd-heading { margin: 0; font-size: 0.8125rem; font-weight: 600; color: var(--h3m-ink, #EAEAEF); }
+.h3sd-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.h3sd-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.h3sd-label { font-size: 0.75rem; color: var(--h3m-ink-muted, #9595A3); }
+.h3sd-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; padding: 2px; border-radius: 8px; background: var(--h3m-canvas, #151518); }
+.h3sd-seg button { min-height: 30px; border: 0; border-radius: 6px; background: transparent; color: var(--h3m-ink-muted, #9595A3); font-size: 0.75rem; font-weight: 500; cursor: pointer; }
+.h3sd-seg button[aria-pressed="true"] { background: var(--h3m-elevated, #28282E); color: var(--h3m-ink, #EAEAEF); }
+.h3sd-clip-hint { margin: 0; padding: 6px 8px; border-radius: 6px; background: var(--h3m-canvas, #151518); color: var(--h3m-ink-muted, #9595A3); font-size: 0.75rem; line-height: 1.45; }
+.h3sd-outline-list { display: flex; flex-direction: column; gap: 8px; }
+.h3sd-beat-row { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; background: var(--h3m-canvas, #151518); }
+.h3sd-beat-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3sd-beat-num { font-size: 0.75rem; font-weight: 600; color: var(--h3m-ink, #EAEAEF); font-variant-numeric: tabular-nums; margin-right: auto; cursor: pointer; background: transparent; border: 0; padding: 2px 4px; }
+.h3sd-beat-num:hover { color: var(--h3m-signal, #2AA9A1); }
+.h3sd-beat-controls { display: inline-flex; gap: 3px; }
+.h3sd-beat-controls button { min-height: 26px !important; padding: 2px 6px !important; font-size: 0.75rem !important; }
+.h3sd-idea-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.h3sd-idea-thumb { position: relative; width: 64px; height: 64px; border-radius: 6px; overflow: hidden; background: var(--h3m-canvas, #151518); }
+.h3sd-idea-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.h3sd-idea-thumb button { position: absolute; top: 2px; right: 2px; min-height: 20px !important; padding: 0 5px !important; font-size: 0.7rem !important; }
+.h3sd-check-row { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--h3m-ink-muted, #9595A3); }
+.h3sd-check-row input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
+`;
+
+function injectStyle() {
+  if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  document.head.append(style);
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function btn(text, title, onClick, className = '') {
+  const node = el('button', `h3ct-button ${className}`.trim(), text);
+  node.type = 'button';
+  if (title) node.title = title;
+  node.addEventListener('click', (event) => {
+    event.preventDefault();
+    onClick();
+  });
+  return node;
+}
+
+export class StoryDrawer {
+  constructor() {
+    injectStyle();
+    this.root = el('div', 'h3sd-root');
+    this.expanded = false;
+    this._ctx = {};
+    this._state = null;
+    this._templateHost = null;
+    this._backend = 'comfy_node';
+
+    this.briefCol = el('div', 'h3sd-col');
+    this.outlineCol = el('div', 'h3sd-col');
+    this.root.append(this.briefCol, this.outlineCol);
+
+    // Status line
+    this.statusEl = el('p', 'h3cx-note');
+    this.statusEl.setAttribute('aria-live', 'polite');
+
+    // Brief fields (Premise & Rules are pure free-text; Story format uses ComboField)
+    this.titleInput = Object.assign(el('input'), {type: 'text', placeholder: 'Untitled story'});
+    this.titleInput.setAttribute('aria-label', 'Story title');
+    this.titleInput.addEventListener('change', () => this._updateStory('title', this.titleInput.value));
+
+    this.premiseInput = el('textarea');
+    this.premiseInput.rows = 3;
+    this.premiseInput.placeholder = 'What is the story about? Characters, setting, conflict…';
+    this.premiseInput.setAttribute('aria-label', 'Story premise');
+    this.premiseInput.addEventListener('change', () => this._updateStory('premise', this.premiseInput.value));
+
+    this.rulesInput = el('textarea');
+    this.rulesInput.rows = 2;
+    this.rulesInput.placeholder = 'Optional style direction, pacing or continuity rules…';
+    this.rulesInput.setAttribute('aria-label', 'Story rules');
+    this.rulesInput.addEventListener('change', () => this._updateStory('rules', this.rulesInput.value));
+
+    this.formatCombo = createComboField({
+      label: 'Story format',
+      placeholder: 'Choose or type a story format…',
+      options: STORY_FORMATS,
+      ariaLabel: 'Story format',
+      onChange: (val) => this._updateStory('template', val),
+    });
+
+    this.templateSlot = el('div', 'h3sd-field');
+    this.ideaGrid = el('div', 'h3sd-idea-grid');
+    this.addIdeaBtn = btn('Add idea image', 'Upload a mood/concept image for Story writing', () => this._pickIdeaImage());
+
+    // AI Source toggle: [ComfyUI node | API endpoint] + 50-layer CLIP hint
+    this.backendNote = el('p', 'h3cx-note', 'AI backend: ComfyUI Generate Text node (when wired) or HTTP endpoint.');
+    this.comfyBtn = btn('ComfyUI node', 'Use the Generate Text node wired to H3C_Timeline.text_generator', () => this._setBackend('comfy_node'));
+    this.apiBtn = btn('API endpoint', 'Use an OpenAI-compatible HTTP endpoint', () => this._setBackend('http'));
+    const seg = el('div', 'h3sd-seg');
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', 'AI source');
+    seg.append(this.comfyBtn, this.apiBtn);
+    this.clipHint = el('p', 'h3sd-clip-hint', CLIP_HINT);
+
+    this.apiFields = el('div', 'h3sd-col');
+    this.urlInput = Object.assign(el('input'), {type: 'text', placeholder: 'http://localhost:1234/v1'});
+    this.urlInput.setAttribute('aria-label', 'API URL');
+    this.modelInput = Object.assign(el('input'), {type: 'text', placeholder: 'Model ID'});
+    this.modelInput.setAttribute('aria-label', 'API model');
+    this.keyInput = Object.assign(el('input'), {type: 'password', placeholder: 'API key (saved by host)'});
+    this.keyInput.setAttribute('aria-label', 'API key');
+    this.sendPicturesInput = Object.assign(el('input'), {type: 'checkbox'});
+    this.thinkingInput = Object.assign(el('input'), {type: 'checkbox'});
+    const picCheck = el('label', 'h3sd-check-row');
+    picCheck.append(this.sendPicturesInput, el('span', null, 'Send pictures'));
+    const thinkCheck = el('label', 'h3sd-check-row');
+    thinkCheck.append(this.thinkingInput, el('span', null, 'Thinking'));
+    this.saveAiBtn = btn('Save AI settings', 'Save Studio AI backend settings', () => this._saveAiSettings());
+    this.apiFields.append(
+      this._wrap('API URL', this.urlInput),
+      this._wrap('Model', this.modelInput),
+      this._wrap('API key', this.keyInput),
+      el('div', 'h3sd-actions'),
+      this.saveAiBtn,
+    );
+    this.apiFields.children[3].append(picCheck, thinkCheck);
+
+    // Outline controls & rows
+    this.secondsInput = Object.assign(el('input', 'h3ct-number'), {type: 'number', min: '0', step: '5', value: '0', placeholder: 'Auto s'});
+    this.secondsInput.setAttribute('aria-label', 'Target duration seconds');
+    this.secondsInput.style.width = '84px';
+    this.outlineBtn = btn('Generate outline', 'Outline living per-clip beats from premise and rules', () => this._runOutline(), 'h3ct-primary');
+    this.rippleBtn = btn('Update downstream', 'Rewrite eligible AI-owned unrendered clips after the selected clip', () => this._runRipple());
+    this.cancelBtn = btn('Cancel', 'Cancel running story job', () => this._ctx.host?.cancelStoryJob?.());
+    this.cancelBtn.hidden = true;
+    this.outlineList = el('div', 'h3sd-outline-list');
+
+    // Continuity notes & check
+    this.notesInput = el('textarea');
+    this.notesInput.rows = 3;
+    this.notesInput.placeholder = 'Continuity notes carried across clips…';
+    this.notesInput.setAttribute('aria-label', 'Continuity notes');
+    this.notesInput.addEventListener('change', () => this._updateStory('continuity_notes', this.notesInput.value));
+    this.checkBtn = btn('Check rendered clips', 'Run vision continuity check on rendered clips', () => this._runCheck());
+
+    this.inputs = {
+      title: this.titleInput,
+      premise: this.premiseInput,
+      rules: this.rulesInput,
+      continuity_notes: this.notesInput,
+    };
+
+    const section = (title, ...children) => {
+      const wrap = el('section', 'h3sd-section');
+      wrap.append(el('h3', 'h3sd-heading', title), ...children);
+      return wrap;
+    };
+
+    const ideaSection = section('Idea images', this.ideaGrid, this.addIdeaBtn);
+    const aiSection = section('AI source', seg, this.backendNote, this.clipHint, this.apiFields);
+    const briefSection = section(
+      'Story brief',
+      this._wrap('Title', this.titleInput),
+      this._wrap('Premise', this.premiseInput),
+      this._wrap('Story rules', this.rulesInput),
+      this.formatCombo.root,
+      this.templateSlot,
+    );
+    const outlineActions = el('div', 'h3sd-actions');
+    outlineActions.append(this.outlineBtn, this.secondsInput, this.rippleBtn, this.cancelBtn);
+    const outlineSection = section('Outline & beats', outlineActions, this.statusEl, this.outlineList);
+    const continuitySection = section('Continuity notes', this.notesInput, this.checkBtn);
+
+    this.briefCol.append(briefSection, ideaSection, aiSection);
+    this.outlineCol.append(outlineSection, continuitySection);
+    this._syncBackendUI();
+  }
+
+  _wrap(label, control) {
+    const wrap = el('label', 'h3sd-field');
+    wrap.append(el('span', 'h3sd-label', label), control);
+    return wrap;
+  }
+
+  mount(parent) {
+    if (parent && this.root.parentNode !== parent) parent.append(this.root);
+    return this.root;
+  }
+
+  setExpanded(expanded) {
+    this.expanded = !!expanded;
+    this.root.classList.toggle('is-expanded', this.expanded);
+  }
+
+  setStatus(msg) {
+    setText(this.statusEl, msg || '');
+    this._ctx.onStatus?.(msg || '');
+  }
+
+  _setBackend(kind) {
+    this._backend = kind === 'http' ? 'http' : 'comfy_node';
+    this._syncBackendUI();
+  }
+
+  _syncBackendUI() {
+    this.comfyBtn.setAttribute('aria-pressed', String(this._backend === 'comfy_node'));
+    this.apiBtn.setAttribute('aria-pressed', String(this._backend === 'http'));
+    this.clipHint.hidden = this._backend !== 'comfy_node';
+    this.apiFields.hidden = this._backend !== 'http';
+  }
+
+  applySettings(res) {
+    if (!res?.settings) return;
+    const s = res.settings;
+    const active = res.active_backend || (s.preferred_backend === 'http' ? 'http' : 'comfy_node');
+    this._backend = active === 'http' ? 'http' : 'comfy_node';
+    if (document.activeElement !== this.urlInput) this.urlInput.value = s.base_url || '';
+    if (document.activeElement !== this.modelInput) this.modelInput.value = s.model || '';
+    this.sendPicturesInput.checked = s.send_pictures !== false;
+    this.thinkingInput.checked = !!s.thinking;
+    setText(this.backendNote, `Active backend: ${this._backend === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`);
+    this._syncBackendUI();
+  }
+
+  _updateStory(key, value) {
+    const state = this._state;
+    if (!state) return;
+    state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
+    state.story[key] = value;
+    this._ctx.commit?.(false);
+  }
+
+  async _saveAiSettings() {
+    const client = this._ctx.host?.storyClient;
+    if (!client) return;
+    try {
+      await client.saveSettings({
+        preferred_backend: this._backend,
+        base_url: this.urlInput.value.trim(),
+        model: this.modelInput.value.trim(),
+        send_pictures: this.sendPicturesInput.checked,
+        thinking: this.thinkingInput.checked,
+      });
+      if (this.keyInput.value.trim() && this.urlInput.value.trim()) {
+        await client.saveApiKey?.(this.urlInput.value.trim(), this.keyInput.value.trim());
+        this.keyInput.value = '';
+      }
+      setText(this.backendNote, 'AI settings saved.');
+    } catch (err) {
+      setText(this.backendNote, err.message);
+    }
+  }
+
+  _pickIdeaImage() {
+    const editorHost = this._ctx.editor?.host;
+    if (!editorHost?.uploadPicture) return;
+    const picker = Object.assign(document.createElement('input'), {type: 'file', accept: 'image/*'});
+    picker.addEventListener('change', async () => {
+      const file = picker.files?.[0];
+      if (!file || !this._state) return;
+      try {
+        const uploaded = await editorHost.uploadPicture(file);
+        if (uploaded?.file) {
+          this._state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
+          this._state.story.idea_images ??= [];
+          this._state.story.idea_images.push(uploaded.file);
+          this._ctx.commit?.(false);
+          this.render(this._state, this._ctx);
+        }
+      } catch (err) {
+        this.setStatus(err.message);
+      }
+    });
+    picker.click();
+  }
+
+  async _runOutline() {
+    const host = this._ctx.host;
+    if (!host?.runStoryOutline) return;
+    this.cancelBtn.hidden = false;
+    this.setStatus('Generating story outline…');
+    try {
+      const totalSeconds = Math.max(0, Number(this.secondsInput.value) || 0);
+      await host.runStoryOutline({
+        totalSeconds,
+        onProgress: (v) => this.setStatus(v?.progress || 'Generating story outline…'),
+      });
+      this.setStatus('Outline updated.');
+      this._ctx.onAfterStory?.();
+    } catch (err) {
+      this.setStatus(err.message);
+    } finally {
+      this.cancelBtn.hidden = true;
+    }
+  }
+
+  async _runExpand(boxId, labelNum) {
+    const host = this._ctx.host;
+    if (!host?.runStoryExpand || !boxId) return;
+    this.cancelBtn.hidden = false;
+    this.setStatus(`Expanding clip ${labelNum}…`);
+    try {
+      await host.runStoryExpand(boxId, {
+        onProgress: (v) => this.setStatus(v?.progress || `Expanding clip ${labelNum}…`),
+      });
+      this.setStatus(`Clip ${labelNum} expanded.`);
+      this._ctx.onAfterStory?.();
+    } catch (err) {
+      this.setStatus(err.message);
+    } finally {
+      this.cancelBtn.hidden = true;
+    }
+  }
+
+  async _runRipple() {
+    const host = this._ctx.host;
+    const box = this._ctx.editor?.box?.();
+    if (!host?.runStoryRipple || !box) {
+      this.setStatus('Select a clip first.');
+      return;
+    }
+    this.cancelBtn.hidden = false;
+    this.setStatus('Updating downstream clips…');
+    try {
+      await host.runStoryRipple(box.id, {
+        onProgress: (v) => this.setStatus(v?.progress || 'Updating downstream clips…'),
+      });
+      this.setStatus('Downstream clips updated.');
+      this._ctx.onAfterStory?.();
+    } catch (err) {
+      this.setStatus(err.message);
+    } finally {
+      this.cancelBtn.hidden = true;
+    }
+  }
+
+  async _runCheck() {
+    const host = this._ctx.host;
+    if (!host?.runCheck) return;
+    this.setStatus('Checking rendered clips…');
+    try {
+      await host.runCheck(null, (v) => this.setStatus(v?.progress || 'Checking clips…'));
+      this.setStatus('Continuity check finished.');
+    } catch (err) {
+      this.setStatus(err.message);
+    }
+  }
+
+  render(state, ctx = {}) {
+    this._state = state;
+    this._ctx = ctx;
+    const story = state?.story ?? {};
+
+    for (const [key, input] of Object.entries(this.inputs)) {
+      if (input && document.activeElement !== input) input.value = story[key] ?? '';
+    }
+    if (document.activeElement !== this.formatCombo.input) {
+      this.formatCombo.setValue(story.template ?? '');
+    }
+
+    // Mount template selector once per host
+    if (ctx.host && ctx.host !== this._templateHost && ctx.host.storyClient?.getTemplates) {
+      this._templateHost = ctx.host;
+      this.templateSlot.replaceChildren(
+        el('span', 'h3sd-label', 'Saved template'),
+        templateRow({
+          value: story.template ?? '',
+          load: () => ctx.host.storyClient.getTemplates(),
+        }, (val) => {
+          this._updateStory('template', val);
+          this.formatCombo.setValue(val);
+        }),
+      );
+    }
+
+    // Idea images
+    this.ideaGrid.replaceChildren();
+    const ideaImages = story.idea_images ?? [];
+    for (let i = 0; i < ideaImages.length; i += 1) {
+      const imgFile = ideaImages[i];
+      const thumb = el('div', 'h3sd-idea-thumb');
+      const img = el('img');
+      img.alt = `Idea image ${i + 1}`;
+      img.src = ctx.host?.viewUrl?.(imgFile) ?? '';
+      const del = btn('×', 'Remove idea image', () => {
+        state.story.idea_images.splice(i, 1);
+        ctx.commit?.(false);
+        this.render(state, ctx);
+      });
+      thumb.append(img, del);
+      this.ideaGrid.append(thumb);
+    }
+
+    // Outline rows (preserve focused beat input while typing)
+    if (document.activeElement && this.outlineList.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') {
+      return;
+    }
+    const boxes = state?.boxes ?? [];
+    this.outlineList.replaceChildren();
+    if (!boxes.length) {
+      this.outlineList.append(el('p', 'h3cx-note', 'No clips yet. Generate an outline or click + Clip in the Timeline.'));
+      return;
+    }
+    boxes.forEach((box, index) => {
+      const row = el('div', 'h3sd-beat-row');
+      const head = el('div', 'h3sd-beat-head');
+      const numBtn = el('button', 'h3sd-beat-num', `Clip ${index + 1} (${model.seconds(box.frames)}s)`);
+      numBtn.type = 'button';
+      numBtn.addEventListener('click', () => ctx.selectBox?.(box.id));
+      head.append(numBtn);
+      if (box.story_outdated) head.append(el('span', 'h3m-badge-warn', 'Story changed'));
+
+      const controls = el('span', 'h3sd-beat-controls');
+      const upBtn = btn('↑', 'Move clip earlier', () => {
+        ctx.editor?.select(index);
+        ctx.editor?.move(-1);
+        this.render(this._state, this._ctx);
+      });
+      upBtn.disabled = index === 0;
+      const downBtn = btn('↓', 'Move clip later', () => {
+        ctx.editor?.select(index);
+        ctx.editor?.move(1);
+        this.render(this._state, this._ctx);
+      });
+      downBtn.disabled = index >= boxes.length - 1;
+      const addAfterBtn = btn('+', 'Insert clip after', () => {
+        const context = ctx.editor?.host?.context?.() ?? 39;
+        const addedIdx = model.addBox(state, context);
+        // Move newly added clip to right after index
+        const added = state.boxes.splice(addedIdx, 1)[0];
+        state.boxes.splice(index + 1, 0, added);
+        ctx.editor?.select(index + 1);
+        ctx.commit?.(true);
+        this.render(this._state, this._ctx);
+      });
+      const expandBtn = btn('Expand', `Expand beat into clip ${index + 1} prompt`, () => this._runExpand(box.id, index + 1));
+      const delBtn = btn('×', `Delete clip ${index + 1}`, () => {
+        ctx.editor?.select(index);
+        ctx.editor?.remove();
+        this.render(this._state, this._ctx);
+      });
+      controls.append(upBtn, downBtn, addAfterBtn, expandBtn, delBtn);
+      head.append(controls);
+
+      const beatInput = el('textarea', 'h3ct-text');
+      beatInput.rows = 2;
+      beatInput.placeholder = `Beat for clip ${index + 1}…`;
+      beatInput.setAttribute('aria-label', `Outline beat for clip ${index + 1}`);
+      beatInput.value = box.beat ?? '';
+      beatInput.addEventListener('change', () => {
+        const next = beatInput.value;
+        if ((box.beat ?? '') === next) return;
+        box.beat = next;
+        model.markDownstreamOutdated(state, box.id);
+        ctx.commit?.(false);
+        this.render(this._state, this._ctx);
+      });
+
+      row.append(head, beatInput);
+      this.outlineList.append(row);
+    });
+  }
+
+  destroy() {
+    this.formatCombo.destroy();
+  }
+}

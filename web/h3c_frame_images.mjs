@@ -6,7 +6,7 @@ import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_pre
 import {seedValue, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
+import {SwitchSection} from './h3c_switch_section.mjs?v=4aaa4f271bad';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 
 const key = target => target.kind === 'shot' ? `shot:${target.shot}` : target.kind;

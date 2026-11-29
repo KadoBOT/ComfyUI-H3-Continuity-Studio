@@ -369,16 +369,25 @@ export class TakesPanel {
     const body = {...request, ...(request.scope === 'other' ? {box: boxId, bridge: section.bridge} : {})};
     const found = await this.editor.host.takes('delete', {...body, apply: false});
     if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true);
-    if (!found.count) return this.setNote(section, boxId, 'No takes to delete.');
-    section.confirm = {text: `Delete ${counted(found)}? This can’t be undone.`, label: 'Delete', go: () => this.removeNow(section, boxId, body)};
+    const protectedCount = Number(found.protected_by_checkpoints) || 0;
+    const protectedNote = protectedCount > 0
+      ? ` (${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints)` : '';
+    if (!found.count) return this.setNote(section, boxId, `No takes to delete${protectedNote}.`);
+    const keptNote = protectedCount > 0
+      ? ` ${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints will be kept.` : '';
+    section.confirm = {text: `Delete ${counted(found)}? This can’t be undone.${keptNote}`, label: 'Delete', go: () => this.removeNow(section, boxId, body)};
     this.show();
   }
 
   async removeNow(section, boxId, body) {
     section.confirm = null;
-    await this.change(section, 'delete', {...body, apply: true}, (found) => (found?.ok
-      ? this.setNote(section, boxId, `Deleted ${counted(found)}.`)
-      : this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true)));
+    await this.change(section, 'delete', {...body, apply: true}, (found) => {
+      if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true);
+      const protectedCount = Number(found.protected_by_checkpoints) || 0;
+      const protectedNote = protectedCount > 0
+        ? ` (${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints kept)` : '';
+      return this.setNote(section, boxId, `Deleted ${counted(found)}${protectedNote}.`);
+    });
     if (this.editor.box()?.id === boxId) this.ask(boxId);
   }
 

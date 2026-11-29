@@ -1,37 +1,31 @@
-// Inspector sections headed by an on/off switch, as in DaVinci Resolve: off hides the section's controls and dims its
-// header, on always shows them. The caller owns what on means: render() passes the state the project data gives, and
-// a press calls onToggle(on), which changes that data and draws again.
+// Inspector sections headed by an on/off switch for real feature toggles (Visual memory, FLF2VA, Multiple videos,
+// Bridge, Scene map, Continuity check). Plain <details> disclosures are passive chevrons styled by h3c_magnetic_theme.
 const STYLE_ID = 'h3sw-style';
 const CSS = `
-.h3sw-section { min-width: 0; border-top: 1px solid #343a46; }
+.h3sw-section { min-width: 0; border-top: 1px solid var(--h3m-hairline, rgba(234,234,239,.09)); }
 .h3sw-section[hidden] { display: none; }
 .h3sw-head { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 0; margin: 0;
-  font: inherit; font-size: 13px; font-weight: 500; text-align: left; color: #d6dae2; background: transparent; border: 0;
+  font: inherit; font-size: 0.8125rem; font-weight: 500; text-align: left; color: var(--h3m-ink, #EAEAEF); background: transparent; border: 0;
   border-radius: 0; cursor: pointer; }
 .h3sw-head:disabled { cursor: default; }
-.h3sw-head:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
-.h3sw-track, .h3cx-studio details > summary::before { flex: 0 0 26px; height: 14px; border-radius: 7px; background: #3a404c;
-  box-shadow: inset 0 0 0 1px #4a5160; position: relative; transition: background .15s; }
+.h3sw-head:focus-visible { outline: 2px solid var(--h3m-signal, #2AA9A1); outline-offset: -2px; }
+.h3sw-track { flex: 0 0 26px; height: 14px; border-radius: 7px; background: var(--h3m-elevated, #28282E);
+  box-shadow: inset 0 0 0 1px rgba(234,234,239,.18); position: relative; transition: background .15s; }
 .h3sw-track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%;
-  background: #8b93a1; transition: transform .15s, background .15s; }
-.h3sw-section.on > .h3sw-head .h3sw-track { background: #3f6fbf; box-shadow: none; }
-.h3sw-section.on > .h3sw-head .h3sw-track::after { transform: translateX(12px); background: #fff; }
+  background: var(--h3m-ink-muted, #9595A3); transition: transform .15s, background .15s; }
+.h3sw-section.on > .h3sw-head .h3sw-track { background: var(--h3m-signal, #2AA9A1); box-shadow: none; }
+.h3sw-section.on > .h3sw-head .h3sw-track::after { transform: translateX(12px); background: var(--h3m-video-well, #0E0E10); }
 .h3sw-title { flex: 0 1 auto; }
-.h3sw-state { flex: 1 1 0; min-width: 0; font-size: 12px; font-weight: 400; color: #8b93a1; text-align: right;
+.h3sw-state { flex: 1 1 0; min-width: 0; font-size: 0.75rem; font-weight: 400; color: var(--h3m-ink-muted, #9595A3); text-align: right;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.h3sw-section:not(.on) > .h3sw-head { color: #858c99; }
-.h3sw-section:not(.on) > .h3sw-head .h3sw-track { opacity: .75; }
+.h3sw-section:not(.on) > .h3sw-head { color: var(--h3m-ink-dim, #8C8C9E); }
+.h3sw-section:not(.on) > .h3sw-head .h3sw-track { opacity: .8; }
 .h3sw-section.auto > .h3sw-head .h3sw-track { opacity: .55; }
 .h3sw-body { display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px 34px; min-width: 0; }
 .h3sw-section:not(.on) > .h3sw-body { display: none; }
-.h3sw-subhead { margin: 6px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #aab1bd; }
-.h3cx-studio details > summary { display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; }
-.h3cx-studio details > summary::-webkit-details-marker { display: none; }
-.h3cx-studio details > summary::marker { content: ''; }
-.h3cx-studio details > summary::before { content: ''; background: #3a404c radial-gradient(circle at 7px 50%, #8b93a1 5px, transparent 5.5px); }
-.h3cx-studio details[open] > summary::before { background: #3f6fbf radial-gradient(circle at 19px 50%, #fff 5px, transparent 5.5px); box-shadow: none; }
-.h3cx-studio details:not([open]) > summary { color: #858c99; }
+.h3sw-subhead { margin: 6px 0 0; font-size: 0.75rem; font-weight: 600; color: var(--h3m-ink-muted, #9595A3); }
 @media (pointer: coarse) { .h3sw-head { min-height: 44px; } }
+@media (prefers-reduced-motion: reduce) { .h3sw-track, .h3sw-track::after { transition: none; } }
 `;
 
 function injectStyle() {
@@ -121,7 +115,7 @@ export function rememberDisclosures(root, storage = globalThis.localStorage) {
     return `${details.className}|${title.replace(/\s*[·(].*$/s, '').trim()}`;
   };
   root.addEventListener('click', (event) => {
-    const summary = event.target.closest?.('summary');
+    const summary = event.target?.closest?.('summary');
     const details = summary?.parentElement;
     if (!details || details.tagName !== 'DETAILS' || !root.contains(details)) return;
     // The click toggles after this listener; read the state once it has.

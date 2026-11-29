@@ -11,17 +11,17 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=253bd03702bb';
+import { studio } from './h3c_studio.mjs?v=ab504f7c2c46';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a62915614ca';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=b701bcb7f93e';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=0108ca0ca2ce';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=a18bca991459';
 import { pictureRefs } from './h3c_pictures.mjs?v=15ca840bbf11';
 import { voiceRefs } from './h3c_voices.mjs?v=6a3b842a4b8a';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=dea9ea6ebb9b';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=4d8c9c7be4c9';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=4ddfbbb40489';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=9ea1bfd9b6b5';
-import { TakesClient } from './h3c_takes.mjs?v=e8ed6fb3b433';
+import { TakesClient } from './h3c_takes.mjs?v=df02020bb637';
 import {ProjectSession, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=a3b5f0d772f7';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=943010b9fd43';
@@ -462,6 +462,16 @@ export class TimelineHost {
     };
     choices.append(keepBtn, loadBtn);
 
+    const notifyStudioConflict = () => {
+      const shown = studio();
+      if (shown.host === this && !shown.root.hidden && mismatchProject) {
+        shown.showConflictBanner({
+          onKeepSaved: () => keepBtn.onclick(),
+          onLoadWorkflow: () => loadBtn.onclick(),
+        });
+      }
+    };
+
     const loadCurrent = () => {
       const token = ++loadToken;
       const pid = this.ensureProjectId();
@@ -479,6 +489,7 @@ export class TimelineHost {
             mismatchProject = loaded.project;
             setText(label, 'Saved draft differs from workflow');
             choices.hidden = false;
+            notifyStudioConflict();
           } else {
             if (typeof loaded?.project?.revision === 'number') {
               this.node.properties ??= {};
@@ -508,6 +519,7 @@ export class TimelineHost {
         mismatchProject = res.project;
         setText(label, 'Saved draft differs from workflow');
         choices.hidden = false;
+        notifyStudioConflict();
       } else if (typeof res?.revision === 'number') {
         this.node.properties ??= {};
         this.node.properties.h3c_project_revision = res.revision;
@@ -523,6 +535,7 @@ export class TimelineHost {
     const handle = {
       bar,
       get ready() { return ready; },
+      syncConflictBanner: () => notifyStudioConflict(),
       sync: () => {
         ready = loadCurrent();
         return ready;
@@ -541,6 +554,7 @@ export class TimelineHost {
             mismatchProject = res.project;
             setText(label, 'Saved draft differs from workflow');
             choices.hidden = false;
+            notifyStudioConflict();
           } else if (typeof res?.revision === 'number') {
             this.node.properties ??= {};
             this.node.properties.h3c_project_revision = res.revision;
@@ -687,7 +701,6 @@ export class TimelineHost {
       findWidget(this.node, 'name').value = fresh.name;
       this.widget.value = fresh.timeline;
       this.configureProject();
-      this.editor.feedbackInput.value = '';
       this.editor.load();
       this.changed();
       const shown = studio();
@@ -827,6 +840,7 @@ export class TimelineHost {
     const shown = studio();
     shown.cover ??= coverCanvas;
     shown.open(this, page, options);
+    this.saved?.syncConflictBanner?.();
     this.editor.frameImages.refreshControls();
   }
 
