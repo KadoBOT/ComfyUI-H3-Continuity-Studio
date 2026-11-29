@@ -59,29 +59,29 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 257,
+  "revision": 258,
   "phase": "Phase 24: H3-Story & Unified Persistence Rewrite",
   "active_features": [
-    "HS4"
+    "HS5"
   ],
-  "focus_feature": "HS4",
-  "goal": "Implement HS4 Cast as pure Entity Registry (drop box.source compilation & differs/Build bible/Recompile).",
-  "done_when": "HS4 tests pass and task review is approved clean.",
-  "last_completed": "HS3 simplified Story writer, living beats & non-destructive ripple approved clean (de5d18d..f7e77a4).",
-  "in_progress": "Dispatching hs4-impl for Task 4 (HS4).",
+  "focus_feature": "HS5",
+  "goal": "Implement HS5 thin H3C_Story shim and port still_prompt_preparation, image_descriptions, and story_check onto dual AI backend.",
+  "done_when": "HS5 tests pass and task review is approved clean.",
+  "last_completed": "HS4 Cast Entity Registry cleanup approved clean on first pass (2464806).",
+  "in_progress": "Dispatching hs5-impl for Task 5 (HS5).",
   "next": {
-    "action": "Clean story_bible.py, cast_memory.py, routes.py /h3c/timeline/bible, and web/h3c_cast.mjs with TDD.",
-    "reason": "HS3 is passing; HS4 is the next unfinished feature in Phase 24."
+    "action": "Port coupled AI helpers, shrink H3C_Story to a compat shim, migrate web/h3c_timeline.js & studio off legacy JS storage modules.",
+    "reason": "HS4 is passing; HS5 is the next unfinished feature in Phase 24."
   },
   "files": [],
   "repository": {
     "branch": "feat/h3-story-rewrite-magnetic-cut",
-    "head": "f7e77a409714",
+    "head": "2464806cb5c1",
     "dirty": [],
     "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "python -m unittest discover -s tests/python -t . -p test_cast_assignment.py -v",
+    "required": "python -m unittest discover -s tests/python -t . -p test_story_helpers_ported.py -v",
     "last_run": "roadmap.mjs check && roadmap.mjs resume",
     "status": "not_run",
     "detail": "Phase 23 reconciled; Phase 24/25 ledgers linked and validated with 0 errors; no product code edited yet"
