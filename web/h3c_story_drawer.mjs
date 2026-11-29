@@ -3,21 +3,24 @@
 // and non-destructive downstream ripple, plus Continuity notes & check. Zero raw fetch bypasses.
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
-import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
+import {createComboField} from './h3c_combo_field.mjs?v=d97c2ea8834d';
 import {STORY_FORMATS} from './h3c_presets.mjs?v=66b78c1439bb';
-import {templateRow} from './h3c_templates.mjs?v=ff7103cdcba7';
-import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
+import {templateRow} from './h3c_templates.mjs?v=f06546885f92';
+import * as model from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
+import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
 
 const STYLE_ID = 'h3sd-style';
 const CLIP_HINT = "MiniMax H3's CLIP is truncated at layer 50 and cannot generate text — wire a generative CLIP (such as Qwen3-VL or Gemma 3/4) into Generate Text.";
 const CSS = `
 .h3sd-root { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .h3sd-root.is-expanded { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(260px, 1.15fr); gap: 16px; align-items: start; }
+@media (max-width: 1079px) { .h3sd-root.is-expanded { grid-template-columns: minmax(0, 1fr); } }
 .h3sd-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .h3sd-section { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--h3m-hairline, rgba(234,234,239,.09)); min-width: 0; }
 .h3sd-section:first-child { border-top: 0; padding-top: 0; }
 .h3sd-heading { margin: 0; font-size: 0.8125rem; font-weight: 600; color: var(--h3m-ink, #EAEAEF); }
 .h3sd-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.h3sd-target-field { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--h3m-ink-muted, #9595A3); }
 .h3sd-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .h3sd-label { font-size: 0.75rem; color: var(--h3m-ink-muted, #9595A3); }
 .h3sd-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; padding: 2px; border-radius: 8px; background: var(--h3m-canvas, #151518); }
@@ -32,10 +35,12 @@ const CSS = `
 .h3sd-beat-controls { display: inline-flex; gap: 3px; }
 .h3sd-beat-controls button { display: inline-flex; align-items: center; justify-content: center; min-height: 26px; padding: 2px 6px; font-size: 0.75rem; }
 .h3sd-beat-controls button svg, .h3sd-idea-thumb button svg { width: 14px; height: 14px; display: block; }
-.h3sd-idea-grid { display: flex; flex-wrap: wrap; gap: 6px; }
-.h3sd-idea-thumb { position: relative; width: 64px; height: 64px; border-radius: 6px; overflow: hidden; background: var(--h3m-canvas, #151518); }
+.h3sd-idea-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.h3sd-idea-item { display: flex; flex-direction: column; gap: 3px; width: 68px; min-width: 0; }
+.h3sd-idea-thumb { position: relative; width: 68px; height: 64px; border-radius: 6px; overflow: hidden; background: var(--h3m-canvas, #151518); }
 .h3sd-idea-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .h3sd-idea-thumb button { position: absolute; top: 2px; right: 2px; display: inline-flex; align-items: center; justify-content: center; min-height: 20px; padding: 2px; font-size: 0.7rem; }
+.h3sd-idea-name { font-size: 0.6875rem; color: var(--h3m-ink-muted, #9595A3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3sd-check-row { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--h3m-ink-muted, #9595A3); }
 .h3sd-check-row input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
 .h3sd-key-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
@@ -79,7 +84,11 @@ export class StoryDrawer {
     this._ctx = {};
     this._state = null;
     this._templateHost = null;
+    this._templateProjectKey = null;
+    this._templateRowEl = null;
     this._backend = 'comfy_node';
+    this._userToggledBackend = null;
+    this._busy = false;
     this._savedHosts = [];
     this._settingsHost = null;
     this._settingsHasKey = false;
@@ -118,11 +127,11 @@ export class StoryDrawer {
       options: STORY_FORMATS,
       ariaLabel: 'Story format',
       onChange: (val) => {
-        if (this.formatCombo._filtering) this._typeStory('template', val);
-        else this._updateStory('template', val);
+        if (this.formatCombo._filtering) this._typeStory('format', val);
+        else this._updateStory('format', val);
       },
     });
-    this.formatCombo.input.addEventListener('change', () => this._updateStory('template', this.formatCombo.value));
+    this.formatCombo.input.addEventListener('change', () => this._updateStory('format', this.formatCombo.value));
 
     this.templateSlot = el('div', 'h3sd-field');
     this.ideaGrid = el('div', 'h3sd-idea-grid');
@@ -169,9 +178,19 @@ export class StoryDrawer {
     );
 
     // Outline controls & rows
-    this.secondsInput = Object.assign(el('input', 'h3ct-number'), {type: 'number', min: '0', step: '5', value: '0', placeholder: 'Auto s'});
+    this.secondsInput = Object.assign(el('input', 'h3ct-number'), {
+      type: 'number',
+      min: '0',
+      max: '600',
+      step: '5',
+      value: '0',
+      placeholder: 'Auto',
+    });
     this.secondsInput.setAttribute('aria-label', 'Target duration seconds');
-    this.secondsInput.style.width = '84px';
+    this.secondsInput.title = 'Target total duration in seconds (0 = automatic, up to 600s)';
+    this.secondsInput.style.width = '76px';
+    this.secondsField = el('label', 'h3sd-target-field');
+    this.secondsField.append(el('span', null, 'Target (s)'), this.secondsInput);
     this.outlineBtn = btn('Generate outline', 'Outline living per-clip beats from premise and rules', () => this._runOutline(), 'h3ct-primary');
     this.rippleBtn = btn('Update downstream', 'Rewrite eligible AI-owned unrendered clips after the selected clip', () => this._runRipple());
     this.cancelBtn = btn('Cancel', 'Cancel running story job', () => this._ctx.host?.cancelStoryJob?.());
@@ -213,7 +232,7 @@ export class StoryDrawer {
       this.templateSlot,
     );
     const outlineActions = el('div', 'h3sd-actions');
-    outlineActions.append(this.outlineBtn, this.secondsInput, this.rippleBtn, this.cancelBtn);
+    outlineActions.append(this.outlineBtn, this.secondsField, this.rippleBtn, this.cancelBtn);
     const outlineSection = section('Outline & beats', outlineActions, this.statusEl, this.rippleNotesEl, this.outlineList);
     const continuitySection = section('Continuity notes', this.notesInput, this.checkBtn);
 
@@ -238,18 +257,34 @@ export class StoryDrawer {
     this.root.classList.toggle('is-expanded', this.expanded);
   }
 
+  resetBackendSelection() {
+    this._userToggledBackend = null;
+  }
+
+  _syncCancelVisibility() {
+    const active = Boolean(this._busy || this._ctx?.host?.storyJob || this._ctx?.host?.checkJob);
+    this.cancelBtn.hidden = !active;
+  }
+
   setStatus(msg) {
     setText(this.statusEl, msg || '');
+    this._syncCancelVisibility();
     this._ctx.onStatus?.(msg || '');
   }
 
   _setBackend(kind) {
     const next = kind === 'http' ? 'http' : 'comfy_node';
     const changed = this._backend !== next;
+    this._userToggledBackend = next;
     this._backend = next;
     this._syncBackendUI();
+    if (next === 'http' && !this.urlInput.value.trim()) {
+      setText(this.backendNote, 'API endpoint selected — enter URL and model, then click Save AI settings.');
+    } else if (next === 'comfy_node') {
+      setText(this.backendNote, 'Active backend: ComfyUI Generate Text node');
+    }
     if (changed && this._ctx.host?.storyClient?.saveSettings) {
-      this._saveAiSettings();
+      this._saveAiSettings({fromToggle: true});
     }
   }
 
@@ -294,8 +329,10 @@ export class StoryDrawer {
   applySettings(res) {
     if (!res?.settings) return;
     const s = res.settings;
-    const active = res.active_backend || (s.preferred_backend === 'http' ? 'http' : 'comfy_node');
-    this._backend = active === 'http' ? 'http' : 'comfy_node';
+    const preferred = s.preferred_backend === 'http' || s.preferred_backend === 'comfy_node' ? s.preferred_backend : null;
+    const active = res.active_backend === 'http' || res.active_backend === 'comfy_node' ? res.active_backend : null;
+    const chosen = this._userToggledBackend ?? preferred ?? active ?? 'comfy_node';
+    this._backend = chosen === 'http' ? 'http' : 'comfy_node';
     if (document.activeElement !== this.urlInput) this.urlInput.value = s.base_url || '';
     if (document.activeElement !== this.modelInput) this.modelInput.value = s.model || '';
     const pictures = s.pictures ?? s.send_pictures;
@@ -308,14 +345,19 @@ export class StoryDrawer {
     this._settingsHost = typeof res.host === 'string' && res.host ? res.host : this._hostFromUrl(s.base_url);
     this._settingsHasKey = Boolean(res.has_key);
     this._syncKeyStatus();
-    setText(this.backendNote, `Active backend: ${this._backend === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`);
+    if (this._backend === 'http' && !this.urlInput.value.trim()) {
+      setText(this.backendNote, 'API endpoint selected — enter URL and model, then click Save AI settings.');
+    } else {
+      const shown = this._userToggledBackend ?? active ?? this._backend;
+      setText(this.backendNote, `Active backend: ${shown === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`);
+    }
     this._syncBackendUI();
   }
 
   _typeStory(key, value) {
     const state = this._ctx?.editor?.state ?? this._state;
     if (!state) return;
-    state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
+    state.story ??= {title: '', premise: '', rules: '', format: '', template: '', idea_images: [], continuity_notes: ''};
     state.story[key] = value;
     this._ctx.editor?.typed?.();
   }
@@ -323,7 +365,7 @@ export class StoryDrawer {
   _updateStory(key, value) {
     const state = this._ctx?.editor?.state ?? this._state;
     if (!state) return;
-    state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
+    state.story ??= {title: '', premise: '', rules: '', format: '', template: '', idea_images: [], continuity_notes: ''};
     state.story[key] = value;
     this._ctx.commit?.(false);
   }
@@ -338,7 +380,7 @@ export class StoryDrawer {
     if (refreshed?.settings) this.applySettings(refreshed);
   }
 
-  async _saveAiSettings() {
+  async _saveAiSettings({fromToggle = false} = {}) {
     const client = this._ctx.host?.storyClient;
     if (!client) return;
     try {
@@ -363,7 +405,13 @@ export class StoryDrawer {
       } else {
         this._syncKeyStatus();
       }
-      setText(this.backendNote, 'AI settings saved.');
+      if (!fromToggle) {
+        setText(this.backendNote, 'AI settings saved.');
+      } else if (this._backend === 'http' && !this.urlInput.value.trim()) {
+        setText(this.backendNote, 'API endpoint selected — enter URL and model, then click Save AI settings.');
+      } else if (this._backend === 'comfy_node') {
+        setText(this.backendNote, 'Active backend: ComfyUI Generate Text node');
+      }
     } catch (err) {
       setText(this.backendNote, err.message);
     }
@@ -394,20 +442,29 @@ export class StoryDrawer {
 
   _pickIdeaImage() {
     const editorHost = this._ctx.editor?.host;
-    if (!editorHost?.uploadPicture) return;
-    const picker = Object.assign(document.createElement('input'), {type: 'file', accept: 'image/*'});
+    if (!editorHost?.uploadPicture || (this._ctx.editor?.readOnly?.length ?? 0) > 0) return;
+    const picker = Object.assign(document.createElement('input'), {type: 'file', accept: 'image/*', multiple: true});
     picker.addEventListener('change', async () => {
-      const file = picker.files?.[0];
-      if (!file || !this._state) return;
+      const files = [...(picker.files ?? [])];
+      if (!files.length) return;
+      const startProjectId = this._ctx.host?.projectStore?.projectId ?? null;
+      let added = 0;
       try {
-        const uploaded = await editorHost.uploadPicture(file);
-        if (uploaded?.file) {
-          this._state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
-          this._state.story.idea_images ??= [];
+        for (const file of files) {
+          const uploaded = await editorHost.uploadPicture(file);
+          const currentProjectId = this._ctx.host?.projectStore?.projectId ?? null;
+          if (startProjectId && currentProjectId && startProjectId !== currentProjectId) return;
+          const liveState = this._ctx?.editor?.state ?? this._state;
+          if (!liveState || !uploaded?.file) continue;
+          liveState.story ??= {title: '', premise: '', rules: '', format: '', template: '', idea_images: [], continuity_notes: ''};
+          liveState.story.idea_images ??= [];
           const fileObj = uploaded.file.file ?? uploaded.file;
-          this._state.story.idea_images.push({file: fileObj});
+          liveState.story.idea_images.push({file: fileObj});
+          added += 1;
+        }
+        if (added > 0) {
           this._ctx.commit?.(false);
-          this.render(this._state, this._ctx);
+          this.render(this._ctx?.editor?.state ?? this._state, this._ctx);
         }
       } catch (err) {
         this.setStatus(err.message);
@@ -418,39 +475,45 @@ export class StoryDrawer {
 
   async _runOutline() {
     const host = this._ctx.host;
-    if (!host?.runStoryOutline) return;
-    this.cancelBtn.hidden = false;
+    if (!host?.runStoryOutline || (this._ctx.editor?.readOnly?.length ?? 0) > 0) return;
+    this._busy = true;
     this.setStatus('Generating story outline…');
     try {
-      const totalSeconds = Math.max(0, Number(this.secondsInput.value) || 0);
+      const totalSeconds = Math.max(0, Math.min(600, Number(this.secondsInput.value) || 0));
       await host.runStoryOutline({
         totalSeconds,
         onProgress: (v) => this.setStatus(v?.progress || 'Generating story outline…'),
       });
+      this._busy = false;
       this.setStatus('Outline updated.');
       this._ctx.onAfterStory?.();
     } catch (err) {
+      this._busy = false;
       this.setStatus(err.message);
     } finally {
-      this.cancelBtn.hidden = true;
+      this._busy = false;
+      this._syncCancelVisibility();
     }
   }
 
   async _runExpand(boxId, labelNum) {
     const host = this._ctx.host;
-    if (!host?.runStoryExpand || !boxId) return;
-    this.cancelBtn.hidden = false;
+    if (!host?.runStoryExpand || !boxId || (this._ctx.editor?.readOnly?.length ?? 0) > 0) return;
+    this._busy = true;
     this.setStatus(`Expanding clip ${labelNum}…`);
     try {
       await host.runStoryExpand(boxId, {
         onProgress: (v) => this.setStatus(v?.progress || `Expanding clip ${labelNum}…`),
       });
+      this._busy = false;
       this.setStatus(`Clip ${labelNum} expanded.`);
       this._ctx.onAfterStory?.();
     } catch (err) {
+      this._busy = false;
       this.setStatus(err.message);
     } finally {
-      this.cancelBtn.hidden = true;
+      this._busy = false;
+      this._syncCancelVisibility();
     }
   }
 
@@ -487,11 +550,12 @@ export class StoryDrawer {
   async _runRipple({boxId = null, includeProtected = false} = {}) {
     const host = this._ctx.host;
     const targetId = boxId ?? this._ctx.editor?.box?.()?.id ?? null;
+    if ((this._ctx.editor?.readOnly?.length ?? 0) > 0) return;
     if (!host?.runStoryRipple || !targetId) {
       this.setStatus('Select a clip first.');
       return;
     }
-    this.cancelBtn.hidden = false;
+    this._busy = true;
     this.rippleNotesEl.hidden = true;
     this.rippleNotesEl.replaceChildren();
     this.setStatus(includeProtected ? 'Updating downstream clips (including protected)…' : 'Updating downstream clips…');
@@ -500,24 +564,33 @@ export class StoryDrawer {
         includeProtected,
         onProgress: (v) => this.setStatus(v?.progress || 'Updating downstream clips…'),
       });
+      this._busy = false;
       this.showRippleResult(result, {boxId: targetId});
       this._ctx.onAfterStory?.();
     } catch (err) {
+      this._busy = false;
       this.setStatus(err.message);
     } finally {
-      this.cancelBtn.hidden = true;
+      this._busy = false;
+      this._syncCancelVisibility();
     }
   }
 
   async _runCheck() {
     const host = this._ctx.host;
     if (!host?.runCheck) return;
+    this._busy = true;
     this.setStatus('Checking rendered clips…');
     try {
       await host.runCheck(null, (v) => this.setStatus(v?.progress || 'Checking clips…'));
+      this._busy = false;
       this.setStatus('Continuity check finished.');
     } catch (err) {
+      this._busy = false;
       this.setStatus(err.message);
+    } finally {
+      this._busy = false;
+      this._syncCancelVisibility();
     }
   }
 
@@ -525,27 +598,43 @@ export class StoryDrawer {
     this._state = state;
     this._ctx = ctx;
     const story = state?.story ?? {};
+    const locked = (ctx.editor?.readOnly?.length ?? 0) > 0;
+    this._syncCancelVisibility();
 
     for (const [key, input] of Object.entries(this.inputs)) {
-      if (input && document.activeElement !== input) input.value = story[key] ?? '';
+      if (input) {
+        input.disabled = locked;
+        if (document.activeElement !== input) input.value = story[key] ?? '';
+      }
     }
+    this.formatCombo.setDisabled(locked);
     if (document.activeElement !== this.formatCombo.input) {
-      this.formatCombo.setValue(story.template ?? '');
+      this.formatCombo.setValue(story.format ?? '');
     }
+    this.addIdeaBtn.disabled = locked;
+    this.outlineBtn.disabled = locked;
+    this.rippleBtn.disabled = locked;
+    this.secondsInput.disabled = locked;
 
-    // Mount template selector once per host
-    if (ctx.host && ctx.host !== this._templateHost && ctx.host.storyClient?.getTemplates) {
-      this._templateHost = ctx.host;
-      this.templateSlot.replaceChildren(
-        el('span', 'h3sd-label', 'Saved template'),
-        templateRow({
+    // Mount template selector per host & project switch
+    const projectKey = String(ctx.host?.projectStore?.projectId ?? ctx.host?.node?.id ?? '');
+    if (ctx.host && ctx.host.storyClient?.getTemplates) {
+      if (ctx.host !== this._templateHost || projectKey !== this._templateProjectKey) {
+        this._templateHost = ctx.host;
+        this._templateProjectKey = projectKey;
+        const row = this._templateRowEl = templateRow({
+          label: 'Saved template',
           value: story.template ?? '',
+          disabled: locked,
           load: () => ctx.host.storyClient.getTemplates(),
         }, (val) => {
           this._updateStory('template', val);
-          this.formatCombo.setValue(val);
-        }),
-      );
+        });
+        this.templateSlot.replaceChildren(el('span', 'h3sd-label', 'Saved template'), row);
+      } else {
+        this._templateRowEl?.setValue?.(story.template ?? '');
+        this._templateRowEl?.setDisabled?.(locked);
+      }
     }
 
     // Idea images (unwrap canonical {file: {...}} and legacy/bare {filename, subfolder, type})
@@ -554,17 +643,26 @@ export class StoryDrawer {
     for (let i = 0; i < ideaImages.length; i += 1) {
       const imgEntry = ideaImages[i];
       const imgFile = imgEntry?.file ?? imgEntry;
+      const filename = String(imgFile?.filename || `Idea image ${i + 1}`);
+      const item = el('div', 'h3sd-idea-item');
       const thumb = el('div', 'h3sd-idea-thumb');
+      thumb.title = filename;
       const img = el('img');
-      img.alt = `Idea image ${i + 1}`;
+      img.alt = filename;
       img.src = imgFile && typeof imgFile === 'object' ? (ctx.host?.viewUrl?.(imgFile) ?? '') : '';
-      const del = decorateIcon(btn('', 'Remove idea image', () => {
-        state.story.idea_images.splice(i, 1);
-        ctx.commit?.(false);
-        this.render(state, ctx);
+      const del = decorateIcon(btn('', `Remove ${filename}`, () => {
+        const liveState = this._ctx?.editor?.state ?? this._state;
+        if (!liveState?.story?.idea_images || (this._ctx.editor?.readOnly?.length ?? 0) > 0) return;
+        liveState.story.idea_images.splice(i, 1);
+        this._ctx.commit?.(false);
+        this.render(liveState, this._ctx);
       }), 'close', 'Remove idea image');
+      del.disabled = locked;
       thumb.append(img, del);
-      this.ideaGrid.append(thumb);
+      const nameEl = el('span', 'h3sd-idea-name', filename);
+      nameEl.title = filename;
+      item.append(thumb, nameEl);
+      this.ideaGrid.append(item);
     }
 
     // Outline rows (preserve focused beat input while typing)
@@ -588,39 +686,75 @@ export class StoryDrawer {
 
       const controls = el('span', 'h3sd-beat-controls');
       const upBtn = decorateIcon(btn('', 'Move clip earlier', () => {
+        if (locked || ctx.editor?.promptDraftsReady?.() === false) return;
         ctx.editor?.select(index);
         ctx.editor?.move(-1);
-        this.render(this._state, this._ctx);
+        this.render(this._ctx?.editor?.state ?? this._state, this._ctx);
       }), 'up', 'Move clip earlier');
-      upBtn.disabled = index === 0;
+      upBtn.disabled = locked || index === 0;
       const downBtn = decorateIcon(btn('', 'Move clip later', () => {
+        if (locked || ctx.editor?.promptDraftsReady?.() === false) return;
         ctx.editor?.select(index);
         ctx.editor?.move(1);
-        this.render(this._state, this._ctx);
+        this.render(this._ctx?.editor?.state ?? this._state, this._ctx);
       }), 'down', 'Move clip later');
-      downBtn.disabled = index >= boxes.length - 1;
+      downBtn.disabled = locked || index >= boxes.length - 1;
       const addAfterBtn = decorateIcon(btn('', 'Insert clip after', () => {
-        const context = ctx.editor?.host?.context?.() ?? 39;
-        const addedIdx = model.addBox(state, context);
-        // Move newly added clip to right after index
-        const added = state.boxes.splice(addedIdx, 1)[0];
-        state.boxes.splice(index + 1, 0, added);
-        ctx.editor?.select(index + 1);
-        ctx.commit?.(true);
-        this.render(this._state, this._ctx);
+        const liveState = this._ctx?.editor?.state ?? this._state;
+        if (!liveState || locked || this._ctx?.editor?.promptDraftsReady?.() === false) return;
+        const context = this._ctx.editor?.host?.context?.() ?? 39;
+        if (tracks.enabled(liveState) && this._ctx.editor?.trackEditor) {
+          this._ctx.editor.trackEditor.mutate((st) => {
+            const refBox = st.boxes[index];
+            const trackId = refBox?.track ?? st.tracks?.find((t) => t.type === 'video')?.id ?? tracks.addTrack(st, 'video');
+            const start = refBox ? (refBox.start ?? 0) + refBox.frames : tracks.durationFrames(st);
+            const continues = !!refBox && !refBox.layers?.length;
+            const frames = model.defaultFrames(!continues, context);
+            const nextBox = {
+              id: model.newId(st),
+              track: trackId,
+              start,
+              frames,
+              cut: !continues,
+              memory: st.bible ? 'cast' : 'scene',
+              prompt: '',
+              seed: model.newSeed(),
+              first: '',
+              last: '',
+            };
+            for (const other of st.boxes) {
+              if (other.track === trackId && other.start >= start) other.start += frames;
+            }
+            st.boxes.splice(index + 1, 0, nextBox);
+            return nextBox.id;
+          });
+          this.render(this._ctx?.editor?.state ?? this._state, this._ctx);
+          return;
+        }
+        const addedIdx = model.addBox(liveState, context);
+        const added = liveState.boxes.splice(addedIdx, 1)[0];
+        liveState.boxes.splice(index + 1, 0, added);
+        this._ctx.editor?.select(index + 1);
+        this._ctx.commit?.(true);
+        this.render(this._ctx?.editor?.state ?? this._state, this._ctx);
       }), 'plus', 'Insert clip after');
+      addAfterBtn.disabled = locked;
       const expandBtn = btn('Expand', `Expand beat into clip ${index + 1} prompt`, () => this._runExpand(box.id, index + 1));
+      expandBtn.disabled = locked;
       const delBtn = decorateIcon(btn('', `Delete clip ${index + 1}`, () => {
+        if (locked || ctx.editor?.promptDraftsReady?.() === false) return;
         ctx.editor?.select(index);
         ctx.editor?.remove();
-        this.render(this._state, this._ctx);
+        this.render(this._ctx?.editor?.state ?? this._state, this._ctx);
       }), 'close', `Delete clip ${index + 1}`);
+      delBtn.disabled = locked;
       controls.append(upBtn, downBtn, addAfterBtn, expandBtn, delBtn);
       head.append(controls);
 
       const boxId = box.id;
       const beatInput = el('textarea', 'h3ct-text');
       beatInput.rows = 2;
+      beatInput.disabled = locked;
       beatInput.placeholder = `Beat for clip ${index + 1}…`;
       beatInput.setAttribute('aria-label', `Outline beat for clip ${index + 1}`);
       beatInput.value = box.beat ?? '';

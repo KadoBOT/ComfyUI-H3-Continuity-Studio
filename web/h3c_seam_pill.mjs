@@ -1,12 +1,12 @@
 // Zero-width overlaid Seam pills for clip boundaries and Join & Bridge Inspector panel.
 // Seam anchors always occupy width: 0px (position: absolute) so clips stay 100% frame-accurate
 // against the time ruler, audio waveforms, beat ticks, and Whisper timed-text cues across zoom levels.
-import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
+import * as model from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
 import {decorateIcon, icon} from './h3c_icons.mjs?v=951ac31ac8a3';
-import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
+import {createComboField} from './h3c_combo_field.mjs?v=d97c2ea8834d';
 import {JOIN_BRIDGE_CUE} from './h3c_presets.mjs?v=66b78c1439bb';
-import {bridgeLine} from './h3c_bridges.mjs?v=b50f473ca617';
+import {bridgeLine} from './h3c_bridges.mjs?v=2e953f49dc08';
 
 const STYLE_ID = 'h3m-seam-style';
 const JOIN_LABELS = {continue: 'Continue', transition: 'Transition', cut: 'Cut', new_scene: 'New scene'};
@@ -114,6 +114,22 @@ const CSS = `
 .h3m-seam-pill.is-bridge.review {
   border-style: dashed;
 }
+.h3m-seam-pill.is-dense:not(.is-selected):not(.is-adjacent-selected):not(.is-bridge):not(:hover):not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(0.5);
+}
+.h3m-seam-pill.is-dense.is-bridge:not(.is-selected):not(.is-adjacent-selected):not(:hover):not(:focus-visible) {
+  min-width: 14px;
+  height: 14px;
+  min-height: 14px !important;
+  padding: 0 2px !important;
+}
+.h3m-seam-pill.is-dense.is-bridge:not(.is-selected):not(.is-adjacent-selected):not(:hover):not(:focus-visible) svg {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 9px;
+}
 @media ${MOBILE_QUERY}, (pointer: coarse) {
   .h3m-seam-pill {
     min-width: 28px;
@@ -170,6 +186,8 @@ function seamSvg(kind, bridge) {
 export function renderSeamPills(container, state, {
   totalFrames,
   selectedSeamIndex = null,
+  selectedBoxIndex = null,
+  containerWidth = null,
   onSelectSeam = null,
   trackId = null,
   bridgeStatusOf = null,
@@ -180,9 +198,18 @@ export function renderSeamPills(container, state, {
     if (old.classList?.contains?.('h3m-seam-anchor')) old.remove();
   }
   const boxes = state.boxes ?? [];
-  if (boxes.length < 2) return;
+  const trackEl = container.classList?.contains?.('h3m-seam-layer') ? container.parentElement : container;
+  if (boxes.length < 2) {
+    container.classList?.remove?.('is-dense');
+    trackEl?.classList?.remove?.('is-dense');
+    return;
+  }
   const denom = Math.max(1, Number(totalFrames) || tracks.durationFrames(state) || model.totalFrames(state) || 1);
   const tracked = tracks.enabled(state);
+  const pxWidth = Number.isFinite(containerWidth) && containerWidth > 0
+    ? containerWidth
+    : (container.clientWidth || container.parentElement?.clientWidth || 0);
+  let anyDense = false;
 
   for (let index = 0; index < boxes.length; index += 1) {
     const box = boxes[index];
@@ -192,6 +219,10 @@ export function renderSeamPills(container, state, {
 
     const boundaryFrame = tracks.startFrame(state, box.id);
     const leftPct = `${100 * boundaryFrame / denom}%`;
+    const prevFrames = boxes[prev]?.frames ?? box.frames ?? 0;
+    const minClipPx = pxWidth > 0 ? (Math.min(prevFrames, box.frames || 0) / denom) * pxWidth : Infinity;
+    const dense = minClipPx < 38;
+    if (dense) anyDense = true;
     const kind = model.joinKind(box);
     const kindLabel = JOIN_LABELS[kind] ?? 'Continue';
     const bridge = model.bridgeOf(state, index);
@@ -213,7 +244,10 @@ export function renderSeamPills(container, state, {
     pill.dataset.boxId = box.id;
     pill.dataset.joinKind = kind;
     const selected = index === selectedSeamIndex;
+    const adjacentSelected = selectedBoxIndex != null && (index === selectedBoxIndex || prev === selectedBoxIndex);
     pill.classList.toggle('is-selected', selected);
+    pill.classList.toggle('is-dense', dense);
+    pill.classList.toggle('is-adjacent-selected', adjacentSelected);
     pill.setAttribute('aria-pressed', String(selected));
 
     if (bridge) {
@@ -242,6 +276,8 @@ export function renderSeamPills(container, state, {
     anchor.append(pill);
     container.append(anchor);
   }
+  container.classList?.toggle?.('is-dense', anyDense);
+  trackEl?.classList?.toggle?.('is-dense', anyDense);
 }
 
 export class JoinBridgeInspector {

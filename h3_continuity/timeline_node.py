@@ -240,13 +240,13 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             authorize_sequence(name, managed_owner, "full_video")
             try:
                 partial, partial_building, partial_note = partial_video.ensure(
-                    folder, name, parsed, manifest, done, soundtrack, FULL_VIDEO_CRF
+                    folder, name, parsed, view, done | kept, soundtrack, FULL_VIDEO_CRF
                 )
             except (OSError, ValueError, RuntimeError) as error:
                 partial_note = f"Partial video could not be saved: {error}"
             export_error = export_error or partial_note
         so_far, so_far_building, so_far_note = None, False, ""
-        if materialize and not track_mode and not current and not partial and not partial_building and not partial_note and not unchecked:
+        if materialize and not track_mode and not current and not partial and not partial_building and not unchecked:
             from .timeline_api.service import authorize_sequence
             authorize_sequence(name, managed_owner, "full_video")
             so_far, so_far_building, so_far_note = video_so_far(name, folder, parsed, view, done | kept, spliced,

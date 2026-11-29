@@ -3,15 +3,15 @@
 // flat 4-tab Right Contextual Inspector (Clip / Join / Audio / Text / Overlap), and 160px magnetic Timeline dock.
 import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=4aaa4f271bad';
-import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=e10393711f5c';
-import {MediaDrawer} from './h3c_media_drawer.mjs?v=0aa28f65a1a9';
-import {StoryDrawer} from './h3c_story_drawer.mjs?v=f5aff25d6649';
-import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
+import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=60ac53731f61';
+import {MediaDrawer} from './h3c_media_drawer.mjs?v=e89c1ee5707c';
+import {StoryDrawer} from './h3c_story_drawer.mjs?v=d65046fd8049';
+import {createComboField} from './h3c_combo_field.mjs?v=d97c2ea8834d';
 import {VISUAL_STYLE} from './h3c_presets.mjs?v=66b78c1439bb';
 import {liveBadge, progressText} from './h3c_render_watch.mjs?v=273020090d55';
-import {soundtrackLine, soundtrackSlots} from './h3c_timeline_model.mjs?v=d652a0483f1d';
-import {partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoSeconds} from './h3c_partial_video.mjs?v=201bf0f48645';
-import {historyShortcut} from './h3c_history.mjs?v=7630c72b8749';
+import {soundtrackLine, soundtrackSlots} from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
+import {partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoSeconds} from './h3c_partial_video.mjs?v=1b3768127daa';
+import {historyShortcut} from './h3c_history.mjs?v=54010043766c';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
 
@@ -28,7 +28,6 @@ const CORE_HINT = 'For a moving preview, add KJNodes’ Model Preview Override b
 const OLDER_TAKE = 'Outdated take: this clip changed after it rendered. It still plays in the full video; regenerate the clip to update it.';
 const MOVING = 'Moving the take…';
 const FPS = 24;
-const boxStart = (state, index) => state.boxes.slice(0, index).reduce((sum, box) => sum + box.frames, 0);
 const LAYOUT_KEY = 'h3cx-layout';
 const TRACK_MIN = 160;
 const ZOOM_MAX = 16;
@@ -145,8 +144,20 @@ export class Studio {
     }, true);
     root.addEventListener('pointerdown', (event) => {
       event.stopPropagation();
-      const wrap = this.host?.editor?.trackEditor?.addTrackWrap;
-      if (wrap && !wrap.contains(event.target)) this.host.editor.trackEditor.closeTrackMenu();
+      const editor = this.host?.editor;
+      const wrap = editor?.trackEditor?.addTrackWrap;
+      if (wrap && !wrap.contains(event.target)) editor.trackEditor.closeTrackMenu();
+      if (editor?.overflowMenu && !editor.overflowMenu.hidden && !editor.clipActions?.contains(event.target)) {
+        editor.overflowMenu.hidden = true;
+        editor.overflowButton?.setAttribute('aria-expanded', 'false');
+      }
+      if (editor?.aiPopover && !editor.aiPopover.hidden && !editor.aiMenuEl?.contains(event.target)) {
+        editor.aiPopover.hidden = true;
+        editor.aiTrigger?.setAttribute('aria-expanded', 'false');
+      }
+      if (this.pinMenu && !this.pinMenu.hidden && !this.pinMenu.contains(event.target) && !this.pinButton?.contains(event.target)) {
+        this.pinMenu.hidden = true;
+      }
       if (this.projectPopover && !this.projectPopover.hidden && !this.projectWrap.contains(event.target)) this.closeProjectPopover();
       if (this.savedPopover && !this.savedPopover.hidden && !this.savedWrap.contains(event.target)) this.closeSavedPopover();
     });
@@ -181,7 +192,7 @@ export class Studio {
       this.setView('candidate');
     });
     root.addEventListener('h3c-play-region', (event) => this.playRegion(event.detail));
-    root.addEventListener('h3c-seek', (event) => this.seekTimeline(event.detail?.frame));
+    root.addEventListener('h3c-seek', (event) => this.seekTimeline(event.detail?.frame, event.detail));
     root.addEventListener('h3c-takes-listed', () => this.refresh());
     root.addEventListener('h3c-takes-changing', () => this.letGo());
     root.addEventListener('h3c-takes-changed', () => {
@@ -474,6 +485,10 @@ export class Studio {
       this.pages[name] = el('div', 'h3cx-page');
       this.pages[name].dataset.page = name;
     }
+    this.audioEmptyNote = el('p', 'h3cx-note h3m-audio-empty',
+      'No audio recordings yet. Add an audio lane to attach timed dialogue cues, or type dialogue in a clip’s Write tab.');
+    this.audioEmptyNote.hidden = true;
+    this.pages.audio.append(this.audioEmptyNote);
     this.inspector = el('section', 'h3cx-inspector');
     this.inspector.id = 'h3cx-inspector';
     this.inspector.setAttribute('aria-label', 'Inspector');
@@ -626,7 +641,7 @@ export class Studio {
       section('Shared prompt & visual style', el('p', 'h3cx-note', 'Applies to every clip.'), this.visualStyleCombo.root, this.projectPrompt),
       section('Chain settings', this.projectChain),
       section('Project files', this.projectFiles, this.projectFileNote, this.newProjectButton),
-      section('Still prompt instructions', this.projectStill),
+      section('', this.projectStill),
       section('Graph settings', notes, back),
     );
     dialog.addEventListener('keydown', (event) => {
@@ -741,12 +756,21 @@ export class Studio {
     const sourceIndex = sourceId && editor ? editor.state.boxes.findIndex((b) => b.id === sourceId) : -1;
     const startFrame = Number.isFinite(opts.startFrame)
       ? opts.startFrame
-      : (sourceIndex >= 0 && editor ? boxStart(editor.state, sourceIndex) : 0);
+      : (sourceIndex >= 0 && editor ? tracks.startFrame(editor.state, sourceId) : 0);
     const sourceFile = sourceId && editor ? this._takeFileOf(editor.statusOf({id: sourceId})) : null;
-    const takeFallback = !!(editor && sourceId && editor.fullLink.hidden && sourceFile);
+    const hasFull = !!(editor && !editor.fullLink.hidden);
+    if (editor && sourceId && !hasFull && !sourceFile) {
+      this._framePick = null;
+      this.framePickBar.hidden = true;
+      this.showActivity({text: sourceIndex >= 0
+        ? `Render Clip ${sourceIndex + 1} first to pick a frame from Stage.`
+        : 'Render the source clip first.'});
+      return;
+    }
+    const takeFallback = !!(editor && sourceId && !hasFull && sourceFile);
     this._framePick = {onPick, startFrame, source: sourceId, prevView: this.view, takeFallback};
     if (editor && sourceId) {
-      if (!editor.fullLink.hidden) {
+      if (hasFull) {
         this.setView('full');
         this.seekTimeline(startFrame);
       } else if (sourceFile) {
@@ -1295,6 +1319,7 @@ export class Studio {
     this.syncSaveStatus();
     this.inspectorTarget = {kind: 'clip', box: editor?.box()?.id ?? null};
     editor?.attachBridgeTo?.('continuity');
+    this.storyDrawer.resetBackendSelection?.();
     this._loadStorySettings(host);
     this.refreshNativeStory({checkpoints: false});
     if (this.activeDrawer === 'media') this.refreshMediaDrawer();
@@ -1756,11 +1781,15 @@ export class Studio {
     const mobile = this.mobileMedia.matches;
     this.root.dataset.mobilePage = this.mobilePage;
     this.mobileMore.hidden = !mobile || this.mobilePage !== 'more';
+    if (this.drawerExpandBtn) this.drawerExpandBtn.hidden = mobile;
     this._syncActivityVisibility();
     const actionParent = mobile ? this.mobileMore : this.bar;
     if (this.projectActions.parentNode !== actionParent) actionParent.append(this.projectActions);
+    const activeNav = this.mobilePage === 'media' && this.activeDrawer && this.activeDrawer !== 'media'
+      ? 'more'
+      : this.mobilePage;
     for (const [page, control] of Object.entries(this.mobileButtons)) {
-      control.setAttribute('aria-pressed', String(page === this.mobilePage));
+      control.setAttribute('aria-pressed', String(page === activeNav));
     }
     this.root.style.setProperty('--h3cx-track-width', `${Math.max(480, (this.host?.editor.state.boxes.length ?? 0) * 96)}px`);
     const editor = this.host?.editor;
@@ -1814,8 +1843,11 @@ export class Studio {
     const editor = this.host?.editor;
     this.clipPromptButton.hidden = target === 'clip' || !editor?.box();
     this.emptyInspector.hidden = target !== 'clip' || !!editor?.box();
+    const hasAudioClips = (editor?.audioLanes?.clips?.length ?? 0) > 0;
+    if (this.audioEmptyNote) this.audioEmptyNote.hidden = target !== 'audio' || hasAudioClips;
+    this.inspectorTitle.hidden = target === 'clip' && !!editor?.box();
     setText(this.inspectorTitle, target === 'join' ? `Join before clip ${(editor?.selected ?? 0) + 1}`
-      : target === 'audio' ? `Audio @${this.inspectorTarget.slot}`
+      : target === 'audio' ? (hasAudioClips ? `Audio @${this.inspectorTarget.slot}` : 'Audio & dialogue')
       : target === 'overlap' ? 'Overlap'
       : target === 'text' ? 'Timed text'
       : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected');
@@ -1872,6 +1904,7 @@ export class Studio {
     const host = this.host;
     if (!host) return;
     this.mediaDrawer.render(host.editor.state, {
+      editor: host.editor,
       regions: host.editor.regions(),
       connected: () => host.editor.host.connected(),
       commit: (rp) => host.editor.commit(rp),
@@ -1891,14 +1924,23 @@ export class Studio {
       : clips[0]?.slot ?? null;
     if (slot) {
       editor.audioLanes.selectAudio(slot);
-    } else {
-      this.setInspectorContext('audio', {slot: 'audio1'});
+      if (editor.dialogue?.root) {
+        editor.dialogue.root.hidden = false;
+        editor.dialogue.root.open = true;
+        editor.dialogue.root.scrollIntoView?.({block: 'nearest'});
+      }
+      return;
     }
-    if (editor.dialogue?.root) {
-      editor.dialogue.root.hidden = false;
-      editor.dialogue.root.open = true;
-      editor.dialogue.root.scrollIntoView?.({block: 'nearest'});
+    if (editor.box()) {
+      this.setInspectorContext('clip', {box: editor.box().id});
+      editor.setTab('write');
+      if (editor.promptForm) {
+        editor.promptForm.tier1Open = true;
+        editor.promptForm.render();
+      }
+      return;
     }
+    this.setInspectorContext('audio', {slot: 'audio1'});
   }
 
   _triggerWhisperImport() {
@@ -1936,7 +1978,7 @@ export class Studio {
       );
       item.addEventListener('click', (event) => {
         event.preventDefault();
-        editor.audioLanes?.selectAudio(clip.slot);
+        editor.audioLanes?.selectAudio(clip.slot, clip.box ?? null);
         this.refreshAudioDrawer();
       });
       this.audioDrawerList.append(item);
@@ -2094,7 +2136,8 @@ export class Studio {
       commit: (rp) => host.editor.commit(rp),
       selectBox: (id) => this.selectStoryBox(id),
       onStatus: (msg) => {
-        if (msg) this.showActivity({text: msg, onStop: host.storyJob ? () => host.cancelStoryJob?.() : null});
+        const busy = Boolean(host.storyJob || host.checkJob || this.storyDrawer._busy);
+        if (msg) this.showActivity({text: msg, onStop: busy ? () => host.cancelStoryJob?.() : null});
         else this.hideActivity();
       },
       onAfterStory: () => this.refresh(),
@@ -2273,28 +2316,32 @@ export class Studio {
     const lower = typeof k === 'string' ? k.toLowerCase() : '';
     const tag = event.target?.tagName?.toUpperCase?.() ?? '';
     const role = event.target?.getAttribute?.('role') ?? '';
-    const isInteractiveControl = tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'A' || role === 'button';
+    const isInteractiveControl = tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'A'
+      || role === 'button' || role === 'menuitem' || role === 'slider' || role === 'switch';
     const isTab = role === 'tab';
+    const inDrawer = !!(this.drawer && !this.drawer.hidden && this.drawer.contains(event.target));
+    const inModal = !!event.target?.closest?.('dialog');
 
     if (k === ' ' && !isInteractiveControl) {
       event.preventDefault();
       this.togglePlay();
-    } else if (lower === 'j') {
+    } else if (lower === 'j' && !inDrawer && !inModal) {
       event.preventDefault();
       this.shuttle(-1);
-    } else if (lower === 'k') {
+    } else if (lower === 'k' && !inDrawer && !inModal) {
       event.preventDefault();
       this.shuttle(0);
-    } else if (lower === 'l') {
+    } else if (lower === 'l' && !inDrawer && !inModal) {
       event.preventDefault();
       this.shuttle(1);
-    } else if ((k === 'ArrowLeft' || k === 'ArrowRight') && !isTab) {
+    } else if ((k === 'ArrowLeft' || k === 'ArrowRight') && !isTab && !isInteractiveControl && !inDrawer && !inModal) {
       event.preventDefault();
       this.stepFrame(k === 'ArrowRight' ? 1 : -1);
-    } else if (lower === 's') {
+    } else if (lower === 's' && !isInteractiveControl && !inDrawer && !inModal) {
       event.preventDefault();
       this.host?.editor?.splitAtPlayhead();
-    } else if (k === 'Delete' || k === 'Backspace') {
+    } else if ((k === 'Delete' || k === 'Backspace') && !isInteractiveControl && !inDrawer && !inModal
+      && this.inspectorTarget?.kind === 'clip') {
       event.preventDefault();
       const editor = this.host?.editor;
       if (editor && !editor.readOnly.length && editor.box()) editor.remove();
@@ -2329,17 +2376,34 @@ export class Studio {
     this.setView('full');
     const video = this.screen.querySelector('video:not(.h3cx-live)');
     if (!video) return;
+    this._clearRegionPlayback?.();
+    let active = true;
+    const cleanup = () => {
+      if (!active) return;
+      active = false;
+      video.removeEventListener('timeupdate', stop);
+      video.removeEventListener('seeking', onSeeking);
+      video.removeEventListener('loadedmetadata', begin);
+      if (this._clearRegionPlayback === cleanup) this._clearRegionPlayback = null;
+    };
     const stop = () => {
       if (video.currentTime < end) return;
       video.pause();
-      video.removeEventListener('timeupdate', stop);
+      cleanup();
     };
-    video.currentTime = start;
-    video.addEventListener('timeupdate', stop);
-    video.addEventListener('seeking', () => {
-      if (video.currentTime < start || video.currentTime > end) video.removeEventListener('timeupdate', stop);
-    });
-    video.play().catch(() => {});
+    const onSeeking = () => {
+      if (video.currentTime < start || video.currentTime > end) cleanup();
+    };
+    const begin = () => {
+      if (!active) return;
+      video.currentTime = start;
+      video.addEventListener('timeupdate', stop);
+      video.addEventListener('seeking', onSeeking);
+      video.play?.()?.catch?.(() => {});
+    };
+    this._clearRegionPlayback = cleanup;
+    if ((video.readyState ?? 0) >= 1) begin();
+    else video.addEventListener('loadedmetadata', begin, {once: true});
   }
 
   refreshPlayer(watch) {
@@ -2379,8 +2443,11 @@ export class Studio {
     this.exportProgress.hidden = !building;
     this.exportStatus.hidden = !this.exportMessage.textContent;
     const view = this.view ?? (fullUrl && !soFar ? 'full' : 'take');
+    const takeActive = ['take', 'chosen', 'bridge', 'candidate'].includes(view);
     this.fullButton.setAttribute('aria-pressed', String(view === 'full'));
-    this.takeButton.setAttribute('aria-pressed', String(view === 'take'));
+    this.fullButton.classList.toggle('is-active', view === 'full');
+    this.takeButton.setAttribute('aria-pressed', String(takeActive));
+    this.takeButton.classList.toggle('is-active', takeActive);
     setText(this.takeButton, layer ? `Video ${editor.pickedLabel()} take` : box?.layers?.length
       ? `Clip ${editor.selected + 1} videos` : box ? `Clip ${editor.selected + 1} take` : 'Clip take');
     this.fullButton.disabled = !fullUrl;
@@ -2481,6 +2548,7 @@ export class Studio {
   }
 
   setScreen(...nodes) {
+    this._clearRegionPlayback?.();
     this._stopShuttle();
     for (const video of this.screen.querySelectorAll('video:not(.h3cx-live)')) {
       video.pause();
@@ -2498,7 +2566,7 @@ export class Studio {
     if (view === 'full') return timelineFrame(editor.videoClock, time);
     const index = editor.state.boxes.findIndex((box) => box.id === video.dataset.box);
     if (index < 0 || !['take', 'chosen', 'bridge'].includes(view)) return null;
-    const start = boxStart(editor.state, index);
+    const start = tracks.startFrame(editor.state, editor.state.boxes[index].id);
     return view === 'bridge' ? start : start + Math.min(time * FPS, editor.state.boxes[index].frames);
   }
 
@@ -2507,13 +2575,13 @@ export class Studio {
     this.host?.editor.setPlayhead?.(this.timelineFrameOf(video));
   }
 
-  seekTimeline(frame) {
+  seekTimeline(frame, opts = {}) {
     const editor = this.host?.editor;
     if (!editor || !Number.isFinite(frame)) return;
     const shown = this.screen.querySelector('video:not(.h3cx-live)');
     if (shown && ['take', 'chosen'].includes(shown.dataset.view)) {
       const index = editor.state.boxes.findIndex((box) => box.id === shown.dataset.box);
-      const start = boxStart(editor.state, index);
+      const start = index >= 0 ? tracks.startFrame(editor.state, editor.state.boxes[index].id) : 0;
       if (index >= 0 && frame >= start && frame < start + editor.state.boxes[index].frames) {
         shown.currentTime = (frame - start) / FPS;
         this.syncPlayhead(shown);
@@ -2521,6 +2589,26 @@ export class Studio {
       }
     }
     if (editor.fullLink.hidden) {
+      if (opts?.source) {
+        const sourceFile = this._takeFileOf(editor.statusOf({id: opts.source}));
+        if (sourceFile) {
+          const sourceStart = tracks.startFrame(editor.state, opts.source);
+          const localFrame = Number.isFinite(opts.localFrame) ? opts.localFrame : Math.max(0, frame - sourceStart);
+          const targetSeconds = Math.max(0, localFrame / FPS);
+          this.view = 'take';
+          this.showVideo(this.host.viewUrl(sourceFile), {view: 'take', box: opts.source});
+          const video = this.screen.querySelector('video:not(.h3cx-live)');
+          if (video) {
+            const seek = () => {
+              video.currentTime = targetSeconds;
+              this.syncPlayhead(video);
+            };
+            if ((video.readyState ?? 0) >= 1) seek();
+            else video.addEventListener('loadedmetadata', seek, {once: true});
+          }
+          return;
+        }
+      }
       editor.setPlayhead(frame);
       return;
     }

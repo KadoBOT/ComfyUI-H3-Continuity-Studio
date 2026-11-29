@@ -536,7 +536,7 @@ test('StoryDrawer AI settings contract: pictures & thinking string semantics, SV
   assert.equal(commitCount, 0, 'typing in formatCombo does not immediately commit on keystroke');
   drawer.formatCombo.input.fire('change');
   assert.equal(commitCount, 1, 'change event on formatCombo commits');
-  assert.equal(host.editor.state.story.template, 'Noir');
+  assert.equal(host.editor.state.story.format, 'Noir');
 
   studio.close();
   host.editor.destroy();

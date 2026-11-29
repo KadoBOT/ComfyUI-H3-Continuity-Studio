@@ -1,10 +1,10 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=d652a0483f1d';
-import {parseState, serialize, newSeed} from './h3c_timeline_model.mjs?v=d652a0483f1d';
-import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=9ea1bfd9b6b5';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=cc7e1fa1bbbb';
+import {parseState, serialize, newSeed} from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
+import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=760523ec2118';
 
 import {seedValue, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=951ac31ac8a3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {SwitchSection} from './h3c_switch_section.mjs?v=4aaa4f271bad';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
@@ -228,10 +228,14 @@ export class FrameImages {
     if (generation!==this.host.referenceContext?.()||this.sourceLoad!==load || this.boxId!==box || key(this.target)!==stamp) return;
     this.sourceEl.disabled=false;
     this.live?.();
-    const saved=this.location().box?.previews?.find(item=>key(itemTarget(item))===stamp);
+    const location=this.location();
+    let saved=location.box?.previews?.find(item=>key(itemTarget(item))===stamp);
     this.previousGuide=structuredClone(result.guide_source??null);
     const selected=null;
-    if (!Object.hasOwn(saved ?? {},'still_source')) this.saveSource(selected);
+    if (location.box && !Object.hasOwn(saved ?? {},'still_source')) {
+      if (!saved) (location.box.previews??=[]).push(saved={target:structuredClone(this.target),frame:location.frame});
+      saved.still_source=structuredClone(selected);
+    }
     this.sourcePins=structuredClone(result.choices ?? []);
     const equal=(a,b)=>['sequence','box','take','created','layout','latent_stamp','pixel_stamp'].every(field=>stringifyJSON(a?.[field])===stringifyJSON(b?.[field]));
     let chosen=selected?this.sourcePins.findIndex(pin=>equal(pin,selected)):-1;
@@ -284,7 +288,7 @@ export class FrameImages {
     const preview=guide??reference?.mediaFile??saved?.images?.[0]?.file??saved?.image;
     if(preview||reference?.preview) {
       this.acceptedEl.append(this.image(preview,reference?`Frame @${reference.name}`:guide?(frameMode?'Accepted frame':'Accepted guide'):'Candidate',reference?.preview));
-      const caption=el('div',null,'h3ct-row');caption.append(el('span',reference?`Frame in use · @${reference.name} · Change in Settings`:guide?(frameMode?'Frame in use':'Guide in use'):'Candidate preview',guide||reference?'h3ct-guide-status':'h3ct-hint'));
+      const caption=el('div',null,'h3ct-row');caption.append(el('span',reference?`Frame in use · @${reference.name} · Change in Guides`:guide?(frameMode?'Frame in use':'Guide in use'):'Candidate preview',guide||reference?'h3ct-guide-status':'h3ct-hint'));
       const previewed=!guide&&!reference?saved?.images?.[0]:null;
       if(previewed){const use=button('Use as guide',()=>this.accept(previewed.file,{candidate:previewed}));use.classList.add('h3ct-primary');caption.append(use);}
       if(guide) caption.append(button(frameMode?'Remove frame':'Remove guide',()=>this.removeGuide()),button('Use as scene anchor',()=>this.useSceneAnchor(guide)));

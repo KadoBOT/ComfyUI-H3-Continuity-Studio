@@ -79,7 +79,7 @@ class Timeline:
     bible: dict | None = None
     # Each box's Story fields as saved: {"schedule", "source", "cast"}. Not on Box, whose every field a box plan records.
     story: list = field(default_factory=list)
-    # Top-level living-beats Story metadata object: {title, premise, rules, template, idea_images, continuity_notes}.
+    # Top-level living-beats Story metadata object: {title, premise, rules, format, template, idea_images, continuity_notes}.
     story_data: dict | None = None
     # Whether each box plays exactly its frames; empty without `parse`. Not on Box either.
     exact: list = field(default_factory=list)
@@ -524,6 +524,7 @@ def _story_data(raw):
         "title": _text(raw.get("title"), "story title"),
         "premise": _text(raw.get("premise"), "story premise"),
         "rules": _text(raw.get("rules"), "story rules"),
+        "format": _text(raw.get("format"), "story format"),
         "template": _text(raw.get("template"), "story template"),
         "idea_images": deepcopy(idea_images),
         "continuity_notes": _text(raw.get("continuity_notes"), "story continuity_notes"),

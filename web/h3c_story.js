@@ -65,7 +65,14 @@ export class StoryShim {
     openBtn.style.cssText = 'align-self:flex-start;padding:4px 10px;border-radius:5px;border:1px solid #5283d6;background:#3d6bb8;color:#fff;font-size:12px;cursor:pointer;';
     openBtn.onclick = () => this.openStudio();
 
-    banner.append(text, openBtn);
+    const statusNote = document.createElement('p');
+    statusNote.className = 'h3cs-deprecated-note';
+    statusNote.style.cssText = 'margin:0;font-size:11px;color:#f0c674;';
+    statusNote.hidden = true;
+    statusNote.setAttribute('role', 'status');
+    this.statusNote = statusNote;
+
+    banner.append(text, openBtn, statusNote);
     this.banner = banner;
 
     const dom = node.addDOMWidget('h3c_story_deprecated', 'custom', banner, {
@@ -102,7 +109,27 @@ export class StoryShim {
 
   openStudio() {
     const timelines = this.timelines();
-    if (timelines.length === 1) timelines[0].h3cTimeline?.openStudio('story');
+    if (timelines.length === 1) {
+      if (this.statusNote) {
+        this.statusNote.textContent = '';
+        this.statusNote.hidden = true;
+      }
+      timelines[0].h3cTimeline?.openStudio('story');
+      return;
+    }
+    const detail = timelines.length === 0
+      ? 'Not linked to an H3 Timeline node. Open Studio directly from an H3 Timeline node, or link this node’s story output.'
+      : `Linked to ${timelines.length} H3 Timeline nodes. Open Studio directly from the H3 Timeline node you want to edit.`;
+    if (this.statusNote) {
+      this.statusNote.textContent = detail;
+      this.statusNote.hidden = false;
+    }
+    app.extensionManager?.toast?.add?.({
+      severity: 'warn',
+      summary: 'H3 Story',
+      detail,
+      life: 5000,
+    });
   }
 
   // One-way best-effort extraction of legacy inputs for automatic Studio migration.
@@ -137,9 +164,10 @@ export class StoryShim {
     const ai_settings = {};
     const base_url = String(readInput(this.node, 'base_url') || '').trim();
     const model = String(readInput(this.node, 'model') || '').trim();
+    const validBaseUrl = /^https?:\/\//i.test(base_url);
     const isDefaultUrl = base_url === 'https://api.openai.com/v1';
-    if (base_url && (model || !isDefaultUrl)) ai_settings.base_url = base_url;
-    if (model) ai_settings.model = model;
+    if (validBaseUrl && (model || !isDefaultUrl)) ai_settings.base_url = base_url;
+    if (model && (validBaseUrl || !base_url || model !== base_url)) ai_settings.model = model;
     if (ai_settings.base_url || ai_settings.model) {
       const picturesWidget = findWidget(this.node, 'pictures');
       if (typeof picturesWidget?.value === 'boolean') ai_settings.pictures = picturesWidget.value;

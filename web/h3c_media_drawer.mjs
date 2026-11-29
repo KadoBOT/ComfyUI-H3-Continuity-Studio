@@ -69,6 +69,8 @@ export class MediaDrawer {
   }
 
   render(state, ctx = {}) {
+    this._state = state;
+    this._ctx = ctx;
     this._onOpenPrep = ctx.openReferencePreparation ?? null;
     const regions = ctx.regions ?? {};
     if (regions.references) {
@@ -114,14 +116,18 @@ export class MediaDrawer {
       input.placeholder = `Describe @${slot} for Story & prompts`;
       const current = existingDescs[slot];
       input.value = typeof current === 'string' ? current : (current?.text ?? '');
-      input.addEventListener('change', () => {
-        if (!state) return;
+      const applyDesc = (commitNow) => {
+        const liveState = this._ctx?.editor?.state ?? this._state;
+        if (!liveState) return;
         const text = input.value.trim();
-        state.reference_descriptions ??= {};
-        if (text) state.reference_descriptions[slot] = {text};
-        else delete state.reference_descriptions[slot];
-        ctx.commit?.(false);
-      });
+        liveState.reference_descriptions ??= {};
+        if (text) liveState.reference_descriptions[slot] = {text};
+        else delete liveState.reference_descriptions[slot];
+        if (commitNow) this._ctx?.commit?.(false);
+        else this._ctx?.editor?.typed?.();
+      };
+      input.addEventListener('input', () => applyDesc(false));
+      input.addEventListener('change', () => applyDesc(true));
       row.append(lbl, input);
       this.descList.append(row);
     }

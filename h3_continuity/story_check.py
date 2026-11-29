@@ -19,7 +19,7 @@ import av
 import folder_paths
 from PIL import Image
 
-from . import box_checks, check_frames, llm, media, seam_checks, store, story_backend, story_bible
+from . import box_checks, check_frames, llm, media, seam_checks, store, story_backend, story_bible, story_keys
 from . import studio_pictures, reference_replacements
 from . import h3_prompt_schema as prompt_schema
 from . import nodes as continuity
@@ -674,6 +674,7 @@ async def _ask(job, messages, reply_format):
             comfy=getattr(job, "comfy", None),
             job=job,
             response_format=reply_format,
+            require_vision=True,
         )
     except llm.ChatError as error:
         raise ValueError(str(error)) from None
@@ -730,6 +731,20 @@ async def _check(job, tally):
         job.updated(job)
 
 
+def _scrub_key(job):
+    """Return the active HTTP API key for `job` (if any) so error logs and messages never leak credentials."""
+    if getattr(job, "key", None):
+        return job.key
+    settings = getattr(getattr(job, "ctx", None), "settings", None)
+    base_url = str((settings or {}).get("base_url") or "").strip()
+    if not base_url:
+        return None
+    try:
+        return story_keys._load().get(story_keys.host_of(base_url))
+    except (OSError, ValueError):
+        return None
+
+
 async def run(jobs, job):
     """Run check `job` using the unified dual AI backend and write `checks.json`."""
     job.comfy = getattr(jobs, "comfy", None)
@@ -746,11 +761,11 @@ async def run(jobs, job):
         asyncio.current_task().uncancel()
         outcome = {"state": "failed", "error": ENDED} if job.stopped else {"state": "cancelled", "progress": CANCELLED}
     except ValueError as error:
-        message = llm.scrub(str(error), job.key)
+        message = llm.scrub(str(error), _scrub_key(job))
         outcome = {"state": "failed", "error": message}
         logging.warning("H3 Story check: %s", message)
     except Exception:
-        logging.error("H3 Story check failed.\n%s", llm.scrub(traceback.format_exc(), job.key))
+        logging.error("H3 Story check failed.\n%s", llm.scrub(traceback.format_exc(), _scrub_key(job)))
         outcome = {"state": "failed", "error": FAILED}
     finally:
         if watchdog is not None:

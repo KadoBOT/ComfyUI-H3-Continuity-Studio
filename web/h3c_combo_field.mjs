@@ -166,12 +166,16 @@ export class ComboField {
     const q = this._query();
     this._filtered = this._options.filter((opt) => !q || `${opt.label} ${opt.hint} ${opt.value}`.toLowerCase().includes(q));
     this._active = -1;
+    const selectedTokens = this._multi
+      ? new Set(this.input.value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean))
+      : new Set([this.input.value.trim().toLowerCase()].filter(Boolean));
     this.list.replaceChildren(...this._filtered.map((opt, index) => {
       const li = document.createElement('li');
       li.id = `${this.list.id}-opt-${index}`;
       li.className = 'h3cf-item';
       li.setAttribute('role', 'option');
-      li.setAttribute('aria-selected', 'false');
+      const isSelected = selectedTokens.has(opt.value.toLowerCase());
+      li.setAttribute('aria-selected', String(isSelected));
       const name = document.createElement('span');
       name.className = 'h3cf-opt-label';
       setText(name, opt.label);

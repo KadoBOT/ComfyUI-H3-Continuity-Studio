@@ -4,7 +4,7 @@
 // before every clip renders.
 export function exportedVideo(status) {
   if (status?.full_video) return {file: status.full_video, partial: null, preview: null, clock: status.full_video_clock ?? null};
-  if (status?.partial_video?.file) return {file: status.partial_video.file, partial: status.partial_video, preview: null, clock: null};
+  if (status?.partial_video?.file) return {file: status.partial_video.file, partial: status.partial_video, preview: null, clock: status.partial_video.clock ?? null};
   if (status?.preview_video?.file) return {file: status.preview_video.file, partial: null, preview: status.preview_video,
     clock: status.preview_video.clock ?? null};
   return null;

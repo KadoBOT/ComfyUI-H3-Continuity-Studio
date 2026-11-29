@@ -235,6 +235,7 @@ def _story_meta(timeline_dict: dict) -> dict:
         "title": str(raw.get("title") or ""),
         "premise": str(raw.get("premise") or ""),
         "rules": str(raw.get("rules") or ""),
+        "format": str(raw.get("format") or ""),
         "template": str(raw.get("template") or ""),
         "idea_images": copy.deepcopy(idea_images) if isinstance(idea_images, list) else [],
         "continuity_notes": str(raw.get("continuity_notes") or ""),
@@ -615,6 +616,19 @@ def _segment_box_id(seg: dict) -> str | None:
     return fallback if isinstance(fallback, str) and fallback else None
 
 
+def _resolve_sequence_from_snapshot(snapshot: dict | None, timeline_id=None) -> str | None:
+    if not isinstance(snapshot, dict):
+        return None
+    try:
+        _, node = story_check._find_timeline_node(snapshot, timeline_id=timeline_id)
+        tl_inputs = node.get("inputs") or {}
+        name = story_check._resolve_static_text(snapshot, tl_inputs.get("name", ""), "Timeline name")
+        cleaned = name.strip() if isinstance(name, str) else ""
+        return cleaned or None
+    except ValueError:
+        return None
+
+
 def _previous_rendered_frame(prev_box_id: str | None, ctx) -> dict | None:
     if not prev_box_id:
         return None
@@ -622,6 +636,8 @@ def _previous_rendered_frame(prev_box_id: str | None, ctx) -> dict | None:
     if isinstance(rendered_frames, dict) and isinstance(rendered_frames.get(prev_box_id), dict):
         return rendered_frames[prev_box_id]
     sequence = _ctx_get(ctx, "sequence")
+    if not isinstance(sequence, str) or not sequence.strip():
+        sequence = _resolve_sequence_from_snapshot(_ctx_get(ctx, "snapshot"), _ctx_get(ctx, "timeline_id"))
     if not isinstance(sequence, str) or not sequence.strip():
         return None
     try:
@@ -856,6 +872,8 @@ async def outline(
         "Each beat has: beat (1-2 concrete visual sentences), seconds (number, typically 3-8s), "
         "join ('continue', 'cut', 'new_scene', or 'transition'), cast (list of names), place (location name).",
     ]
+    if story["format"].strip():
+        system_parts.append(f"Creative format / style guidance: {story['format'].strip()}")
     if story["rules"].strip():
         system_parts.append("Story Direction / Rules:\n" + story["rules"].strip())
     if template_block:
@@ -865,6 +883,8 @@ async def outline(
     user_parts = []
     if story["title"].strip():
         user_parts.append(f"Title: {story['title'].strip()}")
+    if story["format"].strip():
+        user_parts.append(f"Story format: {story['format'].strip()}")
     if story["premise"].strip():
         user_parts.append(f"Premise: {story['premise'].strip()}")
     if story["continuity_notes"].strip():
@@ -1143,6 +1163,8 @@ async def expand_clip(
             "Also return an updated 'premise' string reflecting the revised story direction so the Story Premise "
             "stays aligned with the user's change."
         )
+    if story["format"].strip():
+        system_parts.append(f"Creative format / style guidance: {story['format'].strip()}")
     if story["rules"].strip():
         system_parts.append("Story Direction / Rules:\n" + story["rules"].strip())
     if template_block:
@@ -1152,6 +1174,8 @@ async def expand_clip(
     user_parts = []
     if story["title"].strip():
         user_parts.append(f"Story title: {story['title'].strip()}")
+    if story["format"].strip():
+        user_parts.append(f"Story format: {story['format'].strip()}")
     if story["premise"].strip():
         user_parts.append(f"Premise: {story['premise'].strip()}")
     if story["continuity_notes"].strip():
@@ -1325,6 +1349,7 @@ async def ripple_downstream(
     *,
     rendered_ids=(),
     include_protected: bool = False,
+    all_later: bool = False,
     backend_ctx=None,
 ) -> dict:
     """Rewrite eligible downstream `story_outdated` clips without cascade-blocking on single failures."""
@@ -1336,7 +1361,7 @@ async def ripple_downstream(
         raise ValueError(f"Clip {from_box_id!r} was not found in the timeline.")
 
     rendered_set = {str(rid) for rid in (rendered_ids or ())}
-    downstream = _downstream_indices(working, from_box_id, all_later=False)
+    downstream = _downstream_indices(working, from_box_id, all_later=all_later)
     target_indices = [idx for idx in downstream if bool(boxes[idx].get("story_outdated"))]
 
     updated = []
@@ -1389,7 +1414,8 @@ async def ripple_downstream(
 def _resolve_timeline_from_body(body: dict) -> tuple[dict, str | None]:
     project_id = str(body.get("project_id") or "").strip()
     raw_timeline = body.get("timeline")
-    sequence = body.get("sequence") if isinstance(body.get("sequence"), str) else None
+    raw_seq = body.get("sequence")
+    sequence = raw_seq.strip() if isinstance(raw_seq, str) and raw_seq.strip() else None
 
     if raw_timeline is None and project_id:
         current = project_store.load_current(project_id)
@@ -1397,11 +1423,17 @@ def _resolve_timeline_from_body(body: dict) -> tuple[dict, str | None]:
             raise ValueError(f"Project {project_id!r} not found.")
         raw_timeline = current.get("timeline")
         if sequence is None:
-            sequence = current.get("sequence")
+            cur_seq = current.get("sequence")
+            sequence = cur_seq.strip() if isinstance(cur_seq, str) and cur_seq.strip() else None
     elif sequence is None and project_id:
         current = project_store.load_current(project_id)
         if isinstance(current, dict):
-            sequence = current.get("sequence")
+            cur_seq = current.get("sequence")
+            sequence = cur_seq.strip() if isinstance(cur_seq, str) and cur_seq.strip() else None
+
+    if sequence is None:
+        snapshot = _resolve_snapshot_from_body(body)
+        sequence = _resolve_sequence_from_snapshot(snapshot, body.get("timeline_id"))
 
     if isinstance(raw_timeline, str):
         try:
@@ -1625,6 +1657,7 @@ class WriterJobs:
             if not from_box_id:
                 raise ValueError("from_box_id is required.")
             include_protected = bool(body.get("include_protected", False))
+            all_later = bool(body.get("all_later", False))
             raw_rendered = body.get("rendered_ids")
             rendered_ids = set(str(r) for r in raw_rendered) if isinstance(raw_rendered, (list, tuple, set)) else set()
             rendered_ids |= _rendered_box_ids_from_sequence(sequence)
@@ -1639,6 +1672,7 @@ class WriterJobs:
                 from_box_id,
                 rendered_ids=rendered_ids,
                 include_protected=include_protected,
+                all_later=all_later,
                 backend_ctx=self._build_ctx(body, job, sequence),
             ),
             request_id=body.get("request_id"),

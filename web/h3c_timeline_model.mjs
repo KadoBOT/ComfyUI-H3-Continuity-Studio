@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=bcaf35949d73';
+import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=375580a90f76';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=d652a0483f1d';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=cc7e1fa1bbbb';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=d652a0483f1d';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=cc7e1fa1bbbb';
 export const FPS = 24;
 export const MAX_FRAMES = 362;
 export const GRID = 17;
@@ -136,6 +136,7 @@ function parseStoryMeta(raw) {
     title: typeof raw.title === 'string' ? raw.title : '',
     premise: typeof raw.premise === 'string' ? raw.premise : '',
     rules: typeof raw.rules === 'string' ? raw.rules : '',
+    format: typeof raw.format === 'string' ? raw.format : '',
     template: typeof raw.template === 'string' ? raw.template : '',
     idea_images: Array.isArray(raw.idea_images) ? structuredClone(raw.idea_images).filter(record) : [],
     continuity_notes: typeof raw.continuity_notes === 'string' ? raw.continuity_notes : '',

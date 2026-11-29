@@ -296,7 +296,9 @@ class PartialVideoTest(unittest.TestCase):
                                           lambda index, entry: True, materialize=True)
             self.assertFalse(after.get("partial_video_building"))
             self.assertIn("encoder boom", after.get("export_error", ""))
-            self.assertEqual(len(fail_calls), 1, "same failing fingerprint must not loop forever")
+            partial_fail_calls = [args for args in fail_calls if "_partial" in os.path.basename(str(args[0]))]
+            self.assertEqual(len(partial_fail_calls), 1, "same failing fingerprint must not loop forever")
+            nodes.wait_full_video(bad_folder, 30)
 
     def test_contiguous_unrendered_source_windows_coalesce_with_exact_frames_and_audio(self):
         # 34 boxes: b001 rendered (22 frames), b002..b034 unrendered (17 frames each = 561 frames, total 583).

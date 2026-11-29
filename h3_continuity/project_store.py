@@ -640,6 +640,7 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
 
                 new_manifest.pop("full_video", None)
                 new_manifest.pop("preview_video", None)
+                new_manifest.pop("partial_video", None)
                 store.write_manifest(folder, new_manifest)
             except Exception:
                 store.undo_moves(folder, all_moves, None)

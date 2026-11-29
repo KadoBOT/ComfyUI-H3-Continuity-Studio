@@ -55,7 +55,8 @@ export function templateDetails(listing, value) {
 export function templateRow(input, set) {
   const row = el('div', 'h3cx-template');
   const select = el('select');
-  select.setAttribute('aria-label', input.label);
+  select.setAttribute('aria-label', input.label || 'Saved template');
+  select.disabled = Boolean(input.disabled);
   const details = el('div', 'h3cx-template-details');
   const folder = el('p', 'h3cx-template-folder');
   const where = el('span');
@@ -94,6 +95,7 @@ export function templateRow(input, set) {
     if (mine === turn) draw();
   };
   select.addEventListener('change', () => {
+    if (select.disabled) return;
     value = select.value;
     set(value);
     draw();
@@ -102,6 +104,16 @@ export function templateRow(input, set) {
     event.preventDefault();
     load();
   });
+  row.setValue = (next) => {
+    const clean = next ?? '';
+    if (clean !== value) {
+      value = clean;
+      draw();
+    }
+  };
+  row.setDisabled = (disabled) => {
+    select.disabled = Boolean(disabled);
+  };
   load();
   return row;
 }

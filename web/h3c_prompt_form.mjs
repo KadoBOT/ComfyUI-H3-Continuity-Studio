@@ -1,8 +1,8 @@
 import {readPromptFields,writePromptField,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=1fa0ace0d901';
 import {promptSections,promptShots} from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {MentionLayer} from './h3c_mentions.mjs?v=5318a51e2a48';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=d23d733fe0d5';
-import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
+import {MentionLayer} from './h3c_mentions.mjs?v=eea4c818c3c3';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=9f446854f9a5';
+import {createComboField} from './h3c_combo_field.mjs?v=d97c2ea8834d';
 import {SHOT_FIELD_PRESETS,SOUNDSCAPE,BACKGROUND_MUSIC,DIALOGUE_DELIVERY,RETENTION_SCOPE} from './h3c_presets.mjs?v=66b78c1439bb';
 
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
@@ -287,11 +287,18 @@ export class PromptFormPanel {
           const indices=actions.length
             ? actions.map(e=>e.value.index)
             : [null];
-          const maxNum=Math.max(1,...indices.filter(Number.isInteger),extra);
-          if(extra>indices.length) {
-            for(let n=indices.length+1;n<=maxNum;n++)indices.push(n);
+          let nextNum=Math.max(1,...indices.filter(Number.isInteger));
+          while(indices.length<extra) {
+            nextNum+=1;
+            indices.push(nextNum);
           }
           for(const idx of indices)this.renderCueInput(row,visualSection,shot.number,entries,def,idx,false);
+          const addAction=button('+ Add action',()=>{
+            this.actionSlots.set(slotKey,Math.max(indices.length,extra)+1);
+            this.render();
+          });
+          addAction.title=`Add another action cue to Shot ${shot.number}`;
+          row.append(addAction);
         } else {
           this.renderCueInput(row,visualSection,shot.number,entries,def,null,CORE_COMBO_KEYS.has(fieldKey));
         }
@@ -548,9 +555,10 @@ export class PromptFormPanel {
     this.renderAudioSection(soundWrap,parsed,'non_diegetic_music','Background music',BACKGROUND_MUSIC,false);
     tier1Body.append(soundWrap);
 
-    // 4. Effective H3 prompt preview (when available)
+    // 4. Effective H3 prompt preview (when available, and not already shown by editor.effectivePromptEl)
     const status=!this.editor.stale&&this.editor.statusById?this.editor.statusOf?.(this.editor.box?.()):null;
-    if(status?.effective_prompt) {
+    const editorShowsEffective=Boolean(this.editor.effectivePromptEl && !this.editor.effectivePromptEl.hidden);
+    if(status?.effective_prompt && !editorShowsEffective) {
       const effWrap=el('section');
       effWrap.append(el('div','h3pf-section-title','Effective H3 prompt'));
       effWrap.append(el('pre','h3pf-effective',status.effective_prompt));

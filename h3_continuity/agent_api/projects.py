@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import logging
 import os
 import posixpath
 
@@ -566,6 +567,12 @@ def list_projects(cursor=None, limit=50):
                     })
                 except APIError as error:
                     if error.code != 'managed_target':
-                        raise
+                        logging.warning(
+                            "Skipping unreadable native project %s (timeline node %s): %s",
+                            pid,
+                            tnode,
+                            error,
+                        )
+                    continue
     rows.sort(key=lambda row: (row['target']['project_id'], row['target']['timeline_node']))
     return dict(projects=rows[offset:offset + limit], next_cursor=str(offset + limit) if len(rows) > offset + limit else None)
