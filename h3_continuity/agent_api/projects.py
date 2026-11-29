@@ -240,7 +240,7 @@ def _document(target, current, ui, snapshot):
         extras = {
             key: node['widgets_values'][index]
             for key, (node, index, name) in _widgets(ui).items()
-            if not (str(node['id']) == tid and (name == 'timeline' or name in SETTINGS))
+            if not (str(node['id']) == tid and (name in ('timeline', 'name', 'project_id') or name in SETTINGS))
         }
         sequence = (current.get('sequence') if isinstance(current, dict) and current.get('sequence') else fields.get((tid, 'name'), ''))
     else:
@@ -338,7 +338,10 @@ def register(target, workflow_ui, workflow_api, expected_revision=None):
         )
         story_settings = (existing_current.get('story_settings') if isinstance(existing_current, dict) else None) or {}
         project_store.save_current(pid, title=title, sequence=seq, timeline=tl, story_settings=story_settings)
-        project_store.save_workflow_snapshot(pid, captured_ui, captured_api, extra={'timeline_node': tid})
+        snap_extra = {'timeline_node': tid}
+        if isinstance(existing_snapshot, dict) and existing_snapshot.get('document_extra'):
+            snap_extra['document_extra'] = existing_snapshot['document_extra']
+        project_store.save_workflow_snapshot(pid, captured_ui, captured_api, extra=snap_extra)
         return read(target)
 
 
@@ -393,6 +396,7 @@ def save(target, expected_revision, document):
         timeline.parse(_json(document['timeline']))
         title = document.get('title') if isinstance(document.get('title'), str) else ((current or {}).get('title') or 'Untitled project')
         sequence = document.get('sequence') if isinstance(document.get('sequence'), str) and document['sequence'].strip() else (existing_seq or 'timeline')
+        sequence = _guard_sequence(sequence) or 'timeline'
         story_settings = document.get('story_settings') if isinstance(document.get('story_settings'), dict) else ((current or {}).get('story_settings') or {})
         doc_extra = {key: value for key, value in document.items() if key not in _DOCUMENT_KNOWN}
 
@@ -404,8 +408,10 @@ def save(target, expected_revision, document):
                 if identity == tid:
                     if field == 'timeline':
                         changes[key] = _json(document['timeline'])
-                    elif field == 'name' and key not in changes:
+                    elif field == 'name':
                         changes[key] = sequence
+                    elif field == 'project_id':
+                        changes[key] = pid
                     elif field in SETTINGS and field in (document.get('settings') or {}):
                         changes[key] = document['settings'][field]
             if any(key not in widgets or not isinstance(value, (str, int, float, bool, type(None))) for key, value in changes.items()):
@@ -421,7 +427,6 @@ def save(target, expected_revision, document):
                 extra['execution_error'] = reason
             project_store.save_workflow_snapshot(pid, updated_ui, api, extra=extra)
         else:
-            sequence = _guard_sequence(sequence) or 'timeline'
             project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings)
         return read(target)
 

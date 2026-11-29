@@ -110,6 +110,38 @@ class NativeProjectsTest(unittest.TestCase):
         self.assertEqual(context['outputs'], ['9'])
         self.assertEqual(project_store.load_current('proj-a')['timeline']['boxes'][0]['prompt'], 'Changed')
 
+    def test_sequence_edit_round_trips_with_snapshot_and_rejects_managed_prefix(self):
+        before = self.registered()
+        document = json.loads(before['document_json'])
+        self.assertNotIn('2/H3C_Timeline/name', document['extra_widgets'])
+        self.assertNotIn('2/H3C_Timeline/project_id', document['extra_widgets'])
+        document['sequence'] = 'renamed-study'
+        after = projects.save(self.target, before['revision'], document)
+        self.assertEqual(json.loads(after['document_json'])['sequence'], 'renamed-study')
+        self.assertEqual(project_store.load_current('proj-a')['sequence'], 'renamed-study')
+        context = projects.context(self.target, after['revision'], 'video')
+        self.assertEqual(context['name'], 'renamed-study')
+        self.assertEqual(context['workflow']['api']['2']['inputs']['name'], 'renamed-study')
+
+        bad = json.loads(after['document_json'])
+        bad['sequence'] = 'api_managed'
+        with self.assertRaisesRegex(ValueError, 'Managed sequence'):
+            projects.save(self.target, after['revision'], bad)
+
+        # Even if a workflow UI snapshot lacks a `name` widget, api_* must still be rejected.
+        snap = project_store.load_workflow_snapshot('proj-a')
+        ui_no_name = copy.deepcopy(snap['workflow_ui'])
+        node = ui_no_name['nodes'][0]
+        name_idx = next(i for i, p in enumerate(node['inputs']) if p['name'] == 'name')
+        node['inputs'].pop(name_idx)
+        node['widgets_values'].pop(name_idx)
+        project_store.save_workflow_snapshot('proj-a', ui_no_name, snap['workflow_api'], extra={'timeline_node': '2'})
+        current_view = projects.read(self.target)
+        bad_no_name = json.loads(current_view['document_json'])
+        bad_no_name['sequence'] = 'api_managed'
+        with self.assertRaisesRegex(ValueError, 'Managed sequence'):
+            projects.save(self.target, current_view['revision'], bad_no_name)
+
     def test_video_plan_status_never_materializes_media(self):
         before = self.registered()
         with mock.patch('h3_continuity.timeline_node.request_status', return_value={'boxes': []}) as status:

@@ -142,8 +142,16 @@ class DomainTest(unittest.TestCase):
             self.tools.h3_takes('list', self.target, '{"name":"api_other"}', self.rev)
         with self.assertRaises(StudioError):
             self.tools.h3_stills('replacement_generate', self.target, '{}', self.rev)
-        with self.assertRaises(StudioError):
-            self.tools.h3_story('outline', self.target, '{"project_id":"other"}', self.rev, 'key')
+        for bad_args in (
+            '{"project_id":"other"}',
+            '{"sequence":"other"}',
+            '{"snapshot":{"1":{"class_type":"Injected","inputs":{}}}}',
+            '{"story":"1"}',
+        ):
+            with self.subTest(bad_args=bad_args), self.assertRaises(StudioError) as ctx:
+                self.tools.h3_story('outline', self.target, bad_args, self.rev, 'key-' + bad_args[:12])
+            self.assertEqual(ctx.exception.code, 'invalid_arguments')
+        self.assertEqual(self.host.requests, [])
 
     def test_rating_requires_created_identity_instead_of_take_path(self):
         with self.assertRaisesRegex(StudioError, 'created'):

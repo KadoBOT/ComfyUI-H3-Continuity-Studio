@@ -15,7 +15,10 @@ STORY_ROUTES = {
     'check': '/h3c/story/check',
     'still_prompts': '/h3c/still-prompts/prepare',
 }
-_STORY_RESERVED = {'name', 'timeline', 'workflow', 'project_id', 'client', 'timeline_node', 'timeline_id', 'prompt', 'prompt_id', 'request_id'}
+_STORY_RESERVED = {
+    'name', 'sequence', 'snapshot', 'story', 'timeline', 'workflow',
+    'project_id', 'client', 'timeline_node', 'timeline_id', 'prompt', 'prompt_id', 'request_id',
+}
 
 
 def digest(value):
