@@ -59,29 +59,29 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 260,
+  "revision": 261,
   "phase": "Phase 25: Magnetic Cut Timeline UI & ComboField Presets",
   "active_features": [
-    "MU1"
+    "MU2"
   ],
-  "focus_feature": "MU1",
-  "goal": "Implement MU1 reusable ComboField component and 10 curated non-cineast preset fields (+ 4 advanced cue presets).",
-  "done_when": "MU1 tests (combo_field.test.mjs + presets.test.mjs + node tests/run.mjs) pass and task review is approved clean.",
-  "last_completed": "Phase 24 complete (HS1-HS6 all passing & reviewed clean; commits 83b994e..aa5eb94).",
-  "in_progress": "Starting Phase 25 Task 1 (MU1).",
+  "focus_feature": "MU2",
+  "goal": "Implement MU2 Magnetic Cut shell, 56px Left Icon Rail, unified Media & Story drawers, flat 4-tab Inspector, and 2-tier MiniMax-H3 cues.",
+  "done_when": "MU2 tests pass and task review is approved clean.",
+  "last_completed": "MU1 reusable ComboField & 10 curated presets approved clean (4bae8a8..fda9306).",
+  "in_progress": "Dispatching mu2-impl for Phase 25 Task 2 (MU2).",
   "next": {
-    "action": "Implement web/h3c_combo_field.mjs, web/h3c_presets.mjs, wire guided presets into dialogue/cast/audio/bridges with TDD.",
-    "reason": "Phase 24 (HS1-HS6) is complete; MU1 is the first task of Phase 25."
+    "action": "Build Magnetic Cut theme, 56px Rail + Media/Story drawers, 4-tab Inspector, and 2-tier cues preserving all 37 SHOT_FIELDS + 5 sections.",
+    "reason": "MU1 is passing; MU2 is the next unfinished feature in Phase 25."
   },
   "files": [],
   "repository": {
     "branch": "feat/h3-story-rewrite-magnetic-cut",
-    "head": "4c48f49ef48c",
+    "head": "fda9306e1381",
     "dirty": [],
     "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "node --test tests/web/combo_field.test.mjs tests/js/presets.test.mjs",
+    "required": "node --test tests/js/*.test.mjs tests/web/*.test.mjs",
     "last_run": "roadmap.mjs check && roadmap.mjs resume",
     "status": "not_run",
     "detail": "Phase 23 reconciled; Phase 24/25 ledgers linked and validated with 0 errors; no product code edited yet"

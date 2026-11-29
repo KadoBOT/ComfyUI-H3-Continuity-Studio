@@ -5,10 +5,10 @@ Implementation plan: `docs/superpowers/plans/2026-11-29-phase-b-magnetic-cut-tim
 
 Note: Feature IDs use `MU1`..`MU4` (avoiding collision with existing `MC1`..`MC6` in `2026-11-15-mcp-story-tools.md`). Starts after Phase 24 (`HS1`–`HS6`) passes.
 
-- [ ] **MU1** (State: `active` | Verification: `node --test tests/web/combo_field.test.mjs tests/js/presets.test.mjs`)
+- [x] **MU1** (State: `passing` | Verification: `node --test tests/web/combo_field.test.mjs tests/js/presets.test.mjs`)
   - *Behavior:* Build the reusable vanilla-DOM `ComboField` combobox (~90 LOC, zero deps, full keyboard nav, searchable plain-English labels + 3–6 word visual explanations, always allowing custom typing) and curated 10-field preset catalog + 4 advanced-cue preset bindings (`Effect`, `Camera speed`, `Camera amplitude`, `Retention scope`).
-  - *Evidence:* None
-- [ ] **MU2** (State: `not_started` | Verification: `node --test tests/js/*.test.mjs tests/web/*.test.mjs`)
+  - *Evidence:* Commits `4bae8a8`, `fda9306`; `combo_field.test.mjs` + `presets.test.mjs` + `module_versions.mjs` + full JS/Web (448/448) passing; fresh task review + scoped re-review approved clean.
+- [ ] **MU2** (State: `active` | Verification: `node --test tests/js/*.test.mjs tests/web/*.test.mjs`)
   - *Behavior:* Implement the `Magnetic Cut` Studio shell: clean header + single `Download` + `Saved · Checkpoints` popover, conditional Activity/Read-only strips, collapsed 56px Left Icon Rail (`Media` w/ reference descriptions, `Story` w/ `idea_images` & AI source toggle, `Cast`, `Audio`, `Text`, `Stills`), dominant Stage, flat 4-tab Right Inspector (`Write`, `Guides`, `Takes`, `Continuity`) with 2-tier passive disclosure (`▸ Structured cues & dialogue` → `▸ Advanced MiniMax-H3 cues` in 5 groups preserving all 37 `SHOT_FIELDS` plus 5 structured sections and `prompt_fields.py` fidelity), and `Project Settings` sheet.
   - *Evidence:* None
 - [ ] **MU3** (State: `not_started` | Verification: `node --test tests/js/*.test.mjs tests/web/*.test.mjs`)
