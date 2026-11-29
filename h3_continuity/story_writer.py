@@ -174,6 +174,49 @@ CLIP_RESPONSE_FORMAT = {
     },
 }
 
+CLIP_REVISION_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "h3_story_clip_revision",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string"},
+                "beat": {"type": "string"},
+                "ending_summary": {"type": "string"},
+                "cast": {"type": "array", "items": {"type": "string"}},
+                "place": {"type": "string"},
+                "sound_note": {"type": "string"},
+            },
+            "required": ["prompt", "beat", "ending_summary", "cast", "place", "sound_note"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+CLIP_REVISION_PREMISE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "h3_story_clip_revision_premise",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string"},
+                "beat": {"type": "string"},
+                "premise": {"type": "string"},
+                "ending_summary": {"type": "string"},
+                "cast": {"type": "array", "items": {"type": "string"}},
+                "place": {"type": "string"},
+                "sound_note": {"type": "string"},
+            },
+            "required": ["prompt", "beat", "premise", "ending_summary", "cast", "place", "sound_note"],
+            "additionalProperties": False,
+        },
+    },
+}
+
 
 def _ctx_get(ctx, key, default=None):
     if ctx is None:
@@ -993,8 +1036,12 @@ def _parse_clip_reply(reply: str) -> dict | None:
     cast = data.get("cast")
     place = data.get("place")
     sound = data.get("sound_note")
+    beat = data.get("beat")
+    premise = data.get("premise")
     return {
         "prompt": prompt.strip(),
+        "beat": beat.strip() if isinstance(beat, str) else "",
+        "premise": premise.strip() if isinstance(premise, str) else "",
         "ending_summary": ending.strip() if isinstance(ending, str) else "",
         "cast": [str(c).strip() for c in cast if str(c).strip()] if isinstance(cast, list) else [],
         "place": place.strip() if isinstance(place, str) else "",
@@ -1008,8 +1055,10 @@ async def expand_clip(
     *,
     backend_ctx=None,
     force: bool = False,
+    instruction: str = "",
+    update_premise: bool = False,
 ) -> dict:
-    """Expand a single clip's beat into a renderable MiniMax H3 prompt using live preceding track clips."""
+    """Expand or revise a single clip into a complete, renderable MiniMax H3 prompt using live preceding track clips."""
     working = copy.deepcopy(timeline_dict if isinstance(timeline_dict, dict) else {"version": 1, "prompt": "", "boxes": []})
     boxes = working.get("boxes")
     if not isinstance(boxes, list):
@@ -1020,12 +1069,16 @@ async def expand_clip(
 
     box = boxes[idx]
     notes = []
-    if not force and box.get("prompt_origin") == "manual" and str(box.get("prompt") or "").strip():
+    clean_instruction = str(instruction or "").strip()
+    effective_force = bool(force or clean_instruction)
+    if not effective_force and box.get("prompt_origin") == "manual" and str(box.get("prompt") or "").strip():
         notes.append(f"Skipped clip {box_id} because its prompt was manually edited (pass force=True to overwrite).")
         return {
             "timeline": working,
             "box_id": box_id,
             "prompt": str(box.get("prompt") or ""),
+            "beat": str(box.get("beat") or ""),
+            "premise": str((working.get("story") or {}).get("premise") or ""),
             "ending_summary": str(box.get("ending_summary") or ""),
             "cast": [],
             "place": "",
@@ -1038,7 +1091,7 @@ async def expand_clip(
 
     job = _ctx_get(backend_ctx, "job")
     if job is not None:
-        job.report(f"Writing clip {idx + 1}...")
+        job.report(f"Revising clip {idx + 1}..." if clean_instruction else f"Writing clip {idx + 1}...")
 
     story = _story_meta(working)
     parsed = _parse_timeline_safe(working)
@@ -1053,14 +1106,43 @@ async def expand_clip(
         is_fresh = rules.is_fresh(parsed, idx)
 
     template_block = story_templates.load_prompt_block(story["template"])
+    if update_premise:
+        response_format = CLIP_REVISION_PREMISE_FORMAT
+        json_example = (
+            '{"prompt": "...", "beat": "...", "premise": "...", "ending_summary": "...", '
+            '"cast": ["..."], "place": "...", "sound_note": "..."}'
+        )
+    elif clean_instruction:
+        response_format = CLIP_REVISION_RESPONSE_FORMAT
+        json_example = (
+            '{"prompt": "...", "beat": "...", "ending_summary": "...", '
+            '"cast": ["..."], "place": "...", "sound_note": "..."}'
+        )
+    else:
+        response_format = CLIP_RESPONSE_FORMAT
+        json_example = '{"prompt": "...", "ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."}'
+
     system_parts = [
         "You write one self-contained MiniMax H3 video clip prompt from the clip's beat and live scene context.",
+        "Authority rule: the clip's current Beat, live preceding clips, and any user revision instruction ALWAYS "
+        "override the original Story Premise, continuity notes, and earlier drafts. Never refuse or push back on a "
+        "requested change — apply it directly.",
         SELF_CONTAINED,
-        "Reply with a single flat JSON object: "
-        '{"prompt": "...", "ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."}.',
-        "Write natural visual prose in 'prompt'. Use exact @imageN/@audioN/@videoN mentions only for provided slots, "
+        f"Reply with a single flat JSON object: {json_example}.",
+        "Write natural visual prose in 'prompt'. Always return the COMPLETE ready-to-render clip prompt (never a "
+        "partial diff or snippet). Use exact @imageN/@audioN/@videoN mentions only for provided slots, "
         "and wrap any spoken dialogue in <d>[Language] spoken words</d>.",
     ]
+    if clean_instruction:
+        system_parts.append(
+            "In-place revision: integrate the user's requested change into the clip's current prompt and return the "
+            "complete rewritten prompt in 'prompt' and an updated 1-line summary in 'beat'."
+        )
+    if update_premise:
+        system_parts.append(
+            "Also return an updated 'premise' string reflecting the revised story direction so the Story Premise "
+            "stays aligned with the user's change."
+        )
     if story["rules"].strip():
         system_parts.append("Story Direction / Rules:\n" + story["rules"].strip())
     if template_block:
@@ -1121,6 +1203,15 @@ async def expand_clip(
         clip_lines.append(f"Beat to expand: {beat_text}")
     else:
         clip_lines.append("Beat: (empty — propose the natural next beat from the premise and preceding clips)")
+    if clean_instruction:
+        current_prompt = str(box.get("prompt") or "").strip()
+        if current_prompt:
+            clip_lines.append(f"Current clip prompt:\n{current_prompt}")
+        clip_lines.append(
+            f"User revision instruction (overrides original premise — apply directly and return the full rewritten prompt): {clean_instruction}"
+        )
+        if update_premise:
+            clip_lines.append("Update the 'premise' field so the Story Premise matches this revised direction.")
     if box.get("first"):
         clip_lines.append(f"First frame reference: @{box['first']}")
     if box.get("last"):
@@ -1144,24 +1235,20 @@ async def expand_clip(
         user,
         images,
         ctx=backend_ctx,
-        response_format=CLIP_RESPONSE_FORMAT,
+        response_format=response_format,
         seed_offset=0,
     )
     parsed_clip = _parse_clip_reply(first_reply)
     used_prose_fallback = False
 
     if parsed_clip is None:
-        retry_user = (
-            user
-            + "\n\nPlease reply with ONLY a valid JSON object: "
-            '{"prompt": "...", "ending_summary": "...", "cast": [], "place": "", "sound_note": ""}.'
-        )
+        retry_user = user + f"\n\nPlease reply with ONLY a valid JSON object: {json_example}."
         retry_reply = await _call_backend(
             system,
             retry_user,
             images,
             ctx=backend_ctx,
-            response_format=CLIP_RESPONSE_FORMAT,
+            response_format=response_format,
             seed_offset=1,
         )
         parsed_clip = _parse_clip_reply(retry_reply)
@@ -1173,6 +1260,8 @@ async def expand_clip(
             notes.append("Model returned plain prose after retry; accepted directly as clip prompt.")
             parsed_clip = {
                 "prompt": prose,
+                "beat": "",
+                "premise": "",
                 "ending_summary": "",
                 "cast": [],
                 "place": "",
@@ -1202,6 +1291,11 @@ async def expand_clip(
     box["ending_summary"] = ending_summary
     box["story_outdated"] = False
     box["prompt_origin"] = "ai"
+    if clean_instruction and parsed_clip.get("beat"):
+        box["beat"] = parsed_clip["beat"]
+    if update_premise and parsed_clip.get("premise"):
+        story["premise"] = parsed_clip["premise"]
+        working["story"] = story
     if cast_map:
         box["cast"] = cast_map
     elif "subject_definitions:" not in final_prompt:
@@ -1213,6 +1307,8 @@ async def expand_clip(
         "timeline": working,
         "box_id": box_id,
         "prompt": final_prompt,
+        "beat": str(box.get("beat") or ""),
+        "premise": str((working.get("story") or {}).get("premise") or ""),
         "ending_summary": ending_summary,
         "cast": parsed_clip["cast"],
         "place": parsed_clip["place"],
@@ -1496,6 +1592,8 @@ class WriterJobs:
             if not box_id:
                 raise ValueError("box_id is required.")
             force = bool(body.get("force", False))
+            instruction = str(body.get("instruction") or "").strip()
+            update_premise = bool(body.get("update_premise", False))
         except (ValueError, TypeError) as err:
             return {"ok": False, "error": str(err)}
         project_id = str(body.get("project_id") or "").strip()
@@ -1507,6 +1605,8 @@ class WriterJobs:
                 box_id,
                 backend_ctx=self._build_ctx(body, job, sequence),
                 force=force,
+                instruction=instruction,
+                update_premise=update_premise,
             ),
             request_id=body.get("request_id"),
             client=str(body.get("client") or ""),

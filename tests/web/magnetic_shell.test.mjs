@@ -998,3 +998,46 @@ test('Project switcher Fix Round 1: conflict abort, clean-node no phantom save, 
   studio.close();
   raceHost.editor.destroy();
 });
+
+test('Write tab passive "Revise clip with AI" disclosure invokes runStoryExpand with instruction and updatePremise', async () => {
+  const flushTick = () => new Promise((resolve) => setTimeout(resolve, 10));
+  const expandCalls = [];
+  const host = makeHost();
+  host.runStoryExpand = async (boxId, opts) => {
+    expandCalls.push({boxId, opts});
+    return {ok: true};
+  };
+
+  const studio = new Studio();
+  studio.open(host);
+
+  const editor = host.editor;
+  const writePane = editor.tabPanels.write;
+  assert.ok(writePane.contains(editor.reviseDetails), 'Write tab contains Revise clip with AI disclosure');
+  assert.equal(editor.reviseDetails.open, false, 'Revise clip with AI starts closed by default');
+  assert.equal(editor.reviseSummary.textContent, 'Revise clip with AI');
+
+  // Open disclosure, fill instruction + check "Also update story premise", click Apply change
+  editor.reviseDetails.open = true;
+  editor.reviseInput.value = 'make her angry, switch to night rain';
+  editor.revisePremiseCheckbox.checked = true;
+  editor.reviseApplyBtn.click();
+  await flushTick();
+
+  assert.equal(expandCalls.length, 1);
+  assert.equal(expandCalls[0].boxId, 'b1');
+  assert.equal(expandCalls[0].opts.force, true);
+  assert.equal(expandCalls[0].opts.instruction, 'make her angry, switch to night rain');
+  assert.equal(expandCalls[0].opts.updatePremise, true);
+  assert.equal(editor.reviseInput.value, '', 'instruction input clears after successful revision');
+  assert.match(studio.writerMessage.textContent, /Clip 1 and story premise updated/i);
+
+  // Empty instruction does not fire runStoryExpand
+  editor.reviseInput.value = '   ';
+  editor.reviseApplyBtn.click();
+  await flushTick();
+  assert.equal(expandCalls.length, 1, 'blank instruction is ignored');
+
+  studio.close();
+  host.editor.destroy();
+});

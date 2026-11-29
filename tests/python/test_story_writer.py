@@ -677,6 +677,119 @@ class StoryWriterTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 asyncio.run(story_writer.expand_clip(tl, "b1", backend_ctx={}))
 
+    def test_plan_box_renders_cleanly_with_legacy_mismatched_stage_schedule(self):
+        tl_json = json.dumps({
+            "version": 1,
+            "prompt": "35mm twilight drama.",
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 141,
+                    "prompt": "Elena opens the porch door in the rain.",
+                    "seed": 42,
+                    "cut": False,
+                    "first": "",
+                    "last": "",
+                    "source": {
+                        "frame": {
+                            "frames": 71,
+                            "carried": 0,
+                            "stages": [{"frames": 71, "text": "legacy stage"}],
+                        }
+                    },
+                }
+            ],
+        })
+        parsed = rules.parse(tl_json)
+        plan = rules.plan_box(parsed, 0, 39, True, 768, 512, 768, [], [])
+        self.assertEqual(plan.frames, 141)
+        self.assertIn("Elena opens the porch door", plan.prompt)
+
+    def test_expand_clip_in_place_revision_overrides_premise_and_updates_story_premise(self):
+        calls = []
+
+        async def fake_gen(system, user, images=(), **kwargs):
+            calls.append({"system": system, "user": user, "kwargs": kwargs})
+            return json.dumps({
+                "prompt": "Close-up of Elena slamming the wooden door in pouring night rain, eyes furious.",
+                "beat": "Elena furiously slams the door in night rain.",
+                "premise": "A furious Elena confronts a midnight storm on her porch.",
+                "ending_summary": "The porch door shakes shut in heavy night rain.",
+                "cast": ["Elena"],
+                "place": "Porch",
+                "sound_note": "Thunder and hard rain on timber.",
+            })
+
+        tl = _base_timeline(
+            [{
+                "id": "b1",
+                "frames": 107,
+                "prompt": "Warm sunny morning shot of Elena smiling calmly on the porch.",
+                "seed": 7,
+                "cut": False,
+                "first": "",
+                "last": "",
+                "beat": "Elena greets the sunny morning calmly.",
+                "prompt_origin": "manual",
+            }],
+            story={
+                "title": "Porch Light",
+                "premise": "Elena enjoys a peaceful sunny morning on her porch.",
+                "rules": "35mm cinematic lighting.",
+                "template": "",
+                "idea_images": [],
+                "continuity_notes": "Calm daytime mood.",
+            },
+        )
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+            res = asyncio.run(
+                story_writer.expand_clip(
+                    tl,
+                    "b1",
+                    backend_ctx={},
+                    instruction="make her angry, switch to night rain",
+                    update_premise=True,
+                )
+            )
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn("ALWAYS override the original Story Premise", calls[0]["system"])
+        self.assertIn("Never refuse", calls[0]["system"])
+        self.assertIn("Current clip prompt:\nWarm sunny morning shot", calls[0]["user"])
+        self.assertIn("make her angry, switch to night rain", calls[0]["user"])
+        self.assertFalse(res["skipped"])
+        self.assertIn("slamming the wooden door in pouring night rain", res["prompt"])
+        updated_tl = res["timeline"]
+        self.assertEqual(updated_tl["boxes"][0]["beat"], "Elena furiously slams the door in night rain.")
+        self.assertEqual(updated_tl["story"]["premise"], "A furious Elena confronts a midnight storm on her porch.")
+        self.assertEqual(res["premise"], "A furious Elena confronts a midnight storm on her porch.")
+
+        # Verify POST /h3c/story/expand forwards instruction & update_premise through WriterJobs.start_expand
+        async def route_scenario():
+            with mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+                started_resp = await routes.story_expand(_FakeRequest({
+                    "timeline": tl,
+                    "box_id": "b1",
+                    "instruction": "make her angry, switch to night rain",
+                    "update_premise": True,
+                }))
+                started = json.loads(started_resp.text)
+                self.assertTrue(started["ok"])
+                job_id = started["job"]
+                for _ in range(50):
+                    view = story_writer.WRITER_JOBS.poll(job_id)
+                    if view and view["state"] != "running":
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertEqual(view["state"], "done")
+                self.assertEqual(
+                    view["result"]["timeline"]["story"]["premise"],
+                    "A furious Elena confronts a midnight storm on her porch.",
+                )
+
+        asyncio.run(route_scenario())
+
 
 if __name__ == "__main__":
     unittest.main()

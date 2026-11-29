@@ -3,7 +3,7 @@
 // flat 4-tab Right Contextual Inspector (Clip / Join / Audio / Text / Overlap), and 160px magnetic Timeline dock.
 import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=4aaa4f271bad';
-import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=6302daefa5c7';
+import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=edf9618fdb87';
 import {MediaDrawer} from './h3c_media_drawer.mjs?v=0aa28f65a1a9';
 import {StoryDrawer} from './h3c_story_drawer.mjs?v=fbc0a19671f4';
 import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
@@ -764,6 +764,19 @@ export class Studio {
           onProgress: (v) => this.showActivity({text: v?.progress || `Working on clip ${num}…`, onStop}),
         });
         this.showActivity({text: `Clip ${num} updated.`});
+      } else if (action === 'revise') {
+        const instruction = String(detail.instruction ?? '').trim();
+        const updatePremise = Boolean(detail.updatePremise);
+        if (!instruction) return;
+        this.showActivity({text: `Revising clip ${num} with AI…`, onStop});
+        await host.runStoryExpand?.(boxId, {
+          force: true,
+          instruction,
+          updatePremise,
+          onProgress: (v) => this.showActivity({text: v?.progress || `Revising clip ${num}…`, onStop}),
+        });
+        detail.onDone?.();
+        this.showActivity({text: updatePremise ? `Clip ${num} and story premise updated.` : `Clip ${num} revised.`});
       } else if (action === 'ripple') {
         this.showActivity({text: 'Updating downstream clips…', onStop});
         await host.runStoryRipple?.(boxId, {

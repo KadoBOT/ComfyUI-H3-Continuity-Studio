@@ -709,6 +709,11 @@ const CSS = `
 .h3ct-beat-block { display: flex; flex-direction: column; gap: 4px; }
 .h3ct-beat-head { display: flex; align-items: center; gap: 6px; }
 .h3ct-beat-head > .h3ct-label { margin-right: auto; }
+.h3ct-revise-details { display: flex; flex-direction: column; gap: 6px; }
+.h3ct-revise-body { display: flex; flex-direction: column; gap: 6px; padding: 4px 0 2px; }
+.h3ct-revise-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.h3ct-revise-check { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--h3m-ink-muted); cursor: pointer; }
+.h3ct-revise-check input[type="checkbox"] { width: auto; min-height: 0; margin: 0; accent-color: var(--h3m-signal); }
 .h3ct-ai-menu { position: relative; display: inline-flex; }
 .h3ct-ai-popover {
   position: absolute;

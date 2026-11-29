@@ -7,14 +7,14 @@ import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=b2d48c981db2';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject } from './h3c_project_switch.mjs?v=c25a897860c6';
-import { StoryClient } from './h3c_story_client.mjs?v=e14e279b8fec';
+import { StoryClient } from './h3c_story_client.mjs?v=e1b2cd0a5ff3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=86d2a23e67a1';
+import { studio } from './h3c_studio.mjs?v=bdde8e5ede9f';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a62915614ca';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=6a38004595aa';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=0de5e2aec2bc';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=a18bca991459';
 import { pictureRefs } from './h3c_pictures.mjs?v=15ca840bbf11';
@@ -840,20 +840,24 @@ export class TimelineHost {
     );
   }
 
-  async runStoryExpand(boxId, { force = false, onProgress } = {}) {
+  async runStoryExpand(boxId, { force = false, instruction = '', updatePremise = false, onProgress } = {}) {
     await this.saved.flush();
     const { snapshot, timelineId } = await this.captureSnapshotForStory();
     const timeline = parseJSON(this.widget.value || '{}');
+    const cleanInstruction = String(instruction || '').trim();
+    const body = {
+      timeline,
+      box_id: boxId,
+      force: Boolean(force || cleanInstruction),
+      context_frames: this.editor.host.context(),
+      snapshot,
+      timeline_id: timelineId,
+      sequence: this.sequenceName(),
+    };
+    if (cleanInstruction) body.instruction = cleanInstruction;
+    if (updatePremise) body.update_premise = true;
     return this._runStoryJob(
-      this.storyClient.expandClip({
-        timeline,
-        box_id: boxId,
-        force,
-        context_frames: this.editor.host.context(),
-        snapshot,
-        timeline_id: timelineId,
-        sequence: this.sequenceName(),
-      }),
+      this.storyClient.expandClip(body),
       onProgress,
     );
   }

@@ -64,6 +64,7 @@ export async function outline(payload = {}, opts = {}) {
   return request('/outline', {...opts, method: 'POST', body: payload, checkOkField: true});
 }
 
+// Payload supports {timeline, box_id, force, instruction, update_premise, context_frames, snapshot, timeline_id, sequence}.
 export async function expandClip(payload = {}, opts = {}) {
   return request('/expand', {...opts, method: 'POST', body: payload, checkOkField: true});
 }

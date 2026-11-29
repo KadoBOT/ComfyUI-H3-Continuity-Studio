@@ -1223,11 +1223,6 @@ def plan_box(timeline, index, context, carry_audio, width, height, ref_image_siz
     box = timeline.boxes[index]
     fresh = is_fresh(timeline, index)
     frames, carried = box_length(timeline, index, context)
-    source = timeline.story[index].get("source") if index < len(timeline.story) else None
-    frame = source.get("frame") if isinstance(source, dict) else None
-    if isinstance(frame, dict) and "stages" in frame:
-        if (frame.get("frames"), frame.get("carried")) != (frames + carried, carried):
-            raise _error(f"box {n}'s stage schedule has a different length or replay; rewrite it before rendering")
     text = assemble_prompt(timeline, index)
     if not text:
         raise _error(f"box {n} has no prompt")

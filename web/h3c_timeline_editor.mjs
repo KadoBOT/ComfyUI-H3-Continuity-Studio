@@ -579,6 +579,51 @@ export class TimelineEditor {
     this.beatBlock = el('div', 'h3ct-beat-block');
     this.beatBlock.append(beatHead, this.beatInput);
 
+    // Compact passive disclosure: Revise clip with AI (closed by default, zero clutter)
+    this.reviseDetails = el('details', 'h3ct-revise-details');
+    this.reviseSummary = el('summary', null, 'Revise clip with AI');
+    this.reviseInput = el('input', 'h3ct-revise-input');
+    this.reviseInput.type = 'text';
+    this.reviseInput.placeholder = 'e.g. make her angry, switch to night rain';
+    this.reviseInput.setAttribute('aria-label', 'Revision instruction');
+    this.revisePremiseCheckbox = el('input');
+    this.revisePremiseCheckbox.type = 'checkbox';
+    const revisePremiseLabel = el('label', 'h3ct-revise-check');
+    revisePremiseLabel.append(this.revisePremiseCheckbox, el('span', null, 'Also update story premise'));
+    const applyRevision = () => {
+      const box = this.box();
+      if (!box || this.readOnly.length) return;
+      const instruction = this.reviseInput.value.trim();
+      if (!instruction) {
+        this.reviseInput.focus?.();
+        return;
+      }
+      this.panelEl.dispatchEvent(new CustomEvent('h3c-story-action', {
+        bubbles: true,
+        detail: {
+          action: 'revise',
+          boxId: box.id,
+          index: this.selected,
+          instruction,
+          updatePremise: !!this.revisePremiseCheckbox.checked,
+          onDone: () => { this.reviseInput.value = ''; },
+        },
+      }));
+    };
+    this.reviseInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        applyRevision();
+      }
+    });
+    this.reviseApplyBtn = button('Apply change', 'Rewrite this clip in place using your instruction (full Undo)', applyRevision, 'h3ct-primary');
+    const reviseRow = el('div', 'h3ct-revise-row');
+    reviseRow.append(revisePremiseLabel, this.reviseApplyBtn);
+    const reviseBody = el('div', 'h3ct-revise-body');
+    reviseBody.append(this.reviseInput, reviseRow);
+    this.reviseDetails.append(this.reviseSummary, reviseBody);
+
     this.promptEl = el('textarea', 'h3ct-text');
     this.promptEl.rows = 4;
     this.promptEl.setAttribute('aria-label', 'Clip prompt');
@@ -789,6 +834,7 @@ export class TimelineEditor {
     const promptHead = el('span', 'h3ct-label', 'Prompt (@ to mention refs)');
     this.tabPanels.write.append(
       this.beatBlock,
+      this.reviseDetails,
       cast,
       this.promptProblemEl,
       this.dialogueField,
@@ -2310,6 +2356,9 @@ export class TimelineEditor {
     const locked = this.readOnly.length > 0, kind = model.joinKind(box);
     if (document.activeElement !== this.beatInput) this.beatInput.value = box.beat ?? '';
     this.beatInput.disabled = locked;
+    this.reviseInput.disabled = locked;
+    this.revisePremiseCheckbox.disabled = locked;
+    this.reviseApplyBtn.disabled = locked;
     this.beatOutdatedBadge.hidden = !box.story_outdated;
     this.joinChipButton.hidden = this.selected === 0;
     setText(this.joinChipButton, `← ${JOIN_LABELS[kind] ?? 'Continue'} ▾`);
