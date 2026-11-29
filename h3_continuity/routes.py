@@ -6,7 +6,7 @@ import json
 from aiohttp import web
 from .timeline_api.contracts import APIError
 
-from . import project_store, prompt_fields, reference_assets, saved_state, story_backend, story_library, story_names, story_bible, story_job, story_keys, story_templates, refmods, audio_tracks, takes, stills, timeline_prepare as preparation
+from . import project_store, prompt_fields, reference_assets, saved_state, story_backend, story_library, story_names, story_bible, story_job, story_keys, story_templates, story_writer, refmods, audio_tracks, takes, stills, timeline_prepare as preparation
 
 STATUS_ROUTE = "/h3c/timeline/status"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
@@ -18,6 +18,9 @@ PREPARE_ROUTE = "/h3c/timeline/prepare"
 INSTRUCTIONS_ROUTE = "/h3c/timeline/instructions"
 BIBLE_ROUTE = "/h3c/timeline/bible"
 WRITE_ROUTE = "/h3c/story/write"
+OUTLINE_ROUTE = "/h3c/story/outline"
+EXPAND_ROUTE = "/h3c/story/expand"
+RIPPLE_ROUTE = "/h3c/story/ripple"
 CHECK_ROUTE = "/h3c/story/check"
 JOB_ROUTE = "/h3c/story/job"
 CANCEL_ROUTE = "/h3c/story/cancel"
@@ -331,6 +334,27 @@ async def story_write(request):
     return web.json_response(story_job.JOBS.start(body))
 
 
+async def story_outline(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "The outline request is not a JSON object."}, status=400)
+    return web.json_response(story_writer.WRITER_JOBS.start_outline(body))
+
+
+async def story_expand(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "The expand request is not a JSON object."}, status=400)
+    return web.json_response(story_writer.WRITER_JOBS.start_expand(body))
+
+
+async def story_ripple(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "The ripple request is not a JSON object."}, status=400)
+    return web.json_response(story_writer.WRITER_JOBS.start_ripple(body))
+
+
 async def story_check_start(request):
     body = await _object(request)
     if body is None:
@@ -351,12 +375,20 @@ async def still_prompt_instructions(request):
 
 async def story_job_view(request):
     query = request.query
-    return web.json_response(story_job.JOBS.poll(query.get("id", ""), query.get("graph", ""), query.get("story", "")))
+    job_id = query.get("id", "")
+    writer_view = story_writer.WRITER_JOBS.poll(job_id)
+    if writer_view is not None:
+        return web.json_response(writer_view)
+    return web.json_response(story_job.JOBS.poll(job_id, query.get("graph", ""), query.get("story", "")))
 
 
 async def story_cancel(request):
     body = await _object(request) or {}
-    return web.json_response(story_job.JOBS.cancel(str(body.get("job", ""))))
+    job_id = str(body.get("job") or body.get("id") or "")
+    writer_cancelled = story_writer.WRITER_JOBS.cancel(job_id)
+    if writer_cancelled is not None:
+        return web.json_response(writer_cancelled)
+    return web.json_response(story_job.JOBS.cancel(job_id))
 
 
 async def story_current(request):
@@ -688,6 +720,9 @@ def register():
     routes.get("/h3c/refmods")(refmod_library)
     routes.get("/h3c/refmods/thumbnail")(refmod_thumbnail)
     routes.post(WRITE_ROUTE)(story_write)
+    routes.post(OUTLINE_ROUTE)(story_outline)
+    routes.post(EXPAND_ROUTE)(story_expand)
+    routes.post(RIPPLE_ROUTE)(story_ripple)
     routes.post('/h3c/still-prompts/prepare')(still_prompt_prepare)
     routes.post('/h3c/still-prompts/instructions')(still_prompt_instructions)
     routes.post(CHECK_ROUTE)(story_check_start)

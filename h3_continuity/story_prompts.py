@@ -19,19 +19,14 @@ THINK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 THINK_END = re.compile(r"</think>", re.IGNORECASE)
 SAID = re.compile(r"<d>\s*(?:\[[^\]]*\]\s*)?(.*?)</d>", re.IGNORECASE | re.DOTALL)
 FIXED = {"rendered": "fixed, already rendered", "kept": "fixed, the user's prompt"}
-def load_h3_guides(directory=None):
-    """Load locally installed MiniMax guides when available."""
-    directory = Path(directory) if directory is not None else Path(__file__).with_name("h3_guide")
-    guides = {}
-    for name in ("base", "ref"):
-        path = directory / f"{name}-en.txt"
-        guides[name] = (path.read_text(encoding="utf-8") if path.is_file() else
-                        f"Optional MiniMax H3 {name} prompt guide is not installed. "
-                        "Consult the official MiniMax H3 prompt-writing documentation.")
-    return guides
-
-
-GUIDE = load_h3_guides()
+from .prompt_guidance import (
+    GUIDE,
+    H3_WRITING_GUIDANCE,
+    H3_WRITING_RULES,
+    SELF_CONTAINED,
+    TRANSITION_GUIDANCE,
+    load_h3_guides,
+)
 
 # Adapted from the Singularity writing specification; provenance in docs/H3-PROMPT-WRITING.md.
 BOX_PLANNING_RULES = """- Budget natural actions, speech, reactions and holds, then split into short, independently editable boxes by default. Prefer several short boxes even for one continuous take: the Timeline carries the previous latent and motion. A 15-second take can add 2 + 3 + 4 + 4 + 2 seconds across continuing boxes, with no cuts after the first. These NEW durations are illustrative, not a required count or template. Never rush content or add padding.
@@ -39,13 +34,6 @@ BOX_PLANNING_RULES = """- Budget natural actions, speech, reactions and holds, t
 - Boxes are render jobs, not camera cuts. Split at playable action stages as well as edits. For unbroken action after box 1 use new_shot=false, new_scene=false and join kind continue; preserve pose, momentum, subject pace, camera speed, framing scale, lighting/exposure, and direction without a pause, framing jump, speed flip, or reset. Shot sections are timed stages; continuous/static views can use several with cut=false. For a longer box, describe its distinct stages in the beat. A character limit applies per shot, not across all shots.
 - Choose playable beats that fit the total at natural real-world speed (a step, reach, or turn takes ~0.8-1.5 s; nothing visible happens in under 500 ms); do not compress a large idea or stretch a brief move into slow motion. Two-second boxes are valid when playable with the supplied replay. No minimum preferred length or equal split. Avoid needless fragmentation or filling to the limit. In automatic-length mode the total is a ceiling, not time to fill."""
 
-
-SELF_CONTAINED = """Write every video prompt as a self-contained scene. H3 renders each box alone: it knows only this prompt and
-this clip's supplied inputs, replayed frames included, and has not seen the story, the plan or any other box.
-Use neighboring beats, endings and replay timing only to derive explicit local setting, people, poses, props,
-light, motion and sound. Every composition, action, camera line, ending and summary reads alone: who acts, on
-what, where, in what pose, moving which way. Never point outside this clip: no box numbers or words that assume
-an earlier moment, like 'continues', 'resumes', 'again', 'as before', 'previous' or 'already'."""
 
 # Words of writer or planner prose that assume H3 saw a moment outside the clip.
 RELATIVE = re.compile(r"\b(?:box \d+|continu(?:e|es|ed|ing)|resum(?:e|es|ed|ing)|again|once more|as before|"
@@ -55,43 +43,6 @@ RELATIVE = re.compile(r"\b(?:box \d+|continu(?:e|es|ed|ing)|resum(?:e|es|ed|ing)
 def relative_wording(texts):
     """The distinct words in `texts` that assume a moment outside the clip, like "continues" or "again"."""
     return list(dict.fromkeys(match.group(0).lower() for text in texts for match in RELATIVE.finditer(text or "")))
-
-
-H3_WRITING_RULES = SELF_CONTAINED + """
-
-Describe visible mechanics rather than broad action labels. Detail develops the assigned event; it does not
-add events to fill a checklist. A quiet hold or locked camera can be the complete shot.
-- Establish framing, camera position, subject placement/depth and starting pose. Describe an action's onset,
-  development and reached state; preparation, momentum, contact, reaction and recovery apply only when relevant
-  and playable. Keep intended background movement continuous, with consistent direction and spacing.
-- Tie camera movement or a fixed view to what it follows, reveals or keeps framed. Give direction; add speed,
-  amplitude and focus changes only when meaningful. 'Dynamic camera' alone does not describe movement.
-- Show emotion through gaze, face, breath, posture or grip, tied to what the character notices or reacts to.
-- Intended effects have a trigger, source, form, motion/decay and consequence. Relevant cloth, hair, dust,
-  recoil or reflections respond to the same force/contact; do not invent an effect or additional action.
-- Specify light source/direction, color and material response rather than relying on quality adjectives.
-  Atmosphere, reflections and light changes follow the scene; motion blur belongs to rapid movement.
-- Render a clean full-frame image with even edge-to-edge illumination and consistent exposure across the scene.
-  Do not add unsolicited vignette, darkened corners, film grain, crackle, dust, scratches, lens flares,
-  light leaks, letterboxing, borders, or overlays unless the user or creative Guide explicitly asks for them.
-- Within continuous action, carry screen direction, subject pace, camera speed, framing scale, lighting/exposure,
-  pose, prop ownership/state and persistent damage across shots. A planned change of time or place may establish
-  a new state; an angle change alone does not reset it."""
-H3_WRITING_GUIDANCE = ("Shot-writing guidance, subordinate to the creative Guide, supplied mode, schema and timing:\n"
-                       + H3_WRITING_RULES)
-
-TRANSITION_GUIDANCE = """Choose seamless continuation, a scene-driven H3 transition, or a hard cut to serve story,
-rhythm and Guide. Continue unbroken action; cut when a new beat, view, place or time benefits the edit.
-Use transitions only when a motivated connection helps. Animation may be expressive, cinema restrained;
-context decides. You choose the mechanism; examples are illustrative.
-Give transitions a visible cause in action, light, environment, camera movement or animation language.
-A back can approach, cover the lens and clear into the next view; a light behind the action can bloom
-as the camera turns toward it. Generate cause, cover and reveal inside H3, without FFmpeg or added overlays.
-Start within outgoing action. Preserve momentum, identity, pose and screen direction: no waiting pose,
-unconcealed framing jump or repeated effect in new frames. Start from the ending and revealed state,
-written out in full; code supplies replay. Moving beats span continuing boxes; a separate tiny bridge is optional.
-Respect fixed box boundaries and cuts. Auto-plan boundaries and playable durations around the movement.
-Intentional quiet holds remain valid when the story or Guide calls for them."""
 
 STORY_INSTRUCTIONS = """You plan a short film that the video model H3 renders as consecutive clips called boxes.
 The user gives a raw idea. Turn it into one continuous story told across the boxes exactly as they are: their number, their lengths, the cuts between them and their first and last frames are fixed.

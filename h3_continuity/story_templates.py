@@ -80,6 +80,32 @@ def block(template):
     return f"Template: {template.name}\n{template.text}"
 
 
+def load_prompt_block(name, root=None, examples=EXAMPLES):
+    """Load a template by id or name and return its prompt block text, or "" if absent/unusable."""
+    if not isinstance(name, str) or not name.strip():
+        return ""
+    cleaned = name.strip()
+    template = find(cleaned, root=root, examples=examples)
+    if template is None:
+        key = cleaned.casefold()
+        candidates = []
+        for search_root, prefix in ((folder() if root is None else root, ""), (examples, EXAMPLE)):
+            try:
+                candidates.extend(scan(search_root, prefix))
+            except OSError:
+                continue
+        template = next(
+            (item for item in candidates
+             if item.id.casefold() == key
+             or item.name.casefold() == key
+             or item.id.removeprefix(EXAMPLE).casefold() == key),
+            None,
+        )
+    if template is None or template.problem or not template.text:
+        return ""
+    return block(template)
+
+
 def listing(root=None, examples=EXAMPLES):
     """The template folder, its templates and the examples, as the Story page lists them. The folder is created when
     missing; when it can't be created or read, the listing says so and lists only the examples."""

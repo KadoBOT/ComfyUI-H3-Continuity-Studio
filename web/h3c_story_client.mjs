@@ -1,0 +1,159 @@
+// Studio-native H3 Story Writer client for /h3c/story/{outline,expand,ripple,job,cancel,templates,settings}.
+// Vanilla ES Module (zero deps), supporting injectable fetchImpl and AbortSignal.
+
+const DEFAULT_BASE = '/h3c/story';
+const DEFAULT_POLL_MS = 250;
+
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('Polling aborted.'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error('Polling aborted.'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, {once: true});
+  });
+}
+
+async function request(path, {
+  method = 'GET',
+  body,
+  fetchImpl = (...args) => globalThis.fetch(...args),
+  baseUrl = DEFAULT_BASE,
+  signal,
+  checkOkField = false,
+} = {}) {
+  const init = {method, headers: {}};
+  if (signal) init.signal = signal;
+  if (body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  const response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}${path}`, init);
+  let data = null;
+  let rawText = '';
+  if (typeof response.text === 'function') {
+    rawText = await response.text();
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
+    }
+  } else if (typeof response.json === 'function') {
+    data = await response.json();
+  }
+  if (!response.ok) {
+    throw new Error(data?.error || rawText || `HTTP ${response.status}`);
+  }
+  if (checkOkField && data && data.ok === false) {
+    throw new Error(data.error || 'Story request failed.');
+  }
+  return data;
+}
+
+export async function outline(payload = {}, opts = {}) {
+  return request('/outline', {...opts, method: 'POST', body: payload, checkOkField: true});
+}
+
+export async function expandClip(payload = {}, opts = {}) {
+  return request('/expand', {...opts, method: 'POST', body: payload, checkOkField: true});
+}
+
+export async function rippleDownstream(payload = {}, opts = {}) {
+  return request('/ripple', {...opts, method: 'POST', body: payload, checkOkField: true});
+}
+
+export async function pollJob(id, onProgress = null, opts = {}) {
+  if (!id) throw new Error('pollJob requires a job id.');
+  const intervalMs = opts.intervalMs ?? DEFAULT_POLL_MS;
+  while (true) {
+    if (opts.signal?.aborted) {
+      throw opts.signal.reason ?? new Error('Polling aborted.');
+    }
+    const view = await request(`/job?id=${encodeURIComponent(id)}`, {...opts, method: 'GET'});
+    if (typeof onProgress === 'function') onProgress(view);
+    if (!view || view.state !== 'running') {
+      return view;
+    }
+    await sleep(intervalMs, opts.signal);
+  }
+}
+
+export async function cancel(jobId, opts = {}) {
+  return request('/cancel', {...opts, method: 'POST', body: {job: String(jobId ?? '')}});
+}
+
+export async function getTemplates(opts = {}) {
+  return request('/templates', {...opts, method: 'GET'});
+}
+
+export async function loadSettings(query = {}, opts = {}) {
+  const params = new URLSearchParams();
+  if (query?.project_id) params.set('project_id', String(query.project_id));
+  if (query?.timeline_id) params.set('timeline_id', String(query.timeline_id));
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  return request(`/settings${suffix}`, {...opts, method: 'GET', checkOkField: true});
+}
+
+export async function saveSettings(payload = {}, opts = {}) {
+  return request('/settings', {...opts, method: 'POST', body: payload, checkOkField: true});
+}
+
+export async function saveApiKey(baseUrl, key, opts = {}) {
+  return request('/key', {...opts, method: 'POST', body: {base_url: baseUrl, key}, checkOkField: true});
+}
+
+export class StoryClient {
+  constructor({
+    fetchImpl = (...args) => globalThis.fetch(...args),
+    baseUrl = DEFAULT_BASE,
+    pollIntervalMs = DEFAULT_POLL_MS,
+  } = {}) {
+    this._opts = {fetchImpl, baseUrl, intervalMs: pollIntervalMs};
+  }
+
+  outline(payload, opts = {}) {
+    return outline(payload, {...this._opts, ...opts});
+  }
+
+  expandClip(payload, opts = {}) {
+    return expandClip(payload, {...this._opts, ...opts});
+  }
+
+  rippleDownstream(payload, opts = {}) {
+    return rippleDownstream(payload, {...this._opts, ...opts});
+  }
+
+  pollJob(id, onProgress = null, opts = {}) {
+    return pollJob(id, onProgress, {...this._opts, ...opts});
+  }
+
+  cancel(jobId, opts = {}) {
+    return cancel(jobId, {...this._opts, ...opts});
+  }
+
+  getTemplates(opts = {}) {
+    return getTemplates({...this._opts, ...opts});
+  }
+
+  loadSettings(query = {}, opts = {}) {
+    return loadSettings(query, {...this._opts, ...opts});
+  }
+
+  saveSettings(payload, opts = {}) {
+    return saveSettings(payload, {...this._opts, ...opts});
+  }
+
+  saveApiKey(baseUrl, key, opts = {}) {
+    return saveApiKey(baseUrl, key, {...this._opts, ...opts});
+  }
+}

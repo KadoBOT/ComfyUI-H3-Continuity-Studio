@@ -56,6 +56,10 @@ class Box:
     memories: list = field(default_factory=list)
     new_scene: bool = False
     flf_refmods: bool = False
+    beat: str = ""
+    ending_summary: str = ""
+    story_outdated: bool = False
+    prompt_origin: str = "ai"
 
 
 @dataclass
@@ -75,6 +79,8 @@ class Timeline:
     bible: dict | None = None
     # Each box's Story fields as saved: {"schedule", "source", "cast"}. Not on Box, whose every field a box plan records.
     story: list = field(default_factory=list)
+    # Top-level living-beats Story metadata object: {title, premise, rules, template, idea_images, continuity_notes}.
+    story_data: dict | None = None
     # Whether each box plays exactly its frames; empty without `parse`. Not on Box either.
     exact: list = field(default_factory=list)
     # The bridges on cuts that insert time, each {"before", "frames", "seed", "prompt"}; outside the boxes, which never
@@ -226,6 +232,7 @@ def parse(text):
     from . import dialogue
     parsed.dialogue = dialogue.validate(data.get("dialogue"))
     parsed.bible = data.get("bible")
+    parsed.story_data = _story_data(data.get("story"))
     parsed.story = [{"schedule": raw.get("schedule"), "source": raw.get("source"),
                      "cast": raw["cast"] if isinstance(raw.get("cast"), dict) else {}} for raw in boxes]
     for index, box in enumerate(parsed.boxes):
@@ -503,6 +510,24 @@ def _image_slot(value, what):
     return f"image{int(match.group(1))}"
 
 
+def _story_data(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise _error("story must be a JSON object")
+    idea_images = raw.get("idea_images", [])
+    if not isinstance(idea_images, list) or any(not isinstance(item, dict) for item in idea_images):
+        raise _error("story idea_images must be a list of objects")
+    return {
+        "title": _text(raw.get("title"), "story title"),
+        "premise": _text(raw.get("premise"), "story premise"),
+        "rules": _text(raw.get("rules"), "story rules"),
+        "template": _text(raw.get("template"), "story template"),
+        "idea_images": deepcopy(idea_images),
+        "continuity_notes": _text(raw.get("continuity_notes"), "story continuity_notes"),
+    }
+
+
 def _box(raw, n):
     if not isinstance(raw, dict):
         raise _error(f"box {n} must be a JSON object")
@@ -518,11 +543,22 @@ def _box(raw, n):
         seed = zlib.crc32(box_id.encode("utf-8"))
     elif isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= MAX_SEED:
         raise _error(f"box {n} seed must be a whole number from 0 to {MAX_SEED}")
+    beat = _text(raw.get("beat"), f"box {n} beat")
+    ending_summary = _text(raw.get("ending_summary"), f"box {n} ending_summary")
+    story_outdated = raw.get("story_outdated", False)
+    if type(story_outdated) is not bool:
+        raise _error(f"box {n} story_outdated must be true or false")
+    prompt_origin = raw.get("prompt_origin")
+    if prompt_origin is None or prompt_origin == "":
+        prompt_origin = "ai"
+    elif prompt_origin not in ("ai", "manual"):
+        raise _error(f"box {n} prompt_origin must be 'ai' or 'manual'")
     return Box(box_id, frames, _text(raw.get("prompt"), f"box {n} prompt"), seed, bool(raw.get("cut")),
                _image_slot(raw.get("first"), f"box {n} first frame"),
                _image_slot(raw.get("last"), f"box {n} last frame"), _previews(raw.get("previews", []), n),
                _changes(raw.get("plate_changes", []), n), raw.get("memory", "off"), raw.get("memories", []),
-               bool(raw.get("new_scene")), raw.get("flf_refmods") is True)
+               bool(raw.get("new_scene")), raw.get("flf_refmods") is True,
+               beat, ending_summary, story_outdated, prompt_origin)
 
 
 def _bridges(raw, parsed):

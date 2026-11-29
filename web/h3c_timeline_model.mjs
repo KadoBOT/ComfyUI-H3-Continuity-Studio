@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=c3173f40aa48';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=fe71da86be82';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=c3173f40aa48';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=fe71da86be82';
 export const FPS = 24;
 export const MAX_FRAMES = 362;
 export const GRID = 17;
@@ -131,6 +131,34 @@ function slotName(value) {
 
 const record = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 
+function parseStoryMeta(raw) {
+  return {
+    title: typeof raw.title === 'string' ? raw.title : '',
+    premise: typeof raw.premise === 'string' ? raw.premise : '',
+    rules: typeof raw.rules === 'string' ? raw.rules : '',
+    template: typeof raw.template === 'string' ? raw.template : '',
+    idea_images: Array.isArray(raw.idea_images) ? structuredClone(raw.idea_images).filter(record) : [],
+    continuity_notes: typeof raw.continuity_notes === 'string' ? raw.continuity_notes : '',
+  };
+}
+
+export function markDownstreamOutdated(state, changedBoxId, {allLater = false} = {}) {
+  const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
+  const index = boxes.findIndex((box) => box.id === changedBoxId);
+  if (index < 0) return [];
+  const indices = tracks.trackIndices(state, index);
+  const pos = indices.indexOf(index);
+  if (pos < 0) return [];
+  const flagged = [];
+  for (let p = pos + 1; p < indices.length; p++) {
+    const box = boxes[indices[p]];
+    if (!allLater && box.new_scene) break;
+    box.story_outdated = true;
+    flagged.push(box.id);
+  }
+  return flagged;
+}
+
 // A clip's other videos with only the fields a video has, and its switch plan; {} for a clip with one video.
 function parseLayers(box) {
   const items = Array.isArray(box.layers) ? box.layers.filter(record) : [];
@@ -187,6 +215,7 @@ export function parseState(text) {
     ...(data.qwen && typeof data.qwen === 'object' ? { qwen: structuredClone(data.qwen) } : {}),
     ...(Array.isArray(data.plates) ? { plates: structuredClone(data.plates).map(({pending, job, ...p}) => p) } : {}),
     ...(record(data.bible) ? { bible: structuredClone(data.bible) } : {}),
+    ...(record(data.story) ? { story: parseStoryMeta(data.story) } : {}),
     ...(Array.isArray(data.bridges) ? { bridges: structuredClone(data.bridges).filter(record) } : {}),
     ...(record(data.dialogue) ? { dialogue: structuredClone(data.dialogue) } : {}),
     ...(Array.isArray(data.requires) ? { requires: data.requires.filter((item) => typeof item === 'string') } : {}),
@@ -216,6 +245,10 @@ export function parseState(text) {
       ...(record(box.schedule) ? { schedule: structuredClone(box.schedule) } : {}),
       ...(record(box.join) ? { join: structuredClone(box.join) } : {}),
       ...(record(box.source) ? { source: structuredClone(box.source) } : {}),
+      ...(typeof box.beat === 'string' && box.beat ? { beat: box.beat } : {}),
+      ...(typeof box.ending_summary === 'string' && box.ending_summary ? { ending_summary: box.ending_summary } : {}),
+      ...(box.story_outdated === true ? { story_outdated: true } : {}),
+      ...(box.prompt_origin === 'manual' || box.prompt_origin === 'ai' ? { prompt_origin: box.prompt_origin } : {}),
       ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
       ...(record(box.scene_map) ? { scene_map: normalizeSceneMap(box.scene_map) } : {}),
       ...parseLayers(box),
@@ -251,6 +284,7 @@ export function serialize(state) {
     ...(state.qwen ? { qwen: state.qwen } : {}),
     ...(state.plates ? { plates: state.plates } : {}),
     ...(state.bible ? { bible: state.bible } : {}),
+    ...(record(state.story) ? { story: parseStoryMeta(state.story) } : {}),
     ...(keptBridges(state).length ? { bridges: keptBridges(state) } : {}),
     ...(state.dialogue ? { dialogue: state.dialogue } : {}),
     ...(Number.isInteger(state.max_frames) ? { max_frames: state.max_frames } : {}),
@@ -271,6 +305,10 @@ export function serialize(state) {
       ...(box.schedule ? { schedule: box.schedule } : {}),
       ...(box.join ? { join: box.join } : {}),
       ...(box.source ? { source: box.source } : {}),
+      ...(typeof box.beat === 'string' && box.beat ? { beat: box.beat } : {}),
+      ...(typeof box.ending_summary === 'string' && box.ending_summary ? { ending_summary: box.ending_summary } : {}),
+      ...(box.story_outdated === true ? { story_outdated: true } : {}),
+      ...(box.prompt_origin === 'manual' || box.prompt_origin === 'ai' ? { prompt_origin: box.prompt_origin } : {}),
       ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
       ...(box.scene_map ? { scene_map: box.scene_map } : {}),
       ...(box.layers?.length ? { layers: box.layers, switch: box.switch } : {}),
