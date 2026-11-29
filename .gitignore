@@ -7,3 +7,5 @@ build/
 !guide/build/
 !guide/build/*.md
 dist/
+.worktrees/
+.superpowers/

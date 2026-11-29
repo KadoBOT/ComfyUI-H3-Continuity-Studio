@@ -1,116 +1,113 @@
-# MCP adapter implementation
+# v1.0.0 modular Timeline
 
-**Status:** MCP implementation complete
-**Current Phase:** Phase 15: durable renders and stories
+**Status:** Phase 23 closed (DP2 reconciled to passing via merged PR #94 `e6ba305` and DP5 `10bca59`). Approved design spec for H3-Story rewrite, unified `h3c_projects/` persistence, and `Magnetic Cut` Timeline UI (`docs/superpowers/specs/2026-11-29-h3-story-rewrite-and-magnetic-cut-design.md`); Phase 24 (`HS1`) active awaiting user plan review and execution-mode selection.
+**Current Phase:** Phase 24: H3-Story & Unified Persistence Rewrite
 
 ## Phase Ledgers
 
+- [Magnetic Cut Timeline UI & ComboField Presets](phases/2026-11-29-magnetic-cut-timeline-ui.md)
+
+- [H3-Story & Unified Persistence Rewrite](phases/2026-11-29-h3-story-persistence-rewrite.md)
+
+- [Continuity degradation protection](phases/2026-11-15-degradation-protection.md)
+
+- [MCP story duplicate and inspection](phases/2026-11-15-mcp-story-tools.md)
+
+- [Cast assignment and structured prompt forms](phases/2026-11-15-structured-prompt-forms.md)
+
+- [1.0 release videos](phases/2026-11-14-release-videos.md)
+
+- [Studio tracks and workspace](phases/2026-11-14-studio-tracks.md)
+
+- [Still subject regression](phases/2026-11-13-still-subject-regression.md)
+
+- [Video layers](phases/2026-11-12-video-layers.md)
+
+- [MiniMax H3 Image Still](phases/2026-11-10-minimax-h3-image-still.md)
+
 - [MCP tools and skills](phases/2026-11-08-mcp-tools-skills.md)
+
+- [Endpoint reference thumbnails](phases/2026-11-08-endpoint-thumbnails.md)
+
+- [Repository loose ends](phases/2026-11-07-repo-hygiene.md)
+
+- [Editing lag](phases/2026-11-07-editing-lag.md)
+
+- [P-H3 Still LoRA stack](phases/2026-11-07-still-lora-stack.md)
+
+- [Partial preview visibility](phases/2026-11-06-preview-visibility.md)
+
+- [Story checkpoints and autosave](phases/2026-11-06-story-checkpoints.md)
+
+- [Render storage, story identity and mixed-format joins](phases/2026-11-06-render-storage.md)
+
+- [Rendered video playback](phases/2026-11-05-rendered-video.md)
+
+- [P-H3 still quality](phases/2026-11-05-still-quality.md)
+
+- [Viewer selected-box preview](phases/2026-11-05-viewer-selection.md)
+
+- [rebuild_v2 still references](phases/2026-11-05-still-reference-capture.md)
+
+- [v1.0.0 modular Timeline](phases/2026-11-05-v1-modular-timeline.md)
+- [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-prompts.md)
+
+Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-prompts.md) (v0.12.2, complete); [P-H3 node ledger](phases/2026-11-04-ph3-image-still.md). Its inherited pre-merge recovery is superseded by this follow-up; no native generation is requested.
 
 ## Recovery State
 
 ```json
 {
   "version": 1,
-  "revision": 135,
-  "phase": "Phase 15: durable renders and stories",
+  "revision": 254,
+  "phase": "Phase 24: H3-Story & Unified Persistence Rewrite",
   "active_features": [
-    "MCP2"
+    "HS1"
   ],
-  "focus_feature": "MCP2",
-  "goal": "Create and merge the MCP PR, publish v0.20.0 and fast-forward development and installed ComfyUI H3 Continuity checkouts while preserving local work.",
-  "done_when": "PR merged; release/tag verified at merged main; development and installed ComfyUI checkout HEADs fast-forwarded with local changes preserved.",
-  "last_completed": "Recovered clean ce4cf5a implementation and user authorization for PR/merge/release/update. origin/main now includes v0.19.6/0.19.7 fixes.",
-  "in_progress": "Merge origin/main in progress; sole CHANGELOG conflict resolved by retaining MCP release and both intervening releases. Preparing local-edit backups and fresh release gates.",
+  "focus_feature": "HS1",
+  "goal": "Rewrite H3-Story with living per-clip beats, unified ComfyUI Generate Text + HTTP dual backend, Cast Entity Registry, and h3c_projects/ persistence with lightweight checkpoints, followed by Magnetic Cut Timeline UI (Phase 25)",
+  "done_when": "Phase 24 (HS1-HS6) and Phase 25 (MU1-MU4) implemented, verified via node tests/run.mjs, MCP adapter suite, desktop/mobile smoke, module_versions check, strict docs build, and git diff --check",
+  "last_completed": "Reconciled Phase 23 (DP2 passing via merged e6ba305/10bca59/DP5), obtained user approval of design spec, and wrote Phase A implementation plan plus Phase 24/25 ledgers",
+  "in_progress": "Plan A written (docs/superpowers/plans/2026-11-29-phase-a-h3-story-and-persistence-rewrite.md); Plan B in progress/review; awaiting user plan review and execution-mode choice before starting HS1",
   "next": {
-    "action": "Verify merged tree, commit/push release preparation and create/link PR.",
-    "reason": "User authorized full integration and release; latest main must be retained."
+    "action": "After user approves Plan A & Plan B and chooses execution mode, start HS1 Task 1 (h3c_projects/ unified store & lightweight checkpoints) with failing Python and JS tests",
+    "reason": "Phase 23 is closed and design is approved; Plan A builds the clean persistence and Story model that Phase 25 Magnetic Cut UI consumes"
   },
-  "files": [
-    {
-      "path": "docs/roadmap-discipline/phases/2026-11-08-mcp-tools-skills.md",
-      "state": "MCP0 and MCP1 passing; review fixes and client limits recorded"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-11-08-mcp-tools-skills.md",
-      "state": "All eight tasks and final review/fix gate checked"
-    },
-    {
-      "path": "docs/superpowers/specs/2026-11-08-mcp-tools-skills-design.md",
-      "state": "Approved implemented design"
-    },
-    {
-      "path": "docs/MCP.md",
-      "state": "Complete tool/action and client compatibility reference"
-    },
-    {
-      "path": "guide/automation/mcp.md",
-      "state": "Published installation and troubleshooting instructions"
-    }
-  ],
+  "files": [],
   "repository": {
-    "branch": "feat/mcp-adapter",
-    "head": "ce4cf5a7f46e",
+    "branch": "main",
+    "head": "dfafb0647dfa",
     "dirty": [
-      "CHANGELOG.md",
-      "h3_continuity/generations.py",
-      "h3_continuity/timeline.py",
-      "tests/README.md",
-      "tests/browser/saved_story_attachment.py",
-      "tests/js/continuity_keys.test.mjs",
-      "tests/js/durable_stories.test.mjs",
-      "tests/js/emit_shot_split.mjs",
-      "tests/js/history.test.mjs",
-      "tests/js/saved_story_project.test.mjs",
-      "tests/js/saved_story_recovery.test.mjs",
-      "tests/js/shot_split.test.mjs",
-      "tests/js/story_library_groups.test.mjs",
-      "tests/js/take_marks.test.mjs",
-      "tests/test_preview_targets.py",
-      "tests/test_story_checkpoints.py",
-      "web/h3c_audio_lanes.mjs",
-      "web/h3c_bridges.mjs",
-      "web/h3c_cast.mjs",
-      "web/h3c_dialogue.mjs",
-      "web/h3c_frame_images.mjs",
-      "web/h3c_generation_archive.mjs",
-      "web/h3c_history.mjs",
-      "web/h3c_mentions.mjs",
-      "web/h3c_pictures.mjs",
-      "web/h3c_project.mjs",
-      "web/h3c_reference_preparation.mjs",
-      "web/h3c_reference_replacements.mjs",
-      "web/h3c_reference_sources.mjs",
-      "web/h3c_shot_preview.mjs",
-      "web/h3c_shot_split.mjs",
-      "web/h3c_story.js",
-      "web/h3c_story_library.mjs",
-      "web/h3c_story_model.mjs",
-      "web/h3c_studio.mjs",
-      "web/h3c_takes.mjs",
-      "web/h3c_timed_text.mjs",
-      "web/h3c_timeline.js",
-      "web/h3c_timeline_editor.mjs",
-      "web/h3c_timeline_face.mjs",
-      "web/h3c_timeline_images.mjs",
-      "web/h3c_timeline_model.mjs",
-      "web/h3c_voices.mjs"
+      ".agents/",
+      ".claude/",
+      ".impeccable/",
+      "PRODUCT.md",
+      "docs/release-video/",
+      "docs/roadmap-discipline/readiness-checklist.md",
+      "docs/superpowers/plans/2026-11-05-v1-modular-timeline.md",
+      "docs/superpowers/plans/2026-11-06-story-checkpoints.md",
+      "docs/superpowers/plans/2026-11-10-minimax-h3-image-still.md",
+      "docs/superpowers/plans/2026-11-12-read-only-unknown-features.md",
+      "docs/superpowers/plans/2026-11-12-video-layers-slice-1.md",
+      "docs/superpowers/plans/2026-11-13-clip-still-prompt-fix.md",
+      "docs/superpowers/plans/2026-11-29-phase-a-h3-story-and-persistence-rewrite.md",
+      "docs/superpowers/specs/2026-11-05-v1-modular-timeline-design.md",
+      "docs/superpowers/specs/2026-11-12-video-layers-design.md",
+      "docs/superpowers/specs/2026-11-12-video-layers/",
+      "docs/superpowers/specs/2026-11-13-v1-studio-redesign/",
+      "docs/superpowers/specs/2026-11-29-h3-story-rewrite-and-magnetic-cut-design.md",
+      "docs/tutorial-video/",
+      "skills-lock.json"
     ],
-    "dirty_hash": "ec77df0332ee74dacb32fa1c9b933a510abb6661bb201a33c16d6d39680f9cb0"
+    "dirty_hash": "f97ae6bb1f3d2bf8fc4fd6edf2ca3f3bba493d48b414271990c52bfdff0c99be"
   },
   "verification": {
-    "required": "Fresh host/adapter/docs checks; merged GitHub PR; v0.20.0 tag/release at merged main; development and ComfyUI checkout ancestry/status and local-edit preservation",
-    "last_run": "Task4 red5 missing-server failures; red1 invalid catalog regression; green20 adapter tests using SDK in-memory and real stdio transport.",
-    "status": "not_run",
-    "detail": "New release scope; implementation prior67 adapter/229JS/393Python evidence remains, merged tree gates pending."
+    "required": "python -m unittest discover -s tests/python -t . -p test_project_store.py -v; node --test tests/js/project_store.test.mjs",
+    "last_run": "roadmap.mjs check && roadmap.mjs resume",
+    "status": "passed",
+    "detail": "Phase 23 reconciled; Phase 24/25 ledgers linked and validated with 0 errors; no product code edited yet"
   },
   "blockers": [],
-  "reload": [
-    "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-11-08-mcp-tools-skills.md",
-    "docs/superpowers/specs/2026-11-08-mcp-tools-skills-design.md",
-    "docs/superpowers/plans/2026-11-08-mcp-tools-skills.md",
-    "docs/research/2026-11-08-mcp-capability-audit.md"
-  ]
+  "reload": []
 }
 ```
