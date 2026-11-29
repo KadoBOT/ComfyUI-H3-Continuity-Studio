@@ -4,6 +4,8 @@
 import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=cdefbd77b246';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {createComboField} from './h3c_combo_field.mjs?v=dc4feb24f37a';
+import {DIALOGUE_DELIVERY} from './h3c_presets.mjs?v=66b78c1439bb';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
 const SLOTS = ['audio1', 'audio2', 'audio3'];
@@ -244,6 +246,8 @@ export class DialoguePanel {
     head.append(labelled('Recording', this.slotSelect), this.importButton, this.storyButton, this.lockButton, this.upload, this.message);
     this.list = el('div', 'h3cd-list');
     this.draftEl = el('div', 'h3cd-cue');
+    this._combos = [];
+    this._draftCombo = null;
     this.player = el('audio');
     this.player.preload = 'none';
     this.player.addEventListener('timeupdate', () => {
@@ -354,13 +358,27 @@ export class DialoguePanel {
       this.editor.commit(false);
       this.render(true);
     });
+    const delivery = createComboField({
+      value: cue.delivery ?? '',
+      placeholder: 'Delivery tone',
+      options: DIALOGUE_DELIVERY,
+      ariaLabel: `Cue ${cue.id} delivery`,
+      disabled: !!this.editor.readOnly?.length,
+      onChange: (value) => {
+        const trimmed = value.trim();
+        if (trimmed) cue.delivery = trimmed;
+        else delete cue.delivery;
+        this.editor.commit(false);
+      },
+    });
+    this._combos.push(delivery);
     const checkField = labelled('Checked', checked);
     checkField.title = 'The words and times match the recording this slot plays now; editing them clears the check';
     top.append(button('▶', 'Play this cue from the recording', () => this.audition(cue)),
       this.timeInput(`Cue ${cue.id} start`, cue.start, (value) => this.edit(index, (copy) => { copy.start = value; })),
       el('span', 'h3ct-hint', '–'),
       this.timeInput(`Cue ${cue.id} end`, cue.end, (value) => this.edit(index, (copy) => { copy.end = value; })),
-      el('span', 'h3ct-hint', `s of @${cue.recording.slot}`), speaker, portrayal, checkField,
+      el('span', 'h3ct-hint', `s of @${cue.recording.slot}`), speaker, delivery.root, portrayal, checkField,
       button('Remove', 'Remove this cue', () => {
         this.editor.state.dialogue.cues = this.cues.filter((other) => other !== cue);
         this.editor.commit();
@@ -377,6 +395,8 @@ export class DialoguePanel {
   }
 
   renderDraft(clip) {
+    this._draftCombo?.destroy();
+    this._draftCombo = null;
     this.draftEl.replaceChildren();
     if (!clip) return;
     this.draft = this.draft?.recording?.slot === clip.slot ? this.draft : newCue(this.cues, clip);
@@ -388,6 +408,19 @@ export class DialoguePanel {
     const speaker = el('input', 'h3ct-input');
     speaker.placeholder = 'Speaker'; speaker.value = draft.speaker; speaker.setAttribute('aria-label', 'New cue speaker');
     speaker.addEventListener('input', () => { draft.speaker = speaker.value; });
+    const delivery = createComboField({
+      value: draft.delivery ?? '',
+      placeholder: 'Delivery tone',
+      options: DIALOGUE_DELIVERY,
+      ariaLabel: 'New cue delivery',
+      disabled: !!this.editor.readOnly?.length,
+      onChange: (value) => {
+        const trimmed = value.trim();
+        if (trimmed) draft.delivery = trimmed;
+        else delete draft.delivery;
+      },
+    });
+    this._draftCombo = delivery;
     const portrayal = el('select', 'h3ct-select');
     portrayal.setAttribute('aria-label', 'New cue portrayal');
     for (const [value, label] of PORTRAYALS) {
@@ -399,7 +432,7 @@ export class DialoguePanel {
     row.append(el('span', 'h3ct-label', 'New cue'),
       this.timeInput('New cue start', draft.start, (value) => { draft.start = value; }), el('span', 'h3ct-hint', '–'),
       this.timeInput('New cue end', draft.end, (value) => { draft.end = value; }),
-      el('span', 'h3ct-hint', `s of @${clip.slot}`), speaker, portrayal,
+      el('span', 'h3ct-hint', `s of @${clip.slot}`), speaker, delivery.root, portrayal,
       button('Add cue', 'Add this cue to the recording', () => {
         draft.id = freeIds(this.cues)();
         const problem = cueProblem(draft);
@@ -408,6 +441,13 @@ export class DialoguePanel {
         this.add({cues: [draft], skipped: 0}, 'the form');
       }));
     this.draftEl.append(row, text);
+  }
+
+  destroy() {
+    for (const combo of this._combos) combo.destroy();
+    this._combos = [];
+    this._draftCombo?.destroy();
+    this._draftCombo = null;
   }
 
   // Rebuilds unless a cue field has focus; `force` rebuilds anyway, after an edit made here.
@@ -435,6 +475,8 @@ export class DialoguePanel {
     this.storyButton.hidden = !state.boxes.some((box) => box.source?.reply?.shots?.some((shot) => shot.dialogue?.length));
     this.lockButton.hidden = !clip || clip.locked === true;
     if (!clip) this.message.textContent = 'Upload a recording to an audio lane to add its cues.';
+    for (const combo of this._combos) combo.destroy();
+    this._combos = [];
     this.list.replaceChildren(...cues.map((cue, index) => this.cueRow(cue, index)));
     this.renderDraft(clip);
   }
