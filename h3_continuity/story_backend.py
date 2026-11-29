@@ -115,12 +115,12 @@ def _normalize_settings(data: dict, base: dict | None = None) -> dict:
 def load_ai_settings() -> dict:
     """Load persisted Studio AI settings from user/__system/h3c_projects/_ai_settings.json."""
     with project_store.LOCK:
-        stored = project_store.read_json(_settings_path())
-        if not isinstance(stored, dict):
-            return _default_settings()
         try:
+            stored = project_store.read_json(_settings_path())
+            if not isinstance(stored, dict):
+                return _default_settings()
             return _normalize_settings(stored)
-        except ValueError:
+        except (OSError, ValueError):
             return _default_settings()
 
 
@@ -288,37 +288,46 @@ def _sha256_file(path_str: str) -> str | None:
 
 
 def _to_still_image_source(item: dict) -> dict | None:
-    """Build an H3C_StillImageSource payload from an image descriptor ({file|pin|path})."""
+    """Build a valid H3C_StillImageSource payload satisfying stills.load_pixel_source, or None if invalid/unreadable."""
     if not isinstance(item, dict):
         return None
     if isinstance(item.get("pin"), dict):
-        source = {k: copy.deepcopy(v) for k, v in item.items() if k in ("pin", "body", "sha256", "size")}
+        sha = item.get("sha256")
+        if not isinstance(item.get("body"), dict) or not isinstance(sha, str) or not sha.strip():
+            return None
+        source = {
+            "pin": copy.deepcopy(item["pin"]),
+            "body": copy.deepcopy(item["body"]),
+            "sha256": sha.strip(),
+        }
+        if isinstance(item.get("size"), dict):
+            source["size"] = copy.deepcopy(item["size"])
         return source
     if isinstance(item.get("file"), dict):
-        source = {"file": copy.deepcopy(item["file"])}
-        if item.get("sha256"):
-            source["sha256"] = item["sha256"]
-        else:
+        try:
             resolved = studio_pictures.path(item["file"])
-            digest = _sha256_file(resolved) if resolved else None
-            if digest:
-                source["sha256"] = digest
-        if item.get("size"):
+        except ValueError:
+            return None
+        if not resolved:
+            return None
+        sha = item.get("sha256")
+        digest = sha.strip() if isinstance(sha, str) and sha.strip() else _sha256_file(resolved)
+        if not digest:
+            return None
+        source = {"file": copy.deepcopy(item["file"]), "sha256": digest}
+        if isinstance(item.get("size"), dict):
             source["size"] = copy.deepcopy(item["size"])
         return source
     raw_path = item.get("path")
     if isinstance(raw_path, str) and raw_path.strip():
-        descriptor = _file_descriptor_for_path(raw_path.strip())
-        digest = _sha256_file(raw_path.strip())
-        if descriptor is not None:
-            source = {"file": descriptor}
-            if digest:
-                source["sha256"] = digest
-            return source
-        source = {"path": raw_path.strip()}
-        if digest:
-            source["sha256"] = digest
-        return source
+        cleaned_path = raw_path.strip()
+        descriptor = _file_descriptor_for_path(cleaned_path)
+        if descriptor is None:
+            return None
+        digest = _sha256_file(cleaned_path)
+        if not digest:
+            return None
+        return {"file": descriptor, "sha256": digest}
     return None
 
 
@@ -334,25 +343,26 @@ def _bump_seed(inputs: dict, seed_offset: int) -> None:
     if not seed_offset:
         return
     offset = int(seed_offset)
+    mask = 1 << 64
     sampling = inputs.get("sampling_mode")
     if sampling == "on":
         if "sampling_mode.seed" in inputs and isinstance(inputs["sampling_mode.seed"], int) and not isinstance(inputs["sampling_mode.seed"], bool):
-            inputs["sampling_mode.seed"] = int(inputs["sampling_mode.seed"]) + offset
+            inputs["sampling_mode.seed"] = (int(inputs["sampling_mode.seed"]) + offset) % mask
         elif "seed" in inputs and isinstance(inputs["seed"], int) and not isinstance(inputs["seed"], bool):
-            inputs["seed"] = int(inputs["seed"]) + offset
+            inputs["seed"] = (int(inputs["seed"]) + offset) % mask
         else:
-            inputs["sampling_mode.seed"] = offset
+            inputs["sampling_mode.seed"] = offset % mask
         return
     if isinstance(sampling, dict):
         if sampling.get("sampling_mode") == "on":
             current = sampling.get("seed", 0)
             if isinstance(current, int) and not isinstance(current, bool):
-                sampling["seed"] = int(current) + offset
+                sampling["seed"] = (int(current) + offset) % mask
         return
     if sampling == "off":
         return
     if "seed" in inputs and isinstance(inputs["seed"], int) and not isinstance(inputs["seed"], bool):
-        inputs["seed"] = int(inputs["seed"]) + offset
+        inputs["seed"] = (int(inputs["seed"]) + offset) % mask
 
 
 def _allocate_node_id(prompt: dict, prefix: str) -> str:
@@ -396,8 +406,12 @@ def build_comfy_prompt(
     if can_use_system:
         if system_text:
             inputs["system_prompt"] = system_text
+        else:
+            inputs.pop("system_prompt", None)
         inputs[prompt_key] = user_text
     else:
+        if class_type in ("TextGenerateV2", "TextGenerate"):
+            inputs.pop("system_prompt", None)
         combined = f"{system_text.strip()}\n\n{user_text}" if system_text.strip() else user_text
         inputs[prompt_key] = combined
 
@@ -405,20 +419,20 @@ def build_comfy_prompt(
         if class_type in ("TextGenerateV2", "TextGenerate") or "max_length" in inputs:
             current_max = inputs.get("max_length")
             if current_max is None or (
-                isinstance(current_max, (int, float))
+                isinstance(current_max, int)
                 and not isinstance(current_max, bool)
-                and int(current_max) == DEFAULT_MAX_LENGTH
+                and current_max == DEFAULT_MAX_LENGTH
             ):
                 inputs["max_length"] = int(min_max_length)
 
     _bump_seed(inputs, seed_offset)
 
-    if images and info["supports_images"]:
+    if info["supports_images"]:
         if class_type in TEXTGEN_AUTOGROW_IMAGE_CLASSES:
             for existing_key in [k for k in list(inputs) if k.startswith("images.image")]:
                 inputs.pop(existing_key, None)
             slot = 1
-            for item in images:
+            for item in images or ():
                 if slot > MAX_TEXTGEN_IMAGES:
                     break
                 if isinstance(item, dict) and _is_link(item.get("output")):
@@ -440,7 +454,8 @@ def build_comfy_prompt(
                 inputs[f"images.image{slot}"] = [src_id, 0]
                 slot += 1
         elif class_type in TEXTGEN_SINGLE_IMAGE_CLASSES:
-            for item in images:
+            inputs.pop("image", None)
+            for item in images or ():
                 if isinstance(item, dict) and _is_link(item.get("output")):
                     ref_id, ref_slot = str(item["output"][0]), int(item["output"][1])
                     if ref_id in snapshot:
@@ -613,12 +628,13 @@ async def generate_text(
     backend = resolve_backend(snapshot, timeline_id, effective_settings)
 
     if backend == "comfy_node":
+        comfy_images = images if effective_settings.get("pictures", True) else ()
         built_prompt, node_id, output_slot = build_comfy_prompt(
             snapshot,
             timeline_id,
             system,
             user,
-            images,
+            comfy_images,
             min_max_length=min_max_length,
             seed_offset=seed_offset,
         )

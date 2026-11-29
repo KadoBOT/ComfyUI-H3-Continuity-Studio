@@ -433,8 +433,10 @@ async def story_settings_save(request):
         body = await _object(request)
         if body is None:
             raise ValueError("The story settings request must be a JSON object.")
-        nested = body.get("settings")
-        if isinstance(nested, dict):
+        if "settings" in body:
+            nested = body.get("settings")
+            if not isinstance(nested, dict):
+                raise ValueError("AI settings must be a JSON object.")
             updates = nested
         else:
             updates = {key: body[key] for key in _STORY_SETTINGS_KEYS if key in body}

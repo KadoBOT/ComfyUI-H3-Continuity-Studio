@@ -10,12 +10,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from PIL import Image
+
 from tests.continuity_support import enable_comfy_cpu
 
 enable_comfy_cpu()
 
 import folder_paths  # noqa: E402
-from h3_continuity import llm, project_store, routes, story_backend, story_inputs, story_keys, story_vram, timeline_node  # noqa: E402
+from h3_continuity import llm, project_store, routes, still_nodes, stills, story_backend, story_inputs, story_keys, story_vram, timeline_node  # noqa: E402
 
 
 class _FakeComfy:
@@ -254,11 +256,14 @@ class StoryBackendTest(unittest.TestCase):
         self.assertIn("Usr", custom_inputs["text"])
         self.assertEqual(custom_inputs["seed"], 44)
 
-        # 3. TextGenerateV2 with images wires H3C_StillImageSource into images.image1, images.image2.
+        # 3. TextGenerateV2 with real PNG images wires valid H3C_StillImageSource payloads executable by stills.load_pixel_source.
         img1 = self.input_dir / "elena.png"
         img2 = self.input_dir / "porch.png"
-        img1.write_bytes(b"fake-png-1")
-        img2.write_bytes(b"fake-png-2")
+        Image.new("RGB", (8, 6), (200, 100, 50)).save(img1, format="PNG")
+        Image.new("RGB", (4, 4), (20, 80, 160)).save(img2, format="PNG")
+        outside = self.root / "outside.png"
+        Image.new("RGB", (4, 4), (10, 10, 10)).save(outside, format="PNG")
+
         tg_snap = _text_generate_v2_snapshot()
         comfy_img = _FakeComfy(reply_text="vision reply")
         asyncio.run(
@@ -268,6 +273,12 @@ class StoryBackendTest(unittest.TestCase):
                 images=[
                     {"file": {"filename": "elena.png", "subfolder": "", "type": "input"}, "label": "Elena"},
                     {"path": str(img2), "label": "Porch"},
+                    # Unmappable / invalid images must be skipped instead of emitting crashing payloads:
+                    {"path": str(outside), "label": "Outside"},
+                    {"path": str(self.input_dir / "does_not_exist.png"), "label": "Missing"},
+                    {"file": {"filename": "missing.png", "subfolder": "", "type": "input"}, "label": "MissingFile"},
+                    {"file": {"filename": "../escape.png", "subfolder": "", "type": "input"}, "label": "BadFile"},
+                    {"pin": {"box": "b1", "moment": 0}, "label": "IncompletePin"},
                 ],
                 snapshot=tg_snap,
                 timeline_id="3",
@@ -278,17 +289,25 @@ class StoryBackendTest(unittest.TestCase):
         tg_in = queued_prompt["2"]["inputs"]
         self.assertIn("images.image1", tg_in)
         self.assertIn("images.image2", tg_in)
+        self.assertNotIn("images.image3", tg_in)
         src1_id = tg_in["images.image1"][0]
         src2_id = tg_in["images.image2"][0]
         self.assertEqual(queued_prompt[src1_id]["class_type"], "H3C_StillImageSource")
         self.assertEqual(queued_prompt[src2_id]["class_type"], "H3C_StillImageSource")
-        src1_data = json.loads(queued_prompt[src1_id]["inputs"]["source"])
-        src2_data = json.loads(queued_prompt[src2_id]["inputs"]["source"])
+        src1_json = queued_prompt[src1_id]["inputs"]["source"]
+        src2_json = queued_prompt[src2_id]["inputs"]["source"]
+        src1_data = json.loads(src1_json)
+        src2_data = json.loads(src2_json)
         self.assertEqual(src1_data["file"]["filename"], "elena.png")
         self.assertTrue(src1_data.get("sha256"))
         self.assertEqual(src2_data["file"]["filename"], "porch.png")
         self.assertEqual(src2_data["file"]["type"], "input")
         self.assertTrue(src2_data.get("sha256"))
+        # Actually execute H3C_StillImageSource / stills.load_pixel_source on both emitted payloads.
+        px1 = stills.load_pixel_source(src1_data)
+        self.assertEqual(tuple(px1.shape), (1, 6, 8, 3))
+        out2 = still_nodes.H3C_StillImageSource.execute(src2_json)
+        self.assertEqual(tuple(out2.args[0].shape), (1, 4, 4, 3))
 
         # 4. TextGenerateV2 with use_default_template=False prepends system to prompt.
         no_tpl_snap = _text_generate_v2_snapshot(use_default_template=False)
@@ -530,6 +549,79 @@ class StoryBackendTest(unittest.TestCase):
         self.assertEqual(post_data["settings"]["preferred_backend"], "auto")
         self.assertEqual(post_data["text_generator"]["class_type"], "TextGenerateV2")
         self.assertEqual(post_data["active_backend"], "comfy_node")
+
+        # Non-dict "settings" returns 400.
+        bad_resp = asyncio.run(routes.story_settings_save(_FakeRequest({"settings": "bad"})))
+        self.assertEqual(bad_resp.status, 400)
+
+        # Corrupt _ai_settings.json recovers cleanly to defaults.
+        settings_file.write_text("{not valid json", encoding="utf-8")
+        self.assertEqual(story_backend.load_ai_settings()["preferred_backend"], "auto")
+
+    def test_comfy_node_respects_pictures_false_and_clears_stale_canvas_links_and_wraps_seed(self):
+        img1 = self.input_dir / "elena.png"
+        Image.new("RGB", (4, 4), (120, 140, 160)).save(img1, format="PNG")
+
+        # Snapshot with stale canvas images.image1, stale system_prompt link, and max u64 seed.
+        snap = _text_generate_v2_snapshot(sampling_mode="on", seed=0xFFFFFFFFFFFFFFFF)
+        snap["50"] = {"class_type": "LoadImage", "inputs": {"image": "stale.png"}}
+        snap["51"] = {"class_type": "PrimitiveString", "inputs": {"value": "stale system prompt"}}
+        snap["2"]["inputs"]["images.image1"] = ["50", 0]
+        snap["2"]["inputs"]["system_prompt"] = ["51", 0]
+
+        # 1. pictures=False suppresses image wiring, clears stale images.image1 & system_prompt when system="", and wraps u64 seed.
+        comfy = _FakeComfy(reply_text="clean")
+        asyncio.run(
+            story_backend.generate_text(
+                "",
+                "Write beat.",
+                images=[{"file": {"filename": "elena.png", "subfolder": "", "type": "input"}, "label": "Elena"}],
+                snapshot=snap,
+                timeline_id="3",
+                settings={"pictures": False},
+                comfy=comfy,
+                seed_offset=1,
+            )
+        )
+        prompt = comfy.queued[0]["prompt"]
+        tg_in = prompt["2"]["inputs"]
+        self.assertNotIn("images.image1", tg_in)
+        self.assertNotIn("system_prompt", tg_in)
+        self.assertNotIn("50", prompt, "Orphaned stale LoadImage must be pruned")
+        self.assertNotIn("51", prompt, "Orphaned stale system_prompt upstream node must be pruned")
+        self.assertEqual(tg_in["sampling_mode.seed"], 0)
+
+        # 2. Legacy TextGenerate clears stale `image` link when images=().
+        legacy_snap = {
+            "1": {"class_type": "CLIPLoader", "inputs": {"clip_name": "gemma.safetensors"}},
+            "50": {"class_type": "LoadImage", "inputs": {"image": "stale.png"}},
+            "2": {
+                "class_type": "TextGenerate",
+                "inputs": {
+                    "clip": ["1", 0],
+                    "prompt": "",
+                    "max_length": 512,
+                    "image": ["50", 0],
+                    "system_prompt": "stale sys",
+                },
+            },
+            "3": {"class_type": "H3C_Timeline", "inputs": {"name": "demo", "timeline": "{}", "text_generator": ["2", 0]}},
+        }
+        comfy_legacy = _FakeComfy(reply_text="clean legacy")
+        asyncio.run(
+            story_backend.generate_text(
+                "",
+                "Write beat.",
+                images=(),
+                snapshot=legacy_snap,
+                timeline_id="3",
+                comfy=comfy_legacy,
+            )
+        )
+        legacy_prompt = comfy_legacy.queued[0]["prompt"]
+        self.assertNotIn("image", legacy_prompt["2"]["inputs"])
+        self.assertNotIn("system_prompt", legacy_prompt["2"]["inputs"])
+        self.assertNotIn("50", legacy_prompt)
 
 
 if __name__ == "__main__":
