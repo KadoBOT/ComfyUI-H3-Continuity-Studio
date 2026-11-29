@@ -1,10 +1,9 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=951ac31ac8a3';
-import {TrackEditor} from './h3c_track_editor.mjs?v=5b2c0687004d';
+import {TrackEditor} from './h3c_track_editor.mjs?v=b6896edc897e';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=4aaa4f271bad';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=7b48c18d98a8';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
-import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
-import {JOIN_BRIDGE_CUE} from './h3c_presets.mjs?v=66b78c1439bb';
+import {JoinBridgeInspector, renderSeamPills} from './h3c_seam_pill.mjs?v=08891c26e45e';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=5318a51e2a48';
@@ -23,7 +22,7 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=11f06d6cd4ae';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=15ca840bbf11';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=e094466f59ac';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=b50f473ca617';
+import { BridgePanel } from './h3c_bridges.mjs?v=b50f473ca617';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=e4e3edd99c2a';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=201bf0f48645';
@@ -395,6 +394,7 @@ export class TimelineEditor {
     this.replacements = new ReferenceReplacements(this);
     this.selected = 0;
     this.selectedShot = 1;
+    this.selectedSeamIndex = null;
     this.picked = null;
     this.instanceId = Math.random().toString(36).slice(2, 8);
     this.status = null;
@@ -449,6 +449,9 @@ export class TimelineEditor {
       return line;
     });
     this.trackEl.addEventListener('pointerdown', (event) => this.drawStart(event));
+    this.seamOverlayEl = el('div', 'h3m-seam-layer');
+    this.seamOverlayEl.setAttribute('aria-label', 'Seam pills');
+    // Detached off-DOM container retained for renderStills() API compatibility; permanent Stills strip is replaced by 4px clip-top guide bars.
     this.stillsEl = el('div', 'h3ct-stills');
     // The selected clip's videos, one row each, when it has several.
     this.stackEl = el('div', 'h3ct-stack');
@@ -457,7 +460,7 @@ export class TimelineEditor {
     this.trackEditor = new TrackEditor(this);
     this.dialogue = new DialoguePanel(this);
     this.chain = new ChainSettings(this);
-    lane.append(this.stillsEl, this.rulerEl, this.trackEl, this.trackEditor.root, this.stackEl, this.audioLanes.root, this.audioLanes.settings,
+    lane.append(this.rulerEl, this.trackEl, this.trackEditor.root, this.stackEl, this.audioLanes.root, this.audioLanes.settings,
       this.dialogue.root);
     this.hintEl = el('p', 'h3ct-hint');
     this.readOnlyEl = el('p', 'h3ct-hint problem');
@@ -702,29 +705,14 @@ export class TimelineEditor {
     this.cutField.title = 'Start a new shot. Visual memory supplies the preceding video as context while the new shot starts immediately';
     this.sceneField = field('New scene', this.sceneInput);
     this.sceneField.title = 'This cut moves to another place or time. The preceding video supplies history; the new prompt defines the setting';
-    this.joinSelect = el('select', 'h3ct-select');
-    this.joinSelect.setAttribute('aria-label', 'How this clip joins the clip before');
-    this.joinSelect.append(...model.JOINS.map((kind) => option(kind, JOIN_LABELS[kind])));
-    this.joinNoteCombo = createComboField({
-      label: 'Join cue',
-      placeholder: 'Optional join or transition cue…',
-      options: JOIN_BRIDGE_CUE,
-      ariaLabel: 'Join note',
-      onChange: (text) => {
-        model.setJoin(this.state, this.selected, this.joinSelect.value, text, this.host.context());
-        this.commit(false);
-      },
-    });
-    this.joinNote = this.joinNoteCombo.input;
-    const join = () => {
-      model.setJoin(this.state, this.selected, this.joinSelect.value, this.joinNote.value, this.host.context());
-      this.commit();
-    };
-    this.joinSelect.addEventListener('change', join);
-    this.joinField = el('div', 'h3ct-field');
-    this.joinField.title = 'How this clip follows the one before: Continue and Transition carry its last frames, and a '
-      + 'transition stages a move; Cut starts a new shot of the same scene; New scene moves to another place or time';
-    this.joinField.append(el('span', 'h3ct-label', 'Join'), this.joinSelect);
+    this.joinInspector = new JoinBridgeInspector();
+    this.joinPanelEl = this.joinInspector.root;
+    this.joinField = this.joinInspector.joinField;
+    this.joinSelect = this.joinInspector.joinSelect;
+    this.joinNoteCombo = this.joinInspector.joinNoteCombo;
+    this.joinNote = this.joinInspector.joinNote;
+    this.joinPlayButton = this.joinInspector.playButton;
+    this.joinPanelBridgeSlot = this.joinInspector.bridgeSlot;
     this.exactField = field('Exact', this.exactInput);
     this.exactField.title = 'Play exactly the frames you set. H3 generates the next length on its frame grid, '
       + 'and the frames after yours are dropped';
@@ -750,22 +738,6 @@ export class TimelineEditor {
     this.framePickersSection = disclosure('First & last frame references', frames, this.uploadNote);
     this.bridgeDetails = section('Bridge', (on) => this.toggleBridge(on), this.bridges.root);
     this.bridgeDetails.titleEl.title = 'New frames across the cut';
-
-    // Dedicated Join & Bridge contextual panel (opened via [← Continue ▾] chip or Seam pill)
-    this.joinPanelEl = el('div', 'h3ct-panel h3ct-join-panel');
-    this.joinPlayButton = button('Play join', 'Play across the join into this clip in the Studio viewer', () => {
-      const region = this.joinPreviewRegion();
-      if (!region) return;
-      this.joinPanelEl.dispatchEvent(new CustomEvent('h3c-play-region', {bubbles: true, detail: region}));
-    });
-    decorateIcon(this.joinPlayButton, 'play', 'Play join', {text: true});
-    this.joinPanelBridgeSlot = el('div');
-    this.joinPanelEl.append(
-      this.joinField,
-      this.joinNoteCombo.root,
-      this.joinPlayButton,
-      this.joinPanelBridgeSlot,
-    );
 
     this.videoPickerEl = el('div', 'h3ct-video-picker');
     this.videoPickerEl.setAttribute('role', 'group');
@@ -899,7 +871,7 @@ export class TimelineEditor {
     if (key === 'prompt') key = 'write';
     if (key === 'still') key = 'guides';
     if (key === 'box') key = 'continuity';
-    if (!this.tabButtons[key]) return;
+    if (!this.tabButtons?.[key]) return;
     this.activeTab = key;
     for (const name of ['write', 'guides', 'takes', 'continuity']) {
       const selected = name === key, tab = this.tabButtons[name];
@@ -950,23 +922,35 @@ export class TimelineEditor {
     return area;
   }
 
+  focusBeatInput() {
+    if (!this.box() || this.readOnly.length || !this.tabButtons) return null;
+    this.setTab('write');
+    if (this.beatInput && !this.beatInput.disabled) this.beatInput.focus?.();
+    return this.beatInput ?? null;
+  }
+
   inspect(target) {
     // Track stays in the borrowed Timeline region; editor.root stays on the graph node.
     this.trackEl.dispatchEvent(new CustomEvent('h3c-inspect', {bubbles: true, detail: target}));
   }
 
   inspectClip() {
+    if (this.selectedSeamIndex != null) {
+      this.selectedSeamIndex = null;
+      this.renderTrack();
+    }
     this.inspect({kind: 'clip', box: this.box()?.id ?? null});
   }
 
   inspectJoin(boxIndex = this.selected) {
     if (Number.isInteger(boxIndex) && boxIndex >= 0 && boxIndex < this.state.boxes.length && boxIndex !== this.selected) {
       this.selected = boxIndex;
-      this.renderTrack();
       this.renderPanel();
     }
     const box = this.box();
     if (!box) return;
+    this.selectedSeamIndex = this.selected;
+    this.renderTrack();
     this.renderJoinPanel();
     this.inspect({kind: 'join', box: box.id, index: this.selected});
   }
@@ -1053,7 +1037,7 @@ export class TimelineEditor {
 
   destroy() {
     this.promptForm?.destroy();
-    this.joinNoteCombo?.destroy();
+    this.joinInspector?.destroy();
     clearTimeout(this.typingTimer);
     this.frameImages.destroy();
     this.replacements.destroy();
@@ -1145,7 +1129,7 @@ export class TimelineEditor {
 
   // The parts the Studio places in its own layout.
   regions() {
-    return {summary: this.summaryEl, add: this.addButton, next: this.renderNextButton, all: this.renderButton,
+    return {summary: this.summaryEl, add: this.addButton, addTrack: this.trackEditor.addTrackWrap, next: this.renderNextButton, all: this.renderButton,
       open: this.fullLink, download: this.fullDownloadLink, references: this.referencesEl,
       pictures: this.pictures.root, refmods: this.refmodsEl, lane: this.laneEl, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, panel: this.panelEl,
       joinSettings: this.joinPanelEl,
@@ -1327,6 +1311,95 @@ export class TimelineEditor {
     this.selected = model.addBox(this.state, this.host.context());
     this.commit();
     this.inspectClip();
+    this.focusBeatInput();
+  }
+
+  // Splits the clip containing `frame` (respecting exact or MiniMax H3 17k+5 / 17k grid).
+  splitAtPlayhead(frame = this.playheadFrame) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+    if (!Number.isFinite(frame)) return false;
+    const placements = tracks.placements(this.state);
+    const chosenId = this.box()?.id;
+    let targetIndex = -1;
+    if (chosenId) {
+      const idx = this.state.boxes.findIndex((b) => b.id === chosenId);
+      const p = placements[idx];
+      if (p && frame > p.start && frame < p.end) targetIndex = idx;
+    }
+    if (targetIndex < 0) {
+      targetIndex = placements.findIndex((p) => frame > p.start && frame < p.end);
+    }
+    if (targetIndex < 0) return false;
+    const box = this.state.boxes[targetIndex];
+    if (box.layers?.length) return false;
+    const start = placements[targetIndex].start;
+    const localCut = Math.round(frame - start);
+    if (localCut <= 0 || localCut >= box.frames) return false;
+
+    const context = this.host.context();
+    const fresh = model.isFresh(this.state, targetIndex);
+    const max = model.maxFrames(this.state);
+    let leftFrames, rightFrames;
+    if (box.exact) {
+      leftFrames = Math.max(1, Math.min(box.frames - 1, localCut));
+      rightFrames = box.frames - leftFrames;
+    } else {
+      leftFrames = model.snapFrames(localCut, fresh, context, max);
+      rightFrames = model.snapFrames(Math.max(1, box.frames - localCut), true, context, max);
+    }
+    const right = {
+      id: model.newId(this.state),
+      frames: rightFrames,
+      prompt: box.prompt,
+      seed: model.newSeed(),
+      cut: true,
+      first: '',
+      last: box.last || '',
+      ...(box.exact ? {exact: true} : {}),
+      ...(box.memory ? {memory: box.memory} : {}),
+      ...(box.beat ? {beat: box.beat} : {}),
+      ...(tracks.enabled(this.state) ? {track: box.track, start: box.start + leftFrames} : {}),
+    };
+    this.host.undoStep?.();
+    const extra = leftFrames + rightFrames - box.frames;
+    box.frames = leftFrames;
+    box.last = '';
+    if (tracks.enabled(this.state) && extra > 0) {
+      for (const other of this.state.boxes) {
+        if (other !== box && other.track === box.track && other.start >= start + leftFrames) {
+          other.start += extra;
+        }
+      }
+    }
+    this.state.boxes.splice(targetIndex + 1, 0, right);
+    this.statusById.delete(box.id);
+    this.selected = targetIndex + 1;
+    this.commit();
+    this.host.undoStep?.();
+    this.inspectClip();
+    return true;
+  }
+
+  clipGuideSummary(index) {
+    const box = this.state.boxes[index];
+    if (!box) return {hasGuides: false, count: 0, label: ''};
+    const context = this.host.context();
+    const images = this.host.connected().images;
+    const labels = [];
+    const hasFirst = !!(endpointGuide(this.state, index, context, 'first')?.guide
+      || endpointReference(this.state, index, 'first', images));
+    const hasLast = !!(endpointGuide(this.state, index, context, 'last')?.guide
+      || endpointReference(this.state, index, 'last', images));
+    if (hasFirst) labels.push('First');
+    const shotGuides = (box.previews ?? []).filter((p) => {
+      if (!p.guide) return false;
+      if (p.target?.kind === 'first' || p.target?.kind === 'last') return false;
+      if (!p.target && p.shot === 1) return false;
+      return true;
+    });
+    for (const s of shotGuides) labels.push(s.target?.kind === 'shot' ? `Shot ${s.target.shot}` : `Frame ${s.frame ?? 0}`);
+    if (hasLast) labels.push('Last');
+    return {hasGuides: labels.length > 0, count: labels.length, label: labels.join(', ')};
   }
 
   // Moves the selected clip. A Continue clip that lands after a clip with several videos must become a Cut, so that
@@ -1569,7 +1642,7 @@ export class TimelineEditor {
     const frame = this.playheadFrame;
     for (const line of this.playheads) {
       line.hidden = frame == null;
-      if (frame != null) line.style.left = percent(Math.min(frame, span) / span);
+      if (frame != null) line.style.left = `${100 * Math.min(frame, span) / span}%`;
     }
   }
 
@@ -1831,8 +1904,9 @@ export class TimelineEditor {
       item.classList.toggle('warning', info.warnings.length > 0 || seamWarnings.length > 0 || checkIssue);
       item.classList.toggle('cut', index > 0 && !!box.cut);
       item.classList.toggle('new-scene', index > 0 && !!box.cut && !!box.new_scene);
-      item.style.left = percent(start / span);
-      item.style.width = percent(box.frames / span);
+      item.classList.toggle('story-outdated', !!box.story_outdated);
+      item.style.left = `${100 * start / span}%`;
+      item.style.width = `${100 * box.frames / span}%`;
       if (status?.thumb) {
         const image = el('img');
         image.dataset.src = this.host.viewUrl(status.thumb);
@@ -1840,11 +1914,34 @@ export class TimelineEditor {
         image.draggable = false;
         item.append(image);
       }
+      const guideInfo = this.clipGuideSummary(index);
+      if (guideInfo.hasGuides) {
+        const bar = el('button', 'h3m-guide-bar');
+        bar.type = 'button';
+        bar.style.height = '4px';
+        bar.dataset.guideCount = String(guideInfo.count);
+        bar.setAttribute('aria-label', `Clip ${index + 1} guides: ${guideInfo.label}`);
+        bar.title = `Open Guides tab for Clip ${index + 1} (${guideInfo.label})`;
+        bar.addEventListener('pointerdown', (event) => event.stopPropagation());
+        bar.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          this.select(index);
+          this.setTab('guides');
+          this.renderPrompt();
+        });
+        item.append(bar);
+      }
       const mark = { done: ' ✓', next: ' ●', outdated: ' ⟳' }[status?.status] ?? '';
       const warn = !info.problems.length && (seamWarnings.length > 0 || checkIssue) ? ' ⚠' : '';
       const label = el('span', 'h3ct-boxlabel',
         `${index > 0 && box.cut ? '✂ ' : ''}#${index + 1} · ${model.seconds(box.frames)} s${mark}${warn}`);
       item.append(label);
+      if (box.story_outdated) {
+        const badge = el('span', 'h3m-clip-story-badge h3m-badge-warn', 'Story changed');
+        badge.dataset.storyOutdated = 'true';
+        item.append(badge);
+      }
       if (box.layers?.length) this.drawStack(item, label, index);
       item.title = [`Clip ${index + 1}: ${model.lengthLabel(this.state, index, context)}`, info.mode,
         status?.status === 'outdated' ? `Outdated take, still playing: ${status.reason ?? 'the box changed since it was rendered'} Regenerate it to update it.` : status?.reason,
@@ -1877,42 +1974,37 @@ export class TimelineEditor {
       const index = this.state.boxes.findIndex((box) => box.id === bridge.before);
       const status = this.bridgeStatusOf(bridge.before);
       const replacing = model.isReplacement(bridge);
-      const line = bridgeLine(status, model.bridgeProblem(this.state, index));
       if (replacing) {
         const region = el('div', 'h3ct-replace-region');
         region.classList.toggle('plays', !!status?.plays);
-        region.style.left = percent(Math.max(0, starts[index] - bridge.left) / span);
-        region.style.width = percent((bridge.left + bridge.right) / span);
+        region.style.left = `${100 * Math.max(0, starts[index] - bridge.left) / span}%`;
+        region.style.width = `${100 * (bridge.left + bridge.right) / span}%`;
         nodes.push(region);
       }
-      const mark = el('button', 'h3ct-bridge-mark');
-      mark.type = 'button';
-      if (status) mark.classList.add(status.status);
-      mark.classList.toggle('problem', line.problem);
-      mark.setAttribute('aria-label', `Bridge before clip ${index + 1}`);
-      const what = replacing
-        ? `replaces ${bridge.left + bridge.right} frames across the cut, keeping the Timeline's time`
-        : `${bridge.frames} frames, outside the Timeline's time`;
-      mark.title = `Bridge before clip ${index + 1}: ${what}\n${line.text}`;
-      mark.style.left = percent(starts[index] / span);
-      mark.addEventListener('pointerdown', (event) => event.stopPropagation());
-      mark.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.inspectJoin(index);
-      });
-      nodes.push(mark);
     }
     if (this.draft != null) {
       const ghost = el('div', 'h3ct-draft', `${model.seconds(this.draft)} s`);
-      ghost.style.left = percent(start / span);
-      ghost.style.width = percent(this.draft / span);
+      ghost.style.left = `${100 * start / span}%`;
+      ghost.style.width = `${100 * this.draft / span}%`;
       nodes.push(ghost);
     } else if (!this.state.boxes.length) {
       nodes.push(el('span', 'h3ct-empty', 'Start with + Clip or drag here. Use Story in Studio to write prompts.'));
+    } else {
+      const trailing = button('+ Clip', 'Add a clip at the end and focus its Story beat', () => this.addBox(), 'h3m-trailing-add');
+      trailing.disabled = this.readOnly.length > 0;
+      trailing.setAttribute('aria-label', 'Add clip at end');
+      trailing.style.left = `${100 * start / span}%`;
+      trailing.addEventListener('pointerdown', (event) => event.stopPropagation());
+      nodes.push(trailing);
     }
-    // Clips' and bridges' listeners use only their place, which their label names.
-    replaceChanged(this.trackEl, [...nodes, this.playheads[1]], (node) => node.getAttribute('aria-label'));
+    // Clips' listeners use only their place, which their label names. Zero-width seam pills overlay in seamOverlayEl.
+    replaceChanged(this.trackEl, [...nodes, this.playheads[1], this.seamOverlayEl], (node) => node.getAttribute('aria-label'));
+    renderSeamPills(this.seamOverlayEl, this.state, {
+      totalFrames: span,
+      selectedSeamIndex: this.selectedSeamIndex,
+      onSelectSeam: (idx) => this.inspectJoin(idx),
+      bridgeStatusOf: (id) => this.bridgeStatusOf(id),
+    });
     this.renderStack(span);
     this.renderRuler(span);
     this.renderStills(span, stillsWidth);
@@ -1967,8 +2059,8 @@ export class TimelineEditor {
     const start = this.state.boxes.slice(0, index).reduce((sum, item) => sum + item.frames, 0);
     const bars = videoLayers.onScreenBars(box, this.played(index)), status = this.statusOf(box);
     const rows = el('div', 'h3ct-stack-rows');
-    rows.style.marginLeft = percent(start / span);
-    rows.style.width = percent(box.frames / span);
+    rows.style.marginLeft = `${100 * start / span}%`;
+    rows.style.width = `${100 * box.frames / span}%`;
     videoLayers.videosOf(this.state, index).forEach((video, number) => {
       const row = el('div', `h3ct-stack-row ${video.main ? 'main' : 'layer'}`);
       row.dataset.video = video.id;
@@ -2122,32 +2214,7 @@ export class TimelineEditor {
   }
 
   renderJoinPanel() {
-    const box = this.box();
-    if (!box) return;
-    const kind = model.joinKind(box);
-    this.joinSelect.value = kind;
-    this.joinSelect.disabled = this.selected === 0 || this.readOnly.length > 0;
-    if (document.activeElement !== this.joinNote) this.joinNoteCombo.setValue(box.join?.note ?? '');
-    this.joinNoteCombo.setDisabled(this.selected === 0 || this.readOnly.length > 0);
-    const region = this.joinPreviewRegion();
-    this.joinPlayButton.hidden = !region;
-    if (region) {
-      this.joinPlayButton.title = `Play ${(region.end - region.start).toFixed(1)} s across the join into clip ${this.selected + 1}`;
-    }
-    const inJoin = this.bridgeDetails.root.parentNode === this.joinPanelBridgeSlot;
-    for (const child of [...this.joinPanelBridgeSlot.children]) {
-      if (child !== this.bridgeDetails.root) child.remove();
-    }
-    if (this.selected > 0) {
-      if (box.cut) {
-        if (inJoin) {
-          this.bridges.render();
-          this.renderBridgeSwitch();
-        }
-      } else {
-        this.joinPanelBridgeSlot.prepend(el('p', 'h3ct-hint', 'Continuing join: carries preceding clip frames. Choose Cut to add a Bridge.'));
-      }
-    }
+    this.joinInspector?.render(this.state, this.selected, this);
   }
 
   // The Studio sets how wide the lane draws (zoom, 1 = fit the panel).
@@ -2164,7 +2231,7 @@ export class TimelineEditor {
     const step = [1, 2, 5, 10, 15, 30, 60, 120].find((s) => total / (this.zoom ?? 1) / s <= 10) ?? 300;
     for (let t = 0; t < total; t += step) {
       const tick = el('span', 'h3ct-tick', `${t}s`);
-      tick.style.left = percent((t * model.FPS) / span);
+      tick.style.left = `${100 * (t * model.FPS) / span}%`;
       ticks.push(tick);
     }
     replaceChanged(this.rulerEl, [...ticks, this.playheads[0]], () => 'tick');
