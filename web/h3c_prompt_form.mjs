@@ -2,7 +2,7 @@ import {readPromptFields,writePromptField,RETENTION_VISUAL,RETENTION_AUDIO,SUMMA
 import {promptSections,promptShots} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {MentionLayer} from './h3c_mentions.mjs?v=5318a51e2a48';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=d23d733fe0d5';
-import {createComboField} from './h3c_combo_field.mjs?v=5b6cea068763';
+import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
 import {SHOT_FIELD_PRESETS,SOUNDSCAPE,BACKGROUND_MUSIC,DIALOGUE_DELIVERY,RETENTION_SCOPE} from './h3c_presets.mjs?v=66b78c1439bb';
 
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
@@ -72,6 +72,7 @@ export class PromptFormPanel {
     this.structuredDetails=null;
     this.advancedDetails=null;
     this.groupDetails=new Map();
+    this._renderCount=0;
   }
 
   tags(){return this.editor.pickedInfo?.().tags??[];}
@@ -174,10 +175,17 @@ export class PromptFormPanel {
       if(removedCue&&entry&&value&&kind==='dialogue') {
         this.newRows.push({section,kind:'dialogue',shot:entry.shot,key:'dialogue:new:'+ ++ids,value});
       }
-      if(this.editor.applyPrompt(source,next,{structural:index==null||value===null||removedCue})===false)throw new Error('This prompt is read-only or changed.');
+      const structural=index==null||value===null||removedCue;
+      const prevNewRows=this.newRows;
+      if(structural)this.newRows=this.newRows.filter(r=>r.key!==key);
+      const beforeRender=this._renderCount;
+      if(this.editor.applyPrompt(source,next,{structural})===false){
+        this.newRows=prevNewRows;
+        throw new Error('This prompt is read-only or changed.');
+      }
       this.source=next;this.drafts.delete(key);this.message='';
-      if(index==null||value===null||removedCue){this.newRows=this.newRows.filter(r=>r.key!==key);this.render();}
-      else {const note=this.note; if(note)note.textContent='';}
+      if(structural&&this._renderCount===beforeRender){this.render();}
+      else if(!structural){const note=this.note; if(note)note.textContent='';}
     } catch(error){this.drafts.set(key,{value,source});this.draftMessage(error.message);}
   }
 
@@ -475,12 +483,16 @@ export class PromptFormPanel {
   }
 
   render() {
+    this._renderCount+=1;
     this._syncDisclosureState();
+    const active=document.activeElement,key=this.root.contains(active)?active.dataset?.key:null;
+    const selection=key&&typeof active.selectionStart==='number'?[active.selectionStart,active.selectionEnd]:null;
+    const prevCombo=key?this.combos.find(c=>c.input.dataset.key===key):null;
+    const reopenCombo=!!(prevCombo&&(prevCombo._open||prevCombo._filtering));
+    const wasFiltering=!!prevCombo?._filtering;
     this.destroy();
     const video=this.editor.video?.();
     if(!video)return;
-    const active=document.activeElement,key=this.root.contains(active)?active.dataset?.key:null;
-    const selection=key&&typeof active.selectionStart==='number'?[active.selectionStart,active.selectionEnd]:null;
     this.source=video.prompt;
     this.root.disabled=!!this.editor.readOnly?.length;
     this.controls.clear();
@@ -499,6 +511,10 @@ export class PromptFormPanel {
     // Tier 1: passive <details> (closed by default)
     const tier1=this.structuredDetails=el('details','h3pf-structured');
     tier1.open=this.tier1Open;
+    tier1.addEventListener('toggle',()=>{
+      this.tier1Open=!!tier1.open;
+      if(tier1.open&&!this.hasDrafts()&&this.source!==this.editor.video?.()?.prompt)this.render();
+    });
     tier1.append(el('summary',null,'Structured cues & dialogue'));
     const tier1Body=el('div','h3pf-tier-body');
     tier1.append(tier1Body);
@@ -574,6 +590,13 @@ export class PromptFormPanel {
     this.root.append(this.note,this.discardButton,tier1);
 
     const restored=this.controls.get(key);
-    if(restored){restored.focus?.();if(selection)restored.setSelectionRange?.(...selection);}
+    if(restored){
+      restored.focus?.();
+      if(selection)restored.setSelectionRange?.(...selection);
+      if(reopenCombo){
+        const nextCombo=this.combos.find(c=>c.input===restored);
+        if(nextCombo){nextCombo._filtering=wasFiltering;nextCombo.open();}
+      }
+    }
   }
 }

@@ -3,10 +3,10 @@
 // flat 4-tab Right Contextual Inspector (Clip / Join / Audio / Text / Overlap), and 160px magnetic Timeline dock.
 import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=4aaa4f271bad';
-import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=e7567ddc5252';
-import {MediaDrawer} from './h3c_media_drawer.mjs?v=28e62919c140';
-import {StoryDrawer} from './h3c_story_drawer.mjs?v=f62ce1c7fbe7';
-import {createComboField} from './h3c_combo_field.mjs?v=5b6cea068763';
+import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=de1c29d1826c';
+import {MediaDrawer} from './h3c_media_drawer.mjs?v=0aa28f65a1a9';
+import {StoryDrawer} from './h3c_story_drawer.mjs?v=b4e12a515665';
+import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
 import {VISUAL_STYLE} from './h3c_presets.mjs?v=66b78c1439bb';
 import {liveBadge, progressText} from './h3c_render_watch.mjs?v=7c8222569836';
 import {soundtrackLine, soundtrackSlots} from './h3c_timeline_model.mjs?v=d652a0483f1d';
@@ -445,6 +445,7 @@ export class Studio {
       return node;
     };
     this.projectPrompt = el('div', 'h3cx-project-prompt');
+    this._appliedVisualStyle = '';
     this.visualStyleCombo = createComboField({
       label: 'Visual style preset',
       placeholder: 'Choose or type a shared visual style…',
@@ -453,13 +454,18 @@ export class Studio {
       onChange: (val) => {
         const editor = this.host?.editor;
         if (!editor) return;
-        if (editor.state.bible) editor.state.bible.style = val;
-        if (val && !editor.state.prompt.includes(val)) {
-          editor.state.prompt = editor.state.prompt ? `${val}. ${editor.state.prompt}` : val;
-          if (editor.sharedEl) editor.sharedEl.value = editor.state.prompt;
+        if (this.visualStyleCombo._filtering) {
+          if (editor.state.bible) {
+            editor.state.bible.style = val.trim();
+            editor.typed();
+          }
+          return;
         }
-        editor.commit(false);
+        this._commitVisualStyle(val);
       },
+    });
+    this.visualStyleCombo.input.addEventListener('change', () => {
+      this._commitVisualStyle(this.visualStyleCombo.value);
     });
     this.projectChain = el('div');
     this.projectFiles = el('div', 'h3cx-project-files');
@@ -492,12 +498,37 @@ export class Studio {
     this.root.append(dialog);
   }
 
+  _commitVisualStyle(raw) {
+    const editor = this.host?.editor;
+    if (!editor) return;
+    const trimmed = String(raw ?? '').trim();
+    if (editor.state.bible) {
+      if ((editor.state.bible.style ?? '') === trimmed) return;
+      editor.state.bible.style = trimmed;
+      this._appliedVisualStyle = trimmed;
+      editor.commit(false);
+      return;
+    }
+    const prev = this._appliedVisualStyle;
+    let prompt = editor.state.prompt ?? '';
+    if (prev) {
+      if (prompt.startsWith(`${prev}. `)) prompt = prompt.slice(prev.length + 2);
+      else if (prompt === prev) prompt = '';
+    }
+    const next = trimmed ? (prompt ? `${trimmed}. ${prompt}` : trimmed) : prompt;
+    this._appliedVisualStyle = trimmed;
+    if (next === (editor.state.prompt ?? '')) return;
+    editor.state.prompt = next;
+    if (editor.sharedEl) editor.sharedEl.value = next;
+    editor.commit(false);
+  }
+
   openProjectSettings() {
     if (!this.host) return;
     this.refreshProjectActions();
-    if (this.host.editor?.state?.bible?.style) {
-      this.visualStyleCombo.setValue(this.host.editor.state.bible.style);
-    }
+    const currentStyle = this.host.editor?.state?.bible?.style ?? '';
+    this._appliedVisualStyle = currentStyle;
+    this.visualStyleCombo.setValue(currentStyle);
     this.projectDialog.showModal();
   }
 
@@ -545,6 +576,7 @@ export class Studio {
   setInspectorContext(kind, target = {}) {
     if (!['clip', 'join', 'audio', 'text', 'overlap'].includes(kind)) return;
     this.inspectorTarget = {kind, ...target};
+    this.host?.editor.attachBridgeTo?.(kind === 'join' ? 'join' : 'continuity');
     if (this.trimmingPointer == null) this.setInspectorVisible(true);
     this.renderNavigation();
     if (kind === 'join') this.host?.editor.renderJoinPanel();
@@ -552,9 +584,27 @@ export class Studio {
 
   startStageFramePick(onPick, opts = {}) {
     if (typeof onPick !== 'function') return;
-    this._framePick = {onPick, startFrame: Number(opts.startFrame) || 0, source: opts.source ?? null};
+    const editor = this.host?.editor;
+    const sourceId = opts.source ?? null;
+    const sourceIndex = sourceId && editor ? editor.state.boxes.findIndex((b) => b.id === sourceId) : -1;
+    const startFrame = Number.isFinite(opts.startFrame)
+      ? opts.startFrame
+      : (sourceIndex >= 0 && editor ? boxStart(editor.state, sourceIndex) : 0);
+    this._framePick = {onPick, startFrame, source: sourceId, prevView: this.view};
+    if (editor && sourceId) {
+      const sourceTake = editor.statusOf({id: sourceId})?.video ?? null;
+      if (!editor.fullLink.hidden) {
+        this.setView('full');
+        this.seekTimeline(startFrame);
+      } else if (sourceTake?.filename) {
+        this.view = 'take';
+        this.showVideo(this.host.viewUrl(sourceTake), {view: 'take', box: sourceId});
+      }
+    }
     this.framePickBar.hidden = false;
-    setText(this.framePickLabel, 'Scrub or pause the Stage video, then click Use current frame.');
+    setText(this.framePickLabel, sourceIndex >= 0
+      ? `Picking frame from Clip ${sourceIndex + 1} — scrub or pause Stage, then click Use current frame.`
+      : 'Scrub or pause the Stage video, then click Use current frame.');
   }
 
   _confirmStageFramePick() {
@@ -564,7 +614,7 @@ export class Studio {
     if (!pick) return;
     const video = this.screen.querySelector('video:not(.h3cx-live)');
     const absFrame = video ? this.timelineFrameOf(video) : null;
-    const relFrame = absFrame != null ? Math.max(0, absFrame - pick.startFrame) : Math.max(0, Math.round((video?.currentTime ?? 0) * FPS));
+    const relFrame = absFrame != null ? Math.max(0, Math.round(absFrame - pick.startFrame)) : Math.max(0, Math.round((video?.currentTime ?? 0) * FPS));
     pick.onPick(relFrame);
   }
 
@@ -1278,6 +1328,7 @@ export class Studio {
     this.place(regions.timedTextSettings, this.pages.text);
     if (regions.overlapSettings) this.place(regions.overlapSettings, this.pages.overlap);
     regions.references.open = true;
+    regions.pictures.open = true;
     regions.refmods.open = true;
     regions.chainSettings.open = true;
     this.trackWidth = this.track.clientWidth;
@@ -1286,6 +1337,7 @@ export class Studio {
   }
 
   giveBack() {
+    this.host?.editor?.attachBridgeTo?.('continuity');
     this.returnStory();
     this.restore(this.borrowed);
     this.borrowed = [];

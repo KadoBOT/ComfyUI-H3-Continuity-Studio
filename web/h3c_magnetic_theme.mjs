@@ -144,17 +144,21 @@ const CSS = `
   font-size: 0.875rem;
   font-weight: 600;
   color: var(--h3m-ink);
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 240px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.h3cx-grow { flex: 1 1 auto; }
+.h3cx-grow { flex: 1 1 auto; min-width: 4px; }
 .h3cx-slot { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.h3cx-project-actions { display: inline-flex; align-items: center; gap: 4px; }
+.h3cx-bar > .h3cx-slot { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.h3cx-bar .h3ct-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; color: var(--h3m-ink-muted); }
+.h3cx-project-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 
 /* Saved · Checkpoints popover */
-.h3m-saved-wrap { position: relative; display: inline-flex; align-items: center; }
+.h3m-saved-wrap { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; }
 .h3m-saved-popover {
   position: absolute;
   top: calc(100% + 6px);
@@ -648,6 +652,11 @@ const CSS = `
 
 /* Mobile controls hidden on desktop */
 .h3cx-mobile-nav, .h3cx-mobile-more, .h3cx-inspector-toggle { display: none; }
+
+@media (max-width: 1150px) {
+  .h3cx-bar > .h3cx-slot { display: none; }
+  .h3cx-name { max-width: 160px; }
+}
 
 @media (max-width: 899px) {
   .h3cx-main, .h3cx-studio.h3m-drawer-open .h3cx-main {

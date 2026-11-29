@@ -3,28 +3,28 @@ import {TrackEditor} from './h3c_track_editor.mjs?v=5b2c0687004d';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=4aaa4f271bad';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=7b48c18d98a8';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
-import {createComboField} from './h3c_combo_field.mjs?v=5b6cea068763';
+import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
 import {JOIN_BRIDGE_CUE} from './h3c_presets.mjs?v=66b78c1439bb';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=5318a51e2a48';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel} from './h3c_prompt_form.mjs?v=47820dbaa0bc';
+import {PromptFormPanel} from './h3c_prompt_form.mjs?v=ea0eed3d55ed';
 import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import * as videoLayers from './h3c_layers.mjs?v=d652a0483f1d';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=d4b386ecb4a4';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=a9b32b07b2fa';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=d652a0483f1d';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=4ddfbbb40489';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=2303b200dae2';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=a44e6a1f8743';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=a5d8b1fff28e';
+import { CastPage } from './h3c_cast.mjs?v=11f06d6cd4ae';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=15ca840bbf11';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=e094466f59ac';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=482fa21c61c4';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=c0438b4a022c';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=b50f473ca617';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=e4e3edd99c2a';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=201bf0f48645';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=df02020bb637';
@@ -585,6 +585,8 @@ export class TimelineEditor {
       if (!this.pickedLayer()) this.box().prompt_origin = 'manual';
       this.typed();
     });
+    this.promptEl.addEventListener('change', () => this.syncPromptForm());
+    this.promptEl.addEventListener('blur', () => this.syncPromptForm());
     this.promptEl.addEventListener('focus', () => { this.activePromptEl = this.promptEl; });
     this.promptRefsEl = el('div', 'h3cp-strip');
     this.promptRefsEl.setAttribute('aria-label', 'References in this prompt');
@@ -905,8 +907,33 @@ export class TimelineEditor {
       tab.tabIndex = selected ? 0 : -1;
       this.tabPanels[name].hidden = !selected;
     }
+    if (key === 'continuity') this.attachBridgeTo('continuity');
     this.takes?.render();
     this.syncTakesEmpty();
+  }
+
+  attachBridgeTo(where = 'continuity') {
+    if (!this.bridgeDetails?.root) return;
+    if (where === 'join') {
+      if (this.joinPanelBridgeSlot && this.bridgeDetails.root.parentNode !== this.joinPanelBridgeSlot) {
+        this.joinPanelBridgeSlot.append(this.bridgeDetails.root);
+      }
+      this.bridges?.render();
+      this.renderBridgeSwitch();
+      return;
+    }
+    const target = this.tabPanels?.continuity;
+    if (target && this.bridgeDetails.root.parentNode !== target) {
+      if (this.sceneMap?.root?.parentNode === target) target.insertBefore(this.bridgeDetails.root, this.sceneMap.root);
+      else target.append(this.bridgeDetails.root);
+    }
+  }
+
+  syncPromptForm() {
+    const video = this.video?.();
+    if (!video || !this.promptForm || this.promptForm.hasDrafts()) return;
+    if (this.promptForm.root.contains(document.activeElement)) return;
+    if (this.promptForm.source !== video.prompt) this.promptForm.render();
   }
 
   syncTakesEmpty() {
@@ -1246,7 +1273,7 @@ export class TimelineEditor {
     this.renderTrack();
     this.renderHead();
     if (renderPanel) this.renderPanel();
-    else { this.renderReferenceOverview(); this.renderPanelInfo(); }
+    else { this.renderReferenceOverview(); this.renderPanelInfo(); this.syncPromptForm(); }
     this.host.changed();
     this.cast.changed();
   }
@@ -2107,10 +2134,19 @@ export class TimelineEditor {
     if (region) {
       this.joinPlayButton.title = `Play ${(region.end - region.start).toFixed(1)} s across the join into clip ${this.selected + 1}`;
     }
-    this.joinPanelBridgeSlot.replaceChildren();
+    const inJoin = this.bridgeDetails.root.parentNode === this.joinPanelBridgeSlot;
+    for (const child of [...this.joinPanelBridgeSlot.children]) {
+      if (child !== this.bridgeDetails.root) child.remove();
+    }
     if (this.selected > 0) {
-      const bridgeNote = el('p', 'h3ct-hint', box.cut ? 'Cut join: open Bridge settings in Continuity or toggle below.' : 'Continuing join: carries preceding clip frames.');
-      this.joinPanelBridgeSlot.append(bridgeNote);
+      if (box.cut) {
+        if (inJoin) {
+          this.bridges.render();
+          this.renderBridgeSwitch();
+        }
+      } else {
+        this.joinPanelBridgeSlot.prepend(el('p', 'h3ct-hint', 'Continuing join: carries preceding clip frames. Choose Cut to add a Bridge.'));
+      }
     }
   }
 

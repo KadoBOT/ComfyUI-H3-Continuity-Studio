@@ -42,8 +42,8 @@ element.closest ??= function (selector) {
   return null;
 };
 element.setCustomValidity ??= () => {};
-element.focus ??= () => {};
-element.blur ??= () => {};
+element.focus = function () { document.activeElement = this; };
+element.blur = function () { if (document.activeElement === this) document.activeElement = null; };
 element.pause ??= () => {};
 element.load ??= () => {};
 element.play ??= () => Promise.resolve();
@@ -78,6 +78,15 @@ element.close ??= function () { this.open = false; };
 const origCreate = document.createElement;
 document.createElement = (tag) => {
   const node = origCreate(tag);
+  Object.defineProperty(node, 'src', {
+    get: () => node.getAttribute('src'),
+    set: (v) => node.setAttribute('src', v),
+  });
+  Object.defineProperty(node, 'href', {
+    get: () => node.getAttribute('href'),
+    set: (v) => node.setAttribute('href', v),
+  });
+  if (tag === 'video') node.currentTime = 0;
   node.style.setProperty ??= function (k, v) { this[k] = v; };
   node.style.removeProperty ??= function (k) { delete this[k]; };
   return node;
@@ -299,4 +308,152 @@ test('Magnetic Cut shell starts with 56px collapsed rail, always-visible stage, 
 
   studio.close();
   host.editor.destroy();
+});
+
+test('Fix Round 1: promptEl <-> PromptForm sync, Visual style preset, MediaDrawer Pictures, StoryDrawer ComfyUI persistence, ComboField leak/filter, Join Bridge UI, Stage frame pick, and header compaction', async () => {
+  // Track document pointerdown listener balance for Fix 5
+  const pointerdownListeners = new Set();
+  const prevAdd = document.addEventListener;
+  const prevRemove = document.removeEventListener;
+  document.addEventListener = (type, fn, opts) => {
+    if (type === 'pointerdown') pointerdownListeners.add(fn);
+    prevAdd?.(type, fn, opts);
+  };
+  document.removeEventListener = (type, fn, opts) => {
+    if (type === 'pointerdown') pointerdownListeners.delete(fn);
+    prevRemove?.(type, fn, opts);
+  };
+
+  try {
+    const savedSettingsCalls = [];
+    const host = makeHost({
+      boxes: [
+        {id: 'b1', frames: 141, exact: false, prompt: 'integrated_multimodal_description:\n[Shot 1] Wide porch.', beat: 'Answers door.', seed: 73101, cut: true, memory: 'off'},
+        {id: 'b2', frames: 119, exact: false, prompt: 'Close on letter.', beat: 'Opens letter.', seed: 73102, cut: true, memory: 'selected', memories: []},
+      ],
+    });
+    host.storyClient.saveSettings = async (payload) => { savedSettingsCalls.push(payload); return {ok: true}; };
+
+    const studio = new Studio();
+    studio.open(host);
+
+    // Fix 1: Editing raw Clip prompt syncs PromptFormPanel so Tier 1 edits / Add shot never fail with stale source.
+    host.editor.promptEl.value = 'integrated_multimodal_description:\n[Shot 1] Wide porch in rain.';
+    host.editor.promptEl.fire('input');
+    host.editor.promptEl.fire('blur');
+    const tier1 = findAll(host.editor.promptForm.root, (n) => n.tagName === 'DETAILS' && n.classList?.contains?.('h3pf-structured'))[0];
+    tier1.open = true;
+    tier1.fire('toggle');
+    assert.equal(host.editor.promptForm.source, host.editor.box().prompt, 'PromptFormPanel.source stays synced after raw prompt edit');
+    const styleInput = findAll(host.editor.promptForm.root, (n) => n.getAttribute?.('aria-label') === 'Shot 1 Style')[0];
+    assert.ok(styleInput);
+    styleInput.value = 'Live-action 35mm film';
+    styleInput.fire('input');
+    assert.equal(host.editor.promptForm.message, '', 'editing structured cue after raw edit succeeds without stale error');
+    assert.match(host.editor.box().prompt, /Style: Live-action 35mm film/);
+
+    // Fix 5: Empty ComboField inside PromptFormPanel keeps dropdown open & filtered on first keystroke and leaks 0 pointerdown listeners.
+    const camMoveBefore = findAll(host.editor.promptForm.root, (n) => n.getAttribute?.('aria-label') === 'Shot 1 Camera movement')[0];
+    assert.ok(camMoveBefore);
+    document.activeElement = camMoveBefore;
+    camMoveBefore.value = 'sl';
+    camMoveBefore.fire('input');
+    const camMoveAfter = findAll(host.editor.promptForm.root, (n) => n.getAttribute?.('aria-label') === 'Shot 1 Camera movement')[0];
+    assert.equal(camMoveAfter.getAttribute('aria-expanded'), 'true', 'recreated ComboField keeps filtered dropdown open on first keystroke');
+    assert.equal(pointerdownListeners.size, 1, 'old destroyed ComboField leaks zero document pointerdown listeners');
+    document.activeElement = null;
+
+    // Fix 2: Visual style ComboField does not corrupt shared prompt per keystroke, replaces instead of stacking, and resets across projects.
+    studio.openProjectSettings();
+    const vsInput = studio.visualStyleCombo.input;
+    for (const partial of ['A', 'An', 'Ani', 'Anim', 'Anime']) {
+      vsInput.value = partial;
+      vsInput.fire('input');
+    }
+    assert.equal(host.editor.state.prompt, 'Cinematic 35mm.', 'typing in Visual style does not stack per keystroke');
+    vsInput.fire('change');
+    vsInput.fire('blur');
+    assert.equal(host.editor.state.prompt, 'Anime. Cinematic 35mm.', 'committing Visual style prepends once');
+    // Picking a dropdown preset replaces previous style instead of stacking
+    studio.visualStyleCombo.open();
+    const opt3d = findAll(studio.visualStyleCombo.list, (n) => n.tagName === 'LI' && /3D CG animation/.test(n.textContent))[0];
+    assert.ok(opt3d);
+    opt3d.click();
+    assert.equal(host.editor.state.prompt, '3D CG animation. Cinematic 35mm.', 'picking second preset replaces first without stacking');
+    studio.projectDialog.close();
+
+    // Switching to another host without bible.style resets Visual style ComboField cleanly
+    const freshHost = makeHost();
+    studio.open(freshHost);
+    studio.openProjectSettings();
+    assert.equal(studio.visualStyleCombo.value, '', 'Visual style ComboField resets for project without bible.style');
+    studio.projectDialog.close();
+    freshHost.editor.destroy();
+    studio.open(host);
+
+    // Fix 3: Studio Pictures (@image17+) details stays open in MediaDrawer after borrow() and render().
+    studio.openDrawer('media');
+    assert.equal(host.editor.regions().pictures.open, true, 'Studio Pictures <details> is open in MediaDrawer');
+    assert.equal(host.editor.regions().references.open, true);
+    assert.equal(host.editor.regions().refmods.open, true);
+
+    // Fix 4: StoryDrawer AI backend toggle persists switching back to ComfyUI node, and saveAiBtn stays visible.
+    studio.openDrawer('story');
+    studio.storyDrawer.apiBtn.click();
+    assert.equal(savedSettingsCalls.at(-1)?.preferred_backend, 'http');
+    studio.storyDrawer.comfyBtn.click();
+    assert.equal(savedSettingsCalls.at(-1)?.preferred_backend, 'comfy_node', 'switching back to ComfyUI node persists preferred_backend');
+    assert.equal(studio.storyDrawer.saveAiBtn.hidden, false, 'Save AI settings button stays visible when ComfyUI node is selected');
+
+    // Fix 6: Join & Bridge contextual panel mounts real Bridge controls for a cut join, and restores to Continuity.
+    host.editor.inspectJoin(1);
+    assert.equal(studio.inspectorTarget.kind, 'join');
+    assert.equal(host.editor.joinPanelEl.contains(host.editor.bridgeDetails.root), true, 'Join & Bridge panel contains live Bridge controls');
+    assert.equal(host.editor.joinPanelEl.contains(host.editor.bridges.root), true);
+    studio.setInspectorContext('clip', {box: 'b2'});
+    assert.equal(host.editor.tabPanels.continuity.contains(host.editor.bridgeDetails.root), true, 'Bridge controls return cleanly to Continuity tab');
+
+    // Fix 7: startStageFramePick switches Stage to show the chosen earlier clip (b1) and confirms its frame.
+    host.editor.select(1);
+    host.editor.setTab('continuity');
+    const pickBtn = buttonNamed(host.editor.tabPanels.continuity, 'Pick frame from Stage');
+    pickBtn.click();
+    assert.equal(studio.framePickBar.hidden, false);
+    assert.equal(studio.view, 'full', 'Stage switches to full video seeked to earlier clip when full video is available');
+    assert.match(studio.framePickLabel.textContent, /Clip 1/);
+    const stageVideo = studio.screen.querySelector('video:not(.h3cx-live)');
+    assert.ok(stageVideo, 'Stage displays video during frame pick');
+    stageVideo.currentTime = 2.0; // 48 frames into Clip 1
+    studio.framePickConfirm.click();
+    assert.equal(studio.framePickBar.hidden, true);
+    assert.equal(host.editor.memoryDraft.frame, 48);
+
+    // Fix 7b: When no full video exists, startStageFramePick displays the chosen earlier clip's own take on Stage.
+    host.editor.setStatus({
+      ok: true,
+      message: '1/2 done',
+      boxes: [{id: 'b1', status: 'done', video: {filename: 'b1.mp4', subfolder: 's', type: 'output'}}],
+    });
+    studio.refresh();
+    pickBtn.click();
+    assert.equal(studio.view, 'take');
+    const takeVideo = studio.screen.querySelector('video:not(.h3cx-live)');
+    assert.ok(takeVideo);
+    assert.match(takeVideo.getAttribute('src'), /b1\.mp4/, 'Stage plays chosen earlier clip take instead of selected clip');
+    takeVideo.currentTime = 1.0; // 24 frames into Clip 1
+    studio.framePickConfirm.click();
+    assert.equal(host.editor.memoryDraft.frame, 24);
+
+    // Fix 8: Magnetic theme includes <= 1150px header compaction & summary truncation.
+    const themeCss = document.getElementById('h3m-style').textContent;
+    assert.match(themeCss, /@media\s*\(max-width:\s*1150px\)/);
+    assert.match(themeCss, /\.h3cx-bar\s+\.h3ct-summary[^}]*text-overflow:\s*ellipsis/);
+
+    studio.close();
+    host.editor.destroy();
+    assert.equal(pointerdownListeners.size, 0, 'all ComboField pointerdown listeners cleaned up on destroy');
+  } finally {
+    document.addEventListener = prevAdd;
+    document.removeEventListener = prevRemove;
+  }
 });

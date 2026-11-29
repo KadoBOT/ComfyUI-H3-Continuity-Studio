@@ -71,17 +71,17 @@ export class MediaDrawer {
   render(state, ctx = {}) {
     this._onOpenPrep = ctx.openReferencePreparation ?? null;
     const regions = ctx.regions ?? {};
-    if (regions.references && regions.references.parentNode !== this.refsSlot) {
+    if (regions.references) {
       regions.references.open = true;
-      this.refsSlot.append(regions.references);
+      if (regions.references.parentNode !== this.refsSlot) this.refsSlot.append(regions.references);
     }
-    if (regions.pictures && regions.pictures.parentNode !== this.picturesSlot) {
+    if (regions.pictures) {
       regions.pictures.open = true;
-      this.picturesSlot.append(regions.pictures);
+      if (regions.pictures.parentNode !== this.picturesSlot) this.picturesSlot.append(regions.pictures);
     }
-    if (regions.refmods && regions.refmods.parentNode !== this.refmodsSlot) {
+    if (regions.refmods) {
       regions.refmods.open = true;
-      this.refmodsSlot.append(regions.refmods);
+      if (regions.refmods.parentNode !== this.refmodsSlot) this.refmodsSlot.append(regions.refmods);
     }
 
     // Consolidate @audioN / @videoN / @video_audioN reference text descriptions

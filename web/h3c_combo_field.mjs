@@ -79,6 +79,7 @@ export class ComboField {
     this._onChange = onChange ?? null;
     this._open = false;
     this._filtering = false;
+    this._destroyed = false;
     this._active = -1;
     this.value = value == null ? '' : String(value);
 
@@ -127,7 +128,7 @@ export class ComboField {
       this.value = this.input.value;
       this._filtering = true;
       this._onChange?.(this.value);
-      if (!this._disabled) this._show();
+      if (!this._disabled && !this._destroyed) this._show();
     });
     this.input.addEventListener('focus', () => { if (!this._disabled) this.open(); });
     this.input.addEventListener('click', () => { if (!this._disabled && !this._open) this.open(); });
@@ -161,6 +162,7 @@ export class ComboField {
   }
 
   _show() {
+    if (this._disabled || this._destroyed) return;
     const q = this._query();
     this._filtered = this._options.filter((opt) => !q || `${opt.label} ${opt.hint} ${opt.value}`.toLowerCase().includes(q));
     this._active = -1;
@@ -272,7 +274,7 @@ export class ComboField {
   }
 
   open() {
-    if (this._disabled) return;
+    if (this._disabled || this._destroyed) return;
     this._show();
   }
 
@@ -287,6 +289,7 @@ export class ComboField {
   }
 
   destroy() {
+    this._destroyed = true;
     this.close();
   }
 }

@@ -2,7 +2,7 @@
 // AI Source ([ComfyUI node | API endpoint] + MiniMax H3 50-layer CLIP hint), Living Outline CRUD with per-clip beats
 // and non-destructive downstream ripple, plus Continuity notes & check. Zero raw fetch bypasses.
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {createComboField} from './h3c_combo_field.mjs?v=5b6cea068763';
+import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
 import {STORY_FORMATS} from './h3c_presets.mjs?v=66b78c1439bb';
 import {templateRow} from './h3c_templates.mjs?v=ff7103cdcba7';
 import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
@@ -140,7 +140,6 @@ export class StoryDrawer {
       this._wrap('Model', this.modelInput),
       this._wrap('API key', this.keyInput),
       el('div', 'h3sd-actions'),
-      this.saveAiBtn,
     );
     this.apiFields.children[3].append(picCheck, thinkCheck);
 
@@ -176,7 +175,7 @@ export class StoryDrawer {
     };
 
     const ideaSection = section('Idea images', this.ideaGrid, this.addIdeaBtn);
-    const aiSection = section('AI source', seg, this.backendNote, this.clipHint, this.apiFields);
+    const aiSection = section('AI source', seg, this.backendNote, this.clipHint, this.apiFields, this.saveAiBtn);
     const briefSection = section(
       'Story brief',
       this._wrap('Title', this.titleInput),
@@ -217,8 +216,13 @@ export class StoryDrawer {
   }
 
   _setBackend(kind) {
-    this._backend = kind === 'http' ? 'http' : 'comfy_node';
+    const next = kind === 'http' ? 'http' : 'comfy_node';
+    const changed = this._backend !== next;
+    this._backend = next;
     this._syncBackendUI();
+    if (changed && this._ctx.host?.storyClient?.saveSettings) {
+      this._saveAiSettings();
+    }
   }
 
   _syncBackendUI() {
