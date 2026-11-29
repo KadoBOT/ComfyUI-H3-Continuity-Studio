@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {ProjectStoreClient} from '../../web/h3c_project_store.mjs';
+import {STATUS_RETRY_DELAYS_MS, statusRetryDelay} from '../../web/h3c_render_watch.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const timelineSrc = fs.readFileSync(path.join(root, 'web/h3c_timeline.js'), 'utf8');
@@ -88,4 +89,18 @@ test('timeline live-sync wires WS push, focus/visibility/openStudio, visibility-
   assert.match(timelineSrc, /Keep external changes/);
   assert.match(timelineSrc, /Keep my local edits/);
   assert.match(timelineSrc, /Synced external update/);
+});
+
+test('timeline refreshes on all RUN_ENDS and uses bounded retry backoff on transient status failures', () => {
+  assert.deepEqual(STATUS_RETRY_DELAYS_MS, [3000, 6000, 12000]);
+  assert.equal(statusRetryDelay(0), 3000);
+  assert.equal(statusRetryDelay(1), 6000);
+  assert.equal(statusRetryDelay(2), 12000);
+  assert.equal(statusRetryDelay(3), null);
+  assert.equal(statusRetryDelay(-1), null);
+
+  assert.match(timelineSrc, /const RUN_ENDS = new Set\(\['execution_success', 'execution_error', 'execution_interrupted'\]\)/);
+  assert.match(timelineSrc, /if \(RUN_ENDS\.has\(type\)\) \{[\s\S]*?host\.schedule\(0\);[\s\S]*?\}/);
+  assert.match(timelineSrc, /schedule\(delay = 300, \{retry = false\} = \{\}\) \{[\s\S]*?if \(!retry\) this\.statusRetries = 0;/);
+  assert.match(timelineSrc, /catch \(error\) \{[\s\S]*?statusRetryDelay\(this\.statusRetries\)[\s\S]*?this\.schedule\(retryDelay, \{retry: true\}\)/);
 });

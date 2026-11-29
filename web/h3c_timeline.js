@@ -10,9 +10,9 @@ import { generateProjectId, bindProjectState, switchTimelineProject, createTimel
 import { StoryClient } from './h3c_story_client.mjs?v=e1b2cd0a5ff3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
+import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=3776423bb528';
+import { studio } from './h3c_studio.mjs?v=97931f66f3fe';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a62915614ca';
 import { TimelineEditor } from './h3c_timeline_editor.mjs?v=31ac2839d263';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d652a0483f1d';
@@ -207,6 +207,7 @@ export class TimelineHost {
     this.node = node;
     this.timer = null;
     this.request = 0;
+    this.statusRetries = 0;
     this.widget = findWidget(node, 'timeline');
     hide(this.widget);
     this.projectIdWidget = findWidget(node, 'project_id');
@@ -1857,7 +1858,8 @@ export class TimelineHost {
     this.showProgress();
   }
 
-  schedule(delay = 300) {
+  schedule(delay = 300, {retry = false} = {}) {
+    if (!retry) this.statusRetries = 0;
     ++this.request;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.refresh(), delay);
@@ -1907,11 +1909,17 @@ export class TimelineHost {
         headers: { 'Content-Type': 'application/json' },
         body: this.takesClient.statusBody(body),
       }).then((response) => response.json()));
+      if (request === this.request && !this.removed) this.statusRetries = 0;
       show(status);
       // While the full video, partial video, or video so far builds in the background, check again now and then in case its event is missed.
       if ((status?.full_video_building || status?.partial_video_building || status?.preview_video_building) && request === this.request && !this.removed) this.schedule(15000);
     } catch (error) {
       show({ ok: false, error: `Status unavailable: ${error?.message ?? error}` });
+      const retryDelay = request === this.request && !this.removed ? statusRetryDelay(this.statusRetries) : null;
+      if (retryDelay != null) {
+        this.statusRetries += 1;
+        this.schedule(retryDelay, {retry: true});
+      }
     }
   }
 
@@ -2156,15 +2164,13 @@ app.registerExtension({
           if (RUN_ENDS.has(type)) {
             host.requested = host.requestedBridge = null;
             host.recoverImageResult(event.detail?.prompt_id);
+            host.schedule(0);
           }
           host.showProgress();
         }
       });
     }
-    api.addEventListener('execution_success', () => {
-      for (const host of mounted) host.schedule(0);
-    });
-    // A full video built in the background is ready (or failed): ask for status again.
+    // A saved manifest or background video is ready (or failed): ask for status again.
     api.addEventListener('h3c-full-video', (event) => {
       for (const host of mounted) if (host.requestBody().name === event.detail?.name) host.schedule(0);
     });

@@ -3,6 +3,13 @@ export const WATCH_EVENTS = [
   'execution_start', 'executing', 'progress', 'status', 'execution_success', 'execution_error',
   'execution_interrupted', 'kj_preview_override', 'b_preview',
 ];
+export const STATUS_RETRY_DELAYS_MS = [3000, 6000, 12000];
+
+export function statusRetryDelay(attempt) {
+  return Number.isInteger(attempt) && attempt >= 0 && attempt < STATUS_RETRY_DELAYS_MS.length
+    ? STATUS_RETRY_DELAYS_MS[attempt]
+    : null;
+}
 
 const TURN = 'h3c_turn';
 const KJ_TYPES = new Set(['image/webp', 'image/jpeg', 'video/mp4']);

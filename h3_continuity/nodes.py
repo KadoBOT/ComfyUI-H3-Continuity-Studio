@@ -432,6 +432,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 bridges.keep(folder, manifest, keys, now)
             if not segment.regeneration:
                 store.write_manifest(folder, manifest)
+            _notify(sequence.name)
             spliced = bridges.spliced(folder, manifest, keys) if keys else []
 
             new = store.played_frames(entry)
@@ -486,6 +487,7 @@ class H3C_SaveSegment(io.ComfyNode):
             manifest.setdefault("bridges", []).append(entry)
             bridges.keep(folder, manifest, keys, now)
             store.write_manifest(folder, manifest)
+            _notify(sequence.name)
 
             played = entry["played"]
             info = (f"Saved the bridge before box {sequence.index} of '{sequence.name}': {played} new frames "
@@ -541,6 +543,7 @@ class H3C_SaveSegment(io.ComfyNode):
             manifest.setdefault("layers", []).append(entry)
             layers.keep(folder, manifest, set(record.get("layer_ids", [record["layer"]])), now)
             store.write_manifest(folder, manifest)
+            _notify(sequence.name)
 
             played = store.played_frames(entry)
             info = (f"Saved video {record['layer']} of clip {sequence.index} of '{sequence.name}': {played} frames "
@@ -605,6 +608,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     notes.append(note)
             replacement_candidates.add(manifest, entry)
             store.write_manifest(folder, manifest)
+            _notify(sequence.name)
             info = (f"Saved replacement candidate {candidate} before box {sequence.index} of '{sequence.name}': "
                     f"{entry['played']} frames ({timing.seconds(entry['played']):.2f} s) in place of the same number. "
                     "Select it in the Studio to play it in the full video.")
