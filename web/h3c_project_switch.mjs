@@ -191,11 +191,138 @@ export function canonicalJson(value) {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
 }
 
+export const EXTERNAL_SYNC_NOTICE_MS = 8000;
+
+export function formatExternalSyncMessage(project) {
+  if (!project || typeof project !== 'object') return 'Synced external update';
+  const title = String(project.title || project.timeline?.story?.title || '').trim();
+  const hasRev = typeof project.revision === 'number' && Number.isFinite(project.revision);
+  if (title && hasRev) return `Synced external update: "${title}" (rev ${project.revision})`;
+  if (title) return `Synced external update: "${title}"`;
+  if (hasRev) return `Synced external update (rev ${project.revision})`;
+  return 'Synced external update';
+}
+
+export function createExternalSyncNotifier({
+  durationMs = EXTERNAL_SYNC_NOTICE_MS,
+  getDocument = () => (typeof document !== 'undefined' ? document : null),
+  setTimer = (fn, ms) => setTimeout(fn, ms),
+  clearTimer = (id) => clearTimeout(id),
+  onShow = () => {},
+  onToast = () => {},
+  onExpire = () => {},
+  onClear = () => {},
+} = {}) {
+  let timer = null;
+  let pendingToastDetail = null;
+  let activeMessage = null;
+
+  const stopTimer = () => {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+  };
+
+  const isDeferred = () => {
+    const doc = getDocument();
+    if (!doc) return false;
+    if (doc.hidden) return true;
+    if (typeof doc.hasFocus === 'function' && !doc.hasFocus()) return true;
+    return false;
+  };
+
+  const startAutoDismiss = () => {
+    stopTimer();
+    timer = setTimer(() => {
+      timer = null;
+      activeMessage = null;
+      pendingToastDetail = null;
+      onExpire();
+    }, durationMs);
+  };
+
+  const emitToast = (detail) => {
+    onToast({
+      severity: 'info',
+      summary: 'Story updated externally',
+      detail,
+      life: durationMs,
+    });
+  };
+
+  return {
+    get activeMessage() { return activeMessage; },
+    get pendingToastDetail() { return pendingToastDetail; },
+    get hasTimer() { return timer !== null; },
+    notify(project) {
+      const detail = typeof project === 'string' ? project : formatExternalSyncMessage(project);
+      stopTimer();
+      activeMessage = detail;
+      onShow(detail);
+      if (isDeferred()) {
+        pendingToastDetail = detail;
+        return {detail, deferred: true};
+      }
+      pendingToastDetail = null;
+      emitToast(detail);
+      startAutoDismiss();
+      return {detail, deferred: false};
+    },
+    flushDeferred() {
+      if (!pendingToastDetail) return false;
+      const doc = getDocument();
+      if (doc?.hidden) return false;
+      const detail = pendingToastDetail;
+      pendingToastDetail = null;
+      emitToast(detail);
+      startAutoDismiss();
+      return true;
+    },
+    dismiss() {
+      stopTimer();
+      pendingToastDetail = null;
+      activeMessage = null;
+      onExpire();
+    },
+    clear() {
+      stopTimer();
+      pendingToastDetail = null;
+      activeMessage = null;
+      onClear();
+    },
+    destroy() {
+      stopTimer();
+      pendingToastDetail = null;
+      activeMessage = null;
+    },
+  };
+}
+
 export function sameExternalProjectState(host, project) {
   if (!project || typeof project !== 'object') return false;
   const currentSeq = String(host.sequenceName?.() ?? '').trim();
   const nextSeq = String(project.sequence ?? '').trim();
   if (nextSeq && currentSeq && nextSeq !== currentSeq) return false;
+  const lastLoaded = host.projectStore?.lastLoaded;
+  if (
+    lastLoaded?.title !== undefined
+    && lastLoaded?.title !== null
+    && lastLoaded?.title !== ''
+    && project.title !== undefined
+    && String(project.title ?? '') !== String(lastLoaded.title)
+  ) {
+    return false;
+  }
+  if (
+    lastLoaded?.story_settings
+    && typeof lastLoaded.story_settings === 'object'
+    && project.story_settings
+    && typeof project.story_settings === 'object'
+    && canonicalJson(lastLoaded.story_settings) !== canonicalJson(project.story_settings)
+  ) {
+    return false;
+  }
   let curTimeline = null;
   try {
     const raw = host.widget?.value ?? host.editor?.host?.read?.() ?? '{}';
@@ -208,15 +335,20 @@ export function sameExternalProjectState(host, project) {
   return canonicalJson(curTimeline) === canonicalJson(nextTimeline);
 }
 
-export function shouldSyncProjectEvent(detail, store) {
-  if (!detail || !store?.projectId) return false;
-  if (detail.project_id !== store.projectId) return false;
-  if (detail.client_id && detail.client_id === store.clientId) return false;
-  return true;
+export function shouldSyncProjectEvent(detail, store, hostSequence = '') {
+  if (!detail) return false;
+  if (detail.client_id && detail.client_id === store?.clientId) return false;
+  const eventPid = String(detail.project_id ?? '').trim();
+  if (store?.projectId && eventPid && eventPid === store.projectId) return true;
+  const eventSeq = String(detail.sequence ?? '').trim();
+  const localSeq = String(hostSequence ?? '').trim();
+  if (eventPid && eventSeq && localSeq && eventSeq === localSeq) return true;
+  return false;
 }
 
 export async function syncExternalProjectUpdate(host, {
   forceLoad = false,
+  targetProjectId = null,
   isDirty = () => false,
   hasConflict = () => false,
   conflictProject = () => null,
@@ -228,12 +360,17 @@ export async function syncExternalProjectUpdate(host, {
     return {status: 'skipped'};
   }
   const store = host.projectStore;
-  const pid = store?.projectId;
-  if (!pid || store._inFlightSave) return {status: 'skipped'};
+  if (!store || store._inFlightSave) return {status: 'skipped'};
+  const initialPid = store.projectId;
+  const cleanTargetId = typeof targetProjectId === 'string' ? targetProjectId.trim() : '';
+  const pid = cleanTargetId || initialPid;
+  if (!pid) return {status: 'skipped'};
+  const rebinding = Boolean(cleanTargetId && cleanTargetId !== initialPid);
+  const shouldForceLoad = forceLoad || rebinding;
   const gen = store._bindGen;
-  const stillBound = () => !host.removed && !host.project && store.projectId === pid && store._bindGen === gen && !store._inFlightSave;
+  const stillBound = () => !host.removed && !host.project && store.projectId === initialPid && store._bindGen === gen && !store._inFlightSave;
 
-  if (!forceLoad) {
+  if (!shouldForceLoad) {
     let check;
     try {
       check = await store.checkExternalUpdate(pid);
@@ -264,12 +401,17 @@ export async function syncExternalProjectUpdate(host, {
   if (!project || typeof project !== 'object') return {status: 'missing'};
 
   if (sameExternalProjectState(host, project)) {
+    const appliedId = project.id || pid;
+    host.node ??= {};
+    host.node.properties ??= {};
+    if (rebinding) {
+      if (host.projectIdWidget) host.projectIdWidget.value = appliedId;
+      host.node.properties.h3c_project_id = appliedId;
+    }
     if (typeof project.revision === 'number') {
-      host.node ??= {};
-      host.node.properties ??= {};
       host.node.properties.h3c_project_revision = project.revision;
     }
-    store.bind(pid, project.revision, project.disk_sig);
+    store.bind(appliedId, project.revision, project.disk_sig);
     store.lastLoaded = project;
     onUnchanged?.(project);
     return {status: 'unchanged', project};
@@ -289,8 +431,15 @@ export async function syncExternalProjectUpdate(host, {
     return {status: 'conflict', project};
   }
 
-  store.bind(pid, project.revision, project.disk_sig);
+  const appliedId = project.id || pid;
+  store.bind(appliedId, project.revision, project.disk_sig);
   store.lastLoaded = project;
+  if (rebinding) {
+    if (host.projectIdWidget) host.projectIdWidget.value = appliedId;
+    host.node ??= {};
+    host.node.properties ??= {};
+    host.node.properties.h3c_project_id = appliedId;
+  }
   onApplied?.(project);
   host.applyLoadedProject?.(project, {
     preserveSelection: true,

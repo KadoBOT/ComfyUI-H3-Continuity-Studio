@@ -237,7 +237,14 @@ def _read_current_with_sig(path: str) -> tuple[dict | None, str]:
     return data, hashlib.sha256(raw).hexdigest()[:16]
 
 
-def _notify_project_updated(project_id: str, *, revision: int, sequence: str, client_id: str = "") -> None:
+def _notify_project_updated(
+    project_id: str,
+    *,
+    revision: int,
+    sequence: str,
+    title: str = "",
+    client_id: str = "",
+) -> None:
     """Broadcast project updates over ComfyUI's WebSocket so open tabs can live-sync."""
     import sys
     instance = getattr(getattr(sys.modules.get("server"), "PromptServer", None), "instance", None)
@@ -247,6 +254,7 @@ def _notify_project_updated(project_id: str, *, revision: int, sequence: str, cl
                 "project_id": project_id,
                 "revision": revision,
                 "sequence": sequence,
+                "title": str(title or ""),
                 "client_id": str(client_id or ""),
             })
         except Exception:
@@ -313,7 +321,13 @@ def save_current(
         disk_sig = _disk_sig(target)
 
     if _notify:
-        _notify_project_updated(pid, revision=revision, sequence=seq, client_id=clean_client_id)
+        _notify_project_updated(
+            pid,
+            revision=revision,
+            sequence=seq,
+            title=clean_title,
+            client_id=clean_client_id,
+        )
     return {"id": pid, "revision": revision, "updated": updated, "disk_sig": disk_sig}
 
 
@@ -673,6 +687,7 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
         pid,
         revision=updated_project["revision"],
         sequence=seq,
+        title=updated_project.get("title") or title,
         client_id=client_id,
     )
     return result

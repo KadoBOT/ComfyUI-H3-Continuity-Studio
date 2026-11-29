@@ -5,14 +5,14 @@ import { freshProject } from './h3c_new_project.mjs?v=96adbc29f06d';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=0e6651a4827b';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf59b061cf58';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson } from './h3c_project_switch.mjs?v=d2e00fa0a421';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=d90150255a42';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier } from './h3c_project_switch.mjs?v=36eb00e51f19';
 import { StoryClient } from './h3c_story_client.mjs?v=e1b2cd0a5ff3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=30d327ba3ea2';
+import { studio } from './h3c_studio.mjs?v=1ebdb6b178c5';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=07c8731da432';
 import { TimelineEditor } from './h3c_timeline_editor.mjs?v=b9fef6d0904b';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=cc7e1fa1bbbb';
@@ -32,7 +32,7 @@ const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
 const AUTOSAVE_OFF = 'Autosave off';
 const AUTOSAVE_IDLE_MS = 1200;
 const EXTERNAL_POLL_MS = 4000;
-const SYNC_NOTE_MS = 4000;
+const SYNC_NOTE_MS = 8000;
 
 function autosaveEnabled(comfyApp) {
   const settings = comfyApp?.ui?.settings;
@@ -529,17 +529,16 @@ export class TimelineHost {
       const shown = studio();
       if (shown.host === this) shown.syncSaveStatus?.(status);
     };
-    this._projectStatus = (status) => { updateLabel(status); };
 
     let mismatchProject = null;
     let conflictMode = 'workflow';
     let loadToken = 0;
     let dirty = false;
     let pollTimer = null;
-    let syncNoteTimer = null;
     let syncInFlight = null;
     let syncQueued = false;
     let syncQueuedForce = false;
+    let syncQueuedTargetId = null;
 
     const conflictCopy = (mode = conflictMode) => (mode === 'external'
       ? {
@@ -573,22 +572,47 @@ export class TimelineHost {
       || this.projectStore.diskSig,
     );
 
-    const setStatusLabel = (status) => {
-      clearTimeout(syncNoteTimer);
-      syncNoteTimer = null;
-      updateLabel(status);
+    const showStudioSyncNotice = (detail) => {
+      const shown = studio();
+      if (shown.host === this && !shown.root.hidden && detail) {
+        shown.showSyncNotice?.(detail, {onDismiss: () => syncNotifier.dismiss()});
+      }
     };
 
-    const showSyncedNote = () => {
-      clearTimeout(syncNoteTimer);
-      updateLabel('Synced external update');
-      syncNoteTimer = setTimeout(() => {
-        syncNoteTimer = null;
+    const hideStudioSyncNotice = () => {
+      const shown = studio();
+      if (shown.host === this) shown.hideSyncNotice?.();
+    };
+
+    const syncNotifier = createExternalSyncNotifier({
+      durationMs: SYNC_NOTE_MS,
+      onShow: (detail) => {
+        updateLabel('Synced external update');
+        showStudioSyncNotice(detail);
+      },
+      onToast: (payload) => {
+        app.extensionManager?.toast?.add?.(payload);
+      },
+      onExpire: () => {
+        hideStudioSyncNotice();
         if (this.removed || mismatchProject || isLocallyDirty()) return;
         if (label.textContent === 'Synced external update') {
           updateLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
         }
-      }, SYNC_NOTE_MS);
+      },
+      onClear: () => {
+        hideStudioSyncNotice();
+      },
+    });
+
+    const setStatusLabel = (status) => {
+      syncNotifier.clear();
+      updateLabel(status);
+    };
+    this._projectStatus = (status) => { setStatusLabel(status); };
+
+    const showSyncedNote = (project = null) => {
+      syncNotifier.notify(project);
     };
 
     const keepBtn = document.createElement('button');
@@ -680,7 +704,7 @@ export class TimelineHost {
               && loaded.project.revision > revNow;
             if (diskStrictlyNewer && !isLocallyDirty()) {
               this.applyLoadedProject(loaded.project, {preserveSelection: true, note: 'Synced external update'});
-              showSyncedNote();
+              showSyncedNote(loaded.project);
             } else {
               showConflict(loaded.project, 'workflow');
             }
@@ -699,20 +723,21 @@ export class TimelineHost {
       })();
     };
 
-    const runExternalSync = async ({forceLoad = false} = {}) => {
+    const runExternalSync = async ({forceLoad = false, targetProjectId = null} = {}) => {
       if (this.removed || this.project || this.projectLoading || this.projectStore._inFlightSave) return {status: 'skipped'};
       await ready;
       if (this.removed || this.project || this.projectLoading || this.projectStore._inFlightSave) return {status: 'skipped'};
       return syncExternalProjectUpdate(this, {
         forceLoad,
+        targetProjectId,
         isDirty: () => isLocallyDirty(),
         hasConflict: () => Boolean(mismatchProject),
         conflictProject: () => mismatchProject,
-        onApplied: () => {
+        onApplied: (project) => {
           dirty = false;
           mismatchProject = null;
           choices.hidden = true;
-          showSyncedNote();
+          showSyncedNote(project);
         },
         onUnchanged: () => {
           if (mismatchProject) {
@@ -729,23 +754,26 @@ export class TimelineHost {
       });
     };
 
-    const syncExternalUpdate = ({forceLoad = false} = {}) => {
+    const syncExternalUpdate = ({forceLoad = false, targetProjectId = null} = {}) => {
       if (this.removed || this.project) return Promise.resolve({status: 'skipped'});
       if (syncInFlight) {
         syncQueued = true;
         syncQueuedForce = syncQueuedForce || forceLoad;
+        if (targetProjectId) syncQueuedTargetId = targetProjectId;
         return syncInFlight;
       }
       const run = (async () => {
         try {
-          return await runExternalSync({forceLoad});
+          return await runExternalSync({forceLoad, targetProjectId});
         } finally {
           syncInFlight = null;
           if (syncQueued && !this.removed && !this.project) {
             const nextForce = syncQueuedForce;
+            const nextTargetId = syncQueuedTargetId;
             syncQueued = false;
             syncQueuedForce = false;
-            syncExternalUpdate({forceLoad: nextForce}).catch(() => {});
+            syncQueuedTargetId = null;
+            syncExternalUpdate({forceLoad: nextForce, targetProjectId: nextTargetId}).catch(() => {});
           }
         }
       })();
@@ -819,11 +847,15 @@ export class TimelineHost {
     };
     const onProjectUpdated = (event) => {
       if (this.removed || this.project) return;
-      if (!shouldSyncProjectEvent(event?.detail, this.projectStore)) return;
-      syncExternalUpdate({forceLoad: true}).catch(() => {});
+      if (!shouldSyncProjectEvent(event?.detail, this.projectStore, this.sequenceName())) return;
+      syncExternalUpdate({
+        forceLoad: true,
+        targetProjectId: event?.detail?.project_id || null,
+      }).catch(() => {});
     };
     const onWindowFocus = () => {
       if (this.removed || this.project || document.hidden) return;
+      syncNotifier.flushDeferred();
       if (!this.projectStore._inFlightSave && hasPersistedProject()) {
         syncExternalUpdate({forceLoad: false}).catch(() => {});
       }
@@ -834,6 +866,7 @@ export class TimelineHost {
       if (document.hidden) {
         clearPoll();
       } else {
+        syncNotifier.flushDeferred();
         if (!this.projectStore._inFlightSave && hasPersistedProject()) {
           syncExternalUpdate({forceLoad: false}).catch(() => {});
         }
@@ -857,6 +890,9 @@ export class TimelineHost {
       },
       statusText: () => label.textContent,
       syncConflictBanner: () => notifyStudioConflict(),
+      syncNoticeBanner: () => {
+        if (syncNotifier.activeMessage) showStudioSyncNotice(syncNotifier.activeMessage);
+      },
       syncExternalUpdate: (opts) => syncExternalUpdate(opts),
       onAutosaveChanged: (enabled) => {
         if (mismatchProject) return;
@@ -931,9 +967,11 @@ export class TimelineHost {
       destroy: () => {
         loadToken += 1;
         clearPoll();
-        clearTimeout(syncNoteTimer);
-        syncNoteTimer = null;
+        syncNotifier.destroy();
+        hideStudioSyncNotice();
         syncQueued = false;
+        syncQueuedForce = false;
+        syncQueuedTargetId = null;
         document.removeEventListener('focusout', onBlur, true);
         api.removeEventListener('h3c-project-updated', onProjectUpdated);
         window.removeEventListener('focus', onWindowFocus);
@@ -1329,6 +1367,7 @@ export class TimelineHost {
     shown.cover ??= coverCanvas;
     shown.open(this, page, options);
     this.saved?.syncConflictBanner?.();
+    this.saved?.syncNoticeBanner?.();
     this.saved?.syncPolling?.();
     const ensureFreshStatus = () => {
       if (this.removed) return;

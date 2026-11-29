@@ -1439,6 +1439,17 @@ test('Live external sync auto-applies clean WS & disk_sig updates preserving cli
   assert.equal(studio.conflictBanner.hidden, true);
   assert.ok(scheduled >= 1);
 
+  // 2b. Studio sync notice banner displays external update message and supports × dismiss
+  let syncNoticeDismissed = false;
+  studio.showSyncNotice('Synced external update: "Updated By MCP" (rev 3)', {
+    onDismiss: () => { syncNoticeDismissed = true; },
+  });
+  assert.equal(studio.syncNoticeBanner.hidden, false);
+  assert.equal(studio.syncNoticeText.textContent, 'Synced external update: "Updated By MCP" (rev 3)');
+  studio.syncNoticeDismissBtn.click();
+  assert.equal(studio.syncNoticeBanner.hidden, true);
+  assert.equal(syncNoticeDismissed, true);
+
   // 3. Idle ?meta=1 check when unchanged does NOT fetch full project JSON
   const loadsBeforeIdle = fullLoadCount;
   const idleRes = await syncExternalProjectUpdate(host, {

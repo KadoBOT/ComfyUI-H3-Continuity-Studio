@@ -376,6 +376,34 @@ const CSS = `
   font-size: 0.8125rem;
 }
 .h3m-conflict-banner .h3m-conflict-text { margin-right: auto; }
+.h3m-sync-notice {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--h3m-signal-soft);
+  border-bottom: 1px solid rgba(42, 169, 161, 0.42);
+  color: var(--h3m-ink);
+  font-size: 0.8125rem;
+}
+.h3m-sync-notice .h3m-sync-notice-text { margin-right: auto; }
+.h3cx-studio .h3m-sync-notice .h3ct-button.h3m-sync-notice-dismiss {
+  min-height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--h3m-signal-tint);
+  font-size: 1rem;
+  line-height: 1;
+}
+.h3cx-studio .h3m-sync-notice .h3ct-button.h3m-sync-notice-dismiss:hover:not(:disabled) {
+  background: rgba(42, 169, 161, 0.24);
+  color: var(--h3m-ink);
+  border-color: transparent;
+}
 
 /* Main Workspace Grid: 56px Rail | [Optional 300px Drawer] | Dominant Stage | 320px Inspector */
 .h3cx-main {

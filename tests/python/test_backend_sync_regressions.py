@@ -430,6 +430,61 @@ class BackendSyncRegressionsTest(unittest.TestCase):
         ids = [row["target"]["project_id"] for row in result["projects"]]
         self.assertEqual(ids, ["good_proj"])
 
+    def test_project_updated_ws_payload_includes_title_on_save_and_restore(self):
+        import sys
+
+        emitted = []
+
+        class FakeServer:
+            prompt_queue = types.SimpleNamespace(get_current_queue_volatile=lambda: ([], []))
+
+            def send_sync(self, event, data):
+                emitted.append((event, data))
+
+        fake_server_mod = types.SimpleNamespace(PromptServer=types.SimpleNamespace(instance=FakeServer()))
+        tl = {"version": 1, "prompt": "", "boxes": [{"id": "b1", "frames": 107, "prompt": "Opening", "seed": 1, "cut": False, "first": "", "last": ""}]}
+
+        with mock.patch.dict(sys.modules, {"server": fake_server_mod}):
+            project_store.save_current(
+                "proj_title_ws",
+                title="Midnight Courier",
+                sequence="seq_title_ws",
+                timeline=tl,
+                client_id="mcp-client",
+            )
+            cp = project_store.save_checkpoint("proj_title_ws", "Draft 1", timeline=tl, sequence="seq_title_ws")
+            project_store.save_current(
+                "proj_title_ws",
+                title="Midnight Courier v2",
+                sequence="seq_title_ws",
+                timeline=tl,
+                client_id="mcp-client",
+            )
+            project_store.restore_checkpoint("proj_title_ws", cp["id"], client_id="mcp-restore")
+
+        self.assertEqual(len(emitted), 3)
+        self.assertEqual(emitted[0], ("h3c-project-updated", {
+            "project_id": "proj_title_ws",
+            "revision": 1,
+            "sequence": "seq_title_ws",
+            "title": "Midnight Courier",
+            "client_id": "mcp-client",
+        }))
+        self.assertEqual(emitted[1], ("h3c-project-updated", {
+            "project_id": "proj_title_ws",
+            "revision": 2,
+            "sequence": "seq_title_ws",
+            "title": "Midnight Courier v2",
+            "client_id": "mcp-client",
+        }))
+        self.assertEqual(emitted[2], ("h3c-project-updated", {
+            "project_id": "proj_title_ws",
+            "revision": 3,
+            "sequence": "seq_title_ws",
+            "title": "Midnight Courier v2",
+            "client_id": "mcp-restore",
+        }))
+
 
 if __name__ == "__main__":
     unittest.main()

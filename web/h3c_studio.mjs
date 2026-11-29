@@ -3,7 +3,7 @@
 // flat 4-tab Right Contextual Inspector (Clip / Join / Audio / Text / Overlap), and 160px magnetic Timeline dock.
 import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=4aaa4f271bad';
-import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=60ac53731f61';
+import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=b6f852e16ae0';
 import {MediaDrawer} from './h3c_media_drawer.mjs?v=e89c1ee5707c';
 import {StoryDrawer} from './h3c_story_drawer.mjs?v=d65046fd8049';
 import {createComboField} from './h3c_combo_field.mjs?v=d97c2ea8834d';
@@ -337,6 +337,20 @@ export class Studio {
     });
     this.conflictBanner.append(this.conflictText, this.keepSavedBtn, this.loadWorkflowBtn);
 
+    this.syncNoticeBanner = el('div', 'h3m-sync-notice');
+    this.syncNoticeBanner.setAttribute('role', 'status');
+    this.syncNoticeBanner.setAttribute('aria-live', 'polite');
+    this.syncNoticeBanner.hidden = true;
+    this.syncNoticeText = el('span', 'h3m-sync-notice-text', '');
+    this._syncNoticeOnDismiss = null;
+    this.syncNoticeDismissBtn = button('×', 'Dismiss update notice', () => {
+      const cb = this._syncNoticeOnDismiss;
+      this.hideSyncNotice();
+      cb?.();
+    }, 'h3m-sync-notice-dismiss');
+    this.syncNoticeDismissBtn.setAttribute('aria-label', 'Dismiss update notice');
+    this.syncNoticeBanner.append(this.syncNoticeText, this.syncNoticeDismissBtn);
+
     const activity = this.activity = el('div', 'h3cx-activity h3cx-empty');
     this.progressEl = el('span', 'h3cx-progress');
     this.progressEl.setAttribute('aria-live', 'polite');
@@ -573,7 +587,7 @@ export class Studio {
 
     main.append(this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
-    root.append(bar, this.notice, this.conflictBanner, activity, main, this.splitTrack, this.track, this.mobileNav);
+    root.append(bar, this.notice, this.conflictBanner, this.syncNoticeBanner, activity, main, this.splitTrack, this.track, this.mobileNav);
 
     this.applyLayout();
     this.track.addEventListener('wheel', (event) => {
@@ -810,6 +824,7 @@ export class Studio {
     keepLabel = 'Keep saved draft',
     loadLabel = 'Load from workflow',
   } = {}) {
+    this.hideSyncNotice();
     this._conflictCallbacks = {onKeepSaved, onLoadWorkflow};
     setText(this.conflictText, message);
     setText(this.keepSavedBtn, keepLabel);
@@ -820,6 +835,23 @@ export class Studio {
   hideConflictBanner() {
     this._conflictCallbacks = null;
     this.conflictBanner.hidden = true;
+  }
+
+  showSyncNotice(message, {onDismiss = null} = {}) {
+    const clean = String(message ?? '').trim();
+    if (!clean) {
+      this.hideSyncNotice();
+      return;
+    }
+    this._syncNoticeOnDismiss = typeof onDismiss === 'function' ? onDismiss : null;
+    setText(this.syncNoticeText, clean);
+    this.syncNoticeBanner.hidden = false;
+  }
+
+  hideSyncNotice() {
+    this._syncNoticeOnDismiss = null;
+    setText(this.syncNoticeText, '');
+    this.syncNoticeBanner.hidden = true;
   }
 
   showActivity({text = '', onStop = null, actionLabel = '', onAction = null} = {}) {
@@ -1311,6 +1343,7 @@ export class Studio {
     this.pinNoteBox = null;
     setText(this.projectActionNote, '');
     this.hideConflictBanner();
+    this.hideSyncNotice();
     this._cancelStageFramePick();
     this.setScreen();
     const editor = host.editor;
@@ -1589,6 +1622,7 @@ export class Studio {
       this.pinNote.textContent = '';
       this.pinNoteBox = null;
       this.hideConflictBanner();
+      this.hideSyncNotice();
       this.hideActivity();
       this._cancelStageFramePick();
       this.borrow();

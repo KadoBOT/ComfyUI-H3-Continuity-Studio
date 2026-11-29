@@ -223,6 +223,7 @@ export class ProjectStoreClient {
             title: body.title ?? this.lastLoaded?.title,
             sequence: body.sequence ?? this.lastLoaded?.sequence,
             timeline: body.timeline ?? this.lastLoaded?.timeline,
+            ...(body.story_settings !== undefined ? {story_settings: body.story_settings} : {}),
             revision: this.revision,
             updated: result?.updated ?? this.lastLoaded?.updated,
             ...(this.diskSig ? {disk_sig: this.diskSig} : {}),

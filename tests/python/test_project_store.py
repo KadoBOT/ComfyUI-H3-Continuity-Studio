@@ -739,6 +739,7 @@ class ProjectStoreTest(unittest.TestCase):
                 "project_id": "proj-ws",
                 "revision": 1,
                 "sequence": "seq_ws",
+                "title": "WS Film",
                 "client_id": "tab-alpha",
             })
 
@@ -754,6 +755,7 @@ class ProjectStoreTest(unittest.TestCase):
                 "project_id": "proj-ws",
                 "revision": 2,
                 "sequence": "seq_ws",
+                "title": "WS Film",
                 "client_id": "tab-beta",
             })
 
@@ -770,6 +772,7 @@ class ProjectStoreTest(unittest.TestCase):
                 "project_id": "proj-ws",
                 "revision": 3,
                 "sequence": "seq_ws",
+                "title": "WS Film",
                 "client_id": "tab-gamma",
             })
             for _, _, _, store_lock_free, seq_lock_free in emitted:
