@@ -59,24 +59,24 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 261,
+  "revision": 262,
   "phase": "Phase 25: Magnetic Cut Timeline UI & ComboField Presets",
   "active_features": [
-    "MU2"
+    "MU3"
   ],
-  "focus_feature": "MU2",
-  "goal": "Implement MU2 Magnetic Cut shell, 56px Left Icon Rail, unified Media & Story drawers, flat 4-tab Inspector, and 2-tier MiniMax-H3 cues.",
-  "done_when": "MU2 tests pass and task review is approved clean.",
-  "last_completed": "MU1 reusable ComboField & 10 curated presets approved clean (4bae8a8..fda9306).",
-  "in_progress": "Dispatching mu2-impl for Phase 25 Task 2 (MU2).",
+  "focus_feature": "MU3",
+  "goal": "Implement MU3 zero-width overlaid Seam pills, 160px Magnetic Timeline dock, 4px guide markers, CapCut shortcuts, and mobile 5-tab nav.",
+  "done_when": "MU3 tests pass and task review is approved clean.",
+  "last_completed": "MU2 Magnetic Cut shell, 56px Rail, 4-tab Inspector & 2-tier 37-field cues approved clean (8d104b3..1d16733).",
+  "in_progress": "Dispatching mu3-impl for Phase 25 Task 3 (MU3).",
   "next": {
-    "action": "Build Magnetic Cut theme, 56px Rail + Media/Story drawers, 4-tab Inspector, and 2-tier cues preserving all 37 SHOT_FIELDS + 5 sections.",
-    "reason": "MU1 is passing; MU2 is the next unfinished feature in Phase 25."
+    "action": "Build web/h3c_seam_pill.mjs, refactor h3c_track_editor.mjs (160px dock + 4px guide markers + Story changed badge), CapCut shortcuts & mobile 5-tab nav.",
+    "reason": "MU2 is passing; MU3 is the next unfinished feature in Phase 25."
   },
   "files": [],
   "repository": {
     "branch": "feat/h3-story-rewrite-magnetic-cut",
-    "head": "fda9306e1381",
+    "head": "1d16733c62e2",
     "dirty": [],
     "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
