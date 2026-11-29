@@ -255,7 +255,9 @@ const CSS = `
   transition: background-color 120ms var(--h3m-ease);
 }
 .h3m-project-item:hover:not(:disabled) { background: rgba(234, 234, 239, 0.08); }
+.h3m-project-item:hover:not(:disabled) .h3m-project-item-meta { color: #B8B8C8; }
 .h3m-project-row.is-active .h3m-project-item:hover:not(:disabled) { background: rgba(42, 169, 161, 0.14); }
+.h3m-project-row.is-active .h3m-project-item:hover:not(:disabled) .h3m-project-item-meta { color: var(--h3m-signal-tint); }
 .h3m-project-item:disabled { opacity: 0.55; cursor: default; }
 .h3m-project-item-head { width: 100%; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .h3m-project-item-title {

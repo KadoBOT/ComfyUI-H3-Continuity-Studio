@@ -114,6 +114,9 @@ globalThis.CustomEvent ??= class CustomEvent {
 const {injectMagneticTheme} = await import('../../web/h3c_magnetic_theme.mjs');
 const {Studio} = await import('../../web/h3c_studio.mjs');
 const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+const {TimelineHistory} = await import('../../web/h3c_history.mjs');
+const {ProjectStoreClient} = await import('../../web/h3c_project_store.mjs');
+const {switchTimelineProject, createTimelineProject, makeSequenceSlug} = await import('../../web/h3c_project_switch.mjs');
 const {idleWatch} = await import('../../web/h3c_render_watch.mjs');
 
 function makeHost({boxes, deleteResult} = {}) {
@@ -705,4 +708,293 @@ test('Header Story/Project switcher lists, switches, creates, deletes, imports l
 
   studio.close();
   host.editor.destroy();
+});
+
+test('Project switcher Fix Round 1: conflict abort, clean-node no phantom save, flushTyping + lastGoodStatus/takes reset, rollback, removed guard, and async switch token race', async () => {
+  const flushTick = () => new Promise((resolve) => setTimeout(resolve, 10));
+  const jsonResponse = (body, status = 200) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(body),
+  });
+
+  const storeDb = new Map([
+    ['proj-a', {
+      id: 'proj-a', title: 'Alpha Story', sequence: 'alpha_seq', revision: 2,
+      timeline: {version: 1, prompt: 'Alpha prompt', story: {title: 'Alpha Story'}, boxes: [{id: 'b1', frames: 71, prompt: 'Alpha clip 1', seed: 1, cut: true}]},
+    }],
+    ['proj-b', {
+      id: 'proj-b', title: 'Beta Story', sequence: 'beta_seq', revision: 5,
+      timeline: {version: 1, prompt: 'Beta prompt', story: {title: 'Beta Story'}, boxes: [{id: 'b1', frames: 95, prompt: 'Beta clip 1', seed: 2, cut: true}]},
+    }],
+  ]);
+
+  let saveCalls = [];
+  let forceNextSaveConflict = false;
+  let failNextSave = false;
+  let statusText = 'Saved';
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    const mSave = /\/h3c\/projects\/([^/]+)\/save$/.exec(url);
+    if (method === 'POST' && mSave) {
+      const pid = decodeURIComponent(mSave[1]);
+      const body = JSON.parse(init.body || '{}');
+      saveCalls.push({pid, body});
+      if (failNextSave) {
+        failNextSave = false;
+        return jsonResponse({error: 'Disk full'}, 500);
+      }
+      if (forceNextSaveConflict) {
+        forceNextSaveConflict = false;
+        return jsonResponse({conflict: true, revision: 99, project: storeDb.get(pid)}, 409);
+      }
+      const nextRev = (storeDb.get(pid)?.revision ?? 0) + 1;
+      const saved = {id: pid, title: body.title, sequence: body.sequence, revision: nextRev, timeline: body.timeline, updated: Date.now() / 1000};
+      storeDb.set(pid, saved);
+      return jsonResponse({id: pid, revision: nextRev, updated: saved.updated});
+    }
+    const mLoad = /\/h3c\/projects\/([^/]+)$/.exec(url);
+    if (method === 'GET' && mLoad) {
+      const pid = decodeURIComponent(mLoad[1]);
+      const proj = storeDb.get(pid);
+      if (!proj) return jsonResponse({error: 'Not found'}, 404);
+      return jsonResponse({project: structuredClone(proj), checkpoints: []});
+    }
+    return jsonResponse({projects: [...storeDb.values()]});
+  };
+
+  function makeRealSwitchHost(initialId = 'proj-a') {
+    const initial = structuredClone(storeDb.get(initialId));
+    const widgets = [
+      {name: 'project_id', value: initial.id},
+      {name: 'name', value: initial.sequence},
+      {name: 'timeline', value: JSON.stringify(initial.timeline)},
+    ];
+    const findW = (node, name) => node.widgets.find((w) => w.name === name);
+    const node = {id: 42, widgets, properties: {h3c_project_id: initial.id, h3c_project_revision: initial.revision}, setDirtyCanvas() {}};
+    const projectStore = new ProjectStoreClient({fetchImpl, onStatus: (s) => { statusText = s; }});
+    projectStore.bind(initial.id, initial.revision);
+    projectStore.lastLoaded = structuredClone(initial);
+
+    let dirty = false;
+    let conflict = false;
+    let conflictBannerSynced = 0;
+    let scheduleCount = 0;
+
+    const host = {
+      node,
+      projectIdWidget: widgets[0],
+      projectStore,
+      removed: false,
+      _projectStatus: (s) => { statusText = s; },
+      writeTimeline(text) { widgets[2].value = text; return true; },
+      historyState() { return {timeline: JSON.parse(widgets[2].value), settings: {}}; },
+      schedule() { scheduleCount += 1; },
+      get scheduleCount() { return scheduleCount; },
+      saved: {
+        get hasConflict() { return conflict; },
+        setConflict(val) { conflict = val; },
+        markDirty() { dirty = true; },
+        statusText: () => statusText,
+        syncConflictBanner() { conflictBannerSynced += 1; },
+        clearConflict() { conflict = false; dirty = false; statusText = 'Saved'; },
+        flush: async ({ifDirty = false, throwOnConflict = true} = {}) => {
+          if (conflict) {
+            conflictBannerSynced += 1;
+            if (throwOnConflict) throw new Error('Resolve the saved draft conflict before switching stories.');
+            return;
+          }
+          if (ifDirty && !dirty && !projectStore._pendingPayload && !projectStore._inFlightSave && !projectStore._queuedPayload) {
+            return;
+          }
+          const res = await projectStore.saveNow({
+            title: JSON.parse(widgets[2].value)?.story?.title || widgets[1].value,
+            sequence: widgets[1].value,
+            timeline: JSON.parse(widgets[2].value),
+          });
+          if (res?.conflict) {
+            conflict = true;
+            conflictBannerSynced += 1;
+            if (throwOnConflict) throw new Error('Resolve the saved draft conflict before switching stories.');
+            return;
+          }
+          dirty = false;
+        },
+      },
+      get conflictBannerSynced() { return conflictBannerSynced; },
+    };
+
+    const editor = new TimelineEditor({
+      read: () => widgets[2].value,
+      write: (text) => { widgets[2].value = text; },
+      context: () => 39,
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl: (f) => `/view?filename=${f.filename}`,
+      changed() { dirty = true; },
+      async queue() {},
+      takes: async () => ({ok: true, box: {in_use: null, takes: []}, bridge: null}),
+    });
+    host.editor = editor;
+    host.history = new TimelineHistory({
+      read: () => host.historyState(),
+      identity: () => `${widgets[1].value}/${node.properties.h3c_project_id}`,
+      apply: () => {},
+      notify: () => {},
+      group: () => null,
+      flush: () => editor.flushTyping(),
+      fresh: true,
+    });
+    host.history.reset(host.historyState());
+    return {host, widgets, findW};
+  }
+
+  // 1. Clean untouched node switch does NOT POST /save (zero phantom saves).
+  const ctx = makeRealSwitchHost('proj-a');
+  const {host, widgets, findW} = ctx;
+  const switchOpts = {findWidget: findW};
+  saveCalls = [];
+  await switchTimelineProject(host, 'proj-b', switchOpts);
+  assert.equal(saveCalls.length, 0, 'clean untouched node does not POST /save when switching projects');
+  assert.equal(widgets[0].value, 'proj-b');
+  assert.equal(widgets[1].value, 'beta_seq');
+  assert.equal(host.projectStore.projectId, 'proj-b');
+  assert.equal(host.projectStore.revision, 5);
+
+  // 2. Pre-existing conflict and 409 conflict on flush both abort switch/create without clearing conflict or switching.
+  host.saved.setConflict(true);
+  await assert.rejects(() => switchTimelineProject(host, 'proj-a', switchOpts), /conflict/i);
+  await assert.rejects(() => createTimelineProject(host, 'Should Abort', switchOpts), /conflict/i);
+  assert.equal(host.saved.hasConflict, true, 'pre-existing conflict preserved on aborted switch');
+  assert.equal(widgets[0].value, 'proj-b', 'active project unchanged after aborted switch');
+
+  host.saved.clearConflict();
+  host.saved.markDirty();
+  forceNextSaveConflict = true;
+  await assert.rejects(() => switchTimelineProject(host, 'proj-a', switchOpts), /conflict/i);
+  assert.equal(host.saved.hasConflict, true, '409 conflict during flush marks conflict and aborts switch');
+  assert.equal(widgets[0].value, 'proj-b', 'project remains on proj-b after 409 conflict');
+  host.saved.clearConflict();
+
+  // 3. Active input blur + armed typingTimer flush into current project BEFORE switch, and lastGoodStatus + takes reset cleanly.
+  host.editor.setStatus({
+    ok: true,
+    message: '1/1 done',
+    full_video: {filename: 'beta_full.mp4', subfolder: 's', type: 'output'},
+    boxes: [{id: 'b1', status: 'done', video: {file: {filename: 'beta_b1.mp4', subfolder: 's', type: 'output'}}}],
+  });
+  host.editor.picked = 'layer-1';
+  host.editor.followNote = 'Followed Beta';
+  host.editor.takes.list = {box: 'b1', found: {ok: true, box: {takes: [{folder: 'old-take'}]}}};
+  host.editor.takes.asked = 'b1';
+  const prevTicket = host.editor.takes.ticket;
+
+  let blurred = false;
+  const fakeActiveInput = {blur() { blurred = true; }};
+  document.activeElement = fakeActiveInput;
+  host.editor.box().prompt = 'Beta edited prompt';
+  host.editor.typed(); // arms typingTimer!
+  assert.ok(host.editor.typingTimer != null, 'typingTimer armed before switch');
+
+  saveCalls = [];
+  await switchTimelineProject(host, 'proj-a', switchOpts);
+  document.activeElement = null;
+  assert.equal(blurred, true, 'active editable input blurred before flush');
+  assert.equal(host.editor.typingTimer, null, 'typingTimer flushed and cleared before switch');
+  assert.equal(saveCalls.length, 1, 'dirty flushed edit saved to previous project before switching');
+  assert.equal(saveCalls[0].pid, 'proj-b');
+  assert.equal(saveCalls[0].body.timeline.boxes[0].prompt, 'Beta edited prompt');
+
+  // Verify lastGoodStatus, picked, followNote, and takes cache reset cleanly
+  assert.equal(host.editor.lastGoodStatus, null, 'lastGoodStatus cleared on project switch');
+  assert.equal(host.editor.picked, null, 'picked layer cleared on project switch');
+  assert.equal(host.editor.followNote, '', 'followNote cleared on project switch');
+  assert.equal(host.editor.takes.list, null, 'takes.list cleared on project switch');
+  assert.equal(host.editor.takes.asked, null, 'takes.asked cleared on project switch');
+  assert.ok(host.editor.takes.ticket > prevTicket, 'takes.ticket incremented on project switch');
+  // A failed status request after switching must NOT resurrect proj-b media
+  host.editor.setStatus({ok: false, error: 'Status offline'});
+  assert.equal(host.editor.fullLink.hidden, true, 'failed status after switch does not resurrect previous project full_video');
+
+  // 4. createTimelineProject failure rolls back projectStore id, revision, lastLoaded, and status text cleanly.
+  const prevPid = host.projectStore.projectId;
+  const prevRev = host.projectStore.revision;
+  const prevLoaded = host.projectStore.lastLoaded;
+  statusText = 'Saved';
+  failNextSave = true;
+  await assert.rejects(() => createTimelineProject(host, 'Failed Story', switchOpts), /Disk full/);
+  assert.equal(host.projectStore.projectId, prevPid, 'rollback restores projectId');
+  assert.equal(host.projectStore.revision, prevRev, 'rollback restores revision');
+  assert.equal(host.projectStore.lastLoaded, prevLoaded, 'rollback restores lastLoaded');
+  assert.equal(statusText, 'Saved', 'rollback restores prior status text instead of leaving Save failed');
+
+  // 5. host.removed after await prevents calling _bindProjectState / schedule().
+  const schedulesBefore = host.scheduleCount;
+  const origLoad = host.projectStore.loadProject.bind(host.projectStore);
+  host.projectStore.loadProject = async (id) => {
+    const res = await origLoad(id);
+    host.removed = true;
+    return res;
+  };
+  const removedRes = await switchTimelineProject(host, 'proj-b', switchOpts);
+  assert.equal(removedRes, null, 'removed host aborts after await');
+  assert.equal(host.scheduleCount, schedulesBefore, 'removed host does not re-arm schedule(0)');
+  host.editor.destroy();
+
+  // 6. makeSequenceSlug produces store.validate_name-compatible slugs.
+  assert.match(makeSequenceSlug('  Midnight Train!!  ', 'abcdef1234567890'), /^midnight_train_abcdef12$/);
+  assert.match(makeSequenceSlug('', 'abcdef1234567890'), /^story_abcdef12$/);
+
+  // 7. Async race in Studio.onProjectSwitched() (loadSettings) & refreshCheckpoints() guarded by token + projectId.
+  const pendingSettings = [];
+  const pendingCheckpoints = [];
+  const raceHost = makeHost();
+  raceHost.projectStore.projectId = 'proj-A';
+  raceHost.storyClient.loadSettings = (params) => new Promise((resolve) => pendingSettings.push({params, resolve}));
+  raceHost.projectStore.loadProject = () => new Promise((resolve) => pendingCheckpoints.push({pid: raceHost.projectStore.projectId, resolve}));
+
+  const studio = new Studio();
+  studio.open(raceHost);
+  studio.openDrawer('story');
+  // Flush initial open requests cleanly
+  while (pendingSettings.length) pendingSettings.shift().resolve({ok: true, settings: {model: 'initial'}});
+  while (pendingCheckpoints.length) pendingCheckpoints.shift().resolve({project: {id: 'proj-A'}, checkpoints: []});
+  await flushTick();
+
+  // Set stale projectActionNote, then rapidly switch A -> B
+  studio.projectActionNote.textContent = 'Stale note from A';
+  raceHost.projectStore.projectId = 'proj-A';
+  studio.onProjectSwitched();
+  assert.equal(studio.projectActionNote.textContent, '', 'onProjectSwitched clears stale projectActionNote');
+
+  raceHost.projectStore.projectId = 'proj-B';
+  studio.onProjectSwitched();
+  assert.equal(pendingSettings.length, 2);
+  assert.equal(pendingCheckpoints.length, 2);
+
+  // Resolve B first, then stale A afterwards — B must win!
+  pendingSettings[1].resolve({ok: true, active_backend: 'http', settings: {preferred_backend: 'http', model: 'model-B'}});
+  pendingCheckpoints[1].resolve({project: {id: 'proj-B'}, checkpoints: [{id: 'cp-B', name: 'Checkpoint B', boxes: 4}]});
+  await flushTick();
+  assert.equal(studio.storyDrawer.modelInput.value, 'model-B');
+  assert.match(studio.checkpointList.textContent, /Checkpoint B/);
+
+  // Now resolve stale A responses late
+  pendingSettings[0].resolve({ok: true, active_backend: 'http', settings: {preferred_backend: 'http', model: 'model-A-STALE'}});
+  pendingCheckpoints[0].resolve({project: {id: 'proj-A'}, checkpoints: [{id: 'cp-A', name: 'Checkpoint A STALE', boxes: 1}]});
+  await flushTick();
+  assert.equal(studio.storyDrawer.modelInput.value, 'model-B', 'stale A loadSettings does not overwrite B');
+  assert.match(studio.checkpointList.textContent, /Checkpoint B/, 'stale A checkpoints do not overwrite B');
+  assert.equal(studio.checkpointList.textContent.includes('STALE'), false);
+
+  // Clearing projectId clears checkpointList instead of leaving stale rows
+  raceHost.projectStore.projectId = null;
+  await studio.refreshCheckpoints();
+  assert.equal(studio.checkpointList.childNodes.length, 0, 'refreshCheckpoints clears list when projectId is absent');
+
+  // 8. Hovered inactive project row metadata contrast token present in theme.
+  const themeCss = document.getElementById('h3m-style').textContent;
+  assert.match(themeCss, /\.h3m-project-item:hover:not\(:disabled\)\s+\.h3m-project-item-meta\s*\{\s*color:\s*#B8B8C8;/i);
+
+  studio.close();
+  raceHost.editor.destroy();
 });

@@ -3,7 +3,7 @@
 // flat 4-tab Right Contextual Inspector (Clip / Join / Audio / Text / Overlap), and 160px magnetic Timeline dock.
 import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=4aaa4f271bad';
-import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=bfc5305f08ec';
+import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=6302daefa5c7';
 import {MediaDrawer} from './h3c_media_drawer.mjs?v=0aa28f65a1a9';
 import {StoryDrawer} from './h3c_story_drawer.mjs?v=fbc0a19671f4';
 import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
@@ -1056,6 +1056,11 @@ export class Studio {
 
       selectBtn.append(head);
       if (meta.childNodes.length) selectBtn.append(meta);
+      let actionSlot = null;
+      const setRowActionsDisabled = (disabled) => {
+        if (!actionSlot) return;
+        for (const btn of actionSlot.querySelectorAll('button')) btn.disabled = disabled;
+      };
       selectBtn.addEventListener('click', async (event) => {
         event.preventDefault();
         if (isActive) {
@@ -1072,25 +1077,29 @@ export class Studio {
           return;
         }
         selectBtn.disabled = true;
+        setRowActionsDisabled(true);
         try {
           this._setProjectSwitcherNote('');
           await switcher(pid);
           this.closeProjectPopover();
         } catch (err) {
           selectBtn.disabled = false;
+          setRowActionsDisabled(false);
           this._setProjectSwitcherNote(err?.message || 'Could not switch story.');
         }
       });
       row.append(selectBtn);
 
       if (!isActive && typeof host?.projectStore?.deleteProject === 'function') {
-        const actionSlot = el('span', 'h3m-project-row-actions');
+        actionSlot = el('span', 'h3m-project-row-actions');
         const renderDeleteTrigger = () => {
+          selectBtn.disabled = false;
           const delBtn = button('', `Delete ${displayTitle}`, () => renderDeleteConfirm(), 'h3m-project-delete');
           decorateIcon(delBtn, 'trash', `Delete ${displayTitle}`);
           actionSlot.replaceChildren(delBtn);
         };
         const renderDeleteConfirm = () => {
+          selectBtn.disabled = true;
           const confirmBtn = button('Delete', `Confirm deleting ${displayTitle}`, async () => {
             confirmBtn.disabled = true;
             cancelBtn.disabled = true;
@@ -1115,6 +1124,19 @@ export class Studio {
     }
   }
 
+  _loadStorySettings(host) {
+    if (!host?.storyClient?.loadSettings) return;
+    const reqId = (this._settingsReq = (this._settingsReq ?? 0) + 1);
+    const expectedPid = host.projectStore?.projectId ?? null;
+    host.storyClient?.loadSettings?.({
+      project_id: expectedPid || undefined,
+      timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
+    }).then((res) => {
+      if (host !== this.host || reqId !== this._settingsReq || (host.projectStore?.projectId ?? null) !== expectedPid) return;
+      this.storyDrawer.applySettings(res);
+    }).catch(() => {});
+  }
+
   onProjectSwitched() {
     const host = this.host;
     if (!host || this.root.hidden) return;
@@ -1125,6 +1147,7 @@ export class Studio {
     this.pinMenu.hidden = true;
     this.pinNote.textContent = '';
     this.pinNoteBox = null;
+    setText(this.projectActionNote, '');
     this.hideConflictBanner();
     this._cancelStageFramePick();
     this.setScreen();
@@ -1133,13 +1156,7 @@ export class Studio {
     this.visualStyleCombo?.setValue(this._appliedVisualStyle);
     this.inspectorTarget = {kind: 'clip', box: editor?.box()?.id ?? null};
     editor?.attachBridgeTo?.('continuity');
-    host.storyClient?.loadSettings?.({
-      project_id: host.projectStore?.projectId || undefined,
-      timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
-    }).then((res) => {
-      if (host !== this.host) return;
-      this.storyDrawer.applySettings(res);
-    }).catch(() => {});
+    this._loadStorySettings(host);
     this.refreshNativeStory({checkpoints: false});
     if (this.activeDrawer === 'media') this.refreshMediaDrawer();
     this.refreshCheckpoints();
@@ -1167,7 +1184,10 @@ export class Studio {
     this.projectFiles.replaceChildren();
     const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', async () => {
       try {
-        await host.saved?.flush?.();
+        if (this._isManagedAttached(host)) throw new Error('Duplicating local projects is unavailable while attached to a Managed API project.');
+        const busy = host.newProjectBusy?.();
+        if (busy) throw new Error(busy);
+        await host.saved?.flush?.({throwOnConflict: true});
         const res = await host.projectStore.duplicate();
         const nextProject = res?.project ?? (res?.project_id ? {id: res.project_id, ...res} : null);
         const nextId = nextProject?.id ?? nextProject?.project_id;
@@ -1175,7 +1195,6 @@ export class Studio {
           await host.switchProject(nextId);
         } else if (nextProject) {
           host.applyLoadedProject?.(nextProject);
-          this.onProjectSwitched();
         }
         if (nextProject) {
           const msg = `Duplicated into “${nextProject.title || nextProject.sequence || nextId}”${nextProject.sequence ? ` (${nextProject.sequence})` : ''}.`;
@@ -1210,6 +1229,9 @@ export class Studio {
         const file = picker.files?.[0];
         if (!file) return;
         try {
+          if (this._isManagedAttached(host)) throw new Error('Importing local projects is unavailable while attached to a Managed API project.');
+          const busy = host.newProjectBusy?.();
+          if (busy) throw new Error(busy);
           const parsed = JSON.parse(await file.text());
           const res = await host.projectStore.importJson(parsed);
           const nextProject = res?.project ?? (res?.project_id ? {id: res.project_id, ...res} : null);
@@ -1218,7 +1240,6 @@ export class Studio {
             await host.switchProject(nextId);
           } else if (nextProject) {
             host.applyLoadedProject?.(nextProject);
-            this.onProjectSwitched();
           }
           if (nextProject) {
             const msg = `Imported “${nextProject.title || nextProject.sequence || nextId}”.`;
@@ -1254,10 +1275,15 @@ export class Studio {
 
   async refreshCheckpoints() {
     const host = this.host;
-    if (!host?.projectStore?.projectId) return;
+    const reqId = (this._checkpointsReq = (this._checkpointsReq ?? 0) + 1);
+    const expectedPid = host?.projectStore?.projectId ?? null;
+    if (!expectedPid) {
+      this.checkpointList.replaceChildren();
+      return;
+    }
     try {
       const data = await host.projectStore.loadProject();
-      if (host !== this.host) return;
+      if (host !== this.host || reqId !== this._checkpointsReq || (host.projectStore?.projectId ?? null) !== expectedPid) return;
       const list = data?.checkpoints ?? [];
       this.checkpointList.replaceChildren();
       if (!list.length) {
@@ -1268,14 +1294,17 @@ export class Studio {
         const row = el('div', 'h3ct-row');
         row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
         row.append(button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
+          if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return;
           try {
             const res = await host.projectStore.restoreCheckpoint(cp.id);
+            if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return;
             if (res?.project) host.applyLoadedProject?.(res.project);
             setText(this.projectActionNote, `Restored “${cp.name}” (safety checkpoint saved).`);
             await this.refreshCheckpoints();
           } catch (err) { setText(this.projectActionNote, err.message); }
         }));
         row.append(button('Delete', 'Delete this checkpoint', async () => {
+          if (host !== this.host || (host.projectStore?.projectId ?? null) !== expectedPid) return;
           try {
             await host.projectStore.deleteCheckpoint(cp.id);
             await this.refreshCheckpoints();
@@ -1284,6 +1313,7 @@ export class Studio {
         this.checkpointList.append(row);
       }
     } catch {
+      if (host !== this.host || reqId !== this._checkpointsReq || (host.projectStore?.projectId ?? null) !== expectedPid) return;
       this.checkpointList.replaceChildren();
     }
   }
@@ -1775,13 +1805,7 @@ export class Studio {
       rules: this.storyDrawer.rulesInput,
       continuity_notes: this.storyDrawer.notesInput,
     };
-    host.storyClient?.loadSettings?.({
-      project_id: host.projectStore?.projectId || undefined,
-      timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
-    }).then((res) => {
-      if (host !== this.host) return;
-      this.storyDrawer.applySettings(res);
-    }).catch(() => {});
+    this._loadStorySettings(host);
     this.refreshProjectActions();
     this.refreshNativeStory({checkpoints: false});
   }
@@ -1967,6 +1991,8 @@ export class Studio {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     event.stopPropagation();
     if (this._isTypingTarget(event.target)) return;
+    if ((!this.projectPopover.hidden && this.projectPopover.contains(event.target))
+      || (!this.savedPopover.hidden && this.savedPopover.contains(event.target))) return;
 
     const k = event.key;
     const lower = typeof k === 'string' ? k.toLowerCase() : '';
