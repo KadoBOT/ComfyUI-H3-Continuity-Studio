@@ -1017,7 +1017,7 @@ export class Studio {
     } else if (/\bsaving\b/i.test(raw)) {
       label = 'Saving… · Checkpoints ▾';
       state = 'saving';
-    } else if (/\b(?:error|failed|could not|unable|cannot)\b/i.test(raw)) {
+    } else if (/\b(?:error|failed|not saved|could not|unable|cannot)\b/i.test(raw)) {
       label = 'Save error · Checkpoints ▾';
       state = 'error';
     } else if (!autosaveOn || /autosave off/i.test(raw)) {

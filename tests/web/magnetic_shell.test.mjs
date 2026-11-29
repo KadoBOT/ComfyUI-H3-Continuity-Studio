@@ -1046,10 +1046,13 @@ test('Parity fixes: bible.style {look}, idea_images canonical/bare, takeDownload
   const flushTick = () => new Promise((resolve) => setTimeout(resolve, 10));
   const {readFileSync} = await import('node:fs');
 
-  // 0. Static check: H3Continuity.Autosave setting is registered in web/h3c_timeline.js
+  // 0. Static checks: H3Continuity.Autosave setting, Managed API blur/autosave guard, and runCheck finally hideActivity cleanup
   const timelineJs = readFileSync(new URL('../../web/h3c_timeline.js', import.meta.url), 'utf8');
   assert.match(timelineJs, /AUTOSAVE_SETTING\s*=\s*['"]H3Continuity\.Autosave['"]/);
   assert.match(timelineJs, /id:\s*AUTOSAVE_SETTING/);
+  assert.match(timelineJs, /const save = \(\) => \{\s*if \(!this\.isAutosaveEnabled\(\)\) return;\s*dirty = false;/);
+  assert.match(timelineJs, /const leave = \(\) => \{\s*if \(!dirty \|\| !this\.isAutosaveEnabled\(\)\) return;/);
+  assert.match(timelineJs, /finally \{\s*if \(typeof onProgress !== 'function'\) \{\s*const shown = studio\(\);\s*if \(shown\.host === this && !shown\.root\.hidden\) shown\.hideActivity\(\);/);
 
   const host = makeHost();
   // Seed bible with {style: {look}} and audio_clips + timed_text
@@ -1200,6 +1203,10 @@ test('Parity fixes: bible.style {look}, idea_images canonical/bare, takeDownload
   savedStatus = 'Save failed: disk full';
   studio.syncSaveStatus();
   assert.match(studio.savedPopoverBtn.textContent, /Save error/);
+  savedStatus = 'Project not saved: Project HTTP 500';
+  studio.syncSaveStatus();
+  assert.match(studio.savedPopoverBtn.textContent, /Save error/);
+  assert.equal(studio.savedPopoverBtn.dataset.saveState, 'error');
   studio.autosaveInput.checked = true;
   studio.autosaveInput.fire('change');
   assert.match(studio.savedPopoverBtn.textContent, /^Saved · Checkpoints/);

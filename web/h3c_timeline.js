@@ -12,7 +12,7 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=1603ea6c43a9';
+import { studio } from './h3c_studio.mjs?v=402d2a3c35d9';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a62915614ca';
 import { TimelineEditor } from './h3c_timeline_editor.mjs?v=6cb837d909e2';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d652a0483f1d';
@@ -966,12 +966,12 @@ export class TimelineHost {
       const view = await this.storyClient.pollJob(started.job, report);
       await this.refresh();
       if (view?.state !== 'done') throw new Error(view?.error || view?.progress || 'Continuity check failed.');
+      return view.result;
+    } finally {
       if (typeof onProgress !== 'function') {
         const shown = studio();
         if (shown.host === this && !shown.root.hidden) shown.hideActivity();
       }
-      return view.result;
-    } finally {
       this.checkJob = null;
       this.editor?.checks?.render();
       this.showProgress();
@@ -1821,15 +1821,16 @@ export class TimelineHost {
     let timer, dirty = false;
     // Saves after a pause in editing, or when focus leaves the field the edit was made in.
     const save = () => {
+      if (!this.isAutosaveEnabled()) return;
       dirty = false;
-      if (this.isAutosaveEnabled()) project.save().catch(() => {});
+      project.save().catch(() => {});
     };
     const later = () => {
       if (!this.isAutosaveEnabled()) return;
       save();
     };
     const leave = () => {
-      if (!dirty) return;
+      if (!dirty || !this.isAutosaveEnabled()) return;
       clearTimeout(timer); save();
     };
     document.addEventListener('focusout', leave, true);
