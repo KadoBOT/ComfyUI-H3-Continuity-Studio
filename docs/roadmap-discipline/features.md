@@ -59,29 +59,29 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 258,
+  "revision": 259,
   "phase": "Phase 24: H3-Story & Unified Persistence Rewrite",
   "active_features": [
-    "HS5"
+    "HS6"
   ],
-  "focus_feature": "HS5",
-  "goal": "Implement HS5 thin H3C_Story shim and port still_prompt_preparation, image_descriptions, and story_check onto dual AI backend.",
-  "done_when": "HS5 tests pass and task review is approved clean.",
-  "last_completed": "HS4 Cast Entity Registry cleanup approved clean on first pass (2464806).",
-  "in_progress": "Dispatching hs5-impl for Task 5 (HS5).",
+  "focus_feature": "HS6",
+  "goal": "Implement HS6 clean agent_api, mcp_adapter, delete retired legacy Python Story/Storage modules, and verify full Phase A suite.",
+  "done_when": "HS6 tests (JS + Python + MCP) pass 100% and task review is approved clean.",
+  "last_completed": "HS5 thin H3C_Story shim & coupled AI helpers approved clean (24dcd37..f125c9e).",
+  "in_progress": "Dispatching hs6-impl for Task 6 (HS6).",
   "next": {
-    "action": "Port coupled AI helpers, shrink H3C_Story to a compat shim, migrate web/h3c_timeline.js & studio off legacy JS storage modules.",
-    "reason": "HS4 is passing; HS5 is the next unfinished feature in Phase 24."
+    "action": "Migrate agent_api/projects.py, regeneration.py, mcp_adapter, delete retired Python modules & legacy tests, verify full JS/Python/MCP suites.",
+    "reason": "HS5 is passing; HS6 completes Phase 24."
   },
   "files": [],
   "repository": {
     "branch": "feat/h3-story-rewrite-magnetic-cut",
-    "head": "2464806cb5c1",
+    "head": "f125c9e750e3",
     "dirty": [],
     "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "python -m unittest discover -s tests/python -t . -p test_story_helpers_ported.py -v",
+    "required": "node tests/run.mjs; uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v; uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/phase-a-docs; git diff --check",
     "last_run": "roadmap.mjs check && roadmap.mjs resume",
     "status": "not_run",
     "detail": "Phase 23 reconciled; Phase 24/25 ledgers linked and validated with 0 errors; no product code edited yet"
