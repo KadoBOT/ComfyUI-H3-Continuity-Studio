@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=fe71da86be82';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=d652a0483f1d';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=fe71da86be82';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=d652a0483f1d';
 export const FPS = 24;
 export const MAX_FRAMES = 362;
 export const GRID = 17;
@@ -868,8 +868,7 @@ function characterBox(state, index, entity, start) {
   for (let at = start; at < index; at++) {
     const box = state.boxes[at];
     if (Array.isArray(box.schedule?.entities) && box.schedule.entities.includes(entity.id)) {
-      const frame = shotMiddle(box.source, entity.id);
-      return {at, frame: frame === null ? Math.max(0, box.frames - 5) : Math.min(Math.max(frame, 0), box.frames - 1)};
+      return {at, frame: Math.max(0, box.frames - 5)};
     }
   }
   return null;
@@ -878,23 +877,6 @@ function characterBox(state, index, entity, start) {
 function placeBox(state, index, entity, start) {
   for (let at = index - 1; at >= start; at--) {
     if (state.boxes[at].schedule?.place === entity.id) return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
-  }
-  return null;
-}
-
-// Shot times count the replay; the source's frame has the box's frames and carried frames.
-function shotMiddle(source, id) {
-  const frame = record(source) ? source.frame : null;
-  const shots = record(source) && record(source.reply) ? source.reply.shots : null;
-  if (!record(frame) || !Array.isArray(shots)) return null;
-  const frames = frame.frames, carried = Object.hasOwn(frame, 'carried') ? frame.carried : 0;
-  const starts = shots.map((shot) => record(shot) ? shot.start_ms : null);
-  if (!Number.isInteger(frames) || !Number.isInteger(carried) || !starts.every(Number.isInteger)) return null;
-  for (let number = shots.length - 1; number >= 0; number--) {
-    if (!Array.isArray(shots[number].subjects) || !shots[number].subjects.includes(id)) continue;
-    const start = Math.max(starts[number], Math.round(carried * 1000 / FPS));
-    const end = number + 1 < shots.length ? starts[number + 1] : Math.round(frames * 1000 / FPS);
-    return Math.floor((start + end) * FPS / 2000) - carried;
   }
   return null;
 }

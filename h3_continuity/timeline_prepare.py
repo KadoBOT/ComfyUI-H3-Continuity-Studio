@@ -13,7 +13,6 @@ import folder_paths
 
 from . import timeline as rules, h3_prompt_ir as ir, h3_prompt_compile as compiler, timed_text
 from . import reference_replacements, timing
-from .story_bible import is_story_source
 from .store import validate_name
 
 REVISION = "timeline-prepare-v3"
@@ -450,9 +449,6 @@ def normalize(line):
         fail("timeline", str(error))
     line["version"], line["prompt"] = 1, parsed.prompt
     for index, (raw, box) in enumerate(zip(line.setdefault("boxes", []), parsed.boxes)):
-        if raw.get("source") is not None and not is_story_source(raw["source"]):
-            fail(f"timeline.boxes.{index}.source",
-                 "source is reserved for what H3's Story wrote for a box; keep your own metadata under another key")
         # The dataclass owns recognized normalization, the dictionary owns opaque consumer fields.
         normalized = dataclasses.asdict(box)
         if not box.flf_refmods:

@@ -1,6 +1,6 @@
 // H3 Story's saved state, applying a Write result to the Timeline, and Undo. Pure: no DOM and no ComfyUI.
-import { FPS, normalize, totalFrames, resolvedAudio } from './h3c_timeline_model.mjs?v=fe71da86be82';
-import { validateTimedText, textClock } from './h3c_timed_text.mjs?v=0b6bd8dae245';
+import { FPS, normalize, totalFrames, resolvedAudio } from './h3c_timeline_model.mjs?v=d652a0483f1d';
+import { validateTimedText, textClock } from './h3c_timed_text.mjs?v=833b1d978813';
 import {pruneWindows} from './h3c_audio_windows.mjs?v=cdefbd77b246';
 
 export const VERSION = 1;

@@ -189,12 +189,7 @@ def sources(body):
                 pin['pixel_stamp'] = pixel_stamp
             choices.append(pin)
         suggested = next((pin for box in preferred for pin in choices if pin['box'] == box), None)
-        from . import story_bible_write
-        document=json.loads(body['timeline'])
-        compiled=story_bible_write.compiled(document['boxes'][index],document.get('bible'),
-                                             [box['id'] for box in document['boxes']],index)
         return {'ok': True, 'choices': choices, 'suggested': suggested,
-                'source_prompt': compiled[0] if compiled else None,
                 'guide_source': _previous_guide(parsed, index, frame,
                     int((body.get('settings') or {}).get('context_frames') or 39))}
     except (ValueError, OSError, TypeError, KeyError) as error:

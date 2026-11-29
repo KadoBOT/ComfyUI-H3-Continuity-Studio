@@ -5,27 +5,27 @@ import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=e453e48952a9';
 import * as tracks from './h3c_tracks.mjs';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=8c113910ee2d';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=5318a51e2a48';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel} from './h3c_prompt_form.mjs?v=3b41811763aa';
-import * as model from './h3c_timeline_model.mjs?v=fe71da86be82';
-import * as videoLayers from './h3c_layers.mjs?v=fe71da86be82';
+import {PromptFormPanel} from './h3c_prompt_form.mjs?v=541a03b0ac3a';
+import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
+import * as videoLayers from './h3c_layers.mjs?v=d652a0483f1d';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=85b37d47b75d';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=fe71da86be82';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=ce1515b1e19e';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=27a9c5334854';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=412640105b4a';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=d652a0483f1d';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=4d8c9c7be4c9';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=2303b200dae2';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=47524a77a52c';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=a44e6a1f8743';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=10ccca0026eb';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=8b454bafdaae';
+import { CastPage } from './h3c_cast.mjs?v=543dcc89eab5';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=15ca840bbf11';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=e094466f59ac';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=526331dd2962';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=9c5984f1d8c4';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=8995ff220814';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=338df642b826';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=201bf0f48645';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=a33117f017f6';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=e8ed6fb3b433';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 
 const STYLE_ID = 'h3ct-style';
@@ -2522,12 +2522,6 @@ export class TimelineEditor {
     const box = this.box();
     const focused = this.castChipsEl.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     const chips = box ? this.cast.chips(box.id) : [];
-    const source = chips.find(chip => chip.dataset.key === 'recompile');
-    if (source) {
-      const details = el('details', 'h3ct-source');
-      details.append(el('summary', null, 'Compile source'), source);
-      chips.splice(chips.indexOf(source), 1, details);
-    }
     // The chips' listeners hold the clip and Cast view they were drawn from; while those are the same, equal markup keeps them.
     const from = [this.state, this.state.bible, this.cast.view, box];
     if (from.every((item, index) => item === this.castChipsFrom?.[index]) && drawsSame(this.castChipsEl, chips)) return;
