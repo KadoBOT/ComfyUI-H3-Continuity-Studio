@@ -672,6 +672,129 @@ class ProjectStoreTest(unittest.TestCase):
         )))
         self.assertEqual(save_resp.status, 400)
 
+    def test_save_and_restore_emit_ws_event_with_client_id(self):
+        import sys
+        import types
+
+        emitted = []
+
+        class FakePromptServer:
+            class _Inst:
+                @staticmethod
+                def send_sync(event, payload, sid=None):
+                    emitted.append((event, payload, sid))
+
+            instance = _Inst()
+
+        fake_server_mod = types.ModuleType("server")
+        fake_server_mod.PromptServer = FakePromptServer
+
+        class FakeRequest:
+            def __init__(self, body=None, match_info=None, query=None):
+                self._body = body
+                self.match_info = match_info or {}
+                self.query = query or {}
+
+            async def json(self):
+                if self._body is None:
+                    raise ValueError("no json")
+                return self._body
+
+        with mock.patch.dict(sys.modules, {"server": fake_server_mod}):
+            # Direct save_current emits h3c-project-updated with client_id
+            tl1 = document([box("a", 22, prompt="First")])
+            save1 = project_store.save_current(
+                "proj-ws",
+                title="WS Film",
+                sequence="seq_ws",
+                timeline=tl1,
+                client_id="tab-alpha",
+            )
+            self.assertEqual(save1["revision"], 1)
+            self.assertTrue(save1.get("disk_sig"))
+            self.assertEqual(len(emitted), 1)
+            self.assertEqual(emitted[0][0], "h3c-project-updated")
+            self.assertEqual(emitted[0][1], {
+                "project_id": "proj-ws",
+                "revision": 1,
+                "sequence": "seq_ws",
+                "client_id": "tab-alpha",
+            })
+
+            # HTTP /save passes client_id through to WS payload
+            tl2 = document([box("a", 22, prompt="Second")])
+            save_resp = asyncio.run(routes.project_save(FakeRequest(
+                body={"title": "WS Film", "sequence": "seq_ws", "timeline": tl2, "client_id": "tab-beta"},
+                match_info={"id": "proj-ws"},
+            )))
+            self.assertEqual(save_resp.status, 200)
+            self.assertEqual(len(emitted), 2)
+            self.assertEqual(emitted[1][1], {
+                "project_id": "proj-ws",
+                "revision": 2,
+                "sequence": "seq_ws",
+                "client_id": "tab-beta",
+            })
+
+            # Checkpoint restore via HTTP emits h3c-project-updated with client_id
+            cp = project_store.save_checkpoint("proj-ws", "Snap 1", timeline=tl1, sequence="seq_ws")
+            rest_resp = asyncio.run(routes.project_checkpoint_restore(FakeRequest(
+                body={"client_id": "tab-gamma"},
+                match_info={"id": "proj-ws", "cid": cp["id"]},
+            )))
+            self.assertEqual(rest_resp.status, 200)
+            self.assertEqual(len(emitted), 3)
+            self.assertEqual(emitted[2][0], "h3c-project-updated")
+            self.assertEqual(emitted[2][1], {
+                "project_id": "proj-ws",
+                "revision": 3,
+                "sequence": "seq_ws",
+                "client_id": "tab-gamma",
+            })
+
+    def test_meta_endpoint_detects_direct_disk_edit_without_revision_bump(self):
+        class FakeRequest:
+            def __init__(self, match_info=None, query=None):
+                self.match_info = match_info or {}
+                self.query = query or {}
+
+        tl = document([box("a", 22, prompt="Original on disk")])
+        saved = project_store.save_current("proj-disk", title="Disk Film", sequence="seq_disk", timeline=tl)
+        self.assertEqual(saved["revision"], 1)
+
+        meta_resp1 = asyncio.run(routes.project_load(FakeRequest(
+            match_info={"id": "proj-disk"},
+            query={"meta": "1"},
+        )))
+        self.assertEqual(meta_resp1.status, 200)
+        meta1 = json.loads(meta_resp1.text)
+        self.assertTrue(meta1["ok"])
+        self.assertEqual(meta1["project_id"], "proj-disk")
+        self.assertEqual(meta1["revision"], 1)
+        self.assertEqual(meta1["sequence"], "seq_disk")
+        self.assertNotIn("timeline", meta1)
+        self.assertEqual(meta1["disk_sig"], saved["disk_sig"])
+
+        # Simulate external direct edit to current.json on disk WITHOUT bumping revision!
+        current_file = Path(project_store.projects_root()) / "proj-disk" / "current.json"
+        raw = json.loads(current_file.read_text(encoding="utf-8"))
+        raw["timeline"]["boxes"][0]["prompt"] = "Edited directly!"
+        current_file.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+
+        meta_resp2 = asyncio.run(routes.project_load(FakeRequest(
+            match_info={"id": "proj-disk"},
+            query={"meta": "1"},
+        )))
+        self.assertEqual(meta_resp2.status, 200)
+        meta2 = json.loads(meta_resp2.text)
+        self.assertEqual(meta2["revision"], 1, "revision was not bumped by external editor")
+        self.assertNotEqual(meta2["disk_sig"], meta1["disk_sig"], "disk_sig must change on direct disk edit")
+
+        # load_current also returns the updated disk_sig
+        loaded = project_store.load_current("proj-disk")
+        self.assertEqual(loaded["disk_sig"], meta2["disk_sig"])
+        self.assertEqual(loaded["timeline"]["boxes"][0]["prompt"], "Edited directly!")
+
 
 if __name__ == "__main__":
     unittest.main()

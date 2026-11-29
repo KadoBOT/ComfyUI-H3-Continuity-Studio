@@ -215,8 +215,55 @@ def _unique_sequence_name(base: str, suffix_word: str = "copy") -> str:
     return store.validate_name(candidate)
 
 
-def save_current(project_id, *, title, sequence, timeline, story_settings=None, expected_revision=None) -> dict:
-    """Atomically overwrite h3c_projects/<project_id>/current.json; returns {id, revision, updated, conflict?}."""
+def _disk_sig(path: str) -> str:
+    """Return a short content fingerprint for `path`, or '' if absent."""
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()[:16]
+    except FileNotFoundError:
+        return ""
+
+
+def _read_current_with_sig(path: str) -> tuple[dict | None, str]:
+    """Read a JSON object and compute its short content fingerprint in one pass."""
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    except FileNotFoundError:
+        return None, ""
+    data = json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(data, dict):
+        return None, ""
+    return data, hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _notify_project_updated(project_id: str, *, revision: int, sequence: str, client_id: str = "") -> None:
+    """Broadcast project updates over ComfyUI's WebSocket so open tabs can live-sync."""
+    import sys
+    instance = getattr(getattr(sys.modules.get("server"), "PromptServer", None), "instance", None)
+    if instance is not None:
+        try:
+            instance.send_sync("h3c-project-updated", {
+                "project_id": project_id,
+                "revision": revision,
+                "sequence": sequence,
+                "client_id": str(client_id or ""),
+            })
+        except Exception:
+            pass
+
+
+def save_current(
+    project_id,
+    *,
+    title,
+    sequence,
+    timeline,
+    story_settings=None,
+    expected_revision=None,
+    client_id: str = "",
+) -> dict:
+    """Atomically overwrite h3c_projects/<project_id>/current.json; returns {id, revision, updated, disk_sig, conflict?}."""
     pid = _validate_id(project_id, "project_id")
     seq = _validate_sequence(sequence)
     provided_title = _normalize_title(title) if title is not None else None
@@ -225,16 +272,20 @@ def save_current(project_id, *, title, sequence, timeline, story_settings=None, 
         raise ValueError("story_settings must be a JSON object.")
     if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
         raise ValueError("expected_revision must be a non-negative integer.")
+    clean_client_id = str(client_id or "")
 
     with LOCK:
         target = _current_path(pid)
-        existing = read_json(target)
+        existing, existing_sig = _read_current_with_sig(target)
         current_rev = existing.get("revision", 0) if isinstance(existing, dict) else 0
         if expected_revision is not None and current_rev != expected_revision:
+            if isinstance(existing, dict) and existing_sig:
+                existing["disk_sig"] = existing_sig
             return {
                 "id": pid,
                 "revision": current_rev,
                 "updated": existing.get("updated", 0) if isinstance(existing, dict) else 0,
+                "disk_sig": existing_sig,
                 "conflict": True,
                 "project": existing,
             }
@@ -258,15 +309,38 @@ def save_current(project_id, *, title, sequence, timeline, story_settings=None, 
             "story_settings": settings,
         }
         write_json(target, record)
-        return {"id": pid, "revision": revision, "updated": updated}
+        disk_sig = _disk_sig(target)
+
+    _notify_project_updated(pid, revision=revision, sequence=seq, client_id=clean_client_id)
+    return {"id": pid, "revision": revision, "updated": updated, "disk_sig": disk_sig}
 
 
 def load_current(project_id) -> dict | None:
-    """Load h3c_projects/<project_id>/current.json, or None if not found."""
+    """Load h3c_projects/<project_id>/current.json with disk_sig, or None if not found."""
     pid = _validate_id(project_id, "project_id")
     with LOCK:
-        data = read_json(_current_path(pid))
-        return data if isinstance(data, dict) else None
+        data, sig = _read_current_with_sig(_current_path(pid))
+        if data is None:
+            return None
+        data["disk_sig"] = sig
+        return data
+
+
+def load_current_meta(project_id) -> dict | None:
+    """Load lightweight metadata + disk_sig for h3c_projects/<project_id>/current.json, or None."""
+    pid = _validate_id(project_id, "project_id")
+    with LOCK:
+        data, sig = _read_current_with_sig(_current_path(pid))
+        if data is None:
+            return None
+        return {
+            "ok": True,
+            "project_id": data.get("id") or pid,
+            "revision": data.get("revision", 0),
+            "sequence": data.get("sequence") or "",
+            "updated": data.get("updated", 0),
+            "disk_sig": sig,
+        }
 
 
 def load_workflow_snapshot(project_id) -> dict | None:
@@ -409,7 +483,7 @@ def list_checkpoints(project_id) -> list[dict]:
         return sorted(items, key=lambda item: (item.get("created", ""), item.get("id", "")), reverse=True)
 
 
-def restore_checkpoint(project_id, checkpoint_id) -> dict:
+def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dict:
     """Restore a lightweight checkpoint atomically after auto-saving a 'Before restore' safety checkpoint."""
     pid = _validate_id(project_id, "project_id")
     cid = _validate_id(checkpoint_id, "checkpoint_id")
@@ -582,6 +656,7 @@ def restore_checkpoint(project_id, checkpoint_id) -> dict:
             sequence=seq,
             timeline=cp.get("timeline") or {},
             story_settings=story_settings,
+            client_id=client_id,
         )
         updated_project = load_current(pid)
         return {

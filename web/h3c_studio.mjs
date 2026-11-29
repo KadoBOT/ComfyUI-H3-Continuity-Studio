@@ -1020,6 +1020,9 @@ export class Studio {
     } else if (/\b(?:error|failed|not saved|could not|unable|cannot)\b/i.test(raw)) {
       label = 'Save error · Checkpoints ▾';
       state = 'error';
+    } else if (/\bsynced\b/i.test(raw)) {
+      label = 'Synced · Checkpoints ▾';
+      state = 'saved';
     } else if (!autosaveOn || /autosave off/i.test(raw)) {
       label = 'Autosave off · Checkpoints ▾';
       state = 'off';
@@ -1299,6 +1302,29 @@ export class Studio {
     this.refresh();
   }
 
+  onExternalProjectSynced(note = 'Synced external update', checkpoints = null) {
+    const host = this.host;
+    if (!host || this.root.hidden) return;
+    this.hideConflictBanner();
+    const editor = host.editor;
+    this._appliedVisualStyle = readBibleStyle(editor?.state?.bible);
+    this.visualStyleCombo?.setValue(this._appliedVisualStyle);
+    const activeBoxId = editor?.box?.()?.id ?? null;
+    if (this.inspectorTarget?.kind === 'clip') {
+      this.inspectorTarget = {kind: 'clip', box: activeBoxId};
+    } else if (this.inspectorTarget?.kind === 'join' && !editor?.state?.boxes?.some((b) => b.id === this.inspectorTarget.box)) {
+      this.inspectorTarget = {kind: 'clip', box: activeBoxId};
+    }
+    if (note) setText(this.projectActionNote, note);
+    this.syncSaveStatus(note || undefined);
+    this.refreshNativeStory({checkpoints: false});
+    if (this.activeDrawer === 'media') this.refreshMediaDrawer();
+    if (this.activeDrawer === 'audio') this.refreshAudioDrawer();
+    if (this.activeDrawer === 'text') this.refreshTextDrawer();
+    this.refreshCheckpoints(checkpoints);
+    this.refresh();
+  }
+
   async _saveCheckpointPrompt() {
     const host = this.host;
     if (!host?.projectStore) return;
@@ -1409,7 +1435,7 @@ export class Studio {
     await this.refreshCheckpoints();
   }
 
-  async refreshCheckpoints() {
+  async refreshCheckpoints(preloaded = null) {
     const host = this.host;
     const reqId = (this._checkpointsReq = (this._checkpointsReq ?? 0) + 1);
     const expectedPid = host?.projectStore?.projectId ?? null;
@@ -1418,9 +1444,10 @@ export class Studio {
       return;
     }
     try {
-      const data = await host.projectStore.loadProject();
+      const list = Array.isArray(preloaded)
+        ? preloaded
+        : ((await host.projectStore.loadProject())?.checkpoints ?? []);
       if (host !== this.host || reqId !== this._checkpointsReq || (host.projectStore?.projectId ?? null) !== expectedPid) return;
-      const list = data?.checkpoints ?? [];
       this.checkpointList.replaceChildren();
       if (!list.length) {
         this.checkpointList.append(el('p', 'h3cx-note', 'No checkpoints saved yet.'));

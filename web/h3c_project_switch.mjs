@@ -61,7 +61,7 @@ export function bindProjectState(host, {id, sequence, revision = 0, timeline, re
   host.node.properties.h3c_project_revision = revision;
   const nameWidget = findWidget?.(host.node, 'name');
   if (sequence && nameWidget) nameWidget.value = sequence;
-  host.projectStore.bind(id, revision);
+  host.projectStore.bind(id, revision, record?.disk_sig);
   if (record) host.projectStore.lastLoaded = record;
   const text = typeof timeline === 'string'
     ? timeline
@@ -150,6 +150,7 @@ export async function createTimelineProject(host, title = '', opts = {}) {
     };
     const prevPid = host.projectStore.projectId;
     const prevRev = host.projectStore.revision;
+    const prevDiskSig = host.projectStore.diskSig;
     const prevLastLoaded = host.projectStore.lastLoaded;
     const prevStatusText = host.saved?.statusText?.() ?? (prevLastLoaded ? 'Saved' : '');
     host.projectStore.bind(newPid, 0);
@@ -158,7 +159,7 @@ export async function createTimelineProject(host, title = '', opts = {}) {
       res = await host.projectStore.saveNow({title: projectTitle, sequence, timeline});
       if (res?.conflict) throw new Error('Could not create story due to a revision conflict.');
     } catch (error) {
-      host.projectStore.bind(prevPid, prevRev);
+      host.projectStore.bind(prevPid, prevRev, prevDiskSig);
       host.projectStore.lastLoaded = prevLastLoaded;
       host._projectStatus?.(prevStatusText);
       throw error;
@@ -172,6 +173,7 @@ export async function createTimelineProject(host, title = '', opts = {}) {
       sequence,
       revision: rev,
       updated: res?.updated ?? Date.now() / 1000,
+      ...(res?.disk_sig ? {disk_sig: res.disk_sig} : {}),
       timeline,
       story_settings: {},
     };
@@ -180,4 +182,119 @@ export async function createTimelineProject(host, title = '', opts = {}) {
   } finally {
     host.projectLoading = false;
   }
+}
+
+export function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+}
+
+export function sameExternalProjectState(host, project) {
+  if (!project || typeof project !== 'object') return false;
+  const currentSeq = String(host.sequenceName?.() ?? '').trim();
+  const nextSeq = String(project.sequence ?? '').trim();
+  if (nextSeq && currentSeq && nextSeq !== currentSeq) return false;
+  let curTimeline = null;
+  try {
+    const raw = host.widget?.value ?? host.editor?.host?.read?.() ?? '{}';
+    curTimeline = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw;
+  } catch {
+    return false;
+  }
+  const nextTimeline = project.timeline && typeof project.timeline === 'object' ? project.timeline : null;
+  if (!nextTimeline) return false;
+  return canonicalJson(curTimeline) === canonicalJson(nextTimeline);
+}
+
+export function shouldSyncProjectEvent(detail, store) {
+  if (!detail || !store?.projectId) return false;
+  if (detail.project_id !== store.projectId) return false;
+  if (detail.client_id && detail.client_id === store.clientId) return false;
+  return true;
+}
+
+export async function syncExternalProjectUpdate(host, {
+  forceLoad = false,
+  isDirty = () => false,
+  hasConflict = () => false,
+  conflictProject = () => null,
+  onApplied = null,
+  onConflict = null,
+  onUnchanged = null,
+} = {}) {
+  if (!host || host.removed || host.project || host.projectLoading || host.storyJob) {
+    return {status: 'skipped'};
+  }
+  const store = host.projectStore;
+  const pid = store?.projectId;
+  if (!pid) return {status: 'skipped'};
+  const gen = store._bindGen;
+  const stillBound = () => !host.removed && !host.project && store.projectId === pid && store._bindGen === gen;
+
+  if (!forceLoad) {
+    let check;
+    try {
+      check = await store.checkExternalUpdate(pid);
+    } catch {
+      return {status: 'error'};
+    }
+    if (!stillBound()) return {status: 'stale'};
+    if (!check?.changed) return {status: 'current', meta: check?.meta ?? null};
+    const activeConflict = hasConflict() ? conflictProject() : null;
+    if (
+      activeConflict
+      && check.meta
+      && check.meta.revision === activeConflict.revision
+      && (!check.meta.disk_sig || check.meta.disk_sig === activeConflict.disk_sig)
+    ) {
+      return {status: 'current', meta: check.meta};
+    }
+  }
+
+  let loaded;
+  try {
+    loaded = await store.loadProject(pid, {bind: false});
+  } catch {
+    return {status: 'error'};
+  }
+  if (!stillBound()) return {status: 'stale'};
+  const project = loaded?.project ?? null;
+  if (!project || typeof project !== 'object') return {status: 'missing'};
+
+  if (sameExternalProjectState(host, project)) {
+    if (typeof project.revision === 'number') {
+      host.node ??= {};
+      host.node.properties ??= {};
+      host.node.properties.h3c_project_revision = project.revision;
+    }
+    store.bind(pid, project.revision, project.disk_sig);
+    store.lastLoaded = project;
+    onUnchanged?.(project);
+    return {status: 'unchanged', project};
+  }
+
+  const locallyDirty = Boolean(
+    isDirty()
+    || host.editor?.hasPendingTyping
+    || host.editor?.typingTimer != null
+    || store._pendingPayload
+    || store._inFlightSave
+    || store._queuedPayload,
+  );
+  if (locallyDirty || hasConflict()) {
+    onConflict?.(project);
+    return {status: 'conflict', project};
+  }
+
+  store.bind(pid, project.revision, project.disk_sig);
+  store.lastLoaded = project;
+  onApplied?.(project);
+  host.applyLoadedProject?.(project, {
+    preserveSelection: true,
+    note: 'Synced external update',
+    checkpoints: Array.isArray(loaded?.checkpoints) ? loaded.checkpoints : null,
+  });
+  return {status: 'applied', project};
 }

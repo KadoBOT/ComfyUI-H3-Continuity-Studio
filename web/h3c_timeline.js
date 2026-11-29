@@ -5,16 +5,16 @@ import { freshProject } from './h3c_new_project.mjs?v=96adbc29f06d';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=e2ad793333f0';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=b2d48c981db2';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject } from './h3c_project_switch.mjs?v=c25a897860c6';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf59b061cf58';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate } from './h3c_project_switch.mjs?v=7ec49429b5ed';
 import { StoryClient } from './h3c_story_client.mjs?v=e1b2cd0a5ff3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=0eba3b621bba';
+import { studio } from './h3c_studio.mjs?v=3776423bb528';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a62915614ca';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=f90b7f656e73';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=31ac2839d263';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=a18bca991459';
 import { pictureRefs } from './h3c_pictures.mjs?v=15ca840bbf11';
@@ -31,6 +31,8 @@ const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
 const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
 const AUTOSAVE_OFF = 'Autosave off';
 const AUTOSAVE_IDLE_MS = 1200;
+const EXTERNAL_POLL_MS = 4000;
+const SYNC_NOTE_MS = 4000;
 
 function autosaveEnabled(comfyApp) {
   const settings = comfyApp?.ui?.settings;
@@ -478,43 +480,116 @@ export class TimelineHost {
     this._projectStatus = (status) => { updateLabel(status); };
 
     let mismatchProject = null;
+    let conflictMode = 'workflow';
     let loadToken = 0;
     let dirty = false;
+    let pollTimer = null;
+    let syncNoteTimer = null;
+    let syncInFlight = null;
+    let syncQueued = false;
+    let syncQueuedForce = false;
+
+    const conflictCopy = (mode = conflictMode) => (mode === 'external'
+      ? {
+          message: 'Story changed externally',
+          keepLabel: 'Keep external changes',
+          loadLabel: 'Keep my local edits',
+        }
+      : {
+          message: 'Saved draft differs from workflow',
+          keepLabel: 'Keep saved draft',
+          loadLabel: 'Load from workflow',
+        });
+
+    const isMidSave = () => Boolean(
+      this.projectStore._pendingPayload
+      || this.projectStore._inFlightSave
+      || this.projectStore._queuedPayload,
+    );
+
+    const isLocallyDirty = () => Boolean(
+      dirty
+      || this.editor?.hasPendingTyping
+      || this.editor?.typingTimer != null
+      || isMidSave(),
+    );
+
+    const setStatusLabel = (status) => {
+      clearTimeout(syncNoteTimer);
+      syncNoteTimer = null;
+      updateLabel(status);
+    };
+
+    const showSyncedNote = () => {
+      clearTimeout(syncNoteTimer);
+      updateLabel('Synced external update');
+      syncNoteTimer = setTimeout(() => {
+        syncNoteTimer = null;
+        if (this.removed || mismatchProject || isLocallyDirty()) return;
+        if (label.textContent === 'Synced external update') {
+          updateLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
+        }
+      }, SYNC_NOTE_MS);
+    };
+
     const keepBtn = document.createElement('button');
     keepBtn.type = 'button';
     keepBtn.textContent = 'Keep saved draft';
     keepBtn.onclick = () => {
       if (!mismatchProject) return;
-      this.applyLoadedProject(mismatchProject);
+      const accepted = mismatchProject;
+      this.editor?.cancelPendingTyping?.();
+      this.projectStore.cancelPendingSaves?.();
       mismatchProject = null;
       dirty = false;
       choices.hidden = true;
-      updateLabel('Saved');
+      this.applyLoadedProject(accepted, {preserveSelection: true});
+      const shown = studio();
+      if (shown.host === this) shown.hideConflictBanner();
+      setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
     };
     const loadBtn = document.createElement('button');
     loadBtn.type = 'button';
     loadBtn.textContent = 'Load from workflow';
     loadBtn.onclick = () => {
+      this.editor?.cancelPendingTyping?.();
       mismatchProject = null;
       choices.hidden = true;
+      const shown = studio();
+      if (shown.host === this) shown.hideConflictBanner();
       this.projectStore.saveNow({ ...this.projectPayload(), force: true }).then((res) => {
         if (typeof res?.revision === 'number') {
           this.node.properties ??= {};
           this.node.properties.h3c_project_revision = res.revision;
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
-      }).catch((err) => updateLabel(err.message));
+      }).catch((err) => setStatusLabel(err.message));
     };
     choices.append(keepBtn, loadBtn);
 
     const notifyStudioConflict = () => {
       const shown = studio();
       if (shown.host === this && !shown.root.hidden && mismatchProject) {
+        const copy = conflictCopy();
         shown.showConflictBanner({
+          message: copy.message,
+          keepLabel: copy.keepLabel,
+          loadLabel: copy.loadLabel,
           onKeepSaved: () => keepBtn.onclick(),
           onLoadWorkflow: () => loadBtn.onclick(),
         });
       }
+    };
+
+    const showConflict = (project, mode = 'workflow') => {
+      mismatchProject = project;
+      conflictMode = mode;
+      const copy = conflictCopy(mode);
+      keepBtn.textContent = copy.keepLabel;
+      loadBtn.textContent = copy.loadLabel;
+      setStatusLabel(copy.message);
+      choices.hidden = false;
+      notifyStudioConflict();
     };
 
     const loadCurrent = () => {
@@ -522,6 +597,7 @@ export class TimelineHost {
       const pid = this.ensureProjectId();
       const canvasRev = this.node.properties?.h3c_project_revision ?? null;
       mismatchProject = null;
+      conflictMode = 'workflow';
       dirty = false;
       choices.hidden = true;
       this.projectStore.bind(pid, typeof canvasRev === 'number' ? canvasRev : undefined);
@@ -532,26 +608,106 @@ export class TimelineHost {
           const revNow = this.node.properties?.h3c_project_revision ?? null;
           const check = this.projectStore.checkMismatch(this.widget.value, revNow, loaded?.project);
           if (check.mismatch && loaded?.project) {
-            mismatchProject = loaded.project;
-            updateLabel('Saved draft differs from workflow');
-            choices.hidden = false;
-            notifyStudioConflict();
+            const diskStrictlyNewer = typeof revNow === 'number'
+              && typeof loaded.project.revision === 'number'
+              && loaded.project.revision > revNow;
+            if (diskStrictlyNewer && !isLocallyDirty()) {
+              this.applyLoadedProject(loaded.project, {preserveSelection: true, note: 'Synced external update'});
+              showSyncedNote();
+            } else {
+              showConflict(loaded.project, 'workflow');
+            }
           } else {
             if (typeof loaded?.project?.revision === 'number') {
               this.node.properties ??= {};
               this.node.properties.h3c_project_revision = loaded.project.revision;
             }
-            updateLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
+            setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
           }
         } catch {
           if (this.removed || token !== loadToken) return;
           // First time this project_id is opened: not yet persisted on disk.
-          updateLabel(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
+          setStatusLabel(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
         }
       })();
     };
 
+    const runExternalSync = async ({forceLoad = false} = {}) => {
+      if (this.removed || this.project || this.projectLoading) return {status: 'skipped'};
+      await ready;
+      if (this.removed || this.project || this.projectLoading) return {status: 'skipped'};
+      return syncExternalProjectUpdate(this, {
+        forceLoad,
+        isDirty: () => isLocallyDirty(),
+        hasConflict: () => Boolean(mismatchProject),
+        conflictProject: () => mismatchProject,
+        onApplied: () => {
+          dirty = false;
+          mismatchProject = null;
+          choices.hidden = true;
+          showSyncedNote();
+        },
+        onUnchanged: () => {
+          if (mismatchProject) {
+            mismatchProject = null;
+            choices.hidden = true;
+            const shown = studio();
+            if (shown.host === this) shown.hideConflictBanner();
+            setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
+          }
+        },
+        onConflict: (project) => {
+          showConflict(project, 'external');
+        },
+      });
+    };
+
+    const syncExternalUpdate = ({forceLoad = false} = {}) => {
+      if (this.removed || this.project) return Promise.resolve({status: 'skipped'});
+      if (syncInFlight) {
+        syncQueued = true;
+        syncQueuedForce = syncQueuedForce || forceLoad;
+        return syncInFlight;
+      }
+      const run = (async () => {
+        try {
+          return await runExternalSync({forceLoad});
+        } finally {
+          syncInFlight = null;
+          if (syncQueued && !this.removed && !this.project) {
+            const nextForce = syncQueuedForce;
+            syncQueued = false;
+            syncQueuedForce = false;
+            syncExternalUpdate({forceLoad: nextForce}).catch(() => {});
+          }
+        }
+      })();
+      syncInFlight = run;
+      return run;
+    };
+
+    const clearPoll = () => {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const schedulePoll = () => {
+      clearPoll();
+      if (this.removed || this.project || document.hidden) return;
+      pollTimer = setTimeout(async () => {
+        pollTimer = null;
+        if (this.removed || this.project || document.hidden) return;
+        if (!isMidSave() && !this.projectLoading) {
+          await syncExternalUpdate({forceLoad: false}).catch(() => {});
+        }
+        schedulePoll();
+      }, EXTERNAL_POLL_MS);
+    };
+
     let ready = loadCurrent();
+    schedulePoll();
 
     const saveNow = async ({throwOnConflict = false} = {}) => {
       if (this.removed) return;
@@ -567,10 +723,7 @@ export class TimelineHost {
       }
       const res = await this.projectStore.saveNow(this.projectPayload());
       if (res?.conflict && res.project) {
-        mismatchProject = res.project;
-        updateLabel('Saved draft differs from workflow');
-        choices.hidden = false;
-        notifyStudioConflict();
+        showConflict(res.project, 'external');
         if (throwOnConflict) throw new Error('Resolve the saved draft conflict before switching stories.');
       } else if (typeof res?.revision === 'number') {
         this.node.properties ??= {};
@@ -583,37 +736,53 @@ export class TimelineHost {
       if (!this.isAutosaveEnabled() || this.removed || mismatchProject) return;
       if (this.projectStore._pendingPayload) saveNow().catch(() => {});
     };
+    const onProjectUpdated = (event) => {
+      if (this.removed || this.project) return;
+      if (!shouldSyncProjectEvent(event?.detail, this.projectStore)) return;
+      syncExternalUpdate({forceLoad: true}).catch(() => {});
+    };
+    const onWindowFocus = () => {
+      if (this.removed || this.project || document.hidden) return;
+      syncExternalUpdate({forceLoad: false}).catch(() => {});
+      schedulePoll();
+    };
+    const onVisibilityChange = () => {
+      if (this.removed || this.project) return;
+      if (document.hidden) {
+        clearPoll();
+      } else {
+        syncExternalUpdate({forceLoad: false}).catch(() => {});
+        schedulePoll();
+      }
+    };
     document.addEventListener('focusout', onBlur, true);
+    api.addEventListener('h3c-project-updated', onProjectUpdated);
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     const handle = {
       bar,
       get ready() { return ready; },
       get hasConflict() { return Boolean(mismatchProject); },
-      get isDirty() {
-        return Boolean(
-          dirty
-          || this.projectStore._pendingPayload
-          || this.projectStore._inFlightSave
-          || this.projectStore._queuedPayload,
-        );
-      },
+      get isDirty() { return isLocallyDirty(); },
       statusText: () => label.textContent,
       syncConflictBanner: () => notifyStudioConflict(),
+      syncExternalUpdate: (opts) => syncExternalUpdate(opts),
       onAutosaveChanged: (enabled) => {
         if (mismatchProject) return;
         if (!enabled) {
-          updateLabel(AUTOSAVE_OFF);
+          setStatusLabel(AUTOSAVE_OFF);
         } else if (handle.isDirty) {
           handle.changed();
         } else {
-          updateLabel('Saved');
+          setStatusLabel('Saved');
         }
       },
       clearConflict: () => {
         mismatchProject = null;
         dirty = false;
         choices.hidden = true;
-        updateLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
+        setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
         const shown = studio();
         if (shown.host === this) shown.hideConflictBanner();
       },
@@ -624,7 +793,7 @@ export class TimelineHost {
       changed: () => {
         if (this.removed) return;
         dirty = true;
-        if (!this.isAutosaveEnabled()) { updateLabel(AUTOSAVE_OFF); return; }
+        if (!this.isAutosaveEnabled()) { setStatusLabel(AUTOSAVE_OFF); return; }
         if (mismatchProject) return;
         const pidNow = this.ensureProjectId();
         if (this.projectStore.projectId !== pidNow) {
@@ -633,10 +802,7 @@ export class TimelineHost {
         }
         this.projectStore.scheduleSave(this.projectPayload()).then((res) => {
           if (res?.conflict && res.project) {
-            mismatchProject = res.project;
-            updateLabel('Saved draft differs from workflow');
-            choices.hidden = false;
-            notifyStudioConflict();
+            showConflict(res.project, 'external');
           } else if (typeof res?.revision === 'number') {
             this.node.properties ??= {};
             this.node.properties.h3c_project_revision = res.revision;
@@ -652,20 +818,21 @@ export class TimelineHost {
           if (throwOnConflict) throw new Error('Resolve the saved draft conflict before switching stories.');
           return;
         }
-        if (
-          ifDirty
-          && !dirty
-          && !this.projectStore._pendingPayload
-          && !this.projectStore._inFlightSave
-          && !this.projectStore._queuedPayload
-        ) {
+        if (ifDirty && !isLocallyDirty()) {
           return;
         }
         await saveNow({throwOnConflict});
       },
       destroy: () => {
         loadToken += 1;
+        clearPoll();
+        clearTimeout(syncNoteTimer);
+        syncNoteTimer = null;
+        syncQueued = false;
         document.removeEventListener('focusout', onBlur, true);
+        api.removeEventListener('h3c-project-updated', onProjectUpdated);
+        window.removeEventListener('focus', onWindowFocus);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
         bar.remove();
       },
     };
@@ -695,13 +862,15 @@ export class TimelineHost {
     return createTimelineProject(this, title, this._projectSwitchOptions());
   }
 
-  applyLoadedProject(project) {
+  applyLoadedProject(project, {preserveSelection = false, note = null, checkpoints = null} = {}) {
     if (!project || typeof project !== 'object') return;
+    const prevSelectedId = preserveSelection ? (this.editor?.box?.()?.id ?? null) : null;
     if (project.id) {
       if (this.projectIdWidget) this.projectIdWidget.value = project.id;
       this.node.properties ??= {};
       this.node.properties.h3c_project_id = project.id;
-      this.projectStore.bind(project.id, project.revision);
+      this.projectStore.bind(project.id, project.revision, project.disk_sig);
+      this.projectStore.lastLoaded = project;
     }
     if (typeof project.revision === 'number') {
       this.node.properties ??= {};
@@ -718,11 +887,22 @@ export class TimelineHost {
       this.editor.takes.list = null;
       this.editor.takes.asked = null;
     }
+    if (prevSelectedId && this.editor) {
+      const boxes = Array.isArray(project.timeline?.boxes) ? project.timeline.boxes : [];
+      const nextIdx = boxes.findIndex((b) => b?.id === prevSelectedId);
+      if (nextIdx >= 0) this.editor.selected = nextIdx;
+    }
     this.editor.load();
     this.schedule(0);
     this.node.setDirtyCanvas?.(true, true);
     const shown = studio();
-    if (shown.host === this) shown.onProjectSwitched?.();
+    if (shown.host === this) {
+      if (preserveSelection && typeof shown.onExternalProjectSynced === 'function') {
+        shown.onExternalProjectSynced(note, checkpoints);
+      } else {
+        shown.onProjectSwitched?.();
+      }
+    }
   }
 
   migrateLegacyStoryOnce() {
@@ -1000,6 +1180,7 @@ export class TimelineHost {
     shown.cover ??= coverCanvas;
     shown.open(this, page, options);
     this.saved?.syncConflictBanner?.();
+    if (!this.project) this.saved?.syncExternalUpdate?.({forceLoad: false}).catch?.(() => {});
     this.editor.frameImages.refreshControls();
   }
 

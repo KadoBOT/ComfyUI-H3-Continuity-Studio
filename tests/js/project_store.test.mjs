@@ -267,3 +267,78 @@ test('test_switching_project_during_inflight_save_or_restore_does_not_clobber_ne
   assert.equal(client.revision, 20);
   assert.equal(client.lastLoaded, null);
 });
+
+test('test_client_id_and_poll_meta_detect_revision_or_disk_sig_change', async () => {
+  let metaState = {ok: true, project_id: 'proj-sync', revision: 2, sequence: 's1', updated: 200, disk_sig: 'sig_v2'};
+  const {fetchImpl, calls} = mockFetch(({url, method}) => {
+    if (method === 'GET' && url === '/h3c/projects/proj-sync') {
+      return {
+        status: 200,
+        data: {
+          project: {id: 'proj-sync', revision: 2, sequence: 's1', disk_sig: 'sig_v2', timeline: {boxes: [{id: 'a'}]}},
+          checkpoints: [],
+        },
+      };
+    }
+    if (method === 'GET' && url === '/h3c/projects/proj-sync?meta=1') {
+      return {status: 200, data: metaState};
+    }
+    if (method === 'POST' && url === '/h3c/projects/proj-sync/save') {
+      metaState = {...metaState, revision: 3, disk_sig: 'sig_v3'};
+      return {status: 200, data: {id: 'proj-sync', revision: 3, updated: 300, disk_sig: 'sig_v3'}};
+    }
+    if (method === 'POST' && url === '/h3c/projects/proj-sync/checkpoints/cp1/restore') {
+      metaState = {...metaState, revision: 4, disk_sig: 'sig_v4'};
+      return {
+        status: 200,
+        data: {
+          project: {id: 'proj-sync', revision: 4, sequence: 's1', disk_sig: 'sig_v4', timeline: {boxes: []}},
+          checkpoints: [],
+        },
+      };
+    }
+    return {status: 404, data: {error: 'not found'}};
+  });
+
+  const client = new ProjectStoreClient({fetchImpl, clientId: 'tab-unique-1'});
+  assert.equal(client.clientId, 'tab-unique-1');
+  client.bind('proj-sync');
+  await client.loadProject('proj-sync');
+  assert.equal(client.revision, 2);
+  assert.equal(client.diskSig, 'sig_v2');
+
+  // Unchanged meta returns changed=false without triggering full load
+  const c1 = await client.checkExternalUpdate();
+  assert.equal(c1.changed, false);
+  assert.equal(calls.filter(c => c.url === '/h3c/projects/proj-sync').length, 1);
+
+  // Direct disk edit: same revision=2, new disk_sig -> changed=true!
+  metaState = {...metaState, disk_sig: 'sig_disk_edit'};
+  const c2 = await client.checkExternalUpdate();
+  assert.equal(c2.changed, true);
+  assert.equal(c2.revChanged, false);
+  assert.equal(c2.sigChanged, true);
+
+  // saveNow sends client_id and updates diskSig
+  await client.saveNow({title: 'T', sequence: 's1', timeline: {boxes: []}});
+  const saveCall = calls.find(c => c.url === '/h3c/projects/proj-sync/save');
+  assert.equal(saveCall.body.client_id, 'tab-unique-1');
+  assert.equal(client.revision, 3);
+  assert.equal(client.diskSig, 'sig_v3');
+
+  // After our own save, meta matches -> changed=false
+  const c3 = await client.checkExternalUpdate();
+  assert.equal(c3.changed, false);
+
+  // restoreCheckpoint sends client_id and updates diskSig
+  await client.restoreCheckpoint('cp1');
+  const restoreCall = calls.find(c => c.url === '/h3c/projects/proj-sync/checkpoints/cp1/restore');
+  assert.equal(restoreCall.body.client_id, 'tab-unique-1');
+  assert.equal(client.revision, 4);
+  assert.equal(client.diskSig, 'sig_v4');
+
+  // loadProject({bind: false}) does not overwrite stored revision/diskSig
+  await client.loadProject('proj-sync', {bind: false});
+  assert.equal(client.revision, 4);
+  assert.equal(client.diskSig, 'sig_v4');
+});

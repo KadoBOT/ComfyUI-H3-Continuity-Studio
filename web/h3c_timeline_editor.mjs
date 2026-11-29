@@ -1330,6 +1330,17 @@ export class TimelineEditor {
     if (this.typingTimer != null) this.commit(false);
   }
 
+  get hasPendingTyping() {
+    return this.typingTimer != null || Boolean(this.promptForm?.hasDrafts?.());
+  }
+
+  cancelPendingTyping() {
+    if (this.typingTimer != null) {
+      clearTimeout(this.typingTimer);
+      this.typingTimer = null;
+    }
+  }
+
   writeState(typing = false) {
     this.adoptEndpoints();
     model.normalize(this.state, this.host.context());

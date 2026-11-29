@@ -390,6 +390,12 @@ async def projects_list(request):
 async def project_load(request):
     try:
         pid = request.match_info["id"]
+        query = getattr(request, "query", None) or {}
+        if str(query.get("meta", "")).lower() in ("1", "true", "yes"):
+            meta = await asyncio.to_thread(project_store.load_current_meta, pid)
+            if meta is None:
+                return web.json_response({"error": f"Project {pid!r} not found."}, status=404)
+            return web.json_response(meta)
         project = await asyncio.to_thread(project_store.load_current, pid)
         if project is None:
             return web.json_response({"error": f"Project {pid!r} not found."}, status=404)
@@ -421,6 +427,7 @@ async def project_save(request):
             timeline=body.get("timeline"),
             story_settings=body.get("story_settings"),
             expected_revision=body.get("expected_revision"),
+            client_id=str(body.get("client_id") or ""),
         )
         return web.json_response(result, status=409 if result.get("conflict") else 200)
     except (ValueError, OSError, KeyError, TypeError) as error:
@@ -475,7 +482,13 @@ async def project_checkpoint_restore(request):
     try:
         pid = request.match_info["id"]
         cid = request.match_info["cid"]
-        result = await asyncio.to_thread(project_store.restore_checkpoint, pid, cid)
+        body = await _object(request) or {}
+        result = await asyncio.to_thread(
+            project_store.restore_checkpoint,
+            pid,
+            cid,
+            client_id=str(body.get("client_id") or ""),
+        )
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)

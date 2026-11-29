@@ -74,3 +74,18 @@ test('ProjectStoreClient re-binding on reopened workflow detects revision mismat
   assert.equal(forced.revision, 6);
   assert.equal(client.revision, 6);
 });
+
+test('timeline live-sync wires WS push, focus/visibility/openStudio, visibility-gated poll, and cleans up on destroy', () => {
+  assert.match(timelineSrc, /api\.addEventListener\('h3c-project-updated'/);
+  assert.match(timelineSrc, /api\.removeEventListener\('h3c-project-updated'/);
+  assert.match(timelineSrc, /window\.addEventListener\('focus'/);
+  assert.match(timelineSrc, /window\.removeEventListener\('focus'/);
+  assert.match(timelineSrc, /document\.addEventListener\('visibilitychange'/);
+  assert.match(timelineSrc, /document\.removeEventListener\('visibilitychange'/);
+  assert.match(timelineSrc, /openStudio\([\s\S]*?syncExternalUpdate\?\.\(/);
+  assert.match(timelineSrc, /document\.hidden/);
+  assert.match(timelineSrc, /Story changed externally/);
+  assert.match(timelineSrc, /Keep external changes/);
+  assert.match(timelineSrc, /Keep my local edits/);
+  assert.match(timelineSrc, /Synced external update/);
+});

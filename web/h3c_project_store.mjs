@@ -8,13 +8,17 @@ export class ProjectStoreClient {
     baseUrl = '/h3c/projects',
     debounceMs = 400,
     onStatus = () => {},
+    clientId = null,
   } = {}) {
     this._fetch = fetchImpl;
     this._baseUrl = baseUrl.replace(/\/+$/, '');
     this._debounceMs = debounceMs;
     this._onStatus = onStatus;
+    this.clientId = clientId || (globalThis.crypto?.randomUUID?.()
+      ?? `h3c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`);
     this.projectId = null;
     this.revision = null;
+    this.diskSig = null;
     this.lastLoaded = null;
     this._bindGen = 0;
     this._timer = null;
@@ -78,7 +82,11 @@ export class ProjectStoreClient {
     return data;
   }
 
-  bind(projectId, revision) {
+  cancelPendingSaves() {
+    this._cancelPendingSaves();
+  }
+
+  bind(projectId, revision, diskSig) {
     const nextId = projectId || null;
     if (this.projectId !== nextId) {
       this._bindGen += 1;
@@ -87,8 +95,14 @@ export class ProjectStoreClient {
       this.projectId = nextId;
       this.lastLoaded = null;
       this.revision = typeof revision === 'number' ? revision : null;
-    } else if (revision !== undefined) {
-      this.revision = typeof revision === 'number' ? revision : null;
+      this.diskSig = typeof diskSig === 'string' && diskSig ? diskSig : null;
+    } else {
+      if (revision !== undefined) {
+        this.revision = typeof revision === 'number' ? revision : null;
+      }
+      if (diskSig !== undefined) {
+        this.diskSig = typeof diskSig === 'string' && diskSig ? diskSig : null;
+      }
     }
     return this;
   }
@@ -97,17 +111,46 @@ export class ProjectStoreClient {
     return this._request('');
   }
 
-  async loadProject(id = this.projectId) {
+  async loadProject(id = this.projectId, {bind = true} = {}) {
     const pid = this._requireProjectId(id);
-    const shouldBind = this.projectId === pid || this.projectId === null;
+    const shouldBind = bind && (this.projectId === pid || this.projectId === null);
     const gen = this._bindGen;
     const data = await this._request(`/${encodeURIComponent(pid)}`);
     if (data?.project && shouldBind && (this._isCurrentBinding(pid, gen) || (this.projectId === null && this._bindGen === gen))) {
       this.projectId = pid;
       this.revision = typeof data.project.revision === 'number' ? data.project.revision : this.revision;
+      if (typeof data.project.disk_sig === 'string' && data.project.disk_sig) {
+        this.diskSig = data.project.disk_sig;
+      }
       this.lastLoaded = data.project;
     }
     return data;
+  }
+
+  async pollMeta(id = this.projectId) {
+    const pid = this._requireProjectId(id);
+    return this._request(`/${encodeURIComponent(pid)}?meta=1`);
+  }
+
+  async checkExternalUpdate(id = this.projectId) {
+    const pid = id || this.projectId;
+    if (!pid) return {changed: false, missing: true, meta: null};
+    const gen = this._bindGen;
+    const meta = await this.pollMeta(pid);
+    if (!this._isCurrentBinding(pid, gen)) {
+      return {changed: false, stale: true, meta};
+    }
+    const revChanged = typeof meta?.revision === 'number' && meta.revision !== this.revision;
+    const sigChanged = Boolean(meta?.disk_sig && this.diskSig !== null && meta.disk_sig !== this.diskSig);
+    if (!revChanged && !sigChanged && this.diskSig === null && typeof meta?.disk_sig === 'string' && meta.disk_sig) {
+      this.diskSig = meta.disk_sig;
+    }
+    return {
+      changed: revChanged || sigChanged,
+      revChanged,
+      sigChanged,
+      meta,
+    };
   }
 
   scheduleSave(payload) {
@@ -156,6 +199,9 @@ export class ProjectStoreClient {
     if (body.expected_revision === undefined && typeof this.revision === 'number' && !body.force) {
       body.expected_revision = this.revision;
     }
+    if (body.client_id === undefined) {
+      body.client_id = this.clientId;
+    }
     delete body.force;
 
     this._onStatus('Saving…');
@@ -170,6 +216,7 @@ export class ProjectStoreClient {
           this._onStatus('Conflict');
         } else {
           if (typeof result?.revision === 'number') this.revision = result.revision;
+          if (typeof result?.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
           this.lastLoaded = {
             ...(this.lastLoaded || {}),
             id: pid,
@@ -178,6 +225,7 @@ export class ProjectStoreClient {
             timeline: body.timeline ?? this.lastLoaded?.timeline,
             revision: this.revision,
             updated: result?.updated ?? this.lastLoaded?.updated,
+            ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
           };
           this._onStatus('Saved');
         }
@@ -278,12 +326,15 @@ export class ProjectStoreClient {
     const gen = this._bindGen;
     const result = await this._request(
       `/${encodeURIComponent(pid)}/checkpoints/${encodeURIComponent(cid)}/restore`,
-      {method: 'POST'},
+      {method: 'POST', body: {client_id: this.clientId}},
     );
     if (this._isCurrentBinding(pid, gen) && result?.project) {
       this.lastLoaded = result.project;
       if (typeof result.project.revision === 'number') {
         this.revision = result.project.revision;
+      }
+      if (typeof result.project.disk_sig === 'string' && result.project.disk_sig) {
+        this.diskSig = result.project.disk_sig;
       }
     }
     return result;
@@ -307,6 +358,7 @@ export class ProjectStoreClient {
       this._inFlightSave = false;
       this.projectId = null;
       this.revision = null;
+      this.diskSig = null;
       this.lastLoaded = null;
     }
     return result;

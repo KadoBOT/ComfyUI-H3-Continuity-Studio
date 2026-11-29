@@ -116,7 +116,7 @@ const {Studio} = await import('../../web/h3c_studio.mjs');
 const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
 const {TimelineHistory} = await import('../../web/h3c_history.mjs');
 const {ProjectStoreClient} = await import('../../web/h3c_project_store.mjs');
-const {switchTimelineProject, createTimelineProject, makeSequenceSlug} = await import('../../web/h3c_project_switch.mjs');
+const {switchTimelineProject, createTimelineProject, makeSequenceSlug, shouldSyncProjectEvent, syncExternalProjectUpdate} = await import('../../web/h3c_project_switch.mjs');
 const {idleWatch} = await import('../../web/h3c_render_watch.mjs');
 
 function makeHost({boxes, deleteResult} = {}) {
@@ -1270,6 +1270,249 @@ test('Parity fixes: bible.style {look}, idea_images canonical/bare, takeDownload
   assert.equal(studio.activeDrawer, 'cast');
   assert.equal(studio.drawerExpanded, true, 'Cast drawer stays expanded after h3c-show-page: cast');
 
+  studio.close();
+  host.editor.destroy();
+});
+
+test('Live external sync auto-applies clean WS & disk_sig updates preserving clip selection, ignores self-echo, and guards dirty edits', async () => {
+  let serverProject = {
+    id: 'proj-live',
+    title: 'Original Story',
+    sequence: 'seq_live',
+    revision: 2,
+    updated: 200,
+    disk_sig: 'sig_rev2',
+    timeline: {
+      version: 1,
+      prompt: 'Film noir.',
+      story: {title: 'Original Story', premise: 'Start premise.', rules: '', template: '', idea_images: [], continuity_notes: ''},
+      boxes: [
+        {id: 'b1', frames: 141, exact: false, prompt: 'Shot 1', beat: 'Beat 1', seed: 101, cut: true, memory: 'off'},
+        {id: 'b2', frames: 119, exact: false, prompt: 'Shot 2', beat: 'Beat 2', seed: 102, cut: false, memory: 'off'},
+      ],
+    },
+  };
+  let fullLoadCount = 0;
+  let metaPollCount = 0;
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    if (method === 'GET' && url === '/h3c/projects/proj-live?meta=1') {
+      metaPollCount += 1;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          ok: true,
+          project_id: serverProject.id,
+          revision: serverProject.revision,
+          sequence: serverProject.sequence,
+          updated: serverProject.updated,
+          disk_sig: serverProject.disk_sig,
+        }),
+      };
+    }
+    if (method === 'GET' && url === '/h3c/projects/proj-live') {
+      fullLoadCount += 1;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          project: structuredClone(serverProject),
+          checkpoints: [{id: 'cp1', name: 'Live CP', boxes: serverProject.timeline.boxes.length}],
+        }),
+      };
+    }
+    return {ok: false, status: 404, text: async () => '{"error":"not found"}'};
+  };
+
+  const store = new ProjectStoreClient({fetchImpl, clientId: 'tab-local'});
+  store.bind('proj-live');
+  await store.loadProject('proj-live');
+  assert.equal(fullLoadCount, 1);
+
+  let widgetText = JSON.stringify(serverProject.timeline);
+  let seqName = 'seq_live';
+  let dirty = false;
+  let conflictProj = null;
+  let scheduled = 0;
+  let statusText = 'Saved';
+  const studio = new Studio();
+
+  const editor = new TimelineEditor({
+    read: () => widgetText,
+    write: (v) => { widgetText = v; },
+    context: () => 39,
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() { dirty = true; },
+    async queue() {},
+    takes: async () => ({ok: true}),
+  });
+  // Select clip b2 (index 1)
+  editor.select(1);
+  assert.equal(editor.box().id, 'b2');
+
+  const host = {
+    editor,
+    node: {id: 9, properties: {h3c_project_id: 'proj-live', h3c_project_revision: 2}},
+    widget: {get value() { return widgetText; }, set value(v) { widgetText = v; }},
+    projectStore: store,
+    savedBar: document.createElement('div'),
+    title: () => editor.state.story?.title || seqName,
+    sequenceName: () => seqName,
+    watch: () => idleWatch(),
+    runningBox: () => null,
+    titleOf: () => '',
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    history: {canUndo: false, canRedo: false, index: 0, entries: [], endGroup() {}},
+    saved: {
+      get hasConflict() { return Boolean(conflictProj); },
+      statusText: () => statusText,
+      flush: async () => {},
+    },
+    storyClient: {
+      loadSettings: async () => ({ok: true, active_backend: 'comfy_node', settings: {preferred_backend: 'auto', base_url: '', model: ''}}),
+      saveSettings: async () => ({ok: true}),
+      getTemplates: async () => ({templates: [], folder: ''}),
+    },
+    schedule() { scheduled += 1; },
+    applyLoadedProject(project, {preserveSelection = false, note = null, checkpoints = null} = {}) {
+      const prevId = preserveSelection ? (this.editor.box()?.id ?? null) : null;
+      this.node.properties.h3c_project_revision = project.revision;
+      if (project.sequence) seqName = project.sequence;
+      widgetText = JSON.stringify(project.timeline);
+      if (prevId) {
+        const nextIdx = (project.timeline.boxes ?? []).findIndex((b) => b.id === prevId);
+        if (nextIdx >= 0) this.editor.selected = nextIdx;
+      }
+      this.editor.load();
+      this.schedule(0);
+      if (studio.host === this) studio.onExternalProjectSynced(note, checkpoints);
+    },
+  };
+
+  studio.open(host);
+  studio.openDrawer('story');
+
+  // 1. Self-echo WS event (same client_id) is ignored; other project_id is ignored; external client_id triggers sync
+  assert.equal(shouldSyncProjectEvent({project_id: 'proj-live', client_id: 'tab-local'}, store), false);
+  assert.equal(shouldSyncProjectEvent({project_id: 'other-proj', client_id: 'mcp-agent'}, store), false);
+  assert.equal(shouldSyncProjectEvent({project_id: 'proj-live', client_id: 'mcp-agent'}, store), true);
+
+  // 2. Clean external WS update (inserts b0 before b1 & b2, rewrites b2 prompt & story title) -> auto-applies & preserves b2 selection!
+  serverProject = {
+    ...serverProject,
+    revision: 3,
+    sequence: 'seq_live_v2',
+    disk_sig: 'sig_rev3',
+    timeline: {
+      ...serverProject.timeline,
+      story: {...serverProject.timeline.story, title: 'Updated By MCP', premise: 'New external premise.'},
+      boxes: [
+        {id: 'b0', frames: 90, exact: false, prompt: 'New intro', beat: 'Cold open', seed: 100, cut: true, memory: 'off'},
+        {id: 'b1', frames: 141, exact: false, prompt: 'Shot 1', beat: 'Beat 1', seed: 101, cut: false, memory: 'off'},
+        {id: 'b2', frames: 119, exact: false, prompt: 'Shot 2 rewritten by MCP', beat: 'Beat 2 updated', seed: 102, cut: false, memory: 'off'},
+      ],
+    },
+  };
+
+  const wsRes = await syncExternalProjectUpdate(host, {
+    forceLoad: true,
+    isDirty: () => dirty,
+    hasConflict: () => Boolean(conflictProj),
+    onApplied: () => { statusText = 'Synced external update'; },
+    onConflict: (p) => { conflictProj = p; },
+  });
+  assert.equal(wsRes.status, 'applied');
+  assert.equal(host.node.properties.h3c_project_revision, 3);
+  assert.equal(store.revision, 3);
+  assert.equal(store.diskSig, 'sig_rev3');
+  assert.equal(seqName, 'seq_live_v2');
+  assert.equal(editor.state.boxes.length, 3);
+  assert.equal(editor.box().id, 'b2', 'selected clip box.id preserved even when shifted from index 1 to 2');
+  assert.equal(editor.selected, 2);
+  assert.equal(editor.box().prompt, 'Shot 2 rewritten by MCP');
+  assert.equal(studio.storyDrawer.inputs.title.value, 'Updated By MCP', 'StoryDrawer refreshed on live sync');
+  assert.equal(studio.projectActionNote.textContent, 'Synced external update');
+  assert.match(studio.savedPopoverBtn.textContent, /^Synced · Checkpoints/);
+  assert.equal(studio.conflictBanner.hidden, true);
+  assert.ok(scheduled >= 1);
+
+  // 3. Idle ?meta=1 check when unchanged does NOT fetch full project JSON
+  const loadsBeforeIdle = fullLoadCount;
+  const idleRes = await syncExternalProjectUpdate(host, {
+    forceLoad: false,
+    isDirty: () => dirty,
+    hasConflict: () => Boolean(conflictProj),
+  });
+  assert.equal(idleRes.status, 'current');
+  assert.equal(metaPollCount, 1);
+  assert.equal(fullLoadCount, loadsBeforeIdle, 'idle meta check must not fetch full project JSON');
+
+  // 4. Direct disk edit (same revision=3, new disk_sig) detected via ?meta=1 auto-applies when clean!
+  serverProject = {
+    ...serverProject,
+    disk_sig: 'sig_direct_disk_edit',
+    timeline: {
+      ...serverProject.timeline,
+      boxes: serverProject.timeline.boxes.map((b) => (b.id === 'b2' ? {...b, prompt: 'Direct disk edit prompt'} : b)),
+    },
+  };
+  const diskRes = await syncExternalProjectUpdate(host, {
+    forceLoad: false,
+    isDirty: () => dirty,
+    hasConflict: () => Boolean(conflictProj),
+    onApplied: () => { statusText = 'Synced external update'; },
+  });
+  assert.equal(diskRes.status, 'applied');
+  assert.equal(store.diskSig, 'sig_direct_disk_edit');
+  assert.equal(editor.box().id, 'b2');
+  assert.equal(editor.box().prompt, 'Direct disk edit prompt');
+
+  // 5. External change while user has unsaved local edits (dirty / typing) does NOT overwrite and surfaces conflict banner!
+  editor.box().prompt = 'My unsaved local typing';
+  editor.typed();
+  assert.equal(editor.hasPendingTyping, true, 'active typing immediately marks editor as having pending typing');
+
+  serverProject = {
+    ...serverProject,
+    revision: 4,
+    disk_sig: 'sig_rev4',
+    timeline: {
+      ...serverProject.timeline,
+      boxes: serverProject.timeline.boxes.map((b) => (b.id === 'b2' ? {...b, prompt: 'External conflicting edit'} : b)),
+    },
+  };
+
+  let conflictChoice = null;
+  const conflictRes = await syncExternalProjectUpdate(host, {
+    forceLoad: true,
+    isDirty: () => dirty,
+    hasConflict: () => Boolean(conflictProj),
+    onConflict: (proj) => {
+      conflictProj = proj;
+      statusText = 'Story changed externally';
+      studio.showConflictBanner({
+        message: 'Story changed externally',
+        keepLabel: 'Keep external changes',
+        loadLabel: 'Keep my local edits',
+        onKeepSaved: () => { conflictChoice = 'external'; },
+        onLoadWorkflow: () => { conflictChoice = 'local'; },
+      });
+    },
+  });
+  assert.equal(conflictRes.status, 'conflict');
+  assert.equal(editor.box().prompt, 'My unsaved local typing', 'unsaved local edits must NOT be overwritten');
+  assert.equal(store.revision, 3, 'base revision must NOT be bumped during conflict');
+  assert.equal(studio.conflictBanner.hidden, false, 'conflict banner surfaced immediately');
+  assert.equal(studio.conflictText.textContent, 'Story changed externally');
+  assert.ok(buttonNamed(studio.conflictBanner, 'Keep external changes'));
+  assert.ok(buttonNamed(studio.conflictBanner, 'Keep my local edits'));
+  buttonNamed(studio.conflictBanner, 'Keep external changes').click();
+  assert.equal(conflictChoice, 'external');
+
+  editor.cancelPendingTyping();
   studio.close();
   host.editor.destroy();
 });
