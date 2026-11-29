@@ -59,29 +59,29 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 262,
+  "revision": 263,
   "phase": "Phase 25: Magnetic Cut Timeline UI & ComboField Presets",
   "active_features": [
-    "MU3"
+    "MU4"
   ],
-  "focus_feature": "MU3",
-  "goal": "Implement MU3 zero-width overlaid Seam pills, 160px Magnetic Timeline dock, 4px guide markers, CapCut shortcuts, and mobile 5-tab nav.",
-  "done_when": "MU3 tests pass and task review is approved clean.",
-  "last_completed": "MU2 Magnetic Cut shell, 56px Rail, 4-tab Inspector & 2-tier 37-field cues approved clean (8d104b3..1d16733).",
-  "in_progress": "Dispatching mu3-impl for Phase 25 Task 3 (MU3).",
+  "focus_feature": "MU4",
+  "goal": "Implement MU4 offline Playwright desktop+mobile smoke, update browser tests/docs/skills, and run full verification gate.",
+  "done_when": "Playwright smoke, module_versions, JS+Python+MCP suites, mkdocs --strict, and task review all pass.",
+  "last_completed": "MU3 magnetic timeline, zero-width seam pills, CapCut shortcuts & mobile 5-tab nav approved clean (22b80de..eef9834).",
+  "in_progress": "Dispatching mu4-impl for Phase 25 Task 4 (MU4).",
   "next": {
-    "action": "Build web/h3c_seam_pill.mjs, refactor h3c_track_editor.mjs (160px dock + 4px guide markers + Story changed badge), CapCut shortcuts & mobile 5-tab nav.",
-    "reason": "MU2 is passing; MU3 is the next unfinished feature in Phase 25."
+    "action": "Add magnetic_cut_smoke.py, update browser tests/docs/skills, verify Playwright + JS + Python + MCP + mkdocs --strict.",
+    "reason": "MU3 is passing; MU4 is the final task of Phase 25."
   },
   "files": [],
   "repository": {
     "branch": "feat/h3-story-rewrite-magnetic-cut",
-    "head": "1d16733c62e2",
+    "head": "eef983447b79",
     "dirty": [],
     "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "node --test tests/js/*.test.mjs tests/web/*.test.mjs",
+    "required": "node tools/module_versions.mjs --write; node tests/run.mjs; uv run --with playwright python tests/browser/prompt_forms.py; uv run --with playwright python tests/browser/magnetic_cut_smoke.py; uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/phase-b-docs; git diff --check",
     "last_run": "roadmap.mjs check && roadmap.mjs resume",
     "status": "not_run",
     "detail": "Phase 23 reconciled; Phase 24/25 ledgers linked and validated with 0 errors; no product code edited yet"
