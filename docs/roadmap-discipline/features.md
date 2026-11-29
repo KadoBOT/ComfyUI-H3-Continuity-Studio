@@ -59,22 +59,22 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 264,
+  "revision": 265,
   "phase": "Phase 25: Magnetic Cut Timeline UI & ComboField Presets",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Complete final whole-branch review across Phase 24 (HS1-HS6) and Phase 25 (MU1-MU4).",
-  "done_when": "Whole-branch review is clean (plus optional single fix wave) and finishing-a-development-branch options are presented.",
-  "last_completed": "MU4 browser smoke, docs & full verification gate approved clean (7a4e0be); all 10 tasks (HS1-HS6, MU1-MU4) passing.",
-  "in_progress": "Running final whole-branch review on main..HEAD.",
+  "goal": "Phases 24 (HS1-HS6) and 25 (MU1-MU4) complete and verified READY TO MERGE.",
+  "done_when": "User chooses integration option (merge locally, PR, or keep branch).",
+  "last_completed": "Final whole-branch review + single fix wave (6efd2ac) approved READY TO MERGE; all 1,289 unit tests + 9 Playwright browser suites + mkdocs --strict passing.",
+  "in_progress": "None — awaiting user branch integration choice.",
   "next": {
-    "action": "Triage final whole-branch review findings (single fix wave if needed), then finish branch.",
-    "reason": "All Phase 24 and Phase 25 tasks are passing; SDD requires a broad whole-branch review before merge."
+    "action": "Execute user choice from finishing-a-development-branch (merge to main, open PR, or keep branch).",
+    "reason": "All Phase 24 and Phase 25 features are passing and final whole-branch review is clean."
   },
   "files": [],
   "repository": {
     "branch": "feat/h3-story-rewrite-magnetic-cut",
-    "head": "7a4e0be3e71f",
+    "head": "6efd2acda54d",
     "dirty": [],
     "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
@@ -82,7 +82,7 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
     "required": "node tools/module_versions.mjs --write; node tests/run.mjs; uv run --with playwright python tests/browser/prompt_forms.py; uv run --with playwright python tests/browser/magnetic_cut_smoke.py; uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/phase-b-docs; git diff --check",
     "last_run": "roadmap.mjs check && roadmap.mjs resume",
     "status": "passed",
-    "detail": "JS 448 + Py 749 + MCP 91 + Playwright smoke (4 viewports) + mkdocs --strict + module_versions clean"
+    "detail": "JS 449/449 + Py 749/749 + MCP 91/91 + 9 Playwright browser scripts + module_versions 0 drift + mkdocs --strict 0 errors"
   },
   "blockers": [],
   "reload": [
