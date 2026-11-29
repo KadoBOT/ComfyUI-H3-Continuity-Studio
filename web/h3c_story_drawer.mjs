@@ -29,11 +29,11 @@ const CSS = `
 .h3sd-beat-num { font-size: 0.75rem; font-weight: 600; color: var(--h3m-ink, #EAEAEF); font-variant-numeric: tabular-nums; margin-right: auto; cursor: pointer; background: transparent; border: 0; padding: 2px 4px; }
 .h3sd-beat-num:hover { color: var(--h3m-signal, #2AA9A1); }
 .h3sd-beat-controls { display: inline-flex; gap: 3px; }
-.h3sd-beat-controls button { min-height: 26px !important; padding: 2px 6px !important; font-size: 0.75rem !important; }
+.h3sd-beat-controls button { min-height: 26px; padding: 2px 6px; font-size: 0.75rem; }
 .h3sd-idea-grid { display: flex; flex-wrap: wrap; gap: 6px; }
 .h3sd-idea-thumb { position: relative; width: 64px; height: 64px; border-radius: 6px; overflow: hidden; background: var(--h3m-canvas, #151518); }
 .h3sd-idea-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.h3sd-idea-thumb button { position: absolute; top: 2px; right: 2px; min-height: 20px !important; padding: 0 5px !important; font-size: 0.7rem !important; }
+.h3sd-idea-thumb button { position: absolute; top: 2px; right: 2px; min-height: 20px; padding: 0 5px; font-size: 0.7rem; }
 .h3sd-check-row { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--h3m-ink-muted, #9595A3); }
 .h3sd-check-row input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
 `;

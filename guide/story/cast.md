@@ -2,16 +2,9 @@
 
 The **Story bible** is the Timeline's list of **characters, places and props**. Each entity has a name, a kind, its pictures, a description and its **looks** over time; each clip records which of its subjects is which entity. It lives in the Timeline, so saving the workflow, Export and Import carry it. **Rendering never reads it**: the clip prompts are still what render. After rendering, the Story's Vision model can [check](../continuity/check.md) each clip against it.
 
-## Build a bible
+## The Cast drawer
 
-Open the Studio's **Cast** page. Until a bible exists it offers **Build bible**, which links each clip's subjects to entities without changing any prompt.
-
-Build bible reads every `<Subject N> is …` line in the clips' `subject_definitions`, plus the linked Story's saved plan when that Story wrote this Timeline. It works without a plan and writes no prompt. Its summary reads like *3 entities from 4 boxes. Mara has 2 looks. Nothing that renders changed.*, followed by any line it left unlinked and why.
-
-!!! note "Prompt format"
-    Build bible links `<Subject N> is …` lines such as `<Subject 1> is a woman with short curly auburn hair in @image17.`, where the subject names a picture. A line the bible can't reproduce exactly is listed as *unlinked* with a reason instead of being rewritten. For example, the bundled memory demo's subject lines point at earlier video moments (`<Video 1>`) rather than pictures, so Build bible lists them as unlinked and changes nothing.
-
-## The Cast page
+Open the **Cast** drawer from Studio's collapsed 56px Left Rail (click the expand icon for a wider 2-column layout).
 
 **Reference images** opens first. Filter Characters, Locations or Objects, or search by name; filtering does not change which categories are generated. Select a reference in the thumbnail list to edit one description and review its images. On a phone, **Back to references** returns to the list.
 
@@ -45,7 +38,7 @@ A look can have its own picture. When a character changes outfit, choose the pic
 
 ### Clips that differ
 
-A linked subject **differs** when its line isn't the one the bible gives it, for example after you edit the Prompt tab or Write rewrites the clip. Bible edits leave differing lines alone. The entity lists each with three choices: **Use the bible's wording**, **Make it a look from clip N**, or **Someone else…** (link to another entity or a new one).
+A linked subject **differs** when its line isn't the one the bible gives it, for example after you edit the **Write** tab or expand the clip from Story. Bible edits leave differing lines alone. The entity lists each with three choices: **Use the bible's wording**, **Make it a look from clip N**, or **Someone else…** (link to another entity or a new one).
 
 ### Chips on the Clip panel
 
@@ -63,11 +56,9 @@ Above the Clip panel's tabs, chips list the selected clip's subjects: *Mara · f
 - **Priority**: the Guide, then the idea, the bible, the clip's plan, the shot rules and last the general H3 guidance. A [template](templates.md) ranks after everything you wrote.
 - **Looks**: when the writer changes how an entity looks, the change becomes a look from that clip, with a note.
 
-### Cast edits after Write
+### Cast edits after Story expansion
 
-While a clip's prompt is still what its source compiles to, every Cast edit compiles the whole clip again; shots, dialogue, sound and timing stay the writer's. A clip you edited by hand gets only a line-by-line update, and its chips start with *Edited by hand* and **Recompile from source**, which drops your edits.
-
-A new wording can leave shot text that still describes the old look (a dry coat that is now soaked). The Cast page then offers **Update prose with the writer**, which sends only the affected clips and patches only the text the new wording contradicts. It runs like Story feedback, and either every patch lands or none does.
+While a clip's prompt is still synced with its Cast definitions, Cast edits update every linked clip together; shots, dialogue, sound and timing stay intact. A clip you edited by hand keeps its custom wording, and you can use **AI ▾ → Rewrite clip** or **Update downstream** in the **Write** tab to refresh clip prose against updated Cast descriptions.
 
 ## Voice clips
 
@@ -89,7 +80,7 @@ A Cast clip remembers, in order and up to three moments in total: each scheduled
 
 ## Undo
 
-Each Cast change, **Build bible** included, is one step in the Studio's [editing history](../getting-started/studio-tour.md#undo-redo-and-history): it reverts the bible, the prompts and the links together. **Undo** (Ctrl+Z outside a field) goes back; **Redo** goes forward. A prose update or Story feedback can also be undone with the Story's **Undo**.
+Each Cast change is one step in the Studio's [editing history](../getting-started/studio-tour.md#undo-redo-and-history): it reverts the bible, the prompts and the links together. **Undo** (Ctrl+Z outside a field) goes back; **Redo** goes forward.
 
 ## Prepare references
 
@@ -97,6 +88,6 @@ The optional **Prepare references** section creates reviewable image candidates 
 
 ## Add an entry to a clip
 
-In the selected clip's Prompt tab, choose Add from Cast under In this clip. It inserts the next unused Subject using the entry's look and pictures at this clip, links it to Cast, and updates the schedule as one undo step. Adding an already linked entry does not duplicate it. Place uses the same insertion for locations. Adding a picture can change the clip's H3 reference mode; missing, disabled or excessive references must be fixed first.
+In the selected clip's **Write** tab (under **Structured cues & dialogue → Subjects & references**), choose **Add from Cast**. It inserts the next unused Subject using the entry's look and pictures at this clip, links it to Cast, and updates the schedule as one undo step. Adding an already linked entry does not duplicate it. Place uses the same insertion for locations. Adding a picture can change the clip's H3 reference mode; missing, disabled or excessive references must be fixed first.
 
-Remove from schedule leaves the prompt text in place. Subject text and its Cast link can be edited separately in Sections. Cast bindings belong to the main video when a clip has alternate videos; adding Cast opens that video's prompt.
+Remove from schedule leaves the prompt text in place. Subject text and its Cast link can be edited separately in **Structured cues & dialogue**. Cast bindings belong to the main video when a clip has alternate videos; adding Cast opens that video's prompt.

@@ -12,11 +12,24 @@ test('every ?v= tag on an import of a web module is current', () => {
   assert.deepEqual(stamp(root), [], 'run node tools/module_versions.mjs --write');
 });
 
-test('the prompt form modules and their importers carry ?v= tags, so a form change reaches cached browsers', () => {
-  const unversioned = ['h3c_prompt_form.mjs', 'h3c_prompt_fields.mjs', 'h3c_prompt_shots.mjs', 'h3c_timeline_editor.mjs'].flatMap(name =>
-    [...fs.readFileSync(path.join(root, 'web', name), 'utf8').matchAll(/from '(\.\/h3c_[a-z_]+\.mjs)'/g)]
-      .map(match => `${name}: ${match[1]}`)
-      .filter(line => line.includes('h3c_prompt_')));
+test('Magnetic Cut and prompt form modules carry ?v= tags on every local ./h3c_*.mjs import', () => {
+  const checked = [
+    'h3c_combo_field.mjs',
+    'h3c_presets.mjs',
+    'h3c_magnetic_theme.mjs',
+    'h3c_media_drawer.mjs',
+    'h3c_story_drawer.mjs',
+    'h3c_seam_pill.mjs',
+    'h3c_studio.mjs',
+    'h3c_timeline_editor.mjs',
+    'h3c_track_editor.mjs',
+    'h3c_prompt_form.mjs',
+    'h3c_prompt_fields.mjs',
+    'h3c_prompt_shots.mjs',
+  ];
+  const unversioned = checked.flatMap(name =>
+    [...fs.readFileSync(path.join(root, 'web', name), 'utf8').matchAll(/from\s+['"](\.\/h3c_[a-z_]+\.mjs)['"]/g)]
+      .map(match => `${name}: ${match[1]}`));
   assert.deepEqual(unversioned, []);
 });
 

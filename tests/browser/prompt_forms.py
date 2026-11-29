@@ -1,4 +1,4 @@
-"""Real Studio form workflow against local modules and in-memory services; no live host or generation."""
+"""Real Studio 2-tier prompt form workflow against local modules and in-memory services; no live host or generation."""
 import json
 import os
 from pathlib import Path
@@ -8,8 +8,8 @@ from playwright.sync_api import sync_playwright
 ROOT = Path.cwd().resolve()
 OUT = ROOT / '.tmp'
 OUT.mkdir(exist_ok=True)
-FIXTURE = r'''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{margin:0;background:#15171b;color:#ddd;font:14px Arial}*{box-sizing:border-box}</style></head><body>
+FIXTURE = r'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;background:#151518;color:#EAEAEF;font:14px system-ui,sans-serif}*{box-sizing:border-box}</style></head><body>
 <script>window.fixtureApp={registerExtension(){},ui:{settings:{getSettingValue:()=>false}},extensionManager:{dialog:{confirm:async()=>true}}};</script>
 <script type="module">
 import {TimelineEditor} from '/web/h3c_timeline_editor.mjs';
@@ -17,7 +17,6 @@ import {TimelineHost} from '/web/h3c_timeline.js';
 import {Studio} from '/web/h3c_studio.mjs';
 import {TimelineHistory} from '/web/h3c_history.mjs';
 import {parseJSON,stringifyJSON} from '/web/h3c_project.mjs';
-import * as model from '/web/h3c_timeline_model.mjs';
 import * as layers from '/web/h3c_layers.mjs';
 const original='integrated_multimodal_description:\n[Shot 1] A quiet café.\n\noverall_soundscape: Rain on the window.';
 const picture={name:'image17',title:'Mara identity',description:'Mara in a cobalt raincoat',file:{filename:'mara.png',subfolder:'',type:'input'}};
@@ -69,6 +68,13 @@ window.ready=true;
 </script></body></html>'''
 
 
+def open_details(locator, want_open=True):
+    is_open = locator.evaluate('el => el.open')
+    if is_open != want_open:
+        locator.locator('> summary').click()
+    assert locator.evaluate('el => el.open') == want_open
+
+
 def run(page, width, height):
     errors = []
     page.on('pageerror', lambda error: (errors.append(str(error)), print('page error:', str(error))))
@@ -91,20 +97,22 @@ def run(page, width, height):
     page.goto('https://h3c.test/fixture')
     page.wait_for_function('window.ready===true')
     page.evaluate("studio.setInspectorVisible(true); if(innerWidth<900)studio.setMobilePage('clip')")
-    switch = page.locator('.h3pf > legend [role=switch]')
-    tab = lambda name: page.locator('.h3pf').get_by_role('tab', name=name, exact=True)
 
-    def advanced(on):
-        if (switch.get_attribute('aria-checked') == 'true') != on:
-            switch.click()
-        assert switch.get_attribute('aria-checked') == ('true' if on else 'false')
+    tier1 = page.locator('.h3pf-structured')
+    tier2 = page.locator('.h3pf-advanced')
+    group = lambda key: page.locator(f'.h3pf-adv-group[data-group="{key}"]')
 
+    # Passive 2-tier disclosure opens/closes without mutating stored()
     before = page.evaluate('stored()')
-    advanced(True)
-    advanced(False)
-    page.get_by_role('button', name='Raw text', exact=True).click()
-    page.get_by_role('button', name='Sections', exact=True).click()
+    assert not tier1.evaluate('el => el.open')
+    open_details(tier1, True)
+    open_details(tier2, True)
+    open_details(tier2, False)
+    open_details(tier1, False)
     assert page.evaluate('stored()') == before
+
+    # Open Tier 1 and test Cast assignment + Undo/Redo
+    open_details(tier1, True)
     history_before = page.evaluate('host.history.entries.length')
     page.get_by_label('Add from Cast', exact=True).first.select_option('e1')
     page.wait_for_function("doc().boxes[0].cast?.['<Subject 1>']==='e1'")
@@ -113,7 +121,10 @@ def run(page, width, height):
     assert page.evaluate('doc().boxes[0].prompt===original && !doc().boxes[0].cast')
     page.evaluate('host.history.redo()')
     assert page.evaluate("doc().boxes[0].schedule.entities.join(',')==='e1'")
-    page.get_by_role('tab', name='Reference retention', exact=True).click()
+
+    # Reference retention lives inside Tier 2 -> Continuity & Analysis
+    open_details(tier2, True)
+    open_details(group('continuity_analysis'), True)
     page.get_by_role('button', name='Add retention', exact=True).click()
     page.get_by_label('Reference', exact=True).select_option('<Subject 1>')
     page.get_by_label('Relationship', exact=True).select_option('fully_preserved')
@@ -121,7 +132,8 @@ def run(page, width, height):
     page.get_by_label('Retention details', exact=True).fill('Her face and coat remain unchanged.')
     assert page.evaluate("doc().boxes[0].prompt.includes('<Subject 1> (appears in [Shot 1]): fully_preserved - Her face and coat remain unchanged.')")
     page.locator('.h3pf').screenshot(path=str(OUT / f'prompt-forms-retention-{width}.png'))
-    page.locator('.h3pf').get_by_role('tab', name='Shots', exact=True).click()
+
+    # Add Shot 2 + invalid start draft protection + Discard draft
     page.get_by_role('button', name='Add shot', exact=True).click()
     new_start = page.get_by_label('New shot start (seconds)', exact=True)
     new_start.fill('2.5')
@@ -140,32 +152,34 @@ def run(page, width, height):
     start = page.get_by_label('Shot 2 start (seconds)', exact=True)
     start.fill('3.125')
     start.dispatch_event('change')
-    advanced(True)
-    page.get_by_label('Shot 2 add detail', exact=True).select_option('camera_movement')
+
+    # Tier 1 core ComboField cues: Camera movement + Lighting
     camera = page.get_by_label('Shot 2 Camera movement', exact=True)
-    camera.press_sequentially('A slow spiral around her left shoulder', delay=1)
+    camera.fill('A slow spiral around her left shoulder')
     assert page.evaluate("doc().boxes[0].prompt.includes('Camera movement: A slow spiral around her left shoulder')")
-    tab('Camera').click()
-    assert page.get_by_label('Shot 1 Shot size', exact=True).is_visible() and page.get_by_label('Shot 2 Depth of field', exact=True).is_visible()
-    page.locator('.h3pf').screenshot(path=str(OUT / f'prompt-forms-camera-{width}.png'))
-    tab('Lighting').click()
-    page.get_by_label('Shot 2 Lighting', exact=True).press_sequentially('Warm side light', delay=1)
-    assert page.get_by_label('Shot 2 Lighting', exact=True).input_value() == 'Warm side light'
-    page.locator('.h3pf').screenshot(path=str(OUT / f'prompt-forms-lighting-{width}.png'))
+    lighting = page.get_by_label('Shot 2 Lighting', exact=True)
+    lighting.fill('Warm side light')
+    assert lighting.input_value() == 'Warm side light'
+
+    # Tier 2 Camera Optics group: Shot size + Camera position + Depth of field
+    open_details(group('camera_optics'), True)
+    assert page.get_by_label('Shot 1 Shot size', exact=True).is_visible()
+    assert page.get_by_label('Shot 2 Depth of field', exact=True).is_visible()
+    page.get_by_label('Shot 1 Shot size', exact=True).fill('Close-up')
+    page.get_by_label('Shot 1 Camera position', exact=True).fill('Eye-level')
     advanced_prompt = page.evaluate('doc().boxes[0].prompt')
+    assert 'Shot size: Close-up' in advanced_prompt and 'Camera position: Eye-level' in advanced_prompt
     assert advanced_prompt.endswith('Camera movement: A slow spiral around her left shoulder\nLighting: Warm side light\n\noverall_soundscape: Rain on the window.'), advanced_prompt
+
+    # Reload preserves prompt and structured values
     page.evaluate('reload()')
-    assert switch.get_attribute('aria-checked') == 'true'
-    page.once('dialog', lambda dialog: dialog.accept())
-    advanced(False)
-    assert page.evaluate('doc().boxes[0].prompt') == advanced_prompt.replace('\nLighting: Warm side light', '')
-    assert page.get_by_label('Shot 2 Lighting', exact=True).count() == 0
-    assert page.get_by_label('Shot 2 Camera movement', exact=True).is_visible()
-    advanced(True)
-    assert page.evaluate('doc().boxes[0].prompt') == advanced_prompt
-    tab('Lighting').click()
+    open_details(tier1, True)
+    open_details(tier2, True)
+    open_details(group('camera_optics'), True)
+    assert page.get_by_label('Shot 1 Shot size', exact=True).input_value() == 'Close-up'
     assert page.get_by_label('Shot 2 Lighting', exact=True).input_value() == 'Warm side light'
-    tab('Shots').click()
+
+    # Typed dialogue inside Shot 2
     page.get_by_role('button', name='Use typed dialogue', exact=True).click()
     shot_two = page.locator('section[aria-label="Shot 2"]')
     shot_two.get_by_role('button', name='Add dialogue', exact=True).click()
@@ -177,7 +191,9 @@ def run(page, width, height):
     saved = page.evaluate('stored()')
     page.evaluate('reload()')
     assert page.evaluate('stored()') == saved
-    assert page.evaluate('modelExport=JSON.stringify(doc()); JSON.stringify(JSON.parse(modelExport))===JSON.stringify(doc())')
+
+    # Preserves source metadata + protects shot-targeted guide preview
+    open_details(tier1, True)
     page.evaluate("editor.state.boxes[0].source={reply:{},frame:{}};editor.commit()")
     page.get_by_label('Shot 1 description', exact=True).fill('The quiet café stays still.')
     assert page.evaluate('JSON.stringify(doc().boxes[0].source)') == '{"reply":{},"frame":{}}'
@@ -190,10 +206,12 @@ def run(page, width, height):
     assert page.evaluate('doc().boxes[0].previews[0].frame') == 75
     assert 'guide' in page.locator('.h3pf-error').inner_text().lower()
     page.get_by_role('button', name='Discard draft', exact=True).click()
-    advanced(True)
     page.screenshot(path=str(OUT / f'prompt-forms-{width}.png'))
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+
+    # Alternate video layer isolation
     page.evaluate('addAlternate()')
+    open_details(tier1, True)
     main = page.evaluate('doc().boxes[1].prompt')
     page.get_by_label('Existing text', exact=True).fill('New alternate view.')
     assert page.evaluate('doc().boxes[1].prompt') == main
@@ -202,22 +220,23 @@ def run(page, width, height):
     page.wait_for_function("doc().boxes[1].cast?.['<Subject 1>']==='e1'")
     assert page.evaluate('editor.pickedLayer()===null')
     assert page.evaluate('doc().boxes[1].layers[0].prompt') == 'New alternate view.'
+
+    # Long timeline (88 clips) edits clip 0 only
     page.evaluate('loadMany()')
-    page.locator('.h3pf').get_by_role('tab', name='Shots', exact=True).click()
+    open_details(tier1, True)
     rest = page.evaluate('doc().boxes.slice(1).map(b=>b.prompt)')
     page.get_by_label('Shot 1 description', exact=True).fill('One edited clip in a long Timeline.')
     assert page.evaluate('doc().boxes.slice(1).map(b=>b.prompt)') == rest
+
+    # Read-only future timeline keeps stored() byte-for-byte
     page.evaluate("const value=doc();value.boxes[0].prompt=value.boxes[0].prompt.replace('\\n\\noverall_soundscape','\\nLighting: Low amber light\\n\\noverall_soundscape');value.requires=['future-prompt-99'];value.future={kept:true};host.write(JSON.stringify(value));reload()")
     readonly = page.evaluate('stored()')
-    page.locator('.h3pf').get_by_role('tab', name='Shots', exact=True).click()
+    open_details(tier1, True)
+    open_details(tier2, True)
+    open_details(group('effects_lighting'), True)
     assert page.get_by_label('Shot 1 description', exact=True).is_disabled()
-    assert switch.get_attribute('aria-checked') == 'true'
-    advanced(False)
-    assert page.get_by_label('Shot 1 Lighting', exact=True).count() == 0
-    assert '1 hidden' in switch.inner_text()
-    advanced(True)
-    tab('Lighting').click()
     assert page.get_by_label('Shot 1 Lighting', exact=True).input_value() == 'Low amber light'
+    assert page.get_by_label('Shot 1 Lighting', exact=True).is_disabled()
     assert page.get_by_label('Shot 1 Atmosphere', exact=True).is_disabled()
     assert page.evaluate('stored()') == readonly
     page.evaluate("editor.applyPrompt(editor.video().prompt,'BAD',{structural:true});editor.cast.addToClip(editor.box().id,'e1')")

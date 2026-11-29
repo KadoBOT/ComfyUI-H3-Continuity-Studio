@@ -1,78 +1,69 @@
 # The H3 Story writer
 
-Type an idea and press **Write story**: a model on any **OpenAI-compatible API** plans the story and writes the prompts of the linked Timeline's clips. On an empty Timeline it plans the clips too.
+Open the **Story** drawer from Studio's collapsed 56px Left Rail (click the expand icon for a 2-column Brief + Outline layout while keeping the Stage visible). Write a premise and generate **living per-clip beats** — then expand individual clips into structured MiniMax-H3 prompts using either a native ComfyUI **Generate Text** node or an OpenAI-compatible HTTP endpoint.
 
-## Connect it
+!!! info "No separate Story node required"
+    Story authoring now lives directly inside Studio (`timeline.story` and per-clip `beat`). Existing workflows that still contain a legacy `H3C_Story` node load cleanly as a deprecated migration shim, move their settings into Studio automatically once, and can be removed after saving.
 
-Link **H3 Story**'s `story` output to the Timeline's `story` input. That is all: renders never wait for the Story node. The node's own buttons mirror the Studio's Story page.
+## Choose an AI source
 
-[![The H3 Story node](../assets/screens/story-node.png){ align=right width=260 }](../assets/screens/story-node.png)
+Inside the **Story** drawer under **AI source**, toggle between two backends:
 
-| Setting | Meaning |
+| Source | How it works |
 | --- | --- |
-| **Box API URL** (`base_url`) | An OpenAI-compatible endpoint such as `http://localhost:1234/v1` for LM Studio. Also used for the initial story when **Story API URL** is empty. |
-| **Box writing model** (`model`) | Model ID for clip prompts and revisions. Creative-writing or roleplay models that follow structured output can write vivid action and dialogue. |
-| `pictures` | **Send pictures to the writer**: the model describes pictures that have no description and then sees them. Off: a configured Vision model supplies descriptions instead. |
-| `scope` | Write only **empty boxes**, or also boxes that still hold what Write wrote. |
-| `total_seconds` | How long the story runs when Write plans an empty Timeline. `0` lets the model choose, up to 60 s. |
-| `thinking` | Reasoning effort for clip prompts and revisions: off, minimal, low, medium, high, xhigh, max. Off sends `reasoning_effort: none`. Choose a level your API supports. |
-| `free_vram` | When the model server runs on this PC, Write takes a turn in ComfyUI's queue, frees ComfyUI's models while it writes and unloads the model afterwards. |
-| `guide` (input) | Creative requirements checked against the final prompts. Link Text or any string node. |
+| **ComfyUI node** *(default when wired)* | Runs through a ComfyUI **Generate Text** node wired into `H3C_Timeline.text_generator`. Keeps generation local inside ComfyUI without running a separate HTTP server. |
+| **API endpoint** | Calls any OpenAI-compatible `/v1` endpoint (such as LM Studio, Ollama, or a cloud provider) with your configured **API URL**, **Model**, **Send pictures**, and **Thinking** options. **API keys** are stored per host on the ComfyUI server, never inside workflows. |
 
-**Advanced** (a closed group on the Studio's Story page, and the node's advanced inputs) holds the rest: **Story API URL**, **Initial story model** and **Initial story thinking** for the planning step (a strong reasoning model suits plot and pacing; **same as boxes** keeps old workflows unchanged), plus **Vision API URL** and **Vision model**.
+!!! warning "MiniMax H3's CLIP cannot generate text"
+    MiniMax H3's CLIP is truncated at layer 50 and cannot generate text. When using **ComfyUI node**, wire a generative CLIP (such as **Qwen3-VL** or **Gemma 3/4**) into ComfyUI's **Generate Text** node and connect its output to `H3C_Timeline.text_generator`.
 
-**API keys** are saved per host in the node's closed **API keys** section, on the ComfyUI server. They are never in your workflow.
-
-## Write a story
+## Plan an outline and expand clips
 
 [![The Story page](../assets/screens/story-page.png)](../assets/screens/story-page.png)
 
-1. Open the **Story** page in the Studio.
-2. Write your **Idea**. Optionally add **Idea images** (see below), pick a **Template** ([Templates](templates.md)) and a **Total length**.
-3. Press **Write story**.
+1. Open the **Story** drawer from the Left Rail.
+2. Fill in **Title**, **Premise**, optional **Story rules**, **Story format** (`ComboField` presets or custom wording, or pick a saved [Template](templates.md)), and optional **Idea images**.
+3. Set a target duration in seconds (`0` lets the model choose) and click **Generate outline**.
+4. Review, reorder (`↑` / `↓`), insert (`+`), delete (`×`), or hand-edit any clip's living **Beat** directly in the Outline or in the Right Inspector's **Write** tab.
+5. Click **Expand** on a clip row (or **AI ▾ → Expand beat** in the **Write** tab) to compile that clip's beat into a structured MiniMax-H3 prompt using live preceding clips and Cast entries.
 
-Fast writing makes one planning request and then one structured request per clip, using the API's JSON schema, so the model returns data and **code compiles it** into H3 prompt syntax. That keeps shot times consistent, inserts spoken dialogue verbatim, and refuses plans that need more time than a clip has instead of accelerating them. Invalid or truncated replies stay as expandable drafts in the Story panel and never replace a prompt.
-
-| Button | Does |
+| Action | Does |
 | --- | --- |
-| **Write story** | Plans and writes (a new Timeline), or writes clips in scope. |
-| **Rewrite selected clip** | Rewrites only the selected clip, keeping its place in the saved story and its neighbours fixed. |
-| **Rewrite entire Timeline** | Rewrites every clip. |
-| **Check all rendered clips** | Runs the [continuity check](../continuity/check.md). |
-| **Undo last Write** | Puts the Timeline back as it was before the last Write, where you haven't changed things since. |
-| **Saved stories** | Every story written on this server, in two lists: pick a **story**, then one of its **versions** (newest first, numbered from v1). Saved entries with the same title, ignoring case, spacing and a trailing revision tag such as ` · r2`, are versions of one story. **Load version** puts the selected version into the Timeline; the version open in this workflow is marked *open now*. **Delete version** removes only that version. **Rename story** shows a name of your choosing in place of the title (empty goes back to the title), and **Delete story** removes every version after one confirmation. |
+| **Generate outline** | Plans or updates living per-clip beats (`boxes[].beat`) from your premise, rules, format/template, and idea images. |
+| **Expand** (`AI ▾ → Expand beat`) | Expands one clip's beat into a structured H3 prompt (`prompt_origin: "ai"`) and records its `ending_summary` for downstream continuity. |
+| **Rewrite clip** (`AI ▾ → Rewrite clip`) | Rewrites the selected clip's prompt from its current beat while keeping neighbouring clips intact. |
+| **Update downstream** (`AI ▾ → Update downstream`) | Non-destructive downstream ripple: rewrites eligible AI-owned unrendered clips marked **Story changed** after the selected clip, while protecting manually edited and already-rendered clips by default. |
+| **Check rendered clips** | Runs the [continuity check](../continuity/check.md) across rendered clips. |
 
-Progress shows in the Story panel and the Studio's top bar; a Write that fails or is cancelled **keeps the clips it finished**.
+Progress and **Cancel** appear both in the Story drawer and in the Studio's conditional Activity strip; cancelling keeps clips already finished.
 
 ### Checkpoints and autosave
 
-In **Saved stories**, **Save checkpoint…** saves a named snapshot of the open workflow and Timeline, including the current rendered videos and takes. Use names such as “All boxes rendered” and “New timing — regenerate from box 9”. Checkpoints are labelled separately from automatic versions and keep their own media copies, using additional disk space. Later edits and renders cannot overwrite them. Loading a checkpoint opens an independent editable copy with its videos; the checkpoint remains available to restore again.
-
-The **Autosave** checkbox turns background Story and Timeline saving on or off for all workflows. The setting persists in ComfyUI settings under **H3 Continuity → Story → Autosave**. With it off, use checkpoints to preserve your work. Explicit actions such as writing a Story or switching saved stories still save the state they need. Existing saved versions are kept.
+Studio saves changes automatically via debounced autosave to `h3c_projects/<id>/current.json`. Use **Saved · Checkpoints ▾** in the top bar to save or restore lightweight JSON checkpoints without duplicating media files. See [Checkpoints and autosave](../output/full-video-and-projects.md#checkpoints-and-autosave).
 
 ### Idea images
 
-**+ Idea images** accepts any number of pictures beside the text idea. The writer (or a Vision model) describes each whole image. Descriptions accompany the idea in planning and writing; explicit text and the Guide take priority. A planner may use an image as optional guidance for palette, texture, lighting or composition. The writer states those contributions separately from the cast and never asks H3 to reproduce the image. Only images a prompt actually uses are saved as Timeline pictures and count towards H3's nine-image limit; the rest remain creative context.
+**Add idea image** accepts mood and concept pictures beside your premise. Descriptions accompany the brief in outlining and expansion; explicit text and Story rules always take priority. Only images a clip prompt actually mentions (`@imageN`) count toward H3's nine-image limit; the rest remain creative context.
 
 ### Reference pictures
 
-With **Send pictures to the writer** on, the model describes any connected or uploaded picture that has no description, then sees the pictures while planning. Descriptions are cached against the actual image and reused until it changes. **Clear all cached descriptions** (References pane) forgets them. A configured Vision model must describe a requested image successfully before the writer starts; provider failures stop the job and show the image, model and error.
-
-### Audio and video descriptions
-
-Connect Text nodes to `descriptions.audio1`, `descriptions.audio2`, `descriptions.audio3` (and the video inputs) to describe reference audio or video for the writer. Story text takes precedence over an audio lane's own description.
+With **Send pictures** enabled, the writer describes connected or uploaded pictures that have no cached description yet and sees them while planning. Descriptions are cached against the image file and reused until it changes.
 
 ## Editing a written story
 
-Select the clip and press **Revise story** in the Studio's top bar; the Story page opens at the feedback field. Enter a change such as *After stubbing his toe, make Subject 1 kneel.* **Apply feedback** asks the writer to patch the current story while preserving unrelated text, timing and clips. Progress and **Undo** are in the top bar.
+Because beats live directly on every clip (`boxes[].beat`), revising a story is direct and non-destructive:
 
-- Patches are validated before publication; a patch that would break the source publishes nothing.
-- Text you edit by hand while the writer works is preserved, with a note naming the skipped update.
-- With a [Story bible](cast.md), feedback patches the *source* of each clip written from it, and the clip is compiled again from it so later Cast edits keep the change.
+1. Edit any clip's **Beat** in the **Story** drawer or in the Right Inspector's **Write** tab.
+2. Downstream clips automatically receive an amber **Story changed** badge (`story_outdated: true`) on both the Timeline and Outline — nothing is overwritten behind your back.
+3. Click **Expand** on the edited clip, then click **Update downstream** (in the **Story** drawer or **AI ▾** menu) when you want AI to ripple the change forward.
+
+- Hand-edited prompts (`prompt_origin: "manual"`) and clips that already have saved renders are protected during downstream ripple unless explicitly rewritten.
+- Structured replies are validated before publishing; invalid replies never clobber a working prompt.
+- Every Story edit lands as a normal Studio [Undo / Redo](../getting-started/studio-tour.md#undo-redo-and-history) step.
 
 ## Writing guidance built in
 
-The writer's instructions favour **short, independently editable clips**, even for a continuous take. Internal `[Shot N]` stages give distinct actions their own timing; the plan records `cut` and only `true` inserts a camera cut. A continuing clip starts from the pose and motion actually reached. Appearance is read-only for clip writers: change a look on the Cast page first. Sound is chosen by typed kinds, loudness and quality, and code builds the audio sentences.
+The writer's instructions favour **short, independently editable clips**, even for a continuous take. Internal `[Shot N]` stages give distinct actions their own timing; the plan records `cut` and only `true` inserts a camera cut. A continuing clip starts from the pose and motion actually reached (`ending_summary`). Appearance belongs to [Cast](cast.md): change a look in the Cast drawer first.
 
 !!! note "Quality is the model's"
     These checks establish that the instructions and compiler are wired correctly. Whether the written clips render well still needs you to review the generated video.

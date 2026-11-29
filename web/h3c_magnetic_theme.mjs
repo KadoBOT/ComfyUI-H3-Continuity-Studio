@@ -293,6 +293,9 @@ const CSS = `
   flex-direction: column;
   gap: 12px;
 }
+.h3m-drawer:not(.is-expanded) .h3cr-workspace {
+  grid-template-columns: minmax(0, 1fr);
+}
 
 /* Dominant Stage */
 .h3cx-center {
@@ -565,11 +568,11 @@ const CSS = `
 }
 .h3ct-ai-popover button { width: 100%; justify-content: flex-start; border: 0; background: transparent; }
 .h3ct-ai-popover button:hover:not(:disabled) { background: var(--h3m-signal-soft); color: var(--h3m-ink); }
-.h3ct-join-chip {
-  padding: 2px 8px !important;
-  min-height: 26px !important;
-  font-size: 0.75rem !important;
-  border-radius: 999px !important;
+.h3cx-studio .h3ct-button.h3ct-join-chip {
+  padding: 2px 8px;
+  min-height: 26px;
+  font-size: 0.75rem;
+  border-radius: 999px;
 }
 .h3ct-overflow-wrap { position: relative; display: inline-flex; }
 .h3ct-overflow-menu {
@@ -591,7 +594,7 @@ const CSS = `
 .h3ct-compact-row > .h3ct-label { flex: 0 0 54px; color: var(--h3m-ink-muted); }
 .h3ct-compact-row > input.h3ct-number { flex: 1 1 88px; width: auto; }
 .h3ct-compact-row > select.h3ct-select { flex: 0 1 112px; width: auto; }
-.h3ct-write-render { width: 100%; min-height: 36px !important; margin-top: 4px; }
+.h3cx-studio .h3ct-button.h3ct-write-render { width: 100%; min-height: 36px; margin-top: 4px; }
 
 /* Bottom Timeline Dock (160px default; permanent Stills strip removed in favor of 4px clip-top guide markers) */
 .h3cx-track {
@@ -770,7 +773,7 @@ const CSS = `
   .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display: none; }
   .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display: flex; flex-direction: column; flex: 1; min-height: 0; max-height: none; padding: 10px; }
   .h3cx-studio[data-mobile-page="timeline"] .h3m-track-menu { top: calc(100% + 4px); bottom: auto; }
-  .h3cx-studio button:not(.h3m-guide-bar):not(.h3m-seam-pill), .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary { min-height: 44px; }
+  .h3cx-studio button:not(.h3m-guide-bar):not(.h3m-seam-pill):not(.h3cf-toggle), .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary { min-height: 44px !important; }
   .h3cx-mobile-nav {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));

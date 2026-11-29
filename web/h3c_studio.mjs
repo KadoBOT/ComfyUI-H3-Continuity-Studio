@@ -3,9 +3,9 @@
 // flat 4-tab Right Contextual Inspector (Clip / Join / Audio / Text / Overlap), and 160px magnetic Timeline dock.
 import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=4aaa4f271bad';
-import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=9959c745c29c';
+import {injectMagneticTheme} from './h3c_magnetic_theme.mjs?v=1483f3237064';
 import {MediaDrawer} from './h3c_media_drawer.mjs?v=0aa28f65a1a9';
-import {StoryDrawer} from './h3c_story_drawer.mjs?v=b4e12a515665';
+import {StoryDrawer} from './h3c_story_drawer.mjs?v=383e559b6122';
 import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
 import {VISUAL_STYLE} from './h3c_presets.mjs?v=66b78c1439bb';
 import {liveBadge, progressText} from './h3c_render_watch.mjs?v=7c8222569836';
