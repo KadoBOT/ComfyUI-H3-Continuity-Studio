@@ -65,6 +65,12 @@ def _validate_id(value: str, label: str = "project_id") -> str:
     return value
 
 
+def _validate_sequence(sequence) -> str:
+    if not isinstance(sequence, str):
+        raise ValueError("Sequence name must be a non-empty string.")
+    return store.validate_name(sequence)
+
+
 def _project_dir(project_id: str) -> str:
     pid = _validate_id(project_id, "project_id")
     root = os.path.realpath(projects_root())
@@ -191,7 +197,7 @@ def _archive_stem_tracked(folder: str, stem: str, now: datetime.datetime, all_mo
 
 def _unique_sequence_name(base: str, suffix_word: str = "copy") -> str:
     try:
-        clean_base = store.validate_name(base)
+        clean_base = _validate_sequence(base)
     except ValueError:
         clean_base = "timeline"
     used = {os.path.normcase(row.get("sequence", "")) for row in list_projects() if row.get("sequence")}
@@ -212,9 +218,9 @@ def _unique_sequence_name(base: str, suffix_word: str = "copy") -> str:
 def save_current(project_id, *, title, sequence, timeline, story_settings=None, expected_revision=None) -> dict:
     """Atomically overwrite h3c_projects/<project_id>/current.json; returns {id, revision, updated, conflict?}."""
     pid = _validate_id(project_id, "project_id")
-    seq = store.validate_name(sequence)
+    seq = _validate_sequence(sequence)
     provided_title = _normalize_title(title) if title is not None else None
-    tl = _normalize_timeline(timeline)
+    provided_tl = _normalize_timeline(timeline) if timeline is not None else None
     if story_settings is not None and not isinstance(story_settings, dict):
         raise ValueError("story_settings must be a JSON object.")
     if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
@@ -233,6 +239,7 @@ def save_current(project_id, *, title, sequence, timeline, story_settings=None, 
                 "project": existing,
             }
         clean_title = provided_title if provided_title is not None else ((existing or {}).get("title") or "Untitled project")
+        tl = provided_tl if provided_tl is not None else copy.deepcopy((existing or {}).get("timeline") or {})
         settings = (
             copy.deepcopy(story_settings)
             if story_settings is not None
@@ -341,7 +348,7 @@ def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
         raise ValueError("Checkpoint name must be 1-120 characters.")
     clean_name = name.strip()
-    seq = store.validate_name(sequence)
+    seq = _validate_sequence(sequence)
     tl = _normalize_timeline(timeline)
 
     with nodes.SEQUENCE_LOCK, LOCK:
@@ -402,7 +409,7 @@ def restore_checkpoint(project_id, checkpoint_id) -> dict:
         cp = read_json(_checkpoint_path(pid, cid))
         if not isinstance(cp, dict):
             raise ValueError(f"Checkpoint {cid!r} not found.")
-        seq = store.validate_name(cp.get("sequence") or "")
+        seq = _validate_sequence(cp.get("sequence"))
         folder = store.sequence_dir(nodes.sequences_root(), seq)
         if takes.busy(folder):
             raise ValueError(takes.BUSY)
@@ -734,8 +741,12 @@ def import_json(payload) -> dict:
 
     with LOCK:
         used_sequences = {os.path.normcase(row.get("sequence", "")) for row in list_projects() if row.get("sequence")}
+        seq_root = nodes.sequences_root()
+        if os.path.isdir(seq_root):
+            for name in os.listdir(seq_root):
+                used_sequences.add(os.path.normcase(name))
         try:
-            validated_seq = store.validate_name(str(raw_seq))
+            validated_seq = _validate_sequence(str(raw_seq))
         except ValueError:
             validated_seq = "timeline"
         if os.path.normcase(validated_seq) in used_sequences:

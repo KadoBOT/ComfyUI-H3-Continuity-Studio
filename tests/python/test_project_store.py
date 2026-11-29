@@ -620,6 +620,58 @@ class ProjectStoreTest(unittest.TestCase):
 
         asyncio.run(run_flow())
 
+    def test_partial_save_preserves_existing_timeline_when_omitted(self):
+        class FakeRequest:
+            def __init__(self, body=None, match_info=None):
+                self._body = body
+                self.match_info = match_info or {}
+
+            async def json(self):
+                return self._body
+
+        tl = document([box("a", 22, prompt="Keep this prompt", seed=42)])
+        project_store.save_current("proj-partial", title="Old Title", sequence="seq_partial", timeline=tl)
+
+        # Metadata-only save via HTTP route must preserve existing timeline and sequence.
+        resp = asyncio.run(routes.project_save(FakeRequest(
+            body={"title": "New Title"},
+            match_info={"id": "proj-partial"},
+        )))
+        self.assertEqual(resp.status, 200)
+        loaded = project_store.load_current("proj-partial")
+        self.assertEqual(loaded["title"], "New Title")
+        self.assertEqual(loaded["sequence"], "seq_partial")
+        self.assertEqual(loaded["timeline"]["boxes"][0]["prompt"], "Keep this prompt")
+        self.assertEqual(loaded["revision"], 2)
+
+    def test_missing_or_non_string_sequence_returns_400_not_500(self):
+        class FakeRequest:
+            def __init__(self, body=None, match_info=None):
+                self._body = body
+                self.match_info = match_info or {}
+
+            async def json(self):
+                return self._body
+
+        with self.assertRaises(ValueError):
+            project_store.save_current("proj-badseq", title="T", sequence=None, timeline={})
+        with self.assertRaises(ValueError):
+            project_store.save_checkpoint("proj-badseq", "CP", timeline={}, sequence=123)
+
+        # Checkpoint on unsaved project without sequence -> HTTP 400 (never AttributeError/500).
+        cp_resp = asyncio.run(routes.project_checkpoint_save(FakeRequest(
+            body={"name": "CP without sequence"},
+            match_info={"id": "unsaved-proj"},
+        )))
+        self.assertEqual(cp_resp.status, 400)
+
+        # Non-string sequence on /save -> HTTP 400 (never AttributeError/500).
+        save_resp = asyncio.run(routes.project_save(FakeRequest(
+            body={"title": "Bad", "sequence": 12345, "timeline": {}},
+            match_info={"id": "proj-badseq"},
+        )))
+        self.assertEqual(save_resp.status, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

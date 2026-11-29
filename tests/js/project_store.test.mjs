@@ -158,3 +158,112 @@ test('test_list_load_and_snapshot_methods', async () => {
     ],
   );
 });
+
+test('test_overlapping_inflight_saves_serialize_with_updated_revision', async () => {
+  let serverRev = 1;
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const resolvers = [];
+  const calls = [];
+
+  const fetchImpl = async (url, init = {}) => {
+    inFlight += 1;
+    maxConcurrent = Math.max(maxConcurrent, inFlight);
+    const body = JSON.parse(init.body);
+    calls.push({url, body});
+    return new Promise(resolve => {
+      resolvers.push(() => {
+        inFlight -= 1;
+        if (body.expected_revision !== serverRev) {
+          resolve({
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({id: 'p1', revision: serverRev, conflict: true}),
+          });
+          return;
+        }
+        serverRev += 1;
+        resolve({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({id: 'p1', revision: serverRev, updated: serverRev * 10}),
+        });
+      });
+    });
+  };
+
+  const client = new ProjectStoreClient({fetchImpl, debounceMs: 50});
+  client.bind('p1', 1);
+
+  const p1 = client.saveNow({title: 'v1', sequence: 's1', timeline: {boxes: []}});
+  const p2 = client.saveNow({title: 'v2', sequence: 's1', timeline: {boxes: [{id: 'a'}]}});
+  const p3 = client.saveNow({title: 'v3', sequence: 's1', timeline: {boxes: [{id: 'a'}, {id: 'b'}]}});
+
+  assert.equal(calls.length, 1, 'second save waits while first save is in flight');
+  assert.equal(calls[0].body.expected_revision, 1);
+
+  resolvers.shift()();
+  const r1 = await p1;
+  assert.equal(r1.revision, 2);
+  assert.ok(!r1.conflict);
+
+  // Follow-up coalesced save should now be in flight with updated expected_revision=2 and latest payload v3.
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.expected_revision, 2);
+  assert.equal(calls[1].body.title, 'v3');
+
+  resolvers.shift()();
+  const [r2, r3] = await Promise.all([p2, p3]);
+  assert.equal(r2.revision, 3);
+  assert.equal(r3.revision, 3);
+  assert.ok(!r2.conflict && !r3.conflict);
+  assert.equal(maxConcurrent, 1);
+  assert.equal(client.revision, 3);
+});
+
+test('test_switching_project_during_inflight_save_or_restore_does_not_clobber_new_project', async () => {
+  const pending = [];
+  const statuses = [];
+  const fetchImpl = async (url, init = {}) => new Promise(resolve => {
+    pending.push({url, method: init.method || 'GET', resolve});
+  });
+
+  const client = new ProjectStoreClient({fetchImpl, onStatus: s => statuses.push(s)});
+  client.bind('proj-A', 1);
+  const savePromise = client.saveNow({title: 'A edit', sequence: 'sa', timeline: {boxes: []}});
+
+  // Switch to proj-B while proj-A save is still in flight.
+  client.bind('proj-B', 10);
+  statuses.length = 0;
+
+  pending.shift().resolve({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({id: 'proj-A', revision: 2, updated: 200}),
+  });
+  await savePromise;
+
+  assert.equal(client.projectId, 'proj-B');
+  assert.equal(client.revision, 10);
+  assert.equal(client.lastLoaded, null);
+  assert.deepEqual(statuses, [], 'stale proj-A save must not emit status for proj-B');
+
+  // Now start restoreCheckpoint on proj-B and switch to proj-C before it resolves.
+  const restorePromise = client.restoreCheckpoint('cp1');
+  client.bind('proj-C', 20);
+
+  pending.shift().resolve({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({
+      project: {id: 'proj-B', revision: 11, timeline: {boxes: [{id: 'oldB'}]}},
+      safety_checkpoint: {id: 'cp-safe', name: 'Before restore'},
+      checkpoints: [],
+    }),
+  });
+  await restorePromise;
+
+  assert.equal(client.projectId, 'proj-C');
+  assert.equal(client.revision, 20);
+  assert.equal(client.lastLoaded, null);
+});

@@ -1,5 +1,6 @@
 // Unified Studio project persistence client for /h3c/projects/*.
-// Uses debounced event-driven writes (zero polling timers) and non-blocking revision mismatch checks.
+// Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
+// cross-project generation guards, and non-blocking revision mismatch checks.
 
 export class ProjectStoreClient {
   constructor({
@@ -15,9 +16,13 @@ export class ProjectStoreClient {
     this.projectId = null;
     this.revision = null;
     this.lastLoaded = null;
+    this._bindGen = 0;
     this._timer = null;
     this._pendingPayload = null;
     this._pendingResolvers = [];
+    this._inFlightSave = false;
+    this._queuedPayload = null;
+    this._queuedResolvers = [];
   }
 
   _requireProjectId(id = this.projectId) {
@@ -32,6 +37,20 @@ export class ProjectStoreClient {
     }
   }
 
+  _cancelPendingSaves() {
+    this._clearTimer();
+    const pending = [...this._pendingResolvers, ...this._queuedResolvers];
+    this._pendingPayload = null;
+    this._pendingResolvers = [];
+    this._queuedPayload = null;
+    this._queuedResolvers = [];
+    for (const waiter of pending) waiter.resolve({cancelled: true});
+  }
+
+  _isCurrentBinding(pid, gen) {
+    return this.projectId === pid && this._bindGen === gen;
+  }
+
   async _request(path, {method = 'GET', body, allowConflict = false} = {}) {
     const init = {method, headers: {}};
     if (body !== undefined) {
@@ -39,22 +58,38 @@ export class ProjectStoreClient {
       init.body = JSON.stringify(body);
     }
     const response = await this._fetch(`${this._baseUrl}${path}`, init);
-    const data = await response.json();
+    let data = null;
+    let rawText = '';
+    if (typeof response.text === 'function') {
+      rawText = await response.text();
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = null;
+        }
+      }
+    } else if (typeof response.json === 'function') {
+      data = await response.json();
+    }
     if (!response.ok && !(allowConflict && response.status === 409)) {
-      throw new Error(data?.error || `HTTP ${response.status}`);
+      throw new Error(data?.error || rawText || `HTTP ${response.status}`);
     }
     return data;
   }
 
-  bind(projectId, revision = null) {
-    if (this.projectId !== projectId) {
-      this._clearTimer();
-      this._pendingPayload = null;
-      this._pendingResolvers = [];
+  bind(projectId, revision) {
+    const nextId = projectId || null;
+    if (this.projectId !== nextId) {
+      this._bindGen += 1;
+      this._cancelPendingSaves();
+      this._inFlightSave = false;
+      this.projectId = nextId;
       this.lastLoaded = null;
+      this.revision = typeof revision === 'number' ? revision : null;
+    } else if (revision !== undefined) {
+      this.revision = typeof revision === 'number' ? revision : null;
     }
-    this.projectId = projectId || null;
-    this.revision = typeof revision === 'number' ? revision : null;
     return this;
   }
 
@@ -64,13 +99,13 @@ export class ProjectStoreClient {
 
   async loadProject(id = this.projectId) {
     const pid = this._requireProjectId(id);
+    const shouldBind = this.projectId === pid || this.projectId === null;
+    const gen = this._bindGen;
     const data = await this._request(`/${encodeURIComponent(pid)}`);
-    if (data?.project) {
-      if (this.projectId === pid || this.projectId === null) {
-        this.projectId = pid;
-        this.revision = typeof data.project.revision === 'number' ? data.project.revision : this.revision;
-        this.lastLoaded = data.project;
-      }
+    if (data?.project && shouldBind && (this._isCurrentBinding(pid, gen) || (this.projectId === null && this._bindGen === gen))) {
+      this.projectId = pid;
+      this.revision = typeof data.project.revision === 'number' ? data.project.revision : this.revision;
+      this.lastLoaded = data.project;
     }
     return data;
   }
@@ -96,13 +131,27 @@ export class ProjectStoreClient {
     });
   }
 
-  async saveNow(payload) {
+  saveNow(payload) {
     const pid = this._requireProjectId();
+    const gen = this._bindGen;
     this._clearTimer();
-    const pendingWaiters = this._pendingResolvers;
+    const debouncedWaiters = this._pendingResolvers;
     this._pendingPayload = null;
     this._pendingResolvers = [];
 
+    if (this._inFlightSave) {
+      // Coalesce overlapping edits into a single follow-up save that will run with the updated revision.
+      this._queuedPayload = payload;
+      return new Promise((resolve, reject) => {
+        this._queuedResolvers.push(...debouncedWaiters, {resolve, reject});
+      });
+    }
+
+    return this._executeSave(pid, gen, payload, debouncedWaiters);
+  }
+
+  async _executeSave(pid, gen, payload, extraWaiters = []) {
+    this._inFlightSave = true;
     const body = {...(payload || {})};
     if (body.expected_revision === undefined && typeof this.revision === 'number' && !body.force) {
       body.expected_revision = this.revision;
@@ -116,27 +165,47 @@ export class ProjectStoreClient {
         body,
         allowConflict: true,
       });
-      if (result?.conflict) {
-        this._onStatus('Conflict');
-      } else {
-        if (typeof result?.revision === 'number') this.revision = result.revision;
-        this.lastLoaded = {
-          ...(this.lastLoaded || {}),
-          id: pid,
-          title: body.title ?? this.lastLoaded?.title,
-          sequence: body.sequence ?? this.lastLoaded?.sequence,
-          timeline: body.timeline ?? this.lastLoaded?.timeline,
-          revision: this.revision,
-          updated: result?.updated ?? this.lastLoaded?.updated,
-        };
-        this._onStatus('Saved');
+      if (this._isCurrentBinding(pid, gen)) {
+        if (result?.conflict) {
+          this._onStatus('Conflict');
+        } else {
+          if (typeof result?.revision === 'number') this.revision = result.revision;
+          this.lastLoaded = {
+            ...(this.lastLoaded || {}),
+            id: pid,
+            title: body.title ?? this.lastLoaded?.title,
+            sequence: body.sequence ?? this.lastLoaded?.sequence,
+            timeline: body.timeline ?? this.lastLoaded?.timeline,
+            revision: this.revision,
+            updated: result?.updated ?? this.lastLoaded?.updated,
+          };
+          this._onStatus('Saved');
+        }
       }
-      pendingWaiters.forEach(w => w.resolve(result));
+      extraWaiters.forEach(w => w.resolve(result));
+      this._drainQueuedSave(pid, gen);
       return result;
     } catch (error) {
-      this._onStatus('Save failed');
-      pendingWaiters.forEach(w => w.reject(error));
+      if (this._isCurrentBinding(pid, gen)) {
+        this._onStatus('Save failed');
+      }
+      extraWaiters.forEach(w => w.reject(error));
+      this._drainQueuedSave(pid, gen);
       throw error;
+    }
+  }
+
+  _drainQueuedSave(pid, gen) {
+    if (!this._isCurrentBinding(pid, gen)) {
+      return;
+    }
+    this._inFlightSave = false;
+    if (this._queuedPayload !== null) {
+      const nextPayload = this._queuedPayload;
+      const waiters = this._queuedResolvers;
+      this._queuedPayload = null;
+      this._queuedResolvers = [];
+      this._executeSave(pid, gen, nextPayload, waiters).catch(() => {});
     }
   }
 
@@ -163,10 +232,19 @@ export class ProjectStoreClient {
       };
     }
 
+    let normalizedCanvas = canvasTimeline ?? null;
+    if (typeof normalizedCanvas === 'string') {
+      try {
+        normalizedCanvas = JSON.parse(normalizedCanvas);
+      } catch {
+        // keep raw string if unparseable
+      }
+    }
+
     const revBehind = typeof canvasRevision === 'number' && canvasRevision < serverRevision;
     const timelineDiffers = canvasRevision == null
       && serverTimeline != null
-      && JSON.stringify(canvasTimeline ?? null) !== JSON.stringify(serverTimeline);
+      && JSON.stringify(normalizedCanvas) !== JSON.stringify(serverTimeline);
 
     if (revBehind || timelineDiffers) {
       return {
@@ -197,11 +275,12 @@ export class ProjectStoreClient {
 
   async restoreCheckpoint(cid) {
     const pid = this._requireProjectId();
+    const gen = this._bindGen;
     const result = await this._request(
       `/${encodeURIComponent(pid)}/checkpoints/${encodeURIComponent(cid)}/restore`,
       {method: 'POST'},
     );
-    if (result?.project) {
+    if (this._isCurrentBinding(pid, gen) && result?.project) {
       this.lastLoaded = result.project;
       if (typeof result.project.revision === 'number') {
         this.revision = result.project.revision;
@@ -220,9 +299,12 @@ export class ProjectStoreClient {
 
   async deleteProject(id = this.projectId) {
     const pid = this._requireProjectId(id);
+    const gen = this._bindGen;
     const result = await this._request(`/${encodeURIComponent(pid)}`, {method: 'DELETE'});
-    if (this.projectId === pid) {
-      this._clearTimer();
+    if (this._isCurrentBinding(pid, gen)) {
+      this._bindGen += 1;
+      this._cancelPendingSaves();
+      this._inFlightSave = false;
       this.projectId = null;
       this.revision = null;
       this.lastLoaded = null;
@@ -252,8 +334,8 @@ export class ProjectStoreClient {
   }
 
   dispose() {
-    this._clearTimer();
-    this._pendingPayload = null;
-    this._pendingResolvers = [];
+    this._bindGen += 1;
+    this._cancelPendingSaves();
+    this._inFlightSave = false;
   }
 }
