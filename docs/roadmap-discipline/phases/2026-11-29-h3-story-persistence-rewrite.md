@@ -5,12 +5,12 @@ Implementation plan: `docs/superpowers/plans/2026-11-29-phase-a-h3-story-and-per
 
 Note: Feature IDs use `HS1`..`HS6` (avoiding collision with existing `SR1` in `2026-11-05-still-reference-capture.md`).
 
-- [ ] **HS1** (State: `active` | Verification: `python -m unittest discover -s tests/python -t . -p test_project_store.py -v; node --test tests/js/project_store.test.mjs`)
+- [x] **HS1** (State: `passing` | Verification: `python -m unittest discover -s tests/python -t . -p test_project_store.py -v; node --test tests/js/project_store.test.mjs`)
   - *Behavior:* Replace `saved_state.py`, `story_library.py`, `story_checkpoints.py`, `story_names.py`, and `generations.py` with unified `user/__system/h3c_projects/<project_id>/` (`current.json` overwriting autosave, explicit `workflow_snapshot.json`, lightweight KB-sized JSON checkpoints over `store.py` `seg_NNNN` + `takes/<timestamp>/` with instant `os.replace` archival, automatic `"Before restore"` safety checkpoint, take-pruning protection, lightweight JSON Export/Import, Duplicate project, and read-only legacy `h3c_state` import; leaving `/h3c/api/v1/projects` untouched).
   - *Evidence:* Approved design spec and Plan A Task 1 written; awaiting user plan review and execution-mode choice before implementation.
-- [ ] **HS2** (State: `not_started` | Verification: `python -m unittest discover -s tests/python -t . -p test_story_backend.py -v`)
+- [ ] **HS2** (State: `active` | Verification: `python -m unittest discover -s tests/python -t . -p test_story_backend.py -v`)
   - *Behavior:* Add lazy `H3C_Timeline.text_generator` (`STRING`, `raw_link=True, lazy=True`) and unified `story_backend.generate_text(system, user, images) -> str` supporting both ComfyUI native `Generate Text` (`TextGenerateV2` / `TextGenerate` / API LLM nodes via `story_inputs.py` + `H3C_StillImageSource`, with `max_length` 512->2048 outline safeguard) and one Studio OpenAI-compatible HTTP endpoint (consuming `llm.ChatError` refusal flags + `story_vram.py`).
-  - *Evidence:* None
+  - *Evidence:* Commits `83b994e`, `84e7812`; 13/13 Python (`test_project_store.py`) + 5/5 JS (`project_store.test.mjs`) + full `node tests/run.mjs` passing; fresh task review + scoped re-review approved clean.
 - [ ] **HS3** (State: `not_started` | Verification: `python -m unittest discover -s tests/python -t . -p test_story_writer.py -v; node --test tests/js/story_client.test.mjs`)
   - *Behavior:* Implement living per-clip `beat`/`ending_summary`/`story_outdated`/`prompt_origin` and top-level `story` fields on `H3C_Timeline`, non-destructive downstream ripple protecting manual/rendered clips, simplified 4–5 field flat JSON + lenient prose fallback + 1 retry with zero cascade blocking, and delete `story_stages`, `story_audio`, `story_guide`, `story_edits`, `story_fast`, `story_bible_write`, `story_prompts`, `story_instructions`, `story_context`, `story_vision`, `story_idea_refs`, and dead `h3_prompt_validate`/`h3_prompt_schema` legacy code.
   - *Evidence:* None

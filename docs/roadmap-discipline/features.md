@@ -59,55 +59,36 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 254,
+  "revision": 255,
   "phase": "Phase 24: H3-Story & Unified Persistence Rewrite",
   "active_features": [
-    "HS1"
+    "HS2"
   ],
-  "focus_feature": "HS1",
-  "goal": "Rewrite H3-Story with living per-clip beats, unified ComfyUI Generate Text + HTTP dual backend, Cast Entity Registry, and h3c_projects/ persistence with lightweight checkpoints, followed by Magnetic Cut Timeline UI (Phase 25)",
-  "done_when": "Phase 24 (HS1-HS6) and Phase 25 (MU1-MU4) implemented, verified via node tests/run.mjs, MCP adapter suite, desktop/mobile smoke, module_versions check, strict docs build, and git diff --check",
-  "last_completed": "Reconciled Phase 23 (DP2 passing via merged e6ba305/10bca59/DP5), obtained user approval of design spec, and wrote Phase A implementation plan plus Phase 24/25 ledgers",
-  "in_progress": "Plan A written (docs/superpowers/plans/2026-11-29-phase-a-h3-story-and-persistence-rewrite.md); Plan B in progress/review; awaiting user plan review and execution-mode choice before starting HS1",
+  "focus_feature": "HS2",
+  "goal": "Implement HS2 unified dual AI backend (ComfyUI lazy text_generator + Studio HTTP endpoint).",
+  "done_when": "HS2 tests pass and task review is approved clean.",
+  "last_completed": "HS1 unified h3c_projects store and lightweight checkpoints approved clean (83b994e..84e7812).",
+  "in_progress": "Dispatching hs2-impl for Task 2 (HS2).",
   "next": {
-    "action": "After user approves Plan A & Plan B and chooses execution mode, start HS1 Task 1 (h3c_projects/ unified store & lightweight checkpoints) with failing Python and JS tests",
-    "reason": "Phase 23 is closed and design is approved; Plan A builds the clean persistence and Story model that Phase 25 Magnetic Cut UI consumes"
+    "action": "Implement h3_continuity/story_ai.py, H3C_Timeline.text_generator, /h3c/story/settings & /key with TDD.",
+    "reason": "HS1 is passing; HS2 is the next unfinished feature in Phase 24."
   },
   "files": [],
   "repository": {
-    "branch": "main",
-    "head": "dfafb0647dfa",
-    "dirty": [
-      ".agents/",
-      ".claude/",
-      ".impeccable/",
-      "PRODUCT.md",
-      "docs/release-video/",
-      "docs/roadmap-discipline/readiness-checklist.md",
-      "docs/superpowers/plans/2026-11-05-v1-modular-timeline.md",
-      "docs/superpowers/plans/2026-11-06-story-checkpoints.md",
-      "docs/superpowers/plans/2026-11-10-minimax-h3-image-still.md",
-      "docs/superpowers/plans/2026-11-12-read-only-unknown-features.md",
-      "docs/superpowers/plans/2026-11-12-video-layers-slice-1.md",
-      "docs/superpowers/plans/2026-11-13-clip-still-prompt-fix.md",
-      "docs/superpowers/plans/2026-11-29-phase-a-h3-story-and-persistence-rewrite.md",
-      "docs/superpowers/specs/2026-11-05-v1-modular-timeline-design.md",
-      "docs/superpowers/specs/2026-11-12-video-layers-design.md",
-      "docs/superpowers/specs/2026-11-12-video-layers/",
-      "docs/superpowers/specs/2026-11-13-v1-studio-redesign/",
-      "docs/superpowers/specs/2026-11-29-h3-story-rewrite-and-magnetic-cut-design.md",
-      "docs/tutorial-video/",
-      "skills-lock.json"
-    ],
-    "dirty_hash": "f97ae6bb1f3d2bf8fc4fd6edf2ca3f3bba493d48b414271990c52bfdff0c99be"
+    "branch": "feat/h3-story-rewrite-magnetic-cut",
+    "head": "d3617914fb7c",
+    "dirty": [],
+    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "python -m unittest discover -s tests/python -t . -p test_project_store.py -v; node --test tests/js/project_store.test.mjs",
+    "required": "python -m unittest discover -s tests/python -t . -p test_story_backend.py -v",
     "last_run": "roadmap.mjs check && roadmap.mjs resume",
-    "status": "passed",
+    "status": "not_run",
     "detail": "Phase 23 reconciled; Phase 24/25 ledgers linked and validated with 0 errors; no product code edited yet"
   },
   "blockers": [],
-  "reload": []
+  "reload": [
+    "docs/roadmap-discipline/phases/2026-11-29-h3-story-persistence-rewrite.md"
+  ]
 }
 ```
