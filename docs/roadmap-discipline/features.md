@@ -59,29 +59,29 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 255,
+  "revision": 256,
   "phase": "Phase 24: H3-Story & Unified Persistence Rewrite",
   "active_features": [
-    "HS2"
+    "HS3"
   ],
-  "focus_feature": "HS2",
-  "goal": "Implement HS2 unified dual AI backend (ComfyUI lazy text_generator + Studio HTTP endpoint).",
-  "done_when": "HS2 tests pass and task review is approved clean.",
-  "last_completed": "HS1 unified h3c_projects store and lightweight checkpoints approved clean (83b994e..84e7812).",
-  "in_progress": "Dispatching hs2-impl for Task 2 (HS2).",
+  "focus_feature": "HS3",
+  "goal": "Implement HS3 living per-clip beats, non-destructive ripple, and simplified AI story writer.",
+  "done_when": "HS3 tests pass and task review is approved clean.",
+  "last_completed": "HS2 dual AI backend & lazy text_generator approved clean (8278f9b..7b440ef).",
+  "in_progress": "Dispatching hs3-impl for Task 3 (HS3).",
   "next": {
-    "action": "Implement h3_continuity/story_ai.py, H3C_Timeline.text_generator, /h3c/story/settings & /key with TDD.",
-    "reason": "HS1 is passing; HS2 is the next unfinished feature in Phase 24."
+    "action": "Implement h3_continuity/story_writer.py, timeline beat fields, /h3c/story/{outline,expand,ripple}, and web/h3c_story_client.mjs with TDD.",
+    "reason": "HS2 is passing; HS3 is the next unfinished feature in Phase 24."
   },
   "files": [],
   "repository": {
     "branch": "feat/h3-story-rewrite-magnetic-cut",
-    "head": "d3617914fb7c",
+    "head": "7b440ef4f32b",
     "dirty": [],
     "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "python -m unittest discover -s tests/python -t . -p test_story_backend.py -v",
+    "required": "python -m unittest discover -s tests/python -t . -p test_story_writer.py -v; node --test tests/js/story_client.test.mjs",
     "last_run": "roadmap.mjs check && roadmap.mjs resume",
     "status": "not_run",
     "detail": "Phase 23 reconciled; Phase 24/25 ledgers linked and validated with 0 errors; no product code edited yet"
