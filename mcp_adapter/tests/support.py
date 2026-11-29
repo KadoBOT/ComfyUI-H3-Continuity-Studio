@@ -19,6 +19,8 @@ class FixtureStudio:
                 self.respond()
             def do_PUT(self):
                 self.respond()
+            def do_DELETE(self):
+                self.respond()
             def respond(self):
                 raw = self.rfile.read(int(self.headers.get('Content-Length', '0')))
                 request = dict(method=self.command, path=self.path, headers=dict(self.headers), body=raw)

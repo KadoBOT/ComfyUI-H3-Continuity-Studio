@@ -1,12 +1,26 @@
-"""HTTP routes: the H3 Timeline editor's status, and H3 Story's Write jobs and keys."""
+"""HTTP routes: H3 Timeline status/takes/stills, H3 Story Writer jobs & AI settings, and unified project store."""
 
 import asyncio
 import json
 
 from aiohttp import web
-from .timeline_api.contracts import APIError
 
-from . import project_store, prompt_fields, reference_assets, saved_state, story_backend, story_library, story_names, story_bible, story_job, story_keys, story_templates, story_writer, refmods, audio_tracks, takes, stills, timeline_prepare as preparation
+from . import (
+    audio_tracks,
+    project_store,
+    prompt_fields,
+    reference_assets,
+    refmods,
+    still_prompt_preparation,
+    stills,
+    story_backend,
+    story_bible,
+    story_keys,
+    story_templates,
+    story_writer,
+    takes,
+    timeline_prepare as preparation,
+)
 
 STATUS_ROUTE = "/h3c/timeline/status"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
@@ -17,7 +31,6 @@ RATE_TAKE_ROUTE = "/h3c/timeline/takes/rate"
 PREPARE_ROUTE = "/h3c/timeline/prepare"
 INSTRUCTIONS_ROUTE = "/h3c/timeline/instructions"
 BIBLE_ROUTE = "/h3c/timeline/bible"
-WRITE_ROUTE = "/h3c/story/write"
 OUTLINE_ROUTE = "/h3c/story/outline"
 EXPAND_ROUTE = "/h3c/story/expand"
 RIPPLE_ROUTE = "/h3c/story/ripple"
@@ -27,71 +40,7 @@ CANCEL_ROUTE = "/h3c/story/cancel"
 KEY_ROUTE = "/h3c/story/key"
 KEYS_ROUTE = "/h3c/story/keys"
 STORY_SETTINGS_ROUTE = "/h3c/story/settings"
-CURRENT_ROUTE = "/h3c/story/current"
-TAKEN_ROUTE = "/h3c/story/taken"
 TEMPLATES_ROUTE = "/h3c/story/templates"
-STATE_ROUTE = "/h3c/state"
-
-
-async def story_library_view(request):
-    try:
-        identity = request.query.get('id')
-        if request.query.get('graph'):
-            return web.json_response({'deleted': saved_state.deleted(request.query['graph'])})
-        result = await asyncio.to_thread(story_library.load, identity) if identity else {
-            'stories': await asyncio.to_thread(story_library.listing), 'names': await asyncio.to_thread(story_names.read)}
-        return web.json_response(result)
-    except (ValueError, OSError) as error:
-        return web.json_response({'error': str(error)}, status=400)
-
-
-async def story_library_save(request):
-    try:
-        body = await _object(request) or {}
-        sequence = body.get('sequence')
-        if body.get('prompt'):
-            _, timeline_id, timeline = story_job.story_context.find_nodes(body['prompt'], body['story'])
-            sequence = story_job.story_context.resolve_text(body['prompt'], timeline['inputs']['name'], 'Timeline name')
-        result = await asyncio.to_thread(story_library.save, body['graph'], body['story'], body['workflow'], sequence, body.get('revision'), body.get('library_revision'), body.get('prompt'))
-        return web.json_response(result)
-    except story_library.WorkflowWiringConflict as error:
-        return web.json_response({'error': str(error), 'code': error.code,
-                                  'library_revision': error.library_revision}, status=409)
-    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
-        return web.json_response({'error': str(error)}, status=400)
-
-
-async def story_checkpoint_save(request):
-    try:
-        body = await _object(request) or {}
-        if story_job.JOBS.busy('') or story_job.JOBS.comfy.busy():
-            raise ValueError('Wait for Story writing and rendering to finish before saving a checkpoint.')
-        result = await asyncio.to_thread(story_library.save_checkpoint, body['graph'], body['story'],
-                                         body['workflow'], body['sequence'], body.get('name'))
-        return web.json_response(result)
-    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
-        return web.json_response({'error': str(error)}, status=400)
-
-
-async def story_checkpoint_restore(request):
-    try:
-        body = await _object(request) or {}
-        if story_job.JOBS.busy('') or story_job.JOBS.comfy.busy():
-            raise ValueError('Wait for Story writing and rendering to finish before opening a checkpoint.')
-        return web.json_response(await asyncio.to_thread(story_library.restore_checkpoint, body['id']))
-    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
-        return web.json_response({'error': str(error)}, status=400)
-
-
-async def story_duplicate(request):
-    try:
-        body = await _object(request) or {}
-        if story_job.JOBS.busy('') or story_job.JOBS.comfy.busy():
-            raise ValueError('Wait for Story writing and rendering to finish before duplicating a story.')
-        return web.json_response(await asyncio.to_thread(story_library.duplicate, body['graph'], body['story'], body['workflow'],
-                                                         body['sequence'], body.get('title'), body.get('timeline_json')))
-    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
-        return web.json_response({'error': str(error)}, status=400)
 
 
 async def prompt_field_view(request):
@@ -99,53 +48,6 @@ async def prompt_field_view(request):
         return web.json_response(prompt_fields.request(await _object(request) or {}))
     except (ValueError, TypeError) as error:
         return web.json_response({'error': str(error)}, status=400)
-
-
-async def story_library_rename(request):
-    try:
-        body = await _object(request) or {}
-        return web.json_response({'names': await asyncio.to_thread(story_names.rename, body.get('key'), body.get('name', ''))})
-    except (ValueError, OSError) as error:
-        return web.json_response({'error': str(error)}, status=400)
-
-
-async def story_library_delete(request):
-    try:
-        body = await _object(request) or {}
-        if story_job.JOBS.busy('') or story_job.JOBS.comfy.busy():
-            raise ValueError('Wait for Story writing and rendering to finish before deleting a story.')
-        # Keep the queue-idle check and deletion in one event-loop turn; a new HTTP write/render cannot slip between them.
-        result = story_library.delete(body['id'])
-        return web.json_response(result)
-    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
-        return web.json_response({'error': str(error)}, status=400)
-
-
-async def state_view(request):
-    try:
-        query = request.query
-        if query.get("kind") != "workflow":
-            raise ValueError("Unknown H3 state type.")
-        record = saved_state.read(query["kind"], query.get("graph", ""), query.get("node", ""))
-        if query.get("revision") == str(record["revision"]):
-            record = {"revision": record["revision"]}
-        return web.json_response(record)
-    except (ValueError, OSError) as error:
-        return web.json_response({"error": f"Could not load saved H3 state: {error}"}, status=400)
-
-
-async def state_save(request):
-    try:
-        body = await _object(request) or {}
-        value, revision = body.get("value"), body.get("revision")
-        if (body.get("kind") != "workflow" or type(revision) is not int or revision < 0
-                or not isinstance(value, dict) or len(value) > 10000
-                or any(not isinstance(v, (str, int, float, bool, type(None))) for v in value.values())):
-            raise ValueError("Invalid H3 saved state.")
-        record = saved_state.write(body["kind"], body.get("graph", ""), body.get("node", ""), value, revision)
-        return web.json_response(record, status=409 if record.get("conflict") else 200)
-    except (ValueError, OSError) as error:
-        return web.json_response({"error": f"Could not save H3 state: {error}"}, status=400)
 
 
 async def timeline_status(request):
@@ -258,7 +160,7 @@ async def reference_approve(request):
     try:
         body = await _object(request)
         timeline = await asyncio.to_thread(reference_assets.approve, json.loads(body['timeline']),
-                                          body['asset_key'], body['candidate_id'], body['expected_revision'],body)
+                                           body['asset_key'], body['candidate_id'], body['expected_revision'], body)
         return web.json_response({'ok': True, 'timeline': timeline})
     except (ValueError, KeyError, TypeError, OSError) as error:
         return web.json_response({'ok': False, 'error': str(error)}, status=400)
@@ -327,13 +229,6 @@ async def _object(request):
     return body if isinstance(body, dict) else None
 
 
-async def story_write(request):
-    body = await _object(request)
-    if body is None:
-        return web.json_response({"ok": False, "error": "The Write request is not a JSON object."})
-    return web.json_response(story_job.JOBS.start(body))
-
-
 async def story_outline(request):
     body = await _object(request)
     if body is None:
@@ -359,47 +254,37 @@ async def story_check_start(request):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": "The check request is not a JSON object."})
-    return web.json_response(story_job.JOBS.start_check(body))
+    return web.json_response(story_writer.WRITER_JOBS.start_check(body))
 
 
 async def still_prompt_prepare(request):
     body = await _object(request)
     if body is None:
         return web.json_response({'ok': False, 'error': 'The still prompt request is not a JSON object.'})
-    return web.json_response(story_job.JOBS.start_still_prompts(body))
+    return web.json_response(story_writer.WRITER_JOBS.start_still_prompts(body))
 
 
 async def still_prompt_instructions(request):
-    return web.json_response({'ok': True, 'instructions': story_job.still_prompt_preparation.DEFAULT_INSTRUCTIONS})
+    return web.json_response({'ok': True, 'instructions': still_prompt_preparation.DEFAULT_INSTRUCTIONS})
 
 
 async def story_job_view(request):
     query = request.query
     job_id = query.get("id", "")
-    writer_view = story_writer.WRITER_JOBS.poll(job_id)
-    if writer_view is not None:
-        return web.json_response(writer_view)
-    return web.json_response(story_job.JOBS.poll(job_id, query.get("graph", ""), query.get("story", "")))
+    request_id = query.get("request_id", "")
+    view = story_writer.WRITER_JOBS.poll(job_id, request_id=request_id or None)
+    if view is not None:
+        return web.json_response(view)
+    return web.json_response({"state": "unknown"})
 
 
 async def story_cancel(request):
     body = await _object(request) or {}
     job_id = str(body.get("job") or body.get("id") or "")
-    writer_cancelled = story_writer.WRITER_JOBS.cancel(job_id)
-    if writer_cancelled is not None:
-        return web.json_response(writer_cancelled)
-    return web.json_response(story_job.JOBS.cancel(job_id))
-
-
-async def story_current(request):
-    query = request.query
-    return web.json_response(story_job.JOBS.current(query.get("client", ""), query.get("graph", ""),
-                                                    query.get("story", ""), query.get("recover") == "true"))
-
-
-async def story_taken(request):
-    body = await _object(request) or {}
-    return web.json_response(story_job.JOBS.take(str(body.get("job", ""))))
+    cancelled = story_writer.WRITER_JOBS.cancel(job_id)
+    if cancelled is not None:
+        return web.json_response(cancelled)
+    return web.json_response({"ok": False})
 
 
 async def story_key(request):
@@ -487,37 +372,6 @@ async def story_settings_save(request):
 
 async def story_templates_view(request):
     return web.json_response(await asyncio.to_thread(story_templates.listing))
-
-
-async def generation_export(request):
-    from . import generations
-    return await _generation_call(request,lambda body: {'ok':True,'archive':generations.export_generation(body)})
-
-async def generation_preflight(request):
-    from . import generations
-    return await _generation_call(request,lambda body: generations.preflight_generation(body['archive']))
-
-async def generation_import(request):
-    from . import generations
-    return await _generation_call(request,lambda body: generations.import_generation(body['archive'],body['request_id'],body.get('renderer')))
-
-async def generation_start(request):
-    from . import generations
-    return await _generation_call(request, generations.start)
-
-
-async def generation_history(request):
-    from . import generations
-    return await _generation_call(request, generations.history)
-
-
-async def _generation_call(request,call):
-    try:
-        body=await _object(request)
-        if body is None:raise ValueError('Generation request must be a JSON object')
-        return web.json_response(await asyncio.to_thread(call,body))
-    except (ValueError,OSError,KeyError,TypeError) as error:
-        return web.json_response({'ok':False,'error':str(error)},status=400)
 
 
 async def projects_list(request):
@@ -688,10 +542,8 @@ def register():
     if instance is None:
         return False
     routes = instance.routes
-    story_job.JOBS.updated = lambda job: instance.send_sync("h3c-story", {"job": job.id}, job.client or None)
+    story_writer.WRITER_JOBS.updated = lambda job: instance.send_sync("h3c-story", {"job": job.id}, getattr(job, "client", None) or None)
     routes.post(STATUS_ROUTE)(timeline_status)
-    routes.post('/h3c/generations/start')(generation_start)
-    routes.post('/h3c/generations/history')(generation_history)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)
@@ -711,15 +563,11 @@ def register():
     routes.post('/h3c/reference-assets/result')(reference_result)
     routes.post("/h3c/stills/import")(still_import)
     routes.post("/h3c/stills/pin")(still_pin)
-    routes.post("/h3c/generations/export")(generation_export)
-    routes.post("/h3c/generations/preflight")(generation_preflight)
-    routes.post("/h3c/generations/import")(generation_import)
     routes.post("/h3c/stills/sources")(still_sources)
     routes.post("/h3c/stills/prepare")(still_prepare)
     routes.post("/h3c/stills/result")(still_result)
     routes.get("/h3c/refmods")(refmod_library)
     routes.get("/h3c/refmods/thumbnail")(refmod_thumbnail)
-    routes.post(WRITE_ROUTE)(story_write)
     routes.post(OUTLINE_ROUTE)(story_outline)
     routes.post(EXPAND_ROUTE)(story_expand)
     routes.post(RIPPLE_ROUTE)(story_ripple)
@@ -732,19 +580,8 @@ def register():
     routes.get(KEYS_ROUTE)(story_hosts)
     routes.get(STORY_SETTINGS_ROUTE)(story_settings_view)
     routes.post(STORY_SETTINGS_ROUTE)(story_settings_save)
-    routes.get(CURRENT_ROUTE)(story_current)
-    routes.post(TAKEN_ROUTE)(story_taken)
     routes.get(TEMPLATES_ROUTE)(story_templates_view)
-    routes.get(STATE_ROUTE)(state_view)
-    routes.post(STATE_ROUTE)(state_save)
-    routes.get('/h3c/stories')(story_library_view)
-    routes.post('/h3c/stories')(story_library_save)
-    routes.post('/h3c/stories/checkpoint')(story_checkpoint_save)
-    routes.post('/h3c/stories/restore')(story_checkpoint_restore)
-    routes.post('/h3c/stories/duplicate')(story_duplicate)
     routes.post('/h3c/prompts/fields')(prompt_field_view)
-    routes.post('/h3c/stories/delete')(story_library_delete)
-    routes.post('/h3c/stories/rename')(story_library_rename)
     routes.get("/h3c/projects")(projects_list)
     routes.post("/h3c/projects/import")(project_import)
     routes.post("/h3c/projects/migrate-legacy")(projects_migrate_legacy)

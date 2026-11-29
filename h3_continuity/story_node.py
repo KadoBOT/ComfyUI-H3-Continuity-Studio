@@ -11,7 +11,7 @@ import json
 from comfy_api.latest import io
 
 from . import nodes as continuity
-from . import story_lengths, story_vram
+from . import story_vram, story_writer
 from . import timeline as rules
 
 StoryType = io.Custom("H3C_STORY")
@@ -397,7 +397,7 @@ class H3C_Story(io.ComfyNode):
                 io.String.Input("state", default="{}", multiline=True, tooltip="Legacy story state (migrated once into Studio)."),
                 io.Boolean.Input("free_vram", default=True, advanced=True,
                                  tooltip="Legacy local GPU turn-taking flag."),
-                io.Int.Input("total_seconds", default=0, min=0, max=story_lengths.MAX_TOTAL_SECONDS, step=1,
+                io.Int.Input("total_seconds", default=0, min=0, max=story_writer.MAX_TOTAL_SECONDS, step=1,
                              tooltip="Legacy target duration setting."),
                 io.Combo.Input("thinking", options=THINKING, default="medium", advanced=True,
                                tooltip="Legacy reasoning effort setting."),

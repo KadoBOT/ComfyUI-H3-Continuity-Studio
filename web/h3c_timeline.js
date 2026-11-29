@@ -1101,7 +1101,7 @@ export class TimelineHost {
       }
     } finally {
       const job=this.stillPromptJob?.id;this.stillPromptPolling=false;
-      if(terminal){this.stillPromptJob=null;if(job)await this.stillRequest('/h3c/story/taken',{job}).catch(()=>{});}
+      if(terminal){this.stillPromptJob=null;}
       else if(this.stillPromptJob?.starting)this.stillPromptJob=null;
     }
   }
@@ -1399,7 +1399,7 @@ export class TimelineHost {
     const body=this.project?{name:this.project.project.sequence,
       timeline:stringifyJSON(this.project.project.inspection.timeline),settings:this.project.project.inspection.settings}:this.requestBody();
     if(!this.project) {
-      body.editor={graph:String(this.node.graph?.extra?.h3c_story_id??this.node.graph?.id??''),node:String(this.node.id)};
+      body.editor={project_id:this.ensureProjectId(),node:String(this.node.id)};
       if(Object.values(body.settings).some(value=>value==null)) {
         const snapshot=await app.graphToPrompt();
         body.workflow=snapshot.output;

@@ -277,7 +277,7 @@ def load_workflow_snapshot(project_id) -> dict | None:
         return data if isinstance(data, dict) else None
 
 
-def save_workflow_snapshot(project_id, workflow_ui, workflow_api) -> dict:
+def save_workflow_snapshot(project_id, workflow_ui, workflow_api, *, extra=None) -> dict:
     """Persist workflow_snapshot.json ONLY on explicit Render/Save."""
     pid = _validate_id(project_id, "project_id")
     if workflow_ui is not None and not isinstance(workflow_ui, dict):
@@ -286,18 +286,27 @@ def save_workflow_snapshot(project_id, workflow_ui, workflow_api) -> dict:
         raise ValueError("workflow_api must be a JSON object.")
     if workflow_ui is None and workflow_api is None:
         raise ValueError("workflow_snapshot requires workflow_ui or workflow_api.")
+    if extra is not None and not isinstance(extra, dict):
+        raise ValueError("workflow_snapshot extra must be a JSON object.")
 
     with LOCK:
+        existing = read_json(_snapshot_path(pid))
+        revision = (existing.get("revision", 0) if isinstance(existing, dict) else 0) + 1
         updated = time.time()
         record = {
             "version": 1,
             "id": pid,
+            "revision": revision,
             "updated": updated,
             "workflow_ui": copy.deepcopy(workflow_ui),
             "workflow_api": copy.deepcopy(workflow_api),
         }
+        if extra:
+            for key, val in extra.items():
+                if key not in ("version", "id", "revision", "updated", "workflow_ui", "workflow_api"):
+                    record[key] = copy.deepcopy(val)
         write_json(_snapshot_path(pid), record)
-        return {"ok": True, "id": pid, "updated": updated}
+        return {"ok": True, "id": pid, "revision": revision, "updated": updated}
 
 
 def _checkpoint_files(project_dir: str) -> list[str]:

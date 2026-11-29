@@ -12,8 +12,43 @@ import re
 
 import folder_paths
 
-from . import image_descriptions, reference_replacements, story_backend, story_bible, story_instructions, stills, studio_pictures, timeline as rules
+from . import image_descriptions, reference_replacements, story_backend, story_bible, stills, studio_pictures, timeline as rules
 from .timing import FPS
+
+PH3_IMAGE = """The still generator is Pruna P-H3-Image, an image model based on MiniMax H3.
+Write for one still image, not the H3 video/audio prompt format. The prompt is rendered as written with
+the node's prompt upsampler off by default, so provide a complete, specific visual description.
+Open the visible-state description by naming the concrete medium or image type requested by the user:
+for example a documentary photograph, a frame from an anime TV series, an ink drawing or a screen print.
+Describe one main subject caught at the requested instant, the viewpoint and framing, a few supporting
+elements, material detail, and light with a physical source and direction. Follow the authored style;
+do not impose photorealism. Use focused natural prose, without repetition, keyword lists or excessive length.
+Avoid promotional quality words such as stunning, epic, cinematic, vibrant, hyper-detailed, 8k and masterpiece;
+express the requested look with concrete medium, composition, texture, color and light instead.
+For visible text requested by the user, quote each exact short string and specify its placement, then say
+"no other text". Do not invent signs, labels, lettering or text when none is requested.
+For referenced images, state what stays and what changes: preserve the assigned identity, approved layout,
+materials and props, and describe the requested pose, expression, wardrobe, camera and lighting explicitly.
+Every image delivered to P-H3-Image is a reference with an assigned role; the still is a new image, not an edit of one.
+The Studio selects and orders those images and compiles logical @imageN names to native <Picture N> labels
+and adds the edit instruction. Never guess picture ordinals or emit Edit <Picture 1>, subject_definitions,
+<Subject N>, video section headers, [Shot N] stages, timestamps, dialogue or sound in image prose.
+Keep supplied logical reference names and the existing JSON schema; native prompt syntax belongs to code."""
+
+MINIMAX_IMAGE = """The still generator is MiniMax H3 Image.
+Write a complete natural-language description of one visible instant, including the requested medium,
+subject, framing, materials, light and exact requested lettering. Preserve the user's style and intent.
+With references, describe what stays and what changes. Every image is a reference with an assigned role;
+the still is a new image composed for its own camera, not an edit of any reference. Keep logical @imageN names; the Studio assigns native
+<Picture N> labels at generation time. Do not guess picture ordinals or write video stages, timestamps,
+dialogue or sound in still-image prose. Keep the existing JSON schema."""
+
+SELF_IMAGE_MODELS = {'H3C_PH3ImageStill': 'P-H3-Image', 'H3C_MiniMaxH3ImageStill': 'MiniMax H3 Image'}
+NATIVE_IMAGE_MODELS = {'PH3ImageConditioning': 'P-H3-Image', 'MiniMaxH3ImageConditioning': 'MiniMax H3 Image'}
+
+
+def image_model_instructions(model):
+    return {'P-H3-Image': PH3_IMAGE, 'MiniMax H3 Image': MINIMAX_IMAGE}.get(model, '')
 
 COMPONENTS = ('subject', 'setting', 'style', 'lighting', 'color', 'camera')
 BOX_FIELDS = ('id', 'prompt', 'frames', 'exact', 'cut', 'new_scene', 'first', 'last', 'source', 'schedule', 'cast', 'join')
@@ -151,39 +186,92 @@ def _find_timeline_node(snapshot: dict, timeline_id=None, story_id=None) -> tupl
     raise ValueError('Could not locate an H3C_Timeline node in the workflow snapshot.')
 
 
-def _detect_image_model(snapshot: dict | None, timeline_id: str) -> str:
-    if not isinstance(snapshot, dict):
-        return ''
-    tl = snapshot.get(timeline_id)
-    if not isinstance(tl, dict):
-        return ''
-    link = (tl.get('inputs') or {}).get('still_recipe')
-    seen = set()
-    while _is_link(link):
-        nid, slot = str(link[0]), int(link[1])
-        if (nid, slot) in seen:
-            return ''
-        seen.add((nid, slot))
-        node = snapshot.get(nid)
-        if not isinstance(node, dict):
-            return ''
-        ctype = node.get('class_type')
-        if ctype == 'H3C_PH3ImageStill':
-            return 'P-H3-Image' if slot == 1 else ''
+def still_recipe_node(prompt, timeline_id):
+    """Resolve the selected still recipe without executing its generator or switch controls."""
+    if not isinstance(prompt, dict):
+        return {}
+    settings = (prompt.get(str(timeline_id)) or {}).get('inputs') or {}
+    link = settings.get('still_recipe')
+    if link is None and _is_link(settings.get('still_image')):
+        return prompt.get(str(settings['still_image'][0])) or {}
+    if not _is_link(link):
+        return {}
+    node = prompt.get(str(link[0])) or {}
+    switches = set()
+    while node.get('class_type') == 'LazySwitchKJ':
+        if link[1] != 0 or str(link[0]) in switches:
+            return {}
+        switches.add(str(link[0]))
         inputs = node.get('inputs') or {}
-        if ctype in ('LazySwitchKJ', 'Switch'):
-            sw = inputs.get('switch')
-            if _is_link(sw):
-                src = snapshot.get(str(sw[0]))
-                if isinstance(src, dict) and src.get('class_type') in ('PrimitiveBoolean', 'Boolean'):
-                    sw = (src.get('inputs') or {}).get('value')
-                else:
-                    return ''
-            if isinstance(sw, bool):
-                link = inputs.get('on_true' if sw else 'on_false')
-                continue
-        return ''
+        selected, controls = inputs.get('switch'), set()
+        while _is_link(selected):
+            control = prompt.get(str(selected[0])) or {}
+            if selected[1] != 0 or control.get('class_type') != 'PrimitiveBoolean' or str(selected[0]) in controls:
+                return {}
+            controls.add(str(selected[0]))
+            selected = (control.get('inputs') or {}).get('value')
+        if type(selected) is not bool:
+            return {}
+        link = inputs.get('on_true' if selected else 'on_false')
+        node = (prompt.get(str(link[0])) or {}) if _is_link(link) else {}
+        if not _is_link(link) or link[1] != (1 if node.get('class_type') in SELF_IMAGE_MODELS else 0):
+            return {}
+    if node.get('class_type') in SELF_IMAGE_MODELS:
+        if link[1] != 1:
+            return {}
+    else:
+        raw = (node.get('inputs') or {}).get('bindings')
+        try:
+            bindings = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError:
+            return {}
+        if node.get('class_type') != 'H3C_StillRecipe' or not isinstance(bindings, dict) or bindings.get('adapter') != 'pixels':
+            return {}
+    return node
+
+
+def still_model_for(prompt, timeline_id):
+    node = still_recipe_node(prompt, timeline_id)
+    model = SELF_IMAGE_MODELS.get(node.get('class_type'), '')
+    image = ((prompt.get(str(timeline_id)) or {}).get('inputs') or {}).get('still_image') if isinstance(prompt, dict) else None
+    if model or not node or not _is_link(image):
+        return model
+    seen, pending = set(), [str(image[0])]
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        current = prompt.get(key) or {}
+        if current.get('class_type') in NATIVE_IMAGE_MODELS:
+            return NATIVE_IMAGE_MODELS[current['class_type']]
+        pending.extend(str(value[0]) for value in (current.get('inputs') or {}).values() if _is_link(value))
     return ''
+
+
+def renderer_for(prompt, timeline_id):
+    """A pixel-only Timeline uses image rendering; a video output downstream keeps video rendering."""
+    if not still_recipe_node(prompt, timeline_id):
+        return 'video'
+
+    def reaches(key, seen):
+        key = str(key)
+        if key == str(timeline_id):
+            return True
+        if key in seen:
+            return False
+        seen.add(key)
+        return any(reaches(value[0], seen) for value in ((prompt.get(key) or {}).get('inputs') or {}).values() if _is_link(value))
+
+    video_outputs = {'H3C_SaveSegment', 'SaveVideo', 'VHS_VideoCombine', 'SaveAnimatedWEBP', 'SaveAnimatedPNG'}
+    return 'video' if any(
+        node.get('class_type') in video_outputs and reaches(key, set())
+        for key, node in prompt.items() if isinstance(node, dict)
+    ) else 'image'
+
+
+def _detect_image_model(snapshot: dict | None, timeline_id: str) -> str:
+    return still_model_for(snapshot, timeline_id)
 
 
 def _wired_image_path(snapshot: dict | None, link) -> str | None:
@@ -618,7 +706,7 @@ async def convert(job, backend_ctx=None):
     ]
     system = DEFAULT_INSTRUCTIONS
     image_model = _ctx_get(ctx, 'image_model', '') or _ctx_get(backend_ctx, 'image_model', '')
-    model_instructions = story_instructions.image_model_instructions(image_model)
+    model_instructions = image_model_instructions(image_model)
     if model_instructions:
         system += '\n\n' + model_instructions
     user_content = json.dumps(

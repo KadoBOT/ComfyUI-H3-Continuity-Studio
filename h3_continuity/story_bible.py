@@ -9,7 +9,22 @@ import copy
 import json
 import re
 
-from . import story_fast, timeline as rules
+from . import h3_prompt_compile as compiler, timeline as rules
+
+DEFINITION = re.compile(r"(?m)^(<Subject [1-9]\d*>)\s+is\s+(.+?)\s*$")
+
+
+def _definition(label, description, references):
+    """The subject_definitions line: `label` is `description`, bound to its pictures."""
+    return compiler.sentence(
+        f"{label} is " + compiler.defined(compiler.clause(description), {"@" + ref: ["appearance"] for ref in references})
+    )
+
+
+def _plain(text):
+    """Strip picture @mentions from a definition line, returning '' when no words remain."""
+    cleaned = re.sub(r",?\s+(?:in|from)\s+@\w+|@\w+", "", text).strip()
+    return cleaned if re.search(r"\w", cleaned) else ""
 
 KINDS = ("character", "place", "prop")
 JOINS = ("continue", "transition", "cut", "new_scene")
@@ -180,7 +195,7 @@ def line(label, wording, pictures):
         return None
     if any(kind == "image" for kind, _ in rules.mentions(text)):
         return f"{label} is {text}"
-    return story_fast.definition(label, text, pictures)
+    return _definition(label, text, pictures)
 
 
 def subject_lines(prompt):
@@ -190,7 +205,7 @@ def subject_lines(prompt):
     if not section:
         return {}
     found = {}
-    for match in story_fast.DEFINITION.finditer(section.group(1)):
+    for match in DEFINITION.finditer(section.group(1)):
         found.setdefault(match[1], (section.start(1) + match.start(1), section.start(1) + match.end(2), match[2]))
     return found
 
@@ -198,7 +213,7 @@ def subject_lines(prompt):
 def opening_name(text, pictures):
     """A name from a line's opening words: up to the first comma, without pictures, a final stop or a leading
     article. "Subject from @imageN" when no words are left."""
-    words = re.sub(r"[.!?…]+$", "", story_fast.plain(text.split(",", 1)[0])).strip()
+    words = re.sub(r"[.!?…]+$", "", _plain(text.split(",", 1)[0])).strip()
     words = re.sub(r"^(?:a|an|the)\s+", "", words, flags=re.IGNORECASE)
     if words:
         return words[0].upper() + words[1:]

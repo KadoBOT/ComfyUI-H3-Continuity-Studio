@@ -1,19 +1,16 @@
-"""Saved native workflow access; execution uses captured graphs, never browser state."""
+"""Saved native project access backed by project_store (current.json + workflow_snapshot.json)."""
 import copy
 import hashlib
 import json
 import os
 import posixpath
-import tempfile
-from pathlib import Path
 
-import folder_paths
-
-from .. import nodes, saved_state, story_library, store, takes, timeline
+from .. import nodes, project_store, store, takes, timeline
 from ..timeline_api.contracts import APIError
 
 SETTINGS = ('width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames')
 PRIMITIVES = {'PrimitiveString', 'PrimitiveStringMultiline', 'PrimitiveInt', 'PrimitiveFloat', 'PrimitiveBoolean'}
+_DOCUMENT_KNOWN = {'title', 'sequence', 'timeline', 'settings', 'story_settings', 'extra_widgets'}
 
 
 def _json(value):
@@ -22,45 +19,88 @@ def _json(value):
 
 def _target(target):
     if (not isinstance(target, dict) or target.get('kind') != 'native'
-            or not isinstance(target.get('graph'), str) or not 1 <= len(target['graph']) <= 256
+            or not isinstance(target.get('project_id'), str) or not target['project_id']
             or not isinstance(target.get('timeline_node'), str) or not target['timeline_node']):
-        raise APIError('invalid_target', 'Choose an explicit saved native graph and Timeline node.')
-    return {key: target[key] for key in ('kind', 'graph', 'timeline_node', 'story_node') if key in target}
-
-
-def _path(graph):
-    return Path(folder_paths.get_system_user_directory('h3c_agent')) / 'projects' / (hashlib.sha256(graph.encode()).hexdigest() + '.json')
-
-
-def _stored(graph):
+        raise APIError('invalid_target', 'Choose an explicit saved native project_id and Timeline node.')
+    if 'story_node' in target:
+        raise APIError('invalid_target', 'story_node is retired; native targets use {kind, project_id, timeline_node}.')
     try:
-        return json.loads(_path(graph).read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        return {}
+        project_store._validate_id(target['project_id'], 'project_id')
+    except ValueError as error:
+        raise APIError('invalid_target', str(error)) from error
+    return {'kind': 'native', 'project_id': target['project_id'], 'timeline_node': target['timeline_node']}
 
 
-def _write(graph, value):
-    path = _path(graph)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=path.parent, suffix='.tmp')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            stream.write(_json(value)); stream.flush(); os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+def _node_widgets(ui):
+    for node in ui.get('nodes', []):
+        if node.get('type') not in ('H3C_Timeline', 'H3C_Story'):
+            continue
+        ports = [port for port in node.get('inputs', []) if port.get('widget')]
+        values = node.get('widgets_values', [])
+        for index, port in enumerate(ports):
+            if index < len(values):
+                yield node, index, port['widget']['name']
 
 
 def _widgets(ui):
     return {f"{node['id']}/{node['type']}/{name}": (node, index, name)
-            for node, index, name in story_library._widgets(ui)}
+            for node, index, name in _node_widgets(ui)}
+
+
+def _overlay(ui, fields):
+    value = copy.deepcopy(ui)
+    for node, index, name in _node_widgets(value):
+        key = f"{node['id']}/{node['type']}/{name}"
+        if key in fields:
+            node['widgets_values'][index] = fields[key]
+            if 'widgets_values_named' in node:
+                node['widgets_values_named'][name] = fields[key]
+    return value
+
+
+def _fields(ui):
+    result = {}
+    for node, index, name in _node_widgets(ui):
+        value = node['widgets_values'][index]
+        if name in ('state', 'timeline'):
+            value = json.loads(value or '{}')
+        result[(str(node['id']), name)] = value
+    return result
+
+
+def _wiring(ui):
+    value = copy.deepcopy(ui)
+    value.pop('id', None)
+    value.get('extra', {}).pop('h3c_story_id', None)
+    graphs = [value]
+    while graphs:
+        graph = graphs.pop()
+        graphs.extend(graph.get('definitions', {}).get('subgraphs', []))
+        graph.get('extra', {}).pop('ds', None)
+        if not graph.get('extra'):
+            graph.pop('extra', None)
+        for node in graph.get('nodes', []):
+            for key in ('pos', 'size', 'showAdvanced'):
+                node.pop(key, None)
+            if graph is value and node.get('type') in ('H3C_Timeline', 'H3C_Story'):
+                node.pop('widgets_values', None)
+                node.pop('widgets_values_named', None)
+            node.get('properties', {}).pop('h3c_library_revision', None)
+            if not node.get('properties'):
+                node.pop('properties', None)
+        for port in graph.get('inputs', []) + graph.get('outputs', []):
+            port.pop('pos', None)
+        for group in graph.get('groups', []):
+            group.pop('bounding', None)
+        for key in ('inputNode', 'outputNode'):
+            graph.get(key, {}).pop('bounding', None)
+    return value
 
 
 def _effective_controls(ui):
     """Read supported connected UI scalars without executing or compiling a graph."""
     ui = copy.deepcopy(ui)
-    for node, index, name in story_library._widgets(ui):
+    for node, index, name in _node_widgets(ui):
         ports = [port for port in node.get('inputs', []) if port.get('widget')]
         pointer = ports[index].get('link')
         if pointer is None:
@@ -80,41 +120,62 @@ def _effective_controls(ui):
     return ui
 
 
-def _guard(target, ui):
-    if (not isinstance(ui, dict) or not isinstance(ui.get('nodes'), list) or not isinstance(ui.get('links'), list)
-            or (ui.get('extra', {}).get('h3c_story_id') or ui.get('id')) != target['graph']):
-        raise APIError('invalid_workflow', 'Workflow and native graph identity must match.')
-    matches = [n for n in ui['nodes'] if str(n.get('id')) == target['timeline_node'] and n.get('type') == 'H3C_Timeline']
-    if len(matches) != 1:
-        raise APIError('invalid_target', 'Timeline node is missing or ambiguous in this saved workflow.')
-    if matches[0].get('properties', {}).get('h3c_project', {}).get('mode') == 'attached':
-        raise APIError('managed_target', 'Use the managed project API for this attached workflow.', status=409)
-    if 'story_node' in target and not any(str(n.get('id')) == target['story_node'] and n.get('type') == 'H3C_Story' for n in ui['nodes']):
-        raise APIError('invalid_target', 'Story node is missing from this saved workflow.')
-    fields = story_library._fields(ui)
-    name = fields.get((target['timeline_node'], 'name'), '')
+def _guard_sequence(name):
     if isinstance(name, str) and name.startswith('api_'):
         raise APIError('managed_target', 'Managed sequence names cannot use native project operations.', status=409)
     return store.validate_name(name) if name else None
 
 
+def _guard(target, ui):
+    if not isinstance(ui, dict) or not isinstance(ui.get('nodes'), list) or not isinstance(ui.get('links'), list):
+        raise APIError('invalid_workflow', 'Workflow must be a valid ComfyUI graph object.')
+    matches = [n for n in ui['nodes'] if str(n.get('id')) == target['timeline_node'] and n.get('type') == 'H3C_Timeline']
+    if len(matches) != 1:
+        raise APIError('invalid_target', 'Timeline node is missing or ambiguous in this saved workflow.')
+    if matches[0].get('properties', {}).get('h3c_project', {}).get('mode') == 'attached':
+        raise APIError('managed_target', 'Use the managed project API for this attached workflow.', status=409)
+    fields = _fields(ui)
+    name = fields.get((target['timeline_node'], 'name'), '')
+    return _guard_sequence(name)
+
+
+def _apply_current_to_ui(target, ui, current):
+    if ui is None or current is None:
+        return copy.deepcopy(ui) if ui is not None else None
+    tid = target['timeline_node']
+    changes = {}
+    widgets = _widgets(ui)
+    tl_key = f'{tid}/H3C_Timeline/timeline'
+    if tl_key in widgets and isinstance(current.get('timeline'), dict):
+        changes[tl_key] = _json(current['timeline'])
+    name_key = f'{tid}/H3C_Timeline/name'
+    if name_key in widgets and current.get('sequence'):
+        changes[name_key] = current['sequence']
+    pid_key = f'{tid}/H3C_Timeline/project_id'
+    if pid_key in widgets:
+        changes[pid_key] = target['project_id']
+    return _overlay(ui, changes) if changes else copy.deepcopy(ui)
+
+
 def _current(target):
     target = _target(target)
-    graph = target['graph']
-    if saved_state.deleted(graph):
-        raise APIError('project_deleted', 'This saved story was permanently deleted.', status=404)
-    record = _stored(graph)
-    library = saved_state.read('library', graph, 'library')['value'] or {}
-    ui = library.get('workflow') or record.get('workflow_ui')
-    if ui is None:
+    pid = target['project_id']
+    current = project_store.load_current(pid)
+    snapshot = project_store.load_workflow_snapshot(pid)
+    if current is None and snapshot is None:
         raise APIError('project_not_found', 'Native project is not saved or registered.', status=404)
-    state = saved_state.read('workflow', graph, 'workflow')
-    ui = copy.deepcopy(ui) if library.get('checkpoint_name') else story_library._overlay(ui, state.get('value') or {})
-    ui = _effective_controls(ui)
-    _guard(target, ui)
-    revision = dict(state=state['revision'], workflow=library.get('workflow_revision', record.get('workflow_revision', 0)),
-                    execution=record.get('revision', 0))
-    return target, record, library, ui, state, revision
+    ui = None
+    if isinstance(snapshot, dict) and isinstance(snapshot.get('workflow_ui'), dict):
+        ui = _apply_current_to_ui(target, snapshot['workflow_ui'], current)
+        ui = _effective_controls(ui)
+        _guard(target, ui)
+    elif current is not None:
+        _guard_sequence(current.get('sequence') or '')
+    revision = {
+        'project': current.get('revision', 0) if isinstance(current, dict) else 0,
+        'snapshot': snapshot.get('revision', 0) if isinstance(snapshot, dict) else 0,
+    }
+    return target, current, snapshot, ui, revision
 
 
 def _check_revision(expected, actual):
@@ -142,17 +203,19 @@ def _binding(api, identity, name):
         name = 'value'
 
 
-def _execution(record, ui):
-    if not record.get('workflow_api'):
-        return None, 'This saved workflow needs an execution snapshot; save it in Studio or register an API export.'
-    if record.get('execution_error'):
-        return None, record['execution_error']
-    if story_library._wiring(ui) != story_library._wiring(record['workflow_ui']):
+def _execution(snapshot, ui):
+    if not isinstance(snapshot, dict) or not snapshot.get('workflow_api') or not isinstance(snapshot.get('workflow_ui'), dict):
+        return None, 'This saved project needs an execution snapshot; render/save in Studio or register an API export.'
+    if snapshot.get('execution_error'):
+        return None, snapshot['execution_error']
+    if ui is None:
+        return None, 'This saved project needs an execution snapshot; render/save in Studio or register an API export.'
+    if _wiring(ui) != _wiring(snapshot['workflow_ui']):
         return None, 'Workflow wiring changed; capture a fresh execution snapshot.'
     if ui.get('definitions', {}).get('subgraphs'):
         return None, 'Subgraphs require an explicitly supported execution snapshot; use root-level H3 nodes.'
-    api = copy.deepcopy(record['workflow_api'])
-    before = _widgets(record['workflow_ui'])
+    api = copy.deepcopy(snapshot['workflow_api'])
+    before = _widgets(snapshot['workflow_ui'])
     try:
         for key, (node, index, name) in _widgets(ui).items():
             if key not in before:
@@ -168,18 +231,40 @@ def _execution(record, ui):
     return api, None
 
 
-def _document(target, ui, record):
-    fields = story_library._fields(ui)
-    identity = target['timeline_node']
-    line = fields.get((identity, 'timeline'), {})
-    settings = {name: fields[(identity, name)] for name in SETTINGS if (identity, name) in fields}
-    extras = {key: node['widgets_values'][index] for key, (node, index, name) in _widgets(ui).items()
-              if not (str(node['id']) == identity and (name == 'timeline' or name in SETTINGS))
-              and not (str(node['id']) == target.get('story_node') and name == 'state')}
-    result = {**record.get('document_extra', {}), 'timeline': line, 'settings': settings, 'extra_widgets': extras}
-    if target.get('story_node'):
-        result['story'] = fields.get((target['story_node'], 'state'), {})
-    return result
+def _document(target, current, ui, snapshot):
+    tid = target['timeline_node']
+    if ui is not None:
+        fields = _fields(ui)
+        line = copy.deepcopy(current['timeline']) if isinstance(current, dict) and isinstance(current.get('timeline'), dict) else fields.get((tid, 'timeline'), {})
+        settings = {name: fields[(tid, name)] for name in SETTINGS if (tid, name) in fields}
+        extras = {
+            key: node['widgets_values'][index]
+            for key, (node, index, name) in _widgets(ui).items()
+            if not (str(node['id']) == tid and (name == 'timeline' or name in SETTINGS))
+        }
+        sequence = (current.get('sequence') if isinstance(current, dict) and current.get('sequence') else fields.get((tid, 'name'), ''))
+    else:
+        line = copy.deepcopy(current.get('timeline') or {}) if isinstance(current, dict) else {}
+        settings = {}
+        extras = {}
+        sequence = (current.get('sequence') or '') if isinstance(current, dict) else ''
+    title = (
+        (current.get('title') if isinstance(current, dict) and current.get('title') else None)
+        or (line.get('story') or {}).get('title')
+        or sequence
+        or 'Untitled project'
+    )
+    story_settings = copy.deepcopy((current or {}).get('story_settings') or {})
+    doc_extra = copy.deepcopy((snapshot or {}).get('document_extra') or {})
+    return {
+        **doc_extra,
+        'title': title,
+        'sequence': sequence,
+        'timeline': line,
+        'settings': settings,
+        'story_settings': story_settings,
+        'extra_widgets': extras,
+    }
 
 
 def unsupported_features(line):
@@ -188,88 +273,78 @@ def unsupported_features(line):
 
 
 def read(target):
-    with saved_state.LOCK:
-        target, record, library, ui, _, revision = _current(target)
-        api, reason = _execution(record, ui)
-        document = _document(target, ui, record)
-        return dict(target=target, revision=revision, document_json=_json(document),
-                    execution_ready=api is not None, execution_error=reason, checkpoint=bool(library.get('checkpoint_name')),
-                    unsupported_features=unsupported_features(document['timeline']),
-                    capabilities={'saved_edit': not bool(library.get('checkpoint_name')), 'execution': api is not None})
+    with project_store.LOCK:
+        target, current, snapshot, ui, revision = _current(target)
+        api, reason = _execution(snapshot, ui)
+        document = _document(target, current, ui, snapshot)
+        return dict(
+            target=target,
+            revision=revision,
+            document_json=_json(document),
+            execution_ready=api is not None,
+            execution_error=reason,
+            unsupported_features=unsupported_features(document['timeline']),
+            capabilities={'saved_edit': True, 'execution': api is not None},
+        )
 
 
-def _capture(target, ui, api, record, *, persist=True):
+def _capture(target, ui, api):
     ui = _effective_controls(ui)
-    _guard(target, ui)
+    name = _guard(target, ui)
     if api is not None:
         if (not isinstance(api, dict) or api.get(target['timeline_node'], {}).get('class_type') != 'H3C_Timeline'
                 or any(not isinstance(n, dict) or not isinstance(n.get('inputs'), dict) or not isinstance(n.get('class_type'), str) for n in api.values())):
             raise APIError('invalid_snapshot', 'API snapshot does not match the selected native Timeline.')
-        for _, (node, index, name) in _widgets(ui).items():
-            if name not in api.get(str(node['id']), {}).get('inputs', {}):
+        for _, (node, index, field) in _widgets(ui).items():
+            if field not in api.get(str(node['id']), {}).get('inputs', {}):
                 continue
             from ..timeline_prepare import ui_connections
             try:
-                ui_connections(ui, node, api, [name])
+                ui_connections(ui, node, api, [field])
             except ValueError as error:
                 raise APIError('invalid_snapshot', f'Captured API/UI connection differs: {error}') from error
             try:
-                identity, port = _binding(api, str(node['id']), name)
+                identity, port = _binding(api, str(node['id']), field)
             except ValueError:
                 continue  # Computed inputs are recaptured rather than rebound when edited.
             if _json(api[identity]['inputs'][port]) != _json(node['widgets_values'][index]):
-                raise APIError('invalid_snapshot', f'Captured API input does not match saved widget {node["id"]}/{name}.')
-    value = {**record, 'target': target, 'workflow_ui': copy.deepcopy(ui), 'workflow_api': copy.deepcopy(api),
-             'revision': record.get('revision', 0) + 1}
-    value.pop('execution_error', None)
-    if persist:
-        _write(target['graph'], value)
-    return value
-
-
-def capture(graph, story, ui, api):
-    """Save-time capture: the accepted library write already owns the state lock."""
-    candidates = [str(n['id']) for n in ui['nodes'] if n.get('type') == 'H3C_Timeline']
-    if len(candidates) != 1:
-        return
-    target = dict(kind='native', graph=graph, timeline_node=candidates[0], story_node=str(story))
-    try:
-        _capture(target, ui, api, _stored(graph))
-    except APIError:
-        # Ordinary browser saves remain valid even when their graph cannot be captured.
-        return
+                raise APIError('invalid_snapshot', f'Captured API input does not match saved widget {node["id"]}/{field}.')
+    return ui, copy.deepcopy(api), name
 
 
 def register(target, workflow_ui, workflow_api, expected_revision=None):
     target = _target(target)
-    with nodes.SEQUENCE_LOCK, saved_state.LOCK:
+    pid = target['project_id']
+    tid = target['timeline_node']
+    with nodes.SEQUENCE_LOCK, project_store.LOCK:
         name = _guard(target, workflow_ui)
         if name and takes.busy(os.path.join(nodes.sequences_root(), name)):
             raise APIError('project_busy', 'Native sequence is busy; finish rendering before replacing its snapshot.', status=409)
-        existing = _stored(target['graph'])
-        library = saved_state.read('library', target['graph'], 'library')['value']
-        if existing or library:
-            current = read(target)
-            _check_revision(expected_revision, current['revision'])
-            if current['checkpoint']:
-                raise APIError('checkpoint_immutable', 'Open an editable checkpoint copy first.', status=409)
-        value = _capture(target, workflow_ui, workflow_api, existing, persist=False)
-        workflow_ui = value['workflow_ui']
-        value['workflow_revision'] = existing.get('workflow_revision', 0) + 1
-        # Explicit recapture replaces the authoritative library and its old widget overlay too.
-        if target.get('story_node'):
-            story_library.save(target['graph'], target['story_node'], workflow_ui, name,
-                               library_revision=library.get('workflow_revision') if library else None)
-        state = saved_state.read('workflow', target['graph'], 'workflow')
-        fields = {key: node['widgets_values'][index] for key, (node, index, _) in _widgets(workflow_ui).items()}
-        saved_state.write('workflow', target['graph'], 'workflow', fields, state['revision'])
-        _write(target['graph'], value)
+        existing_current = project_store.load_current(pid)
+        existing_snapshot = project_store.load_workflow_snapshot(pid)
+        if existing_current is not None or existing_snapshot is not None:
+            current_view = read(target)
+            _check_revision(expected_revision, current_view['revision'])
+        captured_ui, captured_api, name = _capture(target, workflow_ui, workflow_api)
+        fields = _fields(captured_ui)
+        tl = fields.get((tid, 'timeline'), {})
+        if not isinstance(tl, dict):
+            tl = {}
+        seq = name or (existing_current.get('sequence') if isinstance(existing_current, dict) else None) or 'timeline'
+        title = (
+            (tl.get('story') or {}).get('title')
+            or (existing_current.get('title') if isinstance(existing_current, dict) else None)
+            or seq
+        )
+        story_settings = (existing_current.get('story_settings') if isinstance(existing_current, dict) else None) or {}
+        project_store.save_current(pid, title=title, sequence=seq, timeline=tl, story_settings=story_settings)
+        project_store.save_workflow_snapshot(pid, captured_ui, captured_api, extra={'timeline_node': tid})
         return read(target)
 
 
-def _sync_controls(record, ui, api):
+def _sync_controls(snapshot, ui, api):
     """Persist editable Primitive sources as well as their connected H3 widgets."""
-    before = record.get('workflow_api') or {}
+    before = (snapshot or {}).get('workflow_api') or {}
     widgets = _widgets(ui)
     changed = {}
     owned = {(str(node['id']), name): node['widgets_values'][index] for node, index, name in widgets.values()}
@@ -304,91 +379,116 @@ def _sync_controls(record, ui, api):
 
 
 def save(target, expected_revision, document):
-    with nodes.SEQUENCE_LOCK, saved_state.LOCK:
-        target, record, library, ui, state, revision = _current(target)
+    with nodes.SEQUENCE_LOCK, project_store.LOCK:
+        target, current, snapshot, ui, revision = _current(target)
         _check_revision(expected_revision, revision)
-        if library.get('checkpoint_name'):
-            raise APIError('checkpoint_immutable', 'Open an editable checkpoint copy first.', status=409)
-        name = _guard(target, ui)
-        if name and takes.busy(os.path.join(nodes.sequences_root(), name)):
+        pid = target['project_id']
+        tid = target['timeline_node']
+        existing_seq = _guard(target, ui) if ui is not None else _guard_sequence((current or {}).get('sequence') or '')
+        if existing_seq and takes.busy(os.path.join(nodes.sequences_root(), existing_seq)):
             raise APIError('project_busy', 'Native sequence is busy; finish rendering before saving.', status=409)
         _json(document)
         if not isinstance(document, dict) or not isinstance(document.get('timeline'), dict):
             raise APIError('invalid_document', 'Provide the complete authored native document.')
         timeline.parse(_json(document['timeline']))
-        changes = dict(document.get('extra_widgets') or {})
-        widgets = _widgets(ui)
-        for key, (_, _, field) in widgets.items():
-            identity = key.split('/', 1)[0]
-            if identity == target['timeline_node']:
-                if field == 'timeline':
-                    changes[key] = _json(document['timeline'])
-                elif field in SETTINGS and field in document.get('settings', {}):
-                    changes[key] = document['settings'][field]
-            if identity == target.get('story_node') and field == 'state' and 'story' in document:
-                changes[key] = _json(document['story'])
-        if any(key not in widgets or not isinstance(value, (str, int, float, bool, type(None))) for key, value in changes.items()):
-            raise APIError('invalid_document', 'Native document widget bindings must remain valid scalar values.')
-        updated = story_library._overlay(ui, changes)
-        _guard(target, updated)
-        api, reason = _execution(record, updated)
-        if api is not None:
-            _sync_controls(record, updated, api)
-        new_state = saved_state.write('workflow', target['graph'], 'workflow', {**(state['value'] or {}), **changes}, state['revision'])
-        if library:
-            reply = story_library.save(target['graph'], library['story'], updated,
-                                       _guard(target, updated), new_state['revision'], revision['workflow'])
-            workflow_revision = reply['revision']
+        title = document.get('title') if isinstance(document.get('title'), str) else ((current or {}).get('title') or 'Untitled project')
+        sequence = document.get('sequence') if isinstance(document.get('sequence'), str) and document['sequence'].strip() else (existing_seq or 'timeline')
+        story_settings = document.get('story_settings') if isinstance(document.get('story_settings'), dict) else ((current or {}).get('story_settings') or {})
+        doc_extra = {key: value for key, value in document.items() if key not in _DOCUMENT_KNOWN}
+
+        if ui is not None:
+            changes = dict(document.get('extra_widgets') or {})
+            widgets = _widgets(ui)
+            for key, (_, _, field) in widgets.items():
+                identity = key.split('/', 1)[0]
+                if identity == tid:
+                    if field == 'timeline':
+                        changes[key] = _json(document['timeline'])
+                    elif field == 'name' and key not in changes:
+                        changes[key] = sequence
+                    elif field in SETTINGS and field in (document.get('settings') or {}):
+                        changes[key] = document['settings'][field]
+            if any(key not in widgets or not isinstance(value, (str, int, float, bool, type(None))) for key, value in changes.items()):
+                raise APIError('invalid_document', 'Native document widget bindings must remain valid scalar values.')
+            updated_ui = _overlay(ui, changes)
+            sequence = _guard(target, updated_ui) or sequence
+            api, reason = _execution(snapshot, updated_ui)
+            if api is not None:
+                _sync_controls(snapshot, updated_ui, api)
+            project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings)
+            extra = {'timeline_node': tid, 'document_extra': doc_extra}
+            if reason:
+                extra['execution_error'] = reason
+            project_store.save_workflow_snapshot(pid, updated_ui, api, extra=extra)
         else:
-            workflow_revision = revision['workflow'] + 1
-        value = {**record, 'target': target, 'workflow_ui': updated, 'workflow_api': api,
-                 'revision': revision['execution'] + 1, 'workflow_revision': workflow_revision,
-                 'document_extra': {key: value for key, value in document.items() if key not in ('timeline', 'settings', 'story', 'extra_widgets')}}
-        if reason:
-            value['execution_error'] = reason
-        _write(target['graph'], value)
+            sequence = _guard_sequence(sequence) or 'timeline'
+            project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings)
         return read(target)
 
 
 def context(target, expected_revision, operation):
-    with nodes.SEQUENCE_LOCK, saved_state.LOCK:
-        target, record, _, ui, _, revision = _current(target)
+    with nodes.SEQUENCE_LOCK, project_store.LOCK:
+        target, current, snapshot, ui, revision = _current(target)
         _check_revision(expected_revision, revision)
+        pid = target['project_id']
+        tid = target['timeline_node']
+        document = _document(target, current, ui, snapshot)
+        name = _guard(target, ui) if ui is not None else _guard_sequence(document['sequence'])
+        fields_map = {f'{node}/{key}': value for (node, key), value in _fields(ui).items()} if ui is not None else {}
         if operation == 'saved':
-            document = _document(target, ui, record)
-            return dict(target=target, revision=revision, name=_guard(target, ui), timeline=document['timeline'],
-                        settings=document['settings'], graph=target['graph'], story=target.get('story_node'),
-                        timeline_node=target['timeline_node'], workflow={'ui': ui},
-                        fields={f'{node}/{key}': value for (node, key), value in story_library._fields(ui).items()})
-        api, reason = _execution(record, ui)
+            return dict(
+                target=target,
+                revision=revision,
+                project_id=pid,
+                name=name,
+                timeline=document['timeline'],
+                settings=document['settings'],
+                story_settings=document['story_settings'],
+                timeline_node=tid,
+                workflow={'ui': ui} if ui is not None else {},
+                fields=fields_map,
+            )
+        api, reason = _execution(snapshot, ui)
         if api is None:
             raise APIError('execution_snapshot_required', reason, status=409)
-        document = _document(target, ui, record)
         outputs = []
+
         def depends(identity, seen=None):
             seen = set() if seen is None else seen
-            if identity == target['timeline_node']:
+            if identity == tid:
                 return True
             if identity in seen:
                 return False
             seen.add(identity)
             return any(depends(str(v[0]), seen) for v in api.get(identity, {}).get('inputs', {}).values()
                        if isinstance(v, list) and len(v) == 2)
+
         for identity, node in api.items():
             if node['class_type'] == 'H3C_SaveSegment' and depends(identity):
                 outputs.append(identity)
         if operation in ('video', 'video_plan') and len(outputs) != 1:
             raise APIError('execution_snapshot_required', 'Video snapshot needs one unambiguous native Save Segment output.', status=409)
-        fields = story_library._fields(ui)
-        result = dict(target=target, revision=revision, name=_guard(target, ui), timeline=document['timeline'],
-                    settings=document['settings'], graph=target['graph'], story=target.get('story_node'),
-                    timeline_node=target['timeline_node'], workflow={'ui': ui, 'api': api, 'timeline_node': target['timeline_node']},
-                    prompt=api, outputs=outputs, fields={f'{node}/{key}': value for (node, key), value in fields.items()})
+        result = dict(
+            target=target,
+            revision=revision,
+            project_id=pid,
+            name=name,
+            timeline=document['timeline'],
+            settings=document['settings'],
+            story_settings=document['story_settings'],
+            timeline_node=tid,
+            workflow={'ui': ui, 'api': api, 'timeline_node': tid},
+            prompt=api,
+            outputs=outputs,
+            fields=fields_map,
+        )
         if operation == 'video_plan':
             from ..timeline_node import request_status
-            result['assets'] = _text_audio_assets(document['timeline'], api, target['timeline_node'])
-            result['native_status'] = request_status(dict(name=result['name'], timeline=json.dumps(document['timeline']),
-                                                          settings=document['settings']), materialize=False)
+            result['assets'] = _text_audio_assets(document['timeline'], api, tid)
+            result['native_status'] = request_status(
+                dict(name=result['name'], timeline=json.dumps(document['timeline']), settings=document['settings']),
+                materialize=False,
+            )
         return result
 
 
@@ -432,30 +532,35 @@ def list_projects(cursor=None, limit=50):
     offset = int(cursor or 0)
     if offset < 0:
         raise APIError('invalid_request', 'Invalid native project cursor.')
-    targets, details = {}, {}
-    root = _path('catalog').parent
-    for path in root.glob('*.json'):
-        record = json.loads(path.read_text(encoding='utf-8'))
-        target = record['target']
-        targets[(target['graph'], target['timeline_node'])] = target
-    for row in story_library.listing():
-        library = story_library.load(row['id'])
-        details[library['graph']] = {'library_id': row['id'], 'title': row.get('title') or '', 'sequence': row.get('sequence') or '',
-                                     **({'checkpoint_name': row['checkpoint_name']} if row.get('checkpoint_name') else {})}
-        for node in library['workflow']['nodes']:
-            if node.get('type') == 'H3C_Timeline':
-                target = dict(kind='native', graph=library['graph'], timeline_node=str(node['id']), story_node=library['story'])
-                targets[(target['graph'], str(node['id']))] = target
     rows = []
-    for target in targets.values():
-        if saved_state.deleted(target['graph']):
-            continue
-        try:
-            view = read(target)
-            rows.append(dict(target=target, revision=view['revision'], execution_ready=view['execution_ready'], checkpoint=view['checkpoint'],
-                             **details.get(target['graph'], {})))
-        except APIError as error:
-            if error.code != 'managed_target':
-                raise
-    rows.sort(key=lambda item: (item['target']['graph'], item['target']['timeline_node']))
+    with project_store.LOCK:
+        for item in project_store.list_projects():
+            pid = item['id']
+            snapshot = project_store.load_workflow_snapshot(pid)
+            timeline_nodes = []
+            if isinstance(snapshot, dict):
+                ui = snapshot.get('workflow_ui')
+                if isinstance(ui, dict) and isinstance(ui.get('nodes'), list):
+                    timeline_nodes = [str(n['id']) for n in ui['nodes'] if n.get('type') == 'H3C_Timeline']
+                if not timeline_nodes and snapshot.get('timeline_node'):
+                    timeline_nodes = [str(snapshot['timeline_node'])]
+            if not timeline_nodes:
+                timeline_nodes = ['1']
+            for tnode in timeline_nodes:
+                target = {'kind': 'native', 'project_id': pid, 'timeline_node': tnode}
+                try:
+                    view = read(target)
+                    rows.append({
+                        'target': target,
+                        'revision': view['revision'],
+                        'execution_ready': view['execution_ready'],
+                        'title': item.get('title') or '',
+                        'sequence': item.get('sequence') or '',
+                        'boxes': item.get('boxes', 0),
+                        'checkpoints': item.get('checkpoints', 0),
+                    })
+                except APIError as error:
+                    if error.code != 'managed_target':
+                        raise
+    rows.sort(key=lambda row: (row['target']['project_id'], row['target']['timeline_node']))
     return dict(projects=rows[offset:offset + limit], next_cursor=str(offset + limit) if len(rows) > offset + limit else None)

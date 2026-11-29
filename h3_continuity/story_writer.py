@@ -6,18 +6,98 @@ import copy
 import json
 import logging
 import os
+import random
 import re
 import secrets
+import string
 import time
 import traceback
 
-from . import nodes, project_store, store, story_backend, story_lengths, story_templates, timeline as rules
+from . import nodes, project_store, still_prompt_preparation, store, story_backend, story_check, story_templates, story_vram, timeline as rules
 from .prompt_guidance import SELF_CONTAINED
 from .timing import FPS
 
 OUTLINE_MIN_MAX_LENGTH = 2048
 KEEP_SECONDS = 600
 BUSY = "A story writer job is already running. Cancel it or wait."
+
+MAX_TOTAL_SECONDS = 600
+AUTO_MAX_SECONDS = 60
+MAX_PLANNED_BOXES = 100
+SOFT_MAX_SECONDS = 10
+SOFT_MAX_FRAMES = 243
+SETTLE_FRAMES = 8
+MAX_PLANNED_SEED = 2**32 - 1
+ID_CHARACTERS = string.digits + string.ascii_lowercase
+ID_LENGTH = 6
+
+
+def _snapped(frames, fresh, context):
+    return min(rules.snap_frames(frames, fresh), rules.frame_limits(fresh, context)[1])
+
+
+def _fit_frames(seconds, fresh, context, total_seconds):
+    frames = [_snapped(round(min(value, rules.MAX_FRAMES / FPS) * FPS), new, context)
+              for value, new in zip(seconds, fresh)]
+    total = sum(frames)
+    if total_seconds:
+        target = total_seconds * FPS
+    elif total > AUTO_MAX_SECONDS * FPS:
+        target = AUTO_MAX_SECONDS * FPS
+    else:
+        return frames
+    frames = [_snapped(round(length * target / total), new, context) for length, new in zip(frames, fresh)]
+    while abs(target - sum(frames)) > SETTLE_FRAMES:
+        grow = sum(frames) < target
+        step = rules.GRID if grow else -rules.GRID
+        movable = [index for index, new in enumerate(fresh)
+                   if rules.frame_limits(new, context)[0] <= frames[index] + step <= rules.frame_limits(new, context)[1]]
+        if not movable:
+            count = len(frames)
+            label = "1 box" if count == 1 else f"{count} boxes"
+            total_s = f"{target / FPS:g}"
+            if grow:
+                raise ValueError(
+                    f"{label} can't add up to {total_s} s: a new shot adds at most {rules.MAX_FRAMES / FPS:.2f} s "
+                    f"and a box that continues at most {(rules.MAX_FRAMES - context) / FPS:.2f} s; plan more boxes"
+                )
+            raise ValueError(
+                f"{label} can't fit in {total_s} s: a new shot adds at least {rules.MIN_FRESH_FRAMES / FPS:.2f} s "
+                f"and a box that continues at least {rules.MIN_CONTINUING_FRAMES / FPS:.2f} s; plan fewer boxes"
+            )
+        clip = {index: frames[index] + (0 if fresh[index] else context) for index in movable}
+        index = min(movable, key=lambda i: (clip[i], i)) if grow else max(movable, key=lambda i: (clip[i], -i))
+        frames[index] += step
+    return frames
+
+
+def _slow_note(frames, fresh, context):
+    clips = (length + (0 if new else context) for length, new in zip(frames, fresh))
+    slow = [(number, clip / FPS) for number, clip in enumerate(clips, 1) if clip > SOFT_MAX_FRAMES]
+    if not slow:
+        return None
+    guideline = f"above the {SOFT_MAX_SECONDS} s render-cost preference (allowed when the scene needs it)"
+    if len(slow) == 1:
+        number, seconds = slow[0]
+        return f"Box {number} generates {seconds:.1f} s, {guideline}, so it will render slowly."
+    nums = [str(number) for number, _ in slow]
+    lens = [f"{seconds:.1f} s" for _, seconds in slow]
+    numbers = nums[0] if len(nums) == 1 else ", ".join(nums[:-1]) + " and " + nums[-1]
+    lengths = lens[0] if len(lens) == 1 else ", ".join(lens[:-1]) + " and " + lens[-1]
+    return f"Boxes {numbers} generate {lengths}, {guideline}, so they will render slowly."
+
+
+def _planned_timeline(shared, frames, cuts, scenes, rng=random):
+    boxes, used = [], set()
+    for index, (length, cut, scene) in enumerate(zip(frames, cuts, scenes)):
+        box_id = ""
+        while not box_id or box_id in used:
+            box_id = "".join(rng.choice(ID_CHARACTERS) for _ in range(ID_LENGTH))
+        used.add(box_id)
+        cut = bool(cut) and index > 0
+        boxes.append(rules.Box(box_id, length, "", rng.randint(0, MAX_PLANNED_SEED), cut, "", "",
+                               new_scene=cut and bool(scene)))
+    return rules.Timeline(shared, boxes)
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 _THINK_CLOSE = re.compile(r"</think>", re.IGNORECASE)
@@ -664,7 +744,7 @@ def _prose_fallback_beats(reply: str) -> list[dict]:
     if not lines:
         return []
     return [{"beat": line, "seconds": 5.0, "join": "new_scene" if i == 0 else "continue", "cast": [], "place": ""}
-            for i, line in enumerate(lines[:story_lengths.MAX_PLANNED_BOXES])]
+            for i, line in enumerate(lines[:MAX_PLANNED_BOXES])]
 
 
 def _merge_new_cast(timeline_dict: dict, new_cast: list) -> None:
@@ -806,7 +886,7 @@ async def outline(
             parsed_outline = {"title": "", "continuity_notes": "", "new_cast": [], "beats": fallback_beats}
             notes.append("Model returned plain text instead of JSON for outline; converted lines into beats.")
 
-    beats = parsed_outline["beats"][:story_lengths.MAX_PLANNED_BOXES]
+    beats = parsed_outline["beats"][:MAX_PLANNED_BOXES]
     if parsed_outline["title"] and not story["title"].strip():
         story["title"] = parsed_outline["title"]
     if parsed_outline["continuity_notes"]:
@@ -837,17 +917,17 @@ async def outline(
         fresh = [i == 0 or cut for i, cut in enumerate(cuts)]
         secs = [item["seconds"] for item in beats]
         try:
-            frames = story_lengths.fit(secs, fresh, context_frames, total_seconds or 0)
+            frames = _fit_frames(secs, fresh, context_frames, total_seconds or 0)
         except ValueError as err:
             notes.append(f"Adjusted clip lengths individually because target total couldn't fit exactly: {err}")
             frames = [
                 min(rules.snap_frames(round(s * FPS), is_new), rules.frame_limits(is_new, context_frames)[1])
                 for s, is_new in zip(secs, fresh)
             ]
-        slow = story_lengths.slow_note(frames, fresh, context_frames)
+        slow = _slow_note(frames, fresh, context_frames)
         if slow:
             notes.append(slow)
-        planned = story_lengths.planned_timeline(working.get("prompt", ""), frames, cuts, scenes)
+        planned = _planned_timeline(working.get("prompt", ""), frames, cuts, scenes)
         new_boxes = []
         for box_obj, item in zip(planned.boxes, beats):
             entry = {
@@ -1257,12 +1337,14 @@ def _resolve_snapshot_from_body(body: dict) -> dict | None:
 
 
 class WriterJob:
-    """One background Story Writer job (`outline`, `expand`, or `ripple`)."""
+    """One background Story job (`outline`, `expand`, `ripple`, or `still_prompts`)."""
 
-    def __init__(self, kind: str, project_id: str = ""):
+    def __init__(self, kind: str, project_id: str = "", request_id: str | None = None, client: str = ""):
         self.id = secrets.token_urlsafe(12)
         self.kind = kind
         self.project_id = project_id
+        self.request_id = str(request_id).strip() if request_id else ""
+        self.client = str(client or "")
         self.state = "running"
         self.progress = f"Starting {kind}..."
         self.notes = []
@@ -1270,6 +1352,9 @@ class WriterJob:
         self.error = None
         self.task = None
         self.ended = None
+        self.ctx = None
+        self.comfy = None
+        self.still_plan = None
 
     def report(self, message: str):
         self.progress = str(message)
@@ -1284,6 +1369,10 @@ class WriterJob:
         }
         if self.project_id:
             payload["project_id"] = self.project_id
+        if self.request_id:
+            payload["request_id"] = self.request_id
+        if self.kind == "still_prompts" and isinstance(self.still_plan, dict) and "source" in self.still_plan:
+            payload["source"] = copy.deepcopy(self.still_plan["source"])
         if self.result is not None:
             payload["result"] = self.result
         if self.error is not None:
@@ -1292,11 +1381,13 @@ class WriterJob:
 
 
 class WriterJobs:
-    """Manages active & recent Story Writer jobs (outline/expand/ripple)."""
+    """Manages active & recent Story jobs (`outline`, `expand`, `ripple`, `check`, `still_prompts`)."""
 
-    def __init__(self, keep: int = KEEP_SECONDS):
+    def __init__(self, keep: int = KEEP_SECONDS, comfy=None):
         self.keep = keep
-        self.jobs: dict[str, WriterJob] = {}
+        self.comfy = comfy or story_vram.Comfy()
+        self.jobs: dict[str, object] = {}
+        self.updated = lambda job: None
 
     def forget(self):
         now = time.monotonic()
@@ -1316,6 +1407,7 @@ class WriterJobs:
             "snapshot": _resolve_snapshot_from_body(body),
             "timeline_id": body.get("timeline_id"),
             "settings": body.get("settings") if isinstance(body.get("settings"), dict) else None,
+            "comfy": self.comfy,
             "job": job,
             "sequence": sequence,
             "connected_images": body.get("connected_images"),
@@ -1323,8 +1415,11 @@ class WriterJobs:
             "connected_videos": body.get("connected_videos"),
         }
 
-    def _launch(self, kind: str, project_id: str, coro_factory):
-        job = WriterJob(kind, project_id=project_id)
+    def _launch(self, kind: str, project_id: str, coro_factory, *, request_id=None, client="", extra_setup=None):
+        job = WriterJob(kind, project_id=project_id, request_id=request_id, client=client)
+        job.comfy = self.comfy
+        if callable(extra_setup):
+            extra_setup(job)
         self.jobs[job.id] = job
 
         async def _runner():
@@ -1352,6 +1447,7 @@ class WriterJobs:
                 job.progress = "Failed."
             finally:
                 job.ended = time.monotonic()
+                self.updated(job)
 
         job.task = asyncio.get_running_loop().create_task(_runner())
         return {"ok": True, "job": job.id, "kind": kind}
@@ -1383,6 +1479,8 @@ class WriterJobs:
                 context_frames=context_frames,
                 backend_ctx=self._build_ctx(body, job, sequence),
             ),
+            request_id=body.get("request_id"),
+            client=str(body.get("client") or ""),
         )
 
     def start_expand(self, body: dict) -> dict:
@@ -1410,6 +1508,8 @@ class WriterJobs:
                 backend_ctx=self._build_ctx(body, job, sequence),
                 force=force,
             ),
+            request_id=body.get("request_id"),
+            client=str(body.get("client") or ""),
         )
 
     def start_ripple(self, body: dict) -> dict:
@@ -1441,18 +1541,83 @@ class WriterJobs:
                 include_protected=include_protected,
                 backend_ctx=self._build_ctx(body, job, sequence),
             ),
+            request_id=body.get("request_id"),
+            client=str(body.get("client") or ""),
         )
 
-    def poll(self, job_id: str) -> dict | None:
+    def start_check(self, body: dict) -> dict:
         self.forget()
-        job = self.jobs.get(job_id)
+        refused = self.busy()
+        if refused is not None:
+            return refused
+        if self.comfy.busy():
+            return {"ok": False, "error": story_check.RENDERING}
+        try:
+            if not isinstance(body, dict):
+                raise ValueError("The check request must be a JSON object.")
+            ctx = story_check.read(
+                body.get("prompt"),
+                body.get("story"),
+                body.get("boxes"),
+                timeline_id=body.get("timeline_id") or body.get("timeline"),
+                settings=body.get("settings"),
+                sequence=body.get("sequence"),
+            )
+        except ValueError as err:
+            return {"ok": False, "error": str(err)}
+        job = story_check.CheckJob(ctx, str(body.get("client") or ""), str(body.get("project_id") or body.get("graph") or ""))
+        job.agent_request_id = str(body.get("request_id") or "").strip() or None
+        job.updated = lambda item: self.updated(item)
+        self.jobs[job.id] = job
+        job.task = asyncio.get_running_loop().create_task(story_check.run(self, job))
+        return {"ok": True, "job": job.id, "timeline": ctx.timeline_id, "kind": "check"}
+
+    def start_still_prompts(self, body: dict) -> dict:
+        self.forget()
+        refused = self.busy()
+        if refused is not None:
+            return refused
+        try:
+            if not isinstance(body, dict):
+                raise ValueError("The still prompt request must be a JSON object.")
+            ctx, prepared = still_prompt_preparation.read(body)
+        except ValueError as err:
+            return {"ok": False, "error": str(err)}
+        project_id = str(body.get("project_id") or "").strip()
+
+        def _setup(job):
+            job.ctx = ctx
+            job.still_plan = prepared
+            job.report("Preparing still prompts...")
+
+        started = self._launch(
+            "still_prompts",
+            project_id,
+            lambda job: still_prompt_preparation.convert(job, ctx),
+            request_id=body.get("request_id"),
+            client=str(body.get("client") or ""),
+            extra_setup=_setup,
+        )
+        started["timeline"] = ctx.timeline_id
+        return started
+
+    def poll(self, job_id: str, *, request_id: str | None = None) -> dict | None:
+        self.forget()
+        job = self.jobs.get(job_id) if job_id else None
+        if job is None and request_id:
+            target_req = str(request_id).strip()
+            for candidate in reversed(list(self.jobs.values())):
+                cand_req = getattr(candidate, "request_id", None) or getattr(candidate, "agent_request_id", None)
+                if cand_req and cand_req == target_req:
+                    job = candidate
+                    break
         return job.view() if job is not None else None
 
     def cancel(self, job_id: str) -> dict | None:
         job = self.jobs.get(job_id)
         if job is None:
             return None
-        if job.state != "running" or job.task is None:
+        if job.state != "running" or job.task is None or getattr(job, "releasing", False):
             return {"ok": False}
         job.task.cancel()
         return {"ok": True}

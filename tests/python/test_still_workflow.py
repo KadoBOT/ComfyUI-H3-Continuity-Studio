@@ -8,7 +8,7 @@ enable_comfy_cpu()
 
 import nodes  # noqa: E402
 
-from h3_continuity import image_recipe, story_context  # noqa: E402
+from h3_continuity import image_recipe, still_prompt_preparation  # noqa: E402
 
 
 def node_class(required=(), optional=()):
@@ -113,10 +113,10 @@ class StillWorkflowTest(unittest.TestCase):
 
     def test_story_recognises_a_connected_workflow_and_its_native_model(self):
         prompt = {"1": {"class_type": "H3C_Timeline", "inputs": {"still_image": ["9:5", 0]}}, **workflow("MiniMaxH3ImageConditioning")["api"]}
-        self.assertEqual(story_context.renderer_for(prompt, "1"), "image")
-        self.assertEqual(story_context.still_model_for(prompt, "1"), "MiniMax H3 Image")
-        self.assertEqual(story_context.still_model_for({"1": prompt["1"], **workflow()["api"]}, "1"), "")
-        self.assertEqual(story_context.renderer_for({"1": {"class_type": "H3C_Timeline", "inputs": {}}}, "1"), "video")
+        self.assertEqual(still_prompt_preparation.renderer_for(prompt, "1"), "image")
+        self.assertEqual(still_prompt_preparation.still_model_for(prompt, "1"), "MiniMax H3 Image")
+        self.assertEqual(still_prompt_preparation.still_model_for({"1": prompt["1"], **workflow()["api"]}, "1"), "")
+        self.assertEqual(still_prompt_preparation.renderer_for({"1": {"class_type": "H3C_Timeline", "inputs": {}}}, "1"), "video")
 
 
 if __name__ == "__main__":

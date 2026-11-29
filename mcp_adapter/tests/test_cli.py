@@ -24,8 +24,8 @@ class CLITest(unittest.TestCase):
     def test_one_tool_call_runs_without_an_mcp_client(self):
         host = FixtureStudio()
         self.addCleanup(host.close)
-        host.routes[('POST', '/h3c/agent/projects/read')] = (200, {'revision': {'state': 1}, 'unsupported_features': ['scène-map-1 😀']})
-        target = {'kind': 'native', 'graph': 'g', 'timeline_node': '2'}
+        host.routes[('POST', '/h3c/agent/projects/read')] = (200, {'revision': {'project': 1, 'snapshot': 0}, 'unsupported_features': ['scène-map-1 😀']})
+        target = {'kind': 'native', 'project_id': 'p1', 'timeline_node': '2'}
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, 'arguments.json')
             with open(path, 'w', encoding='utf-8') as stream:
@@ -35,7 +35,7 @@ class CLITest(unittest.TestCase):
                     result = subprocess.run([sys.executable, '-m', 'h3c_mcp', '--studio-url', host.url, '--state-dir', directory,
                                              '--call', 'h3_get_project', '--arguments', source], input=stdin, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(json.loads(result.stdout), {'revision': {'state': 1}, 'unsupported_features': ['scène-map-1 😀']})
+                    self.assertEqual(json.loads(result.stdout), {'revision': {'project': 1, 'snapshot': 0}, 'unsupported_features': ['scène-map-1 😀']})
         self.assertEqual(json.loads(host.requests[-1]['body']), {'target': target})
 
     def test_one_tool_call_reports_errors_as_json(self):

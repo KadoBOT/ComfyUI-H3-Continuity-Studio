@@ -158,19 +158,23 @@ def validate(folder, parsed, known, box_id, receipt):
 
 
 def _editor_fingerprint(editor, box_id):
-    from . import saved_state
-    with saved_state.LOCK:
-        record = saved_state.read("workflow", editor["graph"], "workflow")
-        prefix = str(editor["node"]) + "/H3C_Timeline/"
-        values = {key.removeprefix(prefix): value for key, value in (record.get("value") or {}).items()
-                  if key.startswith(prefix)}
-    if not values.get("timeline"):
+    from . import project_store
+    project_id = editor.get("project_id") or editor.get("graph")
+    if not isinstance(project_id, str) or not project_id.strip():
         raise ValueError(CHANGED)
-    line = json.loads(values["timeline"])
+    with project_store.LOCK:
+        record = project_store.load_current(project_id)
+    if not isinstance(record, dict) or not isinstance(record.get("timeline"), dict):
+        raise ValueError(CHANGED)
+    line = copy.deepcopy(record["timeline"])
     for box in line.get("boxes", []):
         if box.get("id") == box_id:
             box["seed"] = 0
-    values["timeline"] = line
+    values = {
+        "timeline": line,
+        "sequence": record.get("sequence", ""),
+        "story_settings": record.get("story_settings") or {},
+    }
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
@@ -191,7 +195,7 @@ def request(body):
                         pass
             result = inspect(folder, parsed, known, body.get("box"), rebuild=body.get("rebuild") is True)
             if result["receipt"] is not None and body.get("editor"):
-                editor = {key: body["editor"][key] for key in ("graph", "node")}
+                editor = {key: body["editor"][key] for key in ("project_id", "graph", "node") if key in body["editor"]}
                 editor["fingerprint"] = _editor_fingerprint(editor, body["box"])
                 result["receipt"]["editor"] = editor
             return result
@@ -200,8 +204,8 @@ def request(body):
 
 
 def commit(folder, entry, recovery, now):
-    from . import saved_state
-    with saved_state.LOCK:
+    from . import project_store
+    with project_store.LOCK:
         return _commit(folder, entry, recovery, now)
 
 

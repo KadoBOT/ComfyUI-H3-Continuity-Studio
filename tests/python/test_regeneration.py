@@ -104,21 +104,20 @@ class RegenerationTest(unittest.TestCase):
         self.assertFalse(result.get("deferred"))
 
     def test_saved_editor_changes_while_sampling_reject_consent_but_seed_change_is_allowed(self):
-        from h3_continuity import nodes, saved_state
+        from h3_continuity import nodes, project_store
         self.incompatible()
-        values = {"1/H3C_Timeline/timeline": json.dumps(self.line), "1/H3C_Timeline/name": "seq",
-                  **{f"1/H3C_Timeline/{key}": value for key, value in KNOWN.items()}}
+        record = {"id": "proj-regen", "sequence": "seq", "timeline": copy.deepcopy(self.line), "story_settings": {}}
         with mock.patch.object(nodes, "sequences_root", return_value=os.path.dirname(self.folder)), \
-                mock.patch.object(saved_state, "read", side_effect=lambda *_: {"value": values, "revision": 5}):
+                mock.patch.object(project_store, "load_current", side_effect=lambda _pid: copy.deepcopy(record)):
             result = regeneration.request(dict(name=os.path.basename(self.folder), timeline=json.dumps(self.line),
-                settings=KNOWN, box="a", editor={"graph": "g", "node": "1"}))
+                settings=KNOWN, box="a", editor={"project_id": "proj-regen", "node": "1"}))
             self.assertIn("editor", result["receipt"])
             self.line["boxes"][0]["seed"] = 99
-            values["1/H3C_Timeline/timeline"] = json.dumps(self.line)
+            record["timeline"] = copy.deepcopy(self.line)
             regeneration.validate(self.folder, rules.parse(json.dumps(self.line)), KNOWN, "a", result["receipt"])
             queued = rules.parse(json.dumps(self.line))
             self.line["boxes"][1]["cut"] = True
-            values["1/H3C_Timeline/timeline"] = json.dumps(self.line)
+            record["timeline"] = copy.deepcopy(self.line)
             with self.assertRaisesRegex(ValueError, "changed.*confirm"):
                 regeneration.validate(self.folder, queued, KNOWN, "a", result["receipt"])
 

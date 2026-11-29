@@ -8,6 +8,15 @@ from urllib.parse import quote, urlencode
 from .receipts import ReceiptStore
 from .transport import StudioError, encoded
 
+STORY_ROUTES = {
+    'outline': '/h3c/story/outline',
+    'expand': '/h3c/story/expand',
+    'ripple': '/h3c/story/ripple',
+    'check': '/h3c/story/check',
+    'still_prompts': '/h3c/still-prompts/prepare',
+}
+_STORY_RESERVED = {'name', 'timeline', 'workflow', 'project_id', 'client', 'timeline_node', 'timeline_id', 'prompt', 'prompt_id', 'request_id'}
+
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False,
@@ -40,6 +49,7 @@ def set_input(api, node, name, value):
 
 def closure(api, outputs):
     result = {}
+
     def visit(identity):
         if identity in result:
             return
@@ -49,6 +59,7 @@ def closure(api, outputs):
         for value in api[identity].get('inputs', {}).values():
             if isinstance(value, list) and len(value) == 2:
                 visit(str(value[0]))
+
     for identity in outputs:
         visit(identity)
     return result
@@ -210,16 +221,16 @@ class NativeJobs:
                 return self._post('/h3c/story/cancel', {'job': record['remote_id']})
         raise StudioError('This host has no safely scoped native cancellation API; use Studio to stop the identified prompt.', code='scoped_cancellation_unavailable')
 
-    def _context(self, target, revision, args):
+    def _context(self, target, revision, args, *, execution=True):
         from .tools import StudioTools
-        return StudioTools(self.client, None)._domain(target, revision, args, execution=True)
+        return StudioTools(self.client, None)._domain(target, revision, args, execution=execution)
 
     def start_still(self, target, revision, args, key, reference=False):
         request_hash = digest(dict(kind='reference' if reference else 'still', target=target.wire(), revision=revision, args=args))
         with self.store.claim(key, request_hash) as record:
             if record is not None:
                 return self._result(record)
-            context, body = self._context(target, revision, args)
+            context, body = self._context(target, revision, args, execution=True)
             body['request_id'] = str(uuid.uuid4())
             prepared = self._post('/h3c/reference-assets/prepare' if reference else '/h3c/stills/prepare', body)
             receipt = dict(request_id=body['request_id'], prompt_id=prepared['prompt_id'], provenance=prepared['provenance'])
@@ -229,25 +240,58 @@ class NativeJobs:
                 identity=prepared['prompt_id'], result_receipt=receipt)
 
     def start_story(self, target, revision, action, args, key):
-        if target.kind != 'native' or not target.story_node:
-            raise StudioError('Story execution requires a native snapshot with an explicit Story node.', code='unsupported_target_operation')
+        if target.kind != 'native':
+            raise StudioError('Story execution requires a native project target.', code='unsupported_target_operation')
+        if action not in STORY_ROUTES:
+            raise StudioError('Unsupported or retired Story action.', code='unsupported_action')
+        if _STORY_RESERVED & args.keys():
+            raise StudioError('Project identity and saved context cannot be overridden.', code='invalid_arguments')
+        if revision is None:
+            raise StudioError('Read the current project revision first.', code='revision_conflict')
         request_hash = digest(dict(kind='story', target=target.wire(), revision=revision, action=action, args=args))
         with self.store.claim(key, request_hash) as record:
             if record is not None:
                 return self._result(record)
-            context, body = self._context(target, revision, args)
+            if action in ('check', 'still_prompts'):
+                context = self._post('/h3c/agent/projects/context', dict(target=target.wire(), expected_revision=revision, operation='domain'))
+            else:
+                try:
+                    context = self._post('/h3c/agent/projects/context', dict(target=target.wire(), expected_revision=revision, operation='domain'))
+                except StudioError as error:
+                    if error.code != 'execution_snapshot_required':
+                        raise
+                    context = self._post('/h3c/agent/projects/context', dict(target=target.wire(), expected_revision=revision, operation='saved'))
             identity = str(uuid.uuid4())
-            # Omitting workflow avoids the browser's save-on-start side effect. Only proposals are returned.
-            body.pop('workflow', None)
-            body.update(prompt=context['prompt'], story=target.story_node, client='h3c-mcp', request_id=identity)
-            if action == 'rewrite':
-                body['rewrite_all'] = True
+            if action in ('check', 'still_prompts'):
+                body = dict(
+                    prompt=context['prompt'],
+                    timeline_id=target.timeline_node,
+                    sequence=context['name'],
+                    project_id=target.project_id,
+                    client='h3c-mcp',
+                    request_id=identity,
+                    **args,
+                )
+            else:
+                body = dict(
+                    project_id=target.project_id,
+                    timeline_id=target.timeline_node,
+                    sequence=context['name'],
+                    timeline=context['timeline'],
+                    client='h3c-mcp',
+                    request_id=identity,
+                    **args,
+                )
+                if context.get('prompt'):
+                    body['snapshot'] = context['prompt']
+                if action == 'outline' and 'context_frames' not in body and isinstance(context.get('settings'), dict):
+                    if context['settings'].get('context_frames') is not None:
+                        body['context_frames'] = context['settings']['context_frames']
             record = dict(request_sha256=request_hash, state='submitting', kind='story', id=identity,
                           target=target.wire(), request_key=key, body=body)
             self.store.write(key, record)
-            path = {'check': '/h3c/story/check', 'still_prompts': '/h3c/still-prompts/prepare'}.get(action, '/h3c/story/write')
             try:
-                reply = self._post(path, body)
+                reply = self._post(STORY_ROUTES[action], body)
                 record.update(state='accepted', remote_id=reply['job'])
             except StudioError as error:
                 record.update(state='needs_reconciliation', delivery_error=error.result())
@@ -255,22 +299,17 @@ class NativeJobs:
             return self._result(record)
 
     def _story_status(self, record):
-        target = record['target']
         if not record.get('remote_id'):
-            current = self.client.json('/h3c/story/current?' + urlencode(dict(client='h3c-mcp', graph=target['graph'], story=target['story_node'], recover='true')))
-            if current.get('request_id') == record['id'] and current.get('job'):
-                record['remote_id'] = current['job']
-        if record.get('remote_id') and record.get('result') is None:
-            result = self.client.json('/h3c/story/job?' + urlencode(dict(id=record['remote_id'], graph=target['graph'], story=target['story_node'])))
+            result = self.client.json('/h3c/story/job?' + urlencode({'request_id': record['id']}))
+            if result.get('request_id') == record['id'] and result.get('id'):
+                record['remote_id'] = result['id']
+                record['state'] = result['state']
+                if result['state'] not in ('running', 'unknown'):
+                    record['result'] = result
+        elif record.get('result') is None:
+            result = self.client.json('/h3c/story/job?' + urlencode({'id': record['remote_id']}))
             record['state'] = result['state']
             if result['state'] not in ('running', 'unknown'):
                 record['result'] = result
         self.store.write(record['request_key'], record)
         return self._result(record)
-
-    def acknowledge_story(self, handle):
-        self.status(handle)
-        record = self.store.load(handle.request_key)
-        if not record.get('result') or not record.get('remote_id'):
-            raise StudioError('Retain a finished Story proposal before acknowledging it.', code='result_not_available')
-        return self._post('/h3c/story/taken', {'job': record['remote_id']})

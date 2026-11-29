@@ -8,7 +8,7 @@ import torch
 from tests.continuity_support import enable_comfy_cpu
 enable_comfy_cpu()
 
-from h3_continuity import minimax_image_nodes as image, image_recipe, story_context, stills
+from h3_continuity import minimax_image_nodes as image, image_recipe, still_prompt_preparation, stills
 from tests.python.test_ph3_image_recipe import recipe, reference
 
 FILES = {'diffusion_models': ['minimax_h3_image_pruned_w4a8.safetensors', 'p-h3-image_int8_convrot.safetensors'],
@@ -290,7 +290,7 @@ class MiniMaxImageTest(unittest.TestCase):
         self.assertNotIn('canvas', prompt)
         self.assertIn('grid', prompt)
         api = {**workflow['api'], '1': {'class_type': 'H3C_Timeline', 'inputs': {'still_recipe': ['5', 1]}}}
-        self.assertEqual(story_context.still_model_for(api, '1'), 'MiniMax H3 Image')
+        self.assertEqual(still_prompt_preparation.still_model_for(api, '1'), 'MiniMax H3 Image')
 
     def test_real_scheduler_keeps_video_lazy_and_expands_a_still_on_demand(self):
         from tests.python.test_ph3_image_lazy import Timeline, Preview, stand_in, stand_ins, execute, RAN, SEEN
