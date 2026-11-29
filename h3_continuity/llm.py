@@ -239,9 +239,10 @@ async def complete(base_url, model, messages, key=None, pictures=True, timeout=R
     sent_pictures = pictures and any(message.get("pictures") for message in messages)
     refuses_thinking = status in (400, 422) and "reasoning_effort" in body and bool(THINKING_WORDS.search(provider))
     refuses_stream = status in (400, 422) and stream and bool(STREAM_WORDS.search(provider))
+    refuses_pictures = status in (400, 422) and sent_pictures and bool(PICTURE_WORDS.search(provider))
     raise ChatError(f"{host} answered {status}: {provider}",
-                    refuses_pictures=status == 400 and sent_pictures and bool(PICTURE_WORDS.search(provider)),
+                    refuses_pictures=refuses_pictures,
                     refuses_format=status in (400, 422) and reply_format is not None and not refuses_thinking
-                    and not refuses_stream,
+                    and not refuses_stream and not refuses_pictures,
                     refuses_thinking=refuses_thinking, refuses_stream=refuses_stream,
                     reason=provider)

@@ -6,7 +6,7 @@ import json
 from aiohttp import web
 from .timeline_api.contracts import APIError
 
-from . import project_store, prompt_fields, reference_assets, saved_state, story_library, story_names, story_bible, story_job, story_keys, story_templates, refmods, audio_tracks, takes, stills, timeline_prepare as preparation
+from . import project_store, prompt_fields, reference_assets, saved_state, story_backend, story_library, story_names, story_bible, story_job, story_keys, story_templates, refmods, audio_tracks, takes, stills, timeline_prepare as preparation
 
 STATUS_ROUTE = "/h3c/timeline/status"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
@@ -23,6 +23,7 @@ JOB_ROUTE = "/h3c/story/job"
 CANCEL_ROUTE = "/h3c/story/cancel"
 KEY_ROUTE = "/h3c/story/key"
 KEYS_ROUTE = "/h3c/story/keys"
+STORY_SETTINGS_ROUTE = "/h3c/story/settings"
 CURRENT_ROUTE = "/h3c/story/current"
 TAKEN_ROUTE = "/h3c/story/taken"
 TEMPLATES_ROUTE = "/h3c/story/templates"
@@ -384,6 +385,72 @@ async def story_hosts(request):
     return web.json_response({"ok": True, "hosts": story_keys.hosts()})
 
 
+_STORY_SETTINGS_KEYS = ("base_url", "model", "pictures", "thinking", "preferred_backend")
+
+
+def _story_settings_payload(settings, snapshot=None, timeline_id=None):
+    base_url = settings.get("base_url") or ""
+    saved_hosts = story_keys.hosts()
+    host = None
+    has_key = False
+    if base_url:
+        try:
+            host = story_keys.host_of(base_url)
+            has_key = host in saved_hosts
+        except ValueError:
+            host = None
+            has_key = False
+    detected = story_backend.detect_text_generator(snapshot, timeline_id) if isinstance(snapshot, dict) else None
+    active_backend = story_backend.resolve_backend(snapshot, timeline_id, settings)
+    return {
+        "ok": True,
+        "settings": settings,
+        "host": host,
+        "has_key": has_key,
+        "hosts": saved_hosts,
+        "text_generator": detected,
+        "active_backend": active_backend,
+    }
+
+
+async def story_settings_view(request):
+    try:
+        settings = await asyncio.to_thread(story_backend.load_ai_settings)
+        snapshot = None
+        project_id = request.query.get("project_id")
+        if project_id:
+            snap_record = await asyncio.to_thread(project_store.load_workflow_snapshot, project_id)
+            if isinstance(snap_record, dict) and isinstance(snap_record.get("workflow_api"), dict):
+                snapshot = snap_record["workflow_api"]
+        timeline_id = request.query.get("timeline_id")
+        return web.json_response(_story_settings_payload(settings, snapshot=snapshot, timeline_id=timeline_id))
+    except (ValueError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def story_settings_save(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            raise ValueError("The story settings request must be a JSON object.")
+        nested = body.get("settings")
+        if isinstance(nested, dict):
+            updates = nested
+        else:
+            updates = {key: body[key] for key in _STORY_SETTINGS_KEYS if key in body}
+        if updates:
+            settings = await asyncio.to_thread(story_backend.save_ai_settings, updates)
+        else:
+            settings = await asyncio.to_thread(story_backend.load_ai_settings)
+        snapshot = body.get("snapshot") if isinstance(body.get("snapshot"), dict) else body.get("prompt")
+        if not isinstance(snapshot, dict):
+            snapshot = None
+        timeline_id = body.get("timeline_id")
+        return web.json_response(_story_settings_payload(settings, snapshot=snapshot, timeline_id=timeline_id))
+    except (ValueError, OSError, TypeError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
 async def story_templates_view(request):
     return web.json_response(await asyncio.to_thread(story_templates.listing))
 
@@ -626,6 +693,8 @@ def register():
     routes.post(CANCEL_ROUTE)(story_cancel)
     routes.post(KEY_ROUTE)(story_key)
     routes.get(KEYS_ROUTE)(story_hosts)
+    routes.get(STORY_SETTINGS_ROUTE)(story_settings_view)
+    routes.post(STORY_SETTINGS_ROUTE)(story_settings_save)
     routes.get(CURRENT_ROUTE)(story_current)
     routes.post(TAKEN_ROUTE)(story_taken)
     routes.get(TEMPLATES_ROUTE)(story_templates_view)

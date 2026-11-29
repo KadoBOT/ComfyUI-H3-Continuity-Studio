@@ -630,6 +630,15 @@ class H3C_Timeline(io.ComfyNode):
                              tooltip='Incoming audio context in 24 fps frames; 0 follows video. Bounded to video context. Following-neighbour ending pins stay full length.'),
                 io.String.Input("project_id", default="", optional=True, advanced=True,
                                 tooltip="Unified Studio project identifier under user/__system/h3c_projects."),
+                io.String.Input(
+                    "text_generator",
+                    optional=True,
+                    raw_link=True,
+                    lazy=True,
+                    tooltip="Optional Generate Text (TextGenerateV2) or LLM node for Studio Story writing. "
+                            "Video rendering never evaluates it. Note: MiniMax H3's CLIP is truncated at layer 50; "
+                            "wire a generative CLIP such as Qwen3-VL or Gemma into Generate Text.",
+                ),
             ],
             outputs=[
                 io.Conditioning.Output(display_name="positive"),
@@ -686,7 +695,7 @@ class H3C_Timeline(io.ComfyNode):
                     if not rules.reference_disabled(slot, disabled)}
         unused_endpoints = overridden - used - required
         # Empty autogrow groups arrive as ({}, group_name); populated groups map slots to (value, key).
-        # Never request the Story or still recipe links, or disabled reference branches.
+        # Never request the Story, text_generator, or still recipe links, or disabled reference branches.
         return [key for pool in (images, audios, videos, video_audios) if isinstance(pool, dict)
                 for slot, (value, key) in pool.items()
                 if value is None and slot not in unused_endpoints and (slot in required or (slot not in replacements
@@ -694,7 +703,7 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def execute(cls, clip=None, vae=None, name="h3_story", width=1024, height=576, context_frames=39, carry_audio=True, ref_image_size="match", timeline="{}",
-                audio_vae=None, images=None, audios=None, negative=None, story=None, videos=None, video_audios=None, still_recipe=None, audio_context_frames=0, still_image=None, project_id="") -> io.NodeOutput:
+                audio_vae=None, images=None, audios=None, negative=None, story=None, videos=None, video_audios=None, still_recipe=None, audio_context_frames=0, still_image=None, project_id="", text_generator=None) -> io.NodeOutput:
         from .timeline_api.service import authorize_sequence, sequence_owner
         owner_job = authorize_sequence(name, sequence_owner(cls), "conditioning")
         if clip is None or vae is None:

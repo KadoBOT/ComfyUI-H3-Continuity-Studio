@@ -23,7 +23,7 @@ def _needed(snapshot, links):
             continue
         found.add(node_id)
         for value in (snapshot[node_id].get("inputs") or {}).values():
-            if isinstance(value, list) and len(value) == 2 and isinstance(value[1], int):
+            if isinstance(value, list) and len(value) == 2 and isinstance(value[1], int) and not isinstance(value[1], bool):
                 waiting.append(str(value[0]))
     return found
 
@@ -73,13 +73,13 @@ async def run(comfy, job):
     return await resolve(comfy, job.ctx.snapshot, job.ctx.links, job.report)
 
 
-async def resolve(comfy, snapshot, linked, report=None):
+async def resolve(comfy, snapshot, linked, report=None, *, front=True):
     """Run connected text inputs and return their values, using only their upstream nodes."""
     links = list(dict.fromkeys((str(link[0]), link[1]) for link in linked.values()))
     what = purpose(list(linked))
     outputs = [f"h3c_text_{number}" for number in range(1, len(links) + 1)]
     try:
-        prompt_id = await comfy.queue(job_prompt(snapshot, links), outputs, front=True)
+        prompt_id = await comfy.queue(job_prompt(snapshot, links), outputs, front=front)
     except ValueError as error:
         raise ValueError(REFUSED.format(reason=error)) from None
     try:
