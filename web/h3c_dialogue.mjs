@@ -4,7 +4,7 @@
 import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=cdefbd77b246';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {createComboField} from './h3c_combo_field.mjs?v=dc4feb24f37a';
+import {createComboField} from './h3c_combo_field.mjs?v=5b6cea068763';
 import {DIALOGUE_DELIVERY} from './h3c_presets.mjs?v=66b78c1439bb';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
@@ -368,8 +368,14 @@ export class DialoguePanel {
         const trimmed = value.trim();
         if (trimmed) cue.delivery = trimmed;
         else delete cue.delivery;
-        this.editor.commit(false);
+        this.editor.typed?.();
       },
+    });
+    delivery.input.addEventListener('change', () => {
+      const trimmed = delivery.value.trim();
+      if (trimmed) cue.delivery = trimmed;
+      else delete cue.delivery;
+      this.editor.commit(false);
     });
     this._combos.push(delivery);
     const checkField = labelled('Checked', checked);

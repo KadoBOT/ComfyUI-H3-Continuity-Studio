@@ -295,3 +295,116 @@ test('Dialogue, Cast, AudioLanes, and Bridges mount ComboField on curated fields
   // Ensure imported preset constants are non-empty.
   assert.ok(DIALOGUE_DELIVERY.length && CHARACTER_VOICE.length && VISUAL_STYLE.length && TIMED_TEXT_LOOKS.length);
 });
+
+test('ComboField option hint CSS meets WCAG AA contrast and tints active/hover hints from teal hue', () => {
+  const field = createComboField({ariaLabel: 'Style', options: VISUAL_STYLE});
+  const style = document.getElementById('h3cf-style');
+  assert.ok(style, 'h3cf-style stylesheet must be injected');
+  assert.match(style.textContent, /\.h3cf-opt-hint\s*\{[^}]*var\(--h3m-ink-muted,\s*#9595A3\)/);
+  assert.match(style.textContent, /\.h3cf-item:hover \.h3cf-opt-hint,\s*\.h3cf-item\.is-active \.h3cf-opt-hint\s*\{[^}]*color:\s*#C2DCD9/);
+  field.destroy();
+});
+
+test('DialoguePanel delivery uses debounced typed() per keystroke and commits on change', () => {
+  const wav = {type: 'input', filename: 'line.wav', subfolder: ''};
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    boxes: [{id: 'a', frames: 107, prompt: 'One.', seed: 1}],
+    audio_clips: [{slot: 'audio1', file: wav, title: 'Line', start: 0, source_start: 0, duration: 8, source_duration: 10}],
+    dialogue: {version: 1, cues: [{id: 'c1', recording: {slot: 'audio1', file: wav}, start: 1, end: 2, text: 'Hello.', speaker: 'Mara', portrayal: 'on_screen'}]},
+  }));
+  const editor = {
+    state,
+    selected: 0,
+    stale: false,
+    status: {ok: true, boxes: [{id: 'a', status: 'done'}]},
+    commits: 0,
+    typedCalls: 0,
+    host: {context: () => 25, viewUrl: (f) => `/view?filename=${f.filename}`},
+    commit() { this.commits += 1; },
+    typed() { this.typedCalls += 1; },
+  };
+  const panel = new DialoguePanel(editor);
+  panel.render();
+  const deliveryInput = findAll(panel.list, (n) => n.getAttribute('aria-label') === 'Cue c1 delivery')[0];
+  assert.ok(deliveryInput);
+  deliveryInput.value = 'Quiet & intimate';
+  deliveryInput.fire('input');
+  assert.equal(state.dialogue.cues[0].delivery, 'Quiet & intimate');
+  assert.equal(editor.typedCalls, 1);
+  assert.equal(editor.commits, 0, 'typing in delivery must not call commit() per keystroke');
+  deliveryInput.fire('change');
+  assert.equal(editor.commits, 1, 'change event commits delivery');
+  panel.destroy();
+});
+
+test('ComboField binds document pointerdown listener only while open and AudioLanes.destroy cleans up combos', () => {
+  const listeners = new Set();
+  const prevAdd = document.addEventListener;
+  const prevRemove = document.removeEventListener;
+  document.addEventListener = (type, fn) => { if (type === 'pointerdown') listeners.add(fn); };
+  document.removeEventListener = (type, fn) => { if (type === 'pointerdown') listeners.delete(fn); };
+  try {
+    const field = createComboField({ariaLabel: 'Lighting', options: LIGHTING_ATMOSPHERE});
+    assert.equal(listeners.size, 0, 'closed ComboField must not hold document pointerdown listener');
+    field.open();
+    assert.equal(listeners.size, 1, 'open ComboField binds document pointerdown listener');
+    field.close();
+    assert.equal(listeners.size, 0, 'closing ComboField detaches document pointerdown listener');
+    field.open();
+    assert.equal(listeners.size, 1);
+    field.destroy();
+    assert.equal(listeners.size, 0, 'destroy detaches document pointerdown listener');
+
+    const wav = {type: 'input', filename: 'line.wav', subfolder: ''};
+    const state = model.parseState(JSON.stringify({
+      version: 1,
+      boxes: [{id: 'a', frames: 107, prompt: 'One.', seed: 1}],
+      audio_clips: [{slot: 'audio1', file: wav, title: 'Line', start: 0, source_start: 0, duration: 8, source_duration: 10}],
+      timed_text: {
+        version: 1,
+        source_name: 'whisper.json',
+        source_sha256: 'a'.repeat(64),
+        enabled: true,
+        sync_audio: false,
+        audio_slot: 'audio1',
+        start: 0,
+        source_start: 0,
+        duration: 8,
+        direction: '',
+        cues: [{id: 't1', start: 0, end: 1, text: 'Hi'}],
+      },
+    }));
+    const editor = {
+      state,
+      selected: 0,
+      host: {connected: () => ({audios: []}), context: () => 25, viewUrl: () => '/a.wav'},
+      commit() {},
+      typed() {},
+      inspect() {},
+      inspectClip() {},
+    };
+    const create = document.createElement;
+    document.createElement = (tag) => {
+      const node = create(tag);
+      if (tag === 'audio') node.pause = () => {};
+      return node;
+    };
+    try {
+      const lanes = new AudioLanes(editor);
+      lanes.settings.querySelector = (tag) => findAll(lanes.settings, (n) => n.tagName === tag.toUpperCase())[0] ?? null;
+      lanes.renderSettings();
+      lanes.renderText();
+      lanes.audioDescriptionCombo.open();
+      lanes.textDirectionCombo.open();
+      assert.equal(listeners.size, 2);
+      lanes.destroy();
+      assert.equal(listeners.size, 0, 'AudioLanes.destroy() must clean up open ComboFields');
+    } finally {
+      document.createElement = create;
+    }
+  } finally {
+    document.addEventListener = prevAdd;
+    document.removeEventListener = prevRemove;
+  }
+});

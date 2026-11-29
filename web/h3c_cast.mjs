@@ -5,7 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
 import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=6a3b842a4b8a';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
-import { createComboField } from './h3c_combo_field.mjs?v=dc4feb24f37a';
+import { createComboField } from './h3c_combo_field.mjs?v=5b6cea068763';
 import { CHARACTER_VOICE, VISUAL_STYLE } from './h3c_presets.mjs?v=66b78c1439bb';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';

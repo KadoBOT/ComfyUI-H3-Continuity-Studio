@@ -13,7 +13,7 @@ import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
 import { studio } from './h3c_studio.mjs?v=253bd03702bb';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a62915614ca';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=de191b83c932';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=b701bcb7f93e';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=a18bca991459';
 import { pictureRefs } from './h3c_pictures.mjs?v=15ca840bbf11';

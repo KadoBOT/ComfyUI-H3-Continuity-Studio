@@ -4,7 +4,7 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
 const STYLE_ID = 'h3cf-style';
 const CSS = `
-.h3cf { position: relative; display: flex; flex-direction: column; gap: 4px; min-width: 0; font: 0.875rem/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+.h3cf { position: relative; display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; width: 100%; min-width: 0; font: 0.875rem/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
 .h3cf-label { font-size: 0.75rem; color: var(--h3m-ink-dim, #8C8C9E); }
 .h3cf-wrap { position: relative; display: flex; align-items: center; min-width: 0; }
 .h3cf-input { width: 100%; min-width: 0; min-height: 32px; box-sizing: border-box; padding: 5px 28px 5px 8px; border-radius: 6px;
@@ -25,7 +25,8 @@ const CSS = `
 .h3cf-item { display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border-radius: 6px; cursor: pointer; color: var(--h3m-ink, #EAEAEF); }
 .h3cf-item:hover, .h3cf-item.is-active { background: rgba(42, 169, 161, .18); }
 .h3cf-opt-label { font-size: 0.8125rem; font-weight: 500; color: var(--h3m-ink, #EAEAEF); }
-.h3cf-opt-hint { font-size: 0.75rem; color: var(--h3m-ink-dim, #8C8C9E); }
+.h3cf-opt-hint { font-size: 0.75rem; color: var(--h3m-ink-muted, #9595A3); }
+.h3cf-item:hover .h3cf-opt-hint, .h3cf-item.is-active .h3cf-opt-hint { color: #C2DCD9; }
 @media (max-width: 600px), (max-width: 1100px) and (max-height: 500px) {
   .h3cf-input, .h3cf-item { min-height: 44px; }
 }
@@ -136,11 +137,21 @@ export class ComboField {
     this._toggle.addEventListener('click', () => {
       if (this._disabled) return;
       if (this._open) this.close();
-      else { this._filtering = false; this.open(); }
+      else { this._filtering = false; this.input.focus?.(); this.open(); }
     });
+    this._outsideBound = false;
     this._onOutside = (event) => { if (this._open && !this.root.contains(event.target)) this.close(); };
-    document.addEventListener?.('pointerdown', this._onOutside);
     this.setDisabled(this._disabled);
+  }
+
+  _bindOutside(bound) {
+    if (bound && !this._outsideBound) {
+      document.addEventListener?.('pointerdown', this._onOutside);
+      this._outsideBound = true;
+    } else if (!bound && this._outsideBound) {
+      document.removeEventListener?.('pointerdown', this._onOutside);
+      this._outsideBound = false;
+    }
   }
 
   _query() {
@@ -175,6 +186,7 @@ export class ComboField {
     }));
     const visible = this._filtered.length > 0;
     this._open = visible;
+    this._bindOutside(visible);
     this.list.hidden = !visible;
     this.input.setAttribute('aria-expanded', String(visible));
     this.input.removeAttribute('aria-activedescendant');
@@ -188,8 +200,10 @@ export class ComboField {
       items[i].classList.toggle('is-active', active);
       items[i].setAttribute('aria-selected', String(active));
     }
-    if (index >= 0 && items[index]) this.input.setAttribute('aria-activedescendant', items[index].id);
-    else this.input.removeAttribute('aria-activedescendant');
+    if (index >= 0 && items[index]) {
+      this.input.setAttribute('aria-activedescendant', items[index].id);
+      items[index].scrollIntoView?.({block: 'nearest'});
+    } else this.input.removeAttribute('aria-activedescendant');
   }
 
   _pick(opt) {
@@ -266,6 +280,7 @@ export class ComboField {
     this._open = false;
     this._active = -1;
     this._filtering = false;
+    this._bindOutside(false);
     this.list.hidden = true;
     this.input.setAttribute('aria-expanded', 'false');
     this.input.removeAttribute('aria-activedescendant');
@@ -273,7 +288,6 @@ export class ComboField {
 
   destroy() {
     this.close();
-    document.removeEventListener?.('pointerdown', this._onOutside);
   }
 }
 

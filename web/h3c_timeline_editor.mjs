@@ -11,18 +11,18 @@ import {PromptFormPanel} from './h3c_prompt_form.mjs?v=541a03b0ac3a';
 import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import * as videoLayers from './h3c_layers.mjs?v=d652a0483f1d';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=a0732de63574';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=d4b386ecb4a4';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=d652a0483f1d';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=4d8c9c7be4c9';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=2303b200dae2';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=a44e6a1f8743';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=36374a55d5d6';
+import { CastPage } from './h3c_cast.mjs?v=a5d8b1fff28e';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=15ca840bbf11';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=e094466f59ac';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=b5c630f67b14';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=e3331b980ab2';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=482fa21c61c4';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=c0438b4a022c';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=201bf0f48645';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=e8ed6fb3b433';
@@ -963,6 +963,9 @@ export class TimelineEditor {
     for (const marks of [...this.sectionMarks, this.promptMarks, this.sharedMarks]) marks.destroy();
     this.card.hide();
     this.cast.destroy();
+    this.dialogue?.destroy();
+    this.bridges?.destroy();
+    this.audioLanes?.destroy();
   }
 
   connectedSets() {
