@@ -189,8 +189,9 @@ class StudioTools:
         if action == 'settings':
             if _STORY_SETTINGS_WRITE_KEYS & args.keys():
                 payload = dict(args)
-                if target.kind == 'native' and 'timeline_id' not in payload:
-                    payload['timeline_id'] = target.timeline_node
+                if target.kind == 'native':
+                    payload.setdefault('project_id', target.project_id)
+                    payload.setdefault('timeline_id', target.timeline_node)
                 return self._answer(self._post('/h3c/story/settings', payload))
             params = {}
             if target.kind == 'native':

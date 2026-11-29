@@ -279,10 +279,16 @@ export class JoinBridgeInspector {
       onChange: (text) => {
         if (!this._state || !this._editor) return;
         model.setJoin(this._state, this._boxIndex, this.joinSelect.value, text, this._editor.host.context());
-        this._editor.commit(false);
+        if (this.joinNoteCombo._filtering) this._editor.typed();
+        else this._editor.commit(false);
       },
     });
     this.joinNote = this.joinNoteCombo.input;
+    this.joinNote.addEventListener('change', () => {
+      if (!this._state || !this._editor) return;
+      model.setJoin(this._state, this._boxIndex, this.joinSelect.value, this.joinNote.value, this._editor.host.context());
+      this._editor.commit(false);
+    });
 
     this.playButton = el('button', 'h3ct-button', 'Play join');
     this.playButton.type = 'button';

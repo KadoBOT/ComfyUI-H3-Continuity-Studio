@@ -2,6 +2,7 @@
 // AI Source ([ComfyUI node | API endpoint] + MiniMax H3 50-layer CLIP hint), Living Outline CRUD with per-clip beats
 // and non-destructive downstream ripple, plus Continuity notes & check. Zero raw fetch bypasses.
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {decorateIcon} from './h3c_icons.mjs?v=951ac31ac8a3';
 import {createComboField} from './h3c_combo_field.mjs?v=5c2a438c0826';
 import {STORY_FORMATS} from './h3c_presets.mjs?v=66b78c1439bb';
 import {templateRow} from './h3c_templates.mjs?v=ff7103cdcba7';
@@ -29,11 +30,12 @@ const CSS = `
 .h3sd-beat-num { font-size: 0.75rem; font-weight: 600; color: var(--h3m-ink, #EAEAEF); font-variant-numeric: tabular-nums; margin-right: auto; cursor: pointer; background: transparent; border: 0; padding: 2px 4px; }
 .h3sd-beat-num:hover { color: var(--h3m-signal, #2AA9A1); }
 .h3sd-beat-controls { display: inline-flex; gap: 3px; }
-.h3sd-beat-controls button { min-height: 26px; padding: 2px 6px; font-size: 0.75rem; }
+.h3sd-beat-controls button { display: inline-flex; align-items: center; justify-content: center; min-height: 26px; padding: 2px 6px; font-size: 0.75rem; }
+.h3sd-beat-controls button svg, .h3sd-idea-thumb button svg { width: 14px; height: 14px; display: block; }
 .h3sd-idea-grid { display: flex; flex-wrap: wrap; gap: 6px; }
 .h3sd-idea-thumb { position: relative; width: 64px; height: 64px; border-radius: 6px; overflow: hidden; background: var(--h3m-canvas, #151518); }
 .h3sd-idea-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.h3sd-idea-thumb button { position: absolute; top: 2px; right: 2px; min-height: 20px; padding: 0 5px; font-size: 0.7rem; }
+.h3sd-idea-thumb button { position: absolute; top: 2px; right: 2px; display: inline-flex; align-items: center; justify-content: center; min-height: 20px; padding: 2px; font-size: 0.7rem; }
 .h3sd-check-row { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--h3m-ink-muted, #9595A3); }
 .h3sd-check-row input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
 `;
@@ -104,8 +106,12 @@ export class StoryDrawer {
       placeholder: 'Choose or type a story format…',
       options: STORY_FORMATS,
       ariaLabel: 'Story format',
-      onChange: (val) => this._updateStory('template', val),
+      onChange: (val) => {
+        if (this.formatCombo._filtering) this._typeStory('template', val);
+        else this._updateStory('template', val);
+      },
     });
+    this.formatCombo.input.addEventListener('change', () => this._updateStory('template', this.formatCombo.value));
 
     this.templateSlot = el('div', 'h3sd-field');
     this.ideaGrid = el('div', 'h3sd-idea-grid');
@@ -128,10 +134,10 @@ export class StoryDrawer {
     this.modelInput.setAttribute('aria-label', 'API model');
     this.keyInput = Object.assign(el('input'), {type: 'password', placeholder: 'API key (saved by host)'});
     this.keyInput.setAttribute('aria-label', 'API key');
-    this.sendPicturesInput = Object.assign(el('input'), {type: 'checkbox'});
+    this.picturesInput = this.sendPicturesInput = Object.assign(el('input'), {type: 'checkbox'});
     this.thinkingInput = Object.assign(el('input'), {type: 'checkbox'});
     const picCheck = el('label', 'h3sd-check-row');
-    picCheck.append(this.sendPicturesInput, el('span', null, 'Send pictures'));
+    picCheck.append(this.picturesInput, el('span', null, 'Send pictures'));
     const thinkCheck = el('label', 'h3sd-check-row');
     thinkCheck.append(this.thinkingInput, el('span', null, 'Thinking'));
     this.saveAiBtn = btn('Save AI settings', 'Save Studio AI backend settings', () => this._saveAiSettings());
@@ -239,10 +245,22 @@ export class StoryDrawer {
     this._backend = active === 'http' ? 'http' : 'comfy_node';
     if (document.activeElement !== this.urlInput) this.urlInput.value = s.base_url || '';
     if (document.activeElement !== this.modelInput) this.modelInput.value = s.model || '';
-    this.sendPicturesInput.checked = s.send_pictures !== false;
-    this.thinkingInput.checked = !!s.thinking;
+    const pictures = s.pictures ?? s.send_pictures;
+    this.picturesInput.checked = pictures !== false;
+    const thinking = s.thinking;
+    this.thinkingInput.checked = thinking === true || (
+      typeof thinking === 'string' && !['', 'off', 'none', 'false'].includes(thinking.trim().toLowerCase())
+    );
     setText(this.backendNote, `Active backend: ${this._backend === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`);
     this._syncBackendUI();
+  }
+
+  _typeStory(key, value) {
+    const state = this._state;
+    if (!state) return;
+    state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
+    state.story[key] = value;
+    this._ctx.editor?.typed?.();
   }
 
   _updateStory(key, value) {
@@ -261,8 +279,8 @@ export class StoryDrawer {
         preferred_backend: this._backend,
         base_url: this.urlInput.value.trim(),
         model: this.modelInput.value.trim(),
-        send_pictures: this.sendPicturesInput.checked,
-        thinking: this.thinkingInput.checked,
+        pictures: !!this.picturesInput.checked,
+        thinking: this.thinkingInput.checked ? 'on' : 'off',
       });
       if (this.keyInput.value.trim() && this.urlInput.value.trim()) {
         await client.saveApiKey?.(this.urlInput.value.trim(), this.keyInput.value.trim());
@@ -405,11 +423,11 @@ export class StoryDrawer {
       const img = el('img');
       img.alt = `Idea image ${i + 1}`;
       img.src = ctx.host?.viewUrl?.(imgFile) ?? '';
-      const del = btn('×', 'Remove idea image', () => {
+      const del = decorateIcon(btn('', 'Remove idea image', () => {
         state.story.idea_images.splice(i, 1);
         ctx.commit?.(false);
         this.render(state, ctx);
-      });
+      }), 'close', 'Remove idea image');
       thumb.append(img, del);
       this.ideaGrid.append(thumb);
     }
@@ -434,19 +452,19 @@ export class StoryDrawer {
       if (box.story_outdated) head.append(el('span', 'h3m-badge-warn', 'Story changed'));
 
       const controls = el('span', 'h3sd-beat-controls');
-      const upBtn = btn('↑', 'Move clip earlier', () => {
+      const upBtn = decorateIcon(btn('', 'Move clip earlier', () => {
         ctx.editor?.select(index);
         ctx.editor?.move(-1);
         this.render(this._state, this._ctx);
-      });
+      }), 'up', 'Move clip earlier');
       upBtn.disabled = index === 0;
-      const downBtn = btn('↓', 'Move clip later', () => {
+      const downBtn = decorateIcon(btn('', 'Move clip later', () => {
         ctx.editor?.select(index);
         ctx.editor?.move(1);
         this.render(this._state, this._ctx);
-      });
+      }), 'down', 'Move clip later');
       downBtn.disabled = index >= boxes.length - 1;
-      const addAfterBtn = btn('+', 'Insert clip after', () => {
+      const addAfterBtn = decorateIcon(btn('', 'Insert clip after', () => {
         const context = ctx.editor?.host?.context?.() ?? 39;
         const addedIdx = model.addBox(state, context);
         // Move newly added clip to right after index
@@ -455,13 +473,13 @@ export class StoryDrawer {
         ctx.editor?.select(index + 1);
         ctx.commit?.(true);
         this.render(this._state, this._ctx);
-      });
+      }), 'plus', 'Insert clip after');
       const expandBtn = btn('Expand', `Expand beat into clip ${index + 1} prompt`, () => this._runExpand(box.id, index + 1));
-      const delBtn = btn('×', `Delete clip ${index + 1}`, () => {
+      const delBtn = decorateIcon(btn('', `Delete clip ${index + 1}`, () => {
         ctx.editor?.select(index);
         ctx.editor?.remove();
         this.render(this._state, this._ctx);
-      });
+      }), 'close', `Delete clip ${index + 1}`);
       controls.append(upBtn, downBtn, addAfterBtn, expandBtn, delBtn);
       head.append(controls);
 

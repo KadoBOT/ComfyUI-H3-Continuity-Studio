@@ -364,7 +364,13 @@ async def story_settings_save(request):
         snapshot = body.get("snapshot") if isinstance(body.get("snapshot"), dict) else body.get("prompt")
         if not isinstance(snapshot, dict):
             snapshot = None
-        timeline_id = body.get("timeline_id")
+        if snapshot is None:
+            project_id = body.get("project_id") or request.query.get("project_id")
+            if project_id:
+                snap_record = await asyncio.to_thread(project_store.load_workflow_snapshot, project_id)
+                if isinstance(snap_record, dict) and isinstance(snap_record.get("workflow_api"), dict):
+                    snapshot = snap_record["workflow_api"]
+        timeline_id = body.get("timeline_id") or request.query.get("timeline_id")
         return web.json_response(_story_settings_payload(settings, snapshot=snapshot, timeline_id=timeline_id))
     except (ValueError, OSError, TypeError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)

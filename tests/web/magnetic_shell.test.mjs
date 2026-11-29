@@ -470,3 +470,71 @@ test('Fix Round 1: promptEl <-> PromptForm sync, Visual style preset, MediaDrawe
     document.removeEventListener = prevRemove;
   }
 });
+
+test('StoryDrawer AI settings contract: pictures & thinking string semantics, SVG icons, and debounced formatCombo', async () => {
+  const host = makeHost();
+  const savedSettingsCalls = [];
+  host.storyClient.saveSettings = async (payload) => {
+    savedSettingsCalls.push(payload);
+    return {ok: true, settings: payload};
+  };
+  const studio = new Studio();
+  studio.open(host);
+  studio.openDrawer('story');
+
+  const drawer = studio.storyDrawer;
+  // {pictures: false, thinking: 'off'} must render both checkboxes unchecked
+  drawer.applySettings({
+    ok: true,
+    active_backend: 'http',
+    settings: {preferred_backend: 'http', base_url: 'http://localhost:1234/v1', model: 'qwen', pictures: false, thinking: 'off'},
+  });
+  assert.equal(drawer.picturesInput.checked, false, 'pictures: false renders unchecked');
+  assert.equal(drawer.thinkingInput.checked, false, 'thinking: "off" renders unchecked');
+
+  // Saving without toggling preserves pictures: false and thinking: 'off' (and never sends send_pictures)
+  await drawer._saveAiSettings();
+  assert.equal(savedSettingsCalls.at(-1).pictures, false);
+  assert.equal(savedSettingsCalls.at(-1).thinking, 'off');
+  assert.equal('send_pictures' in savedSettingsCalls.at(-1), false, 'does not emit stale send_pictures key');
+
+  // Toggling both checked and saving sends pictures: true and thinking: 'on'
+  drawer.picturesInput.checked = true;
+  drawer.thinkingInput.checked = true;
+  await drawer._saveAiSettings();
+  assert.equal(savedSettingsCalls.at(-1).pictures, true);
+  assert.equal(savedSettingsCalls.at(-1).thinking, 'on');
+
+  // String thinking levels ('low'/'high') render checked; 'none'/'false'/'' render unchecked
+  for (const activeVal of ['on', 'low', 'medium', 'high', true]) {
+    drawer.applySettings({ok: true, settings: {pictures: true, thinking: activeVal}});
+    assert.equal(drawer.thinkingInput.checked, true, `thinking=${JSON.stringify(activeVal)} renders checked`);
+  }
+  for (const offVal of ['off', 'OFF', 'none', 'false', '', false, null]) {
+    drawer.applySettings({ok: true, settings: {pictures: true, thinking: offVal}});
+    assert.equal(drawer.thinkingInput.checked, false, `thinking=${JSON.stringify(offVal)} renders unchecked`);
+  }
+
+  // Outline row controls use 1.5px stroke SVG icons instead of raw Unicode glyphs
+  const outlineSvgs = findAll(drawer.outlineList, (n) => n.tagName === 'SVG');
+  assert.ok(outlineSvgs.length >= 4, 'outline row action buttons render SVG icons');
+  assert.ok(outlineSvgs.every((svg) => svg.getAttribute('stroke-width') === '1.5'));
+
+  // Typing in formatCombo uses typed() debounce rather than committing immediately on every keystroke
+  let commitCount = 0;
+  let typedCount = 0;
+  const origCommit = host.editor.commit.bind(host.editor);
+  const origTyped = host.editor.typed.bind(host.editor);
+  host.editor.commit = (...args) => { commitCount += 1; return origCommit(...args); };
+  host.editor.typed = (...args) => { typedCount += 1; return origTyped(...args); };
+  drawer.formatCombo.input.value = 'Noir';
+  drawer.formatCombo.input.fire('input');
+  assert.equal(typedCount, 1, 'typing in formatCombo calls editor.typed()');
+  assert.equal(commitCount, 0, 'typing in formatCombo does not immediately commit on keystroke');
+  drawer.formatCombo.input.fire('change');
+  assert.equal(commitCount, 1, 'change event on formatCombo commits');
+  assert.equal(host.editor.state.story.template, 'Noir');
+
+  studio.close();
+  host.editor.destroy();
+});

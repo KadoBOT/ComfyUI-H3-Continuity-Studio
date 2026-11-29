@@ -76,7 +76,7 @@ A **bridge** is a generated move between two rendered clips; see [Joins and brid
 | --- | --- |
 | **Render next** | The next clip that is not current, or once every clip is current, the next [bridge](../continuity/joins-and-bridges.md#bridges). |
 | **▶ Render N remaining** | Every clip that has no saved take, in Timeline order, then every bridge that needs a render. [Outdated](#outdated-clips) clips keep their take; regenerate them one by one. |
-| **Generate clip N** | Only that clip. The number beside it sets how many [takes](../continuity/takes.md) to render (1 to 10), each with a new seed. |
+| **Render clip N** | Only that clip, using its saved neighbours as anchors. |
 
 ComfyUI's **Run** button also works: each queued run renders the next clip that needs it.
 
@@ -85,21 +85,23 @@ A long Render keeps only three runs in ComfyUI's queue. It adds one as each fini
 A clip is **current** when its saved render still matches its prompt, seed, length, join, pictures, memory and the node's settings. Change any of those and the clip needs a render again; the Timeline says why when you point at it. A clip that **continues** another also needs a render when the clip before it renders again.
 
 !!! tip "Re-rendering one clip"
-    **Generate clip N** renders only that clip, with its saved neighbours as anchors. Re-rendering can put later clips that continue it, or remember frames from it, out of date; the Timeline marks them and says why, and nothing renders again until you ask.
+    **Render clip N** renders only that clip, with its saved neighbours as anchors. Re-rendering can put later clips that continue it, or remember frames from it, out of date; the Timeline marks them and says why, and nothing renders again until you ask.
 
-If the next clip's saved starting frames cannot be reused (for example, it was rendered as a Cut or at another resolution), **Generate clip N** asks before queueing. The confirmation lists the dependent clips that will need rebuilding. Their existing videos and affected bridges move to **Takes** only after the new clip saves successfully; independent clips keep their renders. Cancelling or a failed save leaves the existing renders in place. Use **Render remaining** afterward to rebuild continuity and the complete video. Start this recovery with **1** take; once continuity is rebuilt, you can generate multiple takes again.
+If the next clip's saved starting frames cannot be reused (for example, it was rendered as a Cut or at another resolution), **Render clip N** asks before queueing. The confirmation lists the dependent clips that will need rebuilding. Their existing videos and affected bridges move to **Takes** only after the new clip saves successfully; independent clips keep their renders. Cancelling or a failed save leaves the existing renders in place. Use **Render remaining** afterward to rebuild continuity and the complete video.
 
 ## Where files go
 
-### Start another generation
+### Checkpoints and duplicating a project
 
-Open **Project settings → Start a new generation** to generate a new version using the same Timeline and prompts. After confirmation, every clip and bridge starts unrendered in a separate render folder. Prompts, clip lengths, seeds, guides, references and render settings stay as they are; nothing is queued automatically.
+Studio keeps your live draft in `user/__system/h3c_projects/<project_id>/` without duplicating media files.
 
-The old generation's videos, latents and Takes stay in their original folder. **Previous generations**, in Project settings, links to their joined videos and individual clips, even when a generation was only partly rendered. Wait for Story writing, uploads and rendering to finish before switching. Attached API projects remain intact; the new generation uses the current workflow as a fresh native render workspace.
+- **Saved · Checkpoints ▾** (in the 44px header): save or restore lightweight JSON **Checkpoints** recording the Timeline, Story brief, Cast registry and active take pointers. Any take referenced by a checkpoint is protected during Takes cleanup.
+- **Project settings → Duplicate project**: fork the current Timeline, prompts, Cast and settings into a new independent project with its own render folder (`output/h3_sequences/<new_name>/`) so you can explore an alternate cut without overwriting the original renders.
+- **Project settings → Export JSON / Import JSON**: share or archive lightweight project JSON without copying MP4 or latent files.
 
 ### Outdated clips
 
-A clip whose prompt, length, settings or references changed after it rendered, or whose remembered clip was rendered again, is **outdated**: it keeps its picture and video, is drawn with a dashed border and ⟳, and plays in the full video until you regenerate it. Its tooltip says what changed. **Render N remaining** does not re-render outdated clips; select one and press **Regenerate clip N** to update it.
+A clip whose prompt, length, settings or references changed after it rendered, or whose remembered clip was rendered again, is **outdated**: it keeps its picture and video, is drawn with a dashed border and ⟳, and plays in the full video until you regenerate it. Its tooltip says what changed. **Render N remaining** does not re-render outdated clips; select one and press **Render clip N** to update it.
 
 Saved takes stay with their clip, not its position: inserting, removing or moving a clip never hides the clips after it, and rendering a clip normally moves only that clip's earlier take to `takes/`. Confirmed continuity recovery also archives the dependent clips named in the warning. Takes of a clip you removed stay in the folder and come back with the clip (for example through Undo).
 

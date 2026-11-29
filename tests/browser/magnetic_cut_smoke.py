@@ -150,7 +150,7 @@ window.showStudio = () => {
       getSettings: async () => ({
         ok: true,
         active_backend: 'comfy_node',
-        settings: {preferred_backend: 'comfy_node', base_url: '', model: '', send_pictures: true, thinking: false},
+        settings: {preferred_backend: 'comfy_node', base_url: '', model: '', pictures: true, thinking: 'off'},
       }),
       saveSettings: async (settings) => ({ok: true, active_backend: settings.preferred_backend || 'comfy_node', settings}),
     },
@@ -205,7 +205,7 @@ def install_routes(page):
             body = (
                 'export const api={apiURL:p=>p,addEventListener(){},'
                 'fetchApi:async(url)=>{'
-                'if(url.includes("/h3c/story/settings"))return {status:200,ok:true,json:async()=>({ok:true,active_backend:"comfy_node",settings:{preferred_backend:"comfy_node",send_pictures:true,thinking:false}})};'
+                'if(url.includes("/h3c/story/settings"))return {status:200,ok:true,json:async()=>({ok:true,active_backend:"comfy_node",settings:{preferred_backend:"comfy_node",pictures:true,thinking:"off"}})};'
                 'return {status:200,ok:true,json:async()=>({ok:true,revision:0,value:null,checkpoints:[],templates:[]})};'
                 '}};'
             )
@@ -355,6 +355,9 @@ def check_desktop(browser, width, height):
         assert cam_input.input_value() == 'Slow push in', (
             f'Expected preset value "Slow push in", got {cam_input.input_value()!r}'
         )
+        assert 'Slow push in' in page.evaluate('stored().boxes[0].prompt'), (
+            f'Expected "Slow push in" to persist in stored().boxes[0].prompt, got {page.evaluate("stored().boxes[0].prompt")!r}'
+        )
         assert page.locator(f'#{cam_listbox_id}').is_hidden(), 'ComboField listbox did not close after Enter pick'
 
         # 8. [+ Track ▾] menu visibility & unclipped check
@@ -419,8 +422,8 @@ def check_desktop(browser, width, height):
         assert not seam_geometry.get('missing'), f'Seam anchor or clip 2 missing: {seam_geometry}'
         assert seam_geometry['anchorWidth'] == 0, f'Seam anchor must have 0px width, got {seam_geometry}'
         assert seam_geometry['boundaryDeltaPx'] <= 1.5, f'Seam anchor misaligned with clip 2: {seam_geometry}'
-        if seam_geometry['audioDeltaPx'] is not None:
-            assert seam_geometry['audioDeltaPx'] <= 2.0, f'Audio lane misaligned with video track: {seam_geometry}'
+        assert seam_geometry['audioDeltaPx'] is not None, f'Audio lane missing for seam alignment check: {seam_geometry}'
+        assert seam_geometry['audioDeltaPx'] <= 2.0, f'Audio lane misaligned with video track: {seam_geometry}'
 
         page.locator('.h3m-seam-pill[data-box-id="b2"]').click()
         assert page.locator('.h3ct-join-panel').is_visible(), 'Clicking Seam pill did not open Join & Bridge inspector'

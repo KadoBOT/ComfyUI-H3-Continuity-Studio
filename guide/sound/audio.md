@@ -17,7 +17,7 @@ In the Studio's Timeline, press **+ Audio** or drop an audio file on the AUDIO l
 - The settings give exact **Video start (s)**, **Source in (s)** and **Length (s)**, and an audition player.
 - Choose **Music**, **Overall soundscape** or **Shot audio / voice**, then describe the sound for the Story writer.
 
-You can also connect Text to `descriptions.audio1`…`audio3` on the Story node; Story text takes precedence over the lane's own description. Write uses the descriptions in H3's matching audio sections and keeps the reference binding.
+Studio's Story drawer reads each lane's description directly when writing H3's matching audio sections and keeps the reference binding.
 
 ## How H3 hears it
 

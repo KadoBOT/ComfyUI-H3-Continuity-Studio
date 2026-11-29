@@ -550,6 +550,26 @@ class StoryBackendTest(unittest.TestCase):
         self.assertEqual(post_data["text_generator"]["class_type"], "TextGenerateV2")
         self.assertEqual(post_data["active_backend"], "comfy_node")
 
+        # POST with project_id (and no explicit snapshot/prompt) loads workflow_api from project_store.
+        project_store.save_workflow_snapshot(
+            "proj-snap",
+            {"nodes": []},
+            _text_generate_v2_snapshot(),
+        )
+        post_pid_resp = asyncio.run(
+            routes.story_settings_save(
+                _FakeRequest({
+                    "preferred_backend": "auto",
+                    "project_id": "proj-snap",
+                    "timeline_id": "3",
+                })
+            )
+        )
+        post_pid_data = json.loads(post_pid_resp.text)
+        self.assertTrue(post_pid_data["ok"])
+        self.assertEqual(post_pid_data["text_generator"]["class_type"], "TextGenerateV2")
+        self.assertEqual(post_pid_data["active_backend"], "comfy_node")
+
         # Non-dict "settings" returns 400.
         bad_resp = asyncio.run(routes.story_settings_save(_FakeRequest({"settings": "bad"})))
         self.assertEqual(bad_resp.status, 400)

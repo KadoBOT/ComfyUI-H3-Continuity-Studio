@@ -19,7 +19,6 @@ tree = ast.parse((ROOT / 'tests/browser/reference_preparation.py').read_text(enc
 SETUP = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
              and any(isinstance(t, ast.Name) and t.id == 'SETUP' for t in n.targets))
 FIXTURE = BASE.replace('<head>', '<head><meta charset="utf-8">').replace("title:()=>'Video layers'", "title:()=>'The overpass'")
-FIXTURE = FIXTURE.replace('host.sequenceName=', 'host.generationHistory=async()=>({ok:true,generations:[]});host.sequenceName=')
 FIXTURE = FIXTURE.replace('const editor=new TimelineEditor(host);', SETUP + 'const editor=new TimelineEditor(host);')
 OUT.mkdir(parents=True, exist_ok=True)
 

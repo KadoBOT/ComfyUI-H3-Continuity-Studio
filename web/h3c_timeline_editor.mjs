@@ -1,9 +1,9 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=951ac31ac8a3';
-import {TrackEditor} from './h3c_track_editor.mjs?v=ed43cfd718ca';
+import {TrackEditor} from './h3c_track_editor.mjs?v=d9d3a965eb47';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=4aaa4f271bad';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=7b48c18d98a8';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
-import {JoinBridgeInspector, renderSeamPills} from './h3c_seam_pill.mjs?v=614eafc1a8b7';
+import {JoinBridgeInspector, renderSeamPills} from './h3c_seam_pill.mjs?v=41f564f697bc';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=5318a51e2a48';
@@ -19,7 +19,7 @@ import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=2303b200dae2';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=a44e6a1f8743';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=11f06d6cd4ae';
+import { CastPage } from './h3c_cast.mjs?v=58e81b9005d1';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=15ca840bbf11';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=e094466f59ac';
 import { BridgePanel } from './h3c_bridges.mjs?v=b50f473ca617';
@@ -2045,7 +2045,7 @@ export class TimelineEditor {
     });
     this.renderStack(span);
     this.renderRuler(span);
-    this.renderStills(span, stillsWidth);
+    if (this.stillsEl?.isConnected) this.renderStills(span, stillsWidth);
     // AudioLanes guards typing by state/clip identity, including after its settings root is borrowed.
     this.audioLanes.render(span, laneWidth);
     this.trackEditor.render(span);

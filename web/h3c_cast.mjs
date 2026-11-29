@@ -1020,6 +1020,7 @@ export class CastPage {
           this.render();
         }),
         button('×', `Remove @${picture} from ${entity.name}`, () => {
+          this.addingPicture = false;
           this.replacing = null;
           this.applyEntity({...structuredClone(entity), pictures: entity.pictures.filter((slot) => slot !== picture)});
         }));

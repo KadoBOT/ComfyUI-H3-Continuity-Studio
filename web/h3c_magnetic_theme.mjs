@@ -795,7 +795,7 @@ const CSS = `
     border: 0 !important;
     background: transparent !important;
     color: var(--h3m-ink-muted);
-    font-size: 0.6875rem !important;
+    font-size: 0.75rem !important;
   }
   .h3cx-mobile-nav button[aria-pressed="true"] { background: var(--h3m-signal-soft) !important; color: var(--h3m-ink); }
   .h3cx-mobile-nav button[aria-pressed="true"] svg { color: var(--h3m-signal); }

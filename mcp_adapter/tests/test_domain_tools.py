@@ -81,6 +81,10 @@ class DomainTest(unittest.TestCase):
                 self.assertTrue(any(r['method'] == method and r['path'] == path for r in self.host.requests))
                 if action == 'delete_preview':
                     self.assertFalse(json.loads(self.host.requests[-1]['body'])['apply'])
+                if tool == 'h3_story' and action == 'settings' and method == 'POST':
+                    sent = json.loads(self.host.requests[-1]['body'])
+                    self.assertEqual(sent['project_id'], 'p1')
+                    self.assertEqual(sent['timeline_id'], '2')
 
     def test_retired_story_bible_and_library_actions_are_rejected(self):
         for retired_story in ('write', 'rewrite', 'feedback', 'hosts', 'taken'):

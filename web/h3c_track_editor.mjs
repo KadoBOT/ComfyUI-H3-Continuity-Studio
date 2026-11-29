@@ -3,7 +3,7 @@ import {hasCheckIssue} from './h3c_check.mjs?v=e094466f59ac';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
 import * as model from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=951ac31ac8a3';
-import {renderSeamPills} from './h3c_seam_pill.mjs?v=614eafc1a8b7';
+import {renderSeamPills} from './h3c_seam_pill.mjs?v=41f564f697bc';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {

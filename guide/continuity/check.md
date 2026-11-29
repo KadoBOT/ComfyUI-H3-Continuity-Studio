@@ -1,18 +1,18 @@
 # The continuity check
 
-After rendering, the Story's **Vision model** can check each rendered clip against the [Story bible](../story/cast.md), its pictures and the clip before it, and every check measures how far the clip's colours drifted. **The check only reads the renders.** Nothing renders again unless you press **Retake**.
+After rendering, Studio's configured **AI source** (a Vision-capable ComfyUI Generate Text node or HTTP API endpoint) can check each rendered clip against [Cast](../story/cast.md), its pictures and the clip before it, and every check measures how far the clip's colours drifted. **The check only reads the renders.** Nothing renders again unless you press **Retake**.
 
-## Check and Check all
+## Check and Check rendered clips
 
-In the Studio, the **Takes** tab of a rendered clip shows **Continuity check**. 
+In the Studio, the **Takes** tab of a rendered clip shows **Continuity check**.
 
 [![The Continuity check panel with a drift-only result](../assets/screens/check.png){ align=right width=300 }](../assets/screens/check.png)
 
 - **Check** checks that clip, even when it has a current result.
-- **Check all rendered clips**, on the Story node and the Story page, checks every rendered clip without a current result, in Timeline order, with one load of the model.
-- Both need a linked **H3 Story** node. Progress shows in the Story panel, and **Cancel** stops the check and keeps the clips it finished.
+- **Check rendered clips**, in the **Story** drawer, checks every rendered clip without a current result, in Timeline order.
+- Progress shows in the Story drawer and activity strip, and **Cancel** stops the check while keeping the clips it finished.
 
-The Vision model is the Story's `vision_model`, at `vision_base_url` (or `base_url` when that is empty), with the Story's `thinking`. For each clip it receives:
+The check uses the AI backend configured in the **Story** drawer — either a ComfyUI **Generate Text** node wired to `H3C_Timeline.text_generator` or the HTTP API endpoint saved in Studio's AI settings (with **Send pictures** and **Thinking**). For each clip it receives:
 
 - **Frames of the render**: the middle of each shot (after any frames replayed from the clip before), then the last frame. More than 5 shots give 5, evenly chosen. A clip whose source has no shots gives 3 evenly spaced frames. Each frame is labelled with its shot and time.
 - The **pictures of the clip's scheduled characters, props and place** as the look in force there has them, with the bible's wording.
@@ -26,7 +26,7 @@ It reports differences a viewer would notice: a character, prop or place that do
 
 The first line says where the clip stands: *Not checked yet.*, *Checked at 10:42 with vision-8b.* or *The last check was of an earlier render.* Below it, problems are grouped under the clip's characters and props by name, then **Place** and **Join**, with the shot where it shows when the model names one, such as *Her hood is down (shot 2).* *No problems found.* (as in the second screenshot, from a Vision model running locally) means the model found none; *The check couldn't read the Vision model's answer.* means its reply didn't fit, so press **Check** again.
 
-**Retake** shows when the check found problems, drift, holds or an unreadable answer. It is the clip's **Generate clip N** with a new seed: it renders that clip alone, and the old render moves to `takes/` where you can [play it and put it back](takes.md). Clips that continue from it keep their renders.
+**Retake** shows when the check found problems, drift, holds or an unreadable answer. It triggers **Render clip N** with a new seed: it renders that clip alone, and the old render moves to `takes/` where you can [play it and put it back](takes.md). Clips that continue from it keep their renders.
 
 ### Drift and screen-FX checks
 
@@ -47,7 +47,7 @@ The check looks for **holds**: two or more steps in a row at 24 fps where the pi
 
 ## Without a Vision model
 
-With no `vision_model`, Check and Check all measure **drift only**, and the panel says so: *Checked at 07:08: drift only, because the Story has no Vision model.* (the first screenshot above). Once the Story has a Vision model, **Check all** checks those clips again.
+With no AI backend configured (neither a wired `text_generator` node nor an HTTP endpoint), Check and Check rendered clips measure **drift only**. Once an AI backend is configured in the **Story** drawer, **Check rendered clips** re-checks those clips with Vision.
 
 ## When a result is current
 
@@ -55,6 +55,4 @@ Results are saved in `checks.json` in the sequence folder, one per clip, with th
 
 ## The queue and the GPU
 
-A render that is running or waiting could replace the clips being checked and would share the GPU with the Vision model, so the check starts only when ComfyUI's queue is empty: *ComfyUI is rendering or has prompts waiting. Check when its queue is empty.* It does not start while a Write or another check runs, and while it runs Write says *A continuity check is running. Cancel it or wait.*
-
-With `free_vram` on and the Vision model on this PC, the check takes a turn in ComfyUI's queue as Write does, and after the last clip the Story unloads the Vision model once (also after Cancel).
+A render that is running or waiting could replace the clips being checked and would share the GPU with a local Vision model, so the check starts only when ComfyUI's queue is empty: *ComfyUI is rendering or has prompts waiting. Check when its queue is empty.* It does not start while a Story job or another check runs, and while it runs Story writing says *A continuity check is running. Cancel it or wait.*

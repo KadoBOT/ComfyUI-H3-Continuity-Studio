@@ -19,17 +19,21 @@ with sync_playwright() as p:
   return request.abort()
  page.route('**/*',route);page.goto('https://h3c.test/fixture');page.wait_for_function('window.ready===true');page.evaluate('showStudio()')
  # Navigation and toolbars keep names while rendering SVG controls.
- page.get_by_role('tab',name='References',exact=True).click()
- assert page.locator('.h3cx-focus').get_by_text('Pictures',exact=True).count()>0
- assert page.locator('.h3cx-focus').get_by_text('RefMods',exact=True).count()>0
- page.evaluate("studio.setPage('refmods')")
- assert page.get_by_role('tab',name='References',exact=True).get_attribute('aria-selected')=='true'
- page.get_by_role('tab',name='References',exact=True).press('Home')
- assert page.get_by_role('tab',name='Viewer',exact=True).get_attribute('aria-selected')=='true'
- assert page.locator('.h3cx-project-actions button svg').count()==6
+ media_btn=page.locator('.h3m-rail-btn[data-rail="media"]')
+ media_btn.click()
+ assert media_btn.get_attribute('aria-pressed')=='true'
+ assert page.locator('.h3m-drawer').get_by_text('Pictures',exact=True).count()>0
+ assert page.locator('.h3m-drawer').get_by_text('RefMods',exact=True).count()>0
+ media_btn.click()
+ assert media_btn.get_attribute('aria-pressed')=='false'
+ assert page.locator('.h3m-drawer').is_hidden()
+ assert page.locator('.h3cx-project-actions button svg').count()==5
  assert page.locator('input[aria-label="Takes to render"]').count()==0
  assert page.locator('.h3ct-clip-actions summary').count()==0
- page.get_by_role('button',name='Add video lane',exact=True).click()
+ def add_lane(kind):
+  page.locator('.h3m-add-track-btn').click()
+  page.locator(f'.h3m-track-menu [data-lane-type="{kind}"]').click()
+ add_lane('video')
  assert page.evaluate("stored().tracks.filter(t=>t.type==='video').length")==2
  assert page.get_by_role('button',name='Collapse video lanes',exact=True).is_visible()
  before=page.evaluate('JSON.stringify(stored())')
@@ -37,7 +41,7 @@ with sync_playwright() as p:
  assert page.evaluate('JSON.stringify(stored())')==before
  page.get_by_role('button',name='Delete Video 2',exact=True).click()
  assert page.evaluate("stored().tracks.filter(t=>t.type==='video').length")==1
- page.get_by_role('button',name='Add video lane',exact=True).click()
+ add_lane('video')
  # The empty lane's add button takes a real mouse click, not only a scripted one.
  page.get_by_role('button',name='Add clip to Video 2',exact=True).click(timeout=3000)
  assert page.evaluate("stored().boxes.at(-1).track==='v2'")
@@ -65,19 +69,20 @@ with sync_playwright() as p:
  page.get_by_role('checkbox',name='Use overlap switch',exact=True).uncheck()
  assert page.evaluate('stored().overlap_switches.length')==0
  page.evaluate('editor.inspectClip()')
- page.get_by_role('tab',name='Prompt',exact=True).press('End')
- assert page.get_by_role('tab',name='Settings',exact=True).get_attribute('aria-selected')=='true'
- # Inspector sections are switched, Resolve-style: the seed is random off and 42 on, and off hides its fields.
- seed=page.locator('.h3sw-head').filter(has_text='Fixed seed')
- if seed.get_attribute('aria-checked')=='true':seed.click()
+ page.get_by_role('tab',name='Write',exact=True).press('End')
+ assert page.get_by_role('tab',name='Continuity',exact=True).get_attribute('aria-selected')=='true'
+ page.get_by_role('tab',name='Continuity',exact=True).press('Home')
+ assert page.get_by_role('tab',name='Write',exact=True).get_attribute('aria-selected')=='true'
+ # Seed mode toggles cleanly between fixed and randomize in the Write tab.
+ seed_mode=page.get_by_label('Clip seed mode',exact=True)
+ seed_mode.select_option('randomize')
  assert page.evaluate('editor.video().seed_mode')=='randomize'
- assert not page.get_by_role('textbox',name='Clip seed',exact=True).is_visible()
- seed.click()
- assert page.evaluate('editor.video().seed_mode===undefined && editor.video().seed===42')
+ seed_mode.select_option('fixed')
+ assert page.evaluate('editor.video().seed_mode===undefined')
  assert page.get_by_role('textbox',name='Clip seed',exact=True).is_visible()
  assert page.get_by_role('button',name='Revise story').count()==0
  # Tabs keep their full height and the video lanes end where the next lane begins.
- tabs=page.evaluate("[...document.querySelectorAll('.h3cx-library-nav,.h3ct-panel-tabs')].filter(n=>n.offsetParent).map(n=>n.clientHeight>=n.scrollHeight-1)")
+ tabs=page.evaluate("[...document.querySelectorAll('.h3ct-panel-tabs')].filter(n=>n.offsetParent).map(n=>n.clientHeight>=n.scrollHeight-1)")
  assert tabs and all(tabs),tabs
  gap=page.evaluate("""()=>{const ed=document.querySelector('.h3cx-track .h3ct-track-editor');let n=ed.nextElementSibling;
   while(n&&!n.getBoundingClientRect().height)n=n.nextElementSibling;return n?n.getBoundingClientRect().top-ed.getBoundingClientRect().bottom:0}""")
@@ -99,16 +104,18 @@ with sync_playwright() as p:
  assert page.evaluate('JSON.stringify(stored())')==before_delete
  # Import into two independent text lanes without overwriting the first.
  for text in ['First title','Second title']:
-  with page.expect_file_chooser() as chosen:page.get_by_role('button',name='Add text lane',exact=True).click()
+  page.locator('.h3m-add-track-btn').click()
+  with page.expect_file_chooser() as chosen:page.locator('.h3m-track-menu [data-lane-type="text"]').click()
   chosen.value.set_files(dict(name='words.json',mimeType='application/json',buffer=json.dumps(dict(segments=[dict(start=0,end=1,text=text)])).encode()))
   page.wait_for_function('(n)=>stored().text_lanes?.length===n',arg=1 if text=='First title' else 2)
  assert page.evaluate('stored().text_lanes.map(l=>l.attachment.cues[0].text)')==['First title','Second title']
  # Lane creation stays outside the scrolling time area even with many rows.
- assert page.evaluate('!editor.laneEl.contains(editor.trackEditor.add)')
- lane_button=page.get_by_role('button',name='Add video lane',exact=True).bounding_box()
+ assert page.evaluate('!editor.laneEl.contains(document.querySelector(".h3m-add-track-btn"))')
+ lane_button=page.locator('.h3m-add-track-btn').bounding_box()
  assert lane_button and 0<=lane_button['y']<page.viewport_size['height']-28
  page.evaluate("editor.host.uploadAudio=async()=>({duration:5,title:'Test recording',peaks:[],file:{type:'input',filename:'test.wav',subfolder:''}})")
- with page.expect_file_chooser() as chosen:page.get_by_role('button',name='Add audio lane',exact=True).click()
+ page.locator('.h3m-add-track-btn').click()
+ with page.expect_file_chooser() as chosen:page.locator('.h3m-track-menu [data-lane-type="audio"]').click()
  chosen.value.set_files(dict(name='test.wav',mimeType='audio/wav',buffer=b'fixture'))
  page.wait_for_function('stored().audio_clips?.length===1')
  assert page.evaluate("stored().tracks.find(t=>t.id===stored().audio_clips[0].track).type==='audio'")

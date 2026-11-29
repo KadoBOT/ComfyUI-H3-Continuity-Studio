@@ -32,7 +32,7 @@ After a clip that [drops frames](../build/exact-lengths.md#cuts-after-dropped-fr
 
 ## The check won't start
 
-It needs a linked H3 Story node and an empty ComfyUI queue. See [the continuity check](../continuity/check.md#the-queue-and-the-gpu).
+It needs an empty ComfyUI queue (and a configured AI backend in the Story drawer or a wired `text_generator` node for Vision checks; without one it runs drift-only checks). See [the continuity check](../continuity/check.md#the-queue-and-the-gpu).
 
 ## Take actions are greyed out
 
