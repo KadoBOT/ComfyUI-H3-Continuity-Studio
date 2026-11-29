@@ -307,10 +307,12 @@ def parse(text):
             audio_windows.validate(clip, audio_box_spans(parsed), origin)
     parsed.reference_descriptions = data.get("reference_descriptions", {})
     if not isinstance(parsed.reference_descriptions, dict) or any(
-            not is_picture_slot(key) or not isinstance(value, dict)
+            (not is_picture_slot(key) and key not in AUDIO_SLOTS and not is_voice_slot(key)
+             and key not in VIDEO_SLOTS and key not in VIDEO_AUDIO_SLOTS)
+            or not isinstance(value, dict)
             or not isinstance(value.get("text"), str) or not isinstance(value.get("source"), str)
             for key, value in parsed.reference_descriptions.items()):
-        raise _error("reference_descriptions must map image slots to text and source")
+        raise _error("reference_descriptions must map reference slots to text and source")
     parsed.disabled_refs = data.get("disabled_refs", [])
     if not isinstance(parsed.disabled_refs, list) or any(
             not is_picture_slot(name) and name not in AUDIO_SLOTS and not is_voice_slot(name)
@@ -1222,9 +1224,9 @@ def plan_box(timeline, index, context, carry_audio, width, height, ref_image_siz
     fresh = is_fresh(timeline, index)
     frames, carried = box_length(timeline, index, context)
     source = timeline.story[index].get("source") if index < len(timeline.story) else None
-    if source and "stages" in source.get("frame", {}):
-        frame = source["frame"]
-        if (frame["frames"], frame["carried"]) != (frames + carried, carried):
+    frame = source.get("frame") if isinstance(source, dict) else None
+    if isinstance(frame, dict) and "stages" in frame:
+        if (frame.get("frames"), frame.get("carried")) != (frames + carried, carried):
             raise _error(f"box {n}'s stage schedule has a different length or replay; rewrite it before rendering")
     text = assemble_prompt(timeline, index)
     if not text:

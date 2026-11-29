@@ -1,18 +1,17 @@
 import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=9773fd8680c8';
-import {generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=b545a781b430';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=96adbc29f06d';
-import { saveBeforeNewProject } from './h3c_story_library.mjs?v=6ad193127273';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=e2ad793333f0';
 import { api } from '../../scripts/api.js';
-import { mountSavedState, autosaveEnabled, AUTOSAVE_IDLE_MS, AUTOSAVE_OFF, userBusy, releaseUser } from './h3c_saved_state.mjs?v=633682c759bb';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=b2d48c981db2';
+import { StoryClient } from './h3c_story_client.mjs?v=e14e279b8fec';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=99f1d859888f';
+import { studio } from './h3c_studio.mjs?v=31a184981655';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a62915614ca';
 import { TimelineEditor } from './h3c_timeline_editor.mjs?v=34ae9554532e';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d652a0483f1d';
@@ -26,7 +25,44 @@ import { TakesClient } from './h3c_takes.mjs?v=e8ed6fb3b433';
 import {ProjectSession, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=a3b5f0d772f7';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=943010b9fd43';
-import {startGeneration,useGeneration} from './h3c_generations.mjs?v=2ed8014b9ec0';
+
+const AUTOSAVE_SETTING = 'H3C.Autosave';
+const AUTOSAVE_OFF = 'Autosave off';
+const AUTOSAVE_IDLE_MS = 1200;
+
+function autosaveEnabled(comfyApp) {
+  return comfyApp?.ui?.settings?.getSettingValue?.(AUTOSAVE_SETTING) !== false;
+}
+
+function timelineControl(node, name) {
+  const local = node.widgets?.find(w => w.name === name);
+  const input = node.inputs?.find(i => (i.widget?.name ?? i.name) === name);
+  const label = `Timeline ${name}`;
+  let owner = node, port = input;
+  const seen = new Set();
+  while (port?.link != null) {
+    if (seen.has(owner.id)) throw Error(`${label} has a cyclic text connection.`);
+    seen.add(owner.id);
+    const links = owner.graph?.links, wire = links?.get?.(port.link) ?? links?.[port.link];
+    owner = owner.graph?.getNodeById(Array.isArray(wire) ? wire[1] : wire?.origin_id);
+    if (!owner || !['PrimitiveString', 'PrimitiveStringMultiline'].includes(owner.type)) {
+      throw Error(`${label} is computed by ${owner?.type ?? 'a missing node'}. Connect a Text or Text (Multiline) control to edit this field.`);
+    }
+    port = owner.inputs?.find(i => (i.widget?.name ?? i.name) === 'value');
+  }
+  const value = owner === node ? local : owner.widgets?.find(w => w.name === 'value');
+  if (!value) throw Error(`${label} has no editable text control.`);
+  return { local, value, label };
+}
+
+function setTimelineControl(control, value) {
+  control.value.value = value;
+  if (control.local) control.local.value = value;
+}
+
+function generateProjectId() {
+  return (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`).replace(/-/g, '').slice(0, 16);
+}
 
 const NODE_TYPE = 'H3C_Timeline';
 const STATUS_URL = '/h3c/timeline/status';
@@ -159,6 +195,16 @@ export class TimelineHost {
     this.request = 0;
     this.widget = findWidget(node, 'timeline');
     hide(this.widget);
+    this.projectIdWidget = findWidget(node, 'project_id');
+    if (this.projectIdWidget) hide(this.projectIdWidget);
+    this.storyClient = new StoryClient({ fetchImpl: (url, init) => api.fetchApi(url, init) });
+    this.projectStore = new ProjectStoreClient({
+      fetchImpl: (url, init) => api.fetchApi(url, init),
+      onStatus: (status) => { this._projectStatus?.(status); },
+    });
+    this.storyJob = null;
+    this.storyAbort = null;
+    this.storyProgress = '';
     this.history = new TimelineHistory({
       read: () => this.historyState(),
       identity: () => `${this.sequenceName()}/${this.node.properties?.h3c_project?.id ?? ''}`,
@@ -239,25 +285,14 @@ export class TimelineHost {
       story: () => this.story(),
       bible: async (body) => (await api.fetchApi(BIBLE_URL, {method: 'POST',
         headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).json(),
-      storyPlan: () => {
-        const state = this.story()?.state?.();
-        return state && String(state.timeline) === String(this.node.id) ? state.plan ?? null : null;
-      },
+      storyPlan: () => null,
       // ComfyUI's Undo history records the graph on clicks and keys, and a Cast edit lands after its click. Unless the
       // edit is recorded when it lands, an Undo right after it also undoes the change before, and Redo loses the edit.
       undoStep: recordStep,
-      editStory: async (edit) => {
-        const controller = this.story();
-        if (!controller) throw new Error('Connect an H3 Story node to revise this story.');
-        const started = await controller.write(false, false, edit);
-        if (!started) throw new Error(controller.panel.messageEl.textContent || 'Story could not start.');
+      editStory: async () => {
+        throw new Error('Use Studio Story (Outline / Expand / Update downstream) to edit beats and clip prompts.');
       },
-      check: async (boxes) => {
-        const controller = this.story();
-        if (!controller) throw new Error('Link an H3 Story node to check boxes.');
-        const started = await controller.checkBoxes(boxes);
-        if (!started) throw new Error(controller.panel.messageEl.textContent || 'The check could not start.');
-      },
+      check: async (boxes) => this.runCheck(boxes),
       rendered: () => this.showProgress(),
     });
     this.editor = editor;
@@ -280,9 +315,7 @@ export class TimelineHost {
       renderNext: () => editor.queueNext(),
       renderAll: () => editor.queue(),
     });
-    this.saved = mountSavedState(node, face.root, { app, api, loaded: () => {
-      editor.load(); this.schedule(0);
-    } });
+    this.saved = this.mountProjectPersistence(face.root);
     this.configureProject();
     node.h3cTimeline = this;
     const dom = node.addDOMWidget('h3c_timeline_editor', 'custom', face.root, {
@@ -300,6 +333,8 @@ export class TimelineHost {
     this.hook('onConfigure', () => {
       this.configureProject();
       hide(this.widget);
+      if (this.projectIdWidget) hide(this.projectIdWidget);
+      this.migrateLegacyStoryOnce();
       editor.load();
       this.schedule(0);
       this.fit();
@@ -320,6 +355,8 @@ export class TimelineHost {
       clearTimeout(this.referenceTimer);
       this.referenceClient.stopAfterCurrent();
       this.removed = true;
+      this.storyAbort?.abort();
+      this.projectStore.dispose();
       if (studio().host === this) this.handOver();
       this.saved.destroy();
       this.observer?.disconnect();
@@ -362,11 +399,219 @@ export class TimelineHost {
     return (app.rootGraph ?? app.graph)?.getNodeById?.(id)?.title ?? '';
   }
 
+  ensureProjectId() {
+    const widget = this.projectIdWidget ?? findWidget(this.node, 'project_id');
+    let id = String(widget?.value ?? this.node.properties?.h3c_project_id ?? '').trim();
+    if (!id) {
+      id = generateProjectId();
+      if (widget) widget.value = id;
+      this.node.properties ??= {};
+      this.node.properties.h3c_project_id = id;
+    } else if (widget && widget.value !== id) {
+      widget.value = id;
+    }
+    return id;
+  }
+
+  projectPayload() {
+    const state = this.readState();
+    const title = String(state?.story?.title || this.sequenceName() || this.node.title || 'Untitled project').trim();
+    const sequence = String(this.sequenceName() || 'timeline').trim() || 'timeline';
+    let timeline = {};
+    try { timeline = parseJSON(this.widget.value || '{}'); } catch { timeline = {}; }
+    return { title, sequence, timeline };
+  }
+
+  mountProjectPersistence(container) {
+    const bar = document.createElement('div');
+    bar.style.cssText = 'font-size:11px;padding:4px 0;display:flex;gap:6px;align-items:center;flex-wrap:wrap';
+    const label = document.createElement('span');
+    const choices = document.createElement('span');
+    choices.style.cssText = 'display:inline-flex;gap:4px;align-items:center';
+    choices.hidden = true;
+    bar.append(label, choices);
+    container.append(bar);
+    this._projectStatus = (status) => { setText(label, status); };
+
+    const pid = this.ensureProjectId();
+    this.projectStore.bind(pid);
+
+    let mismatchProject = null;
+    const keepBtn = document.createElement('button');
+    keepBtn.type = 'button';
+    keepBtn.textContent = 'Keep saved draft';
+    keepBtn.onclick = () => {
+      if (!mismatchProject) return;
+      this.applyLoadedProject(mismatchProject);
+      mismatchProject = null;
+      choices.hidden = true;
+      setText(label, 'Saved');
+    };
+    const loadBtn = document.createElement('button');
+    loadBtn.type = 'button';
+    loadBtn.textContent = 'Load from workflow';
+    loadBtn.onclick = () => {
+      mismatchProject = null;
+      choices.hidden = true;
+      this.projectStore.saveNow({ ...this.projectPayload(), force: true }).catch((err) => setText(label, err.message));
+    };
+    choices.append(keepBtn, loadBtn);
+
+    const ready = (async () => {
+      try {
+        const loaded = await this.projectStore.loadProject(pid);
+        if (this.removed) return;
+        const canvasRev = this.node.properties?.h3c_project_revision ?? null;
+        const check = this.projectStore.checkMismatch(this.widget.value, canvasRev, loaded?.project);
+        if (check.mismatch && loaded?.project) {
+          mismatchProject = loaded.project;
+          setText(label, 'Saved draft differs from workflow');
+          choices.hidden = false;
+        } else {
+          setText(label, 'Saved');
+        }
+      } catch {
+        // First time this project_id is opened: not yet persisted on disk.
+        setText(label, '');
+      }
+    })();
+
+    const saveNow = async () => {
+      if (this.removed || mismatchProject) return;
+      const pidNow = this.ensureProjectId();
+      if (this.projectStore.projectId !== pidNow) this.projectStore.bind(pidNow);
+      const res = await this.projectStore.saveNow(this.projectPayload());
+      if (res?.conflict && res.project) {
+        mismatchProject = res.project;
+        setText(label, 'Saved draft differs from workflow');
+        choices.hidden = false;
+      } else if (typeof res?.revision === 'number') {
+        this.node.properties ??= {};
+        this.node.properties.h3c_project_revision = res.revision;
+      }
+    };
+
+    const onBlur = () => {
+      if (!autosaveEnabled(app) || this.removed || mismatchProject) return;
+      if (this.projectStore._pendingPayload) saveNow().catch(() => {});
+    };
+    document.addEventListener('focusout', onBlur, true);
+
+    return {
+      bar,
+      ready,
+      changed: () => {
+        if (this.removed) return;
+        if (!autosaveEnabled(app)) { setText(label, AUTOSAVE_OFF); return; }
+        if (mismatchProject) return;
+        const pidNow = this.ensureProjectId();
+        if (this.projectStore.projectId !== pidNow) this.projectStore.bind(pidNow);
+        this.projectStore.scheduleSave(this.projectPayload()).then((res) => {
+          if (res?.conflict && res.project) {
+            mismatchProject = res.project;
+            setText(label, 'Saved draft differs from workflow');
+            choices.hidden = false;
+          } else if (typeof res?.revision === 'number') {
+            this.node.properties ??= {};
+            this.node.properties.h3c_project_revision = res.revision;
+          }
+        }).catch(() => {});
+      },
+      flush: async () => {
+        await ready;
+        await saveNow();
+      },
+      destroy: () => {
+        document.removeEventListener('focusout', onBlur, true);
+        bar.remove();
+      },
+    };
+  }
+
+  applyLoadedProject(project) {
+    if (!project || typeof project !== 'object') return;
+    if (project.id) {
+      if (this.projectIdWidget) this.projectIdWidget.value = project.id;
+      this.node.properties ??= {};
+      this.node.properties.h3c_project_id = project.id;
+      this.projectStore.bind(project.id, project.revision);
+    }
+    if (typeof project.revision === 'number') {
+      this.node.properties ??= {};
+      this.node.properties.h3c_project_revision = project.revision;
+    }
+    if (project.sequence && findWidget(this.node, 'name')) {
+      findWidget(this.node, 'name').value = project.sequence;
+    }
+    if (project.timeline && typeof project.timeline === 'object') {
+      this.writeTimeline(stringifyJSON(project.timeline), false, true);
+    }
+    this.editor.load();
+    this.schedule(0);
+    this.node.setDirtyCanvas?.(true, true);
+  }
+
+  migrateLegacyStoryOnce() {
+    const legacy = this.story();
+    if (!legacy?.extractLegacy || legacy.node?.properties?.h3c_story_migrated) return false;
+    const extracted = legacy.extractLegacy();
+    if (!extracted) return false;
+    let doc;
+    try { doc = parseJSON(this.widget.value || '{}'); } catch { return false; }
+    if (!doc || typeof doc !== 'object') return false;
+    let changed = false;
+    const srcStory = extracted.story || {};
+    const hasStoryContent = ['title', 'premise', 'rules', 'template', 'continuity_notes'].some((k) => srcStory[k])
+      || (srcStory.idea_images?.length > 0);
+    if (hasStoryContent) {
+      doc.story ??= {};
+      for (const key of ['title', 'premise', 'rules', 'template', 'continuity_notes']) {
+        if (srcStory[key] && !doc.story[key]) { doc.story[key] = srcStory[key]; changed = true; }
+      }
+      if (srcStory.idea_images?.length && !doc.story.idea_images?.length) {
+        doc.story.idea_images = structuredClone(srcStory.idea_images);
+        changed = true;
+      }
+    }
+    if (extracted.reference_descriptions && Object.keys(extracted.reference_descriptions).length) {
+      doc.reference_descriptions ??= {};
+      for (const [slot, entry] of Object.entries(extracted.reference_descriptions)) {
+        if (!doc.reference_descriptions[slot] && entry?.text) {
+          doc.reference_descriptions[slot] = structuredClone(entry);
+          changed = true;
+        }
+      }
+    }
+    if (extracted.beats && Array.isArray(doc.boxes)) {
+      for (const box of doc.boxes) {
+        if (box?.id && extracted.beats[box.id] && !box.beat) {
+          box.beat = extracted.beats[box.id];
+          changed = true;
+        }
+      }
+    }
+    legacy.node.properties ??= {};
+    legacy.node.properties.h3c_story_migrated = true;
+    if (changed) {
+      this.writeTimeline(stringifyJSON(doc), false, true);
+      this.saved.changed();
+    }
+    if (extracted.ai_settings && (extracted.ai_settings.base_url || extracted.ai_settings.model)) {
+      this.storyClient.loadSettings().then((res) => {
+        const cur = res?.settings || {};
+        if (!cur.base_url && !cur.model) {
+          return this.storyClient.saveSettings(extracted.ai_settings);
+        }
+      }).catch(() => {});
+    }
+    return changed;
+  }
+
   newProjectBusy() {
     const graph = app.rootGraph ?? app.graph;
     const busy = this.project?.busy || this.project?.project?.active_job || this.project?.project?.active_operation
-      || watch.running || watch.turn || watch.remaining > 0
-      || (graph?._nodes ?? []).some(node => (node.h3cStory?.job || node.h3cStory?.starting || node.h3cStory?.uploading || node.h3cStory?.forkingLibrary) || node.h3cTimeline?.editor.queuing
+      || watch.running || watch.turn || watch.remaining > 0 || Boolean(this.storyJob)
+      || (graph?._nodes ?? []).some(node => node.h3cTimeline?.storyJob || node.h3cTimeline?.editor.queuing
         || node.h3cTimeline?.editor.queueBatch || node.h3cTimeline?.submitting || node.h3cTimeline?.feed
         || node.h3cTimeline?.referenceClient?.busy || node.h3cTimeline?.stillClient?.active.size || node.h3cTimeline?.stillClient?.recovering || node.h3cTimeline?.editor.frameImages.generating
         || node.h3cTimeline?.editor.pictures.busy || node.h3cTimeline?.editor.cast.busy);
@@ -383,50 +628,35 @@ export class TimelineHost {
       if ((app.rootGraph ?? app.graph) !== graph || this.removed) throw new Error('The open workflow changed. Open its Studio and try again.');
     };
     check();
-    freshProject(this.widget.value); // Validate before flushing or changing this Timeline.
+    freshProject(this.widget.value);
     this.projectLoading = true;
     try {
-      const story = this.story();
-      await story?.graphDeleted?.();
-      if(!story||story.libraryDeleted!==story.graphId()) {
-        await saveBeforeNewProject(story,this.saved);
-      }
+      await this.saved.flush().catch(() => {});
       check();
       const fresh = freshProject(this.widget.value);
       recordStep();
-      // Keep the native workflow/tab in place, with an independent server autosave identity for each story.
-      if(story?.library) {
-        graph.extra??={};graph.extra.h3c_story_id=crypto.randomUUID();
-        story.libraryId=story.librarySignature=story.libraryDeleted=story.finishedJob=null;
-        story.libraryRevision=undefined;
-        if(story.node.properties)delete story.node.properties.h3c_library_revision;
-      }
-      // Only stored project content/identity may override this reset; source wiring remains connected.
-      for (const [node, names] of [[this.node, ['name','timeline']], [story?.node, ['state']]]) {
-        for (const [index, input] of (node?.inputs ?? []).entries()) {
-          if (names.includes(input.widget?.name ?? input.name) && input.link != null) node.disconnectInput(index);
-        }
+      for (const [index, input] of (this.node?.inputs ?? []).entries()) {
+        if (['name', 'timeline'].includes(input.widget?.name ?? input.name) && input.link != null) this.node.disconnectInput(index);
       }
       const properties = this.node.properties ??= {};
       if (this.project || properties.h3c_fork_sequence) properties.h3c_fork_sequence = fresh.name;
       delete properties.h3c_project;
       delete properties.h3c_asset_bindings;
+      const newPid = generateProjectId();
+      if (this.projectIdWidget) this.projectIdWidget.value = newPid;
+      properties.h3c_project_id = newPid;
+      delete properties.h3c_project_revision;
+      this.projectStore.bind(newPid, 0);
       findWidget(this.node, 'name').value = fresh.name;
       this.widget.value = fresh.timeline;
-      if (story) {
-        story.widget.value = '';
-        story.showState();
-        story.panel.say('');
-        story.saved.changed();
-      }
       this.configureProject();
       this.editor.feedbackInput.value = '';
       this.editor.load();
-      this.changed(); // Invalidates any status response from the previous sequence.
+      this.changed();
       const shown = studio();
       shown.close();
       shown.remembered = null;
-      this.openStudio('box', {link:false});
+      this.openStudio('box', {link: false});
       this.node.setDirtyCanvas?.(true, true);
       recordStep();
       try { await this.saved.flush(); }
@@ -434,57 +664,114 @@ export class TimelineHost {
     } finally { this.projectLoading = false; }
   }
 
-  async startGeneration() {
-    const graph=app.rootGraph??app.graph;
-    if(this.node.graph!==graph) throw new Error('Open a root H3 workflow to start a new generation.');
-    const check=()=>{
-      const reason=this.newProjectBusy();
-      if(reason) throw new Error(reason);
-      if(this.removed||(app.rootGraph??app.graph)!==graph) throw new Error('The open workflow changed.');
-    };
-    return startGeneration({check,body:()=>this.generationBody(),
-      snapshot:()=>stringifyJSON({identity:graph.extra?.h3c_story_id,
-        nodes:(graph._nodes??[this.node]).map(node=>({id:node.id,type:node.type,
-          inputs:(node.inputs??[]).map(input=>[input.name,input.link]),
-          widgets:(node.widgets??[]).map(widget=>[widget.name,widget.value])}))}),
-      confirm:options=>app.extensionManager?.dialog?.confirm?.(options)??window.confirm(`${options.title}\n\n${options.message}`),
-      save:async()=>{
-        if(this.project)await this.project.save();
-        await saveBeforeNewProject(this.story(),this.saved);
-      },
-      request:(url,body)=>this.stillRequest(url,body),
-      apply:async result=>{
-        recordStep();
-        const story=this.story();
-        graph.extra??={};graph.extra.h3c_story_id=crypto.randomUUID();
-        if(story?.library){
-          story.libraryId=story.librarySignature=story.libraryDeleted=null;
-          story.libraryRevision=undefined;
-          if(story.node.properties)delete story.node.properties.h3c_library_revision;
-        }
-        useGeneration(this.node,result.name);
-        this.configureProject();
-        this.editor.load();this.changed();
-        const shown=studio();
-        if(shown.host===this){shown.chosen=shown.candidate=null;shown.remembered=null;shown.setView('full');shown.openFocus('project',{link:false});}
-        this.node.setDirtyCanvas?.(true,true);recordStep();
-        try {await this.saved.flush();}
-        catch(error){throw new Error(`The new generation is open but not saved yet: ${error.message}`);}
-        await this.refresh();
-      }});
+  async captureSnapshotForStory() {
+    const snapshot = await app.graphToPrompt();
+    const timelineId = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
+    return { snapshot: snapshot.output, workflowUi: snapshot.workflow, timelineId };
   }
 
-  async generationBody() {
-    const body=this.requestBody();
-    if(body.name==null){
-      const snapshot=await app.graphToPrompt();
-      body.workflow=snapshot.output;
-      body.timeline_node=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
+  async _runStoryJob(startPromise, onProgress) {
+    if (this.storyJob) throw new Error('A story job is already running.');
+    this.storyAbort = new AbortController();
+    this.storyJob = { id: null, starting: true };
+    try {
+      const started = await startPromise;
+      if (!started?.job) throw new Error(started?.error ?? 'Story request failed to start.');
+      this.storyJob = { id: started.job };
+      const view = await this.storyClient.pollJob(started.job, (progressView) => {
+        this.storyProgress = progressView?.progress ?? '';
+        onProgress?.(progressView);
+      }, { signal: this.storyAbort.signal });
+      if (view?.state !== 'done' || !view.result) {
+        throw new Error(view?.error || view?.progress || 'Story job did not complete.');
+      }
+      if (view.result.timeline) {
+        this.replaceTimeline(stringifyJSON(view.result.timeline));
+      }
+      return view.result;
+    } finally {
+      this.storyJob = null;
+      this.storyAbort = null;
+      this.storyProgress = '';
     }
-    return body;
   }
 
-  async generationHistory() {return this.stillRequest('/h3c/generations/history',await this.generationBody());}
+  async runStoryOutline({ totalSeconds = 0, onProgress } = {}) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    const timeline = parseJSON(this.widget.value || '{}');
+    return this._runStoryJob(
+      this.storyClient.outline({
+        timeline,
+        total_seconds: totalSeconds,
+        context_frames: this.editor.host.context(),
+        snapshot,
+        timeline_id: timelineId,
+        sequence: this.sequenceName(),
+      }),
+      onProgress,
+    );
+  }
+
+  async runStoryExpand(boxId, { force = false, onProgress } = {}) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    const timeline = parseJSON(this.widget.value || '{}');
+    return this._runStoryJob(
+      this.storyClient.expandClip({
+        timeline,
+        box_id: boxId,
+        force,
+        context_frames: this.editor.host.context(),
+        snapshot,
+        timeline_id: timelineId,
+        sequence: this.sequenceName(),
+      }),
+      onProgress,
+    );
+  }
+
+  async runStoryRipple(changedBoxId, { includeProtected = false, allLater = false, onProgress } = {}) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    const timeline = parseJSON(this.widget.value || '{}');
+    return this._runStoryJob(
+      this.storyClient.rippleDownstream({
+        timeline,
+        changed_box_id: changedBoxId,
+        include_protected: includeProtected,
+        all_later: allLater,
+        context_frames: this.editor.host.context(),
+        snapshot,
+        timeline_id: timelineId,
+        sequence: this.sequenceName(),
+      }),
+      onProgress,
+    );
+  }
+
+  async cancelStoryJob() {
+    const id = this.storyJob?.id;
+    this.storyAbort?.abort();
+    if (id) await this.storyClient.cancel(id).catch(() => {});
+  }
+
+  async runCheck(boxes = null, onProgress = null) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    snapshot[timelineId].inputs.timeline = serialize(parseState(this.widget.value));
+    const started = await this.stillRequest('/h3c/story/check', {
+      prompt: snapshot,
+      timeline_id: timelineId,
+      boxes,
+      sequence: this.sequenceName(),
+    });
+    if (!started?.ok || !started.job) throw new Error(started?.error ?? 'Could not start continuity check.');
+    const view = await this.storyClient.pollJob(started.job, onProgress);
+    await this.refresh();
+    if (view?.state !== 'done') throw new Error(view?.error || view?.progress || 'Continuity check failed.');
+    return view.result;
+  }
 
   // Clearing the queue first means the next pending run can't start between the two calls.
   async stop() {
@@ -499,6 +786,7 @@ export class TimelineHost {
   }
 
   openStudio(page, options) {
+    this.migrateLegacyStoryOnce();
     const shown = studio();
     shown.cover ??= coverCanvas;
     shown.open(this, page, options);
@@ -513,7 +801,7 @@ export class TimelineHost {
   }
 
   restoreHistory(value) {
-    generationControl(this.node, 'timeline');
+    timelineControl(this.node, 'timeline');
     recordStep();
     const box = this.editor.box()?.id;
     for (const [name, setting] of Object.entries(value.settings)) {
@@ -643,7 +931,7 @@ export class TimelineHost {
   // parseState, which drops what this Studio doesn't know. Whether the text was written.
   writeTimeline(text,typing=false,whole=false) {
     if(!whole&&text!==this.widget.value&&unknownFeatures(this.readState()).length)return false;
-    setGenerationControl(generationControl(this.node,'timeline'),text);
+    setTimelineControl(timelineControl(this.node,'timeline'),text);
     this.widget.value=text;
     if(!typing)this.history.capture();
     return true;
@@ -731,7 +1019,6 @@ export class TimelineHost {
     if(this.stillPromptPolling||this.stillPromptJob?.starting)throw Error('Still prompt preparation is already running.');
     await this.saved.ready;await this.saved.flush();
     if(this.project?.conflict)throw Error('Resolve project edits before preparing prompts.');
-    const controller=this.story();if(!controller)throw Error('Connect a Story node to prepare still prompts.');
     const context=this.referenceContext(),line=this.widget.value;
     const frames=this.editor.host.context(),references=this.connected().images;
     const captured=stillPromptSource(parseState(line),instructions,frames,references);
@@ -741,27 +1028,19 @@ export class TimelineHost {
     };
     const snapshot=await app.graphToPrompt();check();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
-    const story=snapshot.output[id]?.inputs?.story?.[0];
-    if(!story||snapshot.output[story]?.class_type!=='H3C_Story')throw Error('Connect the Story writer to this Timeline.');
     snapshot.output[id].inputs.timeline=serialize(parseState(line));
     this.stillPromptPolling=true;let terminal=false;
     try {
-      const identity={graph:controller.graphId(),story};
-      if(!this.stillPromptJob?.id) {
-        const query=new URLSearchParams({...identity,client:controller.clientId()});
-        const current=await api.fetchApi('/h3c/story/current?'+query).then(response=>response.json());
-        if(current.kind==='still_prompts'&&current.job&&String(current.timeline)===String(id))this.stillPromptJob={id:current.job};
-      }
       if(!this.stillPromptJob?.id) {
         check();this.stillPromptJob={starting:true};
-        const started=await this.stillRequest('/h3c/still-prompts/prepare',{prompt:snapshot.output,story,
-          graph:controller.graphId(),client:controller.clientId(),instructions,context:frames,references,source:captured});
+        const started=await this.stillRequest('/h3c/still-prompts/prepare',{prompt:snapshot.output,timeline_id:id,
+          instructions,context_frames:frames,references,source:captured});
         if(!started.ok){this.stillPromptJob=null;throw Error(started.error??'Could not start still prompt preparation.');}
         this.stillPromptJob={id:started.job};
       }
       let missed=0;
       while(true) {
-        const query=new URLSearchParams({id:this.stillPromptJob.id,...identity});let view;
+        const query=new URLSearchParams({id:this.stillPromptJob.id});let view;
         try {
           const response=await api.fetchApi('/h3c/story/job?'+query);view=await response.json();missed=0;
         } catch(error) {
@@ -1003,10 +1282,10 @@ export class TimelineHost {
     if(action==='clear_all')body.images=this.editor.referenceOptions().filter(ref=>ref.name.startsWith('image'))
       .map(ref=>({slot:ref.name,...source(ref)}));
     if(['resolve','regenerate'].includes(action)) {
-      const controller=this.story();
-      if(controller) {
-        const {output}=await app.graphToPrompt();
-        body.prompt=output;body.story=String(controller.node.id);
+      const snapshot=await app.graphToPrompt().catch(()=>null);
+      if(snapshot?.output) {
+        const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
+        body.prompt=snapshot.output;body.timeline_id=String(id);
       }
     }
     const response=await api.fetchApi('/h3c/images/description',{method:'POST',
@@ -1147,6 +1426,9 @@ export class TimelineHost {
     if(receipt?.editor) await this.saved.flush();
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
+    if(!this.project&&this.projectStore.projectId) {
+      this.projectStore.saveWorkflowSnapshot(snapshot.workflow,snapshot.output).catch(()=>{});
+    }
     const outputs=videoOutputs(snapshot,id,definitions),prompt=isolateVideoPrompt(snapshot,id,outputs);
     const target=prompt.output[id];
     if(box!=null || bridge!=null || layer!=null) {
@@ -1256,9 +1538,7 @@ export class TimelineHost {
       if (!node.properties.h3c_fork_sequence) {
         node.properties.h3c_project = {mode: 'fork'}; forkProject(node);
       }
-      this.saved = mountSavedState(node, this.face.root, {app, api, loaded: () => {
-        this.editor.load(); this.schedule(0);
-      }});
+      this.saved = this.mountProjectPersistence(this.face.root);
       if (reopen) this.openStudio(page, {link: false});
       return;
     }
@@ -1297,7 +1577,7 @@ export class TimelineHost {
     }
     choices.hidden = true;
     const ready = project.load({preserveLocal}); ready.catch(error => {label.textContent = error.message;});
-    let timer, editedAt = 0, dirty = false;
+    let timer, dirty = false;
     // Saves after a pause in editing, or when focus leaves the field the edit was made in.
     const save = () => {
       dirty = false;
@@ -1305,11 +1585,9 @@ export class TimelineHost {
     };
     const later = () => {
       if (!autosaveEnabled(app)) return;
-      if (userBusy(editedAt)) {timer = setTimeout(later, AUTOSAVE_IDLE_MS); return;}
       save();
     };
     const leave = () => {
-      releaseUser();
       if (!dirty) return;
       clearTimeout(timer); save();
     };
@@ -1317,7 +1595,6 @@ export class TimelineHost {
     this.saved = {bar, ready,
       flush: async () => {await ready; await project.save();},
       changed: () => {
-        editedAt = Date.now();
         clearTimeout(timer);
         if(!autosaveEnabled(app)){setText(label,AUTOSAVE_OFF);return;}
         dirty = true;

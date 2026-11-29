@@ -1,5 +1,5 @@
 import {decorateIcon} from './h3c_icons.mjs';
-import {SwitchSection, rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
+import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
@@ -7,7 +7,6 @@ import { liveBadge, progressText } from './h3c_render_watch.mjs?v=7c8222569836';
 import { templateRow } from './h3c_templates.mjs?v=ff7103cdcba7';
 import { soundtrackLine, soundtrackSlots } from './h3c_timeline_model.mjs?v=d652a0483f1d';
 
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=990e7177d821';
 import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoSeconds } from './h3c_partial_video.mjs?v=201bf0f48645';
 import {historyShortcut} from './h3c_history.mjs?v=a3b5f0d772f7';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
@@ -21,8 +20,7 @@ const MOVING = 'Moving the take…';
 const FPS = 24;
 // The Timeline frame where box `index` starts.
 const boxStart = (state, index) => state.boxes.slice(0, index).reduce((sum, box) => sum + box.frames, 0);
-const NO_STORY = 'Link an H3 Story node to this Timeline’s story input to write with a model.';
-const STORY_TABS = [['brief', 'Brief'], ['outline', 'Outline'], ['continuity', 'Continuity'], ['saved', 'Saved stories']];
+const STORY_TABS = [['brief', 'Brief'], ['outline', 'Outline'], ['continuity', 'Continuity'], ['saved', 'Checkpoints']];
 const STYLE_ID = 'h3cx-style';
 const LAYOUT_KEY = 'h3cx-layout';
 const TRACK_MIN = 250;
@@ -345,9 +343,8 @@ export class Studio {
     this.resumeAt = null;
     this.moving = false;
     this.borrowed = [];
-    // undefined until the Story slot and page show a Story, or show that there is none (null).
+    // undefined until the Story slot and page are initialized for a Timeline host.
     this.story = undefined;
-    this.storyBorrowed = [];
     this.before = null;
     this.blob = null;
     this.blobSrc = null;
@@ -432,8 +429,6 @@ export class Studio {
     this.stopButton = button('Stop', 'Stop this render and clear every pending run in ComfyUI’s queue, including runs that are not H3’s',
       () => this.host?.stop(), 'h3cx-stop');
     this.storyEl = el('div', 'h3cx-story h3cx-slot');
-    this.writeOff = button('Write story', NO_STORY, () => {});
-    this.writeOff.disabled = true;
     this.actionsSlot = el('span', 'h3cx-slot');
     this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
     this.projectButton = button('Project settings', 'Shared prompt and graph settings', () => this.openFocus('project'));
@@ -602,25 +597,21 @@ export class Studio {
     this.projectPrompt = el('div', 'h3cx-project-prompt');
     this.projectChain = el('div');
     this.projectFiles = el('div', 'h3cx-project-files');
-    this.projectFileNote = el('p', 'h3cx-note');
-    this.generationButton=decorateIcon(button('','Keep this Timeline and all previous videos, with every clip unrendered',()=>this.startGeneration()),'new','Start a new generation',{text:true});
-    this.generationButton.title='Keep this Timeline and all previous videos, with every clip unrendered';
-    this.generationNote=el('p','h3cx-note');
-    this.generationNote.setAttribute('aria-live','polite');
-    this.generationHistory=el('div');
+    this.projectFileNote = el('p', 'h3cx-note', 'Lightweight JSON project export (zero media duplication), duplicate, and instant checkpoints.');
+    this.checkpointList = el('div');
+    this.projectActionNote = el('p', 'h3cx-note');
+    this.projectActionNote.setAttribute('aria-live', 'polite');
     this.projectStill = el('div');
     const notes = el('ul', 'h3cx-project-notes');
     for (const note of ['Each Clip is one generation box. Project JSON and backend messages keep the existing box names.',
-      'API keys and provider settings are on the linked H3 Story node. Open its API keys group to Save or Forget keys; advanced inputs hold model, thinking, Vision and memory settings.',
+      'AI Story settings live in Studio (Story → Brief), or wire a ComfyUI Generate Text node directly to H3C_Timeline.text_generator.',
       'Timeline name, width, height, context frames, carry audio and reference image size stay on the H3 Timeline node.']) notes.append(el('li', null, note));
     const back = decorateIcon(button('', '', () => this.close()), 'left', 'Back to graph', {text:true});
     back.title = 'Close Studio to edit the node settings';
     this.pages.project.append(
       section('Shared prompt', el('p', 'h3cx-note', 'Applies to every clip.'), this.projectPrompt),
       section(null, this.projectChain),
-      section('Project files', this.projectFiles, this.projectFileNote),
-      section('Generations', el('p','h3cx-note','Generate another version from the same Timeline and prompts. Previous videos and Takes are kept.'),
-        this.generationButton, this.generationNote, this.generationHistory),
+      section('Project & Checkpoints', this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
       section(null, this.projectStill),
       section('Graph settings', notes, back));
     this.focus.append(focusHead, this.focusBody);
@@ -825,43 +816,109 @@ export class Studio {
     cancel.focus();
   }
 
-  async startGeneration() {
-    if(!this.host||this.startingGeneration)return;
-    const host=this.host;
-    this.startingGeneration=true;this.generationButton.disabled=true;this.generationNote.textContent='';
-    try {
-      const started=await host.startGeneration();
-      if(started&&host===this.host){this.generationNote.textContent='New generation ready. Every clip is unrendered; use Render to begin.';await this.loadGenerations();}
-    } catch(error){if(host===this.host)this.generationNote.textContent=error.message;}
-    finally{this.startingGeneration=false;this.generationButton.disabled=false;}
+  async refreshProjectActions() {
+    const host = this.host;
+    if (!host?.projectStore) return;
+    this.projectFiles.replaceChildren();
+    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', async () => {
+      const name = globalThis.prompt?.('Checkpoint name:', host.title?.() || 'Checkpoint');
+      if (!name || !name.trim()) return;
+      try {
+        await host.saved.flush();
+        await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload());
+        this.projectActionNote.textContent = `Checkpoint “${name.trim()}” saved.`;
+        await this.refreshCheckpoints();
+      } catch (err) { this.projectActionNote.textContent = err.message; }
+    });
+    const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', async () => {
+      try {
+        await host.saved.flush();
+        const res = await host.projectStore.duplicate();
+        if (res?.project) {
+          host.applyLoadedProject(res.project);
+          this.projectActionNote.textContent = `Duplicated into “${res.project.title}” (${res.project.sequence}).`;
+          await this.refreshCheckpoints();
+        }
+      } catch (err) { this.projectActionNote.textContent = err.message; }
+    });
+    const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', async () => {
+      try {
+        await host.saved.flush();
+        const archive = await host.projectStore.exportJson();
+        const blob = new Blob([JSON.stringify(archive, null, 2)], {type: 'application/json'});
+        const url = URL.createObjectURL(blob);
+        const link = Object.assign(document.createElement('a'), {href: url, download: `${host.sequenceName?.() || 'project'}.h3c-project.json`});
+        document.body.append(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        this.projectActionNote.textContent = 'Exported lightweight project JSON.';
+      } catch (err) { this.projectActionNote.textContent = err.message; }
+    });
+    const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
+      const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
+      picker.onchange = async () => {
+        const file = picker.files?.[0];
+        if (!file) return;
+        try {
+          const parsed = JSON.parse(await file.text());
+          const res = await host.projectStore.importJson(parsed);
+          if (res?.project) {
+            host.applyLoadedProject(res.project);
+            this.projectActionNote.textContent = `Imported “${res.project.title}”.`;
+            await this.refreshCheckpoints();
+          }
+        } catch (err) { this.projectActionNote.textContent = err.message; }
+      };
+      picker.click();
+    });
+    const migrateBtn = button('Import legacy stories', 'Read-only import of legacy h3c_state entries', async () => {
+      try {
+        const res = await host.projectStore.migrateLegacy();
+        const count = res?.imported?.length ?? 0;
+        this.projectActionNote.textContent = count ? `Imported ${count} legacy project(s).` : 'No new legacy projects found.';
+      } catch (err) { this.projectActionNote.textContent = err.message; }
+    });
+    this.projectFiles.append(saveCp, dupBtn, exportBtn, importBtn, migrateBtn);
+    await this.refreshCheckpoints();
   }
 
-  async loadGenerations() {
-    const host=this.host, name=host?.sequenceName?.();
-    if(!host)return;
-    if(this.generationHistoryContext?.host!==host||this.generationHistoryContext?.name!==name){
-      this.generationHistory.replaceChildren();
-      this.generationHistoryContext={host,name};
-    }
+  async refreshCheckpoints() {
+    const host = this.host;
+    if (!host?.projectStore?.projectId) return;
     try {
-      const result=await host.generationHistory();
-      if(host!==this.host||name!==host.sequenceName())return;
-      if(!result.ok)throw new Error(result.error??'Previous generations are unavailable.');
-      this.generationHistory.replaceChildren();
-      if(!result.generations.length)return;
-      this.generationHistory.append(el('h4','h3cx-title','Previous generations'));
-      for(const generation of result.generations){
-        const group=el('details');
-        group.append(el('summary',null,`${new Date(generation.created).toLocaleString()} · ${generation.clips.length} clips`));
-        const links=el('div','h3cx-links');
-        for(const [label,file] of [...(generation.video?[['Joined video',generation.video]]:[]),
-          ...generation.clips.map(clip=>[`Clip ${clip.number}`,clip.file])]){
-          const link=el('a',null,label);link.href=host.viewUrl(file);link.target='_blank';link.rel='noopener';links.append(link);
+      const data = await host.projectStore.loadProject();
+      if (host !== this.host) return;
+      const list = data?.checkpoints ?? [];
+      const renderInto = (container) => {
+        container.replaceChildren();
+        if (!list.length) {
+          container.append(el('p', 'h3cx-note', 'No checkpoints saved yet.'));
+          return;
         }
-        if(!generation.video&&!generation.clips.length)links.append(el('p','h3cx-note','No saved videos in this generation.'));
-        group.append(links);this.generationHistory.append(group);
-      }
-    }catch(error){if(host===this.host&&name===host.sequenceName())this.generationNote.textContent=error.message;}
+        for (const cp of list) {
+          const row = el('div', 'h3ct-row');
+          row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
+          row.append(button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
+            try {
+              const res = await host.projectStore.restoreCheckpoint(cp.id);
+              if (res?.project) host.applyLoadedProject(res.project);
+              this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
+              await this.refreshCheckpoints();
+            } catch (err) { this.projectActionNote.textContent = err.message; }
+          }));
+          row.append(button('Delete', 'Delete this checkpoint', async () => {
+            try {
+              await host.projectStore.deleteCheckpoint(cp.id);
+              await this.refreshCheckpoints();
+            } catch (err) { this.projectActionNote.textContent = err.message; }
+          }));
+          container.append(row);
+        }
+      };
+      renderInto(this.checkpointList);
+      if (this.storySavedList) renderInto(this.storySavedList);
+    } catch {
+      this.checkpointList.replaceChildren();
+    }
   }
 
   showProjectError(error) {
@@ -1135,7 +1192,8 @@ export class Studio {
     const referenceSection=page==='pictures'||page==='refmods'?page:null;
     if(referenceSection)page='assets';
     if (!FOCUS.includes(page)) return;
-    if(page==='project')this.loadGenerations();
+    if (page === 'project') this.refreshProjectActions();
+    if (page === 'story') this.refreshNativeStory();
     this.focusPage = page;
     this.libraryPage = page === 'project' ? 'references' : page;
     this.page = page;
@@ -1196,7 +1254,6 @@ export class Studio {
     setText(this.inspectorTitle, target === 'audio' ? `Audio @${this.inspectorTarget.slot}`
       : target==='overlap'?'Overlap':target === 'text' ? 'Timed text' : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected');
     setText(this.focusContext, editor?.box() ? `Selected clip ${editor.selected + 1}` : 'No clip selected');
-    this.story?.panel?.markBox?.(editor?.box()?.id ?? null);
     this.renderMobile();
   }
 
@@ -1219,7 +1276,7 @@ export class Studio {
     if (this.inspectorTarget.kind === 'clip')
       this.inspectorTarget = {kind: 'clip', box: host.editor.box()?.id ?? null};
     const watch = host.watch();
-    this.showStory(host.story?.() ?? null);
+    this.showStory(host);
     setText(this.nameEl, host.title());
     this.nameEl.title = host.sequenceName?.() ?? '';
     setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
@@ -1233,22 +1290,7 @@ export class Studio {
       : soFar ? `Download the ${previewBadge(soFar).toLowerCase()}`
       : full ? 'Download the existing assembled full video' : 'No assembled full video is available yet.';
     this.downloadVideo.dataset.file = full ? host.editor.fullDownloadLink.download : '';
-    const cancel = this.story?.panel?.cancelButton;
-    if (cancel) {
-      this.placeCancel(cancel, !!watch.turn || !cancel.hidden);
-      if (!cancel.hidden) this.stopButton.hidden = true;
-    }
     this.refreshPlayer(watch);
-  }
-
-  placeCancel(cancel, held) {
-    if (held && !this.cancelBorrowed) {
-      this.cancelBorrowed = [];
-      this.place(cancel, this.writerCancel, this.cancelBorrowed);
-    } else if (!held && this.cancelBorrowed) {
-      this.restore(this.cancelBorrowed);
-      this.cancelBorrowed = null;
-    }
   }
 
   // Borrowing
@@ -1325,55 +1367,178 @@ export class Studio {
     this.host.editor.renderTrack();
   }
 
-  // Story
+  // Studio-native Story (Phase A bridge powered by host.storyClient & host.projectStore)
 
-  showStory(story) {
-    if (story === this.story) return;
-    this.returnStory();
-    this.story = story;
-    if (!story) {
-      this.projectFileNote.textContent = 'Save or open this project using ComfyUI’s native workflow Save/Open controls. Project JSON export requires a linked H3 Story.';
-      this.storyEl.replaceChildren(this.writeOff);
-      this.storyPage.replaceChildren(el('p', 'h3cx-note', NO_STORY));
+  _updateStoryField(key, value) {
+    const editor = this.host?.editor;
+    if (!editor) return;
+    editor.state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
+    editor.state.story[key] = value;
+    editor.commit(false);
+  }
+
+  showStory(host) {
+    if (host === this.story) {
+      this.syncStoryTabs();
       return;
     }
-    const panel = story.panel;
-    this.place(panel.actionsEl, this.storyEl, this.storyBorrowed);
-    this.place(panel.messageEl, this.writerMessage, this.storyBorrowed);
-    this.storyPage.replaceChildren(this.inputsOf(story));
-    const clipRow = this.host?.editor.clipActions?.firstChild;
-    if (panel.boxButton && clipRow) {
-      this.place(panel.boxButton, clipRow, this.storyBorrowed);
-      clipRow.prepend(panel.boxButton);
-      panel.boxButton.querySelector('.h3ci-caption')?.classList.replace('h3ci-caption', 'h3ci-sr');
+    this.returnStory();
+    this.story = host;
+    if (!host) return;
+
+    const statusEl = this.storyStatusEl = el('p', 'h3cx-note');
+    statusEl.setAttribute('aria-live', 'polite');
+    const setStatus = (msg) => { setText(statusEl, msg || ''); setText(this.writerMessage, msg || ''); };
+
+    const outlineBtn = button('Generate outline', 'Outline living per-clip beats from premise and rules', async () => {
+      setStatus('Generating story outline…');
+      try {
+        await host.runStoryOutline({ onProgress: (v) => setStatus(v?.progress || 'Generating story outline…') });
+        setStatus('Outline updated.');
+        this.refreshNativeStory();
+      } catch (err) { setStatus(err.message); }
+    }, 'h3ct-primary');
+    const expandBtn = button('Expand selected clip', 'Write the selected clip prompt from its beat and live context', async () => {
+      const box = host.editor.box();
+      if (!box) { setStatus('Select a clip first.'); return; }
+      setStatus(`Expanding clip ${host.editor.selected + 1}…`);
+      try {
+        await host.runStoryExpand(box.id, { onProgress: (v) => setStatus(v?.progress || 'Expanding clip…') });
+        setStatus(`Clip ${host.editor.selected + 1} expanded.`);
+        this.refreshNativeStory();
+      } catch (err) { setStatus(err.message); }
+    });
+    const rippleBtn = button('Update downstream', 'Rewrite eligible AI-owned unrendered clips after the selected clip', async () => {
+      const box = host.editor.box();
+      if (!box) { setStatus('Select a clip first.'); return; }
+      setStatus('Updating downstream clips…');
+      try {
+        await host.runStoryRipple(box.id, { onProgress: (v) => setStatus(v?.progress || 'Updating downstream clips…') });
+        setStatus('Downstream clips updated.');
+        this.refreshNativeStory();
+      } catch (err) { setStatus(err.message); }
+    });
+    const cancelBtn = button('Cancel', 'Cancel running story job', () => host.cancelStoryJob());
+    this.storyEl.replaceChildren(outlineBtn, expandBtn, rippleBtn, cancelBtn, statusEl);
+
+    const form = el('div', 'h3cx-inputs');
+    const story = host.editor.state.story ?? {};
+    const addField = (label, node) => {
+      const wrap = el('label', 'h3cx-field');
+      wrap.append(el('span', 'h3cx-label', label), node);
+      form.append(wrap);
+      return node;
+    };
+    const titleInput = Object.assign(el('input'), {type: 'text', value: story.title ?? ''});
+    titleInput.addEventListener('change', () => this._updateStoryField('title', titleInput.value));
+    addField('Title', titleInput);
+
+    const premiseInput = el('textarea');
+    premiseInput.rows = 3;
+    premiseInput.value = story.premise ?? '';
+    premiseInput.addEventListener('change', () => this._updateStoryField('premise', premiseInput.value));
+    addField('Premise', premiseInput);
+
+    const rulesInput = el('textarea');
+    rulesInput.rows = 2;
+    rulesInput.value = story.rules ?? '';
+    rulesInput.addEventListener('change', () => this._updateStoryField('rules', rulesInput.value));
+    addField('Story rules', rulesInput);
+
+    const templateField = el('div', 'h3cx-field');
+    templateField.append(el('span', 'h3cx-label', 'Template'), templateRow({
+      value: story.template ?? '',
+      load: () => host.storyClient.getTemplates(),
+    }, (val) => this._updateStoryField('template', val)));
+    form.append(templateField);
+
+    const aiBox = el('details');
+    aiBox.append(el('summary', null, 'AI Backend & Settings'));
+    const aiBody = el('div', 'h3cx-inputs');
+    const backendNote = el('p', 'h3cx-note', 'Loading AI settings…');
+    const backendSelect = el('select');
+    for (const [val, lbl] of [['auto', 'Auto (ComfyUI node if wired, else API)'], ['comfy_node', 'ComfyUI Generate Text node'], ['http', 'OpenAI-compatible API endpoint']]) {
+      backendSelect.append(Object.assign(el('option', null, lbl), {value: val}));
     }
-    if (panel.titleEl) for (const part of [panel.titleEl, panel.outlinePart]) this.place(part, this.storyPanes.outline, this.storyBorrowed);
-    if (panel.sheetPart) for (const part of [panel.sheetPart, panel.suggestionsPart, panel.notesEl, panel.draftsEl])
-      this.place(part, this.storyPanes.continuity, this.storyBorrowed);
-    if (panel.libraryEl) {
-      this.libraryWasOpen = panel.libraryEl.open;
-      this.place(panel.libraryEl, this.storyPanes.saved, this.storyBorrowed);
-    }
-    this.place(panel.filesEl, this.projectFiles, this.storyBorrowed);
-    panel.onSelectBox = id => this.selectStoryBox(id);
-    panel.onShowStory = () => this.syncStoryTabs();
-    this.projectFileNote.textContent = 'Project JSON includes workflow wiring. Media and RefMods remain file references.';
-    this.syncStoryTabs();
+    const urlInput = Object.assign(el('input'), {type: 'text', placeholder: 'http://localhost:1234/v1'});
+    const modelInput = Object.assign(el('input'), {type: 'text', placeholder: 'Model ID'});
+    const keyInput = Object.assign(el('input'), {type: 'password', placeholder: 'API key (saved by host)'});
+    const saveAiBtn = button('Save AI settings', 'Save Studio AI settings', async () => {
+      try {
+        await host.storyClient.saveSettings({
+          preferred_backend: backendSelect.value,
+          base_url: urlInput.value.trim(),
+          model: modelInput.value.trim(),
+        });
+        if (keyInput.value.trim() && urlInput.value.trim()) {
+          await host.storyClient.saveApiKey(urlInput.value.trim(), keyInput.value.trim());
+          keyInput.value = '';
+        }
+        backendNote.textContent = 'AI settings saved.';
+      } catch (err) { backendNote.textContent = err.message; }
+    });
+    aiBody.append(backendNote, backendSelect, urlInput, modelInput, keyInput, saveAiBtn);
+    aiBox.append(aiBody);
+    form.append(aiBox);
+    this.storyPage.replaceChildren(form);
+
+    host.storyClient?.loadSettings?.().then((res) => {
+      if (host !== this.host || !res?.settings) return;
+      backendSelect.value = res.settings.preferred_backend || 'auto';
+      urlInput.value = res.settings.base_url || '';
+      modelInput.value = res.settings.model || '';
+      backendNote.textContent = `Active backend: ${res.active_backend === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`;
+    }).catch(() => { backendNote.textContent = 'Configure an API URL & model, or wire a Generate Text node to H3C_Timeline.text_generator.'; });
+
+    this.storyOutlineList = el('div');
+    this.storyPanes.outline.replaceChildren(this.outlineEmpty, this.storyOutlineList);
+
+    const notesInput = el('textarea');
+    notesInput.rows = 4;
+    notesInput.value = story.continuity_notes ?? '';
+    notesInput.addEventListener('change', () => this._updateStoryField('continuity_notes', notesInput.value));
+    const checkBtn = button('Check rendered clips', 'Run continuity check on rendered clips', async () => {
+      setStatus('Checking rendered clips…');
+      try {
+        await host.runCheck(null, (v) => setStatus(v?.progress || 'Checking clips…'));
+        setStatus('Continuity check finished.');
+      } catch (err) { setStatus(err.message); }
+    });
+    this.storyPanes.continuity.replaceChildren(el('p', 'h3cx-note', 'Continuity notes'), notesInput, checkBtn);
+
+    this.storySavedList = el('div');
+    this.storyPanes.saved.replaceChildren(this.storySavedList);
+    this.refreshProjectActions();
+    this.refreshNativeStory();
+  }
+
+  refreshNativeStory() {
+    const host = this.host;
+    if (!host || !this.storyOutlineList) return;
+    const boxes = host.editor.state.boxes ?? [];
+    this.storyOutlineList.replaceChildren();
+    let count = 0;
+    boxes.forEach((box, index) => {
+      const text = (box.beat || '').trim();
+      if (text) count++;
+      const row = el('button', 'h3ct-button');
+      row.type = 'button';
+      row.style.cssText = 'justify-content:flex-start;text-align:left;width:100%;margin-bottom:4px';
+      const badge = box.story_outdated ? ' [Story changed]' : '';
+      row.textContent = `${index + 1}. ${text || '(no beat yet)'}${badge}`;
+      row.onclick = () => this.selectStoryBox(box.id);
+      this.storyOutlineList.append(row);
+    });
+    this.outlineEmpty.hidden = boxes.length > 0;
+    this.syncStoryTabs(count);
+    this.refreshCheckpoints();
   }
 
   returnStory() {
-    if (this.cancelBorrowed) { this.restore(this.cancelBorrowed); this.cancelBorrowed = null; }
-    const panel = this.story?.panel;
-    if (panel) {
-      panel.boxButton?.querySelector('.h3ci-sr')?.classList.replace('h3ci-sr', 'h3ci-caption');
-      panel.onSelectBox = panel.onShowStory = null;
-      if (panel.libraryEl && this.libraryWasOpen !== undefined) panel.libraryEl.open = this.libraryWasOpen;
-    }
-    this.libraryWasOpen = undefined;
-    this.restore(this.storyBorrowed);
-    this.storyBorrowed = [];
     this.storyEl.replaceChildren();
     this.storyPage.replaceChildren();
+    this.storyOutlineList = null;
+    this.storySavedList = null;
     this.story = undefined;
     this.syncStoryTabs();
   }
@@ -1387,23 +1552,19 @@ export class Studio {
       tab.tabIndex = selected ? 0 : -1;
       this.storyPanes[key].hidden = !selected;
     }
-    const library = this.story?.panel?.libraryEl;
-    if (name === 'saved' && library && !library.open) library.open = true;
+    if (name === 'saved') this.refreshCheckpoints();
   }
 
-  syncStoryTabs() {
-    const panel = this.story?.panel;
-    const beats = panel?.outlineEl?.children.length ?? 0;
-    const continuity = !!panel && (!panel.sheetPart?.hidden || !panel.suggestionsPart?.hidden
-      || !!panel.notesEl?.children.length || !!panel.draftsEl?.children.length);
+  syncStoryTabs(beatCount = null) {
+    const boxes = this.host?.editor?.state?.boxes ?? [];
+    const beats = beatCount ?? boxes.filter((b) => (b.beat || '').trim()).length;
     const counts = {outline: beats ? String(beats) : '', continuity: '', brief: '', saved: ''};
     for (const [name, tab] of Object.entries(this.storyTabButtons)) setText(tab.lastChild, counts[name]);
-    this.storyTabButtons.outline.hidden = this.storyTabButtons.continuity.hidden = !panel;
-    this.storyTabButtons.saved.hidden = !panel?.libraryEl;
-    this.outlineEmpty.hidden = !!beats;
-    this.continuityEmpty.hidden = continuity;
+    this.storyTabButtons.outline.hidden = false;
+    this.storyTabButtons.continuity.hidden = false;
+    this.storyTabButtons.saved.hidden = false;
+    this.outlineEmpty.hidden = boxes.length > 0;
     if (this.storyTabButtons[this.storyTab].hidden) this.setStoryTab('brief');
-    panel?.markBox?.(this.host?.editor.box()?.id ?? null);
   }
 
   selectStoryBox(id) {
@@ -1412,90 +1573,6 @@ export class Studio {
     if (index < 0) return;
     editor.select(index);
     this.inspect({kind: 'clip', box: id});
-  }
-
-  inputsOf(story) {
-    const form = el('div', 'h3cx-inputs');
-    // On while any of its typed settings has a value; off empties them, kept until it comes back on.
-    const typed = () => story.inputs().filter(input => input.advanced && input.kind === 'string' && input.linked == null);
-    const advanced = new SwitchSection('Advanced', {className: 'h3cx-story-advanced', onToggle: (on) => {
-      this.advancedPinned = on;
-      if (on) {
-        for (const [name, value] of Object.entries(this.advancedKept ?? {})) story.setInput(name, value);
-        this.advancedKept = null;
-      } else {
-        const filled = typed().filter(input => String(input.value ?? '').trim());
-        if (filled.length && !globalThis.confirm?.(`Clear ${filled.map(input => input.label).join(', ')}? Turning Advanced on again brings them back.`)) return;
-        this.advancedKept = Object.fromEntries(filled.map(input => [input.name, input.value]));
-        for (const input of filled) story.setInput(input.name, '');
-      }
-      this.returnStory();
-      this.showStory(story);
-    }});
-    const advancedInputs = advanced.body;
-    advanced.set(typed().some(input => String(input.value ?? '').trim()) || !!this.advancedPinned);
-    advanced.root.addEventListener('input', () => { if (!typed().some(input => String(input.value ?? '').trim())) this.advancedPinned = true; });
-    story.panel.refreshSettings?.();
-    for (const input of story.inputs()) {
-      const parent = input.advanced ? advancedInputs : form;
-      const shared = story.panel.settingField?.(input.name);
-      if (shared) { this.place(shared, parent, this.storyBorrowed); continue; }
-      const label = el('span', 'h3cx-label', input.label);
-      if (input.linked != null) {
-        const field = el('div', 'h3cx-field');
-        field.title = input.tooltip ?? '';
-        field.append(label, el('p', 'h3cx-linked', `Linked from ${input.linked}`));
-        parent.append(field);
-        continue;
-      }
-      const check = input.kind === 'boolean';
-      const field = el(['template', 'images'].includes(input.kind) ? 'div' : 'label', check ? 'h3cx-field h3cx-check' : 'h3cx-field');
-      const control = this.control(input, (value) => story.setInput(input.name, value));
-      field.title = control.title = input.tooltip ?? '';
-      control.setAttribute('aria-label', input.label);
-      field.append(...(check ? [control, label] : [label, control]));
-      parent.append(field);
-    }
-    if (advancedInputs.childElementCount) form.append(advanced.root);
-    return form;
-  }
-
-  control(input, set) {
-    if (input.kind === 'images') return ideaImagesRow(input, set);
-    if (input.kind === 'template') return templateRow(input, set);
-    if (input.kind === 'string') {
-      const node = Object.assign(el('input'), {type: 'text', value: input.value ?? ''});
-      node.addEventListener('input', () => set(node.value));
-      return node;
-    }
-    if (input.kind === 'text') {
-      const node = el('textarea');
-      node.rows = 4;
-      node.value = input.value ?? '';
-      node.addEventListener('input', () => set(node.value));
-      return node;
-    }
-    if (input.kind === 'number') {
-      const node = Object.assign(el('input'), {type: 'number', min: input.min, max: input.max, step: 1, value: input.value ?? 0});
-      node.addEventListener('change', () => {
-        const value = Math.round(Number(node.value));
-        if (!Number.isFinite(value)) return;
-        node.value = Math.min(input.max, Math.max(input.min, value));
-        set(Number(node.value));
-      });
-      return node;
-    }
-    if (input.kind === 'combo') {
-      const node = el('select');
-      const options = input.value == null || input.options.includes(input.value) ? input.options : [input.value, ...input.options];
-      node.append(...options.map((option) => Object.assign(el('option', null, option), {value: option})));
-      node.value = input.value;
-      node.addEventListener('change', () => set(node.value));
-      return node;
-    }
-    const node = Object.assign(el('input'), {type: 'checkbox', checked: input.value !== false});
-    node.addEventListener('change', () => set(node.checked));
-    return node;
   }
 
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,

@@ -471,7 +471,14 @@ class Jobs:
         try:
             if not isinstance(body, dict):
                 raise ValueError("The check request must be a JSON object.")
-            ctx = story_check.read(body.get("prompt"), body.get("story"), body.get("boxes"))
+            ctx = story_check.read(
+                body.get("prompt"),
+                body.get("story"),
+                body.get("boxes"),
+                timeline_id=body.get("timeline_id") or body.get("timeline"),
+                settings=body.get("settings"),
+                sequence=body.get("sequence"),
+            )
         except ValueError as error:
             return {"ok": False, "error": str(error)}
         job = story_check.CheckJob(ctx, client, graph)
@@ -482,7 +489,7 @@ class Jobs:
         return {"ok": True, "job": job.id, "timeline": ctx.timeline_id}
 
     def start_still_prompts(self, body):
-        """One explicit conversion of the current Timeline; uses the writer's provider/queue lifecycle."""
+        """One explicit conversion of the current Timeline using the unified dual AI backend."""
         self.forget()
         fields = body if isinstance(body, dict) else {}
         client, graph = (str(fields.get(name) or '') for name in ('client', 'graph'))
@@ -493,12 +500,12 @@ class Jobs:
             if not isinstance(body, dict):
                 raise ValueError('The still prompt request must be a JSON object.')
             ctx, prepared = still_prompt_preparation.read(body)
-            key = None if 'base_url' in ctx.links else story_keys.key_for(ctx.base_url)
         except ValueError as error:
             return {'ok': False, 'error': str(error)}
-        job = Job(ctx, key, client, graph)
+        job = Job(ctx, None, client, graph)
         job.agent_request_id = body.get('request_id')
         job.kind, job.still_plan = 'still_prompts', prepared
+        job.comfy = self.comfy
         job.report('Preparing still prompts...')
         job.updated = self.updated
         self.take_over(job)
@@ -574,19 +581,19 @@ class Jobs:
                 if linked_url:
                     job.key = story_keys.key_for(job.ctx.base_url)
             ctx = job.ctx
-            job.report(story_progress(ctx))
-            shares_gpu = (ctx.free_vram
-                          and (await asyncio.to_thread(story_vram.on_this_pc, ctx.base_url)
-                               or job.kind != 'still_prompts' and bool(ctx.story_base_url) and await asyncio.to_thread(
-                                   story_vram.on_this_pc, ctx.initial_base_url)
-                               or job.kind != 'still_prompts' and not ctx.pictures and bool(ctx.vision_model) and await asyncio.to_thread(
-                                   story_vram.on_this_pc, ctx.vision_base_url or ctx.base_url)))
-            if shares_gpu:
-                job.turn = await story_vram.take_turn(self.comfy, job.id, job.report)
-                job.report(story_progress(ctx))
             if job.kind == 'still_prompts':
-                result = await still_prompt_preparation.convert(job, Chat(job))
+                result = await still_prompt_preparation.convert(job, ctx)
             else:
+                job.report(story_progress(ctx))
+                shares_gpu = (ctx.free_vram
+                              and (await asyncio.to_thread(story_vram.on_this_pc, ctx.base_url)
+                                   or bool(ctx.story_base_url) and await asyncio.to_thread(
+                                       story_vram.on_this_pc, ctx.initial_base_url)
+                                   or not ctx.pictures and bool(ctx.vision_model) and await asyncio.to_thread(
+                                       story_vram.on_this_pc, ctx.vision_base_url or ctx.base_url)))
+                if shares_gpu:
+                    job.turn = await story_vram.take_turn(self.comfy, job.id, job.report)
+                    job.report(story_progress(ctx))
                 await story_vision.prepare(job)
                 if job.progress != story_progress(job.ctx):
                     job.report(story_progress(job.ctx))

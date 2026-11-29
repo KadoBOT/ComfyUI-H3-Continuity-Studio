@@ -1,29 +1,30 @@
-"""The continuity check: for each rendered box it asks the Story's Vision model whether the box's frames keep the
-bible's characters, props and place and the join from the box before, and measures drift against its scene's first
-box. It never renders, and writes only the sequence folder's checks.json."""
+"""The continuity check: for each rendered box it asks the unified AI backend (`story_backend.generate_text`)
+whether the box's frames keep the Cast's characters, props and place and the join from the box before, and
+measures drift against its scene's first box. It never renders, and writes only the sequence folder's checks.json."""
 
 import asyncio
+import base64
 import dataclasses
 import io
 import json
 import logging
 import os
+import re
 import secrets
+import tempfile
 import time
 import traceback
 
 import av
-
+import folder_paths
 from PIL import Image
 
-from . import box_checks, check_frames, llm, media, seam_checks, store, story_bible, story_context, story_inputs, story_keys
-from . import story_vram
+from . import box_checks, check_frames, llm, media, seam_checks, store, story_backend, story_bible
 from . import studio_pictures, reference_replacements
-from . import h3_prompt_ir as prompt_ir, h3_prompt_schema as prompt_schema
+from . import h3_prompt_schema as prompt_schema
 from . import nodes as continuity
 from . import timeline as rules
 
-TEXT_INPUTS = ("base_url", "thinking", "vision_base_url", "vision_model")
 MAX_PROBLEMS = 12
 RENDERING = "ComfyUI is rendering or has prompts waiting. Check when its queue is empty."
 CANCELLED = "Cancelled. Finished checks were kept."
@@ -63,13 +64,105 @@ overlays, or "join" for a broken join or same-scene exposure/lighting jump. "wha
 what differs and names it. "shot" is the number of the shot where it shows, or 0 when it isn't in one shot. Give \
 at most 12 problems, the clearest first. With none, answer {"problems": []}."""
 
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_THINK_CLOSE = re.compile(r"</think>", re.IGNORECASE)
+_FENCE = re.compile(r"^\s*```(?:json|text|markdown)?\s*\n?(.*?)\n?\s*```\s*$", re.IGNORECASE | re.DOTALL)
+
+
+def _is_link(value) -> bool:
+    return (
+        isinstance(value, (list, tuple))
+        and len(value) == 2
+        and isinstance(value[1], int)
+        and not isinstance(value[1], bool)
+    )
+
+
+def _extract_json_object(reply: str) -> dict:
+    cleaned = _THINK_BLOCK.sub("", str(reply or ""))
+    if _THINK_CLOSE.search(cleaned):
+        cleaned = _THINK_CLOSE.split(cleaned)[-1]
+    cleaned = cleaned.strip()
+    match = _FENCE.match(cleaned)
+    if match:
+        cleaned = match.group(1).strip()
+    if not cleaned:
+        raise ValueError("empty reply")
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+    decoder = json.JSONDecoder()
+    for index, ch in enumerate(cleaned):
+        if ch != "{":
+            continue
+        try:
+            value, _ = decoder.raw_decode(cleaned, index)
+            if isinstance(value, dict):
+                return value
+        except json.JSONDecodeError:
+            continue
+    raise ValueError("reply does not contain a JSON object")
+
+
+def _find_timeline_node(prompt: dict, timeline_id=None, story_id=None) -> tuple[str, dict]:
+    if timeline_id is not None and str(timeline_id).strip():
+        tid = str(timeline_id).strip()
+        node = prompt.get(tid)
+        if isinstance(node, dict) and node.get("class_type") == "H3C_Timeline":
+            return tid, node
+    if story_id is not None and str(story_id).strip():
+        sid = str(story_id).strip()
+        for nid, node in prompt.items():
+            if isinstance(node, dict) and node.get("class_type") == "H3C_Timeline":
+                link = (node.get("inputs") or {}).get("story")
+                if _is_link(link) and str(link[0]) == sid:
+                    return str(nid), node
+    matches = [
+        (str(nid), node)
+        for nid, node in prompt.items()
+        if isinstance(node, dict) and node.get("class_type") == "H3C_Timeline"
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    raise ValueError("Could not locate an H3C_Timeline node in the workflow snapshot.")
+
+
+def _resolve_static_text(prompt: dict, value, label: str, depth: int = 0) -> str:
+    if depth > 8:
+        raise ValueError(f"{label} has a cyclic link.")
+    if isinstance(value, str):
+        return value
+    if _is_link(value):
+        origin = prompt.get(str(value[0]))
+        if isinstance(origin, dict):
+            inputs = origin.get("inputs") or {}
+            for key in ("value", "text", "string"):
+                if key in inputs:
+                    return _resolve_static_text(prompt, inputs[key], label, depth + 1)
+    raise ValueError(f"Could not read {label} from the workflow snapshot.")
+
+
+def _wired_image_path(prompt: dict, link) -> str | None:
+    if not _is_link(link):
+        return None
+    node = prompt.get(str(link[0]))
+    if not isinstance(node, dict):
+        return None
+    inputs = node.get("inputs") or {}
+    if node.get("class_type") in ("LoadImage", "LoadImageMask") and isinstance(inputs.get("image"), str):
+        candidate = folder_paths.get_annotated_filepath(inputs["image"])
+        return candidate if candidate and os.path.isfile(candidate) else None
+    return None
+
 
 @dataclasses.dataclass
 class CheckContext:
     """What a check reads from the snapshot Check posts. `raw` are the Timeline's boxes as saved, `rendered` the
     manifest entries with a video by box id, in Timeline order, `boxes` the ids to check, and `pictures` the files of
     the image slots by slot, None for one the check can't find."""
-    story_id: str
     timeline_id: str
     name: str
     folder: str
@@ -79,55 +172,41 @@ class CheckContext:
     rendered: dict
     boxes: list
     pictures: dict
-    base_url: str = ""
-    vision_base_url: str = ""
+    story_id: str = ""
     vision_model: str = ""
-    thinking: str = "medium"
-    free_vram: bool = True
-    links: dict = dataclasses.field(default_factory=dict)
     snapshot: dict = dataclasses.field(default_factory=dict)
+    settings: dict | None = None
     notes: list = dataclasses.field(default_factory=list)
     urls: dict = dataclasses.field(default_factory=dict)
 
-    @property
-    def url(self):
-        return self.vision_base_url or self.base_url
+
+def _active_vision_model(prompt: dict | None, timeline_id: str | None, effective_settings: dict) -> str:
+    backend = story_backend.resolve_backend(prompt, timeline_id, effective_settings)
+    if backend == "comfy_node":
+        info = story_backend.detect_text_generator(prompt, timeline_id)
+        if info and info.get("supports_images"):
+            return str(info.get("class_type") or "comfy_node")
+        return ""
+    if str(effective_settings.get("base_url") or "").strip() and str(effective_settings.get("model") or "").strip():
+        return str(effective_settings["model"]).strip()
+    return ""
 
 
-def read(prompt, story_id, boxes=None):
-    """The CheckContext of story node `story_id` in the API prompt `prompt` for the box ids `boxes`, or for Check all
-    every rendered box without a current result, counting a drift-only result as none when the Story now has a
-    Vision model; raises ValueError saying why the check can't start. The settings it has to run nodes for are in
-    its links and "" until settle(); without a Vision model there are none."""
+def read(prompt, story_id=None, boxes=None, *, timeline_id=None, settings=None, sequence=None):
+    """Build CheckContext directly from `H3C_Timeline` (no `H3C_Story` node required)."""
     if not isinstance(prompt, dict):
         raise ValueError("The check request has no workflow snapshot.")
-    story, timeline_id, node = story_context.find_nodes(prompt, story_id)
-    inputs = story.get("inputs") or {}
-    if story_context._link(inputs.get("free_vram")):
-        raise ValueError("Set free_vram on the story node itself.")
-    texts, links = {}, {}
-    for name in TEXT_INPUTS:
-        way, text = story_context.read_text(prompt, inputs.get(name, ""))
-        if way == "muted":
-            raise ValueError(f"The {name} comes from a node that is muted or bypassed.")
-        if way == "run":
-            links[name] = inputs[name]
-        texts[name] = text.strip() if way == "text" else ""
-    vision = bool(texts["vision_model"]) or "vision_model" in links
-    thinking = "medium"
-    if not vision:
-        links = {}
-    else:
-        if texts["vision_base_url"]:
-            links.pop("base_url", None)
-        if "vision_base_url" not in links and "base_url" not in links:
-            story_keys.host_of(texts["vision_base_url"] or texts["base_url"])
-        if "thinking" in inputs and "thinking" not in links:
-            thinking = story_context._choice(texts["thinking"])
-            if thinking is None:
-                raise ValueError("Set thinking to off, minimal, low, medium, high, xhigh or max.")
-    settings = node.get("inputs") or {}
-    text = settings.get("timeline")
+    resolved_tl_id, node = _find_timeline_node(prompt, timeline_id=timeline_id, story_id=story_id)
+    effective_settings = (
+        {**story_backend.load_ai_settings(), **settings}
+        if isinstance(settings, dict)
+        else story_backend.load_ai_settings()
+    )
+    vision_model = _active_vision_model(prompt, resolved_tl_id, effective_settings)
+    vision = bool(vision_model)
+
+    tl_inputs = node.get("inputs") or {}
+    text = tl_inputs.get("timeline")
     if not isinstance(text, str):
         raise ValueError("The check can't read the Timeline's boxes; its timeline input must not be linked.")
     parsed = rules.parse(text)
@@ -139,7 +218,10 @@ def read(prompt, story_id, boxes=None):
             story_bible.entities(bible)
     except ValueError as error:
         raise ValueError(f"The Timeline's bible can't be used: {error}") from None
-    name = story_context.resolve_text(prompt, settings.get("name", ""), "Timeline name")
+
+    name = sequence if isinstance(sequence, str) and sequence.strip() else _resolve_static_text(
+        prompt, tl_inputs.get("name", ""), "Timeline name"
+    )
     folder = store.sequence_dir(continuity.sequences_root(), name)
     with continuity.SEQUENCE_LOCK:
         segments = store.load_manifest(folder)["segments"]
@@ -165,49 +247,45 @@ def read(prompt, story_id, boxes=None):
             if box_id not in rendered:
                 raise ValueError(NOT_RENDERED.format(number=ids.index(box_id) + 1))
         chosen = [box_id for box_id in ids if box_id in boxes]
+
     reference_replacements.refmods(parsed)
-    pictures = {ref.name: ref.path for ref in story_context.references(prompt, settings)}
+    pictures = {}
+    for key, val in tl_inputs.items():
+        slot = key[len("images."):] if key.startswith("images.") else key
+        if rules.is_picture_slot(slot) and _is_link(val):
+            pictures[slot] = _wired_image_path(prompt, val)
     for picture in parsed.pictures:
-        if picture['slot'] not in parsed.reference_replacements:
+        if picture["slot"] not in parsed.reference_replacements:
             try:
                 pictures[picture["slot"]] = studio_pictures.path(picture["file"])
             except ValueError:
                 pictures[picture["slot"]] = None
     for clip in [*parsed.audio_clips, *parsed.voice_clips]:
-        pictures.setdefault(clip['slot'], None)
+        pictures.setdefault(clip["slot"], None)
     for ref in parsed.refmods:
-        pictures[ref['slot']] = None
-    pictures = reference_replacements.resolve(parsed, pictures,
-        lambda target, file: reference_replacements.file_path(file, target))
-    pictures = {name: path for name, path in pictures.items() if name.startswith('image') and name not in parsed.disabled_refs}
-    return CheckContext(story_id=str(story_id), timeline_id=timeline_id, name=os.path.basename(folder), folder=folder,
-                        timeline=parsed, raw=raw, bible=bible, rendered=rendered, boxes=chosen, pictures=pictures,
-                        base_url=texts["base_url"], vision_base_url=texts["vision_base_url"],
-                        vision_model=texts["vision_model"], thinking=thinking,
-                        free_vram=inputs.get("free_vram", True) is not False, links=links,
-                        snapshot=prompt if links else {})
-
-
-def settle(ctx, texts):
-    """`ctx` with `texts`, what ComfyUI gave for each of its links by input name, checked as typed settings are.
-    Raises ValueError naming an input whose text fails its check."""
-    values = {}
-    for name in ctx.links:
-        text = texts.get(name, "").strip()
-        if name == "thinking":
-            text = story_context._choice(text)
-            if text is None:
-                raise ValueError("The thinking input needs off, minimal, low, medium, high, xhigh or max.")
-        elif name in ("base_url", "vision_base_url") and text:
-            try:
-                story_keys.host_of(text)
-            except ValueError:
-                raise ValueError(f"The {name} input didn't get a URL that starts with http:// or https://.") from None
-        values[name] = text
-    settled = dataclasses.replace(ctx, **values, links={}, snapshot={})
-    if settled.vision_model:
-        story_keys.host_of(settled.url)
-    return settled
+        pictures[ref["slot"]] = None
+    pictures = reference_replacements.resolve(
+        parsed, pictures, lambda target, file: reference_replacements.file_path(file, target)
+    )
+    pictures = {
+        slot: path for slot, path in pictures.items()
+        if slot.startswith("image") and slot not in parsed.disabled_refs
+    }
+    return CheckContext(
+        timeline_id=resolved_tl_id,
+        story_id=str(story_id or ""),
+        name=os.path.basename(folder),
+        folder=folder,
+        timeline=parsed,
+        raw=raw,
+        bible=bible,
+        rendered=rendered,
+        boxes=chosen,
+        pictures=pictures,
+        vision_model=vision_model,
+        snapshot=prompt,
+        settings=effective_settings,
+    )
 
 
 def _picture(ctx, slot):
@@ -237,8 +315,14 @@ def _seconds(frame):
     return f"{frame / rules.FPS:.1f} s"
 
 
-def _ending(source):
-    """A box's terminal state from its saved source, in words, or ""."""
+def _ending(raw_box):
+    """A box's ending state in words: prefers live `ending_summary`, falling back to legacy `source.reply.terminal_state`."""
+    if not isinstance(raw_box, dict):
+        return ""
+    summary_text = raw_box.get("ending_summary")
+    if isinstance(summary_text, str) and summary_text.strip():
+        return summary_text.strip()
+    source = raw_box.get("source")
     reply = source.get("reply") if isinstance(source, dict) else None
     state = reply.get("terminal_state") if isinstance(reply, dict) else None
     if not isinstance(state, dict):
@@ -250,10 +334,9 @@ def _ending(source):
 
 def request(ctx, index, picks, frames, previous):
     """(messages, reply_format, allowed, shots) of the Vision request for box `index`: its `frames` at `picks`,
-    against the bible's pictures and wording at the box and, unless it starts a new scene, the last frame of the box
+    against the Cast's pictures and wording at the box and, unless it starts a new scene, the last frame of the box
     before at `previous` (a path, or None when that box isn't rendered) and its ending. `allowed` are the reply's
-    "about" values: the ids of the box's characters and props, "place", and "join" after box 1. `shots` is the box's
-    number of shots, 0 without a source."""
+    "about" values: the ids of the box's characters and props, "place", "fx", and "join" after box 1."""
     number = index + 1
     raw = ctx.raw[index]
     ids = [box.id for box in ctx.timeline.boxes]
@@ -279,8 +362,8 @@ def request(ctx, index, picks, frames, previous):
             except (OSError, ValueError):
                 url = None
             if url:
-                pictures.append({"label": f"Box {prev_index + 1}'s last frame", "url": url})
-            ending = _ending(ctx.raw[prev_index].get("source"))
+                pictures.append({"label": f"Box {prev_index + 1}'s last frame", "url": url, "path": previous})
+            ending = _ending(ctx.raw[prev_index])
             if ending:
                 lines.append(f"Box {prev_index + 1} ended: {ending}.")
     for item in [*cast, *filter(None, [place])]:
@@ -288,7 +371,10 @@ def request(ctx, index, picks, frames, previous):
         for slot in story_bible.pictures_at(item, ids, index):
             url = _picture(ctx, slot)
             if url:
-                pictures.append({"label": f"{prefix}{item['id']}, {item['name']} ({slot})", "url": url})
+                pic_item = {"label": f"{prefix}{item['id']}, {item['name']} ({slot})", "url": url}
+                if ctx.pictures.get(slot):
+                    pic_item["path"] = ctx.pictures[slot]
+                pictures.append(pic_item)
     shots = len(check_frames.shot_starts(raw.get("source")) or [])
     for position, ((shot, frame), image) in enumerate(zip(picks, frames)):
         if shot:
@@ -313,29 +399,38 @@ def request(ctx, index, picks, frames, previous):
 
 
 def parse(reply, allowed, shots):
-    """The problems in the Vision model's reply, each {"about", "what", "shot"}; raises ValueError for a reply that
-    doesn't fit the request's schema."""
-    data = prompt_ir.parse_json(reply)
-    problems = data.get("problems") if isinstance(data, dict) else None
+    """Leniently parse problems in the Vision model's reply, each {"about", "what", "shot"}.
+
+    Strips `<think>` blocks and markdown fences, ignores extra top-level and item keys, and defaults
+    omitted `shot` to 0. Raises ValueError when the reply lacks a valid problems list."""
+    data = _extract_json_object(reply)
+    problems = data.get("problems")
     if not isinstance(problems, list) or len(problems) > MAX_PROBLEMS:
         raise ValueError(f"the reply needs a problems list of at most {MAX_PROBLEMS}")
     found = []
     for item in problems:
         if not isinstance(item, dict) or item.get("about") not in allowed:
             raise ValueError("a problem is about something the box doesn't have")
-        what, shot = item.get("what"), item.get("shot")
+        what = item.get("what")
         if not isinstance(what, str) or not what.strip():
             raise ValueError("a problem doesn't say what differs")
-        if type(shot) is not int or not 0 <= shot <= shots:
+        raw_shot = item.get("shot", 0)
+        if raw_shot is None:
+            shot = 0
+        elif isinstance(raw_shot, int) and not isinstance(raw_shot, bool):
+            shot = raw_shot
+        elif isinstance(raw_shot, str) and raw_shot.strip().isdigit():
+            shot = int(raw_shot.strip())
+        else:
+            raise ValueError("a problem names a shot the box doesn't have")
+        if not 0 <= shot <= shots:
             raise ValueError("a problem names a shot the box doesn't have")
         found.append({"about": item["about"], "what": what.strip(), "shot": shot})
     return found
 
 
 class CheckJob:
-    """One continuity check as a Story job: Jobs polls, cancels and forgets it as it does a Write, but it writes no
-    Story recovery record. `client` is the id of the page that started it, `graph` the id of its workflow's graph,
-    and `taken` whether a panel has shown how it ended."""
+    """One continuity check job."""
     kind = "check"
 
     def __init__(self, ctx, client="", graph=""):
@@ -351,14 +446,15 @@ class CheckJob:
         self.task = None
         self.reached = self.releasing = self.taken = False
         self.vram = self.turn = self.stopped = None
+        self.comfy = None
 
     def report(self, progress):
         self.progress = progress
 
     def view(self):
         view = {"state": self.state, "progress": self.progress, "notes": list(self.notes), "kind": self.kind}
-        if getattr(self, 'agent_request_id', None):
-            view['request_id'] = self.agent_request_id
+        if getattr(self, "agent_request_id", None):
+            view["request_id"] = self.agent_request_id
         for name in ("result", "error", "vram"):
             if getattr(self, name) is not None:
                 view[name] = getattr(self, name)
@@ -372,7 +468,7 @@ def summary(tally, vision):
              f"{tally['unreadable']} couldn't be read" if tally["unreadable"] else "",
              f"{tally['drifted']} drifted" if tally["drifted"] else "",
              f"{tally['held']} {'holds' if tally['held'] == 1 else 'hold'} still" if tally.get("held") else "",
-             "" if vision else "drift only, because the Story has no Vision model"]
+             "" if vision else "drift only, because no vision AI backend is configured"]
     said = ", ".join(part for part in parts if part) or "no problems found"
     return f"Checked {'1 box' if count == 1 else f'{count} boxes'}: {said}."
 
@@ -385,8 +481,7 @@ def frame_picks(ctx, index, entry):
 
 def _drift(ctx, index, frames, firsts):
     """Box `index`'s drift against its scene's first box, {"box", "words", "texture"}; None when it starts its scene
-    or that box has no render the check can read. `firsts` keeps each scene's first (colour, texture) for the job;
-    "texture" is each band's ratio to it."""
+    or that box has no render the check can read."""
     measured = check_frames.lab_mean(frames), check_frames.texture_mean(frames)
     start = check_frames.scene_start(ctx.timeline, index)
     if start == index:
@@ -493,8 +588,7 @@ def _continuity_metrics(ctx, index, entry, frames):
 
 def _holds(ctx, index, entry):
     """checks.json holds of box `index`'s played frames, preceded by the box before's last played frame when this box
-    continues it; None when a video can't be read. Frames are counted on the 24 fps Timeline clock for interior holds,
-    and native segment FPS is also checked for 1-step duplicate/freezes at continuing joins."""
+    continues it; None when a video can't be read."""
     def frames_of(item, wanted):
         video = item["video"]
         fps = video.get("fps") or rules.FPS
@@ -529,18 +623,67 @@ def _holds(ctx, index, entry):
     return records
 
 
+def _materialize_comfy_images(pictures):
+    """Write base64 data-URL frame images to ComfyUI's temp directory so `TextGenerateV2` can load them."""
+    temp_root = folder_paths.get_temp_directory()
+    os.makedirs(temp_root, exist_ok=True)
+    prepared, temp_paths = [], []
+    for item in pictures or ():
+        if not isinstance(item, dict):
+            continue
+        if item.get("path") or item.get("file") or item.get("pin") or item.get("output"):
+            prepared.append(item)
+            continue
+        url = item.get("url")
+        if isinstance(url, str) and url.startswith("data:image/") and ";base64," in url:
+            header, b64 = url.split(";base64,", 1)
+            ext = ".jpg" if "jpeg" in header or "jpg" in header else ".png"
+            fd, tmp_path = tempfile.mkstemp(dir=temp_root, prefix="h3c_check_", suffix=ext)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(base64.b64decode(b64))
+            except Exception:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+                continue
+            temp_paths.append(tmp_path)
+            prepared.append({**item, "path": tmp_path})
+        else:
+            prepared.append(item)
+    return prepared, temp_paths
+
+
 async def _ask(job, messages, reply_format):
-    """The Vision model's reply; raises ValueError with the provider's error."""
+    """Invoke the unified dual AI backend (`story_backend.generate_text`); raises ValueError on provider failure."""
     ctx = job.ctx
-    before = job.reached
-    # a request on its way counts: the server may be loading the model for it
-    job.reached = True
+    system = messages[0]["content"] if len(messages) > 0 else ""
+    user = messages[1]["content"] if len(messages) > 1 else ""
+    pictures = (messages[1].get("pictures") or []) if len(messages) > 1 else []
+    settings = {**(ctx.settings or {}), "pictures": True}
+    temp_paths = []
+    if story_backend.resolve_backend(ctx.snapshot, ctx.timeline_id, settings) == "comfy_node":
+        pictures, temp_paths = await asyncio.to_thread(_materialize_comfy_images, pictures)
     try:
-        return await llm.complete(ctx.url, ctx.vision_model, messages, key=job.key, reply_format=reply_format,
-                                  thinking=ctx.thinking)
+        return await story_backend.generate_text(
+            system,
+            user,
+            pictures,
+            snapshot=ctx.snapshot,
+            timeline_id=ctx.timeline_id,
+            settings=settings,
+            comfy=getattr(job, "comfy", None),
+            job=job,
+            response_format=reply_format,
+        )
     except llm.ChatError as error:
-        job.reached = before or error.reached
         raise ValueError(str(error)) from None
+    finally:
+        for path in temp_paths:
+            try:
+                if os.path.exists(path):
+                    os.unlink(path)
+            except OSError:
+                pass
 
 
 async def _check(job, tally):
@@ -588,44 +731,30 @@ async def _check(job, tally):
 
 
 async def run(jobs, job):
-    """Runs check `job` of `jobs` as Jobs.run runs a Write: the linked settings first, a GPU turn when free_vram is
-    on and the Vision model is on this PC, the boxes, then one unload. A cancelled or failed check keeps the results
-    it finished."""
-    watchdog = asyncio.get_running_loop().create_task(jobs.watch(job))
-    shares_gpu = False
+    """Run check `job` using the unified dual AI backend and write `checks.json`."""
+    job.comfy = getattr(jobs, "comfy", None)
+    watch_fn = getattr(jobs, "watch", None)
+    watchdog = asyncio.get_running_loop().create_task(watch_fn(job)) if callable(watch_fn) else None
     tally = {"checked": [], "problems": 0, "unreadable": 0, "drifted": 0, "held": 0}
+    outcome = {"state": "failed", "error": FAILED}
     try:
-        if job.ctx.links:
-            job.ctx = settle(job.ctx, await story_inputs.run(jobs.comfy, job))
         ctx = job.ctx
-        if ctx.vision_model:
-            job.key = story_keys.key_for(ctx.url)
-            shares_gpu = ctx.free_vram and await asyncio.to_thread(story_vram.on_this_pc, ctx.url)
-        if shares_gpu:
-            job.turn = await story_vram.take_turn(jobs.comfy, job.id, job.report)
         await _check(job, tally)
         vision = bool(ctx.vision_model)
         outcome = {"state": "done", "progress": summary(tally, vision), "result": dict(tally, vision=vision)}
     except asyncio.CancelledError:
-        # the check is over, but the Vision model must still be unloaded
         asyncio.current_task().uncancel()
         outcome = {"state": "failed", "error": ENDED} if job.stopped else {"state": "cancelled", "progress": CANCELLED}
     except ValueError as error:
-        message = DROPPED if str(error) == story_vram.DROPPED else llm.scrub(str(error), job.key)
+        message = llm.scrub(str(error), job.key)
         outcome = {"state": "failed", "error": message}
         logging.warning("H3 Story check: %s", message)
     except Exception:
         logging.error("H3 Story check failed.\n%s", llm.scrub(traceback.format_exc(), job.key))
         outcome = {"state": "failed", "error": FAILED}
     finally:
-        watchdog.cancel()
-    try:
-        if shares_gpu and job.reached:
-            job.releasing = True
-            job.report("Unloading the Vision model...")
-            job.vram = await story_vram.unload(job.ctx.url, job.ctx.vision_model, job.key)
-    finally:
-        story_vram.end_turn(jobs.comfy, job.id)
+        if watchdog is not None:
+            watchdog.cancel()
         for name, value in outcome.items():
             setattr(job, name, value)
         job.ended = time.monotonic()

@@ -11,7 +11,6 @@ element.querySelector ??= () => null;
 element.setCustomValidity ??= () => {};
 element.focus ??= () => {};
 const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
-const {StoryPanel} = await import('../../web/h3c_story_panel.mjs');
 
 const PROMPT = 'subject_definitions:\n<Subject 1> is Mara, a traveler.\nsummary:\nShe climbs the deck.\n'
   + 'retention_analysis:\n<Subject 1> keeps her coat.\ndetailed_description:\nWarm light.\n[Shot 1] Wide on the deck.\n'
@@ -50,19 +49,4 @@ test('turning a section tab off clears it, marks the tab empty, and on brings th
   assert.equal(shown(timeline)[0].getAttribute('aria-label'), 'Summary');
   toggle().click();
   assert.match(JSON.parse(timeline.host.text).boxes[0].prompt, /She climbs the deck/);
-});
-
-test('the Story outline is one row per clip that selects the clip and marks the selected one', () => {
-  const panel = new StoryPanel({write() {}, rewrite() {}, checkAll() {}, cancel() {}, undo() {}, saveKey() {}, forgetKey() {}});
-  const picked = [];
-  panel.onSelectBox = (id) => picked.push(id);
-  panel.showStory({title: 'T', outline: [{box: 'b', beat: 'Second.'}, {box: 'a', beat: 'First.'}]}, (id) => ({a: 1, b: 2})[id]);
-  const rows = findAll(panel.outlineEl, (node) => node.classList?.contains('h3cs-beat'));
-  assert.deepEqual(rows.map((row) => row.dataset.box), ['a', 'b']);
-  assert.equal(rows[0].textContent, '1First.');
-  rows[1].click();
-  assert.deepEqual(picked, ['b']);
-  panel.markBox('b');
-  assert.equal(rows[1].getAttribute('aria-current'), 'true');
-  assert.equal(rows[0].getAttribute('aria-current'), null);
 });
