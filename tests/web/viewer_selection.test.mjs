@@ -131,3 +131,35 @@ test('an older preview stays playable while the next one builds', () => {
   assert.equal(studio.exportStatus.hidden, false);
   assert.match(studio.exportMessage.textContent, /Updating the video so far/);
 });
+
+test('partial video build stays non-blocking while clip take plays and clears when ready', () => {
+  const studio = player(), editor = studio.host.editor;
+  editor.selected = 1;
+  editor.status.partial_video_building = true;
+  studio.refreshPlayer(idleWatch());
+  assert.equal(studio.exportStatus.hidden, false);
+  assert.equal(studio.exportProgress.hidden, false);
+  assert.match(studio.exportMessage.textContent, /Building the partial video/);
+  assert.match(studio.fullButton.textContent, /Partial video · building/);
+  assert.equal(studio.fullButton.disabled, true);
+  assert.equal(studio.fullButton.getAttribute('aria-busy'), 'true');
+  assert.equal(studio.screen.firstElementChild.src, '/view/b.mp4');
+
+  editor.status = {ok: true};
+  editor.fullLink.hidden = false;
+  editor.fullLink.setAttribute('href', '/view/seq_partial.mp4');
+  editor.partialVideo = {rendered: 1, boxes: 34};
+  studio.refreshPlayer(idleWatch());
+  assert.equal(studio.exportStatus.hidden, true);
+  assert.equal(studio.exportProgress.hidden, true);
+  assert.equal(studio.fullButton.disabled, false);
+  assert.equal(studio.fullButton.getAttribute('aria-busy'), 'false');
+
+  editor.status = {ok: true, partial_video_building: true};
+  studio.refreshPlayer(idleWatch());
+  assert.equal(studio.exportStatus.hidden, false);
+  assert.equal(studio.exportProgress.hidden, false);
+  assert.match(studio.exportMessage.textContent, /Updating the partial video/);
+  assert.equal(studio.fullButton.disabled, false);
+  assert.equal(studio.fullButton.getAttribute('aria-busy'), 'true');
+});

@@ -2343,10 +2343,11 @@ export class Studio {
     const fullUrl = editor.fullLink.hidden ? null : editor.fullLink.getAttribute('href');
     const partial = fullUrl ? editor.partialVideo : null;
     const soFar = fullUrl ? editor.previewVideo : null;
-    const building = !!(editor.status?.preview_video_building || editor.status?.full_video_building);
+    const partialBuilding = !!editor.status?.partial_video_building;
+    const building = !!(editor.status?.preview_video_building || partialBuilding || editor.status?.full_video_building);
     const exportError = editor.status?.preview_error || editor.status?.export_error || '';
     const previewPending = !!(editor.status?.preview_video_building || editor.status?.preview_error);
-    const exportName = previewPending ? 'video so far' : 'full video';
+    const exportName = previewPending ? 'video so far' : (partialBuilding || partial) ? 'partial video' : 'full video';
     setText(this.exportMessage, building ? `${fullUrl ? 'Updating' : 'Building'} the ${exportName}…` : exportError);
     this.exportProgress.hidden = !building;
     this.exportStatus.hidden = !this.exportMessage.textContent;
@@ -2358,7 +2359,9 @@ export class Studio {
     this.fullButton.disabled = !fullUrl;
     this.fullButton.setAttribute('aria-busy', String(building));
     setText(this.fullButton, soFar ? previewLabel(soFar) : previewPending
-      ? `Video so far · ${building ? 'building…' : 'unavailable'}` : 'Full video');
+      ? `Video so far · ${building ? 'building…' : 'unavailable'}`
+      : partialBuilding && !fullUrl ? 'Partial video · building…'
+      : 'Full video');
     this.fullButton.title = partial ? `Play the partial video: ${partialTitle(partial)}`
       : soFar ? previewTitle(soFar)
       : fullUrl ? 'Play the whole Timeline'

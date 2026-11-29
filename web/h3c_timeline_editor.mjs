@@ -1893,6 +1893,7 @@ export class TimelineEditor {
     const seamCount = ok && !this.stale ? (this.status.seam_warnings?.length ?? 0) : 0;
     if (seamCount) summary += ` · ${seamCount} seam ${seamCount === 1 ? 'warning' : 'warnings'}`;
     if (ok && !this.stale && this.status.full_video_building) summary += ' · Building the full video in the background…';
+    else if (ok && !this.stale && this.status.partial_video_building) summary += ' · Building the partial video…';
     else if (ok && !this.stale && this.status.preview_video_building) summary += ' · Building the video so far…';
     else if (ok && !this.stale && this.status.preview_error && !this.status.preview_video) summary += ` · ${this.status.preview_error}`;
     setText(this.summaryEl, summary);

@@ -1,6 +1,7 @@
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -11,7 +12,7 @@ from tests.continuity_support import enable_comfy_cpu
 
 enable_comfy_cpu()
 
-from h3_continuity import audio_tracks, media, partial_video, store, timeline_node  # noqa: E402
+from h3_continuity import audio_tracks, media, nodes, partial_video, store, timeline_node  # noqa: E402
 
 from .helpers import box, parse  # noqa: E402
 
@@ -64,6 +65,7 @@ class PartialVideoTest(unittest.TestCase):
         store.write_manifest(self.folder, self.manifest)
 
     def tearDown(self):
+        nodes.wait_full_video(self.folder, 30)
         shutil.rmtree(self.folder, ignore_errors=True)
 
     def segment(self, index, box_id, frames, context, channel, level):
@@ -164,14 +166,226 @@ class PartialVideoTest(unittest.TestCase):
 
     def test_status_returns_the_partial_video(self):
         self.keep()
-        status = timeline_node._status("seq", self.folder, self.parsed, self.manifest,
+        first = timeline_node._status("seq", self.folder, self.parsed, self.manifest,
+                                      lambda index, entry: True, materialize=True)
+        self.assertTrue(first.get("partial_video_building") or "partial_video" in first, first)
+        nodes.wait_full_video(self.folder, 30)
+        status = timeline_node._status("seq", self.folder, self.parsed, store.load_manifest(self.folder),
                                        lambda index, entry: True, materialize=True)
         self.assertEqual(status["partial_video"]["rendered"], 2)
         self.assertEqual(status["partial_video"]["boxes"], 3)
         self.assertEqual(status["partial_video"]["file"]["filename"], "seq_partial.mp4")
+        self.assertFalse(status.get("partial_video_building"))
         self.assertNotIn("export_error", status)
-        unbuilt = timeline_node._status("seq", self.folder, self.parsed, self.manifest, lambda index, entry: True)
+        unbuilt = timeline_node._status("seq", self.folder, self.parsed, store.load_manifest(self.folder),
+                                        lambda index, entry: True)
         self.assertNotIn("partial_video", unbuilt, "only a materializing status builds it")
+
+    def test_status_builds_partial_video_in_background_without_holding_lock(self):
+        self.keep()
+        started = threading.Event()
+        release = threading.Event()
+        real_build = media.build_full_video
+
+        def slow_build(*args, **kwargs):
+            started.set()
+            release.wait(10)
+            return real_build(*args, **kwargs)
+
+        notified = []
+        with mock.patch.object(media, "build_full_video", side_effect=slow_build), \
+                mock.patch.object(nodes, "_notify", side_effect=notified.append):
+            first = timeline_node._status("seq", self.folder, self.parsed, self.manifest,
+                                          lambda index, entry: True, materialize=True)
+            self.assertEqual(first["boxes"][0]["status"], "done")
+            self.assertIn("video", first["boxes"][0])
+            self.assertTrue(first.get("partial_video_building"))
+            self.assertNotIn("partial_video", first)
+            self.assertFalse(first.get("preview_video_building"))
+            self.assertTrue(started.wait(5), "background partial video build should start")
+
+            # SEQUENCE_LOCK is an RLock, so acquire from a separate thread to prove it is free during encode.
+            lock_free = []
+
+            def probe_lock():
+                acquired = nodes.SEQUENCE_LOCK.acquire(blocking=False)
+                if acquired:
+                    nodes.SEQUENCE_LOCK.release()
+                lock_free.append(acquired)
+
+            probe = threading.Thread(target=probe_lock)
+            probe.start()
+            probe.join(5)
+            self.assertEqual(lock_free, [True], "SEQUENCE_LOCK must not be held during partial video encode")
+
+            release.set()
+            nodes.wait_full_video(self.folder, 30)
+
+        self.assertEqual(notified, ["seq"])
+        after = timeline_node._status("seq", self.folder, self.parsed, store.load_manifest(self.folder),
+                                      lambda index, entry: True, materialize=True)
+        self.assertFalse(after.get("partial_video_building"))
+        self.assertEqual(after["partial_video"]["file"]["filename"], "seq_partial.mp4")
+        self.assertEqual(after["partial_video"]["rendered"], 2)
+
+    def test_concurrent_status_calls_deduplicate_and_errors_clear_inflight(self):
+        self.keep()
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+        real_build = media.build_full_video
+
+        def slow_build(*args, **kwargs):
+            calls.append(args)
+            started.set()
+            release.wait(10)
+            return real_build(*args, **kwargs)
+
+        with mock.patch.object(media, "build_full_video", side_effect=slow_build):
+            s1 = timeline_node._status("seq", self.folder, self.parsed, self.manifest,
+                                       lambda index, entry: True, materialize=True)
+            self.assertTrue(started.wait(5))
+            results = []
+            threads = [
+                threading.Thread(
+                    target=lambda: results.append(
+                        timeline_node._status("seq", self.folder, self.parsed, self.manifest,
+                                              lambda index, entry: True, materialize=True)
+                    )
+                )
+                for _ in range(3)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(5)
+            self.assertTrue(s1.get("partial_video_building"))
+            self.assertEqual(len(results), 3)
+            for item in results:
+                self.assertTrue(item.get("partial_video_building"))
+                self.assertEqual(item["boxes"][0]["status"], "done")
+            self.assertEqual(len(calls), 1, "concurrent status calls must deduplicate into one build")
+            release.set()
+            nodes.wait_full_video(self.folder, 30)
+
+        # Now force a failure on a fresh folder and verify in-flight state clears and does not deadlock.
+        bad_folder = tempfile.mkdtemp(prefix="h3c-partial-err-")
+        self.addCleanup(lambda: (nodes.wait_full_video(bad_folder, 30), shutil.rmtree(bad_folder, ignore_errors=True)))
+        seg = {"index": 1, "stem": store.stem(1), "frames": 22, "context_frames": 0,
+               "audio_sample_rate": RATE, "timeline": {"box": "a"},
+               "video": {"file": f"{store.stem(1)}.mp4", "frames": 22, "fps": 24,
+                         "width": SEGMENT_SIZE, "height": SEGMENT_SIZE}}
+        media.write_segment_video(os.path.join(bad_folder, seg["video"]["file"]),
+                                  coded(22, 0, SEGMENT_SIZE), 24, 16)
+        store.save_segment(bad_folder, seg, torch.zeros(1, 1, 1, 1, 1), torch.zeros(1, 1, 1, 1),
+                           torch.full((1, 22 * RATE // 24), 0.1))
+        bad_manifest = {"segments": [seg]}
+        store.write_manifest(bad_folder, bad_manifest)
+        partial_video.keep_source(bad_folder, "seq", "video1", {"video1": coded(60, 1, SOURCE_SIZE)},
+                                  {}, SOURCE_SIZE, SOURCE_SIZE, lambda n: n)
+        bad_manifest = store.load_manifest(bad_folder)
+
+        fail_calls = []
+        with mock.patch.object(media, "build_full_video", side_effect=lambda *a, **kw: (fail_calls.append(a), (_ for _ in ()).throw(RuntimeError("encoder boom")))[1]):
+            first = timeline_node._status("seq", bad_folder, self.parsed, bad_manifest,
+                                          lambda index, entry: True, materialize=True)
+            self.assertTrue(first.get("partial_video_building"))
+            nodes.wait_full_video(bad_folder, 30)
+            self.assertFalse(partial_video.state(bad_folder)["building"])
+            after = timeline_node._status("seq", bad_folder, self.parsed, store.load_manifest(bad_folder),
+                                          lambda index, entry: True, materialize=True)
+            self.assertFalse(after.get("partial_video_building"))
+            self.assertIn("encoder boom", after.get("export_error", ""))
+            self.assertEqual(len(fail_calls), 1, "same failing fingerprint must not loop forever")
+
+    def test_contiguous_unrendered_source_windows_coalesce_with_exact_frames_and_audio(self):
+        # 34 boxes: b001 rendered (22 frames), b002..b034 unrendered (17 frames each = 561 frames, total 583).
+        boxes = [box("b001", 22)] + [box(f"b{i:03d}", 17) for i in range(2, 35)]
+        parsed = parse(boxes, video_slices=["video1"])
+        folder = tempfile.mkdtemp(prefix="h3c-partial-coalesce-")
+        self.addCleanup(lambda: (nodes.wait_full_video(folder, 30), shutil.rmtree(folder, ignore_errors=True)))
+        seg1 = {"index": 1, "stem": store.stem(1), "frames": 22, "context_frames": 0,
+                "audio_sample_rate": RATE, "timeline": {"box": "b001"},
+                "video": {"file": f"{store.stem(1)}.mp4", "frames": 22, "fps": 24,
+                          "width": SEGMENT_SIZE, "height": SEGMENT_SIZE}}
+        media.write_segment_video(os.path.join(folder, seg1["video"]["file"]),
+                                  coded(22, 0, SEGMENT_SIZE), 24, 16)
+        store.save_segment(folder, seg1, torch.zeros(1, 1, 1, 1, 1), torch.zeros(1, 1, 1, 1),
+                           torch.full((1, 22 * RATE // 24), 0.1))
+        manifest = {"segments": [seg1]}
+        store.write_manifest(folder, manifest)
+        total_frames = 22 + 33 * 17
+        source_samples = total_frames * RATE // 24
+        source_wave = torch.linspace(0.15, 0.85, source_samples).unsqueeze(0).unsqueeze(0)
+        partial_video.keep_source(folder, "seq", "video1", {"video1": coded(total_frames, 1, SOURCE_SIZE)},
+                                  {"video_audio1": {"waveform": source_wave, "sample_rate": RATE}},
+                                  SOURCE_SIZE, SOURCE_SIZE, lambda n: n)
+        manifest = store.load_manifest(folder)
+
+        captured_windows = []
+        captured_audio = []
+        real_build = media.build_full_video
+
+        def spy_build(path, videos, audio, crf, size=None, **kw):
+            captured_windows.append(list(videos))
+            captured_audio.append(audio)
+            return real_build(path, videos, audio, crf, size=size, **kw)
+
+        with mock.patch.object(media, "build_full_video", side_effect=spy_build):
+            record, note = partial_video.build(folder, "seq", parsed, manifest, {0}, [], 16)
+
+        self.assertEqual(note, "")
+        self.assertIsNotNone(record)
+        self.assertEqual(len(captured_windows), 1)
+        windows = captured_windows[0]
+        self.assertEqual(len(windows), 2, f"expected 1 rendered + 1 coalesced source window, got {len(windows)}")
+        self.assertEqual(os.path.basename(windows[0][0]), "seg_0001.mp4")
+        self.assertEqual(windows[0][1:], (0, 22))
+        self.assertEqual(os.path.basename(windows[1][0]), "seq_source.mp4")
+        self.assertEqual(windows[1][1:], (22, 561))
+
+        size, labels = decoded(os.path.join(folder, record["file"]))
+        self.assertEqual(size, (SOURCE_SIZE, SOURCE_SIZE))
+        self.assertEqual(len(labels), total_frames)
+        self.assertEqual(labels, [(0, i) for i in range(22)] + [(1, (22 + i) % 128) for i in range(561)])
+
+        # Verify audio alignment and sample count match source frames exactly.
+        out_wave, out_rate = captured_audio[0]
+        self.assertEqual(out_rate, RATE)
+        self.assertEqual(out_wave.shape[-1], round(total_frames * RATE / 24))
+        for frame in (30, 200, 500):
+            sample = frame * RATE // 24
+            self.assertAlmostEqual(out_wave[0, sample].item(), source_wave[0, 0, sample].item(), places=5)
+
+    def test_coalescing_keeps_seams_aligned_after_unrendered_gaps(self):
+        # [unrendered, unrendered, rendered_c, rendered_d_with_overlap, unrendered, unrendered]
+        parsed = parse([box("a", 22), box("b", 17), box("c", 22, cut=True), box("d", 17), box("e", 17), box("f", 17)],
+                       video_slices=["video1"])
+        self.keep(frames=120)
+        c = self.segment(3, "c", 22, 0, 0, 0.1)
+        d = self.segment(4, "d", 22, 5, 2, 0.3)
+        ov_file = "seg_0004_overlap.mp4"
+        media.write_segment_video(os.path.join(self.folder, ov_file), coded(5, 0, SEGMENT_SIZE), 24, 16)
+        d["video"]["overlap"] = {"file": ov_file, "frames": 5, "fps": 24, "color_space": "sRGB"}
+        manifest = {"segments": [c, d], "source": self.manifest["source"]}
+        captured = []
+        with mock.patch.object(media, "build_full_video",
+                               side_effect=lambda path, videos, audio, crf, size=None, **kw: (captured.append((videos, kw)), (path, ""))[1]):
+            record, note = partial_video.build(self.folder, "seq", parsed, manifest, {2, 3}, [], 16)
+        self.assertEqual(note, "")
+        self.assertIsNotNone(record)
+        videos, kw = captured[0]
+        self.assertEqual([(os.path.basename(p), s, n) for p, s, n in videos], [
+            ("seq_source.mp4", 0, 39),
+            ("seg_0003.mp4", 0, 22),
+            ("seg_0004.mp4", 0, 17),
+            ("seq_source.mp4", 78, 34),
+        ])
+        self.assertEqual(len(kw["seams"]), len(videos))
+        self.assertIsNone(kw["seams"][0])
+        self.assertIsNone(kw["seams"][1])
+        self.assertEqual(os.path.basename(kw["seams"][2]["overlap"]), ov_file)
+        self.assertIsNone(kw["seams"][3])
 
     def test_partial_video_stamps_and_passes_adjacent_overlap_seams(self):
         self.keep()

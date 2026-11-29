@@ -12,9 +12,9 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=402d2a3c35d9';
+import { studio } from './h3c_studio.mjs?v=0eba3b621bba';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2a62915614ca';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=6cb837d909e2';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=f90b7f656e73';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d652a0483f1d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=a18bca991459';
 import { pictureRefs } from './h3c_pictures.mjs?v=15ca840bbf11';
@@ -1727,8 +1727,8 @@ export class TimelineHost {
         body: this.takesClient.statusBody(body),
       }).then((response) => response.json()));
       show(status);
-      // While the full video or the video so far builds in the background, check again now and then in case its event is missed.
-      if ((status?.full_video_building || status?.preview_video_building) && request === this.request && !this.removed) this.schedule(15000);
+      // While the full video, partial video, or video so far builds in the background, check again now and then in case its event is missed.
+      if ((status?.full_video_building || status?.partial_video_building || status?.preview_video_building) && request === this.request && !this.removed) this.schedule(15000);
     } catch (error) {
       show({ ok: false, error: `Status unavailable: ${error?.message ?? error}` });
     }

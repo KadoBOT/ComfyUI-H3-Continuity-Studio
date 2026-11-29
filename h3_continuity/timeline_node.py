@@ -234,17 +234,19 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 record = saved_full_video()
             if record:
                 full_video = _view(name, record["file"], record["sources"])
-        partial = None
+        partial, partial_building, partial_note = None, False, ""
         if materialize and not track_mode and not current and parsed.video_slices and manifest.get("source") and soundtrack is not None:
             from .timeline_api.service import authorize_sequence
             authorize_sequence(name, managed_owner, "full_video")
             try:
-                partial, note = partial_video.build(folder, name, parsed, manifest, done, soundtrack, FULL_VIDEO_CRF)
+                partial, partial_building, partial_note = partial_video.ensure(
+                    folder, name, parsed, manifest, done, soundtrack, FULL_VIDEO_CRF
+                )
             except (OSError, ValueError, RuntimeError) as error:
-                note = f"Partial video could not be saved: {error}"
-            export_error = export_error or note
+                partial_note = f"Partial video could not be saved: {error}"
+            export_error = export_error or partial_note
         so_far, so_far_building, so_far_note = None, False, ""
-        if materialize and not track_mode and not current and not partial and not unchecked:
+        if materialize and not track_mode and not current and not partial and not partial_building and not partial_note and not unchecked:
             from .timeline_api.service import authorize_sequence
             authorize_sequence(name, managed_owner, "full_video")
             so_far, so_far_building, so_far_note = video_so_far(name, folder, parsed, view, done | kept, spliced,
@@ -253,6 +255,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                                       store.sequence_seconds(joined, spliced), done, kept)
         if building and full_video is None:
             status["full_video_building"] = True
+        if partial_building:
+            status["partial_video_building"] = True
         if export_error and full_video is None:
             status["export_error"] = export_error
         if full_video is not None:
