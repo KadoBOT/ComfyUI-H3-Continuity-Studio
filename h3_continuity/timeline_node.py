@@ -2122,6 +2122,79 @@ class H3C_Timeline(io.ComfyNode):
                              ui={"h3c_timeline": [status]})
 
     @classmethod
+    def _render_keyframe_chunk_patch(cls, index, patch, parsed, *, name, folder, manifest, by_index, is_done, known,
+                                     ref_image_size, complete, media, clip, vae, audio_vae, negative,
+                                     connected_videos=(), render_seed=None, defer_full_video=False):
+        """Keyframe-first surgical still engine: Arm A visual chunk patch + `MiniMaxH3AddGuide` pinned at
+        sampler-local `(context_frames + guide_frame) - window.output_start_l` after prefix/suffix guide drops."""
+        patch_id = patch["id"]
+        keyframe_image = patch.get("keyframe_image")
+        if not keyframe_image:
+            raise ValueError(
+                "H3 Timeline: generate or upload a guide still image before rendering this keyframe patch."
+            )
+        in_frame, out_frame = patch["in_frame"], patch["out_frame"]
+        guide_frame = patch.get("guide_frame")
+        if type(guide_frame) is not int or not (in_frame <= guide_frame < out_frame):
+            raise ValueError(
+                f"H3 Timeline: keyframe patch {patch_id!r} guide_frame ({guide_frame!r}) "
+                f"must be within [{in_frame}, {out_frame})"
+            )
+
+        pixels = shot_preview.load_patch_guide_image(keyframe_image)[:1]
+        base_out = cls._render_ai_chunk_patch(
+            index,
+            patch,
+            parsed,
+            name=name,
+            folder=folder,
+            manifest=manifest,
+            by_index=by_index,
+            is_done=is_done,
+            known=known,
+            ref_image_size=ref_image_size,
+            complete=complete,
+            media=media,
+            clip=clip,
+            vae=vae,
+            audio_vae=audio_vae,
+            negative=negative,
+            connected_videos=connected_videos,
+            render_seed=render_seed,
+            defer_full_video=defer_full_video,
+        )
+        positive, neg_out, latent, segment, effective_seed, final_prompt, info = base_out.args
+        window = patches.PatchWindow(**segment.timeline["patch_window"])
+        frame_idx = patches.compute_keyframe_guide_index(window.context_frames, guide_frame, window)
+        positive = [
+            [
+                embedding,
+                {
+                    **meta,
+                    "minimax_keyframes": [
+                        kf for kf in meta.get("minimax_keyframes", []) if kf.get("resolved_frame_index") != frame_idx
+                    ],
+                },
+            ]
+            for embedding, meta in positive
+        ]
+        positive = conditioning._core().MiniMaxH3AddGuide.execute(
+            positive, latent, frame_idx, vae=vae, image=pixels
+        ).args[0]
+        if isinstance(segment.protection_source, dict) and segment.protection_source.get("status") == "ready":
+            segment.protection_source["capstone_suppressed"] = "Patch keyframe guide owns the target pose."
+        segment.timeline["patch_kind"] = "keyframe_chunk"
+        segment.timeline["guide_frame"] = guide_frame
+        if isinstance(segment.patch_meta, dict):
+            segment.patch_meta["patch_kind"] = "keyframe_chunk"
+            segment.patch_meta["guide_frame"] = guide_frame
+        info = f"{info} Guide frame {guide_frame} (index {frame_idx})."
+        return io.NodeOutput(
+            positive, neg_out, latent, segment, effective_seed, final_prompt, info,
+            ui=base_out.ui,
+        )
+
+    @classmethod
     def _render_audio_patch(cls, index, patch, parsed, *, name, folder, manifest, by_index, is_done, known,
                             ref_image_size, complete, media, clip, vae, audio_vae, negative,
                             connected_videos=(), render_seed=None, defer_full_video=False):
@@ -2737,6 +2810,7 @@ class H3C_Timeline(io.ComfyNode):
 H3C_Timeline.PATCH_HANDLERS = {
     "ai_chunk": H3C_Timeline._render_ai_chunk_patch,
     "audio_patch": H3C_Timeline._render_audio_patch,
+    "keyframe_chunk": H3C_Timeline._render_keyframe_chunk_patch,
 }
 
 

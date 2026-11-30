@@ -1,6 +1,8 @@
 """Saved image guides and appearance plates for H3 renders. The user supplies every picture; nothing here generates one."""
 
-from . import conditioning, stills, timed_text, timeline as rules
+import re
+
+from . import conditioning, stills, studio_pictures, timed_text, timeline as rules
 
 
 def load_image(image):
@@ -8,6 +10,32 @@ def load_image(image):
     relative = rules.preview_file(image)
     stills.file_path(image)
     return nodes.LoadImage().load_image(relative + " [output]")[0]
+
+
+def load_patch_guide_image(image):
+    """Load a keyframe patch's guide still from either `output/h3_previews/*.png` or a Studio `pictures/` file."""
+    if not isinstance(image, dict):
+        raise ValueError("H3 Timeline: keyframe guide image must be a file descriptor object")
+    if image.get("type") == "output" and image.get("subfolder") == "h3_previews":
+        return load_image(image)
+    rules.picture_file(image)
+    subfolder = image.get("subfolder", "")
+    parts = [part for part in re.split(r"[\\/]", subfolder) if part]
+    if (
+        subfolder.startswith(("/", "\\"))
+        or ":" in subfolder
+        or "\x00" in subfolder
+        or ".." in parts
+    ):
+        raise ValueError("H3 Timeline: keyframe guide image subfolder must stay inside its ComfyUI folder")
+    if studio_pictures.path(image) is None:
+        raise ValueError(
+            f"H3 Timeline: keyframe guide image {image['filename']!r} is missing "
+            f"from ComfyUI's {image['type']} folder"
+        )
+    import nodes
+    name = "/".join((*parts, image["filename"]))
+    return nodes.LoadImage().load_image(f"{name} [{image['type']}]")[0]
 
 
 def plate_images(timeline, index, images, frame=0, context=39):
