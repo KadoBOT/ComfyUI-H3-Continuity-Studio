@@ -15,6 +15,7 @@ import string
 import time
 import traceback
 
+import av
 import folder_paths
 from PIL import Image
 
@@ -498,7 +499,14 @@ def _allowed_slots(timeline_dict: dict, box: dict, ctx) -> tuple[dict[str, set[s
     return {"image": images, "audio": audios, "video": videos, "video_audio": video_audios}, shared_by_kind
 
 
-def _sanitize_mentions(text: str, allowed: dict[str, set[str]], shared: dict[str, set[str]], *, notes: list[str]) -> str:
+def _sanitize_mentions(
+    text: str,
+    allowed: dict[str, set[str]],
+    shared: dict[str, set[str]],
+    *,
+    notes: list[str],
+    max_videos: int | None = None,
+) -> str:
     """Strip unknown @slots and trim over-limit image/audio/video refs cleanly with warning notes (never raises)."""
     kept = {
         "image": set(shared.get("image") or ()),
@@ -508,7 +516,7 @@ def _sanitize_mentions(text: str, allowed: dict[str, set[str]], shared: dict[str
     limits = {
         "image": rules.MAX_REF_IMAGES,
         "audio": rules.MAX_REF_AUDIOS,
-        "video": rules.MAX_REF_VIDEOS,
+        "video": rules.MAX_REF_VIDEOS if max_videos is None else max(0, int(max_videos)),
     }
     stripped_unknown = []
     trimmed_over_limit = []
@@ -766,7 +774,7 @@ async def _call_backend(
     return await fn(system, user, images, **kwargs)
 
 
-def _format_cast_block(timeline_dict: dict, box_index: int | None = None) -> str:
+def _format_cast_block(timeline_dict: dict, box_index: int | None = None, *, include_refs: bool = True) -> str:
     entities = _cast_entities(timeline_dict)
     if not entities:
         return ""
@@ -779,13 +787,13 @@ def _format_cast_block(timeline_dict: dict, box_index: int | None = None) -> str
             desc = str(entity.get("description") or "").strip()
             pics = [p for p in (entity.get("pictures") or []) if isinstance(p, str)]
         parts = [f"- {entity.get('name', entity['id'])} ({entity.get('kind', 'character')})"]
-        if pics:
+        if include_refs and pics:
             parts.append("refs: " + ", ".join(f"@{p}" for p in pics))
         if desc:
             parts.append(desc)
         if entity.get("voice"):
             parts.append(f"voice: {entity['voice']}")
-        if entity.get("voice_clip"):
+        if include_refs and entity.get("voice_clip"):
             parts.append(f"voice clip: @{entity['voice_clip']}")
         lines.append(" | ".join(parts))
     return "\n".join(lines)
@@ -1477,21 +1485,28 @@ async def ripple_downstream(
 
 def _resolve_sequence_folder(ctx) -> tuple[str | None, str | None, dict | None]:
     raw_seq = _ctx_get(ctx, "sequence")
-    seq = raw_seq.strip() if isinstance(raw_seq, str) and raw_seq.strip() else None
+    if raw_seq is not None:
+        if not isinstance(raw_seq, str):
+            raise ValueError("sequence must be a string.")
+        seq = raw_seq.strip() or None
+    else:
+        seq = None
     if not seq:
         seq = _resolve_sequence_from_snapshot(_ctx_get(ctx, "snapshot"), _ctx_get(ctx, "timeline_id"))
     if not seq:
         return None, None, None
+    seq_name = store.validate_name(seq)
+    seq_root = os.path.realpath(nodes.sequences_root())
+    folder = os.path.realpath(store.sequence_dir(seq_root, seq_name))
+    if not folder_paths.is_within_directory(seq_root, folder):
+        raise ValueError("H3 Sequence: sequence folder escapes sequences root.")
+    if not os.path.isdir(folder):
+        return seq_name, None, None
     try:
-        seq_name = store.validate_name(seq)
-        seq_root = os.path.realpath(nodes.sequences_root())
-        folder = os.path.realpath(store.sequence_dir(seq_root, seq_name))
-        if not folder_paths.is_within_directory(seq_root, folder) or not os.path.isdir(folder):
-            return seq_name, None, None
         manifest = store.load_manifest(folder)
-        return seq_name, folder, manifest
     except (OSError, ValueError):
-        return None, None, None
+        return seq_name, None, None
+    return seq_name, folder, manifest
 
 
 def _resolve_clip_base_entry(
@@ -1844,18 +1859,21 @@ def _extract_bridge_edge_keyframes(
         base_dir, main_entry = base_resolved
         stack_entry = None
         if parsed is not None and 0 <= idx < len(parsed.boxes):
-            # Only reuse a stack whose source fingerprint matches the current timeline edits.
-            stack_entry = stacks._compose_clip(folder, parsed, manifest, idx, main_entry, base_dir, 16, True, make=False)
-            if stack_entry is None:
-                active = stacks._active_patches(folder, parsed, manifest, idx, main_entry)
-                has_visual_patches = any(
-                    p.get("kind") in ("ai_chunk", "keyframe_chunk", "take") and pe is not None
-                    for p, _, pe in active
-                )
-                clip_id = parsed.boxes[idx].id
-                has_layers = clip_id in parsed.layers and bool(stacks._takes(folder, parsed, manifest, clip_id)[0])
-                if has_visual_patches or has_layers:
-                    built = stacks.ensure_clip_stack(folder, parsed, manifest, idx, crf=16, partial=True)
+            active = stacks._active_patches(folder, parsed, manifest, idx, main_entry)
+            has_visual_patches = any(
+                p.get("kind") in ("ai_chunk", "keyframe_chunk", "take") and pe is not None
+                for p, _, pe in active
+            )
+            clip_id = parsed.boxes[idx].id
+            has_layers = clip_id in parsed.layers and bool(stacks._takes(folder, parsed, manifest, clip_id)[0])
+            if freeze is None or has_visual_patches or has_layers:
+                # Only reuse a stack whose source fingerprint matches the current timeline edits.
+                stack_entry = stacks._compose_clip(folder, parsed, manifest, idx, main_entry, base_dir, 16, True, make=False)
+                if stack_entry is None and (has_visual_patches or has_layers):
+                    try:
+                        built = stacks.ensure_clip_stack(folder, parsed, manifest, idx, crf=16, partial=True)
+                    except av.error.FFmpegError as err:
+                        raise ValueError(f"Could not composite clip {box_id!r} stack: {err}") from None
                     if isinstance(built, dict) and built.get("stack") == clip_id:
                         stack_entry = built
 
@@ -1887,17 +1905,6 @@ def _extract_bridge_edge_keyframes(
                         source_note = f"trimmed/split take [{range_start}, {range_end})"
                     else:
                         source_note = "base segment"
-    else:
-        saved_stack = stacks.saved(folder, box_id)
-        if saved_stack is not None and isinstance(saved_stack.get("video"), dict) and saved_stack["video"].get("file"):
-            cand = os.path.realpath(os.path.join(folder, saved_stack["video"]["file"]))
-            if os.path.isfile(cand) and folder_paths.is_within_directory(folder, cand):
-                video_path = cand
-                fps = float(saved_stack["video"].get("fps") or FPS)
-                vis = int(saved_stack.get("played") or saved_stack.get("frames") or max(1, trim_end - trim_in))
-                range_start, range_end = 0, max(1, vis)
-                used_stack = True
-                source_note = "composited stack"
 
     if video_path is None or range_end <= range_start:
         return [], ""
@@ -1916,7 +1923,10 @@ def _extract_bridge_edge_keyframes(
         if abs(fps - FPS) < 1e-3
         else [round(f * fps / FPS) for f in local_indices]
     )
-    decoded = media.read_frames(video_path, video_indices)
+    try:
+        decoded = media.read_frames(video_path, video_indices)
+    except av.error.FFmpegError as err:
+        raise ValueError(f"Could not decode clip {box_id!r} video: {err}") from None
 
     side_title = "Before" if side == "before" else "After"
     edge_word = "closing" if side == "before" else "opening"
@@ -2016,18 +2026,19 @@ async def draft_chunk_edit(
     parsed = _parse_timeline_safe(working)
 
     def _resolve_media_sync():
-        seq_name, seq_folder, manifest = _resolve_sequence_folder(backend_ctx)
-        base_res = _resolve_clip_base_entry(seq_folder, parsed, working, manifest, idx)
-        base_ent = base_res[1] if base_res is not None else None
-        cm = _build_chunk_media_spec(seq_name, seq_folder, base_res, eff_in, eff_out)
-        return base_ent, cm
+        with nodes.SEQUENCE_LOCK:
+            seq_name, seq_folder, manifest = _resolve_sequence_folder(backend_ctx)
+            base_res = _resolve_clip_base_entry(seq_folder, parsed, working, manifest, idx)
+            base_ent = base_res[1] if base_res is not None else None
+            cm = _build_chunk_media_spec(seq_name, seq_folder, base_res, eff_in, eff_out)
+        req, pre = _resolve_effective_media_route(
+            backend_ctx,
+            chunk_media_mode,
+            has_chunk_media=cm is not None,
+        )
+        return base_ent, cm, req, pre
 
-    base_entry, chunk_media = await asyncio.to_thread(_resolve_media_sync)
-    req_mode, pre_route = _resolve_effective_media_route(
-        backend_ctx,
-        chunk_media_mode,
-        has_chunk_media=chunk_media is not None,
-    )
+    base_entry, chunk_media, req_mode, pre_route = await asyncio.to_thread(_resolve_media_sync)
 
     rendered_frames, base_ctx = _clip_rendered_frames_and_ctx(
         parsed, working, idx, base_entry, context_frames=context_frames
@@ -2196,7 +2207,14 @@ async def draft_chunk_edit(
 
     allowed, shared = _allowed_slots(working, box, backend_ctx)
     sanitize_notes = []
-    final_prompt = _sanitize_mentions(parsed_edit["prompt"], allowed, shared, notes=sanitize_notes)
+    max_ext_videos = rules.MAX_REF_VIDEOS if parsed_edit["loosen_ref"] else (rules.MAX_REF_VIDEOS - 1)
+    final_prompt = _sanitize_mentions(
+        parsed_edit["prompt"],
+        allowed,
+        shared,
+        notes=sanitize_notes,
+        max_videos=max_ext_videos,
+    )
     note_parts = [parsed_edit["note"]] if parsed_edit["note"] else []
     note_parts.extend(sanitize_notes)
     final_note = " ".join(part for part in note_parts if part).strip()
@@ -2270,9 +2288,10 @@ async def draft_bridge_prompt(
     after_box = boxes[after_idx]
 
     def _extract_edges_sync():
-        _, seq_folder, manifest = _resolve_sequence_folder(backend_ctx)
-        b_imgs, b_src = _extract_bridge_edge_keyframes(seq_folder, manifest, parsed, working, before_idx, "before")
-        a_imgs, a_src = _extract_bridge_edge_keyframes(seq_folder, manifest, parsed, working, after_idx, "after")
+        with nodes.SEQUENCE_LOCK:
+            _, seq_folder, manifest = _resolve_sequence_folder(backend_ctx)
+            b_imgs, b_src = _extract_bridge_edge_keyframes(seq_folder, manifest, parsed, working, before_idx, "before")
+            a_imgs, a_src = _extract_bridge_edge_keyframes(seq_folder, manifest, parsed, working, after_idx, "after")
         return b_imgs, b_src, a_imgs, a_src
 
     before_imgs, before_src, after_imgs, after_src = await asyncio.to_thread(_extract_edges_sync)
@@ -2315,7 +2334,7 @@ async def draft_bridge_prompt(
     if working.get("prompt"):
         user_parts.append(f"Shared style/direction: {working['prompt']}")
 
-    cast_block = _format_cast_block(working)
+    cast_block = _format_cast_block(working, include_refs=False)
     if cast_block:
         user_parts.append(cast_block)
 
@@ -2384,7 +2403,10 @@ async def draft_bridge_prompt(
                 "note": "Model returned plain prose after retry; accepted directly as bridge prompt.",
             }
 
-    bridge_prompt = _close_dialogue_tags(rules._strip_chunk_mention(parsed_bridge["prompt"]).strip())
+    stripped_bridge = rules._strip_chunk_mention(parsed_bridge["prompt"])
+    no_refs = {"image": set(), "audio": set(), "video": set(), "video_audio": set()}
+    no_shared = {"image": set(), "audio": set(), "video": set()}
+    bridge_prompt = _sanitize_mentions(stripped_bridge, no_refs, no_shared, notes=[]).strip()
     return {
         "ok": True,
         "prompt": bridge_prompt,

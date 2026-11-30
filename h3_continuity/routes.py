@@ -3,6 +3,7 @@
 import asyncio
 import json
 
+import av
 from aiohttp import web
 
 from . import (
@@ -14,6 +15,7 @@ from . import (
     refmods,
     still_prompt_preparation,
     stills,
+    store,
     story_backend,
     story_bible,
     story_keys,
@@ -262,11 +264,22 @@ async def story_ripple(request):
     return web.json_response(story_writer.WRITER_JOBS.start_ripple(body))
 
 
+def _validate_optional_sequence(body: dict) -> None:
+    raw_seq = body.get("sequence")
+    if raw_seq is None:
+        return
+    if not isinstance(raw_seq, str):
+        raise ValueError("sequence must be a string.")
+    if raw_seq.strip():
+        store.validate_name(raw_seq)
+
+
 async def story_chunk_edit(request):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": "The chunk edit request is not a JSON object."}, status=400)
     try:
+        _validate_optional_sequence(body)
         tl, sequence = await asyncio.to_thread(story_writer._resolve_timeline_from_body, body)
         snapshot = await asyncio.to_thread(story_writer._resolve_snapshot_from_body, body)
         raw_ctx = body.get("context_frames")
@@ -303,7 +316,7 @@ async def story_chunk_edit(request):
             backend_ctx=backend_ctx,
         )
         return web.json_response(result)
-    except (ValueError, TypeError, KeyError, OSError, llm.ChatError) as error:
+    except (ValueError, TypeError, KeyError, OSError, llm.ChatError, av.error.FFmpegError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
@@ -312,6 +325,7 @@ async def story_bridge_draft(request):
     if body is None:
         return web.json_response({"ok": False, "error": "The bridge draft request is not a JSON object."}, status=400)
     try:
+        _validate_optional_sequence(body)
         tl, sequence = await asyncio.to_thread(story_writer._resolve_timeline_from_body, body)
         snapshot = await asyncio.to_thread(story_writer._resolve_snapshot_from_body, body)
         raw_frames = body.get("bridge_frames")
@@ -340,7 +354,7 @@ async def story_bridge_draft(request):
             backend_ctx=backend_ctx,
         )
         return web.json_response(result)
-    except (ValueError, TypeError, KeyError, OSError, llm.ChatError) as error:
+    except (ValueError, TypeError, KeyError, OSError, llm.ChatError, av.error.FFmpegError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 

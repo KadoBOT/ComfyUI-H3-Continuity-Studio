@@ -995,6 +995,336 @@ class ChunkAiRoutesTest(unittest.TestCase):
         self.assertEqual(before_hold[0]["frame"], 18)
         _assert_rgb_close(self, _mean_rgb(before_hold[0]["path"]), freeze_colors[18])
 
+        # Materializing stack@b_hold.mp4 must still produce 1 frame at source_frame=18 (consistent freeze extraction)
+        from h3_continuity import timeline as rules
+        parsed_freeze = rules.parse(json.dumps(tl_freeze))
+        manifest = store.load_manifest(str(self.seq_dir))
+        built_freeze_stack = stacks.ensure_clip_stack(str(self.seq_dir), parsed_freeze, manifest, 0)
+        self.assertIsNotNone(built_freeze_stack)
+        bridge_imgs.clear()
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_bridge):
+            asyncio.run(
+                story_writer.draft_bridge_prompt(
+                    tl_freeze,
+                    "b_hold",
+                    "b_next",
+                    backend_ctx={"sequence": self.seq_name},
+                )
+            )
+        before_hold_after_stack = [im for im in bridge_imgs if im.get("side") == "before"]
+        self.assertEqual(len(before_hold_after_stack), 1)
+        self.assertEqual(before_hold_after_stack[0]["frame"], 18)
+
+        # Missing pinned source_take must NOT fall back to an unvalidated stale stack@ on disk
+        tl_missing_take = copy.deepcopy(tl_freeze)
+        tl_missing_take["boxes"][0]["freeze"]["source_take"] = "2099-01-01T00:00:00"
+        bridge_imgs.clear()
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_bridge):
+            asyncio.run(
+                story_writer.draft_bridge_prompt(
+                    tl_missing_take,
+                    "b_hold",
+                    "b_next",
+                    backend_ctx={"sequence": self.seq_name},
+                )
+            )
+        self.assertEqual([im for im in bridge_imgs if im.get("side") == "before"], [])
+
+    def test_bridge_edge_extraction_holds_sequence_lock_around_ensure_clip_stack(self):
+        import threading
+
+        _write_color_ramp_video(self.seq_dir / "seg_0001.mp4", frame_count=56, fps=24)
+        base_entry = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 56,
+            "context_frames": 0,
+            "played": 56,
+            "created": "2026-04-01T10:00:00",
+            "video": {"file": "seg_0001.mp4", "fps": 24, "width": 16, "height": 16, "frames": 56},
+            "timeline": {"box": "b1"},
+        }
+        _save_dummy_segment_safetensors(self.seq_dir, base_entry)
+        _write_color_ramp_video(self.seq_dir / "patch@p_lock.mp4", frame_count=56, fps=24, solid_rgb=(20, 220, 180))
+        patch_entry = {
+            "patch": "p_lock",
+            "box": "b1",
+            "stem": "patch@p_lock",
+            "frames": 56,
+            "context_frames": 0,
+            "played": 56,
+            "base_take": "2026-04-01T10:00:00",
+            "created": "2026-04-01T11:00:00",
+            "patch_origin_frame": 0,
+            "patch_window": {"is_full_clip": True, "output_start_l": 0, "context_frames": 0},
+            "video": {"file": "patch@p_lock.mp4", "fps": 24, "width": 16, "height": 16, "frames": 56},
+            "timeline": {"box": "b1", "patch": "p_lock"},
+        }
+        _save_dummy_segment_safetensors(self.seq_dir, patch_entry)
+        store.write_manifest(
+            str(self.seq_dir),
+            {"version": 1, "name": self.seq_name, "segments": [base_entry], "patches": [patch_entry], "takes": []},
+        )
+
+        tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "prompt": "Noir",
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 56,
+                    "prompt": "Clip 1",
+                    "seed": 1,
+                    "cut": False,
+                    "first": "",
+                    "last": "",
+                    "patches": [
+                        {
+                            "id": "p_lock",
+                            "kind": "ai_chunk",
+                            "in_frame": 30,
+                            "out_frame": 56,
+                            "exit_mode": "keep_ending",
+                            "audio_mode": "keep_original",
+                            "ref_mode": "video_ref",
+                            "prompt": "Teal light.",
+                            "fade_in": 0,
+                            "fade_out": 0,
+                            "bypass": False,
+                        }
+                    ],
+                },
+                {"id": "b2", "frames": 56, "prompt": "Clip 2", "seed": 2, "cut": True, "first": "", "last": ""},
+            ],
+        }
+
+        class _TrackedLock:
+            def __init__(self):
+                self._lock = threading.RLock()
+                self.depth = 0
+                self.entries = 0
+
+            def __enter__(self):
+                self._lock.acquire()
+                self.depth += 1
+                self.entries += 1
+                return self
+
+            def __exit__(self, *exc):
+                self.depth -= 1
+                self._lock.release()
+                return False
+
+        tracked = _TrackedLock()
+        real_ensure = stacks.ensure_clip_stack
+        lock_depths_seen = []
+
+        def spy_ensure(*args, **kwargs):
+            lock_depths_seen.append(tracked.depth)
+            return real_ensure(*args, **kwargs)
+
+        async def fake_gen(system, user, images=(), **kwargs):
+            return json.dumps({"prompt": "Smooth teal bridge.", "note": "Locked cleanly."})
+
+        with mock.patch.object(nodes, "SEQUENCE_LOCK", tracked), \
+             mock.patch.object(stacks, "ensure_clip_stack", side_effect=spy_ensure), \
+             mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+            res = asyncio.run(
+                story_writer.draft_bridge_prompt(tl, "b1", "b2", backend_ctx={"sequence": self.seq_name})
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(lock_depths_seen, [1], "stacks.ensure_clip_stack must run while holding nodes.SEQUENCE_LOCK")
+        self.assertEqual(tracked.depth, 0)
+
+    def test_routes_reject_traversal_and_non_string_sequence_and_corrupt_video_with_400(self):
+        tl = self._base_timeline_with_patch()
+        tl_bridge = {
+            "version": 1,
+            "prompt": "Noir",
+            "boxes": [
+                {"id": "b1", "frames": 56, "prompt": "Clip 1", "seed": 1, "cut": False, "first": "", "last": ""},
+                {"id": "b2", "frames": 56, "prompt": "Clip 2", "seed": 2, "cut": True, "first": "", "last": ""},
+            ],
+        }
+
+        async def run_security_and_error_checks():
+            llm_calls = []
+
+            async def fake_gen(system, user, images=(), **kwargs):
+                llm_calls.append(user)
+                return json.dumps({
+                    "prompt": "In @chunk, subtle rain.",
+                    "exit_mode": "keep_ending",
+                    "audio_mode": "keep_original",
+                    "loosen_ref": False,
+                    "note": "OK.",
+                })
+
+            with mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+                for bad_seq in ("../escape", "/etc/passwd", "..\\windows", 123, ["bad"]):
+                    c_resp = await routes.story_chunk_edit(
+                        _FakeRequest({
+                            "timeline": tl,
+                            "sequence": bad_seq,
+                            "box_id": "b1",
+                            "patch_id": "p1",
+                            "instruction": "Test traversal.",
+                        })
+                    )
+                    self.assertEqual(c_resp.status, 400, f"chunk-edit must reject sequence={bad_seq!r}")
+                    self.assertFalse(json.loads(c_resp.text)["ok"])
+
+                    b_resp = await routes.story_bridge_draft(
+                        _FakeRequest({
+                            "timeline": tl_bridge,
+                            "sequence": bad_seq,
+                            "before_box_id": "b1",
+                            "after_box_id": "b2",
+                        })
+                    )
+                    self.assertEqual(b_resp.status, 400, f"bridge-draft must reject sequence={bad_seq!r}")
+                    self.assertFalse(json.loads(b_resp.text)["ok"])
+
+                self.assertEqual(len(llm_calls), 0, "Invalid/traversal sequence must never reach the LLM")
+
+                # Direct Python calls also raise ValueError on invalid sequence
+                with self.assertRaises(ValueError):
+                    await story_writer.draft_chunk_edit(
+                        tl, "b1", "p1", instruction="Direct check.", backend_ctx={"sequence": "../escape"}
+                    )
+                with self.assertRaises(ValueError):
+                    await story_writer.draft_bridge_prompt(
+                        tl_bridge, "b1", "b2", backend_ctx={"sequence": "../escape"}
+                    )
+
+                # Valid non-existent sequence name still succeeds gracefully as text-only (HTTP 200)
+                ok_new_seq = await routes.story_chunk_edit(
+                    _FakeRequest({
+                        "timeline": tl,
+                        "sequence": "brand_new_seq",
+                        "box_id": "b1",
+                        "patch_id": "p1",
+                        "instruction": "Text-only draft for valid new sequence.",
+                    })
+                )
+                self.assertEqual(ok_new_seq.status, 200)
+                ok_data = json.loads(ok_new_seq.text)
+                self.assertTrue(ok_data["ok"])
+                self.assertEqual(ok_data["media_route"]["mode"], "none")
+
+            # Corrupt .mp4 file must return HTTP 400 (NOT unhandled 500 av.error.FFmpegError) on BOTH routes
+            corrupt_path = self.seq_dir / "seg_0001.mp4"
+            corrupt_path.write_bytes(b"not a valid mp4 container")
+            corrupt_entry = {
+                "index": 1,
+                "stem": "seg_0001",
+                "frames": 56,
+                "context_frames": 0,
+                "played": 56,
+                "created": "2026-04-01T10:00:00",
+                "video": {"file": "seg_0001.mp4", "fps": 24, "width": 16, "height": 16, "frames": 56},
+                "timeline": {"box": "b1"},
+            }
+            store.write_manifest(
+                str(self.seq_dir),
+                {"version": 1, "name": self.seq_name, "segments": [corrupt_entry], "takes": []},
+            )
+
+            corrupt_bridge = await routes.story_bridge_draft(
+                _FakeRequest({
+                    "timeline": tl_bridge,
+                    "sequence": self.seq_name,
+                    "before_box_id": "b1",
+                    "after_box_id": "b2",
+                })
+            )
+            self.assertEqual(corrupt_bridge.status, 400)
+            self.assertFalse(json.loads(corrupt_bridge.text)["ok"])
+
+            # Chunk edit with keyframes route exercises PyAV sample_chunk_keyframes on corrupt .mp4 -> HTTP 400
+            qwen3vl_snap = _snapshot_for_clip("qwen3vl_8b_bf16.safetensors")
+            corrupt_chunk = await routes.story_chunk_edit(
+                _FakeRequest({
+                    "timeline": tl,
+                    "sequence": self.seq_name,
+                    "box_id": "b1",
+                    "patch_id": "p1",
+                    "instruction": "Edit corrupt clip.",
+                    "snapshot": qwen3vl_snap,
+                    "timeline_id": "3",
+                    "chunk_media_mode": "keyframes",
+                })
+            )
+            self.assertEqual(corrupt_chunk.status, 400)
+            self.assertFalse(json.loads(corrupt_chunk.text)["ok"])
+
+        asyncio.run(run_security_and_error_checks())
+
+    def test_chunk_edit_video_slot_cap_and_bridge_ref_sanitization(self):
+        tl = self._base_timeline_with_patch()
+
+        # 1. loosen_ref=False: @chunk occupies <Video 1>, capping external @videoN slots to MAX_REF_VIDEOS - 1 == 2
+        async def fake_three_videos_keep_chunk(system, user, images=(), **kwargs):
+            return json.dumps({
+                "prompt": "In @chunk, blend motion from @video1, @video2, and @video3 cleanly.",
+                "exit_mode": "keep_ending",
+                "audio_mode": "keep_original",
+                "loosen_ref": False,
+                "note": "Blended references.",
+            })
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_three_videos_keep_chunk):
+            res_capped = asyncio.run(
+                story_writer.draft_chunk_edit(tl, "b1", "p1", instruction="Blend videos.", backend_ctx={})
+            )
+        self.assertIn("@chunk", res_capped["prompt"])
+        self.assertIn("@video1", res_capped["prompt"])
+        self.assertIn("@video2", res_capped["prompt"])
+        self.assertNotIn("@video3", res_capped["prompt"])
+        self.assertIn("@video3", res_capped["note"])
+
+        # 2. loosen_ref=True: all 3 external @videoN slots allowed
+        async def fake_three_videos_loosen(system, user, images=(), **kwargs):
+            return json.dumps({
+                "prompt": "Blend fresh motion from @video1, @video2, and @video3.",
+                "exit_mode": "keep_ending",
+                "audio_mode": "regenerate",
+                "loosen_ref": True,
+                "note": "Loosened.",
+            })
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_three_videos_loosen):
+            res_full = asyncio.run(
+                story_writer.draft_chunk_edit(tl, "b1", "p1", instruction="Fresh blend.", backend_ctx={})
+            )
+        self.assertIn("@video1", res_full["prompt"])
+        self.assertIn("@video2", res_full["prompt"])
+        self.assertIn("@video3", res_full["prompt"])
+
+        # 3. draft_bridge_prompt omits @imageN/@audioN refs from Cast block and strips hallucinated @image1/@chunk
+        tl_bridge = copy.deepcopy(tl)
+        tl_bridge["boxes"].append(
+            {"id": "b2", "frames": 56, "prompt": "Elena enters doorway.", "seed": 2, "cut": True, "first": "", "last": "", "beat": "Enters."}
+        )
+        seen_bridge_users = []
+
+        async def fake_bridge_hallucinated_refs(system, user, images=(), **kwargs):
+            seen_bridge_users.append(user)
+            return json.dumps({
+                "prompt": "Elena (@image1) glides from @chunk under the awning into the doorway with @audio1 rain.",
+                "note": "Smooth glide.",
+            })
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_bridge_hallucinated_refs):
+            bres = asyncio.run(story_writer.draft_bridge_prompt(tl_bridge, "b1", "b2", backend_ctx={}))
+        self.assertNotIn("refs: @image1", seen_bridge_users[0])
+        self.assertIn("charcoal trench coat", seen_bridge_users[0])
+        self.assertNotIn("@image1", bres["prompt"])
+        self.assertNotIn("@audio1", bres["prompt"])
+        self.assertNotIn("@chunk", bres["prompt"])
+        self.assertEqual(bres["note"], "Smooth glide.")
+
 
 if __name__ == "__main__":
     unittest.main()
