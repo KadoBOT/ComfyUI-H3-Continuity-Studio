@@ -1,0 +1,1011 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buttonNamed, findAll, installDom } from './fake_dom.mjs';
+import * as model from '../../web/h3c_timeline_model.mjs';
+import { PatchInspector } from '../../web/h3c_patch_inspector.mjs';
+import { StillClient } from '../../web/h3c_stills.mjs';
+
+function setupStudioDom() {
+  installDom();
+  const body = document.createElement('body');
+  const docEl = document.createElement('html');
+  document.body = body;
+  document.documentElement = docEl;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  Object.defineProperty(proto, 'isConnected', {
+    configurable: true,
+    get() {
+      let cur = this;
+      while (cur) {
+        if (cur === document.body || cur === document.head) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    },
+  });
+  Object.defineProperty(proto, 'nextSibling', {
+    configurable: true,
+    get() {
+      const list = this.parentNode?.childNodes;
+      if (!list) return null;
+      const i = list.indexOf(this);
+      return i >= 0 && i + 1 < list.length ? list[i + 1] : null;
+    },
+  });
+  proto.insertBefore ??= function insertBefore(node, ref) {
+    node.parentNode?.removeChild(node);
+    const idx = ref ? this.childNodes.indexOf(ref) : -1;
+    if (idx < 0) this.childNodes.push(node);
+    else this.childNodes.splice(idx, 0, node);
+    node.parentNode = this;
+    return node;
+  };
+  proto.getBoundingClientRect ??= () => ({ left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100 });
+  proto.getClientRects ??= () => [proto.getBoundingClientRect()];
+  proto.setCustomValidity ??= () => {};
+  proto.checkValidity ??= () => true;
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
+  proto.focus ??= function focus() { document.activeElement = this; };
+  proto.blur ??= function blur() { if (document.activeElement === this) document.activeElement = null; };
+  proto.matches ??= function matches(selector) {
+    const tag = this.tagName?.toLowerCase() ?? '';
+    return selector.split(',').some((raw) => {
+      const s = raw.trim();
+      if (!s) return false;
+      if (s === tag) return true;
+      if (s.startsWith('.') && this.classList?.contains(s.slice(1))) return true;
+      return false;
+    });
+  };
+  proto.closest ??= function closest(selector) {
+    for (let cur = this; cur; cur = cur.parentNode) {
+      if (cur.matches?.(selector)) return cur;
+    }
+    return null;
+  };
+  proto.querySelector ??= function querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  };
+  proto.querySelectorAll ??= function querySelectorAll(selector) {
+    const matchOne = (node, s) => {
+      if (s === 'video:not(.h3cx-live)') return node.tagName === 'VIDEO' && !node.classList?.contains('h3cx-live');
+      if (s.startsWith('.')) return Boolean(node.classList?.contains(s.slice(1)));
+      if (s.startsWith('[') && s.endsWith(']')) {
+        const inner = s.slice(1, -1);
+        const eq = inner.indexOf('=');
+        if (eq < 0) return node.getAttribute?.(inner) != null;
+        const k = inner.slice(0, eq).trim();
+        const v = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+        return node.getAttribute?.(k) === v;
+      }
+      return node.tagName?.toLowerCase() === s.toLowerCase();
+    };
+    const parts = selector.split(',').map((p) => p.trim()).filter(Boolean);
+    return findAll(this, (node) => node !== this && parts.some((p) => matchOne(node, p)));
+  };
+  proto.pause ??= function pause() { this.paused = true; };
+  proto.play ??= function play() { this.paused = false; return Promise.resolve(); };
+  proto.load ??= () => {};
+  proto.showModal ??= function showModal() { this.open = true; };
+  proto.close ??= function close() { this.open = false; };
+  proto.scrollIntoView ??= () => {};
+  proto.setPointerCapture ??= () => {};
+  proto.releasePointerCapture ??= () => {};
+  const downloads = [];
+  proto.click = function click() {
+    if (this.tagName === 'A' && (this.download || this.getAttribute('download') != null)) {
+      downloads.push({ href: this.href || this.getAttribute('href'), download: this.download || this.getAttribute('download') });
+    }
+    if (!this.disabled) {
+      this.dispatchEvent({ type: 'click', target: this, bubbles: true, button: 0, preventDefault() {}, stopPropagation() {} });
+    }
+  };
+  const patchStyle = (node) => {
+    node.style.setProperty = function setProperty(k, v) { this[k] = v; };
+    node.style.removeProperty = function removeProperty(k) { delete this[k]; };
+    return node;
+  };
+  patchStyle(body);
+  patchStyle(docEl);
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = patchStyle(origCreate(tag));
+    if (String(tag).toLowerCase() === 'video') {
+      node.paused = true;
+      node.currentTime = 0;
+      node.duration = 10;
+      node.readyState = 2;
+      node.playbackRate = 1;
+    }
+    return node;
+  };
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window = globalThis;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  globalThis.innerWidth = 1440;
+  globalThis.innerHeight = 900;
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.localStorage = { getItem: () => null, setItem() {} };
+  globalThis.CustomEvent ??= class CustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+      this.detail = init.detail;
+    }
+    preventDefault() {}
+    stopPropagation() {}
+  };
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '', paddingLeft: '0px', paddingRight: '0px' });
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  return { downloads };
+}
+
+const byClass = (root, name) => findAll(root, (node) => node.classList?.contains(name));
+const byAria = (root, label) => findAll(root, (node) => node.getAttribute?.('aria-label') === label)[0];
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function makeHarness(doc, {
+  status = null,
+  chunkEditImpl = null,
+  takesImpl = null,
+  extractFrameImpl = undefined,
+  stillControlsImpl = undefined,
+  generateStillImpl = undefined,
+  importGuideImpl = undefined,
+  hasVideo = true,
+} = {}) {
+  const { downloads } = setupStudioDom();
+  const [{ Studio }, { TimelineEditor }] = await Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+  ]);
+
+  const calls = {
+    queued: [],
+    chunkEdit: [],
+    takes: [],
+    extractFrame: [],
+    stillControls: 0,
+    generateStill: [],
+    importGuide: [],
+    writes: 0,
+    changed: 0,
+    downloads,
+  };
+
+  const storyClient = {
+    getTemplates: async () => ({ ok: true, templates: [] }),
+    loadSettings: async () => ({
+      ok: true,
+      active_backend: 'comfy_node',
+      settings: { preferred_backend: 'comfy_node', chunk_media_mode: 'auto' },
+      hosts: [],
+      has_key: false,
+      chunk_media_route: { mode: 'video', reason: 'Qwen 3.5 native video' },
+    }),
+    saveSettings: async (payload) => ({ ok: true, active_backend: 'comfy_node', settings: payload }),
+    chunkEdit: async (payload) => {
+      calls.chunkEdit.push(payload);
+      if (chunkEditImpl) return chunkEditImpl(payload);
+      return {
+        ok: true,
+        prompt: 'Loud rain patter against the kitchen window.',
+        exit_mode: 'keep_ending',
+        audio_mode: 'regenerate',
+        loosen_ref: true,
+        note: 'Drafted audio-only ambience.',
+      };
+    },
+  };
+
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; calls.writes += 1; },
+    context: () => 39,
+    connected: () => ({ images: [{ name: 'image1', kind: 'image', title: 'Hero' }], audios: [{ name: 'audio1', kind: 'audio', title: 'SFX' }], videos: [], video_audios: [] }),
+    viewUrl: (file) => `/view?filename=${encodeURIComponent(file.filename)}&subfolder=${encodeURIComponent(file.subfolder ?? '')}&type=${encodeURIComponent(file.type ?? 'output')}`,
+    changed() { calls.changed += 1; },
+    undoStep() {},
+    refresh() {},
+    sequenceName: () => 'm2-seq',
+    hasVideo: () => hasVideo,
+    history: { canUndo: false, canRedo: false, entries: [], index: 0, endGroup() {} },
+    watch: () => ({ running: false, preview: null }),
+    runningBox: () => null,
+    title: () => 'M2 Sequence',
+    titleOf: (id) => id,
+    savedBar: document.createElement('span'),
+    storyClient,
+    story: () => null,
+    preflight: async () => ({ cancelled: false, receipt: null }),
+    queue: async (...args) => { calls.queued.push(args); },
+    takes: async (action, body) => {
+      calls.takes.push([action, body]);
+      if (takesImpl) return takesImpl(action, body);
+      return { ok: true, busy: false, box: { in_use: null, takes: [] }, bridge: null, patch: { in_use: null, takes: [] } };
+    },
+    ...(extractFrameImpl !== false ? {
+      extractPatchFrame: async (body) => {
+        calls.extractFrame.push(body);
+        if (typeof extractFrameImpl === 'function') return extractFrameImpl(body);
+        return {
+          ok: true,
+          file: { filename: `import_frame_${body.frame}.png`, subfolder: 'h3_previews', type: 'output' },
+          frame: body.frame,
+          width: 960,
+          height: 544,
+        };
+      },
+    } : {}),
+    ...(stillControlsImpl !== undefined ? {
+      stillControls: async () => {
+        calls.stillControls += 1;
+        return typeof stillControlsImpl === 'function' ? stillControlsImpl() : stillControlsImpl;
+      },
+    } : {}),
+    ...(generateStillImpl !== undefined ? {
+      generateStill: async (req) => {
+        calls.generateStill.push(req);
+        return generateStillImpl(req);
+      },
+    } : {}),
+    ...(importGuideImpl !== undefined ? {
+      importGuide: async (file) => {
+        calls.importGuide.push(file);
+        return importGuideImpl(file);
+      },
+    } : {}),
+  };
+
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  if (status) editor.setStatus(status);
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+  studio.refresh();
+  return { studio, editor, host, calls };
+}
+
+test('model round-trips audio_patch and keyframe_chunk with helpers, clamping, guide_image alias, active_take stripping, and cross-kind non-overlap', () => {
+  const s = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{ id: 'b1', frames: 124, prompt: 'Kitchen.', seed: 1, cut: true, first: '', last: '' }],
+  }));
+
+  // 1. Round-trip duck + keyframe_chunk (from task brief)
+  const audioId = model.addPatch(s, 0, {
+    kind: 'audio_patch',
+    in_frame: 10,
+    out_frame: 30,
+    audio_mode: 'duck',
+    gain_db: -12,
+    active_take: 'SHOULD_STRIP',
+  });
+  const kfId = model.addPatch(s, 0, {
+    kind: 'keyframe_chunk',
+    in_frame: 39,
+    out_frame: 85,
+    guide_frame: 60,
+    keyframe_image: { filename: 'import_abc.png', subfolder: 'h3_previews', type: 'output' },
+    active_take: 'SHOULD_STRIP_KF',
+  });
+
+  const round = model.parseState(model.serialize(s));
+  const pAudio = round.boxes[0].patches.find((p) => p.id === audioId);
+  const pKf = round.boxes[0].patches.find((p) => p.id === kfId);
+  assert.ok(round.requires.includes('clip-edits-1'));
+  assert.equal(pAudio.gain_db, -12);
+  assert.equal('active_take' in pAudio, false);
+  assert.equal('active_take' in pKf, false);
+  assert.equal(model.isCpuAudioPatch(pAudio), true);
+  assert.equal(model.isAiPatch(pAudio), false);
+  assert.equal(pKf.guide_frame, 60);
+  assert.equal(pKf.keyframe_image.filename, 'import_abc.png');
+  assert.equal(model.isCpuAudioPatch(pKf), false);
+  assert.equal(model.isAiPatch(pKf), true);
+  assert.deepEqual(model.audioTickRange(39, 10, 25), { inTick: 81, outTick: 107 });
+  assert.deepEqual(model.audioTickRange(0, 39, 85), { inTick: 65, outTick: 142 });
+  assert.deepEqual(model.audioTickRange(39, 118, 119, 263), { inTick: 261, outTick: 263 });
+
+  // 2. isCpuAudioPatch / isAiPatch across all patch kinds & audio modes
+  assert.equal(model.isCpuAudioPatch({ kind: 'audio_patch', audio_mode: 'mute' }), true);
+  assert.equal(model.isAiPatch({ kind: 'audio_patch', audio_mode: 'mute' }), false);
+  assert.equal(model.isCpuAudioPatch({ kind: 'audio_patch', audio_mode: 'ai_audio_only' }), false);
+  assert.equal(model.isAiPatch({ kind: 'audio_patch', audio_mode: 'ai_audio_only' }), true);
+  assert.equal(model.isAiPatch({ kind: 'ai_chunk' }), true);
+  assert.equal(model.isAiPatch({ kind: 'take', source_take: 'T1' }), false);
+  assert.equal(model.isCpuAudioPatch(null), false);
+  assert.equal(model.isAiPatch(null), false);
+
+  // 3. gain_db default (-12 for duck) & clamp [-60, 12], null for mute/ai_audio_only
+  const sClamp = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{ id: 'b1', frames: 124, prompt: 'Test.', seed: 1, cut: true }],
+  }));
+  const duckDefId = model.addPatch(sClamp, 0, { kind: 'audio_patch', in_frame: 0, out_frame: 10, audio_mode: 'duck' });
+  const duckLowId = model.addPatch(sClamp, 0, { kind: 'audio_patch', in_frame: 10, out_frame: 20, audio_mode: 'duck', gain_db: -99 });
+  const duckHighId = model.addPatch(sClamp, 0, { kind: 'audio_patch', in_frame: 20, out_frame: 30, audio_mode: 'duck', gain_db: 25 });
+  const muteId = model.addPatch(sClamp, 0, { kind: 'audio_patch', in_frame: 30, out_frame: 40, audio_mode: 'mute', gain_db: -6 });
+  assert.equal(sClamp.boxes[0].patches.find((p) => p.id === duckDefId).gain_db, -12);
+  assert.equal(sClamp.boxes[0].patches.find((p) => p.id === duckLowId).gain_db, -60);
+  assert.equal(sClamp.boxes[0].patches.find((p) => p.id === duckHighId).gain_db, 12);
+  assert.equal(sClamp.boxes[0].patches.find((p) => p.id === muteId).gain_db, null);
+
+  // 4. guide_frame default (in_frame) & clamp [in_frame, out_frame - 1], guide_image alias normalization
+  const kfDefId = model.addPatch(sClamp, 0, { kind: 'keyframe_chunk', in_frame: 40, out_frame: 60 });
+  const kfClampLow = model.addPatch(sClamp, 0, {
+    kind: 'keyframe_chunk',
+    in_frame: 60,
+    out_frame: 80,
+    guide_frame: 10,
+    guide_image: { filename: 'alias_low.png', subfolder: 'h3_previews', type: 'output' },
+  });
+  const kfClampHigh = model.addPatch(sClamp, 0, {
+    kind: 'keyframe_chunk',
+    in_frame: 80,
+    out_frame: 100,
+    guide_frame: 100,
+  });
+  const pDef = sClamp.boxes[0].patches.find((p) => p.id === kfDefId);
+  const pLow = sClamp.boxes[0].patches.find((p) => p.id === kfClampLow);
+  const pHigh = sClamp.boxes[0].patches.find((p) => p.id === kfClampHigh);
+  assert.equal(pDef.guide_frame, 40, 'keyframe_chunk defaults guide_frame to in_frame');
+  assert.equal(pLow.guide_frame, 60, 'guide_frame clamps up to in_frame');
+  assert.equal(pLow.keyframe_image.filename, 'alias_low.png', 'guide_image alias normalizes to keyframe_image');
+  assert.equal('guide_image' in pLow, false);
+  assert.equal(pHigh.guide_frame, 99, 'guide_frame clamps down to out_frame - 1');
+
+  // Switching keyframe_chunk -> audio_patch clears keyframe_image and guide_frame (matching Python patches.py)
+  const switched = model.updatePatch(sClamp, 0, kfClampLow, { kind: 'audio_patch', audio_mode: 'mute' });
+  assert.equal(switched.keyframe_image, null);
+  assert.equal(switched.guide_frame, undefined);
+
+  // 5. Cross-kind active non-overlap invariant matches Python patches.validate_non_overlapping
+  assert.throws(
+    () => model.addPatch(s, 0, { kind: 'audio_patch', in_frame: 45, out_frame: 70, audio_mode: 'mute' }),
+    /overlap/i,
+    'active audio_patch cannot overlap active keyframe_chunk',
+  );
+  // Bypassed audio_patch CAN overlap active keyframe_chunk, and un-bypassing auto-bypasses overlapping keyframe_chunk
+  const bypAudId = model.addPatch(s, 0, { kind: 'audio_patch', in_frame: 45, out_frame: 70, audio_mode: 'mute', bypass: true });
+  const toggleRes = model.togglePatchBypass(s, 0, bypAudId);
+  assert.equal(toggleRes.bypass, false);
+  assert.deepEqual(toggleRes.autoBypassed, [kfId]);
+  assert.equal(s.boxes[0].patches.find((p) => p.id === kfId).bypass, true);
+});
+
+test('PatchInspector renders Mode Switcher (hidden on take), M2.1 Mute/Duck (zero GPU, never stale), and Arm D ai_audio_only (40Hz ticks, AI Assist, Render Audio Patch, stale banner)', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b0', frames: 124, prompt: 'Opening.', seed: 1, cut: true },
+      {
+        id: 'b1',
+        frames: 119,
+        prompt: 'Continuing kitchen shot.',
+        seed: 2,
+        cut: false, // continuing clip -> context_frames = 39!
+        patches: [
+          { id: 'p_vis', kind: 'ai_chunk', in_frame: 0, out_frame: 10, prompt: 'Visual edit.', bypass: false },
+          { id: 'p_aud', kind: 'audio_patch', in_frame: 10, out_frame: 25, audio_mode: 'mute', bypass: false },
+          { id: 'p_take', kind: 'take', in_frame: 25, out_frame: 40, source_take: 'T0_OLD', bypass: false },
+        ],
+      },
+    ],
+  };
+
+  const { studio, editor, calls } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      message: 'All rendered.',
+      boxes: [
+        { id: 'b0', status: 'done', created: 'TB0', video: { file: { filename: 'seg_0001.mp4', v: 'TB0' }, frames: 124, fps: 24 } },
+        {
+          id: 'b1',
+          status: 'done',
+          created: 'T2_NEW',
+          video: { file: { filename: 'seg_0002.mp4', v: 'T2_NEW' }, frames: 119, fps: 24 },
+          patches: [
+            { id: 'p_aud', kind: 'audio_patch', status: 'stale', stale: true, created: 'PA1', base_take: 'T1_OLD', active_base_take: 'T2_NEW' },
+          ],
+        },
+      ],
+    },
+    takesImpl: async (action, body) => {
+      if (action === 'list' && body.patch === 'p_aud') {
+        return {
+          ok: true,
+          busy: false,
+          patch: { in_use: { created: 'PA1', seed: 12 }, takes: [] },
+        };
+      }
+      return { ok: true, busy: false, box: { in_use: null, takes: [] }, bridge: null };
+    },
+  });
+
+  // 1. Mode Switcher shown on ai_chunk with Visual (AI) | Audio Only | Keyframe Fix
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_vis' });
+  const root = studio.pages.patch;
+  const switcher = byClass(root, 'h3cp-mode-switcher')[0];
+  assert.ok(switcher && !switcher.hidden, 'Mode switcher must be visible for non-take patches');
+  const switcherLabels = findAll(switcher, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
+  assert.deepEqual(switcherLabels, ['Visual (AI)', 'Audio Only', 'Keyframe Fix']);
+  assert.equal(buttonNamed(switcher, 'Visual (AI)').getAttribute('aria-pressed'), 'true');
+
+  // Mode Switcher cycles Visual (AI) -> Audio Only -> Keyframe Fix -> Visual (AI) cleanly
+  buttonNamed(switcher, 'Audio Only').click();
+  assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').kind, 'audio_patch');
+  assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').audio_mode, 'mute');
+  assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').fade_out, 0);
+  assert.match(studio.inspectorTitle.textContent, /Audio patch/);
+  buttonNamed(switcher, 'Keyframe Fix').click();
+  assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').kind, 'keyframe_chunk');
+  assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').guide_frame, 0);
+  assert.match(studio.inspectorTitle.textContent, /Keyframe patch/);
+  buttonNamed(switcher, 'Visual (AI)').click();
+  assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').kind, 'ai_chunk');
+  assert.match(studio.inspectorTitle.textContent, /Chunk patch/);
+
+  // Mode Switcher hidden for kind: "take"
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_take' });
+  assert.equal(switcher.hidden, true, 'Mode switcher must be hidden on take patches');
+
+  // 2. M2.1 audio_patch 'mute': instant, zero GPU button, hides Exit Mode & AI Assist, never renders stale banner
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_aud' });
+  assert.equal(switcher.hidden, false);
+  assert.equal(buttonNamed(switcher, 'Audio Only').getAttribute('aria-pressed'), 'true');
+  assert.match(root.textContent, /Silenced · 20ms cosine ramp · instant/);
+  assert.equal(byClass(root, 'h3cp-render-btn')[0].hidden, true, 'CPU mute must hide GPU render button');
+  assert.equal(byClass(root, 'h3cp-stale-banner')[0].hidden, true, 'CPU mute must NEVER render stale banner');
+  assert.equal(byClass(root, 'h3cp-ai-assist')[0].hidden, true, 'CPU mute must hide AI Assist');
+  assert.equal(studio.patchInspector.exitFieldEl.hidden, true, 'CPU mute must hide Exit Mode');
+  assert.equal(calls.queued.length, 0);
+
+  // 3. Switch audio_mode -> 'duck': gain slider [-60..12] step 0.5, instant commit, zero GPU, never stale
+  const audioSel = byAria(root, 'Audio mode');
+  const writesBeforeDuck = calls.writes;
+  audioSel.value = 'duck';
+  audioSel.fire('change');
+  assert.ok(calls.writes > writesBeforeDuck, 'Switching to duck commits immediately');
+  assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_aud').gain_db, -12);
+  assert.equal(byClass(root, 'h3cp-render-btn')[0].hidden, true, 'CPU duck must hide GPU render button');
+  assert.equal(byClass(root, 'h3cp-stale-banner')[0].hidden, true, 'CPU duck must NEVER render stale banner');
+  assert.equal(byClass(root, 'h3cp-ai-assist')[0].hidden, true, 'CPU duck must hide AI Assist');
+  assert.equal(studio.patchInspector.exitFieldEl.hidden, true, 'CPU duck must hide Exit Mode');
+
+  const gainSlider = findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'range')[0];
+  const gainNumber = findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'number' && n.min === '-60' && n.max === '12')[0];
+  assert.ok(gainSlider, 'Duck mode must render range slider');
+  assert.ok(gainNumber, 'Duck mode must render numeric gain_db input');
+  assert.equal(gainSlider.min, '-60');
+  assert.equal(gainSlider.max, '12');
+  assert.equal(gainSlider.step, '0.5');
+  assert.equal(gainNumber.step, '0.5');
+
+  const writesBeforeSlide = calls.writes;
+  gainSlider.value = '-18.5';
+  gainSlider.fire('change');
+  assert.ok(calls.writes > writesBeforeSlide, 'Adjusting duck gain commits immediately');
+  assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_aud').gain_db, -18.5);
+  assert.equal(calls.queued.length, 0, 'Duck edits must NEVER queue GPU');
+
+  // 4. Switch audio_mode -> 'ai_audio_only': 40Hz ticks t81–t107, audio prompt + AI Assist, Takes 1..6, Seed, "Render Audio Patch", stale banner, Patch Takes
+  audioSel.value = 'ai_audio_only';
+  audioSel.fire('change');
+  await tick();
+
+  assert.match(root.textContent, /t81[–-]t107/, 'ai_audio_only must display 40Hz tick readout t81–t107 for ctx=39 [10, 25)');
+  assert.equal(studio.patchInspector.exitFieldEl.hidden, true, 'ai_audio_only hides visual Exit Mode');
+  assert.equal(studio.patchInspector.promptWrapEl.hidden, false, 'ai_audio_only shows audio prompt');
+  assert.equal(byClass(root, 'h3cp-ai-assist')[0].hidden, false, 'ai_audio_only shows AI Assist');
+  assert.equal(byClass(root, 'h3cp-stale-banner')[0].hidden, false, 'Stale ai_audio_only renders stale banner on base take mismatch');
+  assert.equal(studio.patchInspector.takesSlotEl.hidden, false, 'ai_audio_only shows Patch Takes');
+  const renderAudioBtn = buttonNamed(root, 'Render Audio Patch');
+  assert.equal(renderAudioBtn.hidden, false);
+
+  // AI Assist on ai_audio_only drafts audio prompt without corrupting audio_mode or queueing GPU
+  const aiInput = byAria(root, 'AI Assist instruction');
+  aiInput.value = 'Add rain patter on the window';
+  buttonNamed(root, 'Ask AI').click();
+  await tick();
+  assert.equal(calls.chunkEdit.length, 1);
+  assert.equal(calls.chunkEdit[0].audio_mode, 'regenerate', 'Backend chunk-edit receives valid visual audio_mode');
+  const pAudLive = editor.state.boxes[1].patches.find((p) => p.id === 'p_aud');
+  assert.equal(pAudLive.audio_mode, 'ai_audio_only', 'AI Assist must preserve ai_audio_only mode');
+  assert.equal(pAudLive.prompt, 'Loud rain patter against the kitchen window.');
+  assert.equal(calls.queued.length, 0, 'AI Assist must NEVER auto-queue GPU');
+
+  // Render Audio Patch with Takes=2 queues 2 patch renders via queueBatchTarget
+  const takesSel = byAria(root, 'Patch takes');
+  assert.deepEqual(takesSel.options.map((o) => o.value), ['1', '2', '3', '4', '5', '6']);
+  takesSel.value = '2';
+  takesSel.fire('change');
+  buttonNamed(root, 'Render Audio Patch').click();
+  await tick();
+  assert.equal(calls.queued.length, 2);
+  assert.equal(calls.queued[0][5], 'p_aud');
+  assert.equal(calls.queued[1][5], 'p_aud');
+});
+
+test('PatchInspector M2.2 Keyframe Fix: Guide Frame + Use Playhead, Download Frame, Fix Still Frame (with StillClient & disabled guard), Upload Retouched Still, Render Chunk gate, and async switch race safety', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      trim_in: 10,
+      trim_out: 110,
+      prompt: 'Kitchen scene.',
+      seed: 101,
+      cut: true,
+      patches: [
+        {
+          id: 'p_kf',
+          kind: 'keyframe_chunk',
+          in_frame: 39,
+          out_frame: 85,
+          guide_frame: 60,
+          exit_mode: 'keep_ending',
+          audio_mode: 'keep_original',
+          prompt: 'Keep lighting from @chunk; fix left hand.',
+          seed: 707,
+        },
+        {
+          id: 'p_other',
+          kind: 'keyframe_chunk',
+          in_frame: 85,
+          out_frame: 105,
+          guide_frame: 90,
+          exit_mode: 'keep_ending',
+          audio_mode: 'keep_original',
+          prompt: 'Other keyframe patch.',
+          seed: 708,
+        },
+      ],
+    }],
+  };
+
+  // Part A: When NO still generator is connected -> Fix Still Frame is disabled with clear hint
+  {
+    const { studio } = await makeHarness(doc, {
+      status: {
+        ok: true,
+        boxes: [{ id: 'b1', status: 'done', created: 'T1', video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 } }],
+      },
+      stillControlsImpl: null,
+    });
+    studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+    await tick();
+    const root = studio.pages.patch;
+    const fixBtn = buttonNamed(root, 'Fix Still Frame');
+    assert.equal(fixBtn.disabled, true, 'Fix Still Frame must be disabled when no still generator is connected');
+    assert.match(root.textContent + ' ' + fixBtn.title, /still|generator|image/i);
+
+    // Non-pixel v1 H3 recipe (adapter omitted) must ALSO disable Fix Still Frame with clear hint
+    const { studio: studioV1 } = await makeHarness(doc, {
+      status: {
+        ok: true,
+        boxes: [{ id: 'b1', status: 'done', created: 'T1', video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 } }],
+      },
+      stillControlsImpl: { instruction: '', seed: 1 },
+      generateStillImpl: async () => ({ state: 'queued' }),
+    });
+    studioV1.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+    await tick();
+    const fixBtnV1 = buttonNamed(studioV1.pages.patch, 'Fix Still Frame');
+    assert.equal(fixBtnV1.disabled, true, 'v1 non-pixel still recipe must disable Fix Still Frame');
+    assert.match(fixBtnV1.title, /pixel/i);
+  }
+
+  // Part B: Full M2.2 Keyframe Fix flow with StillClient (extract -> prepare -> /prompt -> result), Upload, Download, Clear, Render Chunk gate, and race safety
+  const serverCalls = [];
+  let stillClient;
+  let queuedPromptId = null;
+  let resultState = 'complete';
+  let resultFilename = 'import_fixed_60.png';
+
+  const { studio, editor, host, calls } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{ id: 'b1', status: 'done', created: 'T1', video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 } }],
+    },
+    stillControlsImpl: { adapter: 'pixels', label: 'MiniMax H3 Image' },
+    generateStillImpl: async (req) => {
+      const receipt = await stillClient.generate(req);
+      await stillClient.recover();
+      return editor.state.still_requests?.find((r) => r.prompt_id === receipt.prompt_id) ?? receipt;
+    },
+    importGuideImpl: async (file) => ({
+      filename: `import_uploaded_${file.name}`,
+      subfolder: 'h3_previews',
+      type: 'output',
+    }),
+  });
+
+  stillClient = new StillClient({
+    context: () => 'ctx1',
+    read: () => model.parseState(host.read()),
+    write: async (state) => {
+      host.write(model.serialize(state));
+      editor.load();
+      studio.refresh();
+    },
+    capture: async (request) => {
+      serverCalls.push(['/h3c/stills/prepare', request]);
+      queuedPromptId = `11111111-1111-4111-8111-${String(serverCalls.length).padStart(12, '0')}`;
+      return {
+        ok: true,
+        prompt_id: queuedPromptId,
+        prompt: { '5': { class_type: 'H3C_MiniMaxH3ImageStill', inputs: {} } },
+        outputs: ['h3c_still_output'],
+        provenance: { frame: request.target.frame, target: request.target, prompt: request.prompt },
+        request: { ...request, request_id: 'req-1', workflow: { ui: {} } },
+      };
+    },
+    request: async (url, body) => {
+      serverCalls.push([url, body]);
+      if (url === '/prompt') return { prompt_id: body.prompt_id };
+      if (url === '/h3c/stills/result') {
+        return {
+          ok: true,
+          state: resultState,
+          images: resultState === 'complete'
+            ? [{ file: { filename: resultFilename, subfolder: 'h3_previews', type: 'output' }, batch_index: 0 }]
+            : [],
+          provenance: body.provenance,
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+  await tick();
+  const root = studio.pages.patch;
+
+  // 1. Render Chunk is DISABLED while !patch.keyframe_image with clear hint
+  const renderBtn = buttonNamed(root, 'Render Chunk');
+  assert.equal(renderBtn.disabled, true, 'Render Chunk must be disabled while !patch.keyframe_image');
+  assert.match(renderBtn.title, /Generate or upload a guide still first/);
+  assert.match(root.textContent, /Generate or upload a guide still first/);
+  assert.match(root.textContent, /Guide Frame:\s*f60/);
+
+  // 2. Guide Frame input clamps to [39, 84] and "Use Playhead" respects clip trim_in=10
+  const guideInput = byAria(root, 'Guide frame');
+  assert.ok(guideInput);
+  guideInput.value = '999';
+  guideInput.fire('change');
+  assert.equal(editor.state.boxes[0].patches[0].guide_frame, 84, 'Guide frame clamps to out_frame - 1');
+  guideInput.value = '5';
+  guideInput.fire('change');
+  assert.equal(editor.state.boxes[0].patches[0].guide_frame, 39, 'Guide frame clamps to in_frame');
+
+  // Playhead at global frame 55 on clip with trim_in=10 -> clip-local frame 65!
+  editor.setPlayhead(55);
+  buttonNamed(root, 'Use Playhead').click();
+  assert.equal(editor.state.boxes[0].patches[0].guide_frame, 65, 'Use Playhead maps global 55 + trim_in 10 -> f65');
+  assert.match(root.textContent, /Guide Frame:\s*f65/);
+
+  // 3. Download Frame 65 calls /h3c/patches/extract-frame and triggers /view download
+  buttonNamed(root, 'Download Frame 65').click();
+  await tick();
+  assert.equal(calls.extractFrame.length, 1);
+  assert.deepEqual({ box: calls.extractFrame[0].box, frame: calls.extractFrame[0].frame }, { box: 'b1', frame: 65 });
+  assert.equal(calls.downloads.length, 1);
+  assert.match(calls.downloads[0].href, /\/view\?filename=import_frame_65\.png/);
+
+  // 4. Fix Still Frame extracts frame -> calls /h3c/stills/prepare with target.kind='patch_frame' -> /prompt -> /h3c/stills/result -> populates keyframe_image!
+  const stillPromptInput = byAria(root, 'Still fix prompt');
+  assert.ok(stillPromptInput, 'Keyframe Fix section must have a Still fix prompt input');
+  stillPromptInput.value = 'Fix left hand fingers in <Picture 1>.';
+  stillPromptInput.fire('input');
+  buttonNamed(root, 'Fix Still Frame').click();
+  await tick();
+  await tick();
+
+  assert.equal(calls.extractFrame.length, 2);
+  const prepCall = serverCalls.find(([url]) => url === '/h3c/stills/prepare');
+  assert.ok(prepCall, 'Fix Still Frame must call /h3c/stills/prepare');
+  assert.deepEqual(prepCall[1].target, {
+    kind: 'patch_frame',
+    patch: 'p_kf',
+    frame: 65,
+    source_file: { filename: 'import_frame_65.png', subfolder: 'h3_previews', type: 'output' },
+  });
+  assert.equal(prepCall[1].prompt, 'Fix left hand fingers in <Picture 1>.');
+  assert.ok(serverCalls.some(([url]) => url === '/prompt'), 'Fix Still Frame must submit /prompt');
+  assert.ok(serverCalls.some(([url]) => url === '/h3c/stills/result'), 'Fix Still Frame must collect /h3c/stills/result');
+
+  // keyframe_image is populated on p_kf, NOT leaked into box.previews, and FrameImages recovery ignores completed patch_frame!
+  assert.equal(editor.state.boxes[0].patches[0].keyframe_image.filename, 'import_fixed_60.png');
+  assert.equal(editor.state.boxes[0].previews, undefined, 'patch_frame still must NOT pollute box.previews');
+  editor.frameImages.renderRecovery();
+  assert.equal(editor.frameImages.recoveryEl.childNodes.length, 0, 'Completed patch_frame receipt must not show as unassigned candidate in FrameImages');
+
+  // Thumbnail preview appears and Render Chunk becomes ENABLED!
+  const thumbImg = findAll(root, (n) => n.tagName === 'IMG')[0];
+  assert.ok(thumbImg, 'Thumbnail preview must render once keyframe_image is set');
+  assert.match(thumbImg.src, /\/view\?filename=import_fixed_60\.png/);
+  assert.equal(buttonNamed(root, 'Render Chunk').disabled, false, 'Render Chunk enables once keyframe_image is populated');
+
+  // Clicking Render Chunk queues keyframe_chunk render via queueBatchTarget
+  buttonNamed(root, 'Render Chunk').click();
+  await tick();
+  assert.equal(calls.queued.length, 1);
+  assert.equal(calls.queued[0][5], 'p_kf');
+
+  // 5. Clear button clears keyframe_image and re-disables Render Chunk
+  buttonNamed(root, 'Clear').click();
+  assert.equal(editor.state.boxes[0].patches[0].keyframe_image, null);
+  assert.equal(buttonNamed(root, 'Render Chunk').disabled, true);
+
+  // 6. Upload Retouched Still posts image to /h3c/stills/import (via host.importGuide) and populates keyframe_image
+  const fileInput = findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'file')[0];
+  assert.ok(fileInput, 'Upload Retouched Still file input must exist');
+  fileInput.files = [{ name: 'retouched_hand.png', type: 'image/png' }];
+  fileInput.fire('change');
+  await tick();
+  assert.equal(calls.importGuide.length, 1);
+  assert.equal(editor.state.boxes[0].patches[0].keyframe_image.filename, 'import_uploaded_retouched_hand.png');
+  assert.equal(buttonNamed(root, 'Render Chunk').disabled, false);
+
+  // 7. Async race safety: switch from p_kf to p_other while Fix Still Frame is in flight -> updates ONLY p_kf!
+  let releaseExtract;
+  const origExtract = host.extractPatchFrame;
+  host.extractPatchFrame = async (body) => new Promise((resolve) => {
+    releaseExtract = () => resolve({
+      ok: true,
+      file: { filename: `import_race_${body.frame}.png`, subfolder: 'h3_previews', type: 'output' },
+      frame: body.frame,
+      width: 960,
+      height: 544,
+    });
+  });
+  resultFilename = 'import_race_result.png';
+  const inflight = studio.patchInspector.fixStillFrame();
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_other' });
+  releaseExtract();
+  await inflight;
+  await tick();
+  host.extractPatchFrame = origExtract;
+
+  const liveKf = editor.state.boxes[0].patches.find((p) => p.id === 'p_kf');
+  const liveOther = editor.state.boxes[0].patches.find((p) => p.id === 'p_other');
+  assert.equal(liveKf.keyframe_image.filename, 'import_race_result.png', 'Originating p_kf receives the completed still');
+  assert.equal(liveOther.keyframe_image, null, 'Switched-to p_other must NOT be overwritten by in-flight still');
+
+  // 8. Async race safety on Upload Retouched Still: switch from p_kf to p_other mid-upload -> updates ONLY p_kf!
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+  let releaseUpload;
+  host.importGuide = async (file) => new Promise((resolve) => {
+    releaseUpload = () => resolve({ filename: `import_race_upload_${file.name}`, subfolder: 'h3_previews', type: 'output' });
+  });
+  const uploadInflight = studio.patchInspector.uploadRetouchedStill({ name: 'late.png', type: 'image/png' });
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_other' });
+  releaseUpload();
+  await uploadInflight;
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').keyframe_image.filename, 'import_race_upload_late.png');
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_other').keyframe_image, null);
+});
+
+test('Upload Retouched Still falls back to fetch POST /h3c/stills/import multipart/form-data when host.importGuide is absent', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      prompt: 'Desk.',
+      seed: 1,
+      cut: true,
+      patches: [{
+        id: 'p_kf',
+        kind: 'keyframe_chunk',
+        in_frame: 20,
+        out_frame: 60,
+        guide_frame: 40,
+        prompt: 'Fix mug.',
+      }],
+    }],
+  };
+
+  const fetchCalls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url, init });
+    return {
+      ok: true,
+      json: async () => ({ ok: true, file: { filename: 'import_via_fetch.png', subfolder: 'h3_previews', type: 'output' } }),
+    };
+  };
+  try {
+    const { studio, editor } = await makeHarness(doc, {
+      status: { ok: true, boxes: [{ id: 'b1', status: 'done', created: 'T1', video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 } }] },
+    });
+    studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+    const fileInput = findAll(studio.pages.patch, (n) => n.tagName === 'INPUT' && n.type === 'file')[0];
+    assert.ok(fileInput);
+    const fakeBlob = new Blob(['png-bytes'], { type: 'image/png' });
+    fileInput.files = [fakeBlob];
+    fileInput.fire('change');
+    await tick();
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].url, '/h3c/stills/import');
+    assert.equal(fetchCalls[0].init.method, 'POST');
+    assert.ok(fetchCalls[0].init.body instanceof FormData);
+    assert.ok(fetchCalls[0].init.body.get('image'));
+    assert.equal(editor.state.boxes[0].patches[0].keyframe_image.filename, 'import_via_fetch.png');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Quick-create Audio Patch & Fix Still Frame triggers alongside Edit Chunk with AI respect disabled states and create patches with zero GPU queue', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 124, prompt: 'Rendered clip.', seed: 1, cut: true },
+      { id: 'b2', frames: 68, prompt: 'Unrendered clip.', seed: 2, cut: true },
+    ],
+  };
+
+  const { studio, editor, calls } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'b1', status: 'done', created: 'T1', video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 } },
+        { id: 'b2', status: 'next' },
+      ],
+    },
+  });
+
+  const audioQuickBtn = buttonNamed(studio.transport.root, 'Audio Patch');
+  const kfQuickBtn = buttonNamed(studio.transport.root, 'Fix Still Frame');
+  assert.ok(audioQuickBtn, 'StageTransport must expose Audio Patch quick-create trigger');
+  assert.ok(kfQuickBtn, 'StageTransport must expose Fix Still Frame quick-create trigger');
+
+  // 1. Disabled when no active [In, Out] range
+  assert.equal(audioQuickBtn.disabled, true, 'Audio Patch disabled without active [In, Out] range');
+  assert.equal(kfQuickBtn.disabled, true, 'Fix Still Frame disabled without active [In, Out] range');
+
+  // 2. Disabled on unrendered clip b2 ([130, 170))
+  editor.setRange(130, 170);
+  studio.syncTransport();
+  assert.equal(audioQuickBtn.disabled, true, 'Audio Patch disabled on unrendered clip');
+  assert.equal(kfQuickBtn.disabled, true, 'Fix Still Frame disabled on unrendered clip');
+
+  // 3. Disabled on cross-cut seam ([110, 140))
+  editor.setRange(110, 140);
+  studio.syncTransport();
+  assert.equal(audioQuickBtn.disabled, true, 'Audio Patch disabled across seam');
+  assert.equal(kfQuickBtn.disabled, true, 'Fix Still Frame disabled across seam');
+
+  // 4. Enabled on rendered clip b1 ([20, 50)) -> Audio Patch creates audio_patch and opens PatchInspector with zero GPU
+  editor.setRange(20, 50);
+  studio.syncTransport();
+  assert.equal(audioQuickBtn.disabled, false);
+  assert.equal(kfQuickBtn.disabled, false);
+
+  audioQuickBtn.click();
+  assert.equal(calls.queued.length, 0);
+  const pAud = editor.state.boxes[0].patches.find((p) => p.kind === 'audio_patch');
+  assert.ok(pAud, 'Clicking Audio Patch creates an audio_patch');
+  assert.equal(pAud.in_frame, 20);
+  assert.equal(pAud.out_frame, 50);
+  assert.equal(studio.inspectorTarget.kind, 'patch');
+  assert.equal(studio.inspectorTarget.patchId, pAud.id);
+
+  // 5. Fix Still Frame on [60, 100) with playhead at 77 creates keyframe_chunk with guide_frame=77, zero GPU
+  editor.setRange(60, 100);
+  editor.setPlayhead(77);
+  studio.syncTransport();
+  kfQuickBtn.click();
+  assert.equal(calls.queued.length, 0);
+  const pKf = editor.state.boxes[0].patches.find((p) => p.kind === 'keyframe_chunk');
+  assert.ok(pKf, 'Clicking Fix Still Frame creates a keyframe_chunk');
+  assert.equal(pKf.in_frame, 60);
+  assert.equal(pKf.out_frame, 100);
+  assert.equal(pKf.guide_frame, 77);
+  assert.equal(studio.inspectorTarget.kind, 'patch');
+  assert.equal(studio.inspectorTarget.patchId, pKf.id);
+});
+
+test('stackEl renders Mute, Duck (-12 dB / decimals / +dB), AI Audio, and Keyframe f{k} badges, suppresses stale on CPU audio, shows stale on AI audio & keyframe, and aligns Flatten label', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      prompt: 'Kitchen.',
+      seed: 1,
+      cut: true,
+      patches: [
+        { id: 'p_mute', kind: 'audio_patch', in_frame: 0, out_frame: 15, audio_mode: 'mute', bypass: false },
+        { id: 'p_duck', kind: 'audio_patch', in_frame: 15, out_frame: 30, audio_mode: 'duck', gain_db: -12, bypass: false },
+        { id: 'p_duck_dec', kind: 'audio_patch', in_frame: 30, out_frame: 40, audio_mode: 'duck', gain_db: -6.5, bypass: false },
+        { id: 'p_ai_aud', kind: 'audio_patch', in_frame: 40, out_frame: 60, audio_mode: 'ai_audio_only', prompt: 'Rain.', bypass: false },
+        { id: 'p_kf', kind: 'keyframe_chunk', in_frame: 60, out_frame: 100, guide_frame: 75, prompt: 'Fix hand.', bypass: false },
+      ],
+    }],
+  };
+
+  const { editor } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{
+        id: 'b1',
+        status: 'done',
+        created: 'T2_CURRENT',
+        video: { file: { filename: 'seg_0001.mp4', v: 'T2_CURRENT' }, frames: 124, fps: 24 },
+        patches: [
+          { id: 'p_mute', kind: 'audio_patch', status: 'stale', stale: true, base_take: 'T1_OLD', active_base_take: 'T2_CURRENT' },
+          { id: 'p_duck', kind: 'audio_patch', status: 'stale', stale: true, base_take: 'T1_OLD', active_base_take: 'T2_CURRENT' },
+          { id: 'p_ai_aud', kind: 'audio_patch', status: 'stale', stale: true, created: 'PA_OLD', base_take: 'T1_OLD', active_base_take: 'T2_CURRENT' },
+          { id: 'p_kf', kind: 'keyframe_chunk', status: 'stale', stale: true, created: 'PKF_OLD', base_take: 'T1_OLD', active_base_take: 'T2_CURRENT' },
+        ],
+      }],
+    },
+  });
+
+  const rows = byClass(editor.stackEl, 'h3ct-stack-row');
+  const rowOf = (id) => rows.find((r) => r.dataset.patch === id);
+  const badgeOf = (id) => byClass(rowOf(id), 'h3ct-patch-badge')[0]?.textContent;
+
+  assert.equal(badgeOf('p_mute'), 'Mute');
+  assert.equal(badgeOf('p_duck'), 'Duck -12 dB');
+  assert.equal(badgeOf('p_duck_dec'), 'Duck -6.5 dB');
+  assert.equal(badgeOf('p_ai_aud'), 'AI Audio');
+  assert.equal(badgeOf('p_kf'), 'Keyframe f75');
+
+  // Stale warnings suppressed on CPU mute & duck, shown on stale ai_audio_only & keyframe_chunk
+  assert.equal(byClass(rowOf('p_mute'), 'h3ct-stale-badge').length, 0, 'CPU mute must suppress stale warning in stackEl');
+  assert.equal(byClass(rowOf('p_duck'), 'h3ct-stale-badge').length, 0, 'CPU duck must suppress stale warning in stackEl');
+  assert.equal(byClass(rowOf('p_ai_aud'), 'h3ct-stale-badge').length, 1, 'Stale ai_audio_only must show stale warning in stackEl');
+  assert.equal(byClass(rowOf('p_kf'), 'h3ct-stale-badge').length, 1, 'Stale keyframe_chunk must show stale warning in stackEl');
+
+  // Flatten label with active CPU mute/duck -> "Flatten & Encode Latents (GPU)"
+  assert.ok(buttonNamed(editor.stackEl, 'Flatten & Encode Latents (GPU)'));
+
+  // Positive gain decimal formatting (+3.5 dB)
+  editor.updatePatch('b1', 'p_duck_dec', { gain_db: 3.5 });
+  assert.equal(byClass(byClass(editor.stackEl, 'h3ct-stack-row').find((r) => r.dataset.patch === 'p_duck_dec'), 'h3ct-patch-badge')[0].textContent, 'Duck +3.5 dB');
+
+  // Single unfaded non-stale keyframe_chunk -> "Instant Flatten" (matches Python check_flatten_eligibility)
+  editor.state.boxes[0].patches = [{
+    id: 'p_kf_only',
+    kind: 'keyframe_chunk',
+    in_frame: 39,
+    out_frame: 85,
+    guide_frame: 60,
+    fade_in: 0,
+    fade_out: 0,
+    prompt: 'Fix hand.',
+    bypass: false,
+  }];
+  editor.setStatus({
+    ok: true,
+    boxes: [{
+      id: 'b1',
+      status: 'done',
+      created: 'T2_CURRENT',
+      video: { file: { filename: 'seg_0001.mp4', v: 'T2_CURRENT' }, frames: 124, fps: 24 },
+      patches: [{ id: 'p_kf_only', kind: 'keyframe_chunk', status: 'done', stale: false, created: 'PK1', base_take: 'T2_CURRENT' }],
+    }],
+  });
+  editor.renderTrack();
+  assert.ok(buttonNamed(editor.stackEl, 'Instant Flatten'), 'Single full-clip unfaded keyframe_chunk must show Instant Flatten');
+});

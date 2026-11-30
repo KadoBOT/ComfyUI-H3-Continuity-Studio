@@ -5,14 +5,14 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=a00385fdb2ee';
+import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=fae54499b87e';
 import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
 
 import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';
 import {historyShortcut} from './h3c_history.mjs?v=51379ac92fc6';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {StageTransport} from './h3c_transport.mjs?v=2252317f86f4';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=668facf663a8';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=8f647983b54c';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -609,6 +609,24 @@ export class Studio {
     this.badge = el('span', 'h3cx-badge');
     stage.append(this.screen, this.badge);
     this.transport = new StageTransport({ fps: FPS });
+    this.transport.registerAction({
+      id: 'audio-patch',
+      label: 'Audio Patch',
+      title: 'Create an audio-only patch (Mute, Duck, or AI Audio) on the marked [In, Out] range (requires a rendered clip)',
+      className: 'h3c-tr-audio-patch',
+      event: 'h3c-create-audio-patch',
+      onClick: (detail) => this.createAudioPatchFromRange(detail),
+      isEnabled: (snap) => this._canQuickCreateRangePatch(snap),
+    });
+    this.transport.registerAction({
+      id: 'fix-still-frame',
+      label: 'Fix Still Frame',
+      title: 'Create a Keyframe Fix patch anchored at the playhead inside the marked [In, Out] range (requires a rendered clip)',
+      className: 'h3c-tr-fix-still-frame',
+      event: 'h3c-create-keyframe-patch',
+      onClick: (detail) => this.createKeyframePatchFromRange(detail),
+      isEnabled: (snap) => this._canQuickCreateRangePatch(snap),
+    });
     this.hint = el('p', 'h3cx-hint', CORE_HINT);
     this.pinNote = el('p', 'h3cx-hint h3cx-pin-note');
     this.pinNote.setAttribute('aria-live', 'polite');
@@ -2502,6 +2520,43 @@ export class Studio {
     const res = editor.editChunkFromRange?.({
       inFrame: detail?.inFrame ?? null,
       outFrame: detail?.outFrame ?? null,
+    });
+    this.syncTransport?.();
+    return res;
+  }
+
+  _canQuickCreateRangePatch(snap) {
+    if (snap?.readOnly) return false;
+    const editor = this.host?.editor;
+    if (!editor?.state?.boxes?.length) return false;
+    const range = snap?.range ?? editor.activeRange?.();
+    if (!range || !(range.outFrame > range.inFrame)) return false;
+    const cls = editor.classifyActiveRange?.(range);
+    if (!cls || cls.kind !== 'clip') return false;
+    return Boolean(editor.isClipRendered?.(cls.boxIndex));
+  }
+
+  createAudioPatchFromRange(detail = {}) {
+    const editor = this.host?.editor;
+    if (!editor) return null;
+    const range = detail?.range ?? null;
+    const res = editor.createAudioPatchFromRange?.({
+      inFrame: detail?.inFrame ?? range?.inFrame ?? null,
+      outFrame: detail?.outFrame ?? range?.outFrame ?? null,
+    });
+    this.syncTransport?.();
+    return res;
+  }
+
+  createKeyframePatchFromRange(detail = {}) {
+    const editor = this.host?.editor;
+    if (!editor) return null;
+    const range = detail?.range ?? null;
+    const frame = Number.isFinite(detail?.frame) ? detail.frame : this.currentPlayheadFrame();
+    const res = editor.createKeyframePatchFromRange?.({
+      inFrame: detail?.inFrame ?? range?.inFrame ?? null,
+      outFrame: detail?.outFrame ?? range?.outFrame ?? null,
+      playheadFrame: frame,
     });
     this.syncTransport?.();
     return res;

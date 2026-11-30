@@ -5,10 +5,11 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a00385fdb2ee';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=fae54499b87e';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a00385fdb2ee';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=fae54499b87e';
 export const FPS = 24;
+export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
 export const GRID = 17;
 export const GRID_BASE = 5;
@@ -341,21 +342,27 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
     return null;
   }
 
-  const rawKf = record(item.keyframe_image) ? item.keyframe_image
-    : record(item.guide_image) ? item.guide_image : null;
-  const keyframeImage = rawKf ? structuredClone(rawKf) : null;
-
+  let keyframeImage = null;
   let guideFrame;
-  if (kind === 'keyframe_chunk' && Number.isInteger(item.guide_frame)) {
-    guideFrame = Math.max(inFrame, Math.min(outFrame - 1, item.guide_frame));
+  if (kind === 'audio_patch') {
+    keyframeImage = null;
+    guideFrame = undefined;
+  } else {
+    const rawKf = record(item.keyframe_image) ? item.keyframe_image
+      : record(item.guide_image) ? item.guide_image : null;
+    keyframeImage = rawKf ? structuredClone(rawKf) : null;
+    if (kind === 'keyframe_chunk') {
+      const rawGuide = item.guide_frame == null || typeof item.guide_frame === 'boolean'
+        ? inFrame
+        : Math.round(Number(item.guide_frame));
+      const validGuide = Number.isFinite(rawGuide) ? rawGuide : inFrame;
+      guideFrame = Math.max(inFrame, Math.min(outFrame - 1, validGuide));
+    }
   }
 
   let gainDb = null;
   if (kind === 'audio_patch' && audioMode === 'duck') {
-    const rawGain = item.gain_db == null ? -12 : Number(item.gain_db);
-    if (strict && (!Number.isFinite(rawGain) || rawGain < -60 || rawGain > 12)) {
-      throw new Error(`Patch ${id} gain_db must be between -60 and 12.`);
-    }
+    const rawGain = item.gain_db == null || typeof item.gain_db === 'boolean' ? -12 : Number(item.gain_db);
     gainDb = Number.isFinite(rawGain) ? Math.max(-60, Math.min(12, rawGain)) : -12;
   }
 
@@ -1880,6 +1887,43 @@ export function referenceSource(node, graph, seen = new Set()) {
 
 // --- Non-destructive clip editing (`clip-edits-1`) ---
 
+export function isCpuAudioPatch(patch) {
+  if (!record(patch) || patch.kind !== 'audio_patch') return false;
+  const mode = patch.audio_mode ?? 'mute';
+  return mode === 'mute' || mode === 'duck';
+}
+
+export function isAiPatch(patch) {
+  if (!record(patch)) return false;
+  return patch.kind === 'ai_chunk'
+    || patch.kind === 'keyframe_chunk'
+    || patch.audio_mode === 'ai_audio_only';
+}
+
+export function audioTickRange(contextFrames, inFrame, outFrame, totalAudioTicks = null) {
+  const ctx = Math.max(0, Math.round(Number(contextFrames) || 0));
+  const start = Math.max(0, Math.round(Number(inFrame) || 0));
+  const end = Math.max(start + 1, Math.round(Number(outFrame) || start + 1));
+  const inL = ctx + start;
+  const outL = ctx + end;
+  // Exact 40/24 = 5/3 integer floor/ceil matching h3_continuity/patches.py:compute_audio_tick_window.
+  let inTick = Math.max(0, Math.floor((inL * 5) / 3));
+  let outTick = Math.max(inTick + 1, Math.floor((outL * 5 + 2) / 3));
+  if (Number.isInteger(totalAudioTicks) && totalAudioTicks > 0) {
+    inTick = Math.min(inTick, totalAudioTicks - 1);
+    outTick = Math.max(inTick + 1, Math.min(outTick, totalAudioTicks));
+  }
+  return { inTick, outTick };
+}
+
+export function formatGainDb(gainDb) {
+  const raw = gainDb == null || typeof gainDb === 'boolean' ? -12 : Number(gainDb);
+  const clamped = Number.isFinite(raw) ? Math.max(-60, Math.min(12, raw)) : -12;
+  const rounded = Math.round(clamped * 100) / 100;
+  const clean = Object.is(rounded, -0) ? 0 : rounded;
+  return `${clean > 0 ? '+' : ''}${clean} dB`;
+}
+
 function usedIds(state, extra = null) {
   const used = new Set([
     ...(state?.boxes ?? []).map((box) => box.id),
@@ -2463,9 +2507,18 @@ export function updatePatch(state, boxIndex, patchId, updates, options = {}) {
   const bypassOverlapping = Boolean(options?.bypassOverlapping ?? updates.bypassOverlapping);
   const { id: _ignoreId, active_take: _stripActive, bypassOverlapping: _stripOpt, ...rest } = updates;
   const merged = { ...current, ...rest, id: current.id };
+  if (Object.hasOwn(rest, 'guide_image') && !Object.hasOwn(rest, 'keyframe_image')) {
+    merged.keyframe_image = rest.guide_image;
+    delete merged.guide_image;
+  }
   // If switching kind without specifying audio_mode, re-default audio_mode cleanly for the new kind.
   if (rest.kind && rest.kind !== current.kind && !Object.hasOwn(rest, 'audio_mode')) {
     delete merged.audio_mode;
+  }
+  const nextIsAi = merged.kind === 'ai_chunk' || merged.kind === 'keyframe_chunk' || merged.audio_mode === 'ai_audio_only';
+  if (nextIsAi) {
+    if (merged.seed == null) merged.seed = newSeed();
+    if (merged.seed_mode == null) merged.seed_mode = 'randomize';
   }
   const candidate = normalizePatchRecord(merged, { defaultFadeOut: false, strict: true, limit: rendered });
 

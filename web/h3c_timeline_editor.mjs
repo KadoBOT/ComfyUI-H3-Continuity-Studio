@@ -1,31 +1,31 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=cded590ffdc9';
-import {TrackEditor} from './h3c_track_editor.mjs?v=406e69096e81';
+import {TrackEditor} from './h3c_track_editor.mjs?v=24e865b048d5';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=badc03325a64';
 import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=bc85448d6ca9';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=a234771b139d';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel} from './h3c_prompt_form.mjs?v=26bb79df0888';
-import * as model from './h3c_timeline_model.mjs?v=a00385fdb2ee';
-import * as videoLayers from './h3c_layers.mjs?v=a00385fdb2ee';
+import {PromptFormPanel} from './h3c_prompt_form.mjs?v=cac47c757418';
+import * as model from './h3c_timeline_model.mjs?v=fae54499b87e';
+import * as videoLayers from './h3c_layers.mjs?v=fae54499b87e';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=ff8f631b6c6b';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=a00385fdb2ee';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=765ec707b6cb';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=437a4b5656fd';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=f0eece283fb8';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=fae54499b87e';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=8b9d911013c1';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=f5e53c3b9278';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=2146bec5e01a';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=3414eab9f6b3';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=06574f2bc486';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=e1eb1d22dff4';
+import { CastPage } from './h3c_cast.mjs?v=4273f652e915';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=49b69f6a067b';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=817e0179f62e';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=69745163c1ca';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=2c47ce54f766';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=a591cf0f4628';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=431f01d0bb36';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=b0cf6bbf9002';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 
 export { MAX_TAKES };
@@ -1982,6 +1982,132 @@ export class TimelineEditor {
     return { routed: 'none', reason: 'multi' };
   }
 
+  // Quick-create an M2.1 audio_patch (Mute / Duck / AI Audio) on the active single-clip [In, Out] range.
+  // NEVER auto-queues GPU renders.
+  createAudioPatchFromRange({ inFrame = null, outFrame = null, audioMode = 'mute', gainDb = null, overlapChoice = 'bypass' } = {}) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return { routed: 'none', reason: 'readonly' };
+    const range = (Number.isFinite(inFrame) && Number.isFinite(outFrame) && outFrame > inFrame)
+      ? { inFrame: Math.round(inFrame), outFrame: Math.round(outFrame) }
+      : this.activeRange();
+    if (!range) {
+      this.followNote = 'Mark an [In, Out] range inside a rendered clip first to add an Audio Patch.';
+      this.renderHint();
+      return { routed: 'none', reason: 'empty' };
+    }
+    const cls = this.classifyActiveRange(range);
+    if (!cls || cls.kind !== 'clip') {
+      this.followNote = 'Select an [In, Out] range inside a single clip to create an Audio Patch.';
+      this.renderHint();
+      return { routed: 'none', reason: cls?.kind ?? 'invalid' };
+    }
+    if (!this.isClipRendered(cls.boxIndex)) {
+      this.followNote = 'Render this clip first before adding an Audio Patch.';
+      this.renderHint();
+      return { routed: 'none', reason: 'unrendered' };
+    }
+    const box = this.state.boxes[cls.boxIndex];
+    const existing = (box.patches ?? []).find(
+      (p) => !p.bypass && p.kind === 'audio_patch' && p.in_frame === cls.localIn && p.out_frame === cls.localOut,
+    );
+    if (existing) {
+      this.selected = cls.boxIndex;
+      this.selectionAnchor = cls.boxIndex;
+      this.selectedIds = new Set([box.id]);
+      this.renderTrack();
+      this.inspect({ kind: 'patch', boxId: box.id, patchId: existing.id });
+      return { routed: 'patch', boxIndex: cls.boxIndex, boxId: box.id, patchId: existing.id, existing: true };
+    }
+    try {
+      this.host.undoStep?.();
+      const patchId = model.addPatch(this.state, cls.boxIndex, {
+        kind: 'audio_patch',
+        in_frame: cls.localIn,
+        out_frame: cls.localOut,
+        audio_mode: audioMode,
+        fade_in: 0,
+        fade_out: 0,
+        ...(audioMode === 'duck' ? { gain_db: gainDb ?? -12 } : {}),
+      }, { bypassOverlapping: overlapChoice === 'bypass' });
+      this.selected = cls.boxIndex;
+      this.selectionAnchor = cls.boxIndex;
+      this.selectedIds = new Set([box.id]);
+      this.commit();
+      this.host.undoStep?.();
+      this.inspect({ kind: 'patch', boxId: box.id, patchId });
+      return { routed: 'patch', boxIndex: cls.boxIndex, boxId: box.id, patchId };
+    } catch (error) {
+      this.followNote = error?.message ?? String(error);
+      this.renderHint();
+      return { routed: 'none', reason: 'error', error: error?.message ?? String(error) };
+    }
+  }
+
+  // Quick-create an M2.2 keyframe_chunk patch anchored at the playhead frame inside [In, Out].
+  // NEVER auto-queues GPU renders.
+  createKeyframePatchFromRange({ inFrame = null, outFrame = null, playheadFrame = this.playheadFrame, overlapChoice = 'bypass' } = {}) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return { routed: 'none', reason: 'readonly' };
+    const range = (Number.isFinite(inFrame) && Number.isFinite(outFrame) && outFrame > inFrame)
+      ? { inFrame: Math.round(inFrame), outFrame: Math.round(outFrame) }
+      : this.activeRange();
+    if (!range) {
+      this.followNote = 'Mark an [In, Out] range inside a rendered clip first to add a Keyframe Fix.';
+      this.renderHint();
+      return { routed: 'none', reason: 'empty' };
+    }
+    const cls = this.classifyActiveRange(range);
+    if (!cls || cls.kind !== 'clip') {
+      this.followNote = 'Select an [In, Out] range inside a single clip to create a Keyframe Fix.';
+      this.renderHint();
+      return { routed: 'none', reason: cls?.kind ?? 'invalid' };
+    }
+    if (!this.isClipRendered(cls.boxIndex)) {
+      this.followNote = 'Render this clip first before adding a Keyframe Fix.';
+      this.renderHint();
+      return { routed: 'none', reason: 'unrendered' };
+    }
+    const box = this.state.boxes[cls.boxIndex];
+    const existing = (box.patches ?? []).find(
+      (p) => !p.bypass && p.kind === 'keyframe_chunk' && p.in_frame === cls.localIn && p.out_frame === cls.localOut,
+    );
+    if (existing) {
+      this.selected = cls.boxIndex;
+      this.selectionAnchor = cls.boxIndex;
+      this.selectedIds = new Set([box.id]);
+      this.renderTrack();
+      this.inspect({ kind: 'patch', boxId: box.id, patchId: existing.id });
+      return { routed: 'patch', boxIndex: cls.boxIndex, boxId: box.id, patchId: existing.id, existing: true };
+    }
+    const clipStart = tracks.startFrame(this.state, box.id, (item, i) => model.visibleFrames(this.state, i));
+    const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const localPlayhead = Number.isFinite(playheadFrame) ? tIn + Math.round(playheadFrame - clipStart) : cls.localIn;
+    const guideFrame = Math.max(cls.localIn, Math.min(cls.localOut - 1, localPlayhead));
+    const win = this.snappedWindowForRange(cls);
+    try {
+      this.host.undoStep?.();
+      const patchId = model.addPatch(this.state, cls.boxIndex, {
+        kind: 'keyframe_chunk',
+        in_frame: cls.localIn,
+        out_frame: cls.localOut,
+        guide_frame: guideFrame,
+        snapped_start: win?.snapped_start ?? null,
+        snapped_end: win?.snapped_end ?? null,
+        exit_mode: 'keep_ending',
+        audio_mode: 'keep_original',
+      }, { bypassOverlapping: overlapChoice === 'bypass' });
+      this.selected = cls.boxIndex;
+      this.selectionAnchor = cls.boxIndex;
+      this.selectedIds = new Set([box.id]);
+      this.commit();
+      this.host.undoStep?.();
+      this.inspect({ kind: 'patch', boxId: box.id, patchId });
+      return { routed: 'patch', boxIndex: cls.boxIndex, boxId: box.id, patchId };
+    } catch (error) {
+      this.followNote = error?.message ?? String(error);
+      this.renderHint();
+      return { routed: 'none', reason: 'error', error: error?.message ?? String(error) };
+    }
+  }
+
   patchStatusOf(box, patchId) {
     if (!box || !patchId) return null;
     const status = this.statusOf(box);
@@ -1994,8 +2120,7 @@ export class TimelineEditor {
 
   isPatchStale(box, patch) {
     if (!box || !patch) return false;
-    if (patch.kind === 'take') return false;
-    if (patch.kind === 'audio_patch' && (patch.audio_mode === 'mute' || patch.audio_mode === 'duck')) return false;
+    if (!model.isAiPatch(patch)) return false;
     const pStatus = this.patchStatusOf(box, patch.id);
     if (!pStatus) return false;
     if (pStatus.stale === true || pStatus.status === 'stale') return true;
@@ -2081,7 +2206,7 @@ export class TimelineEditor {
     const ctx = model.isFresh(this.state, index) ? 0 : (this.host.context?.() ?? 39);
     const savedTotalL = ctx + rendered + model.droppedFrames(this.state, index);
     const active = (box.patches ?? []).filter((p) => !p.bypass && !this.isPatchStale(box, p));
-    if (active.some((p) => p.audio_mode === 'mute' || p.audio_mode === 'duck' || p.gain_db != null)) {
+    if (active.some((p) => model.isCpuAudioPatch(p) || p.gain_db != null)) {
       return { mode: 'gpu', reason: 'Active audio mute/duck envelope requires GPU Audio VAE flatten.', needs_audio_vae: true };
     }
     const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
@@ -2096,13 +2221,21 @@ export class TimelineEditor {
       }
     }
     if (active.some((p) => (p.fade_in ?? 0) > 0 || (p.fade_out ?? 0) > 0)) {
-      return { mode: 'gpu', reason: 'Non-zero patch fade requires GPU VAE flatten.', needs_audio_vae: true };
+      const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
+      return { mode: 'gpu', reason: 'Non-zero patch fade requires GPU VAE flatten.', needs_audio_vae: needsAudio };
     }
     if (!hasTrim && active.length === 1) {
       const p0 = active[0];
-      const isAi = p0.kind === 'ai_chunk' || p0.kind === 'keyframe_chunk' || p0.audio_mode === 'ai_audio_only';
-      if (isAi && savedTotalL <= model.MAX_FRAMES) {
-        return { mode: 'instant', reason: 'Single full-clip unfaded AI patch is eligible for instant CPU flatten.', needs_audio_vae: false };
+      if (model.isAiPatch(p0)) {
+        const pStatus = this.patchStatusOf(box, p0.id);
+        const winMeta = pStatus?.patch_window ?? pStatus?.window;
+        const fullClip = (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
+          ? Boolean(winMeta.is_full_clip)
+          : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
+          : savedTotalL <= model.MAX_FRAMES;
+        if (fullClip) {
+          return { mode: 'instant', reason: 'Single full-clip unfaded AI patch is eligible for instant CPU flatten.', needs_audio_vae: false };
+        }
       }
     }
     const clipEndOnGrid = (clipEndL - clipStartL) >= model.GRID_BASE
@@ -2112,7 +2245,8 @@ export class TimelineEditor {
       const endL = ctx + p.out_frame;
       const endOk = endL % model.GRID === 0 || endL === savedTotalL || (endL === clipEndL && clipEndOnGrid);
       if (startL % model.GRID !== 0 || !endOk) {
-        return { mode: 'gpu', reason: `Patch '${p.id}' span is off the 17-frame latent grid; requires GPU VAE flatten.`, needs_audio_vae: true };
+        const needsAudio = hasTrim || p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only';
+        return { mode: 'gpu', reason: `Patch '${p.id}' span is off the 17-frame latent grid; requires GPU VAE flatten.`, needs_audio_vae: needsAudio };
       }
     }
     return { mode: 'instant', reason: 'All active spans are on-grid and unfaded; eligible for instant CPU flatten.', needs_audio_vae: false };
@@ -3548,7 +3682,7 @@ export class TimelineEditor {
     if (patch.kind === 'take') return 'Promoted Take';
     if (patch.kind === 'audio_patch') {
       if (patch.audio_mode === 'mute') return 'Mute';
-      if (patch.audio_mode === 'duck') return `Duck ${patch.gain_db ?? -12} dB`;
+      if (patch.audio_mode === 'duck') return `Duck ${model.formatGainDb(patch.gain_db)}`;
       return 'AI Audio';
     }
     if (patch.kind === 'keyframe_chunk') return `Keyframe f${patch.guide_frame ?? patch.in_frame}`;
@@ -3645,6 +3779,7 @@ export class TimelineEditor {
         row.dataset.box = box.id;
         row.dataset.patch = patch.id;
         row.dataset.patchKind = patch.kind;
+        row.dataset.audioMode = patch.audio_mode ?? '';
         row.setAttribute('aria-label', `Clip ${index + 1}, ${this.patchLaneLabel(patch)} f${patch.in_frame}–f${patch.out_frame}`);
         row.classList.toggle('bypassed', !!patch.bypass);
         row.classList.toggle('stale', isStale);
@@ -3660,20 +3795,22 @@ export class TimelineEditor {
           const bar = el('div', 'h3ct-patch-bar');
           bar.style.left = percent((sIn - tIn) / visible);
           bar.style.width = percent(spanFrames / visible);
-          const fadeIn = patch.fade_in ?? 0;
-          const fadeOut = patch.fade_out ?? 0;
-          for (const [edge, value] of [['in', fadeIn], ['out', fadeOut]]) {
-            const handle = el('div', `h3ct-fade-handle ${edge}`);
-            handle.dataset.fadeEdge = edge;
-            handle.dataset.box = box.id;
-            handle.dataset.patch = patch.id;
-            handle.dataset.fadeFrames = String(value);
-            handle.setAttribute('aria-label', `Patch ${patch.id} fade ${edge}`);
-            handle.title = `Fade ${edge === 'in' ? 'In' : 'Out'}: ${value}f — drag to adjust (0–${model.MAX_PATCH_FADE}f)`;
-            if (value > 0) handle.style.width = percent(Math.min(0.45, value / spanFrames));
-            handle.addEventListener('click', (event) => event.stopPropagation());
-            handle.addEventListener('pointerdown', (event) => this.patchFadeStart(event, handle, bar));
-            bar.append(handle);
+          if (patch.kind !== 'audio_patch') {
+            const fadeIn = patch.fade_in ?? 0;
+            const fadeOut = patch.fade_out ?? 0;
+            for (const [edge, value] of [['in', fadeIn], ['out', fadeOut]]) {
+              const handle = el('div', `h3ct-fade-handle ${edge}`);
+              handle.dataset.fadeEdge = edge;
+              handle.dataset.box = box.id;
+              handle.dataset.patch = patch.id;
+              handle.dataset.fadeFrames = String(value);
+              handle.setAttribute('aria-label', `Patch ${patch.id} fade ${edge}`);
+              handle.title = `Fade ${edge === 'in' ? 'In' : 'Out'}: ${value}f — drag to adjust (0–${model.MAX_PATCH_FADE}f)`;
+              if (value > 0) handle.style.width = percent(Math.min(0.45, value / spanFrames));
+              handle.addEventListener('click', (event) => event.stopPropagation());
+              handle.addEventListener('pointerdown', (event) => this.patchFadeStart(event, handle, bar));
+              bar.append(handle);
+            }
           }
           row.append(bar);
         }

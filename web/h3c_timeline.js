@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} fro
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=96adbc29f06d';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=6389d17d84d2';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=8e7a23a7deed';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=d90150255a42';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier } from './h3c_project_switch.mjs?v=713b51843cec';
@@ -12,17 +12,17 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=b6494bd8d9c7';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=80396d61bbf1';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=3c411b42f346';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=a00385fdb2ee';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=d46cf3ceacdb';
-import { pictureRefs } from './h3c_pictures.mjs?v=e1eb1d22dff4';
-import { voiceRefs } from './h3c_voices.mjs?v=4076daffee67';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=dea9ea6ebb9b';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=765ec707b6cb';
+import { studio } from './h3c_studio.mjs?v=5f6194ccdf06';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=5ffe65f93f01';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=fb4b8fe13f5b';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=fae54499b87e';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=3a8c136db8e7';
+import { pictureRefs } from './h3c_pictures.mjs?v=49b69f6a067b';
+import { voiceRefs } from './h3c_voices.mjs?v=a00ae9383444';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=c301a87a2ec3';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=8b9d911013c1';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=be88e3c046ac';
-import { TakesClient } from './h3c_takes.mjs?v=431f01d0bb36';
+import { TakesClient } from './h3c_takes.mjs?v=b0cf6bbf9002';
 import {ProjectSession, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=51379ac92fc6';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=943010b9fd43';
@@ -299,6 +299,7 @@ export class TimelineHost {
       uploadAudio: (file) => this.uploadAudio(file),
       uploadPicture: (file) => this.uploadPicture(file),
       importGuide: file => this.importGuide(file),
+      extractPatchFrame: body => this.extractPatchFrame(body),
       pinGuide: async file => {const result=await this.stillRequest('/h3c/stills/pin',{file});if(!result.ok)throw Error(result.error??'Cannot verify guide.');return result;},
       referenceState:()=>this.referenceState(),referenceContext:()=>this.referenceContext(),
       referenceCatalog:()=>this.referenceCatalog(),referenceBusy:()=>this.referenceClient?.busy,
@@ -1859,6 +1860,18 @@ export class TimelineHost {
     const result=await this.stillRequest('/h3c/stills/prepare',body);
     if (!result.ok) throw new Error(result.error ?? 'Could not prepare the still recipe.');
     return {...result,request:body};
+  }
+
+  async extractPatchFrame(body) {
+    const req = this.requestBody();
+    const result = await this.stillRequest('/h3c/patches/extract-frame', {
+      name: body?.name || req.name,
+      timeline: body?.timeline || req.timeline,
+      box: body?.box,
+      frame: body?.frame,
+    });
+    if (!result?.ok) throw new Error(result?.error ?? 'Could not extract clip frame.');
+    return result;
   }
 
   async importGuide(file) {

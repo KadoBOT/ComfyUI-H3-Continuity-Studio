@@ -1,6 +1,6 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=a00385fdb2ee';
-import {parseState, serialize, newSeed} from './h3c_timeline_model.mjs?v=a00385fdb2ee';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=fae54499b87e';
+import {parseState, serialize, newSeed} from './h3c_timeline_model.mjs?v=fae54499b87e';
 import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=be88e3c046ac';
 
 import {seedValue, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
@@ -10,7 +10,7 @@ import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 
 const key = target => target.kind === 'shot' ? `shot:${target.shot}` : target.kind;
-export const targetLabel = target => target.kind === 'shot' ? `Shot ${target.shot}` : target.kind === 'last' ? 'Last' : 'First';
+export const targetLabel = target => target.kind === 'shot' ? `Shot ${target.shot}` : target.kind === 'last' ? 'Last' : target.kind === 'patch_frame' ? `Patch f${target.frame ?? 0}` : 'First';
 const itemTarget = item => item.target ?? (item.shot === 1 ? {kind:'first'} : {kind:'shot',shot:item.shot});
 import {acceptSceneAnchor,selectSceneAnchor,sceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 
@@ -373,6 +373,10 @@ export class FrameImages {
     this.recoveryEl.replaceChildren();
     for(const receipt of this.editor.state.still_requests??[]) {
       const index=this.editor.state.boxes.findIndex(box=>box.id===receipt.box);
+      if (receipt.target?.kind === 'patch_frame') {
+        if (receipt.state !== 'complete') this.recoveryEl.append(el('p', `Still ${receipt.box} / ${targetLabel(receipt.target)}: ${receipt.state}${receipt.error ? ' - ' + receipt.error : ''}`));
+        continue;
+      }
       const assigned=index>=0 && frameTargets(this.editor.state,index,this.host.context()).some(item=>key(item.target)===key(receipt.target));
       if(receipt.state!=='complete') this.recoveryEl.append(el('p',`Still ${receipt.box} / ${targetLabel(receipt.target)}: ${receipt.state}${receipt.error?' - '+receipt.error:''}`));
       if(!assigned) for(const candidate of receipt.images??[]) {
