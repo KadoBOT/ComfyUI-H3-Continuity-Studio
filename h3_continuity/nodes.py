@@ -38,6 +38,7 @@ UNSAVED = (
     "flatten",
     "skip_video_decode",
     "use_raw_audio_vae",
+    "audio_only",
     "patch_meta",
     "stack_stem",
     "stack_video",

@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
@@ -1354,15 +1355,19 @@ class H3C_Timeline(io.ComfyNode):
             )
             if found_patch is None:
                 return []
-            if (found_patch.get("kind") == "audio_patch"
-                    and stacks.normalize_audio_mode(found_patch.get("audio_mode")) in ("mute", "duck")):
-                return []
-            mentioned = {name for _, name in rules.mentions(found_patch.get("prompt") or "")}
-            mentioned |= {
-                name.replace("video_audio", "video")
-                for name in list(mentioned)
-                if name.startswith("video_audio")
-            }
+            if found_patch.get("kind") == "audio_patch":
+                if (found_patch.get("audio_mode") or "mute") in ("mute", "duck"):
+                    return []
+                mentioned = {name for kind, name in rules.mentions(found_patch.get("prompt") or "") if kind == "audio"}
+                pools = (audios,)
+            else:
+                mentioned = {name for _, name in rules.mentions(found_patch.get("prompt") or "")}
+                mentioned |= {
+                    name.replace("video_audio", "video")
+                    for name in list(mentioned)
+                    if name.startswith("video_audio")
+                }
+                pools = (images, audios, videos, video_audios)
             required = {
                 reference_replacements.origin(slot, replacements).get("source")
                 for slot in mentioned
@@ -1370,7 +1375,7 @@ class H3C_Timeline(io.ComfyNode):
             }
             return [
                 key
-                for pool in (images, audios, videos, video_audios)
+                for pool in pools
                 if isinstance(pool, dict)
                 for slot, (value, key) in pool.items()
                 if value is None and (
@@ -2117,6 +2122,221 @@ class H3C_Timeline(io.ComfyNode):
                              ui={"h3c_timeline": [status]})
 
     @classmethod
+    def _render_audio_patch(cls, index, patch, parsed, *, name, folder, manifest, by_index, is_done, known,
+                            ref_image_size, complete, media, clip, vae, audio_vae, negative,
+                            connected_videos=(), render_seed=None, defer_full_video=False):
+        """Arm D audio-only patch engine: video locked (`video_mask = 0`), exact 40 Hz audio ticks unmasked
+        (`audio_mask = 1.0` strictly on `[rel_in_tick:rel_out_tick]`), T2VA by default (zero `<Video 1>` ref),
+        `H3C_ContinuityProtection` passthrough, and lazy video/audio decode flags for `H3C_SaveSegment`."""
+        from dataclasses import asdict
+
+        box = parsed.boxes[index]
+        patch_id = patch["id"]
+        audio_mode = patch.get("audio_mode") or "mute"
+        if audio_mode in ("mute", "duck"):
+            raise ValueError(
+                f"H3 Timeline: audio patch {patch_id!r} uses CPU mode {audio_mode!r} "
+                "and does not require GPU rendering"
+            )
+        if audio_mode != "ai_audio_only":
+            raise ValueError(
+                f"H3 Timeline: audio patch {patch_id!r} has unsupported audio_mode {audio_mode!r}"
+            )
+        raw_prompt = (patch.get("prompt") or "").strip()
+        if not raw_prompt:
+            raise ValueError(f"H3 Timeline: audio patch {patch_id!r} requires a non-empty prompt")
+
+        base_resolved = stacks._resolve_base_entry(folder, parsed, manifest, index)
+        if base_resolved is None:
+            raise ValueError(f"H3 Timeline: render clip {index + 1} before rendering patch {patch_id!r}")
+        base_dir, base_entry = base_resolved
+        if not store.has_segment_latents(base_dir, base_entry):
+            raise ValueError(f"H3 Timeline: clip {index + 1} is missing saved latents required to render patch {patch_id!r}")
+
+        width, height = known["width"], known["height"]
+        src_video, src_audio = store.load_segment_latents(base_dir, base_entry)
+        base_w, base_h = latents.pixel_size(src_video)
+        if (base_w, base_h) != (width, height):
+            raise ValueError(
+                f"H3 Timeline: clip {index + 1} was rendered at {base_w}x{base_h}, not {width}x{height}; "
+                "match Timeline resolution to patch it"
+            )
+
+        base_ctx = int(base_entry.get("context_frames") or 0)
+        total_l = timing.frames_for_tokens(src_video.shape[2])
+        rendered_frames = total_l - base_ctx
+        base_take = base_entry.get("created")
+
+        try:
+            win = patches.compute_audio_tick_window(
+                rendered_frames=rendered_frames,
+                context_frames=base_ctx,
+                in_frame=patch["in_frame"],
+                out_frame=patch["out_frame"],
+                total_audio_ticks=int(src_audio.shape[-1]),
+                max_frames=patches.MAX_FRAMES,
+            )
+        except ValueError:
+            if parsed.max_frames > patches.MAX_FRAMES:
+                win = patches.compute_audio_tick_window(
+                    rendered_frames=rendered_frames,
+                    context_frames=base_ctx,
+                    in_frame=patch["in_frame"],
+                    out_frame=patch["out_frame"],
+                    total_audio_ticks=int(src_audio.shape[-1]),
+                    max_frames=parsed.max_frames,
+                )
+            else:
+                raise
+
+        if win.is_full_clip:
+            run_video, run_audio = src_video[:1], src_audio[:1]
+        else:
+            run_video, run_audio = latents.window(src_video, src_audio, win.output_start_l, win.run_frames)
+
+        clean_prompt = rules.without_disabled_refs(raw_prompt, parsed.disabled_refs)
+        aud_slots = sorted(
+            {slot for kind, slot in rules.mentions(clean_prompt) if kind == "audio"},
+            key=rules.slot_number,
+        )
+        core = conditioning._core()
+        if aud_slots:
+            _, box_audios = media(parsed, index)
+            assigned = {
+                ref["slot"]: ref
+                for ref in parsed.refmods
+                if ref.get("strength", 1) > 0 and ref.get("kind") == "audio"
+            }
+            mods = [assigned[slot] for slot in aud_slots if slot in assigned]
+            mod_slots = {ref["slot"] for ref in mods}
+            raw_aud_slots = [slot for slot in aud_slots if slot not in mod_slots]
+            for slot in aud_slots:
+                if slot not in box_audios and slot not in assigned:
+                    listed = ", ".join(sorted(box_audios, key=rules.slot_number)) or "none"
+                    raise ValueError(
+                        f"H3 Timeline: patch {patch_id!r} mentions @{slot}, but {slot} is not connected "
+                        f"(connected audio slots: {listed})"
+                    )
+            if len(raw_aud_slots) > rules.MAX_REF_AUDIOS:
+                raise ValueError(
+                    f"H3 Timeline: patch {patch_id!r} mentions {len(raw_aud_slots)} audios; "
+                    f"H3 takes at most {rules.MAX_REF_AUDIOS}"
+                )
+            audio_tags = {slot: f"<Audio {num}>" for num, slot in enumerate(raw_aud_slots, 1)}
+            for offset, ref in enumerate(mods, len(raw_aud_slots) + 1):
+                audio_tags[ref["slot"]] = f"<Audio {offset}>"
+            final_prompt = rules.MENTION.sub(
+                lambda m: audio_tags.get(f"{m.group(1).lower()}{int(m.group(2))}", m.group(0)),
+                clean_prompt,
+            )
+            final_prompt = re.sub(
+                r"(?<![\w@])(audio)(\d+)(?!\w)",
+                lambda m: audio_tags.get(f"{m.group(1).lower()}{int(m.group(2))}", m.group(0)),
+                final_prompt,
+                flags=re.IGNORECASE,
+            )
+            eff_clip, mod_blocks = refmods.prepare(clip, vae, mods) if mods else (clip, [])
+            positive, _ = core.MiniMaxH3ReferenceToVideo.execute(
+                eff_clip,
+                final_prompt,
+                width,
+                height,
+                win.run_frames,
+                ref_image_size=ref_image_size,
+                vae=vae,
+                audio_vae=audio_vae,
+                ref_images=None,
+                ref_videos=None,
+                ref_video_audios=None,
+                ref_audios={f"ref_audio_{i}": box_audios[slot] for i, slot in enumerate(raw_aud_slots, 1)} or None,
+            ).args
+            if mod_blocks:
+                positive = [
+                    [embedding, {**meta, "minimax_refs": list(meta.get("minimax_refs", [])) + mod_blocks}]
+                    for embedding, meta in positive
+                ]
+            mode = "ref2va"
+        else:
+            final_prompt = clean_prompt
+            positive, _ = core.MiniMaxH3ImageToVideo.execute(
+                clip, vae, final_prompt, width, height, win.run_frames
+            ).args
+            mode = "t2va"
+
+        latent = latents.build_audio_patch(run_video, run_audio, win.rel_in_tick, win.rel_out_tick)
+        audio_window_dict = asdict(win)
+        audio_window_dict["context_frames"] = base_ctx
+        effective_seed = (
+            render_seed if render_seed is not None
+            else (patch["seed"] if patch.get("seed") is not None else box.seed)
+        )
+        sequence = continuity.SequenceRef(name, folder, index + 1, base_entry, None, None)
+        segment = continuity.SegmentPlan(
+            sequence=sequence,
+            context_frames=base_ctx,
+            carried_ticks=0,
+            frames=win.run_frames,
+            latent_size=tuple(run_video.shape[3:]),
+            carried_video=run_video,
+            carried_audio=None,
+            description=final_prompt,
+            preserve_following=True,
+            timeline_complete=complete,
+            carried_audio_start=0,
+            box_order=[b.id for b in parsed.boxes],
+            restack=stacks.restacker(parsed, len(parsed.boxes)),
+            protection_source={"status": "skip", "reason": "Audio-only patch"},
+            audio_vae=audio_vae,
+            patch_meta={
+                "patch": patch_id,
+                "box": box.id,
+                "patch_kind": "audio_patch",
+                "base_take": base_take,
+                "audio_window": audio_window_dict,
+            },
+        )
+        segment.timeline = {
+            "patch": patch_id,
+            "box": box.id,
+            "patch_kind": "audio_patch",
+            "audio_mode": "ai_audio_only",
+            "base_take": base_take,
+            "in_frame": patch["in_frame"],
+            "out_frame": patch["out_frame"],
+            "in_tick": win.in_tick,
+            "out_tick": win.out_tick,
+            "rel_in_tick": win.rel_in_tick,
+            "rel_out_tick": win.rel_out_tick,
+            "output_start_l": win.output_start_l,
+            "audio_window": audio_window_dict,
+            "mode": mode,
+            "skip_video_decode": True,
+            "use_raw_audio_vae": (audio_vae is not None),
+            "audio_only": True,
+            "seed": effective_seed,
+        }
+        if defer_full_video:
+            segment.timeline["defer_full_video"] = True
+        if "played" in base_entry:
+            segment.timeline["played"] = base_entry["played"]
+        if parsed.bridges:
+            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest)
+            segment.bridge_splicer = bridges.splicer(parsed, known)
+        if parsed.replacements:
+            segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, known)
+        attach_soundtrack(segment.timeline, parsed, manifest)
+
+        mode_label = "full-clip" if win.is_full_clip else f"windowed {win.run_frames}f"
+        info = (
+            f"Audio patch {patch_id} on clip {index + 1} ({box.id}): {mode.upper()} (video locked), {mode_label}, "
+            f"frames [{patch['in_frame']}, {patch['out_frame']}) -> ticks [{win.in_tick}:{win.out_tick}]. "
+            f"Seed {effective_seed}."
+        )
+        status = _status(name, folder, parsed, manifest, is_done, known=known)
+        return io.NodeOutput(positive, negative, latent, segment, effective_seed, final_prompt, info,
+                             ui={"h3c_timeline": [status]})
+
+    @classmethod
     def layer(cls, state, parsed, name, folder, manifest, by_index, is_done, known, bridge_known, complete, media,
               clip, vae, audio_vae, negative, *, render_seed=None, defer_full_video=False):
         """Renders the video of `state` as a fresh generation of its clip's time, planned on the layer view."""
@@ -2516,6 +2736,7 @@ class H3C_Timeline(io.ComfyNode):
 
 H3C_Timeline.PATCH_HANDLERS = {
     "ai_chunk": H3C_Timeline._render_ai_chunk_patch,
+    "audio_patch": H3C_Timeline._render_audio_patch,
 }
 
 
