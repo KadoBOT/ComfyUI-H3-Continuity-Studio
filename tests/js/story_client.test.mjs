@@ -5,6 +5,8 @@ import {
   outline,
   expandClip,
   rippleDownstream,
+  chunkEdit,
+  draftBridge,
   pollJob,
   cancel,
   getTemplates,
@@ -109,6 +111,74 @@ test('story client exports call outline, expandClip, rippleDownstream, pollJob, 
 test('story client surfaces server error on ok:false responses', async () => {
   const {fetchImpl} = mockFetch(() => ({data: {ok: false, error: 'A story job is already running.'}}));
   await assert.rejects(() => expandClip({box_id: 'b1'}, {fetchImpl}), /already running/);
+});
+
+test('story client exports and StoryClient methods call chunk-edit and bridge-draft', async () => {
+  const {fetchImpl, calls} = mockFetch(({url, method, body}) => {
+    if (method === 'POST' && url === '/h3c/story/chunk-edit') {
+      return {
+        data: {
+          ok: true,
+          prompt: `In @chunk, ${body.instruction}`,
+          exit_mode: 'continue_to_end',
+          audio_mode: 'regenerate',
+          loosen_ref: true,
+          note: 'Recommended continue_to_end.',
+          media_route: {mode: 'video', reason: 'Qwen 3.5/3.8 detected · sending chunk video (2fps)', clip_name: 'qwen3.5'},
+        },
+      };
+    }
+    if (method === 'POST' && url === '/h3c/story/bridge-draft') {
+      return {
+        data: {
+          ok: true,
+          prompt: `Smooth transition from ${body.before_box_id} to ${body.after_box_id}.`,
+          note: 'Matches lighting and camera motion.',
+        },
+      };
+    }
+    return {status: 404, data: {error: 'unexpected route ' + url}};
+  });
+
+  const directChunk = await chunkEdit({
+    timeline: {boxes: []},
+    sequence: 'demo',
+    box_id: 'b1',
+    patch_id: 'p1',
+    instruction: 'turn around and speak',
+    history: [],
+    chunk_media_mode: 'auto',
+  }, {fetchImpl});
+  assert.equal(directChunk.ok, true);
+  assert.equal(directChunk.exit_mode, 'continue_to_end');
+  assert.equal(directChunk.loosen_ref, true);
+  assert.equal(directChunk.media_route.mode, 'video');
+
+  const directBridge = await draftBridge({
+    timeline: {boxes: []},
+    sequence: 'demo',
+    before_box_id: 'b1',
+    after_box_id: 'b2',
+  }, {fetchImpl});
+  assert.equal(directBridge.ok, true);
+  assert.match(directBridge.prompt, /b1 to b2/);
+
+  const client = new StoryClient({fetchImpl});
+  const viaClientChunk = await client.chunkEdit({box_id: 'b1', patch_id: 'p1', instruction: 'add fog'});
+  assert.match(viaClientChunk.prompt, /@chunk, add fog/);
+  const viaClientBridge = await client.draftBridge({before_box_id: 'b2', after_box_id: 'b3'});
+  assert.match(viaClientBridge.prompt, /b2 to b3/);
+
+  assert.deepEqual(calls.map(c => `${c.method} ${c.url}`), [
+    'POST /h3c/story/chunk-edit',
+    'POST /h3c/story/bridge-draft',
+    'POST /h3c/story/chunk-edit',
+    'POST /h3c/story/bridge-draft',
+  ]);
+
+  const {fetchImpl: errFetch} = mockFetch(() => ({data: {ok: false, error: 'Patch not found.'}}));
+  await assert.rejects(() => new StoryClient({fetchImpl: errFetch}).chunkEdit({box_id: 'b1'}), /Patch not found/);
+  await assert.rejects(() => new StoryClient({fetchImpl: errFetch}).draftBridge({before_box_id: 'b1', after_box_id: 'b2'}), /Patch not found/);
 });
 
 test('timeline model preserves living-beat story fields and marks downstream clips outdated until new_scene', () => {

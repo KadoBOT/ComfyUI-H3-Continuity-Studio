@@ -1,4 +1,4 @@
-// Studio-native H3 Story Writer client for /h3c/story/{outline,expand,ripple,job,cancel,templates,settings}.
+// Studio-native H3 Story Writer client for /h3c/story/{outline,expand,ripple,chunk-edit,bridge-draft,job,cancel,templates,settings}.
 // Vanilla ES Module (zero deps), supporting injectable fetchImpl and AbortSignal.
 
 const DEFAULT_BASE = '/h3c/story';
@@ -73,6 +73,16 @@ export async function rippleDownstream(payload = {}, opts = {}) {
   return request('/ripple', {...opts, method: 'POST', body: payload, checkOkField: true});
 }
 
+// Payload supports {timeline, sequence, box_id, patch_id, instruction, history, snapshot, timeline_id, chunk_media_mode}.
+export async function chunkEdit(payload = {}, opts = {}) {
+  return request('/chunk-edit', {...opts, method: 'POST', body: payload, checkOkField: true});
+}
+
+// Payload supports {timeline, sequence, before_box_id, after_box_id, snapshot, timeline_id}.
+export async function draftBridge(payload = {}, opts = {}) {
+  return request('/bridge-draft', {...opts, method: 'POST', body: payload, checkOkField: true});
+}
+
 export async function pollJob(id, onProgress = null, opts = {}) {
   if (!id) throw new Error('pollJob requires a job id.');
   const intervalMs = opts.intervalMs ?? DEFAULT_POLL_MS;
@@ -132,6 +142,14 @@ export class StoryClient {
 
   rippleDownstream(payload, opts = {}) {
     return rippleDownstream(payload, {...this._opts, ...opts});
+  }
+
+  chunkEdit(payload, opts = {}) {
+    return chunkEdit(payload, {...this._opts, ...opts});
+  }
+
+  draftBridge(payload, opts = {}) {
+    return draftBridge(payload, {...this._opts, ...opts});
   }
 
   pollJob(id, onProgress = null, opts = {}) {

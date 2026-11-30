@@ -7,7 +7,7 @@ import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=d90150255a42';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier } from './h3c_project_switch.mjs?v=713b51843cec';
-import { StoryClient } from './h3c_story_client.mjs?v=e1b2cd0a5ff3';
+import { StoryClient } from './h3c_story_client.mjs?v=b9d8f4ef6864';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';

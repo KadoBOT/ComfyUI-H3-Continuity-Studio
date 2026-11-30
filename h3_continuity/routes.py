@@ -7,6 +7,7 @@ from aiohttp import web
 
 from . import (
     audio_tracks,
+    llm,
     project_store,
     prompt_fields,
     reference_assets,
@@ -35,6 +36,8 @@ BIBLE_ROUTE = "/h3c/timeline/bible"
 OUTLINE_ROUTE = "/h3c/story/outline"
 EXPAND_ROUTE = "/h3c/story/expand"
 RIPPLE_ROUTE = "/h3c/story/ripple"
+CHUNK_EDIT_ROUTE = "/h3c/story/chunk-edit"
+BRIDGE_DRAFT_ROUTE = "/h3c/story/bridge-draft"
 CHECK_ROUTE = "/h3c/story/check"
 JOB_ROUTE = "/h3c/story/job"
 CANCEL_ROUTE = "/h3c/story/cancel"
@@ -257,6 +260,88 @@ async def story_ripple(request):
     if body is None:
         return web.json_response({"ok": False, "error": "The ripple request is not a JSON object."}, status=400)
     return web.json_response(story_writer.WRITER_JOBS.start_ripple(body))
+
+
+async def story_chunk_edit(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "The chunk edit request is not a JSON object."}, status=400)
+    try:
+        tl, sequence = await asyncio.to_thread(story_writer._resolve_timeline_from_body, body)
+        snapshot = await asyncio.to_thread(story_writer._resolve_snapshot_from_body, body)
+        raw_ctx = body.get("context_frames")
+        if raw_ctx is None:
+            context_frames = 39
+        elif isinstance(raw_ctx, bool) or not isinstance(raw_ctx, int) or raw_ctx < 0:
+            raise ValueError("context_frames must be a non-negative integer.")
+        else:
+            context_frames = raw_ctx
+        backend_ctx = {
+            "snapshot": snapshot,
+            "timeline_id": body.get("timeline_id"),
+            "settings": body.get("settings") if isinstance(body.get("settings"), dict) else None,
+            "comfy": story_writer.WRITER_JOBS.comfy,
+            "sequence": sequence,
+            "connected_images": body.get("connected_images"),
+            "connected_audios": body.get("connected_audios"),
+            "connected_videos": body.get("connected_videos"),
+        }
+        result = await story_writer.draft_chunk_edit(
+            tl,
+            body.get("box_id"),
+            body.get("patch_id"),
+            instruction=str(body.get("instruction") or ""),
+            history=body.get("history"),
+            in_frame=body.get("in_frame"),
+            out_frame=body.get("out_frame"),
+            exit_mode=body.get("exit_mode"),
+            audio_mode=body.get("audio_mode"),
+            loosen_ref=body.get("loosen_ref"),
+            current_prompt=body.get("current_prompt"),
+            context_frames=context_frames,
+            chunk_media_mode=body.get("chunk_media_mode"),
+            backend_ctx=backend_ctx,
+        )
+        return web.json_response(result)
+    except (ValueError, TypeError, KeyError, OSError, llm.ChatError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def story_bridge_draft(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "The bridge draft request is not a JSON object."}, status=400)
+    try:
+        tl, sequence = await asyncio.to_thread(story_writer._resolve_timeline_from_body, body)
+        snapshot = await asyncio.to_thread(story_writer._resolve_snapshot_from_body, body)
+        raw_frames = body.get("bridge_frames")
+        if raw_frames is None:
+            bridge_frames = None
+        elif isinstance(raw_frames, bool) or not isinstance(raw_frames, int) or raw_frames <= 0:
+            raise ValueError("bridge_frames must be a positive integer.")
+        else:
+            bridge_frames = raw_frames
+        backend_ctx = {
+            "snapshot": snapshot,
+            "timeline_id": body.get("timeline_id"),
+            "settings": body.get("settings") if isinstance(body.get("settings"), dict) else None,
+            "comfy": story_writer.WRITER_JOBS.comfy,
+            "sequence": sequence,
+            "connected_images": body.get("connected_images"),
+            "connected_audios": body.get("connected_audios"),
+            "connected_videos": body.get("connected_videos"),
+        }
+        result = await story_writer.draft_bridge_prompt(
+            tl,
+            body.get("before_box_id"),
+            body.get("after_box_id"),
+            instruction=str(body.get("instruction") or ""),
+            bridge_frames=bridge_frames,
+            backend_ctx=backend_ctx,
+        )
+        return web.json_response(result)
+    except (ValueError, TypeError, KeyError, OSError, llm.ChatError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
 async def story_check_start(request):
@@ -606,6 +691,8 @@ def register():
     routes.post(OUTLINE_ROUTE)(story_outline)
     routes.post(EXPAND_ROUTE)(story_expand)
     routes.post(RIPPLE_ROUTE)(story_ripple)
+    routes.post(CHUNK_EDIT_ROUTE)(story_chunk_edit)
+    routes.post(BRIDGE_DRAFT_ROUTE)(story_bridge_draft)
     routes.post('/h3c/still-prompts/prepare')(still_prompt_prepare)
     routes.post('/h3c/still-prompts/instructions')(still_prompt_instructions)
     routes.post(CHECK_ROUTE)(story_check_start)
