@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8e575068e4f2';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a00385fdb2ee';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8e575068e4f2';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a00385fdb2ee';
 export const FPS = 24;
 export const MAX_FRAMES = 362;
 export const GRID = 17;
@@ -2026,16 +2026,12 @@ export function trimClip(state, index, { trim_in, trim_out } = {}) {
       if (p.end <= curStart && p.end > minStart) minStart = p.end;
       if (p.start >= curEnd && p.start < maxEnd) maxEnd = p.start;
     }
-    const desiredStart = curStart + (nextIn - prevIn);
-    const clampedStart = Math.max(minStart, desiredStart);
-    nextIn = prevIn + (clampedStart - curStart);
-    if (nextIn >= nextOut) nextIn = Math.max(0, nextOut - 1);
-    const finalStart = curStart + (nextIn - prevIn);
-    if (Number.isFinite(maxEnd)) {
-      const maxOut = nextIn + Math.max(1, maxEnd - finalStart);
-      nextOut = Math.min(nextOut, maxOut);
-    }
-    box.start = finalStart;
+    const origin = curStart - prevIn;
+    const minIn = Math.max(0, minStart - origin);
+    const maxOut = Number.isFinite(maxEnd) ? Math.min(rendered, maxEnd - origin) : rendered;
+    nextIn = Math.max(minIn, Math.min(maxOut - 1, nextIn));
+    nextOut = Math.max(nextIn + 1, Math.min(maxOut, nextOut));
+    box.start = origin + nextIn;
   }
 
   setTrimFields(box, nextIn, nextOut, rendered);
@@ -2118,17 +2114,20 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     ? activeTakeCreated
     : (typeof box.source_take === 'string' && box.source_take.trim() ? box.source_take : null);
 
+  const rootSourceBox = box.source_box ?? box.id;
+  const freshExact = (framesCount) => Boolean(box.exact || framesCount !== playedFrames(framesCount, false, true));
+
   if (box.freeze) {
     const rightId = newId(state);
     const rightBox = {
       ...(tracks.enabled(state) ? { track: box.track, start: box.start + (f - tIn) } : {}),
       id: rightId,
-      frames: box.frames,
+      frames: rendered,
       ...cloneClipMeta(box),
       cut: true,
       exact: true,
       freeze: structuredClone(box.freeze),
-      source_box: box.source_box ?? box.id,
+      source_box: rootSourceBox,
     };
     setTrimFields(box, tIn, f, rendered);
     setTrimFields(rightBox, f, tOut, rendered);
@@ -2142,11 +2141,12 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     const rightBox = {
       ...(tracks.enabled(state) ? { track: box.track, start: box.start + (f - tIn) } : {}),
       id: rightId,
-      frames: box.frames,
+      frames: rendered,
       ...cloneClipMeta(box),
       cut: true,
+      ...(freshExact(rendered) ? { exact: true } : {}),
       source_take: pinnedTake,
-      source_box: box.id,
+      source_box: rootSourceBox,
       ...(rightPatches.length ? { patches: rightPatches } : {}),
     };
     setTrimFields(box, tIn, f, rendered);
@@ -2157,10 +2157,54 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     return { leftIndex: index, rightIndex: index + 1, leftId: box.id, rightId };
   }
 
-  // Unrendered clip split: splits `box.frames` directly into two unrendered boxes.
+  // Unrendered clip split: splits visible span `[tIn, tOut)` at `f` into two unrendered boxes and rebases patches.
   const leftFresh = isFresh(state, index);
-  const leftFrames = f;
-  const rightFrames = rendered - f;
+  const leftFrames = f - tIn;
+  const rightFrames = tOut - f;
+  const leftPatches = [];
+  const rightPatches = [];
+  const allocated = new Set();
+  for (const raw of box.patches ?? []) {
+    const lIn = Math.max(tIn, raw.in_frame);
+    const lOut = Math.min(f, raw.out_frame);
+    const rIn = Math.max(f, raw.in_frame);
+    const rOut = Math.min(tOut, raw.out_frame);
+    const hasLeft = lIn < lOut;
+    const hasRight = rIn < rOut;
+    if (hasLeft) {
+      const leftCopy = structuredClone(raw);
+      delete leftCopy.active_take;
+      leftCopy.in_frame = lIn - tIn;
+      leftCopy.out_frame = lOut - tIn;
+      leftCopy.snapped_start = null;
+      leftCopy.snapped_end = null;
+      if (hasRight) leftCopy.fade_out = 0;
+      if (leftCopy.guide_frame != null) {
+        if (leftCopy.guide_frame >= lIn && leftCopy.guide_frame < lOut) leftCopy.guide_frame -= tIn;
+        else delete leftCopy.guide_frame;
+      }
+      leftPatches.push(leftCopy);
+    }
+    if (hasRight) {
+      const rightCopy = structuredClone(raw);
+      delete rightCopy.active_take;
+      if (hasLeft) {
+        const nextId = newPatchId(state, allocated);
+        allocated.add(nextId);
+        rightCopy.id = nextId;
+        rightCopy.fade_in = 0;
+      }
+      rightCopy.in_frame = rIn - f;
+      rightCopy.out_frame = rOut - f;
+      rightCopy.snapped_start = null;
+      rightCopy.snapped_end = null;
+      if (rightCopy.guide_frame != null) {
+        if (rightCopy.guide_frame >= rIn && rightCopy.guide_frame < rOut) rightCopy.guide_frame -= f;
+        else delete rightCopy.guide_frame;
+      }
+      rightPatches.push(rightCopy);
+    }
+  }
   const rightId = newId(state);
   const rightBox = {
     ...(tracks.enabled(state) ? { track: box.track, start: box.start + leftFrames } : {}),
@@ -2169,10 +2213,13 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     ...cloneClipMeta(box),
     seed: newSeed(),
     cut: true,
-    ...(box.exact || rightFrames !== playedFrames(rightFrames, false, true) ? { exact: true } : {}),
+    ...(freshExact(rightFrames) ? { exact: true } : {}),
+    ...(rightPatches.length ? { patches: rightPatches } : {}),
   };
   box.frames = leftFrames;
   if (leftFrames !== playedFrames(leftFrames, false, leftFresh)) box.exact = true;
+  if (leftPatches.length) box.patches = leftPatches;
+  else delete box.patches;
   delete box.trim_in;
   delete box.trim_out;
   state.boxes.splice(index + 1, 0, rightBox);
@@ -2215,7 +2262,7 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
   if (archiveTail && branchFrame < tOut && box.patches?.length) {
     const existingIds = new Set(box.patches.map((p) => p.id));
     const split = splitPatchesAt(state, box.patches, branchFrame, patchCreatedById);
-    const allocated = new Set();
+    const allocated = new Set(split.right.map((p) => p.id));
     tailPatches = split.right.map((patch) => {
       if (!existingIds.has(patch.id)) return patch;
       const copy = structuredClone(patch);
@@ -2250,14 +2297,16 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
   let tailBox = null;
   if (archiveTail && branchFrame < tOut) {
     const tailId = newId({ ...state, boxes: [...state.boxes, branchBox] });
+    const tailExact = Boolean(box.exact || rendered !== playedFrames(rendered, false, true));
     tailBox = {
       ...(tracks.enabled(state) ? { track: box.track, start: branchStart + branchFrames } : {}),
       id: tailId,
-      frames: box.frames,
+      frames: rendered,
       ...cloneClipMeta(box),
       cut: true,
+      ...(tailExact ? { exact: true } : {}),
       ...(pinnedTake ? { source_take: pinnedTake } : {}),
-      source_box: box.id,
+      source_box: box.source_box ?? box.id,
       ...(tailPatches.length ? { patches: tailPatches } : {}),
     };
     setTrimFields(tailBox, branchFrame, tOut, rendered);
@@ -2302,7 +2351,10 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     throw new Error(`Freeze frame ${clipLocalFrame} must lie inside [${tIn}, ${tOut}].`);
   }
   const holdFrames = Math.max(1, Math.round(Number(frames ?? FPS) || FPS));
-  const sourceFrame = Math.min(tOut - 1, Math.max(tIn, f));
+  const sourceFrame = box.freeze && Number.isInteger(box.freeze.source_frame)
+    ? box.freeze.source_frame
+    : Math.min(tOut - 1, Math.max(tIn, f));
+  const rootSourceBox = box.source_box ?? box.id;
 
   const makeFreezeBox = (start) => ({
     ...(tracks.enabled(state) ? { track: box.track, start } : {}),
@@ -2316,7 +2368,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     last: '',
     memory: 'off',
     freeze: { source_take: pinnedTake, source_frame: sourceFrame, frames: holdFrames },
-    source_box: box.id,
+    source_box: rootSourceBox,
   });
 
   if (f > tIn && f < tOut) {
@@ -2501,17 +2553,23 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
     return { promotedIndex: boxIndex, promotedId: box.id, indices: [boxIndex] };
   }
 
+  const rootSourceBox = box.source_box ?? box.id;
+  const freshExact = Boolean(box.exact || rendered !== playedFrames(rendered, false, true));
+
   const makeMiddle = (cutFlag) => {
+    const midFresh = cutFlag || isFresh(state, boxIndex);
+    const midExact = Boolean(box.exact || rendered !== playedFrames(rendered, false, midFresh));
     const mid = {
       ...(tracks.enabled(state) ? { track: box.track, start: origStart + (sIn - tIn) } : {}),
       id: newId(state),
-      frames: box.frames,
+      frames: rendered,
       ...cloneClipMeta(box),
       prompt: patch.prompt || box.prompt,
       seed: patch.seed ?? box.seed,
       cut: cutFlag,
+      ...(midExact ? { exact: true } : {}),
       source_take: middleTake,
-      source_box: box.id,
+      source_box: rootSourceBox,
     };
     setTrimFields(mid, sIn, sOut, rendered);
     return mid;
@@ -2526,11 +2584,12 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
     const afterBox = {
       ...(tracks.enabled(state) ? { track: box.track, start: origStart + (sOut - tIn) } : {}),
       id: afterId,
-      frames: box.frames,
+      frames: rendered,
       ...cloneClipMeta(box),
       cut: true,
+      ...(freshExact ? { exact: true } : {}),
       source_take: baseTake,
-      source_box: box.id,
+      source_box: rootSourceBox,
       ...(splitOut.right.length ? { patches: splitOut.right } : {}),
     };
     setTrimFields(box, tIn, sIn, rendered);
@@ -2555,7 +2614,9 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   const splitOut = splitPatchesAt(state, others, sOut, patchCreatedById);
   const middleBox = makeMiddle(!!box.cut);
   if (box.cut && box.new_scene) middleBox.new_scene = true;
+  box.frames = rendered;
   box.cut = true;
+  if (freshExact) box.exact = true;
   delete box.new_scene;
   setTrimFields(box, sOut, tOut, rendered);
   if (tracks.enabled(state)) box.start = origStart + (sOut - tIn);

@@ -5,7 +5,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, visibleFrames } from './h3c_timeline_model.mjs?v=8e575068e4f2';
+import { soundtrackLine, soundtrackSlots, visibleFrames } from './h3c_timeline_model.mjs?v=a00385fdb2ee';
 import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
 
 import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';

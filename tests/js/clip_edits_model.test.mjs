@@ -686,3 +686,150 @@ test('edge cases: unrendered split, branch tail patch id uniqueness, promote edg
   assert.equal(gapSel.kind, 'multi');
   assert.deepEqual(gapSel.indices, [0, 1]);
 });
+
+test('Fix #1: continuing-clip (119f, cut:false) split, branch archive, freeze, and promote preserve exact length without +5 snap', () => {
+  const validateVis = (s) => tracks.validate(s, (b, i) => model.visibleFrames(s, i));
+
+  // 1a. splitClipAt on continuing 119f clip [124, 243) followed by C at 243
+  const sSplit = model.parseState(trackedDoc([
+    { id: 'A', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A', seed: 1 },
+    { id: 'B', track: 'v1', start: 124, frames: 119, cut: false, prompt: 'B', seed: 2 },
+    { id: 'C', track: 'v1', start: 243, frames: 68, cut: true, prompt: 'C', seed: 3 },
+  ]));
+  model.splitClipAt(sSplit, 1, 50, 'TAKE_B');
+  assert.equal(sSplit.boxes[2].cut, true);
+  assert.equal(sSplit.boxes[2].exact, true);
+  assert.equal(model.renderedFrames(sSplit, 2), 119);
+  assert.equal(model.visibleFrames(sSplit, 2), 69);
+  assert.equal(sSplit.boxes[2].start, 174);
+  assert.equal(sSplit.boxes[2].start + model.visibleFrames(sSplit, 2), 243);
+  validateVis(sSplit);
+
+  // Chained split preserves root source_box = 'B' (Minor #4)
+  model.splitClipAt(sSplit, 2, 80, null);
+  assert.equal(sSplit.boxes[3].source_box, 'B');
+  assert.equal(sSplit.boxes[3].exact, true);
+  validateVis(sSplit);
+
+  // 1b. branchFromFrame(..., { archiveTail: true }) on continuing 119f clip
+  const sBranch = model.parseState(trackedDoc([
+    { id: 'A', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A', seed: 1 },
+    { id: 'B', track: 'v1', start: 124, frames: 119, cut: false, prompt: 'B', seed: 2 },
+    { id: 'C', track: 'v1', start: 243, frames: 68, cut: true, prompt: 'C', seed: 3 },
+  ]));
+  model.branchFromFrame(sBranch, 1, 40, 39, { archiveTail: true, activeTakeCreated: 'TAKE_B' });
+  const tail = sBranch.boxes[3];
+  assert.equal(tail.cut, true);
+  assert.equal(tail.exact, true);
+  assert.equal(model.renderedFrames(sBranch, 3), 119);
+  assert.equal(model.visibleFrames(sBranch, 3), 85); // 119 - 34
+  validateVis(sBranch);
+
+  // 1c. insertFreezeFrame mid-clip on continuing 119f clip
+  const sFreeze = model.parseState(trackedDoc([
+    { id: 'A', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A', seed: 1 },
+    { id: 'B', track: 'v1', start: 124, frames: 119, cut: false, prompt: 'B', seed: 2 },
+    { id: 'C', track: 'v1', start: 243, frames: 68, cut: true, prompt: 'C', seed: 3 },
+  ]));
+  model.insertFreezeFrame(sFreeze, 1, 50, 'TAKE_B', 24);
+  assert.equal(sFreeze.boxes[3].exact, true);
+  assert.equal(model.visibleFrames(sFreeze, 3), 69);
+  assert.equal(sFreeze.boxes[3].start + model.visibleFrames(sFreeze, 3), sFreeze.boxes[4].start);
+  validateVis(sFreeze);
+
+  // Minor #6: insertFreezeFrame on an existing freeze clip preserves box.freeze.source_frame (50, not local 10)
+  const freezeRes = model.insertFreezeFrame(sFreeze, 2, 10, null, 12);
+  assert.equal(sFreeze.boxes[freezeRes.freezeIndex].freeze.source_frame, 50);
+  assert.equal(sFreeze.boxes[freezeRes.freezeIndex].source_box, 'B');
+  validateVis(sFreeze);
+
+  // 1d. promotePatchToClip on continuing 119f clip: interior, left-edge, and right-edge
+  for (const [inF, outF] of [[20, 70], [0, 50], [60, 119]]) {
+    const sProm = model.parseState(trackedDoc([
+      { id: 'A', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A', seed: 1 },
+      { id: 'B', track: 'v1', start: 124, frames: 119, cut: false, prompt: 'B', seed: 2 },
+      { id: 'C', track: 'v1', start: 243, frames: 68, cut: true, prompt: 'C', seed: 3 },
+    ]));
+    const pid = model.addPatch(sProm, 1, { kind: 'ai_chunk', in_frame: inF, out_frame: outF, prompt: 'Fix.' });
+    const res = model.promotePatchToClip(sProm, 1, pid, 'TAKE_B', 'PATCH_B');
+    const sumVis = res.indices.reduce((acc, idx) => acc + model.visibleFrames(sProm, idx), 0);
+    assert.equal(sumVis, 119, `promoted [${inF}, ${outF}) must preserve total visibleFrames 119`);
+    validateVis(sProm);
+  }
+});
+
+test('Fix #2: trimClip simultaneous {trim_in, trim_out} clamps cleanly in tracks mode without negative start or overlap', () => {
+  const validateVis = (s) => tracks.validate(s, (b, i) => model.visibleFrames(s, i));
+
+  // Repro A: start=0, trim_in=50, trim_out=100; trim to {trim_in: 10, trim_out: 30} must NOT produce negative start
+  const sA = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, trim_in: 50, trim_out: 100, prompt: 'A', seed: 1 },
+  ]));
+  model.trimClip(sA, 0, { trim_in: 10, trim_out: 30 });
+  assert.equal(sA.boxes[0].start, 0);
+  assert.equal(sA.boxes[0].trim_in, 50);
+  assert.equal(sA.boxes[0].trim_out, 51);
+  validateVis(sA);
+
+  // Repro A2: with preceding clip [0, 50), simultaneous trim must not overlap preceding clip
+  const sA2 = model.parseState(trackedDoc([
+    { id: 'p', track: 'v1', start: 0, frames: 50, exact: true, cut: true, prompt: 'P', seed: 1 },
+    { id: 'a', track: 'v1', start: 50, frames: 124, cut: true, trim_in: 50, trim_out: 100, prompt: 'A', seed: 2 },
+  ]));
+  model.trimClip(sA2, 1, { trim_in: 10, trim_out: 30 });
+  assert.equal(sA2.boxes[1].start, 50);
+  assert.equal(sA2.boxes[1].trim_in, 50);
+  assert.equal(sA2.boxes[1].trim_out, 51);
+  validateVis(sA2);
+
+  // Repro B: A [0, 100) before B [100, 168); trim to {trim_in: 100, trim_out: 110} clamps to [99, 100) with zero overlap
+  const sB = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, trim_out: 100, prompt: 'A', seed: 1 },
+    { id: 'b', track: 'v1', start: 100, frames: 68, cut: true, prompt: 'B', seed: 2 },
+  ]));
+  model.trimClip(sB, 0, { trim_in: 100, trim_out: 110 });
+  assert.equal(sB.boxes[0].start, 99);
+  assert.equal(sB.boxes[0].trim_in, 99);
+  assert.equal(sB.boxes[0].trim_out, 100);
+  assert.equal(tracks.endFrame(sB, 'a'), 100);
+  validateVis(sB);
+});
+
+test('Fix #3: unrendered splitClipAt preserves visible span on pre-trimmed clips and rebases/prunes patches within bounds', () => {
+  const s = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, trim_in: 20, trim_out: 100, prompt: 'Draft.', seed: 1 },
+    { id: 'b', track: 'v1', start: 80, frames: 56, cut: true, prompt: 'Next.', seed: 2 },
+  ]));
+  model.addPatch(s, 0, { id: 'p_early', kind: 'ai_chunk', in_frame: 10, out_frame: 40, prompt: 'Early.' });
+  model.addPatch(s, 0, { id: 'p_mid', kind: 'ai_chunk', in_frame: 45, out_frame: 75, prompt: 'Mid.' });
+  model.addPatch(s, 0, { id: 'p_out', kind: 'ai_chunk', in_frame: 105, out_frame: 120, prompt: 'Outside.' });
+
+  model.splitClipAt(s, 0, 60, null);
+  assert.equal(s.boxes.length, 3);
+  const [left, right, next] = s.boxes;
+  assert.equal(left.frames, 40);
+  assert.equal(left.start, 0);
+  assert.equal(left.trim_in, undefined);
+  assert.equal(left.trim_out, undefined);
+  assert.equal(right.frames, 40);
+  assert.equal(right.start, 40);
+  assert.equal(next.start, 80);
+
+  // Left patches rebased to [0, 40): p_early [10,40)∩[20,60) -> [0,20), p_mid [45,75)∩[20,60) -> [25,40)
+  assert.deepEqual(left.patches.map((p) => [p.id, p.in_frame, p.out_frame]), [
+    ['p_early', 0, 20],
+    ['p_mid', 25, 40],
+  ]);
+  // Right patches rebased to [0, 40): p_mid [45,75)∩[60,100) -> [0,15) with new id; p_out pruned
+  assert.equal(right.patches.length, 1);
+  assert.notEqual(right.patches[0].id, 'p_mid');
+  assert.equal(right.patches[0].in_frame, 0);
+  assert.equal(right.patches[0].out_frame, 15);
+  for (const box of [left, right]) {
+    for (const p of box.patches ?? []) {
+      assert.ok(p.in_frame >= 0 && p.out_frame <= box.frames);
+      assert.equal('active_take' in p, false);
+    }
+  }
+  tracks.validate(s, (b, i) => model.visibleFrames(s, i));
+});
