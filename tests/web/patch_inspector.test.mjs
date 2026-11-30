@@ -876,3 +876,291 @@ test('PatchInspector works standalone with TimelineEditor and stackEl fade handl
   const updated = editor.state.boxes[0].patches[0];
   assert.ok(updated.fade_in > 0 && updated.fade_in <= 12, `expected fade_in in 1..12, got ${updated.fade_in}`);
 });
+
+test('Fix Round 1 regressions: Critical #1 (HTMLOptionsCollection), #2 (fade handle pointer-events), #3 (GPU flatten reconciliation) & Minor #9/#10', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      {
+        id: 'b1',
+        frames: 124,
+        trim_in: 10,
+        trim_out: 98,
+        source_take: 'T_OLD',
+        source_box: 'b0',
+        prompt: 'Base.',
+        seed: 11,
+        cut: true,
+        patches: [{
+          id: 'p1',
+          kind: 'ai_chunk',
+          in_frame: 20,
+          out_frame: 60,
+          exit_mode: 'keep_ending',
+          audio_mode: 'keep_original',
+          ref_mode: 'video_ref',
+          fade_in: 0,
+          fade_out: 4,
+          bypass: false,
+          seed: 77,
+          prompt: 'In @chunk, brighten.',
+        }],
+      },
+      {
+        id: 'b2',
+        frames: 124,
+        prompt: 'Unrendered clip.',
+        seed: 12345,
+        seed_mode: 'randomize',
+        cut: true,
+      },
+    ],
+  };
+
+  let resolveFlatten;
+  const flattenDeferred = new Promise((r) => { resolveFlatten = r; });
+  let mode = 'gpu';
+  const { studio, editor, calls } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      message: '1 rendered.',
+      boxes: [
+        { id: 'b1', status: 'done', video: { file: { filename: 'seg_0001.mp4', v: 'T_OLD' }, frames: 124, fps: 24 } },
+        { id: 'b2', status: 'next' },
+      ],
+    },
+    takesImpl: async (action, body) => {
+      if (action === 'list' && body.patch === 'p1') {
+        return {
+          ok: true,
+          busy: false,
+          patch: {
+            in_use: { created: '2026-11-10T12:00:00', seed: 77 },
+            takes: [{
+              folder: 'takes/patch@p1_1',
+              created: '2026-11-10T11:55:00',
+              seed: 88,
+              usable: true,
+              why: '',
+              bytes: 1024,
+              video: { filename: 'patch@p1.mp4', subfolder: 'h3_sequences/test-seq/takes/patch@p1_1', type: 'output' },
+            }],
+          },
+        };
+      }
+      return { ok: true, busy: false, box: { in_use: null, takes: [] }, bridge: null };
+    },
+    flattenImpl: async (body) => {
+      if (mode === 'instant_async') return flattenDeferred;
+      return { ok: true, mode: 'gpu', box: body.box, index: 1, reason: 'Faded patch requires GPU VAE flatten.' };
+    },
+  });
+
+  // Critical #1: Real browser HTMLOptionsCollection has NO .map() method
+  const select = studio.patchInspector.audioSelect;
+  Object.defineProperty(select, 'options', {
+    configurable: true,
+    get() {
+      const items = select.children.filter((n) => n.tagName === 'OPTION');
+      const collection = {
+        length: items.length,
+        [Symbol.iterator]: () => items[Symbol.iterator](),
+      };
+      items.forEach((it, idx) => { collection[idx] = it; });
+      return collection;
+    },
+  });
+  assert.equal(typeof select.options.map, 'undefined');
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  await tick();
+  assert.equal(select.value, 'keep_original');
+
+  // Minor #10: Studio.chosenLabel and chosenAvailable validate patch takes (including video.type)
+  const validPatchChosen = {
+    box: 'b1',
+    patch: 'p1',
+    bridge: false,
+    video: { filename: 'patch@p1.mp4', subfolder: 'h3_sequences/test-seq/takes/patch@p1_1', type: 'output' },
+    label: 'Box 1 · patch p1 · take rendered 11-10 11:55 · seed 88',
+  };
+  assert.equal(studio.chosenAvailable(validPatchChosen), true);
+  assert.equal(studio.chosenAvailable({ ...validPatchChosen, video: { ...validPatchChosen.video, type: 'temp' } }), false);
+  assert.equal(studio.chosenLabel(validPatchChosen), 'Clip 1 · patch p1 · take 1');
+
+  // Critical #2: CSS ensures .h3ct-patch-meta doesn't block .h3ct-fade-handle drags, while .h3ct-patch-bypass stays clickable
+  const editorStyle = document.getElementById('h3ct-style')?.textContent ?? '';
+  const metaRule = /\.h3ct-patch-meta\s*\{[^}]*\}/.exec(editorStyle)?.[0] ?? '';
+  const handleRule = /\.h3ct-fade-handle\s*\{[^}]*\}/.exec(editorStyle)?.[0] ?? '';
+  const bypassRule = /\.h3ct-patch-bypass\s*\{[^}]*\}/.exec(editorStyle)?.[0] ?? '';
+  assert.match(metaRule, /pointer-events:\s*none/, '.h3ct-patch-meta must not intercept pointer events over fade handles');
+  assert.match(handleRule, /pointer-events:\s*auto/, '.h3ct-fade-handle must accept pointer events');
+  assert.match(bypassRule, /pointer-events:\s*auto/, '.h3ct-patch-bypass must remain clickable inside non-intercepting meta');
+  const metaZ = Number(/z-index:\s*(\d+)/.exec(metaRule)?.[1] ?? 0);
+  const handleZ = Number(/z-index:\s*(\d+)/.exec(handleRule)?.[1] ?? 0);
+  assert.ok(handleZ > metaZ, `fade handle z-index (${handleZ}) must be above patch meta z-index (${metaZ})`);
+
+  // Important #4 + Critical #3: GPU flatten must NOT randomize clip 2's seed, keeps edits while running, then clears on flattened status
+  await editor.flattenClip(0);
+  assert.equal(calls.queued.length, 1);
+  assert.equal(editor.state.boxes[1].seed, 12345, 'queueFlatten must NOT mutate unrelated unrendered clip seed');
+  assert.equal(editor.state.boxes[0].patches.length, 1, 'edits stay intact while GPU flatten runs');
+
+  // Status poll BEFORE flatten finishes (same old created id) must NOT clear edits prematurely
+  editor.setStatus({
+    ok: true,
+    message: '1 rendered.',
+    boxes: [
+      { id: 'b1', status: 'done', flattened: { created: 'T_OLD', played: 88 }, video: { file: { filename: 'seg_0001.mp4', v: 'T_OLD' }, frames: 124, fps: 24 } },
+      { id: 'b2', status: 'next' },
+    ],
+  });
+  assert.equal(editor.state.boxes[0].patches.length, 1, 'old created id must not trigger flatten cleanup');
+
+  // Status poll AFTER save_flatten completes (new created id + flattened metadata) reconciles and clears all clip edits!
+  editor.setStatus({
+    ok: true,
+    message: '1 rendered.',
+    boxes: [
+      { id: 'b1', status: 'done', flattened: { created: 'T_FLAT_NEW', played: 88 }, video: { file: { filename: 'seg_0002.mp4', v: 'T_FLAT_NEW' }, frames: 88, fps: 24 } },
+      { id: 'b2', status: 'next' },
+    ],
+  });
+  assert.equal(editor.state.boxes[0].patches, undefined, 'GPU flatten completion must clear patches');
+  assert.equal(editor.state.boxes[0].trim_in, undefined, 'GPU flatten completion must clear trim_in');
+  assert.equal(editor.state.boxes[0].trim_out, undefined, 'GPU flatten completion must clear trim_out');
+  assert.equal(editor.state.boxes[0].source_take, undefined, 'GPU flatten completion must clear source_take');
+  assert.equal(editor.state.boxes[0].frames, 88, 'GPU flatten completion updates frames to flattened played length');
+  assert.equal(editor.state.boxes[0].exact, true);
+
+  // Minor #9: Instant flatten re-looks up box by id after await even if editor.load() replaced box objects mid-flight
+  editor.state.boxes[0].patches = [{
+    id: 'p_reload', kind: 'ai_chunk', in_frame: 17, out_frame: 51, exit_mode: 'keep_ending', audio_mode: 'keep_original',
+    ref_mode: 'video_ref', fade_in: 0, fade_out: 0, bypass: false, seed: 5, prompt: 'Test.',
+  }];
+  editor.commit();
+  mode = 'instant_async';
+  const pendingFlat = editor.flattenClip(0);
+  editor.load(); // replaces this.state.boxes[0] with a freshly parsed object!
+  resolveFlatten({ ok: true, mode: 'instant', box: 'b1', index: 1, frames: 90, cleared_patches: ['p_reload'] });
+  await pendingFlat;
+  assert.equal(editor.state.boxes[0].patches, undefined, 'instant flatten must clear patches on reloaded live box');
+});
+
+test('Fix Round 1 regressions: Important #5 (askAi async switch race), #6 (live spanFrames & pxPerFrame<1), #7 (showAiAssist), #8 (defaultMediaRoute refresh)', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 209,
+      prompt: 'Hallway.',
+      seed: 10,
+      cut: true,
+      patches: [
+        {
+          id: 'p1', kind: 'ai_chunk', in_frame: 0, out_frame: 40, exit_mode: 'keep_ending', audio_mode: 'keep_original',
+          ref_mode: 'video_ref', fade_in: 0, fade_out: 4, bypass: false, seed: 1, prompt: 'Original P1.', ai_history: [],
+        },
+        {
+          id: 'p2', kind: 'ai_chunk', in_frame: 50, out_frame: 110, exit_mode: 'keep_ending', audio_mode: 'keep_original',
+          ref_mode: 'video_ref', fade_in: 0, fade_out: 4, bypass: false, seed: 2, prompt: 'Original P2.', ai_history: [],
+        },
+        {
+          id: 'p_aud', kind: 'audio_patch', in_frame: 160, out_frame: 190, audio_mode: 'ai_audio_only',
+          fade_in: 0, fade_out: 0, bypass: false, seed: 3, prompt: 'Footsteps on tile.',
+        },
+      ],
+    }],
+  };
+
+  let resolveAi;
+  const aiDeferred = new Promise((r) => { resolveAi = r; });
+  const { studio, editor } = await makeHarness(doc, {
+    storySettings: { preferred_backend: 'comfy_node', chunk_media_mode: 'auto' },
+    chunkEditImpl: async () => aiDeferred,
+  });
+  await tick();
+
+  // Important #8: Saving new AI settings updates PatchInspector defaultMediaRoute even after initial loadSettings() AND across patch switches
+  const modeSel = byAria(studio.storyPage, 'Chunk media mode');
+  modeSel.value = 'keyframes';
+  modeSel.fire('change');
+  buttonNamed(studio.storyPage, 'Save AI settings').click();
+  await tick();
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  assert.match(byClass(studio.pages.patch, 'h3cp-media-route')[0].textContent, /keyframes/i,
+    'updated defaultMediaRoute must replace prior loadSettings route');
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p2' });
+  assert.match(byClass(studio.pages.patch, 'h3cp-media-route')[0].textContent, /keyframes/i,
+    'defaultMediaRoute must survive switching to another patch');
+
+  // Important #5: Starting askAi() on p1 and switching to p2 mid-flight updates ONLY p1, never overwriting p2 or p2 DOM
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  const aiInput = byAria(studio.pages.patch, 'AI Assist instruction');
+  aiInput.value = 'Make P1 warmer';
+  const aiPromise = studio.patchInspector.askAi();
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p2' });
+  resolveAi({
+    ok: true,
+    prompt: 'In @chunk, warm amber hallway light for P1.',
+    exit_mode: 'continue_to_end',
+    audio_mode: 'regenerate',
+    loosen_ref: true,
+    note: 'Updated P1.',
+    media_route: { mode: 'video', reason: 'Native video' },
+  });
+  await aiPromise;
+  const p1 = editor.state.boxes[0].patches.find((p) => p.id === 'p1');
+  const p2 = editor.state.boxes[0].patches.find((p) => p.id === 'p2');
+  assert.equal(p1.prompt, 'In @chunk, warm amber hallway light for P1.', 'original target p1 must receive AI update');
+  assert.equal(p1.exit_mode, 'continue_to_end');
+  assert.equal(p2.prompt, 'Original P2.', 'newly inspected p2 must NOT be overwritten');
+  assert.equal(p2.exit_mode, 'keep_ending');
+  assert.equal(p2.ai_history.length, 0);
+  assert.equal(byAria(studio.pages.patch, 'Patch prompt').value, 'Original P2.', 'live prompt textarea must stay on p2');
+
+  // Important #7: M2 audio_patch with ai_audio_only hides AI Assist by default (while keeping Direct prompt & Render button)
+  studio.patchInspector.registerAudioMode('ai_audio_only', {
+    label: 'AI Audio Only',
+    kinds: ['audio_patch'],
+    usesGpu: true,
+    renderButtonLabel: 'Render Audio Patch',
+  });
+  studio.patchInspector.registerKindSection('audio_patch', {
+    label: 'Audio Only',
+    showPrompt: true,
+    showExitMode: false,
+    showLoosenRef: false,
+    showRenderControls: true,
+    showPatchTakes: true,
+  });
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_aud' });
+  assert.equal(byClass(studio.pages.patch, 'h3cp-ai-assist')[0].hidden, true,
+    'AI Assist must hide for audio_patch when showAiAssist defaults to showExitMode (false)');
+  assert.equal(byAria(studio.pages.patch, 'Patch prompt').hidden, false);
+  assert.equal(buttonNamed(studio.pages.patch, 'Render Audio Patch').hidden, false);
+
+  // Important #6: patchFadeStart computes live spanFrames across replaceChanged and supports zoomed-out bars (pxPerFrame < 1)
+  const p2Row = byClass(editor.stackEl, 'h3ct-stack-row').find((r) => r.dataset.patch === 'p2');
+  const bar = byClass(p2Row, 'h3ct-patch-bar')[0];
+  const fadeInHandle = findAll(p2Row, (n) => n.dataset?.fadeEdge === 'in')[0];
+  // Narrow bar width to 30px over 60 frames (pxPerFrame = 0.5 < 1); mutate patch to 100 frames (pxPerFrame = 0.3) and re-render via replaceChanged keeping stackKey identical
+  bar.getBoundingClientRect = () => ({ left: 0, top: 0, right: 30, bottom: 24, width: 30, height: 24 });
+  editor.state.boxes[0].patches.find((p) => p.id === 'p2').in_frame = 50;
+  editor.state.boxes[0].patches.find((p) => p.id === 'p2').out_frame = 150; // 100f live span -> pxPerFrame = 0.3
+  editor.renderTrack();
+  const pointer = (type, clientX) => ({
+    type, button: 0, pointerId: 1, clientX, bubbles: false, preventDefault() {}, stopPropagation() {},
+  });
+  // Drag +3px at 0.3 px/frame => +10 frames (previously Math.max(1, pxPerFrame) gave +3 frames, and stale closure used 60f!)
+  const liveRow = byClass(editor.stackEl, 'h3ct-stack-row').find((r) => r.dataset.patch === 'p2');
+  const liveBar = byClass(liveRow, 'h3ct-patch-bar')[0];
+  liveBar.getBoundingClientRect = () => ({ left: 0, top: 0, right: 30, bottom: 24, width: 30, height: 24 });
+  const liveHandle = findAll(liveRow, (n) => n.dataset?.fadeEdge === 'in')[0];
+  assert.equal(liveHandle, fadeInHandle, 'replaceChanged should preserve the handle node and its listener in place');
+  liveHandle.dispatchEvent(pointer('pointerdown', 10));
+  editor.stackEl.dispatchEvent(pointer('pointermove', 13));
+  editor.stackEl.dispatchEvent(pointer('pointerup', 13));
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p2').fade_in, 10);
+});

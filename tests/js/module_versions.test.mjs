@@ -24,6 +24,8 @@ test('Studio, editor, and prompt form modules carry ?v= tags on every local ./h3
     'h3c_takes.mjs',
     'h3c_dialogue.mjs',
     'h3c_timeline_face.mjs',
+    'h3c_patch_inspector.mjs',
+    'h3c_transport.mjs',
   ];
   const unversioned = checked.flatMap(name =>
     [...fs.readFileSync(path.join(root, 'web', name), 'utf8').matchAll(/from\s*['"](\.\/h3c_[a-z_]+\.mjs)['"]/g)]

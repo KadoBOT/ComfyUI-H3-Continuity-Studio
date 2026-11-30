@@ -1643,6 +1643,26 @@ class ClipEditsCompositorTests(unittest.TestCase):
         self.assertEqual(st_stale["boxes"][0]["patches"][0]["base_take"], t1_id)
         self.assertEqual(st_stale["boxes"][0]["patches"][0]["active_base_take"], t2_id)
 
+        # Flattened native segment reports flattened {created, played} in _status for GPU flatten reconciliation
+        t_flat = _write_segment(
+            self.folder,
+            "seg_0002",
+            coded(22, 1, SIZE),
+            0.4,
+            created="2026-11-30T09:10:00",
+            index=1,
+            box_id="a",
+            played=22,
+            extra={"timeline": {"box": "a", "flattened": True}},
+        )
+        updated_manifest["segments"] = [t_flat]
+        store.write_manifest(self.folder, updated_manifest)
+        st_flat = timeline_node._status("seq_comp", self.folder, tl, updated_manifest, lambda i, e: True, materialize=False)
+        self.assertEqual(
+            st_flat["boxes"][0].get("flattened"),
+            {"created": "2026-11-30T09:10:00", "played": 22},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

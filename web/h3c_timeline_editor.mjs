@@ -134,21 +134,21 @@ const CSS = `
 .h3ct-stack-row.patch { min-height: 28px; padding: 2px 6px; display: flex; align-items: center; overflow: hidden; }
 .h3ct-stack-row.patch.bypassed { opacity: .52; border-style: dashed; }
 .h3ct-stack-row.patch.stale { border-color: #d9a04a; }
-.h3ct-patch-bar { position: absolute; top: 2px; bottom: 2px; border-radius: 3px; background: rgba(78,161,243,.28); border: 1px solid rgba(78,161,243,.7); }
+.h3ct-patch-bar { position: absolute; top: 2px; bottom: 2px; border-radius: 3px; background: rgba(78,161,243,.28); border: 1px solid rgba(78,161,243,.7); pointer-events: none; }
 .h3ct-stack-row.patch-take .h3ct-patch-bar { background: rgba(224,169,79,.28); border-color: rgba(224,169,79,.75); }
 .h3ct-stack-row.patch-audio_patch .h3ct-patch-bar { background: rgba(176,124,232,.28); border-color: rgba(176,124,232,.75); }
 .h3ct-stack-row.patch-keyframe_chunk .h3ct-patch-bar { background: rgba(92,201,143,.28); border-color: rgba(92,201,143,.75); }
-.h3ct-fade-handle { position: absolute; top: 0; bottom: 0; min-width: 6px; cursor: ew-resize; z-index: 2; }
+.h3ct-fade-handle { position: absolute; top: 0; bottom: 0; min-width: 6px; cursor: ew-resize; z-index: 4; pointer-events: auto; }
 .h3ct-fade-handle.in { left: 0; background: linear-gradient(90deg, rgba(255,255,255,.32), transparent); border-right: 1px dotted rgba(255,255,255,.45); }
 .h3ct-fade-handle.out { right: 0; background: linear-gradient(270deg, rgba(255,255,255,.32), transparent); border-left: 1px dotted rgba(255,255,255,.45); }
-.h3ct-patch-meta { position: relative; z-index: 3; display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+.h3ct-patch-meta { position: relative; z-index: 3; display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; pointer-events: none; }
 .h3ct-patch-badge { padding: 0 4px; border-radius: 3px; font-size: 10px; font-weight: 600; background: #263650; color: #dbe9ff; white-space: nowrap; }
 .h3ct-stack-row.patch-take .h3ct-patch-badge { background: #4a391e; color: #f6e3bf; }
 .h3ct-stack-row.patch-audio_patch .h3ct-patch-badge { background: #3b2852; color: #ebd9ff; }
 .h3ct-stack-row.patch-keyframe_chunk .h3ct-patch-badge { background: #1e4231; color: #ccf2dd; }
 .h3ct-patch-range { font-variant-numeric: tabular-nums; color: #d5dce6; white-space: nowrap; }
 .h3ct-stale-badge { padding: 0 4px; border-radius: 3px; font-size: 10px; font-weight: 600; background: #4a3216; border: 1px solid #d9a04a; color: #f6e3bf; white-space: nowrap; }
-.h3ct-patch-bypass { margin-left: auto; padding: 0 5px; font-size: 11px; }
+.h3ct-patch-bypass { margin-left: auto; padding: 0 5px; font-size: 11px; pointer-events: auto; }
 .h3ct-patch-bypass[aria-pressed="true"] { border-color: #d9a04a; background: #3b2d18; color: #f6e3bf; }
 .h3ct-stripe .on.bypassed { opacity: .35; }
 .h3ct-video-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
@@ -538,6 +538,7 @@ export class TimelineEditor {
     this.status = null;
     this.statusById = new Map();
     this.bridgeById = new Map();
+    this.pendingGpuFlattens = new Map();
     this.stale = true;
     this.queuing = false;
     this.followNote = '';
@@ -1344,6 +1345,33 @@ export class TimelineEditor {
     this.bridgeById = new Map((status?.ok ? status.bridges ?? [] : []).map((item) => [item.box, item]));
     if (status?.followed?.length) this.followNote = followNote(this.state, status.followed);
     this.stale = false;
+    let flattenedReconciled = false;
+    if (status?.ok && this.pendingGpuFlattens?.size) {
+      for (const [boxId, pending] of [...this.pendingGpuFlattens]) {
+        const idx = this.state.boxes.findIndex((b) => b.id === boxId);
+        if (idx < 0) {
+          this.pendingGpuFlattens.delete(boxId);
+          continue;
+        }
+        const boxStatus = this.statusById.get(boxId);
+        const fl = boxStatus?.flattened;
+        if (fl?.created && fl.created !== pending.preCreated && fl.created !== pending.preFlattenedCreated) {
+          this.pendingGpuFlattens.delete(boxId);
+          const frames = Number.isInteger(fl.played) && fl.played > 0
+            ? fl.played
+            : (Number.isInteger(boxStatus?.video?.frames) && boxStatus.video.frames > 0 ? boxStatus.video.frames : null);
+          this.clearFlattenedClipEdits(boxId, {
+            frames,
+            note: `Flattened Clip ${idx + 1} on GPU.`,
+          });
+          flattenedReconciled = true;
+        }
+      }
+    }
+    if (flattenedReconciled) {
+      this.host.refresh?.();
+      return;
+    }
     this.renderTrack();
     this.renderHead();
     this.renderPanelInfo();
@@ -2094,19 +2122,54 @@ export class TimelineEditor {
     return this.submit(1, null, null, null, null, null, { flatten: boxId });
   }
 
+  clearFlattenedClipEdits(boxId, { frames = null, note = '' } = {}) {
+    const index = this.state.boxes.findIndex((b) => b.id === boxId);
+    if (index < 0) return false;
+    const box = this.state.boxes[index];
+    this.host.undoStep?.();
+    delete box.patches;
+    delete box.trim_in;
+    delete box.trim_out;
+    delete box.source_take;
+    delete box.source_box;
+    delete box.freeze;
+    delete box.layers;
+    delete box.switch;
+    if (Number.isInteger(frames) && frames > 0) {
+      box.frames = frames;
+      const fresh = model.isFresh(this.state, index);
+      if (frames !== model.playedFrames(frames, false, fresh)) box.exact = true;
+      else delete box.exact;
+    }
+    if (index === this.selected) this.picked = null;
+    this.commit();
+    this.followNote = note || `Flattened Clip ${index + 1}.`;
+    this.renderHint();
+    this.host.undoStep?.();
+    if (index === this.selected) this.inspectClip();
+    return true;
+  }
+
   async flattenClip(index = this.selected) {
     if (this.readOnly.length || this.promptDraftsReady?.() === false || this.queuing) return null;
     const box = this.state?.boxes?.[index];
     if (!box) return null;
+    const boxId = box.id;
+    const boxStatusBefore = this.statusOf(box);
+    const preCreated = this.activeTakeCreatedFor(index);
+    const preFlattenedCreated = boxStatusBefore?.flattened?.created
+      ?? boxStatusBefore?.created
+      ?? boxStatusBefore?.video?.file?.v
+      ?? null;
     try {
       let res;
       if (typeof this.host.flatten === 'function') {
-        res = await this.host.flatten({ box: box.id });
+        res = await this.host.flatten({ box: boxId });
       } else if (typeof globalThis.fetch === 'function') {
         const resp = await globalThis.fetch('/h3c/timeline/flatten', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: this.host.sequenceName?.() ?? '', timeline: model.serialize(this.state), box: box.id }),
+          body: JSON.stringify({ name: this.host.sequenceName?.() ?? '', timeline: model.serialize(this.state), box: boxId }),
         });
         res = await resp.json();
       } else {
@@ -2118,34 +2181,22 @@ export class TimelineEditor {
         return res;
       }
       if (res.mode === 'instant') {
-        this.host.undoStep?.();
-        delete box.patches;
-        delete box.trim_in;
-        delete box.trim_out;
-        delete box.source_take;
-        delete box.source_box;
-        delete box.freeze;
-        delete box.layers;
-        delete box.switch;
-        if (Number.isInteger(res.frames) && res.frames > 0) {
-          box.frames = res.frames;
-          const fresh = model.isFresh(this.state, index);
-          if (res.frames !== model.playedFrames(res.frames, false, fresh)) box.exact = true;
-          else delete box.exact;
-        }
-        this.picked = null;
-        this.followNote = `Flattened Clip ${index + 1} instantaneously on CPU.`;
-        this.commit();
-        this.host.undoStep?.();
-        this.inspectClip();
+        this.pendingGpuFlattens?.delete(boxId);
+        const liveIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+        this.clearFlattenedClipEdits(boxId, {
+          frames: res.frames,
+          note: `Flattened Clip ${(liveIdx >= 0 ? liveIdx : index) + 1} instantaneously on CPU.`,
+        });
         this.host.refresh?.();
         return res;
       }
       if (res.mode === 'gpu') {
         // Keep edits intact in timeline JSON so ComfyUI H3C_Timeline.flatten can composite stack@<id>.mp4.
-        const queued = await this.queueFlatten(box.id);
+        const queued = await this.queueFlatten(boxId);
         if (queued) {
-          this.followNote = `Queued GPU flatten for Clip ${index + 1} (re-encodes latents via VAE).`;
+          this.pendingGpuFlattens.set(boxId, { preCreated, preFlattenedCreated });
+          const liveIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+          this.followNote = `Queued GPU flatten for Clip ${(liveIdx >= 0 ? liveIdx : index) + 1} (re-encodes latents via VAE).`;
           this.renderHint();
         }
         return res;
@@ -2483,7 +2534,7 @@ export class TimelineEditor {
     try {
       const hasPreallocated = options != null && options.seedOverride != null;
       if (!hasPreallocated && !this.queueBatch) {
-        const targets = bridge != null || layer != null || patch != null ? [] : box != null ? [this.state.boxes[box - 1]]
+        const targets = bridge != null || layer != null || patch != null || options?.flatten != null ? [] : box != null ? [this.state.boxes[box - 1]]
           : this.state.boxes.filter(item => !hasTake(this.statusOf(item))).slice(0, count);
         let changed = false;
         for (const target of targets) {
@@ -3621,7 +3672,7 @@ export class TimelineEditor {
             handle.title = `Fade ${edge === 'in' ? 'In' : 'Out'}: ${value}f — drag to adjust (0–${model.MAX_PATCH_FADE}f)`;
             if (value > 0) handle.style.width = percent(Math.min(0.45, value / spanFrames));
             handle.addEventListener('click', (event) => event.stopPropagation());
-            handle.addEventListener('pointerdown', (event) => this.patchFadeStart(event, handle, bar, spanFrames));
+            handle.addEventListener('pointerdown', (event) => this.patchFadeStart(event, handle, bar));
             bar.append(handle);
           }
           row.append(bar);
@@ -3691,36 +3742,45 @@ export class TimelineEditor {
     this.stackRows = this.stackEl.lastChild;
   }
 
-  patchFadeStart(event, handle, bar, spanFrames) {
+  patchFadeStart(event, handle, bar) {
     if (event.button !== 0 || this.readOnly.length) return;
     event.preventDefault();
     event.stopPropagation();
-    const boxId = handle.dataset.box;
-    const patchId = handle.dataset.patch;
-    const edge = handle.dataset.fadeEdge;
+    const liveHandle = event.currentTarget || handle;
+    const liveBar = liveHandle?.parentElement || bar;
+    const boxId = liveHandle.dataset.box;
+    const patchId = liveHandle.dataset.patch;
+    const edge = liveHandle.dataset.fadeEdge;
     const idx = this.state.boxes.findIndex((b) => b.id === boxId);
-    const patch = idx >= 0 ? (this.state.boxes[idx].patches ?? []).find((p) => p.id === patchId) : null;
+    const box = idx >= 0 ? this.state.boxes[idx] : null;
+    const patch = box ? (box.patches ?? []).find((p) => p.id === patchId) : null;
     if (!patch) return;
+    const rendered = model.renderedFrames(this.state, idx);
+    const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    const sIn = Math.max(tIn, patch.in_frame);
+    const sOut = Math.min(tOut, patch.out_frame);
+    const spanFrames = Math.max(1, sOut - sIn);
     const initVal = edge === 'in' ? (patch.fade_in ?? 0) : (patch.fade_out ?? 0);
-    const rect = bar.getBoundingClientRect();
-    const pxPerFrame = (rect.width || 1) / Math.max(1, spanFrames);
+    const rect = liveBar.getBoundingClientRect();
+    const pxPerFrame = (rect.width || 1) / spanFrames;
     const originX = event.clientX;
     let nextVal = initVal;
     this.capture(event, (move) => {
       const deltaPx = edge === 'in' ? (move.clientX - originX) : (originX - move.clientX);
-      const deltaFrames = Math.round(deltaPx / Math.max(1, pxPerFrame));
+      const deltaFrames = Math.round(deltaPx / Math.max(0.01, pxPerFrame));
       nextVal = Math.max(0, Math.min(model.MAX_PATCH_FADE, initVal + deltaFrames));
-      handle.dataset.fadeFrames = String(nextVal);
-      if (nextVal > 0) handle.style.width = percent(Math.min(0.45, nextVal / Math.max(1, spanFrames)));
-      else handle.style.width = '';
+      liveHandle.dataset.fadeFrames = String(nextVal);
+      if (nextVal > 0) liveHandle.style.width = percent(Math.min(0.45, nextVal / spanFrames));
+      else liveHandle.style.width = '';
     }, () => {
       if (nextVal !== initVal) {
         this.updatePatch(boxId, patchId, edge === 'in' ? { fade_in: nextVal } : { fade_out: nextVal });
       }
     }, this.stackEl, () => {
-      handle.dataset.fadeFrames = String(initVal);
-      if (initVal > 0) handle.style.width = percent(Math.min(0.45, initVal / Math.max(1, spanFrames)));
-      else handle.style.width = '';
+      liveHandle.dataset.fadeFrames = String(initVal);
+      if (initVal > 0) liveHandle.style.width = percent(Math.min(0.45, initVal / spanFrames));
+      else liveHandle.style.width = '';
     });
   }
 

@@ -414,6 +414,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 video = entry["video"]
                 item["video"] = {"file": _view(name, video["file"], entry.get("created", "")),
                                  "frames": video["frames"], "fps": video["fps"]}
+            if entry and (entry.get("timeline") or {}).get("flattened") is True:
+                item["flattened"] = {
+                    "created": entry.get("created"),
+                    "played": int(entry.get("played") or store.played_frames(entry)),
+                }
             stack = shown.get(index + 1)
             if stack is not None:
                 item["stack"] = {"file": _view(name, stack["video"]["file"], stack["created"]),

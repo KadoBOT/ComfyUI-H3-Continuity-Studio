@@ -12,7 +12,7 @@ import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, t
 import {historyShortcut} from './h3c_history.mjs?v=51379ac92fc6';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {StageTransport} from './h3c_transport.mjs?v=2252317f86f4';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=e880c2c5355a';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=668facf663a8';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -2551,7 +2551,7 @@ export class Studio {
       const section = pList.found.patch;
       if (pList.found.ok !== true && !Array.isArray(section?.takes)) return true;
       return (section?.takes ?? []).some(take => take.video?.filename === chosen.video.filename
-        && take.video?.subfolder === chosen.video.subfolder);
+        && take.video?.subfolder === chosen.video.subfolder && take.video?.type === chosen.video.type);
     }
     const list = editor.takes.list;
     if (list?.box !== chosen.box || !list.found || list.found.ok === false || list.found.busy) return true;
@@ -2744,9 +2744,15 @@ export class Studio {
 
   chosenLabel(chosen) {
     const editor = this.host.editor;
-    const prefix = chosen.bridge ? `Bridge before clip ${editor.selected + 1}` : `Clip ${editor.selected + 1}`;
+    const boxIdx = editor.state.boxes.findIndex(box => box.id === chosen.box);
+    const clipNum = (boxIdx >= 0 ? boxIdx : editor.selected) + 1;
+    const prefix = chosen.patch ? `Clip ${clipNum} · patch ${chosen.patch}`
+      : chosen.bridge ? `Bridge before clip ${clipNum}` : `Clip ${clipNum}`;
+    const pList = chosen.patch ? this.patchInspector?.takesPanel?.list : null;
     const list = editor.takes.list;
-    const section = list?.box === chosen.box ? list.found?.[chosen.bridge ? 'bridge' : 'box'] : null;
+    const section = chosen.patch
+      ? (pList?.patch === chosen.patch ? pList.found?.patch : null)
+      : (list?.box === chosen.box ? list.found?.[chosen.bridge ? 'bridge' : 'box'] : null);
     const sameFile = file => file?.filename === chosen.video.filename && file?.subfolder === chosen.video.subfolder
       && file?.type === chosen.video.type;
     const number = (section?.takes ?? []).findIndex(take => sameFile(take.video)) + 1;

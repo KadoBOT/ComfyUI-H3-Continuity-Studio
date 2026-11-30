@@ -218,9 +218,13 @@ export class PatchInspector {
     this.kindControls = new Map();
     this.target = null; // { boxId, patchId }
     this.aiBusy = false;
+    this._aiTicket = 0;
     this.mediaMode = 'auto';
+    this._defaultMediaMode = 'auto';
     this._mediaModeUserSet = false;
+    this.defaultMediaRoute = null;
     this.lastMediaRoute = null;
+    this._patchMediaRoutes = new Map();
     this.note = null;
     this.takesPanel = null;
     this._takesPanelEditor = null;
@@ -276,12 +280,21 @@ export class PatchInspector {
   }
 
   syncDefaultMediaMode(mode, route = null) {
-    if (!this._mediaModeUserSet && CHUNK_MEDIA_MODES.some(([id]) => id === mode)) {
-      this.mediaMode = mode;
-      if (this.mediaModeSelect) this.mediaModeSelect.value = mode;
+    if (CHUNK_MEDIA_MODES.some(([id]) => id === mode)) {
+      this._defaultMediaMode = mode;
+      if (!this._mediaModeUserSet) {
+        this.mediaMode = mode;
+        if (this.mediaModeSelect) this.mediaModeSelect.value = mode;
+      }
     }
-    if (route && !this.lastMediaRoute) this.lastMediaRoute = route;
-    if (this.mediaRouteEl) setText(this.mediaRouteEl, formatMediaRouteCaption(this.lastMediaRoute, this.mediaMode));
+    this.defaultMediaRoute = route ?? null;
+    if (this.mediaRouteEl) setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
+  }
+
+  _effectiveMediaRoute() {
+    if (this.lastMediaRoute) return this.lastMediaRoute;
+    if (!this._mediaModeUserSet || this.mediaMode === this._defaultMediaMode) return this.defaultMediaRoute;
+    return null;
   }
 
   show(boxId, patchId) {
@@ -290,7 +303,7 @@ export class PatchInspector {
     this.target = nextKey ? {boxId, patchId} : null;
     if (prevKey !== nextKey) {
       this.note = null;
-      this.lastMediaRoute = null;
+      this.lastMediaRoute = nextKey ? (this._patchMediaRoutes.get(nextKey) ?? null) : null;
     }
     this.render();
   }
@@ -303,13 +316,13 @@ export class PatchInspector {
     return this.show(target?.boxId, target?.patchId);
   }
 
-  _resolve() {
+  _resolveTarget(boxId, patchId) {
     const editor = this.editor;
-    if (!editor || !this.target) return null;
-    const boxIndex = editor.state.boxes.findIndex((b) => b.id === this.target.boxId);
+    if (!editor || !boxId || !patchId) return null;
+    const boxIndex = editor.state.boxes.findIndex((b) => b.id === boxId);
     if (boxIndex < 0) return null;
     const box = editor.state.boxes[boxIndex];
-    const patch = (box.patches ?? []).find((p) => p.id === this.target.patchId) ?? null;
+    const patch = (box.patches ?? []).find((p) => p.id === patchId) ?? null;
     if (!patch) return null;
     const patchStatus = editor.patchStatusOf?.(box, patch.id) ?? null;
     const isStale = Boolean(editor.isPatchStale?.(box, patch));
@@ -317,9 +330,15 @@ export class PatchInspector {
     return {editor, box, boxIndex, patch, patchStatus, isStale, readOnly};
   }
 
-  _update(updates, options = {}) {
-    const ctx = this._resolve();
+  _resolve() {
+    if (!this.target) return null;
+    return this._resolveTarget(this.target.boxId, this.target.patchId);
+  }
+
+  _updateSpecific(boxId, patchId, updates, options = {}) {
+    const ctx = this._resolveTarget(boxId, patchId);
     if (!ctx || ctx.readOnly) return null;
+    const isCurrent = this.target?.boxId === boxId && this.target?.patchId === patchId;
     try {
       const updated = ctx.editor.updatePatch
         ? ctx.editor.updatePatch(ctx.box.id, ctx.patch.id, updates, options)
@@ -331,14 +350,23 @@ export class PatchInspector {
             if (!options.typing) ctx.editor.host?.undoStep?.();
             return res;
           })();
-      this.note = null;
-      if (!options.typing) this.render();
+      if (isCurrent) {
+        this.note = null;
+        if (!options.typing) this.render();
+      }
       return updated;
     } catch (error) {
-      this.note = {text: error?.message ?? String(error), problem: true};
-      this.render();
+      if (isCurrent) {
+        this.note = {text: error?.message ?? String(error), problem: true};
+        this.render();
+      }
       return null;
     }
+  }
+
+  _update(updates, options = {}) {
+    if (!this.target) return null;
+    return this._updateSpecific(this.target.boxId, this.target.patchId, updates, options);
   }
 
   takeCount() {
@@ -385,7 +413,10 @@ export class PatchInspector {
   async askAi() {
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly || this.aiBusy) return null;
-    const {editor, box, boxIndex, patch} = ctx;
+    const {editor, box, patch} = ctx;
+    const reqBoxId = box.id;
+    const reqPatchId = patch.id;
+    const reqKey = `${reqBoxId}:${reqPatchId}`;
     const instruction = String(this.aiInput.value ?? '').trim();
     if (!instruction) {
       setText(this.aiNoteEl, 'Type what you want to change in this chunk first.');
@@ -405,6 +436,7 @@ export class PatchInspector {
       return null;
     }
 
+    const ticket = ++this._aiTicket;
     this.aiBusy = true;
     this.aiAskBtn.disabled = true;
     setText(this.aiNoteEl, 'Drafting chunk edit…');
@@ -416,8 +448,8 @@ export class PatchInspector {
       const res = await callChunkEdit({
         timeline,
         sequence: editor.host.sequenceName?.() ?? '',
-        box_id: box.id,
-        patch_id: patch.id,
+        box_id: reqBoxId,
+        patch_id: reqPatchId,
         instruction,
         history: priorHistory,
         in_frame: patch.in_frame,
@@ -432,14 +464,18 @@ export class PatchInspector {
       if (!res || res.ok === false) {
         throw new Error(res?.error || 'AI Assist failed.');
       }
-      const nextExit = model.EXIT_MODES.includes(res.exit_mode) ? res.exit_mode : (patch.exit_mode ?? 'keep_ending');
+      const live = this._resolveTarget(reqBoxId, reqPatchId);
+      if (!live) return res;
+      const stillSameTarget = this.target?.boxId === reqBoxId && this.target?.patchId === reqPatchId;
+      const nextExit = model.EXIT_MODES.includes(res.exit_mode) ? res.exit_mode : (live.patch.exit_mode ?? 'keep_ending');
       const nextAudio = model.VISUAL_AUDIO_MODES.includes(res.audio_mode)
-        ? res.audio_mode : (patch.audio_mode ?? 'keep_original');
+        ? res.audio_mode : (live.patch.audio_mode ?? 'keep_original');
       const nextRefMode = res.loosen_ref === true ? 'no_video_ref' : 'video_ref';
-      const nextPrompt = typeof res.prompt === 'string' ? res.prompt : (patch.prompt ?? '');
-      const snapped = computeSnappedWindow(editor, boxIndex, patch, nextExit);
+      const nextPrompt = typeof res.prompt === 'string' ? res.prompt : (live.patch.prompt ?? '');
+      const snapped = computeSnappedWindow(live.editor, live.boxIndex, live.patch, nextExit);
+      const baseHistory = Array.isArray(live.patch.ai_history) ? structuredClone(live.patch.ai_history) : priorHistory;
       const nextHistory = [
-        ...priorHistory,
+        ...baseHistory,
         {role: 'user', content: instruction},
         {
           role: 'assistant',
@@ -450,11 +486,16 @@ export class PatchInspector {
           loosen_ref: Boolean(res.loosen_ref),
         },
       ];
-      if (res.media_route) this.lastMediaRoute = res.media_route;
-      this.aiInput.value = '';
-      this.promptEl.value = nextPrompt;
-      // Populate prompt + toggles ONLY; NEVER auto-queue GPU renders.
-      this._update({
+      if (res.media_route) {
+        this._patchMediaRoutes.set(reqKey, res.media_route);
+        if (stillSameTarget) this.lastMediaRoute = res.media_route;
+      }
+      if (stillSameTarget) {
+        this.aiInput.value = '';
+        this.promptEl.value = nextPrompt;
+      }
+      // Populate prompt + toggles on the originating patch ONLY; NEVER auto-queue GPU renders.
+      this._updateSpecific(reqBoxId, reqPatchId, {
         prompt: nextPrompt,
         exit_mode: nextExit,
         audio_mode: nextAudio,
@@ -462,17 +503,21 @@ export class PatchInspector {
         ai_history: nextHistory,
         ...(snapped ? {snapped_start: snapped.snapped_start, snapped_end: snapped.snapped_end} : {}),
       });
-      setText(this.aiNoteEl, res.note || 'Draft updated — review and click Render Chunk when ready.');
-      this.aiNoteEl.classList.remove('problem');
-      this.aiNoteEl.hidden = false;
+      if (stillSameTarget) {
+        setText(this.aiNoteEl, res.note || 'Draft updated — review and click Render Chunk when ready.');
+        this.aiNoteEl.classList.remove('problem');
+        this.aiNoteEl.hidden = false;
+      }
       return res;
     } catch (error) {
-      setText(this.aiNoteEl, error?.message ?? String(error));
-      this.aiNoteEl.classList.add('problem');
-      this.aiNoteEl.hidden = false;
+      if (this.target?.boxId === reqBoxId && this.target?.patchId === reqPatchId) {
+        setText(this.aiNoteEl, error?.message ?? String(error));
+        this.aiNoteEl.classList.add('problem');
+        this.aiNoteEl.hidden = false;
+      }
       return null;
     } finally {
-      this.aiBusy = false;
+      if (ticket === this._aiTicket) this.aiBusy = false;
       this.render();
     }
   }
@@ -533,7 +578,8 @@ export class PatchInspector {
       this.mediaMode = this.mediaModeSelect.value;
       this._mediaModeUserSet = true;
       this.lastMediaRoute = null;
-      setText(this.mediaRouteEl, formatMediaRouteCaption(null, this.mediaMode));
+      if (this.target) this._patchMediaRoutes.delete(`${this.target.boxId}:${this.target.patchId}`);
+      setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
     });
     aiHead.append(this.mediaModeSelect);
     this.mediaRouteEl = el('p', 'h3cp-media-route', formatMediaRouteCaption(null, this.mediaMode));
@@ -780,6 +826,7 @@ export class PatchInspector {
       && !(audioSpec?.suppressStale ?? !usesGpu);
     const showPrompt = evalFlag(kindSpec?.showPrompt, patch.kind !== 'take') && usesGpu;
     const showExitMode = evalFlag(kindSpec?.showExitMode, patch.kind === 'ai_chunk' || patch.kind === 'keyframe_chunk') && usesGpu;
+    const showAiAssist = showPrompt && evalFlag(audioSpec?.showAiAssist ?? kindSpec?.showAiAssist, showExitMode);
     const showLoosenRef = evalFlag(kindSpec?.showLoosenRef, patch.kind === 'ai_chunk' || patch.kind === 'keyframe_chunk') && usesGpu;
     const showRenderControls = evalFlag(kindSpec?.showRenderControls, patch.kind !== 'take') && usesGpu;
     const showPatchTakes = evalFlag(kindSpec?.showPatchTakes, patch.kind !== 'take') && usesGpu;
@@ -866,24 +913,27 @@ export class PatchInspector {
       }
       this.promptEl.disabled = readOnly;
 
-      this.mediaModeSelect.value = this.mediaMode;
-      this.mediaModeSelect.disabled = readOnly || this.aiBusy;
-      setText(this.mediaRouteEl, formatMediaRouteCaption(this.lastMediaRoute, this.mediaMode));
+      this.aiAssistEl.hidden = !showAiAssist;
+      if (showAiAssist) {
+        this.mediaModeSelect.value = this.mediaMode;
+        this.mediaModeSelect.disabled = readOnly || this.aiBusy;
+        setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
 
-      const history = Array.isArray(patch.ai_history) ? patch.ai_history : [];
-      this.aiHistoryEl.hidden = !history.length;
-      if (history.length) {
-        this.aiHistoryEl.replaceChildren(...history.map((turn) => {
-          const role = turn.role === 'user' ? 'user' : 'assistant';
-          const prefix = role === 'user' ? 'You: ' : 'AI: ';
-          return el('div', `h3cp-ai-turn ${role}`, `${prefix}${turn.content ?? turn.prompt ?? ''}`);
-        }));
-      } else if (this.aiHistoryEl.firstChild) {
-        this.aiHistoryEl.replaceChildren();
+        const history = Array.isArray(patch.ai_history) ? patch.ai_history : [];
+        this.aiHistoryEl.hidden = !history.length;
+        if (history.length) {
+          this.aiHistoryEl.replaceChildren(...history.map((turn) => {
+            const role = turn.role === 'user' ? 'user' : 'assistant';
+            const prefix = role === 'user' ? 'You: ' : 'AI: ';
+            return el('div', `h3cp-ai-turn ${role}`, `${prefix}${turn.content ?? turn.prompt ?? ''}`);
+          }));
+        } else if (this.aiHistoryEl.firstChild) {
+          this.aiHistoryEl.replaceChildren();
+        }
+        this.aiInput.disabled = readOnly || this.aiBusy;
+        this.aiAskBtn.disabled = readOnly || this.aiBusy;
+        this.aiClearBtn.disabled = readOnly || this.aiBusy || !history.length;
       }
-      this.aiInput.disabled = readOnly || this.aiBusy;
-      this.aiAskBtn.disabled = readOnly || this.aiBusy;
-      this.aiClearBtn.disabled = readOnly || this.aiBusy || !history.length;
     }
 
     // 6. Settings: Exit Mode, Audio Mode, Loosen ref, Fade In / Out
@@ -892,7 +942,7 @@ export class PatchInspector {
     this.exitSelect.disabled = readOnly;
 
     const availableAudioModes = this.audioModesForKind(patch.kind);
-    const currentAudioIds = this.audioSelect.options.map((opt) => opt.value);
+    const currentAudioIds = Array.from(this.audioSelect.options, (opt) => opt.value);
     const nextAudioIds = availableAudioModes.map((spec) => spec.id);
     if (currentAudioIds.length !== nextAudioIds.length || currentAudioIds.some((id, i) => id !== nextAudioIds[i])) {
       this.audioSelect.replaceChildren(...availableAudioModes.map((spec) => option(spec.id, spec.label || spec.id)));
