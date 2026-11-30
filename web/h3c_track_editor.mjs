@@ -96,7 +96,7 @@ export class TrackEditor {
  addLane(type) {
   let id;
   if(!this.mutate(state=>{id=tracks.addTrack(state,type);this.selectedTrack=id;}))return;
-  this.expanded=true;this.render(this.span);
+  this.expanded=true;this.render(this.span);this.editor.placePlayhead?.(this.span);
   if(type==='audio'){this.editor.audioLanes.pendingTrack=id;this.editor.audioLanes.upload.click();}
   if(type==='text'){this.editor.audioLanes.selectedTextTrack=id;this.editor.audioLanes.textUpload.click();}
  }
@@ -179,10 +179,10 @@ export class TrackEditor {
   const state=this.editor.state,active=tracks.enabled(state),rows=[];
   this.editor.laneEl.classList.toggle('h3ct-independent',active);
   this.add.querySelectorAll?.('button').forEach(b=>b.disabled=this.editor.readOnly.length>0);
-  if(!active){if(this.rows.firstChild)this.rows.replaceChildren();this.editor.placePlayhead?.(this.span);return;}
+  if(!active){if(this.rows.firstChild)this.rows.replaceChildren();return;}
   const videoTracks=state.tracks.filter(t=>t.type==='video');
   const master=this.row({id:'combined',type:'video',name:'All video lanes'},false);
-  const toggle=laneAction(this.expanded?'collapse':'expand',this.expanded?'Collapse video lanes':'Expand video lanes',()=>{this.expanded=!this.expanded;this.render(this.span);});toggle.setAttribute('aria-expanded',String(this.expanded));master.head.append(toggle);
+  const toggle=laneAction(this.expanded?'collapse':'expand',this.expanded?'Collapse video lanes':'Expand video lanes',()=>{this.expanded=!this.expanded;this.render(this.span);this.editor.placePlayhead?.(this.span);});toggle.setAttribute('aria-expanded',String(this.expanded));master.head.append(toggle);
   for(const p of visibleSpans(state))if(p.id)this.clip(master.body,state.boxes.findIndex(b=>b.id===p.id),p.start,p.end,false);
   rows.push(master.root);
   const placements=tracks.placements(state),pairs=[];
@@ -212,7 +212,6 @@ export class TrackEditor {
   }
   for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);row.body.append(iconButton('upload',`Add audio to ${track.name}`,()=>{this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();}));rows.push(row.root);}
   this.rows.replaceChildren(...rows);
-  this.editor.placePlayhead?.(this.span);
  }
  row(track,deletable=true) {
   const root=el('div','h3ct-track-row'),head=el('div','h3ct-track-head'),body=el('div','h3ct-track-body');root.dataset.track=track.id;

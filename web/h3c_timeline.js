@@ -14,7 +14,7 @@ import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } f
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
 import { studio } from './h3c_studio.mjs?v=9d808fc63887';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c4004cb2b46f';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=a7a0eb6577a2';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=1d5b00cb36da';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6d49103a0823';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=94acf5a18a93';
 import { pictureRefs } from './h3c_pictures.mjs?v=d13577315428';
@@ -1468,7 +1468,8 @@ export class TimelineHost {
 
   hasTextGenerator() {
     const input = this.node.inputs?.find(input => input.name === 'text_generator');
-    const link = linkOf(this.node.graph, input?.link);
+    if (input?.link == null) return false;
+    const link = linkOf(this.node.graph, input.link);
     return Boolean(link && delivers(this.node.graph, link));
   }
 

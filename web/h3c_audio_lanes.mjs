@@ -388,7 +388,7 @@ export class AudioLanes {
     const laneHost = this.editor?.laneEl;
     const independent = Boolean(
       laneHost?.classList?.contains?.('h3ct-independent')
-      || tracks.enabled(this.editor?.state),
+      || (this.editor?.state && tracks.enabled(this.editor.state)),
     );
     const lanesWidth = this.lanes.getBoundingClientRect?.().width ?? 0;
     const audioLane = [...(this.lanes.children ?? [])].find(

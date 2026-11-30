@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=cded590ffdc9';
-import {TrackEditor} from './h3c_track_editor.mjs?v=72efa45a5418';
+import {TrackEditor} from './h3c_track_editor.mjs?v=3fd5ce0256b6';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=97ce6114a0c6';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
@@ -11,7 +11,7 @@ import {PromptFormPanel} from './h3c_prompt_form.mjs?v=43ef3279b428';
 import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
 import * as videoLayers from './h3c_layers.mjs?v=6d49103a0823';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=93da8014ff98';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=813d08923d74';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=6d49103a0823';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=5addca527bcd';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=16c776f9712c';
@@ -115,7 +115,7 @@ const CSS = `
 .h3ct-advanced .h3ct-field { min-width: 0; max-width: 100%; }
 .h3ct-advanced .h3ct-select { min-width: 0; flex: 1; }
 .h3ct-ruler { position: relative; height: 16px; overflow: hidden; background: #171a21; border-bottom: 1px solid #262a33; cursor: col-resize; touch-action: none; }
-.h3ct-playhead-overlay { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% * var(--h3ct-zoom, 1)); pointer-events: none; z-index: 5; }
+.h3ct-playhead-overlay { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% * var(--h3ct-zoom, 1)); overflow: hidden; pointer-events: none; z-index: 5; }
 .h3ct-playhead-overlay[hidden] { display: none; }
 .h3ct-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff6b6b; box-shadow: 0 0 3px #000a;
   pointer-events: none; z-index: 5; }
@@ -1565,28 +1565,33 @@ export class TimelineEditor {
 
   // Shows the playhead at Timeline `frame` (24 fps), or hides it for null.
   setPlayhead(frame) {
+    const wasHidden = this.playheadFrame == null;
     this.playheadFrame = Number.isFinite(frame) ? frame : null;
-    this.placePlayhead();
+    this.placePlayhead(undefined, {syncBounds: wasHidden && this.playheadFrame != null});
   }
 
-  placePlayhead(span = this.span ?? this.defaultSpan()) {
+  placePlayhead(span = this.span ?? this.defaultSpan(), {syncBounds = true} = {}) {
     const frame = this.playheadFrame;
-    const independent = this.laneEl?.classList?.contains?.('h3ct-independent') ?? tracks.enabled(this.state);
+    const independent = this.laneEl?.classList?.contains?.('h3ct-independent')
+      ?? Boolean(this.state && tracks.enabled(this.state));
     const offsetVar = independent ? 'var(--h3ct-track-head, 68px)' : '0px';
-    if (typeof this.laneEl?.style?.setProperty === 'function') {
-      this.laneEl.style.setProperty('--h3ct-playhead-offset', offsetVar);
-    } else if (this.laneEl?.style) {
-      this.laneEl.style['--h3ct-playhead-offset'] = offsetVar;
+    if (this._playheadOffsetVar !== offsetVar) {
+      this._playheadOffsetVar = offsetVar;
+      if (typeof this.laneEl?.style?.setProperty === 'function') {
+        this.laneEl.style.setProperty('--h3ct-playhead-offset', offsetVar);
+      } else if (this.laneEl?.style) {
+        this.laneEl.style['--h3ct-playhead-offset'] = offsetVar;
+      }
     }
     const left = playheadLeftCss(frame, span);
     const hidden = left == null;
     if (this.playheadOverlay) {
-      this.playheadOverlay.hidden = hidden;
-      if (!hidden) this.syncPlayheadOverlayBounds();
+      if (this.playheadOverlay.hidden !== hidden) this.playheadOverlay.hidden = hidden;
+      if (!hidden && syncBounds) this.syncPlayheadOverlayBounds();
     }
     for (const line of this.playheads) {
-      line.hidden = hidden;
-      if (!hidden) line.style.left = left;
+      if (line.hidden !== hidden) line.hidden = hidden;
+      if (!hidden && line.style.left !== left) line.style.left = left;
     }
   }
 
@@ -1604,8 +1609,8 @@ export class TimelineEditor {
     };
     const rulerBox = verticalRange(this.rulerEl);
     if (!rulerBox) {
-      overlay.style.top = '';
-      overlay.style.height = '';
+      if (overlay.style.top) overlay.style.top = '';
+      if (overlay.style.height) overlay.style.height = '';
       return;
     }
     const boxes = [
@@ -1617,8 +1622,10 @@ export class TimelineEditor {
     ].filter(Boolean);
     const top = rulerBox.top;
     const bottom = Math.max(...boxes.map((box) => box.bottom));
-    overlay.style.top = `${top}px`;
-    overlay.style.height = `${Math.max(0, bottom - top)}px`;
+    const nextTop = `${top}px`;
+    const nextHeight = `${Math.max(0, bottom - top)}px`;
+    if (overlay.style.top !== nextTop) overlay.style.top = nextTop;
+    if (overlay.style.height !== nextHeight) overlay.style.height = nextHeight;
   }
 
   // The Timeline frame nearest `frame` on a detected beat of an audio clip, within `reach` frames, or null.

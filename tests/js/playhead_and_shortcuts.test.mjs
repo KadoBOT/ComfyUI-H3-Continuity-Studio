@@ -61,8 +61,10 @@ test('013ebb5 gaps: feedbackEl uses hasTextGenerator, Play join supports .h3cx-s
   assert.match(editorSrc, /hasTextGenerator/);
   assert.match(editorSrc, /closest\?\.\(['"]\.h3cx-studio,\s*\.h3cs['"]\)/);
   assert.doesNotMatch(editorSrc, /replaceChanged\(this\.trackEl,\s*\[\.\.\.nodes,\s*this\.playheads\[1\]\]/);
-  assert.match(editorSrc, /h3ct-playhead-overlay/);
+  assert.match(editorSrc, /h3ct-playhead-overlay[^}]*overflow:\s*hidden/);
   assert.match(trackSrc, /\.h3ct-lane\.h3ct-independent>\.h3ct-stack/);
+  const timelineSrc = readWeb('h3c_timeline.js');
+  assert.match(timelineSrc, /hasTextGenerator\(\)[\s\S]*?if\s*\(input\?\.link\s*==\s*null\)\s*return\s+false;/);
 });
 
 test('013ebb5 gaps: AudioLanes measures track-head-adjusted lane width in independent tracks mode', () => {
@@ -325,6 +327,85 @@ test('TimelineEditor feedbackEl gates on hasTextGenerator or story, Play join sh
   editor.audioLanes.lanes._rect = { left: 0, top: 0, width: 1000, height: 40 };
   assert.equal(editor.audioLanes.laneTrackWidth(), 1000);
 
+  // Guard: AudioLanes.laneTrackWidth() handles null/undefined editor.state safely
+  const { AudioLanes } = await import('../../web/h3c_audio_lanes.mjs');
+  const bareLanes = new AudioLanes({ state: null, host: { connected: () => ({ audios: [] }) } });
+  bareLanes.lanes._rect = { left: 0, top: 0, width: 640, height: 40 };
+  assert.equal(bareLanes.laneTrackWidth(), 640);
+
   editor.destroy();
   trackEditorInstance.destroy();
+});
+
+test('steady-state 60Hz setPlayhead ticks skip layout reads and unchanged CSS var writes, and renderTrack calls placePlayhead once', async () => {
+  setupDom();
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const tracks = await import('../../web/h3c_tracks.mjs');
+
+  const doc = {
+    version: 1,
+    requires: [tracks.FEATURE],
+    tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+    boxes: [{ id: 'a', track: 'v1', start: 0, frames: 96, cut: true, prompt: 'Tracked clip.' }],
+  };
+  const editor = new TimelineEditor({
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+  });
+
+  // Instrument setProperty on laneEl.style and layout getters on rulerEl
+  let offsetWrites = 0;
+  editor.laneEl.style.setProperty = function (k, v) {
+    if (k === '--h3ct-playhead-offset') offsetWrites += 1;
+    this[k] = v;
+  };
+  let layoutReads = 0;
+  let rulerHeight = 16;
+  Object.defineProperty(editor.rulerEl, 'offsetParent', { configurable: true, get() { layoutReads += 1; return editor.laneEl; } });
+  Object.defineProperty(editor.rulerEl, 'offsetTop', { configurable: true, get() { layoutReads += 1; return 74; } });
+  Object.defineProperty(editor.rulerEl, 'offsetHeight', { configurable: true, get() { layoutReads += 1; return rulerHeight; } });
+  Object.assign(editor.trackEditor.root, { offsetParent: editor.laneEl, offsetTop: 90, offsetHeight: 48 });
+
+  editor.span = 200;
+  // Transition hidden -> visible syncs bounds once
+  editor.setPlayhead(50);
+  assert.ok(layoutReads > 0, 'hidden -> visible transition measures vertical bounds');
+  assert.equal(editor.playheadOverlay.style.top, '74px');
+  assert.equal(editor.playheadOverlay.style.height, '64px');
+
+  // Steady-state 60Hz ticks must perform ZERO layout reads and ZERO redundant --h3ct-playhead-offset writes
+  layoutReads = 0;
+  offsetWrites = 0;
+  editor.setPlayhead(51);
+  editor.setPlayhead(52);
+  editor.setPlayhead(100);
+  assert.equal(layoutReads, 0, 'steady-state 60Hz setPlayhead ticks must not read offsetTop/offsetHeight/offsetParent');
+  assert.equal(offsetWrites, 0, 'steady-state 60Hz setPlayhead ticks must not re-write unchanged --h3ct-playhead-offset');
+  assert.equal(
+    editor.playheadEl.style.left,
+    'calc(var(--h3ct-playhead-offset, 0px) + 0.500000 * (100% - var(--h3ct-playhead-offset, 0px)))',
+  );
+
+  // renderTrack() must call placePlayhead at most once (not twice via TrackEditor.render())
+  let placeCalls = 0;
+  const origPlace = editor.placePlayhead.bind(editor);
+  editor.placePlayhead = (...args) => { placeCalls += 1; return origPlace(...args); };
+  editor.renderTrack();
+  assert.equal(placeCalls, 1, 'renderTrack() must invoke placePlayhead exactly once');
+
+  // Expanding video lanes via TrackEditor's toggle button re-syncs playhead bounds
+  placeCalls = 0;
+  Object.assign(editor.trackEditor.root, { offsetParent: editor.laneEl, offsetTop: 90, offsetHeight: 144 });
+  const expandBtn = findAll(editor.trackEditor.rows, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-expanded') === 'false')[0];
+  assert.ok(expandBtn, 'TrackEditor renders an expand toggle button');
+  expandBtn.click();
+  assert.equal(placeCalls, 1, 'TrackEditor expand/collapse toggle re-syncs playhead bounds');
+  assert.equal(editor.playheadOverlay.style.height, '160px');
+
+  editor.destroy();
 });
