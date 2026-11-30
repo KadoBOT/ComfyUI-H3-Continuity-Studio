@@ -1,0 +1,498 @@
+"""Non-destructive clip edits (`clip-edits-1`): exact 17-frame zero-VAE patch window math,
+patch schema validation, staleness checks, and two-tier flatten eligibility. Pure Python, no torch."""
+
+import copy
+import math
+from dataclasses import dataclass
+
+from .timing import FPS, GRID_STEP
+
+FEATURE = "clip-edits-1"
+GRID_BASE = 5
+MAX_FRAMES = 362
+MAX_FADE = 12
+MAX_SEED = 2**64 - 1
+
+PATCH_KINDS = ("ai_chunk", "take", "audio_patch", "keyframe_chunk")
+EXIT_MODES = ("keep_ending", "continue_to_end")
+VISUAL_AUDIO_MODES = ("keep_original", "regenerate")
+AUDIO_PATCH_MODES = ("mute", "duck", "ai_audio_only")
+REF_MODES = ("video_ref", "no_video_ref")
+SEED_MODES = ("fixed", "randomize")
+
+
+@dataclass
+class PatchWindow:
+    prefix_start_l: int
+    edit_start_l: int
+    edit_end_l: int
+    suffix_end_l: int
+    total_l: int
+    context_frames: int
+    output_start_l: int
+    output_end_l: int
+    ref_start_l: int
+    ref_frames: int
+    snapped_start: int
+    snapped_end: int
+    has_prefix_pin: bool
+    has_suffix_pin: bool
+    is_full_clip: bool
+
+
+@dataclass
+class FlattenEligibility:
+    mode: str
+    reason: str
+    needs_audio_vae: bool
+
+
+def _is_int(value) -> bool:
+    return type(value) is int
+
+
+def _is_number(value) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def compute_window(
+    rendered_frames: int,
+    context_frames: int,
+    in_frame: int,
+    out_frame: int,
+    exit_mode: str,
+    max_frames: int = MAX_FRAMES,
+    carry_budget: int = 39,
+) -> PatchWindow:
+    """Compute exact zero-VAE-reencode 17-frame grid coordinates in saved-run latent space.
+
+    `rendered_frames` is the saved latent's generated frame count so `total_l = context_frames + rendered_frames`
+    is on the H3 `17T + 5` latent grid even on `exact=True` clips.
+    """
+    for name, value in (
+        ("rendered_frames", rendered_frames),
+        ("context_frames", context_frames),
+        ("in_frame", in_frame),
+        ("out_frame", out_frame),
+        ("max_frames", max_frames),
+        ("carry_budget", carry_budget),
+    ):
+        if not _is_int(value):
+            raise ValueError(f"{name} must be an integer")
+    if rendered_frames <= 0:
+        raise ValueError("rendered_frames must be positive")
+    if context_frames < 0:
+        raise ValueError("context_frames must be nonnegative")
+    if not 0 <= in_frame < out_frame <= rendered_frames:
+        raise ValueError(f"patch range [{in_frame}, {out_frame}) is outside [0, {rendered_frames})")
+    if exit_mode not in EXIT_MODES:
+        raise ValueError(f"exit_mode must be one of {EXIT_MODES!r}")
+    if max_frames < GRID_BASE:
+        raise ValueError(f"max_frames must be at least {GRID_BASE}")
+    if carry_budget < GRID_BASE:
+        raise ValueError(f"carry_budget must be at least {GRID_BASE}")
+
+    total_l = context_frames + rendered_frames
+    in_l = context_frames + in_frame
+    out_l = context_frames + out_frame
+    carry = max(GRID_BASE, ((carry_budget - GRID_BASE) // GRID_STEP) * GRID_STEP + GRID_BASE)
+
+    if in_l < GRID_BASE:
+        prefix_start_l = edit_start_l = 0
+        c_len = 0
+        has_prefix = False
+    else:
+        edit_start_l = ((in_l - GRID_BASE) // GRID_STEP) * GRID_STEP + GRID_BASE
+        c_len = min(carry, edit_start_l)
+        prefix_start_l = edit_start_l - c_len  # guaranteed 0 mod 17
+        has_prefix = True
+
+    if exit_mode == "continue_to_end" or (total_l - out_l) < GRID_BASE:
+        edit_end_l = suffix_end_l = total_l
+        e_len = 0
+        has_suffix = False
+    else:
+        min_edit = (GRID_STEP - GRID_BASE) if has_prefix else GRID_STEP
+        edit_end_l = max(edit_start_l + min_edit, ((out_l + GRID_STEP - 1) // GRID_STEP) * GRID_STEP)
+        if total_l - edit_end_l < GRID_BASE:
+            edit_end_l = suffix_end_l = total_l
+            e_len = 0
+            has_suffix = False
+        else:
+            e_len = min(carry, ((total_l - edit_end_l - GRID_BASE) // GRID_STEP) * GRID_STEP + GRID_BASE)
+            suffix_end_l = edit_end_l + e_len
+            has_suffix = True
+
+    is_full_clip = total_l <= max_frames
+    if not is_full_clip:
+        # Shrink carry pins in 17-frame steps (down to minimum 5f) if needed to stay within max_frames.
+        while (suffix_end_l - prefix_start_l) > max_frames:
+            shrunk = False
+            if has_suffix and e_len >= GRID_BASE + GRID_STEP and (not has_prefix or e_len >= c_len):
+                e_len -= GRID_STEP
+                suffix_end_l = edit_end_l + e_len
+                shrunk = True
+            elif has_prefix and c_len >= GRID_BASE + GRID_STEP:
+                c_len -= GRID_STEP
+                prefix_start_l = edit_start_l - c_len
+                shrunk = True
+            if not shrunk:
+                break
+        if (suffix_end_l - prefix_start_l) > max_frames:
+            raise ValueError(
+                f"Patch window ({suffix_end_l - prefix_start_l} frames) exceeds max_frames ({max_frames})"
+            )
+
+    output_start_l, output_end_l = (0, total_l) if is_full_clip else (prefix_start_l, suffix_end_l)
+
+    # <Video 1> reference slice: 17k + 5 covering [edit_start_l, edit_end_l) within [0, total_l],
+    # preferring ref_start_l % 17 == 0 for zero-VAE-reencode latent slicing.
+    ref_start_l = (edit_start_l // GRID_STEP) * GRID_STEP
+    needed = max(GRID_BASE, edit_end_l - ref_start_l)
+    ref_frames = GRID_STEP * max(0, math.ceil((needed - GRID_BASE) / GRID_STEP)) + GRID_BASE
+    if ref_start_l + ref_frames > total_l:
+        if ref_frames <= total_l:
+            ref_start_l = total_l - ref_frames
+        else:
+            ref_start_l = 0
+            ref_frames = max(GRID_BASE, ((total_l - GRID_BASE) // GRID_STEP) * GRID_STEP + GRID_BASE)
+
+    snapped_start = max(0, edit_start_l - context_frames)
+    snapped_end = min(rendered_frames, edit_end_l - context_frames)
+
+    return PatchWindow(
+        prefix_start_l=prefix_start_l,
+        edit_start_l=edit_start_l,
+        edit_end_l=edit_end_l,
+        suffix_end_l=suffix_end_l,
+        total_l=total_l,
+        context_frames=context_frames,
+        output_start_l=output_start_l,
+        output_end_l=output_end_l,
+        ref_start_l=ref_start_l,
+        ref_frames=ref_frames,
+        snapped_start=snapped_start,
+        snapped_end=snapped_end,
+        has_prefix_pin=has_prefix,
+        has_suffix_pin=has_suffix,
+        is_full_clip=is_full_clip,
+    )
+
+
+def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[dict]:
+    """Validate and normalize `raw_box["patches"]`.
+
+    Drops any persisted `active_take` key (authoritative truth lives in `manifest["patches"]`),
+    normalizes legacy `"preserve_source"` audio_mode to `"keep_original"`, and validates frame bounds.
+    """
+    if not isinstance(raw_box, dict):
+        raise ValueError("box must be a JSON object")
+    raw_patches = raw_box.get("patches")
+    if raw_patches is None:
+        return []
+    if not isinstance(raw_patches, list):
+        raise ValueError("patches must be a list")
+
+    if rendered_frames is not None:
+        if not _is_int(rendered_frames) or rendered_frames < 1:
+            raise ValueError("rendered_frames must be a positive integer")
+        limit = rendered_frames
+    elif raw_box.get("frames") is not None:
+        if not _is_number(raw_box["frames"]):
+            raise ValueError("box frames must be a number")
+        limit = round(raw_box["frames"])
+    elif raw_box.get("seconds") is not None:
+        if not _is_number(raw_box["seconds"]):
+            raise ValueError("box seconds must be a number")
+        limit = round(raw_box["seconds"] * FPS)
+    else:
+        limit = None
+
+    parsed = []
+    seen_ids = set()
+    for index, item in enumerate(raw_patches, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"patch {index} must be a JSON object")
+        patch_id = item.get("id")
+        if not isinstance(patch_id, str) or not patch_id.strip():
+            raise ValueError(f"patch {index} needs a nonempty id")
+        if patch_id in seen_ids:
+            raise ValueError(f"duplicate patch id {patch_id!r}")
+        seen_ids.add(patch_id)
+
+        kind = item.get("kind")
+        if kind not in PATCH_KINDS:
+            raise ValueError(f"patch {patch_id!r} kind must be one of {PATCH_KINDS!r}")
+
+        in_frame = item.get("in_frame")
+        out_frame = item.get("out_frame")
+        if not _is_int(in_frame) or not _is_int(out_frame):
+            raise ValueError(f"patch {patch_id!r} in_frame and out_frame must be whole numbers")
+        if in_frame < 0 or out_frame <= in_frame:
+            raise ValueError(f"patch {patch_id!r} range [{in_frame}, {out_frame}) is invalid")
+        if limit is not None and out_frame > limit:
+            raise ValueError(f"patch {patch_id!r} out_frame ({out_frame}) exceeds clip frames ({limit})")
+
+        bypass = item.get("bypass", False)
+        if type(bypass) is not bool:
+            raise ValueError(f"patch {patch_id!r} bypass must be true or false")
+
+        fade_in = item.get("fade_in", 0)
+        fade_out = item.get("fade_out", 0)
+        if not _is_int(fade_in) or not 0 <= fade_in <= MAX_FADE:
+            raise ValueError(f"patch {patch_id!r} fade_in must be a whole number from 0 to {MAX_FADE}")
+        if not _is_int(fade_out) or not 0 <= fade_out <= MAX_FADE:
+            raise ValueError(f"patch {patch_id!r} fade_out must be a whole number from 0 to {MAX_FADE}")
+
+        raw_audio_mode = item.get("audio_mode")
+        if raw_audio_mode == "preserve_source":
+            raw_audio_mode = "keep_original"
+        if kind in ("ai_chunk", "keyframe_chunk"):
+            audio_mode = "keep_original" if raw_audio_mode is None else raw_audio_mode
+            if audio_mode not in VISUAL_AUDIO_MODES:
+                raise ValueError(f"patch {patch_id!r} audio_mode must be one of {VISUAL_AUDIO_MODES!r}")
+        elif kind == "take":
+            audio_mode = "regenerate" if raw_audio_mode is None else raw_audio_mode
+            if audio_mode not in VISUAL_AUDIO_MODES:
+                raise ValueError(f"patch {patch_id!r} audio_mode must be one of {VISUAL_AUDIO_MODES!r}")
+        else:
+            audio_mode = "mute" if raw_audio_mode is None else raw_audio_mode
+            if audio_mode not in AUDIO_PATCH_MODES:
+                raise ValueError(f"patch {patch_id!r} audio_mode must be one of {AUDIO_PATCH_MODES!r}")
+
+        if kind in ("ai_chunk", "keyframe_chunk"):
+            exit_mode = item.get("exit_mode")
+            if exit_mode is None:
+                exit_mode = "keep_ending"
+            elif exit_mode not in EXIT_MODES:
+                raise ValueError(f"patch {patch_id!r} exit_mode must be one of {EXIT_MODES!r}")
+            ref_mode = item.get("ref_mode")
+            if ref_mode is None:
+                ref_mode = "video_ref"
+            elif ref_mode not in REF_MODES:
+                raise ValueError(f"patch {patch_id!r} ref_mode must be one of {REF_MODES!r}")
+            snapped_start = item.get("snapped_start")
+            snapped_end = item.get("snapped_end")
+            if snapped_start is not None and (not _is_int(snapped_start) or snapped_start < 0):
+                raise ValueError(f"patch {patch_id!r} snapped_start must be a nonnegative whole number")
+            if snapped_end is not None and (not _is_int(snapped_end) or snapped_end < 0):
+                raise ValueError(f"patch {patch_id!r} snapped_end must be a nonnegative whole number")
+        else:
+            exit_mode = None
+            ref_mode = None
+            snapped_start = None
+            snapped_end = None
+
+        prompt = item.get("prompt")
+        if prompt is not None and not isinstance(prompt, str):
+            raise ValueError(f"patch {patch_id!r} prompt must be text")
+
+        raw_history = item.get("ai_history")
+        if raw_history is None:
+            ai_history = []
+        elif isinstance(raw_history, list) and all(isinstance(turn, dict) for turn in raw_history):
+            ai_history = copy.deepcopy(raw_history)
+        else:
+            raise ValueError(f"patch {patch_id!r} ai_history must be a list of objects")
+
+        seed = item.get("seed")
+        if seed is not None and (not _is_int(seed) or not 0 <= seed <= MAX_SEED):
+            raise ValueError(f"patch {patch_id!r} seed must be a whole number from 0 to {MAX_SEED}")
+
+        seed_mode = item.get("seed_mode")
+        if seed_mode is not None and seed_mode not in SEED_MODES:
+            raise ValueError(f"patch {patch_id!r} seed_mode must be one of {SEED_MODES!r}")
+
+        source_take = item.get("source_take")
+        if kind == "take":
+            if not isinstance(source_take, str) or not source_take.strip():
+                raise ValueError(f"patch {patch_id!r} of kind 'take' needs a nonempty source_take")
+        elif source_take is not None and (not isinstance(source_take, str) or not source_take.strip()):
+            raise ValueError(f"patch {patch_id!r} source_take must be a nonempty string")
+
+        keyframe_image = item.get("keyframe_image")
+        if keyframe_image is not None:
+            if not isinstance(keyframe_image, dict):
+                raise ValueError(f"patch {patch_id!r} keyframe_image must be an object")
+            keyframe_image = copy.deepcopy(keyframe_image)
+
+        if kind == "audio_patch" and audio_mode == "duck":
+            raw_gain = item.get("gain_db")
+            if raw_gain is None:
+                gain_db = -12.0
+            else:
+                if not _is_number(raw_gain) or not -60.0 <= float(raw_gain) <= 12.0:
+                    raise ValueError(f"patch {patch_id!r} gain_db must be between -60.0 and 12.0")
+                gain_db = float(raw_gain)
+        else:
+            gain_db = None
+
+        # Intentionally omit any `active_take` key: manifest["patches"] is the sole active truth.
+        parsed.append({
+            "id": patch_id,
+            "kind": kind,
+            "in_frame": in_frame,
+            "out_frame": out_frame,
+            "snapped_start": snapped_start,
+            "snapped_end": snapped_end,
+            "exit_mode": exit_mode,
+            "prompt": prompt,
+            "ai_history": ai_history,
+            "audio_mode": audio_mode,
+            "ref_mode": ref_mode,
+            "fade_in": fade_in,
+            "fade_out": fade_out,
+            "bypass": bypass,
+            "seed": seed,
+            "seed_mode": seed_mode,
+            "source_take": source_take,
+            "keyframe_image": keyframe_image,
+            "gain_db": gain_db,
+        })
+    return parsed
+
+
+def validate_non_overlapping(patches: list[dict]) -> None:
+    """Ensure active (`bypass=False`) patches on a box have mutually disjoint `[in_frame, out_frame)` spans.
+
+    Bypassed (`bypass=True`) patches may freely overlap active or other bypassed patches.
+    """
+    active = [p for p in patches if not p.get("bypass", False)]
+    active.sort(key=lambda p: (p["in_frame"], p["out_frame"]))
+    for prev, curr in zip(active, active[1:]):
+        if curr["in_frame"] < prev["out_frame"]:
+            raise ValueError(
+                f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
+                f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap"
+            )
+
+
+def is_stale_ai_patch(
+    patch: dict,
+    manifest_entry: dict | None,
+    active_base_created: str | None,
+) -> bool:
+    """Whether a rendered AI patch was produced against a different base take than `active_base_created`."""
+    kind = patch.get("kind")
+    audio_mode = patch.get("audio_mode")
+    is_ai = kind in ("ai_chunk", "keyframe_chunk") or audio_mode == "ai_audio_only"
+    if not is_ai or manifest_entry is None:
+        return False
+    return manifest_entry.get("base_take") != active_base_created
+
+
+def _find_base_entry(timeline, box_index: int, manifest: dict) -> dict | None:
+    segments = (manifest or {}).get("segments") or []
+    source_take = timeline.source_take[box_index] if box_index < len(getattr(timeline, "source_take", [])) else None
+    if source_take:
+        found = next((e for e in segments if isinstance(e, dict) and e.get("created") == source_take), None)
+        if found is not None:
+            return found
+    box_id = timeline.boxes[box_index].id
+    found = next(
+        (e for e in segments if isinstance(e, dict) and (e.get("timeline") or {}).get("box") == box_id),
+        None,
+    )
+    if found is not None:
+        return found
+    return next((e for e in segments if isinstance(e, dict) and e.get("index") == box_index + 1), None)
+
+
+def check_flatten_eligibility(
+    timeline,
+    box_index: int,
+    folder: str,
+    manifest: dict,
+) -> FlattenEligibility:
+    """Decide whether flattening clip `box_index` can run losslessly on CPU (`instant`) or needs GPU VAE (`gpu`)."""
+    from . import timeline as rules
+
+    del folder  # Reserved for future disk inspection; eligibility is determined from timeline + manifest metadata.
+    box_id = timeline.boxes[box_index].id
+    if box_id in getattr(timeline, "layers", {}) and timeline.layers[box_id]:
+        return FlattenEligibility("gpu", "Clip has legacy video layers; requires GPU VAE flatten.", True)
+
+    freeze = timeline.freeze[box_index] if box_index < len(getattr(timeline, "freeze", [])) else None
+    if freeze is not None:
+        return FlattenEligibility("gpu", "Freeze frame hold has no native H3 latents; requires GPU VAE flatten.", True)
+
+    base_entry = _find_base_entry(timeline, box_index, manifest)
+    context_frames = int(base_entry.get("context_frames", 0)) if base_entry else 0
+    active_base_created = base_entry.get("created") if base_entry else None
+    rendered = rules.played_frames(timeline, box_index)
+    total_l = context_frames + rendered
+
+    manifest_patches = {
+        entry.get("patch"): entry
+        for entry in (manifest or {}).get("patches") or []
+        if isinstance(entry, dict) and entry.get("patch")
+    }
+    box_patches = timeline.patches[box_index] if box_index < len(getattr(timeline, "patches", [])) else []
+    active = []
+    for patch in box_patches:
+        if patch.get("bypass"):
+            continue
+        entry = manifest_patches.get(patch["id"])
+        if is_stale_ai_patch(patch, entry, active_base_created):
+            continue
+        active.append((patch, entry))
+
+    if any(p.get("audio_mode") in ("mute", "duck") or p.get("gain_db") is not None for p, _ in active):
+        return FlattenEligibility("gpu", "Active audio mute/duck envelope requires GPU Audio VAE flatten.", True)
+
+    trim_in = timeline.trim_in[box_index] if box_index < len(getattr(timeline, "trim_in", [])) else 0
+    trim_out = timeline.trim_out[box_index] if box_index < len(getattr(timeline, "trim_out", [])) else None
+    has_trim_in = trim_in > 0
+    has_trim_out = trim_out is not None and trim_out < rendered
+    has_trim = has_trim_in or has_trim_out
+
+    if has_trim:
+        end_f = rendered if trim_out is None else trim_out
+        start_l = (context_frames + trim_in) if has_trim_in else 0
+        end_l = context_frames + end_f
+        span_l = end_l - start_l
+        if start_l % GRID_STEP != 0 or span_l < GRID_BASE or (span_l - GRID_BASE) % GRID_STEP != 0:
+            return FlattenEligibility("gpu", "Off-grid trim boundaries require GPU VAE flatten.", True)
+
+    if any(p.get("fade_in", 0) > 0 or p.get("fade_out", 0) > 0 for p, _ in active):
+        needs_audio = has_trim or any(
+            p.get("audio_mode") in ("regenerate", "ai_audio_only") for p, _ in active
+        )
+        return FlattenEligibility("gpu", "Non-zero patch fade requires GPU VAE flatten.", needs_audio)
+
+    # Single active full-clip unfaded AI patch already carries the complete [0..total_l) latent.
+    if not has_trim and len(active) == 1:
+        patch, entry = active[0]
+        is_ai = patch.get("kind") in ("ai_chunk", "keyframe_chunk") or patch.get("audio_mode") == "ai_audio_only"
+        if is_ai:
+            window_meta = (entry or {}).get("patch_window") or (entry or {}).get("window")
+            if isinstance(window_meta, dict) and window_meta.get("is_full_clip") is False:
+                full_clip = False
+            elif entry is not None and "frames" in entry:
+                full_clip = int(entry["frames"]) >= total_l
+            else:
+                full_clip = total_l <= getattr(timeline, "max_frames", MAX_FRAMES)
+            if full_clip:
+                return FlattenEligibility(
+                    "instant",
+                    "Single full-clip unfaded AI patch is eligible for instant CPU flatten.",
+                    False,
+                )
+
+    clip_end_l = context_frames + (rendered if trim_out is None else trim_out)
+    for patch, _entry in active:
+        start_l = context_frames + patch["in_frame"]
+        end_l = context_frames + patch["out_frame"]
+        if start_l % GRID_STEP != 0 or (end_l != clip_end_l and end_l != total_l and end_l % GRID_STEP != 0):
+            needs_audio = has_trim or patch.get("audio_mode") in ("regenerate", "ai_audio_only")
+            return FlattenEligibility(
+                "gpu",
+                f"Patch {patch['id']!r} span [{start_l}, {end_l}) is off the 17-frame latent grid; requires GPU VAE flatten.",
+                needs_audio,
+            )
+
+    return FlattenEligibility(
+        "instant",
+        "All active spans are on-grid and unfaded; eligible for instant CPU flatten.",
+        False,
+    )

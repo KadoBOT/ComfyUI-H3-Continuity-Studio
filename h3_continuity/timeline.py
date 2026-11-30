@@ -14,6 +14,7 @@ from . import tracks
 from . import timed_text
 from . import audio_windows
 from . import layers
+from . import patches
 from . import scene_maps
 
 MAX_FRAMES = 362
@@ -36,9 +37,10 @@ MENTION = re.compile(r"(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)", r
 RAW_TAG = re.compile(r"<(?:Picture|Audio|Video) \d+>")
 IMAGE_SLOT = re.compile(r"@?image(\d+)", re.IGNORECASE)
 MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
+CLIP_EDITS_FEATURE = patches.FEATURE
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, layers.FEATURE, tracks.FEATURE,
-            scene_maps.FEATURE)
+            scene_maps.FEATURE, CLIP_EDITS_FEATURE)
 
 
 @dataclass
@@ -120,6 +122,14 @@ class Timeline:
     scene_maps: list = field(default_factory=list)
     # {box index: Studio picture slot} of the boxes that send their map picture to H3.
     scene_map_slots: dict = field(default_factory=dict)
+    # Non-destructive clip-edits-1 fields (parallel to boxes; excluded from Box so edits never alter layout_key).
+    trim_in: list = field(default_factory=list)
+    trim_out: list = field(default_factory=list)
+    source_take: list = field(default_factory=list)
+    source_box: list = field(default_factory=list)
+    freeze: list = field(default_factory=list)
+    patches: list = field(default_factory=list)
+    markers: list = field(default_factory=list)
 
 
 @dataclass
@@ -215,7 +225,28 @@ def parse(text):
     parsed.manual_dialogue = [raw.get("dialogue") == "manual" for raw in boxes]
     parsed.scene_maps = [scene_maps.validate(raw.get("scene_map"), n) for n, raw in enumerate(boxes, 1)]
     scene_maps.check(parsed, requires)
-    tracks.validate(parsed, data, lambda box,index: played_frames(parsed,index))
+    parsed.trim_in = [_trim_in(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.trim_out = [_trim_out(raw, n, parsed.trim_in[n - 1]) for n, raw in enumerate(boxes, 1)]
+    parsed.source_take = [_optional_nonempty_str(raw, "source_take", n) for n, raw in enumerate(boxes, 1)]
+    parsed.source_box = [_optional_nonempty_str(raw, "source_box", n) for n, raw in enumerate(boxes, 1)]
+    parsed.freeze = [_freeze(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.markers = _markers(data.get("markers"))
+    tracks.validate(parsed, data, lambda box, index: visible_frames(parsed, index))
+    parsed.patches = []
+    for index, raw in enumerate(boxes):
+        n = index + 1
+        freeze = parsed.freeze[index]
+        base_frames = freeze["frames"] if freeze is not None else played_frames(parsed, index)
+        if parsed.trim_in[index] >= base_frames:
+            raise _error(f"box {n} trim_in ({parsed.trim_in[index]}) must be less than its {base_frames} frames")
+        if parsed.trim_out[index] is not None and parsed.trim_out[index] > base_frames:
+            raise _error(f"box {n} trim_out ({parsed.trim_out[index]}) exceeds its {base_frames} frames")
+        try:
+            box_patches = patches.parse_patches(raw, rendered_frames=base_frames)
+            patches.validate_non_overlapping(box_patches)
+        except ValueError as err:
+            raise _error(f"box {n}: {err}") from None
+        parsed.patches.append(box_patches)
     layers.validate(parsed, boxes, requires)
     from . import still_scene, reference_assets
     parsed.reference_preparation = reference_assets.validate(data["reference_preparation"]) if "reference_preparation" in data else None
@@ -454,21 +485,31 @@ def picture_file(value):
     return value
 
 
+def _box_trim_in(timeline, index):
+    return timeline.trim_in[index] if index < len(timeline.trim_in) else 0
+
+
+def _base_start(timeline, index):
+    """Timeline seconds where box `index`'s base take frame 0 sits (accounts for left-trim start advance in tracks mode)."""
+    start = box_start(timeline, index)
+    return start - _box_trim_in(timeline, index) / FPS if timeline.tracks is not None else start
+
+
 def box_start(timeline, index):
     if timeline.tracks is not None:
         return timeline.placements[timeline.boxes[index].id]["start"] / FPS
-    return sum(played_frames(timeline, i) for i in range(index)) / FPS
+    return sum(visible_frames(timeline, i) for i in range(index)) / FPS
 
 
 def audio_box_spans(timeline):
     if timeline.tracks is not None:
-        return [dict(id=box.id, start=box_start(timeline,index), duration=played_frames(timeline,index)/FPS)
-                for index,box in enumerate(timeline.boxes)]
+        return [dict(id=box.id, start=_base_start(timeline, index), duration=played_frames(timeline, index) / FPS)
+                for index, box in enumerate(timeline.boxes)]
     start, spans = 0, []
     for index, box in enumerate(timeline.boxes):
         duration = played_frames(timeline, index) / FPS
         spans.append(dict(id=box.id, start=start, duration=duration))
-        start += duration
+        start += visible_frames(timeline, index) / FPS
     return spans
 
 
@@ -476,7 +517,7 @@ def video_window(timeline, index, context):
     """(first frame, frames) of the Timeline's time box `index` generates: it starts the frames it carries before the
     box's own start, as timed audio clips do, and covers every frame H3 generates for it."""
     frames, carried = box_length(timeline, index, context)
-    return round(box_start(timeline, index) * FPS) - carried, frames + carried + dropped_frames(timeline, index)
+    return round(_base_start(timeline, index) * FPS) - carried, frames + carried + dropped_frames(timeline, index)
 
 
 def resolved_audio(timeline):
@@ -486,7 +527,7 @@ def resolved_audio(timeline):
 
 
 def active_audio_clips(timeline, index, context=0):
-    start = box_start(timeline, index)
+    start = _base_start(timeline, index)
     end = start + played_frames(timeline, index) / FPS
     replay = box_length(timeline, index, context)[1] / FPS if context else 0
     windows = resolved_audio(timeline)
@@ -634,6 +675,77 @@ def _exact(raw, n, box):
     if value and box.frames < 1:
         raise _error(f"box {n} plays at least 1 frame")
     return value
+
+
+def _trim_in(raw, n):
+    value = raw.get("trim_in")
+    if value is None:
+        return 0
+    if type(value) is not int or value < 0:
+        raise _error(f"box {n} trim_in must be a nonnegative whole number")
+    return value
+
+
+def _trim_out(raw, n, trim_in):
+    value = raw.get("trim_out")
+    if value is None:
+        return None
+    if type(value) is not int or value < 1:
+        raise _error(f"box {n} trim_out must be a positive whole number")
+    if value <= trim_in:
+        raise _error(f"box {n} trim_out ({value}) must be greater than trim_in ({trim_in})")
+    return value
+
+
+def _optional_nonempty_str(raw, key, n):
+    value = raw.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise _error(f"box {n} {key} must be a nonempty string")
+    return value
+
+
+def _freeze(raw, n):
+    value = raw.get("freeze")
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise _error(f"box {n} freeze must be a JSON object")
+    source_take = value.get("source_take")
+    if not isinstance(source_take, str) or not source_take.strip():
+        raise _error(f"box {n} freeze needs a nonempty source_take")
+    source_frame = value.get("source_frame")
+    if type(source_frame) is not int or source_frame < 0:
+        raise _error(f"box {n} freeze source_frame must be a nonnegative whole number")
+    frames = value.get("frames", FPS)
+    if type(frames) is not int or frames < 1:
+        raise _error(f"box {n} freeze frames must be a positive whole number")
+    return {"source_take": source_take, "source_frame": source_frame, "frames": frames}
+
+
+def _markers(raw):
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise _error("markers must be a list")
+    result, seen = [], set()
+    for index, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            raise _error(f"marker {index} must be a JSON object")
+        marker_id = item.get("id")
+        if not isinstance(marker_id, str) or not marker_id.strip():
+            raise _error(f"marker {index} needs a nonempty id")
+        if marker_id in seen:
+            raise _error(f"duplicate marker id {marker_id!r}")
+        seen.add(marker_id)
+        frame = item.get("frame")
+        if type(frame) is not int or frame < 0:
+            raise _error(f"marker {marker_id!r} frame must be a nonnegative whole number")
+        label = _text(item.get("label"), f"marker {marker_id!r} label")
+        color = _text(item.get("color"), f"marker {marker_id!r} color") or "#4EA1F3"
+        result.append({"id": marker_id, "frame": frame, "label": label, "color": color})
+    return result
 
 
 def memory_sources(timeline, index):
@@ -1011,6 +1123,24 @@ def played_frames(timeline, index):
     return box.frames if is_exact(timeline, index) else snap_frames(box.frames, is_fresh(timeline, index))
 
 
+def visible_frames(timeline, index):
+    """The frames box `index` visibly plays after non-destructive trim_in/trim_out (or freeze hold)."""
+    freeze = timeline.freeze[index] if index < len(timeline.freeze) else None
+    rendered = (freeze["frames"] if isinstance(freeze, dict) and type(freeze.get("frames")) is int
+                else played_frames(timeline, index))
+    trim_in = timeline.trim_in[index] if index < len(timeline.trim_in) else 0
+    trim_out = timeline.trim_out[index] if index < len(timeline.trim_out) else None
+    end = rendered if trim_out is None else min(rendered, trim_out)
+    return max(0, end - trim_in)
+
+
+def _has_trim_out_or_patches(timeline, index):
+    has_trim_out = (index < len(timeline.trim_out) and timeline.trim_out[index] is not None
+                    and timeline.trim_out[index] < played_frames(timeline, index))
+    has_patches = index < len(timeline.patches) and bool(timeline.patches[index])
+    return has_trim_out or has_patches
+
+
 def dropped_frames(timeline, index):
     """The generated frames an exact box drops after its last played one; 0 for every other box."""
     if not is_exact(timeline, index):
@@ -1038,7 +1168,8 @@ def box_length(timeline, index, context):
         raise _error(f"box {index+1} must be adjacent to a preceding clip on its track to Continue; choose Cut or New scene")
     for source in (previous_index(timeline,index), index):
         after=following_index(timeline,source) if source is not None else None
-        if source is not None and after is not None and not is_fresh(timeline, after) and dropped_frames(timeline, source):
+        if (source is not None and after is not None and not is_fresh(timeline, after)
+                and dropped_frames(timeline, source) and not _has_trim_out_or_patches(timeline, source)):
             raise _drop_conflict(timeline, source, context)
     fresh = is_fresh(timeline, index)
     frames = played_frames(timeline, index)
@@ -1299,15 +1430,16 @@ def _digest(value):
 
 def text_window(timeline, index, context):
     frames, carried = box_length(timeline, index, context)
+    start = _base_start(timeline, index)
     if timeline.text_lanes:
-        windows=[timed_text.project(lane['attachment'],timeline.audio_clips,box_start(timeline,index),frames,carried,
+        windows=[timed_text.project(lane['attachment'],timeline.audio_clips,start,frames,carried,
                                    placements=resolved_audio(timeline)) for lane in timeline.text_lanes]
         merged=dict(windows[0],lanes=windows,cues=[],words=[],direction='\n'.join(w['direction'] for w in windows))
         for lane,window in zip(timeline.text_lanes,windows):
             for key in ('cues','words'):
                 merged[key].extend(dict(cue,id=lane['track']+':'+cue['id']) for cue in window[key])
         return merged
-    return timed_text.project(timeline.timed_text, timeline.audio_clips, box_start(timeline, index), frames, carried,
+    return timed_text.project(timeline.timed_text, timeline.audio_clips, start, frames, carried,
                              placements=resolved_audio(timeline))
 
 
@@ -1330,15 +1462,12 @@ def layout_key(timeline, index, context=39):
     slots = box_slots(timeline, index, context)
     value = {"prompt": assemble_prompt(timeline, index), "frames": played_frames(timeline, index),
              "seed": box.seed, "fresh": fresh, "first": slots.first, "last": slots.last}
-    if timeline.tracks is not None:
+    if timeline.tracks is not None and not fresh:
         # Only what differs from the sequential layout joins the key, so converting a project to tracks
-        # does not make saved media read as outdated.
-        if box_start(timeline,index)!=sum(played_frames(timeline,i) for i in range(index))/FPS:
-            value["start"] = box_start(timeline,index)
-        if not fresh:
-            before=previous_index(timeline,index)
-            if before!=(index-1 if index else None):
-                value["previous"] = timeline.boxes[before].id if before is not None else None
+        # does not make saved media read as outdated (B3: raw track start is excluded unless locked cues shift).
+        before = previous_index(timeline, index)
+        if before != (index - 1 if index else None):
+            value["previous"] = timeline.boxes[before].id if before is not None else None
     if box.flf_refmods:
         value["flf_refmods"] = True
     if scene_maps.digest(timeline, index):
@@ -1356,12 +1485,13 @@ def layout_key(timeline, index, context=39):
         value["generated"] = value["frames"] + dropped
     clips = active_audio_clips(timeline, index, context)
     if clips:
+        base_start = _base_start(timeline, index)
         value['audio_clips'] = [{key: clip.get(key) for key in ('slot','file','start','source_start','duration')}
                                for clip in clips if 'box_windows' not in clip]
         if value['audio_clips']:
-            value['audio_box_start'] = box_start(timeline, index)
-        origin = box_start(timeline, index) - box_length(timeline,index,context)[1] / FPS
-        end = box_start(timeline,index) + played_frames(timeline,index) / FPS
+            value['audio_box_start'] = base_start
+        origin = base_start - box_length(timeline,index,context)[1] / FPS
+        end = base_start + played_frames(timeline,index) / FPS
         value['audio_windows'] = []
         for clip in clips:
             if 'box_windows' not in clip: continue
@@ -1373,6 +1503,9 @@ def layout_key(timeline, index, context=39):
                         offset=left-origin, source_start=window['source_start']+left-window['start'], duration=right-left))
         if not value['audio_windows']: value.pop('audio_windows')
         if not value['audio_clips']: value.pop('audio_clips')
+    sliced_videos = [slot for slot in slots.video_inputs if slot in timeline.video_slices]
+    if sliced_videos:
+        value["video_slices"] = {"slots": sliced_videos, "start": round(_base_start(timeline, index) * FPS)}
     from . import studio_pictures, voice_clips
     pictures = studio_pictures.used(timeline, index)
     if pictures:
