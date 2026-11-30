@@ -1,35 +1,49 @@
-// Compact NLE transport & non-destructive editing bar mounted beneath the Studio Stage <video>.
+// Compact NLE transport & non-destructive editing bar mounted inside the Studio Timeline footer.
 // Emits custom events (`h3c-range-set`, `h3c-split`, `h3c-branch`, `h3c-freeze`, `h3c-edit-chunk`, `h3c-toggle-loop`,
 // plus playback events) and exposes `registerAction()` for Milestone 2 surgical quick-create actions.
 import { setText } from './h3c_dom.mjs?v=584a9bf55653';
+import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=8ec514e79db3';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
 
 const CSS = `
-.h3c-transport { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 5px 8px;
-  background: #1a1d24; border: 1px solid #2c313c; border-radius: 6px; font-size: 12px; color: #dfe3ea; }
+.h3c-transport { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 5px 8px; padding: 4px 8px; margin-bottom: 6px;
+  background: #161920; border: 1px solid #2c313c; border-radius: 6px; font-size: 12px; color: #dfe3ea; }
 .h3c-transport[hidden] { display: none !important; }
-.h3c-tr-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.h3c-tr-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 3px; min-width: 0; }
 .h3c-tr-group + .h3c-tr-group { padding-left: 8px; border-left: 1px solid #2c313c; }
-.h3c-tr-actions { margin-left: auto; }
+.h3c-tr-actions { margin-left: auto; gap: 4px; }
+.h3c-tr-tools { display: inline-flex; align-items: center; gap: 2px; }
+.h3c-tr-tools:empty { display: none; }
+.h3c-tr-sep { width: 1px; height: 18px; background: #2c313c; margin: 0 3px; flex: 0 0 1px; }
 .h3c-tr-extra { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .h3c-tr-extra:empty { display: none; }
-.h3c-transport .h3ct-button { min-height: 26px; padding: 2px 7px; font-size: 12px; line-height: 1.2; white-space: nowrap; }
-.h3c-transport .h3ct-button[aria-pressed="true"] { background: var(--h3b-pressed, #2a3a55); border-color: var(--h3b-pressed-line, #5b84c9); color: #e3edff; }
-.h3c-tr-timecode { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 4px;
-  background: #111318; border: 1px solid #2c313c; color: #e6ecf5; font: 500 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+.h3cx-studio .h3c-transport .h3ct-button, .h3c-transport .h3ct-button { min-height: 26px; padding: 2px 8px; font-size: 12px; line-height: 1.2; white-space: nowrap; }
+.h3cx-studio .h3c-transport .h3ci-button:has(>.h3ci-sr), .h3c-transport .h3ci-button:has(>.h3ci-sr) { min-width: 26px; min-height: 26px; padding: 4px !important; }
+.h3c-transport .h3ci-button svg { width: 15px; height: 15px; flex: 0 0 15px; }
+.h3cx-studio .h3c-transport .h3ct-button[aria-pressed="true"], .h3c-transport .h3ct-button[aria-pressed="true"] { background: var(--h3b-pressed, #2a3a55); border-color: var(--h3b-pressed-line, #5b84c9); color: #e3edff; }
+.h3cx-studio .h3c-transport .h3c-tr-play, .h3c-transport .h3c-tr-play { background: #252a33 !important; border-color: #3a414d !important; color: #eef3fb !important; padding: 3px 9px !important; }
+.h3cx-studio .h3c-transport .h3c-tr-play:hover:not(:disabled), .h3c-transport .h3c-tr-play:hover:not(:disabled) { background: #2f3644 !important; border-color: #526078 !important; color: #fff !important; }
+.h3cx-studio .h3c-transport .h3c-tr-play[aria-pressed="true"], .h3c-transport .h3c-tr-play[aria-pressed="true"] { background: var(--h3b-pressed, #2a3a55) !important; border-color: var(--h3b-pressed-line, #5b84c9) !important; color: #e3edff !important; }
+.h3c-tr-speed { font: 600 10px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
+  padding: 1px 4px; border-radius: 3px; background: #2a3a55; color: #d6e5ff; }
+.h3c-tr-speed[hidden] { display: none !important; }
+.h3c-tr-timecode { display: inline-flex; align-items: center; margin-left: 3px; padding: 3px 8px; border-radius: 4px;
+  background: #111318; border: 1px solid #2c313c; color: #e6ecf5; font: 500 12px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
-.h3c-tr-range-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 4px;
-  background: #23334c; border: 1px solid #496fa8; color: #d6e5ff; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.h3c-tr-range-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 3px 1px 7px; border-radius: 4px;
+  background: #23334c; border: 1px solid #496fa8; color: #d6e5ff; font: 500 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
 .h3c-tr-range-badge[hidden] { display: none !important; }
 .h3c-tr-range-clear { padding: 0 4px !important; min-height: 20px !important; min-width: 20px !important; border-color: transparent !important;
-  background: transparent !important; color: #c7d9f7 !important; }
+  background: transparent !important; color: #c7d9f7 !important; font-size: 13px !important; line-height: 1 !important; }
 .h3c-tr-range-clear:hover:not(:disabled) { background: #ffffff1a !important; color: #fff !important; }
 .h3c-tr-edit-chunk { font-weight: 600; }
 @media (max-width: 899px) {
   .h3c-tr-group + .h3c-tr-group { padding-left: 0; border-left: 0; }
   .h3c-tr-actions { margin-left: 0; }
+  .h3c-tr-sep { display: none; }
 }
 `;
 
@@ -62,13 +76,22 @@ export function formatTimecode(frame, fps = FPS) {
   return `${mm}:${ss}.${ff} · f${f}`;
 }
 
+function formatMinSec(frame, fps = FPS) {
+  const rate = Number.isFinite(fps) && fps > 0 ? fps : FPS;
+  const totalSec = Math.max(0, Math.floor(Math.round(frame) / rate));
+  return `${pad2(Math.floor(totalSec / 60))}:${pad2(totalSec % 60)}`;
+}
+
 export function formatRangeBadge(range, rangeIn = null, rangeOut = null, fps = FPS) {
+  const rate = Number.isFinite(fps) && fps > 0 ? fps : FPS;
   if (range && Number.isFinite(range.inFrame) && Number.isFinite(range.outFrame) && range.outFrame > range.inFrame) {
-    const dur = ((range.outFrame - range.inFrame) / fps).toFixed(2);
-    return `f${range.inFrame}–f${range.outFrame} (${dur}s)`;
+    const start = formatMinSec(range.inFrame, rate);
+    const end = formatMinSec(range.outFrame, rate);
+    if (start !== end) return `${start}–${end}`;
+    return `${(range.inFrame / rate).toFixed(1)}s–${(range.outFrame / rate).toFixed(1)}s`;
   }
-  if (Number.isFinite(rangeIn)) return `In f${Math.round(rangeIn)}`;
-  if (Number.isFinite(rangeOut)) return `Out f${Math.round(rangeOut)}`;
+  if (Number.isFinite(rangeIn)) return `In ${formatMinSec(rangeIn, rate)}`;
+  if (Number.isFinite(rangeOut)) return `Out ${formatMinSec(rangeOut, rate)}`;
   return '';
 }
 
@@ -78,6 +101,7 @@ export class StageTransport {
     this.fps = fps;
     this.frame = null;
     this.playing = false;
+    this._playIconPlaying = false;
     this.shuttleSpeed = 0;
     this.range = null;
     this.rangeIn = null;
@@ -88,7 +112,7 @@ export class StageTransport {
 
     const root = this.root = el('div', 'h3c-transport');
     root.setAttribute('role', 'toolbar');
-    root.setAttribute('aria-label', 'Stage transport and editing');
+    root.setAttribute('aria-label', 'Timeline transport and editing');
 
     const emit = (type, detail = {}) => {
       root.dispatchEvent(new CustomEvent(type, { bubbles: true, detail }));
@@ -100,21 +124,52 @@ export class StageTransport {
       if (title) node.title = title;
       node.addEventListener('click', (event) => {
         event.preventDefault();
+        event.currentTarget?.blur?.();
         onClick(event);
       });
       return node;
     };
 
+    const iconBtn = (iconName, label, title, onClick, className = '', { text = false } = {}) => {
+      const node = btn('', title || label, onClick, className);
+      decorateIcon(node, iconName, label, { text });
+      if (title) node.title = title;
+      return node;
+    };
+
     // 1. Playback & frame-stepping controls
-    this.revButton = btn('◀◀ J', 'Shuttle reverse (J)', () => emit('h3c-transport-shuttle', { dir: -1 }), 'h3c-tr-rev');
+    this.revButton = iconBtn('rewind', 'Rewind (J)', 'Rewind (J)', () => emit('h3c-transport-shuttle', { dir: -1 }), 'h3c-tr-rev');
+    this.revSpeedEl = el('span', 'h3c-tr-speed', '');
+    this.revSpeedEl.hidden = true;
+    this.revButton.append(this.revSpeedEl);
     this.revButton.setAttribute('aria-pressed', 'false');
-    this.stepBackButton = btn('−1f', 'Step back 1 frame (←; Shift+← for −17f)', () => emit('h3c-transport-step', { frames: -1 }), 'h3c-tr-step-back');
-    this.playButton = btn('▶', 'Play / Pause (Space; K pauses)', () => emit('h3c-transport-play', {}), 'h3c-tr-play');
+
+    this.stepBackButton = iconBtn(
+      'stepBack',
+      'Previous frame',
+      'Previous frame (← · Shift+← −17f)',
+      () => emit('h3c-transport-step', { frames: -1 }),
+      'h3c-tr-step-back',
+    );
+
+    this.playButton = iconBtn('play', 'Play', 'Play (Space)', () => emit('h3c-transport-play', {}), 'h3c-tr-play');
     this.playButton.setAttribute('aria-label', 'Play');
     this.playButton.setAttribute('aria-pressed', 'false');
-    this.stepFwdButton = btn('+1f', 'Step forward 1 frame (→; Shift+→ for +17f)', () => emit('h3c-transport-step', { frames: 1 }), 'h3c-tr-step-fwd');
-    this.fwdButton = btn('▶▶ L', 'Shuttle forward (L)', () => emit('h3c-transport-shuttle', { dir: 1 }), 'h3c-tr-fwd');
+
+    this.stepFwdButton = iconBtn(
+      'stepFwd',
+      'Next frame',
+      'Next frame (→ · Shift+→ +17f)',
+      () => emit('h3c-transport-step', { frames: 1 }),
+      'h3c-tr-step-fwd',
+    );
+
+    this.fwdButton = iconBtn('fastForward', 'Fast forward (L)', 'Fast forward (L)', () => emit('h3c-transport-shuttle', { dir: 1 }), 'h3c-tr-fwd');
+    this.fwdSpeedEl = el('span', 'h3c-tr-speed', '');
+    this.fwdSpeedEl.hidden = true;
+    this.fwdButton.append(this.fwdSpeedEl);
     this.fwdButton.setAttribute('aria-pressed', 'false');
+
     this.timecodeEl = el('output', 'h3c-tr-timecode', formatTimecode(0, this.fps));
     this.timecodeEl.setAttribute('aria-label', 'Playhead timecode and frame');
 
@@ -122,21 +177,21 @@ export class StageTransport {
     playbackGroup.append(this.revButton, this.stepBackButton, this.playButton, this.stepFwdButton, this.fwdButton, this.timecodeEl);
 
     // 2. Range [In, Out] & Loop controls
-    this.inButton = btn('In [', 'Mark range In at playhead (I)', () => {
+    this.inButton = iconBtn('markIn', 'Mark In', 'Mark In at playhead (I)', () => {
       emit('h3c-range-set', { kind: 'in', frame: this.frame ?? 0 });
     }, 'h3c-tr-in');
-    this.outButton = btn('Out ]', 'Mark range Out at playhead (O)', () => {
+    this.outButton = iconBtn('markOut', 'Mark Out', 'Mark Out at playhead (O)', () => {
       emit('h3c-range-set', { kind: 'out', frame: this.frame ?? 0 });
     }, 'h3c-tr-out');
     this.rangeTextEl = el('span', null, '');
-    this.clearRangeButton = btn('×', 'Clear [In, Out] range (Alt+X)', () => {
+    this.clearRangeButton = btn('×', 'Clear marked range (Alt+X)', () => {
       emit('h3c-range-set', { kind: 'clear', frame: null });
     }, 'h3c-tr-range-clear');
     this.clearRangeButton.setAttribute('aria-label', 'Clear In/Out range');
     this.rangeBadgeEl = el('span', 'h3c-tr-range-badge');
     this.rangeBadgeEl.hidden = true;
     this.rangeBadgeEl.append(this.rangeTextEl, this.clearRangeButton);
-    this.loopButton = btn('Loop', 'Toggle looping playback of the [In, Out] range', () => {
+    this.loopButton = iconBtn('loop', 'Loop range', 'Loop marked range', () => {
       emit('h3c-toggle-loop', { loop: !this.loop });
     }, 'h3c-tr-loop');
     this.loopButton.setAttribute('aria-pressed', 'false');
@@ -144,27 +199,39 @@ export class StageTransport {
     const rangeGroup = el('div', 'h3c-tr-group h3c-tr-range');
     rangeGroup.append(this.inButton, this.outButton, this.rangeBadgeEl, this.loopButton);
 
-    // 3. Non-destructive editing & AI chunk actions (+ clean M2 extension slot)
-    this.splitButton = btn('Split (S)', 'Non-destructive Razor Split at playhead (S)', () => {
+    // 3. Timeline tools & patch actions (+ clean M2 extension slot)
+    this.splitButton = iconBtn('scissors', 'Split clip', 'Split clip at playhead (S)', () => {
       emit('h3c-split', { frame: this.frame ?? 0 });
     }, 'h3c-tr-split');
-    this.branchButton = btn('Branch', 'Branch / Continue from playhead frame (snaps to 17f carry grid)', () => {
+    this.branchButton = iconBtn('branch', 'Branch clip', 'Branch new continuation from playhead', () => {
       emit('h3c-branch', { frame: this.frame ?? 0 });
     }, 'h3c-tr-branch');
-    this.freezeButton = btn('Freeze', 'Insert 1s (24f) CPU freeze-frame hold at playhead', () => {
+    this.freezeButton = iconBtn('freeze', 'Freeze frame', 'Insert 1s freeze frame at playhead', () => {
       emit('h3c-freeze', { frame: this.frame ?? 0 });
     }, 'h3c-tr-freeze');
-    this.editChunkButton = btn('✦ Edit Chunk with AI', 'Edit marked [In, Out] range with AI (or open Bridge on a cross-cut seam; never auto-renders)', () => {
-      emit('h3c-edit-chunk', {
-        inFrame: this.range?.inFrame ?? null,
-        outFrame: this.range?.outFrame ?? null,
-        frame: this.frame ?? 0,
-      });
-    }, 'h3ct-primary h3c-tr-edit-chunk');
+    this.toolsSlot = el('span', 'h3c-tr-tools');
+
+    const toolSep = el('span', 'h3c-tr-sep');
+    toolSep.setAttribute('aria-hidden', 'true');
+
+    this.editChunkButton = iconBtn(
+      'sparkles',
+      'Edit range',
+      'Edit marked In/Out range with AI, or click across a cut to open a Bridge (never auto-renders)',
+      () => {
+        emit('h3c-edit-chunk', {
+          inFrame: this.range?.inFrame ?? null,
+          outFrame: this.range?.outFrame ?? null,
+          frame: this.frame ?? 0,
+        });
+      },
+      'h3ct-primary h3c-tr-edit-chunk',
+      { text: true },
+    );
     this.extraActionsSlot = el('span', 'h3c-tr-extra');
 
     const actionsGroup = el('div', 'h3c-tr-group h3c-tr-actions');
-    actionsGroup.append(this.splitButton, this.branchButton, this.freezeButton, this.editChunkButton, this.extraActionsSlot);
+    actionsGroup.append(this.splitButton, this.branchButton, this.freezeButton, this.toolsSlot, toolSep, this.editChunkButton, this.extraActionsSlot);
 
     root.append(playbackGroup, rangeGroup, actionsGroup);
   }
@@ -182,16 +249,19 @@ export class StageTransport {
     };
   }
 
-  // Clean extension point for Milestone 2 quick-create buttons (e.g. `Audio Patch`, `Fix Still Frame`).
-  registerAction({ id, label, title = '', className = '', onClick = null, event = null, isEnabled = null } = {}) {
+  // Clean extension point for Milestone 2 quick-create buttons (e.g. `Audio`, `Fix frame`).
+  registerAction({ id, label, icon: iconName = '', title = '', className = '', onClick = null, event = null, isEnabled = null } = {}) {
     if (!id) throw new Error('StageTransport.registerAction requires a nonempty id.');
     this.unregisterAction(id);
-    const node = el('button', `h3ct-button ${className}`.trim(), label ?? id);
+    const textLabel = label ?? id;
+    const node = el('button', `h3ct-button ${className}`.trim(), iconName ? '' : textLabel);
     node.type = 'button';
+    if (iconName) decorateIcon(node, iconName, textLabel, { text: true });
     node.dataset.actionId = String(id);
     if (title) node.title = title;
     node.addEventListener('click', (ev) => {
       ev.preventDefault();
+      ev.currentTarget?.blur?.();
       const detail = this.snapshot();
       if (typeof onClick === 'function') onClick(detail, ev);
       if (event) this.root.dispatchEvent(new CustomEvent(event, { bubbles: true, detail }));
@@ -226,15 +296,25 @@ export class StageTransport {
     const locked = this.readOnly;
 
     setText(this.timecodeEl, formatTimecode(this.frame ?? 0, this.fps));
-    setText(this.playButton, this.playing ? '❚❚' : '▶');
+
+    if (this._playIconPlaying !== this.playing) {
+      this._playIconPlaying = this.playing;
+      const nextSvg = icon(this.playing ? 'pause' : 'play');
+      const oldSvg = this.playButton.firstElementChild;
+      if (oldSvg) this.playButton.replaceChild(nextSvg, oldSvg);
+      else this.playButton.prepend(nextSvg);
+    }
+    setIconLabel(this.playButton, this.playing ? 'Pause (Space)' : 'Play (Space)');
     this.playButton.setAttribute('aria-label', this.playing ? 'Pause' : 'Play');
     this.playButton.setAttribute('aria-pressed', String(this.playing));
 
     const revActive = this.shuttleSpeed < 0;
     const fwdActive = this.shuttleSpeed > 1;
-    setText(this.revButton, revActive ? `◀◀ ${Math.abs(this.shuttleSpeed)}×` : '◀◀ J');
+    setText(this.revSpeedEl, revActive ? `${Math.abs(this.shuttleSpeed)}×` : '');
+    this.revSpeedEl.hidden = !revActive;
     this.revButton.setAttribute('aria-pressed', String(revActive));
-    setText(this.fwdButton, fwdActive ? `▶▶ ${this.shuttleSpeed}×` : '▶▶ L');
+    setText(this.fwdSpeedEl, fwdActive ? `${this.shuttleSpeed}×` : '');
+    this.fwdSpeedEl.hidden = !fwdActive;
     this.fwdButton.setAttribute('aria-pressed', String(fwdActive));
 
     this.playButton.disabled = !hasMedia;
@@ -244,6 +324,12 @@ export class StageTransport {
     const rangeText = formatRangeBadge(this.range, this.rangeIn, this.rangeOut, this.fps);
     setText(this.rangeTextEl, rangeText);
     this.rangeBadgeEl.hidden = !rangeText;
+    if (this.range && Number.isFinite(this.range.inFrame) && Number.isFinite(this.range.outFrame)) {
+      const dur = ((this.range.outFrame - this.range.inFrame) / this.fps).toFixed(2);
+      this.rangeBadgeEl.title = `Marked range f${this.range.inFrame}–f${this.range.outFrame} (${dur}s)`;
+    } else {
+      this.rangeBadgeEl.title = rangeText;
+    }
     this.loopButton.setAttribute('aria-pressed', String(this.loop));
 
     this.inButton.disabled = !hasClip;

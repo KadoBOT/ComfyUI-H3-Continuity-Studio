@@ -2,61 +2,121 @@
 // (`Studio.inspect({ kind: 'patch', boxId, patchId })`).
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
-import * as model from './h3c_timeline_model.mjs?v=8b58f81142da';
+import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=8ec514e79db3';
+import * as model from './h3c_timeline_model.mjs?v=54cec697a063';
 import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=3d1b69b87f3a';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=87ae9ebd168c';
 import {parseJSON} from './h3c_project.mjs?v=0882b8a6265a';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
-.h3cp-root { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 13px; }
-.h3cp-root[hidden], .h3cp-root [hidden] { display: none; }
-.h3cp-head { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; background: rgba(0,0,0,.18);
-  border: 1px solid #3a4254; border-radius: 4px; }
-.h3cp-range { font-weight: 600; font-variant-numeric: tabular-nums; }
-.h3cp-snapped { font-size: 12px; color: #aab1bd; font-variant-numeric: tabular-nums; }
-.h3cp-stale-banner { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 4px;
-  background: #3b2a17; border: 1px solid #d9a04a; color: #f6e3bf; }
+.h3cp-root { display: flex; flex-direction: column; gap: 10px; min-width: 0; font-size: 13px; color: #dfe3ea; }
+.h3cp-root[hidden], .h3cp-root [hidden] { display: none !important; }
+.h3cp-header { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.h3cp-topbar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.h3cp-back-btn { flex: 0 0 auto; font-size: 12px !important; min-height: 28px; }
+.h3cp-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.h3cp-bypass-btn[aria-pressed="true"] { color: #f6e3bf !important; background: #3b2d18 !important; border-color: #d9a04a !important; }
+.h3cp-delete-btn:hover:not(:disabled) { color: #ff8a80 !important; background: rgba(255,138,128,.12) !important; }
+.h3cp-head { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.h3cp-range { font-size: 12px; color: #c3cad4; font-variant-numeric: tabular-nums; line-height: 1.4; }
+.h3cp-stale-banner { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 6px;
+  background: #332615; border: 1px solid #d9a04a88; color: #f6e3bf; font-size: 12px; line-height: 1.45; }
 .h3cp-stale-banner p { margin: 0; }
-.h3cp-mode-switcher { display: flex; gap: 4px; flex-wrap: wrap; }
-.h3cp-mode-switcher button[aria-pressed="true"] { border-color: #7eaef5; background: #263650; }
-.h3cp-section { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; background: rgba(0,0,0,.12);
-  border: 1px solid #343a46; border-radius: 4px; min-width: 0; }
+.h3cp-stale-banner .h3ct-button { align-self: flex-start; }
+.h3cp-mode-switcher { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 2px;
+  padding: 2px; border-radius: 7px; background: #1d2027; border: 1px solid #343a46; }
+.h3cx-studio .h3cp-mode-switcher .h3ct-button,
+.h3cp-mode-switcher .h3ct-button { justify-content: center; gap: 5px; min-height: 30px; padding: 4px 6px !important;
+  border: 1px solid transparent; border-radius: 5px; background: transparent; color: #aab1bd; font-size: 12px;
+  font-weight: 500; white-space: nowrap; }
+.h3cx-studio .h3cp-mode-switcher .h3ct-button:hover:not(:disabled),
+.h3cp-mode-switcher .h3ct-button:hover:not(:disabled) { color: #e8ecf2; background: #ffffff0d; border-color: transparent; }
+.h3cx-studio .h3cp-mode-switcher .h3ct-button[aria-pressed="true"],
+.h3cp-mode-switcher .h3ct-button[aria-pressed="true"] { background: #2a3a55; border-color: #5b84c9; color: #e3edff; }
+.h3cp-tabs { display: flex; flex-wrap: nowrap; gap: 0; border-bottom: 1px solid #434b58; margin: 0 !important; }
+.h3cp-tabs [role="tab"] { flex: 1 1 0; justify-content: center; gap: 5px; min-height: 36px; padding: 6px 8px !important;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: #aab1bd;
+  font-size: 12px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; cursor: pointer; }
+.h3cp-tabs [role="tab"]:hover:not([aria-selected="true"]) { color: #e8ecf2; background: #ffffff08; }
+.h3cp-tabs [role="tab"][aria-selected="true"] { border-bottom-color: #9dbef1; color: #d6e5ff; background: #293342; }
+.h3cp-tabpanel { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.h3cp-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.h3cp-group-sep { padding-top: 10px; border-top: 1px solid #2c313c; }
+.h3cp-group-title { margin: 0; font-size: 12px; font-weight: 600; color: #c9d1dd; }
+.h3cp-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.h3cp-card { display: flex; flex-direction: column; gap: 8px; padding: 10px; background: #1d2027;
+  border: 1px solid #343a46; border-radius: 6px; min-width: 0; }
 .h3cp-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.h3cp-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.h3cp-field-inline { display: inline-flex; align-items: center; gap: 5px; }
+.h3cp-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.h3cp-field-inline { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .h3cp-label { font-size: 12px; color: #aab1bd; }
-.h3cp-prompt { width: 100%; min-height: 76px; resize: vertical; }
-.h3cp-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3cp-prompt { width: 100%; min-height: 82px; resize: vertical; line-height: 1.5; }
+.h3cp-refs-details { border: 0 !important; padding: 0 !important; margin: 0 !important; }
+.h3cp-refs-summary { font-size: 12px; font-weight: 500; color: #aab1bd; cursor: pointer; user-select: none;
+  padding: 2px 0; font-variant-numeric: tabular-nums; }
+.h3cp-refs-summary:hover { color: #dfe3ea; }
+.h3cp-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding-top: 6px; }
+.h3cp-chips .h3ct-button { font-size: 12px; min-height: 24px; padding: 2px 7px; }
 .h3cp-chunk-chip { border-color: #5b8fe8; font-weight: 600; }
 .h3cp-chunk-chip.loosened { opacity: .55; border-style: dashed; }
-.h3cp-ai-assist { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; background: rgba(30,45,70,.24);
-  border: 1px solid #425374; border-radius: 4px; }
-.h3cp-ai-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.h3cp-ai-title { font-weight: 600; margin-right: auto; }
-.h3cp-media-route { margin: 0; font-size: 11px; color: #a7c0e8; }
+.h3cp-ai-assist { display: flex; flex-direction: column; gap: 7px; padding: 10px; background: #1d2027;
+  border: 1px solid #343a46; border-radius: 6px; min-width: 0; }
+.h3cp-ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.h3cp-ai-title { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: #d6e5ff; white-space: nowrap; }
+.h3cp-ai-title svg { width: 14px; height: 14px; color: #8fbcff; flex: 0 0 14px; }
+.h3cp-vision-field { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.h3cp-vision-field > span { font-size: 11px; color: #aab1bd; white-space: nowrap; }
+.h3cx-inspector .h3cp-root select.h3cp-select-compact,
+.h3cp-root select.h3cp-select-compact { width: auto; min-width: 0; flex: 0 0 auto; font-size: 12px; min-height: 26px; padding: 2px 6px; }
+.h3cp-media-route { margin: 0; font-size: 11px; color: #8c95a6; line-height: 1.35; }
 .h3cp-ai-history { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; }
-.h3cp-ai-turn { padding: 4px 6px; border-radius: 4px; font-size: 12px; overflow-wrap: anywhere; }
-.h3cp-ai-turn.user { background: rgba(91,143,232,.18); border-left: 2px solid #5b8fe8; }
-.h3cp-ai-turn.assistant { background: rgba(255,255,255,.06); border-left: 2px solid #7ec699; }
-.h3cp-ai-input { flex: 1 1 160px; min-width: 0; }
-.h3cp-root .h3cp-num { width: 68px; flex: 0 0 auto; }
-.h3cp-root .h3cp-seed { width: 110px; flex: 0 0 auto; }
-.h3cp-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.h3cp-bypass-btn[aria-pressed="true"] { border-color: #d9a04a; background: #3b2d18; color: #f6e3bf; }
-.h3cp-note { margin: 0; font-size: 12px; color: #aab1bd; overflow-wrap: anywhere; }
+.h3cp-ai-turn { padding: 5px 8px; border-radius: 4px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.h3cp-ai-turn.user { background: rgba(91,143,232,.16); border-left: 2px solid #5b8fe8; }
+.h3cp-ai-turn.assistant { background: rgba(255,255,255,.05); border-left: 2px solid #7ec699; }
+.h3cp-ai-row { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
+.h3cx-inspector .h3cp-root input.h3cp-ai-input,
+.h3cp-root input.h3cp-ai-input { flex: 1 1 auto; width: auto; min-width: 0; }
+.h3cp-ai-ask { flex: 0 0 auto; white-space: nowrap; }
+.h3cp-fade-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.h3cp-fade-row { display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; min-width: 0; }
+.h3cp-fade-item { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; white-space: nowrap; }
+.h3cp-fade-item .h3cp-label { white-space: nowrap; }
+.h3cx-inspector .h3cp-root input.h3cp-num,
+.h3cp-root input.h3cp-num { width: 54px; min-width: 54px; flex: 0 0 54px; text-align: center; font-variant-numeric: tabular-nums; }
+.h3cp-loosen-field { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; line-height: 1.4; color: #c3cad4; cursor: pointer; }
+.h3cp-loosen-field input[type="checkbox"] { margin: 2px 0 0; flex: 0 0 auto; }
+.h3cp-render-grid { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; min-width: 0; }
+.h3cx-inspector .h3cp-root select.h3cp-takes-select,
+.h3cp-root select.h3cp-takes-select { width: 54px; min-width: 54px; flex: 0 0 54px; text-align: center; font-variant-numeric: tabular-nums; }
+.h3cp-seed-group { display: inline-flex; align-items: center; gap: 4px; flex: 1 1 136px; min-width: 0; }
+.h3cx-inspector .h3cp-root input.h3cp-seed,
+.h3cp-root input.h3cp-seed { width: 0; flex: 1 1 88px; min-width: 82px; font-variant-numeric: tabular-nums; }
+.h3cx-inspector .h3cp-root select.h3cp-seed-mode,
+.h3cp-root select.h3cp-seed-mode { width: auto; flex: 0 1 auto; min-width: 96px; }
+.h3cp-snapped { margin: 2px 0 0; font-size: 11px; color: #8c95a6; font-variant-numeric: tabular-nums; line-height: 1.4; }
+.h3cp-note { margin: 0; font-size: 12px; color: #aab1bd; line-height: 1.4; overflow-wrap: anywhere; }
 .h3cp-note.problem { color: #ff8a80; }
-.h3cp-duck-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.h3cp-root .h3cp-duck-slider { width: auto; flex: 1 1 120px; min-width: 80px; padding: 0; }
-.h3cp-duck-readout { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; min-width: 56px; }
-.h3cp-ticks-readout { margin: 0; font-size: 12px; color: #c9b5f2; font-variant-numeric: tabular-nums; }
-.h3cp-kf-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.h3cp-kf-label { font-weight: 600; font-variant-numeric: tabular-nums; }
+.h3cp-duck-row { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; }
+.h3cx-inspector .h3cp-root input.h3cp-duck-slider,
+.h3cp-root input.h3cp-duck-slider { width: auto; flex: 1 1 96px; min-width: 68px; padding: 0; min-height: 24px; accent-color: #8fbcff; }
+.h3cp-duck-readout { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: #d6e5ff;
+  min-width: 50px; text-align: right; white-space: nowrap; }
+.h3cp-ticks-readout { margin: 0; font-size: 11px; color: #c9b5f2; font-variant-numeric: tabular-nums; }
+.h3cp-kf-head { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
+.h3cp-kf-label { font-size: 12px; font-weight: 500; color: #c3cad4; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .h3cp-kf-thumb-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.h3cp-kf-thumb { max-width: 160px; max-height: 96px; border-radius: 4px; border: 1px solid #465066; background: #0e1015; object-fit: contain; }
-.h3cp-kf-prompt { width: 100%; min-height: 48px; resize: vertical; }
+.h3cp-kf-thumb { max-width: 168px; max-height: 96px; border-radius: 5px; border: 1px solid #3a414d; background: #0e1015; object-fit: contain; }
+.h3cp-kf-prompt { width: 100%; min-height: 50px; resize: vertical; line-height: 1.45; }
+.h3cp-kf-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .h3cp-kf-file { display: none; }
+.h3cp-takes-slot { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.h3cp-takes-empty { margin: 0; padding: 12px 10px; border: 1px dashed #343a46; border-radius: 6px;
+  font-size: 12px; color: #8c95a6; line-height: 1.45; }
+.h3cp-footer { position: sticky; bottom: 0; z-index: 2; display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 0 4px; margin-top: auto; background: #1a1c22; border-top: 1px solid #2c313c; }
+.h3cp-render-btn { width: 100%; min-height: 36px; justify-content: center; font-weight: 600; }
 .h3cp-render-hint { color: #f0c674; }
 `;
 
@@ -75,20 +135,33 @@ const MEDIA_MODE_LABELS = {
   none: 'Text only',
 };
 
+const EXIT_MODE_HINTS = {
+  keep_ending: 'Returns to the original clip after this patch ends.',
+  continue_to_end: 'Re-generates from this patch through the end of the clip.',
+};
+
+const TABS = [
+  ['edit', 'write', 'Edit'],
+  ['settings', 'settings', 'Settings'],
+  ['takes', 'takes', 'Takes'],
+];
+
+let nextInspectorId = 1;
+
 export function formatMediaRouteCaption(route, selectedMode = 'auto') {
   if (route && typeof route === 'object' && route.mode) {
     const label = MEDIA_MODE_LABELS[route.mode] ?? route.mode;
     const detail = route.reason || route.clip_name || '';
-    return detail ? `Media route: ${label} (${route.mode}) — ${detail}` : `Media route: ${label} (${route.mode})`;
+    return detail ? `Using ${label} (${detail})` : `Using ${label}`;
   }
   const mode = String(selectedMode || 'auto').toLowerCase();
   const fallbacks = {
-    auto: 'Media mode: Auto (Video+Audio for omni models, Video for video VLMs, Keyframes fallback)',
-    video_audio: 'Media mode: Video+Audio (sends chunk video + audio track)',
-    video: 'Media mode: Video (sends chunk video frames)',
-    keyframes: 'Media mode: Keyframes (sends extracted PNG keyframes)',
+    auto: 'Auto picks video, audio, or keyframes for your AI model',
+    video_audio: 'Sends chunk video and audio track',
+    video: 'Sends chunk video frames',
+    keyframes: 'Sends extracted PNG keyframes',
   };
-  return fallbacks[mode] ?? `Media mode: ${mode}`;
+  return fallbacks[mode] ?? `Vision input: ${mode}`;
 }
 
 function el(tag, className, text) {
@@ -183,26 +256,27 @@ function computeSnappedWindow(editor, boxIndex, patch, exitModeOverride = null) 
 const DEFAULT_AUDIO_MODES = [
   ['keep_original', {
     id: 'keep_original',
-    label: 'Keep Original Audio',
+    label: 'Keep original audio',
     kinds: ['ai_chunk', 'keyframe_chunk', 'take'],
     usesGpu: true,
     suppressStale: false,
-    hint: 'Keep the base clip’s original soundtrack and only replace visuals.',
+    hint: 'Keep the clip’s original soundtrack and only replace visuals.',
   }],
   ['regenerate', {
     id: 'regenerate',
-    label: 'Regenerate Video + Audio',
+    label: 'Regenerate video + audio',
     kinds: ['ai_chunk', 'keyframe_chunk', 'take'],
     usesGpu: true,
     suppressStale: false,
-    hint: 'Generate new video and audio inside the chunk (20 ms cosine crossfade at boundaries).',
+    hint: 'Generate new video and audio inside this patch (20 ms crossfade at edges).',
   }],
 ];
 
 const DEFAULT_KIND_SECTIONS = [
   ['ai_chunk', {
     kind: 'ai_chunk',
-    label: 'Visual (AI)',
+    label: 'Visual AI',
+    icon: 'sparkles',
     showPrompt: true,
     showExitMode: true,
     showLoosenRef: true,
@@ -220,8 +294,13 @@ const DEFAULT_KIND_SECTIONS = [
     showPatchTakes: false,
     showStaleBanner: false,
     render(container, {patch}) {
-      container.append(el('p', 'h3cp-note',
-        `Comp lane from saved clip take (${formatTakeStamp(patch.source_take)}). Zero GPU render — composited non-destructively over f${patch.in_frame}–f${patch.out_frame}.`));
+      const card = el('div', 'h3cp-card');
+      card.append(
+        el('p', 'h3cp-group-title', 'Comp lane from saved take'),
+        el('p', 'h3cp-note',
+          `Overlays saved take (${formatTakeStamp(patch.source_take)}) over ${model.seconds(patch.in_frame)}s–${model.seconds(patch.out_frame)}s (f${patch.in_frame}–f${patch.out_frame}) with zero GPU render.`),
+      );
+      container.append(card);
     },
   }],
 ];
@@ -254,9 +333,11 @@ export class PatchInspector {
       this._editor = null;
     }
 
+    this.instanceId = nextInspectorId++;
     this.audioModeOptions = new Map();
     this.kindControls = new Map();
     this.target = null; // { boxId, patchId }
+    this.activeTab = 'edit';
     this.aiBusy = false;
     this._aiTicket = 0;
     this._kfBusy = false;
@@ -273,6 +354,7 @@ export class PatchInspector {
     this._kindSectionKey = null;
     this._audioExtraSpec = null;
     this._audioExtraKey = null;
+    this._bypassIconState = null;
     this.mediaMode = 'auto';
     this._defaultMediaMode = 'auto';
     this._mediaModeUserSet = false;
@@ -355,12 +437,27 @@ export class PatchInspector {
     return this.target ? `${this.target.boxId}:${this.target.patchId}` : null;
   }
 
+  setTab(key) {
+    const next = this.tabButtons[key] && !this.tabButtons[key].hidden ? key : 'edit';
+    this.activeTab = next;
+    for (const [id] of TABS) {
+      const btn = this.tabButtons[id];
+      const panel = this.tabPanels[id];
+      const selected = id === next;
+      btn.setAttribute('aria-selected', String(selected));
+      btn.tabIndex = selected ? 0 : -1;
+      panel.hidden = !selected;
+    }
+  }
+
   show(boxId, patchId) {
     const prevKey = this._targetKey();
     const nextKey = boxId && patchId ? `${boxId}:${patchId}` : null;
     this.target = nextKey ? {boxId, patchId} : null;
     if (prevKey !== nextKey) {
       this.note = null;
+      this.activeTab = 'edit';
+      if (this.refsDetailsEl) this.refsDetailsEl.open = false;
       if (this.aiNoteEl) {
         setText(this.aiNoteEl, '');
         this.aiNoteEl.classList.remove('problem');
@@ -448,6 +545,7 @@ export class PatchInspector {
   insertReference(text) {
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly || this.promptWrapEl.hidden) return false;
+    if (this.activeTab !== 'edit') this.setTab('edit');
     const area = this.promptEl;
     const current = area.value ?? '';
     const start = Number.isInteger(area.selectionStart) ? area.selectionStart : current.length;
@@ -465,6 +563,40 @@ export class PatchInspector {
     this._update({prompt: next}, {typing: false});
     area.focus?.();
     return true;
+  }
+
+  _renderButtonLabel(patch, audioSpec, renderCtx) {
+    const count = this.takeCount();
+    const customLabel = typeof audioSpec?.renderButtonLabel === 'function'
+      ? audioSpec.renderButtonLabel(patch, renderCtx)
+      : audioSpec?.renderButtonLabel;
+    if (customLabel) {
+      if (count > 1 && customLabel === 'Render audio patch') return `Render ${count} audio takes`;
+      return customLabel;
+    }
+    return count > 1 ? `Render ${count} takes` : 'Render patch';
+  }
+
+  _syncRenderButtonLabel() {
+    const ctx = this._resolve();
+    if (!ctx) return;
+    const audioSpec = this.getAudioModeSpec(ctx.patch.audio_mode);
+    const {blockedReason} = this._renderBlockedState(ctx);
+    const label = this._renderButtonLabel(ctx.patch, audioSpec, {
+      inspector: this,
+      editor: ctx.editor,
+      box: ctx.box,
+      boxIndex: ctx.boxIndex,
+      patch: ctx.patch,
+      patchStatus: ctx.patchStatus,
+      isStale: ctx.isStale,
+      readOnly: ctx.readOnly,
+      updatePatch: (updates, opts) => this._update(updates, opts),
+      commit: () => ctx.editor.commit(),
+      refresh: () => this.render(),
+    });
+    setIconLabel(this.renderBtn, label);
+    this.renderBtn.title = blockedReason || 'Queue GPU render for this patch';
   }
 
   _renderBlockedState(ctx, renderCtx = null) {
@@ -500,7 +632,7 @@ export class PatchInspector {
       : editor.queuing ? 'Render already queueing…'
       : editor.host?.hasVideo?.() === false ? 'Connect video output to render'
       : kindBlockedMsg ? kindBlockedMsg
-      : emptyPrompt ? 'Write a prompt (or use AI Assist) before rendering'
+      : emptyPrompt ? 'Write what should change above (or ask AI Assist) to enable rendering'
       : '';
     return {blockedReason, kindBlockedMsg};
   }
@@ -535,7 +667,7 @@ export class PatchInspector {
     const reqKey = `${reqBoxId}:${reqPatchId}`;
     const instruction = String(this.aiInput.value ?? '').trim();
     if (!instruction) {
-      setText(this.aiNoteEl, 'Type what you want to change in this chunk first.');
+      setText(this.aiNoteEl, 'Type what you want to change first.');
       this.aiNoteEl.classList.add('problem');
       this.aiNoteEl.hidden = false;
       return null;
@@ -631,8 +763,8 @@ export class PatchInspector {
       this._updateSpecific(reqBoxId, reqPatchId, patchUpdates);
       if (this._targetKey() === reqKey) {
         const defaultDraftMsg = liveIsAudioOnly
-          ? 'Draft updated — review and click Render Audio Patch when ready.'
-          : 'Draft updated — review and click Render Chunk when ready.';
+          ? 'Draft updated — review and click Render audio patch when ready.'
+          : 'Draft updated — review and click Render patch when ready.';
         setText(this.aiNoteEl, res.note || defaultDraftMsg);
         this.aiNoteEl.classList.remove('problem');
         this.aiNoteEl.hidden = false;
@@ -652,7 +784,7 @@ export class PatchInspector {
   }
 
   _stillGeneratorStatus(editor, boxId, patchId) {
-    const noGenMsg = 'Connect a pixel still image generator (e.g. MiniMax H3 Image Still or still_image workflow) to use Fix Still Frame.';
+    const noGenMsg = 'Connect a pixel still image generator (e.g. MiniMax H3 Image Still or still_image workflow) to use Fix with AI.';
     const host = editor?.host;
     if (!host) return {available: false, reason: noGenMsg, label: ''};
     const hasGenerate = typeof host.generateStill === 'function' || typeof host.stillClient?.generate === 'function';
@@ -674,7 +806,7 @@ export class PatchInspector {
           : {
               available: false,
               reason: controls && controls.adapter !== 'pixels'
-                ? 'Fix Still Frame requires a pixel image generator (such as MiniMax H3 Image Still or a connected still_image workflow).'
+                ? 'Fix with AI requires a pixel image generator (such as MiniMax H3 Image Still or a connected still_image workflow).'
                 : noGenMsg,
               label: '',
             };
@@ -815,7 +947,7 @@ export class PatchInspector {
       || typeof ctx.editor.host?.stillClient?.generate === 'function';
     if (!hasGenerate) {
       this._kfNotes.set(reqKey, {
-        text: 'Connect a pixel still image generator (e.g. MiniMax H3 Image Still or still_image workflow) to use Fix Still Frame.',
+        text: 'Connect a pixel still image generator (e.g. MiniMax H3 Image Still or still_image workflow) to use Fix with AI.',
         problem: true,
       });
       this.render();
@@ -932,211 +1064,38 @@ export class PatchInspector {
     }
   }
 
+  _syncTakesTabBadge() {
+    const tab = this.tabButtons?.takes;
+    if (!tab) return;
+    const list = this.takesPanel?.list;
+    const match = Boolean(
+      this.target
+      && list?.box === this.target.boxId
+      && list?.patch === this.target.patchId
+      && list.found?.ok !== false,
+    );
+    const section = match ? list.found?.patch : null;
+    const count = section
+      ? (section.in_use ? 1 : 0) + (Array.isArray(section.takes) ? section.takes.length : 0)
+      : 0;
+    setIconLabel(tab, count > 0 ? `Takes (${count})` : 'Takes');
+    if (this.takesEmptyEl) {
+      const hasVisiblePanel = Boolean(this.takesPanel?.patchSection && !this.takesPanel.patchSection.root.hidden);
+      this.takesEmptyEl.hidden = !this.takesSlotEl || this.takesSlotEl.hidden || count > 0 || hasVisiblePanel;
+    }
+  }
+
   _buildDom() {
-    // 1. Stale base_take banner + one-click CTA
-    this.staleBannerEl = el('div', 'h3cp-stale-banner');
-    this.staleBannerEl.setAttribute('role', 'alert');
-    this.staleBannerEl.hidden = true;
-    this.staleTextEl = el('p', null,
-      'Base clip take changed since this patch was rendered. This patch is auto-bypassed in playback until re-rendered.');
-    this.staleRerenderBtn = button(
-      'Re-render patch on new take',
-      'Queue a new render of this patch against the clip’s current base take',
-      () => this.renderChunk(),
-      'h3ct-primary',
-    );
-    this.staleBannerEl.append(this.staleTextEl, this.staleRerenderBtn);
+    // A. Crisp Header Bar: ← Clip N back button + right-aligned icon actions + clean human subtitle
+    this.headerEl = el('div', 'h3cp-header');
+    this.topbarEl = el('div', 'h3cp-topbar');
+    this.backBtn = button('', 'Back to clip', () => {
+      this.editor?.inspectClip?.();
+    }, 'h3cp-back-btn');
+    decorateIcon(this.backBtn, 'left', 'Clip 1', {text: true});
 
-    // 2. Range & snapped 17f window header
-    this.headEl = el('div', 'h3cp-head');
-    this.rangeEl = el('span', 'h3cp-range');
-    this.snappedEl = el('span', 'h3cp-snapped');
-    this.headEl.append(this.rangeEl, this.snappedEl);
-
-    // 3. Optional Mode Switcher (auto-shown when >= 2 editable non-take kinds are registered, e.g. Milestone 2)
-    this.modeSwitcherEl = el('div', 'h3cp-mode-switcher');
-    this.modeSwitcherEl.setAttribute('role', 'group');
-    this.modeSwitcherEl.setAttribute('aria-label', 'Patch mode');
-    this.modeSwitcherEl.hidden = true;
-
-    // 4. Kind-specific custom section slot (e.g. Promoted Take summary, M2 keyframe_chunk guide controls)
-    this.kindSectionEl = el('div', 'h3cp-section h3cp-kind-section');
-    this.kindSectionEl.hidden = true;
-
-    // 5. Direct H3 Prompt + @chunk chip + multi-turn AI Assist
-    this.promptWrapEl = el('div', 'h3cp-section');
-    this.chipsEl = el('div', 'h3cp-chips');
-    this.promptEl = el('textarea', 'h3ct-text h3cp-prompt');
-    this.promptEl.rows = 4;
-    this.promptEl.setAttribute('aria-label', 'Patch prompt');
-    this.promptEl.placeholder = 'Describe the edit for this chunk (use @chunk to refer to the original chunk video)…';
-    this.promptEl.addEventListener('input', () => {
-      this._update({prompt: this.promptEl.value}, {typing: true});
-    });
-    this.promptEl.addEventListener('change', () => {
-      this._update({prompt: this.promptEl.value}, {typing: false});
-    });
-
-    this.aiAssistEl = el('div', 'h3cp-ai-assist');
-    const aiHead = el('div', 'h3cp-ai-head');
-    aiHead.append(el('span', 'h3cp-ai-title', 'AI Assist'));
-    this.mediaModeSelect = el('select', 'h3ct-select');
-    this.mediaModeSelect.setAttribute('aria-label', 'Chunk media mode');
-    for (const [value, label] of CHUNK_MEDIA_MODES) this.mediaModeSelect.append(option(value, label));
-    this.mediaModeSelect.value = this.mediaMode;
-    this.mediaModeSelect.addEventListener('change', () => {
-      this.mediaMode = this.mediaModeSelect.value;
-      this._mediaModeUserSet = true;
-      this.lastMediaRoute = null;
-      if (this.target) this._patchMediaRoutes.delete(`${this.target.boxId}:${this.target.patchId}`);
-      setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
-    });
-    aiHead.append(this.mediaModeSelect);
-    this.mediaRouteEl = el('p', 'h3cp-media-route', formatMediaRouteCaption(null, this.mediaMode));
-    this.aiHistoryEl = el('div', 'h3cp-ai-history');
-    this.aiHistoryEl.hidden = true;
-    const aiRow = el('div', 'h3cp-row');
-    this.aiInput = el('input', 'h3ct-input h3cp-ai-input');
-    this.aiInput.type = 'text';
-    this.aiInput.setAttribute('aria-label', 'AI Assist instruction');
-    this.aiInput.placeholder = 'Describe what to change in this chunk…';
-    this.aiInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.shiftKey) {
-        event.preventDefault();
-        this.askAi();
-      }
-    });
-    this.aiAskBtn = button('Ask AI', 'Draft or refine the chunk prompt and mode suggestions (never auto-queues GPU)', () => this.askAi(), 'h3ct-primary');
-    this.aiClearBtn = button('Clear chat', 'Clear AI Assist conversation history for this patch', () => {
-      this._update({ai_history: []});
-      setText(this.aiNoteEl, '');
-      this.aiNoteEl.hidden = true;
-    });
-    aiRow.append(this.aiInput, this.aiAskBtn, this.aiClearBtn);
-    this.aiNoteEl = el('p', 'h3cp-note');
-    this.aiNoteEl.setAttribute('role', 'status');
-    this.aiNoteEl.hidden = true;
-    this.aiAssistEl.append(aiHead, this.mediaRouteEl, this.aiHistoryEl, aiRow, this.aiNoteEl);
-
-    const promptField = el('label', 'h3cp-field');
-    this.promptLabelEl = el('span', 'h3cp-label', 'Direct H3 Prompt');
-    promptField.append(this.promptLabelEl, this.promptEl);
-    this.promptWrapEl.append(this.chipsEl, promptField, this.aiAssistEl);
-
-    // 6. Patch settings: Exit Mode, Audio Mode (+ custom slot), Loosen @chunk ref, Fade In/Out
-    this.settingsEl = el('div', 'h3cp-section');
-
-    this.exitSelect = el('select', 'h3ct-select');
-    this.exitSelect.setAttribute('aria-label', 'Exit mode');
-    this.exitSelect.append(
-      option('keep_ending', 'Keep Ending'),
-      option('continue_to_end', 'Edit & Continue to End'),
-    );
-    this.exitSelect.addEventListener('change', () => {
-      const ctx = this._resolve();
-      if (!ctx) return;
-      const nextExit = this.exitSelect.value;
-      const snapped = computeSnappedWindow(ctx.editor, ctx.boxIndex, ctx.patch, nextExit);
-      this._update({
-        exit_mode: nextExit,
-        ...(snapped ? {snapped_start: snapped.snapped_start, snapped_end: snapped.snapped_end} : {}),
-      });
-    });
-    this.exitFieldEl = el('label', 'h3cp-field');
-    this.exitFieldEl.append(el('span', 'h3cp-label', 'Exit Mode'), this.exitSelect);
-
-    this.audioSelect = el('select', 'h3ct-select');
-    this.audioSelect.setAttribute('aria-label', 'Audio mode');
-    this.audioSelect.addEventListener('change', () => {
-      this._update({audio_mode: this.audioSelect.value});
-    });
-    this.audioFieldEl = el('label', 'h3cp-field');
-    this.audioFieldEl.append(el('span', 'h3cp-label', 'Audio Mode'), this.audioSelect);
-    this.audioHintEl = el('p', 'h3cp-note');
-    this.audioExtraEl = el('div', 'h3cp-audio-mode-extra');
-    this.audioExtraEl.hidden = true;
-
-    this.loosenInput = el('input');
-    this.loosenInput.type = 'checkbox';
-    this.loosenInput.setAttribute('aria-label', 'Loosen / drop @chunk ref');
-    this.loosenInput.addEventListener('change', () => {
-      this._update({ref_mode: this.loosenInput.checked ? 'no_video_ref' : 'video_ref'});
-    });
-    this.loosenFieldEl = el('label', 'h3cp-field-inline');
-    this.loosenFieldEl.title = 'Omit the original @chunk video reference so H3 can change dialogue lip-sync or major blocking freely';
-    this.loosenFieldEl.append(this.loosenInput, el('span', null, 'Loosen / drop @chunk ref'));
-
-    this.fadeInInput = el('input', 'h3ct-number h3cp-num');
-    Object.assign(this.fadeInInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
-    this.fadeInInput.setAttribute('aria-label', 'Fade In');
-    this.fadeInInput.addEventListener('change', () => {
-      const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeInInput.value) || 0)));
-      this.fadeInInput.value = String(val);
-      this._update({fade_in: val});
-    });
-
-    this.fadeOutInput = el('input', 'h3ct-number h3cp-num');
-    Object.assign(this.fadeOutInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
-    this.fadeOutInput.setAttribute('aria-label', 'Fade Out');
-    this.fadeOutInput.addEventListener('change', () => {
-      const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeOutInput.value) || 0)));
-      this.fadeOutInput.value = String(val);
-      this._update({fade_out: val});
-    });
-
-    this.fadeRowEl = el('div', 'h3cp-row');
-    const fadeInField = el('label', 'h3cp-field-inline');
-    fadeInField.append(el('span', 'h3cp-label', 'Fade In'), this.fadeInInput, el('span', 'h3cp-label', 'f'));
-    const fadeOutField = el('label', 'h3cp-field-inline');
-    fadeOutField.append(el('span', 'h3cp-label', 'Fade Out'), this.fadeOutInput, el('span', 'h3cp-label', 'f'));
-    this.fadeRowEl.append(fadeInField, fadeOutField);
-
-    this.settingsEl.append(this.exitFieldEl, this.audioFieldEl, this.audioHintEl, this.audioExtraEl, this.loosenFieldEl, this.fadeRowEl);
-
-    // 7. Render controls: Takes (1..6), Seed, Seed mode, Render Chunk button
-    this.renderWrapEl = el('div', 'h3cp-section');
-    const renderRow = el('div', 'h3cp-row');
-
-    this.takesSelect = el('select', 'h3ct-select h3ctk-count');
-    this.takesSelect.setAttribute('aria-label', 'Patch takes');
-    for (let n = 1; n <= MAX_TAKES; n += 1) this.takesSelect.append(option(String(n), String(n)));
-    this.takesSelect.value = '1';
-    const takesField = el('label', 'h3cp-field-inline');
-    takesField.append(el('span', 'h3cp-label', 'Takes'), this.takesSelect);
-
-    this.seedInput = el('input', 'h3ct-number h3cp-seed');
-    Object.assign(this.seedInput, {type: 'number', min: '0', step: '1'});
-    this.seedInput.setAttribute('aria-label', 'Patch seed');
-    this.seedInput.addEventListener('change', () => {
-      const raw = String(this.seedInput.value ?? '').trim();
-      const val = raw === '' ? null : Math.max(0, Math.round(Number(raw)));
-      if (val != null && !Number.isSafeInteger(val)) return;
-      this._update({seed: val});
-    });
-    const seedField = el('label', 'h3cp-field-inline');
-    seedField.append(el('span', 'h3cp-label', 'Seed'), this.seedInput);
-
-    this.seedModeSelect = el('select', 'h3ct-select');
-    this.seedModeSelect.setAttribute('aria-label', 'Patch seed mode');
-    this.seedModeSelect.append(option('fixed', 'Fixed'), option('randomize', 'Randomize'));
-    this.seedModeSelect.addEventListener('change', () => {
-      this._update({seed_mode: this.seedModeSelect.value});
-    });
-
-    this.rollSeedBtn = button('🎲', 'Roll a new random seed for this patch', () => {
-      this._update({seed: model.newSeed()});
-    });
-    this.rollSeedBtn.setAttribute('aria-label', 'Roll patch seed');
-
-    this.renderBtn = button('Render Chunk', 'Queue GPU render for this chunk patch', () => this.renderChunk(), 'h3ct-primary h3cp-render-btn');
-    this.renderHintEl = el('p', 'h3cp-note h3cp-render-hint');
-    this.renderHintEl.hidden = true;
-    renderRow.append(takesField, seedField, this.seedModeSelect, this.rollSeedBtn, this.renderBtn);
-    this.renderWrapEl.append(renderRow, this.renderHintEl);
-
-    // 8. Actions: Bypass, Promote to Clip, Delete Patch
     this.actionsEl = el('div', 'h3cp-actions');
-    this.bypassBtn = button('👁 Bypass', 'Toggle patch bypass for A/B comparison against the base clip', () => {
+    this.bypassBtn = button('', 'Toggle patch bypass for A/B comparison against the base clip', () => {
       const ctx = this._resolve();
       if (!ctx || ctx.readOnly) return;
       if (typeof ctx.editor.togglePatchBypass === 'function') {
@@ -1149,9 +1108,12 @@ export class PatchInspector {
       }
       this.render();
     }, 'h3cp-bypass-btn');
+    decorateIcon(this.bypassBtn, 'eye', 'Bypass');
+    this.bypassBtn.title = 'Toggle patch bypass for A/B comparison against the base clip';
     this.bypassBtn.setAttribute('aria-pressed', 'false');
+    this._bypassIconState = false;
 
-    this.promoteBtn = button('Promote to Clip', 'Promote this rendered/take patch into a standalone clip on the timeline', () => {
+    this.promoteBtn = button('', 'Promote this rendered/take patch into a standalone clip on the timeline', () => {
       const ctx = this._resolve();
       if (!ctx || ctx.readOnly) return;
       try {
@@ -1172,9 +1134,10 @@ export class PatchInspector {
         this.note = {text: error?.message ?? String(error), problem: true};
         this.render();
       }
-    });
+    }, 'h3cp-promote-btn');
+    decorateIcon(this.promoteBtn, 'promote', 'Promote to Clip');
 
-    this.deleteBtn = button('Delete Patch', 'Remove this patch from the clip', () => {
+    this.deleteBtn = button('', 'Remove this patch from the clip', () => {
       const ctx = this._resolve();
       if (!ctx || ctx.readOnly) return;
       if (typeof ctx.editor.removePatch === 'function') {
@@ -1186,27 +1149,315 @@ export class PatchInspector {
         ctx.editor.host?.undoStep?.();
         ctx.editor.inspectClip?.();
       }
-    });
-    this.actionsEl.append(this.bypassBtn, this.promoteBtn, this.deleteBtn);
+    }, 'h3cp-delete-btn');
+    decorateIcon(this.deleteBtn, 'trash', 'Delete Patch');
+    this.deleteBtn.title = 'Remove this patch from the clip';
 
-    // 9. Inspector feedback note & Embedded Patch TakesPanel
+    this.actionsEl.append(this.bypassBtn, this.promoteBtn, this.deleteBtn);
+    this.topbarEl.append(this.backBtn, this.actionsEl);
+
+    this.headEl = el('div', 'h3cp-head');
+    this.rangeEl = el('span', 'h3cp-range');
+    this.headEl.append(this.rangeEl);
+    this.headerEl.append(this.topbarEl, this.headEl);
+
+    // Stale base_take banner + one-click CTA (right below header when applicable)
+    this.staleBannerEl = el('div', 'h3cp-stale-banner');
+    this.staleBannerEl.setAttribute('role', 'alert');
+    this.staleBannerEl.hidden = true;
+    this.staleTextEl = el('p', null,
+      'The base clip changed since this patch was rendered. Playback skips this patch until you re-render it.');
+    this.staleRerenderBtn = button(
+      'Re-render patch on new take',
+      'Queue a new render of this patch against the clip’s current base take',
+      () => this.renderChunk(),
+      'h3ct-primary',
+    );
+    this.staleBannerEl.append(this.staleTextEl, this.staleRerenderBtn);
+
+    // B. Iconic Patch Type Segmented Control
+    this.modeSwitcherEl = el('div', 'h3cp-mode-switcher');
+    this.modeSwitcherEl.setAttribute('role', 'group');
+    this.modeSwitcherEl.setAttribute('aria-label', 'Patch mode');
+    this.modeSwitcherEl.hidden = true;
+
+    // C. Classic Studio Underline Sub-Tabs (Edit | Settings | Takes)
+    this.tabsEl = el('div', 'h3ct-panel-tabs h3cp-tabs');
+    this.tabsEl.setAttribute('role', 'tablist');
+    this.tabsEl.setAttribute('aria-label', 'Patch inspector sections');
+    this.tabButtons = {};
+    this.tabPanels = {};
+    for (const [key, iconName, label] of TABS) {
+      const tab = button('', '', () => this.setTab(key));
+      tab.setAttribute('role', 'tab');
+      tab.id = `h3cp-tab-${key}-${this.instanceId}`;
+      decorateIcon(tab, iconName, label, {text: true});
+      const panel = el('div', 'h3ct-tabpanel h3cp-tabpanel');
+      panel.setAttribute('role', 'tabpanel');
+      panel.id = `h3cp-panel-${key}-${this.instanceId}`;
+      panel.setAttribute('aria-labelledby', tab.id);
+      tab.setAttribute('aria-controls', panel.id);
+      tab.addEventListener('keydown', (event) => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        const visibleKeys = TABS.map(([k]) => k).filter((k) => !this.tabButtons[k].hidden);
+        if (!visibleKeys.length) return;
+        event.preventDefault();
+        const at = visibleKeys.indexOf(key);
+        const nextKey = event.key === 'Home' ? visibleKeys[0]
+          : event.key === 'End' ? visibleKeys[visibleKeys.length - 1]
+          : visibleKeys[(at + (event.key === 'ArrowRight' ? 1 : visibleKeys.length - 1)) % visibleKeys.length];
+        this.setTab(nextKey);
+        this.tabButtons[nextKey].focus?.();
+      });
+      this.tabButtons[key] = tab;
+      this.tabPanels[key] = panel;
+      this.tabsEl.append(tab);
+    }
+
+    // --- Tab 1: Edit ---
+    // Kind-specific custom section slot (Promoted Take card, Fix frame Step 1 card)
+    this.kindSectionEl = el('div', 'h3cp-section h3cp-kind-section');
+    this.kindSectionEl.hidden = true;
+
+    // Audio action slot on Edit tab (mounts this.audioBlockEl when patch.kind === 'audio_patch')
+    this.editAudioSlotEl = el('div', 'h3cp-section h3cp-edit-audio-slot');
+    this.editAudioSlotEl.hidden = true;
+
+    // Prompt + collapsible reference chips + AI Assist
+    this.promptWrapEl = el('div', 'h3cp-group');
+    this.promptEl = el('textarea', 'h3ct-text h3cp-prompt');
+    this.promptEl.rows = 4;
+    this.promptEl.setAttribute('aria-label', 'Patch prompt');
+    this.promptEl.placeholder = 'Describe what to change in this part of the clip…';
+    this.promptEl.addEventListener('input', () => {
+      this._update({prompt: this.promptEl.value}, {typing: true});
+    });
+    this.promptEl.addEventListener('change', () => {
+      this._update({prompt: this.promptEl.value}, {typing: false});
+    });
+
+    const promptField = el('label', 'h3cp-field');
+    this.promptLabelEl = el('span', 'h3cp-group-title', 'What should change?');
+    promptField.append(this.promptLabelEl, this.promptEl);
+
+    this.refsDetailsEl = el('details', 'h3cp-refs-details');
+    this.refsSummaryEl = el('summary', 'h3cp-refs-summary', 'Insert reference');
+    this.chipsEl = el('div', 'h3cp-chips');
+    this.refsDetailsEl.append(this.refsSummaryEl, this.chipsEl);
+
+    this.aiAssistEl = el('div', 'h3cp-ai-assist');
+    const aiHead = el('div', 'h3cp-ai-head');
+    const aiTitle = el('span', 'h3cp-ai-title');
+    aiTitle.append(icon('sparkles'), 'AI Assist');
+    const visionField = el('label', 'h3cp-vision-field');
+    this.mediaModeSelect = el('select', 'h3ct-select h3cp-select-compact');
+    this.mediaModeSelect.setAttribute('aria-label', 'Chunk media mode');
+    for (const [value, label] of CHUNK_MEDIA_MODES) this.mediaModeSelect.append(option(value, label));
+    this.mediaModeSelect.value = this.mediaMode;
+    this.mediaModeSelect.addEventListener('change', () => {
+      this.mediaMode = this.mediaModeSelect.value;
+      this._mediaModeUserSet = true;
+      this.lastMediaRoute = null;
+      if (this.target) this._patchMediaRoutes.delete(`${this.target.boxId}:${this.target.patchId}`);
+      setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
+    });
+    visionField.append(el('span', null, 'Vision input'), this.mediaModeSelect);
+    aiHead.append(aiTitle, visionField);
+
+    this.mediaRouteEl = el('p', 'h3cp-media-route', formatMediaRouteCaption(null, this.mediaMode));
+    this.aiHistoryEl = el('div', 'h3cp-ai-history');
+    this.aiHistoryEl.hidden = true;
+    const aiRow = el('div', 'h3cp-ai-row');
+    this.aiInput = el('input', 'h3ct-input h3cp-ai-input');
+    this.aiInput.type = 'text';
+    this.aiInput.setAttribute('aria-label', 'AI Assist instruction');
+    this.aiInput.placeholder = 'Describe what to fix…';
+    this.aiInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        this.askAi();
+      }
+    });
+    this.aiAskBtn = button('Ask AI', 'Draft or refine the prompt and patch settings (never auto-queues GPU)', () => this.askAi(), 'h3ct-primary h3cp-ai-ask');
+    this.aiClearBtn = button('', 'Clear AI Assist conversation history for this patch', () => {
+      this._update({ai_history: []});
+      setText(this.aiNoteEl, '');
+      this.aiNoteEl.hidden = true;
+    }, 'h3cp-ai-clear');
+    decorateIcon(this.aiClearBtn, 'close', 'Clear chat');
+    this.aiClearBtn.title = 'Clear AI Assist conversation history for this patch';
+    this.aiClearBtn.hidden = true;
+    aiRow.append(this.aiInput, this.aiAskBtn, this.aiClearBtn);
+
+    this.aiNoteEl = el('p', 'h3cp-note');
+    this.aiNoteEl.setAttribute('role', 'status');
+    this.aiNoteEl.hidden = true;
+    this.aiAssistEl.append(aiHead, this.mediaRouteEl, this.aiHistoryEl, aiRow, this.aiNoteEl);
+
+    this.promptWrapEl.append(promptField, this.refsDetailsEl, this.aiAssistEl);
+    this.tabPanels.edit.append(this.kindSectionEl, this.editAudioSlotEl, this.promptWrapEl);
+
+    // --- Tab 2: Settings ---
+    // Group 1 — Blending & continuity
+    this.settingsEl = el('div', 'h3cp-group');
+    this.settingsBlendTitleEl = el('p', 'h3cp-group-title', 'Blending & continuity');
+
+    this.exitSelect = el('select', 'h3ct-select');
+    this.exitSelect.setAttribute('aria-label', 'Exit mode');
+    this.exitSelect.append(
+      option('keep_ending', 'Keep original ending'),
+      option('continue_to_end', 'Continue to end of clip'),
+    );
+    this.exitSelect.addEventListener('change', () => {
+      const ctx = this._resolve();
+      if (!ctx) return;
+      const nextExit = this.exitSelect.value;
+      const snapped = computeSnappedWindow(ctx.editor, ctx.boxIndex, ctx.patch, nextExit);
+      this._update({
+        exit_mode: nextExit,
+        ...(snapped ? {snapped_start: snapped.snapped_start, snapped_end: snapped.snapped_end} : {}),
+      });
+    });
+    this.exitFieldEl = el('div', 'h3cp-field');
+    const exitLabelWrap = el('label', 'h3cp-field');
+    exitLabelWrap.append(el('span', 'h3cp-label', 'After this patch'), this.exitSelect);
+    this.exitHintEl = el('p', 'h3cp-note', EXIT_MODE_HINTS.keep_ending);
+    this.exitFieldEl.append(exitLabelWrap, this.exitHintEl);
+
+    // Shared audio block: mounted in Edit tab for audio_patch ("Audio action") or Settings tab for visual patches ("Soundtrack")
+    this.audioBlockEl = el('div', 'h3cp-group');
+    this.audioSelect = el('select', 'h3ct-select');
+    this.audioSelect.setAttribute('aria-label', 'Audio mode');
+    this.audioSelect.addEventListener('change', () => {
+      this._update({audio_mode: this.audioSelect.value});
+    });
+    this.audioLabelEl = el('span', 'h3cp-label', 'Soundtrack');
+    this.audioFieldEl = el('label', 'h3cp-field');
+    this.audioFieldEl.append(this.audioLabelEl, this.audioSelect);
+    this.audioHintEl = el('p', 'h3cp-note');
+    this.audioExtraEl = el('div', 'h3cp-audio-mode-extra');
+    this.audioExtraEl.hidden = true;
+    this.audioBlockEl.append(this.audioFieldEl, this.audioHintEl, this.audioExtraEl);
+
+    this.settingsAudioSlotEl = el('div', 'h3cp-section');
+    this.settingsAudioSlotEl.append(this.audioBlockEl);
+
+    this.fadeInInput = el('input', 'h3ct-number h3cp-num');
+    Object.assign(this.fadeInInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
+    this.fadeInInput.setAttribute('aria-label', 'Fade In');
+    this.fadeInInput.addEventListener('change', () => {
+      const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeInInput.value) || 0)));
+      this.fadeInInput.value = String(val);
+      this._update({fade_in: val});
+    });
+
+    this.fadeOutInput = el('input', 'h3ct-number h3cp-num');
+    Object.assign(this.fadeOutInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
+    this.fadeOutInput.setAttribute('aria-label', 'Fade Out');
+    this.fadeOutInput.addEventListener('change', () => {
+      const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeOutInput.value) || 0)));
+      this.fadeOutInput.value = String(val);
+      this._update({fade_out: val});
+    });
+
+    this.fadeRowEl = el('div', 'h3cp-fade-wrap');
+    const fadeInputsRow = el('div', 'h3cp-fade-row');
+    const fadeInField = el('label', 'h3cp-fade-item');
+    fadeInField.append(el('span', 'h3cp-label', 'Fade In'), this.fadeInInput, el('span', 'h3cp-label', 'f'));
+    const fadeOutField = el('label', 'h3cp-fade-item');
+    fadeOutField.append(el('span', 'h3cp-label', 'Fade Out'), this.fadeOutInput, el('span', 'h3cp-label', 'f'));
+    fadeInputsRow.append(fadeInField, fadeOutField);
+    this.fadeRowEl.append(el('span', 'h3cp-label', 'Edge blend'), fadeInputsRow);
+
+    this.loosenInput = el('input');
+    this.loosenInput.type = 'checkbox';
+    this.loosenInput.setAttribute('aria-label', 'Loosen / drop @chunk ref');
+    this.loosenInput.addEventListener('change', () => {
+      this._update({ref_mode: this.loosenInput.checked ? 'no_video_ref' : 'video_ref'});
+    });
+    this.loosenFieldEl = el('label', 'h3cp-loosen-field');
+    this.loosenFieldEl.title = 'Omit the original @chunk video reference so H3 can change dialogue lip-sync or major blocking freely';
+    this.loosenFieldEl.append(this.loosenInput, el('span', null, 'Allow major motion or lip-sync changes (drop @chunk video lock)'));
+
+    this.settingsEl.append(this.settingsBlendTitleEl, this.exitFieldEl, this.settingsAudioSlotEl, this.fadeRowEl, this.loosenFieldEl);
+
+    // Group 2 — Render & seed (hidden for instant CPU Mute/Duck/Take patches)
+    this.renderWrapEl = el('div', 'h3cp-group');
+    this.renderGroupTitleEl = el('p', 'h3cp-group-title', 'Render & seed');
+    const renderRow = el('div', 'h3cp-render-grid');
+
+    this.takesSelect = el('select', 'h3ct-select h3ctk-count h3cp-takes-select');
+    this.takesSelect.setAttribute('aria-label', 'Patch takes');
+    for (let n = 1; n <= MAX_TAKES; n += 1) this.takesSelect.append(option(String(n), String(n)));
+    this.takesSelect.value = '1';
+    this.takesSelect.addEventListener('change', () => {
+      this._syncRenderButtonLabel();
+    });
+    const takesField = el('label', 'h3cp-field-inline');
+    takesField.append(el('span', 'h3cp-label', 'Takes'), this.takesSelect);
+
+    this.seedInput = el('input', 'h3ct-number h3cp-seed');
+    Object.assign(this.seedInput, {type: 'number', min: '0', step: '1'});
+    this.seedInput.setAttribute('aria-label', 'Patch seed');
+    this.seedInput.addEventListener('change', () => {
+      const raw = String(this.seedInput.value ?? '').trim();
+      const val = raw === '' ? null : Math.max(0, Math.round(Number(raw)));
+      if (val != null && !Number.isSafeInteger(val)) return;
+      this._update({seed: val});
+    });
+
+    this.rollSeedBtn = button('', 'Roll a new random seed for this patch', () => {
+      this._update({seed: model.newSeed()});
+    });
+    decorateIcon(this.rollSeedBtn, 'shuffle', 'Roll patch seed');
+    this.rollSeedBtn.title = 'Roll a new random seed for this patch';
+
+    const seedGroup = el('div', 'h3cp-seed-group');
+    const seedLabel = el('span', 'h3cp-label', 'Seed');
+    seedGroup.append(seedLabel, this.seedInput, this.rollSeedBtn);
+
+    this.seedModeSelect = el('select', 'h3ct-select h3cp-seed-mode');
+    this.seedModeSelect.setAttribute('aria-label', 'Patch seed mode');
+    this.seedModeSelect.append(option('fixed', 'Fixed'), option('randomize', 'Randomize'));
+    this.seedModeSelect.addEventListener('change', () => {
+      this._update({seed_mode: this.seedModeSelect.value});
+    });
+
+    renderRow.append(takesField, seedGroup, this.seedModeSelect);
+    this.snappedEl = el('p', 'h3cp-snapped');
+    this.renderWrapEl.append(this.renderGroupTitleEl, renderRow, this.snappedEl);
+
+    this.tabPanels.settings.append(this.settingsEl, this.renderWrapEl);
+
+    // --- Tab 3: Takes ---
+    this.takesSlotEl = el('div', 'h3cp-takes-slot');
+    this.takesSlotEl.addEventListener('h3c-takes-listed', () => this._syncTakesTabBadge());
+    this.takesEmptyEl = el('p', 'h3cp-takes-empty', 'No rendered takes for this patch yet. Click Render patch below to generate one.');
+    this.tabPanels.takes.append(this.takesEmptyEl, this.takesSlotEl);
+
+    // D. Sticky Primary Footer Action Bar
+    this.footerEl = el('div', 'h3cp-footer');
+    this.renderBtn = button('', 'Queue GPU render for this patch', () => this.renderChunk(), 'h3ct-primary h3cp-render-btn');
+    decorateIcon(this.renderBtn, 'play', 'Render patch', {text: true});
+    this.renderBtn.title = 'Queue GPU render for this patch';
+    this.renderHintEl = el('p', 'h3cp-note h3cp-render-hint');
+    this.renderHintEl.hidden = true;
     this.noteEl = el('p', 'h3cp-note');
     this.noteEl.setAttribute('role', 'status');
     this.noteEl.hidden = true;
-    this.takesSlotEl = el('div', 'h3cp-takes-slot');
+    this.footerEl.append(this.renderBtn, this.renderHintEl, this.noteEl);
 
     this.contentEl.append(
+      this.headerEl,
       this.staleBannerEl,
-      this.headEl,
       this.modeSwitcherEl,
-      this.kindSectionEl,
-      this.promptWrapEl,
-      this.settingsEl,
-      this.renderWrapEl,
-      this.actionsEl,
-      this.noteEl,
-      this.takesSlotEl,
+      this.tabsEl,
+      this.tabPanels.edit,
+      this.tabPanels.settings,
+      this.tabPanels.takes,
+      this.footerEl,
     );
+    this.setTab(this.activeTab);
   }
 
   _ensureTakesPanel(editor) {
@@ -1246,6 +1497,7 @@ export class PatchInspector {
     const showFades = evalFlag(kindSpec?.showFades, patch.kind !== 'audio_patch');
     const showRenderControls = evalFlag(kindSpec?.showRenderControls, patch.kind !== 'take') && usesGpu;
     const showPatchTakes = evalFlag(kindSpec?.showPatchTakes, patch.kind !== 'take') && usesGpu;
+    const isAudioPatch = patch.kind === 'audio_patch';
 
     const renderCtx = {
       inspector: this,
@@ -1260,35 +1512,53 @@ export class PatchInspector {
       commit: () => editor.commit(),
       refresh: () => this.render(),
     };
-    const {blockedReason, kindBlockedMsg} = this._renderBlockedState(ctx, renderCtx);
+    const {blockedReason} = this._renderBlockedState(ctx, renderCtx);
 
-    // 1. Stale banner
+    // A. Header bar: ← Clip N + icon action buttons + plain human time range
+    setIconLabel(this.backBtn, `Clip ${boxIndex + 1}`);
+    this.backBtn.title = `Back to Clip ${boxIndex + 1}`;
+
+    const isBypassed = Boolean(patch.bypass);
+    this.bypassBtn.setAttribute('aria-pressed', String(isBypassed));
+    if (this._bypassIconState !== isBypassed) {
+      this._bypassIconState = isBypassed;
+      decorateIcon(this.bypassBtn, isBypassed ? 'eyeOff' : 'eye', isBypassed ? 'Bypassed' : 'Bypass');
+    }
+    this.bypassBtn.title = isBypassed
+      ? 'Patch bypassed — click to re-enable'
+      : 'Toggle patch bypass for A/B comparison against the base clip';
+    this.bypassBtn.disabled = readOnly;
+
+    const canPromote = Boolean(patch.source_take || patchStatus?.created || editor.patchCreatedMapFor?.(boxIndex)?.[patch.id]);
+    this.promoteBtn.disabled = readOnly || !canPromote;
+    this.promoteBtn.title = canPromote
+      ? 'Promote this patch into a standalone clip on the timeline'
+      : 'Render the patch first before promoting it to a standalone clip';
+    this.deleteBtn.disabled = readOnly;
+
+    const frames = Math.max(0, patch.out_frame - patch.in_frame);
+    setText(
+      this.rangeEl,
+      `Patch on Clip ${boxIndex + 1} · ${model.seconds(patch.in_frame)}s–${model.seconds(patch.out_frame)}s (${frames}f)`,
+    );
+    this.rangeEl.title = `Clip ${boxIndex + 1} frames f${patch.in_frame}–f${patch.out_frame} (${frames}f)`;
+
+    // Stale banner
     this.staleBannerEl.hidden = !showStale;
     this.staleRerenderBtn.disabled = Boolean(blockedReason);
     this.staleRerenderBtn.title = blockedReason || 'Queue a new render of this patch against the clip’s current base take';
 
-    // 2. Range + snapped 17f window
-    const frames = Math.max(0, patch.out_frame - patch.in_frame);
-    setText(this.rangeEl, `Clip ${boxIndex + 1} · Range f${patch.in_frame}–f${patch.out_frame} (${model.seconds(frames)} s · ${frames}f)`);
-    const snapped = computeSnappedWindow(editor, boxIndex, patch);
-    if (snapped && snapped.snapped_start != null && snapped.snapped_end != null) {
-      const sFrames = Math.max(0, snapped.snapped_end - snapped.snapped_start);
-      setText(this.snappedEl, `Snapped 17f window: f${snapped.snapped_start}–f${snapped.snapped_end} (${sFrames}f)`);
-      this.snappedEl.hidden = false;
-    } else {
-      this.snappedEl.hidden = true;
-    }
-
-    // 3. Mode switcher (shown only when >= 2 editable non-take kinds are registered)
+    // B. Iconic Patch Type Segmented Control
     const editableKinds = patch.kind === 'take' ? [] : this.editableKinds();
     this.modeSwitcherEl.hidden = editableKinds.length < 2;
     if (!this.modeSwitcherEl.hidden) {
-      const switcherKey = editableKinds.map((spec) => `${spec.kind}:${spec.label || spec.kind}`).join('|');
+      const switcherKey = editableKinds.map((spec) => `${spec.kind}:${spec.label || spec.kind}:${spec.icon || ''}`).join('|');
       if (this._modeSwitcherKey !== switcherKey) {
         this._modeSwitcherKey = switcherKey;
         this._modeSwitcherButtons.clear();
         this.modeSwitcherEl.replaceChildren(...editableKinds.map((spec) => {
-          const btn = button(spec.label || spec.kind, `Switch patch mode to ${spec.label || spec.kind}`, () => {
+          const label = spec.label || spec.kind;
+          const btn = button('', `Switch patch mode to ${label}`, () => {
             const live = this._resolve();
             if (!live || live.readOnly || live.patch.kind === spec.kind) return;
             if (spec.kind === 'audio_patch') {
@@ -1314,6 +1584,13 @@ export class PatchInspector {
             }
             this.studio?.renderNavigation?.();
           });
+          if (spec.icon) {
+            decorateIcon(btn, spec.icon, label, {text: true});
+            btn.title = `Switch patch mode to ${label}`;
+          } else {
+            setText(btn, label);
+          }
+          btn.dataset.patchKind = spec.kind;
           this._modeSwitcherButtons.set(spec.kind, btn);
           return btn;
         }));
@@ -1326,7 +1603,8 @@ export class PatchInspector {
       }
     }
 
-    // 4. Kind-specific custom section
+    // --- Tab 1: Edit ---
+    // Kind-specific custom section (Promoted Take summary, Fix frame Step 1 card)
     const nextKindKey = `${box.id}:${patch.id}:${patch.kind}`;
     const reuseKindDom = Boolean(kindSpec?.preserveDom)
       && this._kindSectionSpec === kindSpec
@@ -1342,81 +1620,14 @@ export class PatchInspector {
     }
     this.kindSectionEl.hidden = this.kindSectionEl.childNodes.length === 0;
 
-    // 5. Prompt, @chunk chip, AI Assist
-    this.promptWrapEl.hidden = !showPrompt;
-    this.aiAssistEl.hidden = !showAiAssist;
-    if (showPrompt) {
-      const isAudioOnly = patch.kind === 'audio_patch';
-      setText(this.promptLabelEl, isAudioOnly ? 'Audio Prompt' : 'Direct H3 Prompt');
-      this.promptEl.placeholder = isAudioOnly
-        ? 'Describe the audio, ambience, sound effects, or dialogue for this range…'
-        : 'Describe the edit for this chunk (use @chunk to refer to the original chunk video)…';
-      const loosened = (patch.ref_mode ?? 'video_ref') === 'no_video_ref';
-      const chips = [];
-      if (showLoosenRef) {
-        const chunkChip = button(
-          '@chunk',
-          loosened
-            ? '@chunk is loosened (disabled) — uncheck Loosen / drop @chunk ref to include the original chunk video'
-            : 'Insert @chunk (maps automatically to <Video 1> and shifts external @videoN refs)',
-          () => this.insertReference('@chunk'),
-          `h3cp-chunk-chip${loosened ? ' loosened' : ''}`,
-        );
-        chunkChip.disabled = readOnly || loosened;
-        chips.push(chunkChip);
-      }
-      const allRefOpts = editor.referenceOptions?.() ?? [];
-      const refOpts = isAudioOnly
-        ? allRefOpts.filter((ref) => /^audio\d+$/i.test(String(ref?.name ?? '')))
-        : allRefOpts;
-      for (const ref of refOpts) {
-        const chip = button(`@${ref.name}`, `Insert @${ref.name}${ref.title ? ` (${ref.title})` : ''}`, () => {
-          this.insertReference(`@${ref.name}`);
-        });
-        chip.disabled = readOnly;
-        chips.push(chip);
-      }
-      this.chipsEl.replaceChildren(...chips);
-
-      if (document.activeElement !== this.promptEl) {
-        this.promptEl.value = patch.prompt ?? '';
-      }
-      this.promptEl.disabled = readOnly;
-
-      this.aiAssistEl.hidden = !showAiAssist;
-      if (showAiAssist) {
-        this.mediaModeSelect.value = this.mediaMode;
-        this.mediaModeSelect.disabled = readOnly || this.aiBusy;
-        setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
-
-        const history = Array.isArray(patch.ai_history) ? patch.ai_history : [];
-        this.aiHistoryEl.hidden = !history.length;
-        if (history.length) {
-          this.aiHistoryEl.replaceChildren(...history.map((turn) => {
-            const role = turn.role === 'user' ? 'user' : 'assistant';
-            const prefix = role === 'user' ? 'You: ' : 'AI: ';
-            return el('div', `h3cp-ai-turn ${role}`, `${prefix}${turn.content ?? turn.prompt ?? ''}`);
-          }));
-        } else if (this.aiHistoryEl.firstChild) {
-          this.aiHistoryEl.replaceChildren();
-        }
-        this.aiInput.disabled = readOnly || this.aiBusy;
-        this.aiAskBtn.disabled = readOnly || this.aiBusy;
-        this.aiClearBtn.disabled = readOnly || this.aiBusy || !history.length;
-      }
-    }
-
-    // 6. Settings: Exit Mode, Audio Mode, Loosen ref, Fade In / Out
-    this.exitFieldEl.hidden = !showExitMode;
-    this.exitSelect.value = patch.exit_mode ?? 'keep_ending';
-    this.exitSelect.disabled = readOnly;
-
+    // Shared Audio block placement & contents (Edit tab for audio_patch, Settings tab for visual patches)
     const availableAudioModes = this.audioModesForKind(patch.kind);
     const currentAudioIds = Array.from(this.audioSelect.options, (opt) => opt.value);
     const nextAudioIds = availableAudioModes.map((spec) => spec.id);
     if (currentAudioIds.length !== nextAudioIds.length || currentAudioIds.some((id, i) => id !== nextAudioIds[i])) {
       this.audioSelect.replaceChildren(...availableAudioModes.map((spec) => option(spec.id, spec.label || spec.id)));
     }
+    setText(this.audioLabelEl, isAudioPatch ? 'Audio action' : 'Soundtrack');
     this.audioFieldEl.hidden = availableAudioModes.length === 0;
     if (availableAudioModes.length > 0) {
       this.audioSelect.value = patch.audio_mode ?? availableAudioModes[0].id;
@@ -1441,6 +1652,95 @@ export class PatchInspector {
     }
     this.audioExtraEl.hidden = this.audioExtraEl.childNodes.length === 0;
 
+    const hasAudioBlock = !this.audioFieldEl.hidden || !this.audioHintEl.hidden || !this.audioExtraEl.hidden;
+    this.audioBlockEl.hidden = !hasAudioBlock;
+    const targetAudioSlot = isAudioPatch ? this.editAudioSlotEl : this.settingsAudioSlotEl;
+    if (this.audioBlockEl.parentNode !== targetAudioSlot) {
+      targetAudioSlot.append(this.audioBlockEl);
+    }
+    this.editAudioSlotEl.hidden = !isAudioPatch || !hasAudioBlock;
+    this.settingsAudioSlotEl.hidden = isAudioPatch || !hasAudioBlock;
+
+    // Prompt, collapsible reference chips, AI Assist
+    this.promptWrapEl.hidden = !showPrompt;
+    this.aiAssistEl.hidden = !showAiAssist;
+    if (showPrompt) {
+      const isKeyframe = patch.kind === 'keyframe_chunk';
+      setText(
+        this.promptLabelEl,
+        isAudioPatch ? 'What should it sound like?' : isKeyframe ? 'Step 2: Motion prompt' : 'What should change?',
+      );
+      this.promptEl.placeholder = isAudioPatch
+        ? 'Describe the ambience, sound effects, or dialogue for this part…'
+        : isKeyframe
+          ? 'Describe how the clip should move around the guide frame…'
+          : 'Describe what to change in this part of the clip…';
+
+      const loosened = (patch.ref_mode ?? 'video_ref') === 'no_video_ref';
+      const chips = [];
+      if (showLoosenRef) {
+        const chunkChip = button(
+          '@chunk',
+          loosened
+            ? '@chunk is loosened (disabled) — uncheck "Allow major motion or lip-sync changes" in Settings to include the original chunk video'
+            : 'Insert @chunk (maps automatically to <Video 1> and shifts external @videoN refs)',
+          () => this.insertReference('@chunk'),
+          `h3cp-chunk-chip${loosened ? ' loosened' : ''}`,
+        );
+        chunkChip.disabled = readOnly || loosened;
+        chips.push(chunkChip);
+      }
+      const allRefOpts = editor.referenceOptions?.() ?? [];
+      const refOpts = isAudioPatch
+        ? allRefOpts.filter((ref) => /^audio\d+$/i.test(String(ref?.name ?? '')))
+        : allRefOpts;
+      for (const ref of refOpts) {
+        const chip = button(`@${ref.name}`, `Insert @${ref.name}${ref.title ? ` (${ref.title})` : ''}`, () => {
+          this.insertReference(`@${ref.name}`);
+        });
+        chip.disabled = readOnly;
+        chips.push(chip);
+      }
+      this.chipsEl.replaceChildren(...chips);
+      this.refsDetailsEl.hidden = chips.length === 0;
+      setText(this.refsSummaryEl, chips.length ? `Insert reference (${chips.length})` : 'Insert reference');
+
+      if (document.activeElement !== this.promptEl) {
+        this.promptEl.value = patch.prompt ?? '';
+      }
+      this.promptEl.disabled = readOnly;
+
+      if (showAiAssist) {
+        this.mediaModeSelect.value = this.mediaMode;
+        this.mediaModeSelect.disabled = readOnly || this.aiBusy;
+        setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
+
+        const history = Array.isArray(patch.ai_history) ? patch.ai_history : [];
+        this.aiHistoryEl.hidden = !history.length;
+        if (history.length) {
+          this.aiHistoryEl.replaceChildren(...history.map((turn) => {
+            const role = turn.role === 'user' ? 'user' : 'assistant';
+            const prefix = role === 'user' ? 'You: ' : 'AI: ';
+            return el('div', `h3cp-ai-turn ${role}`, `${prefix}${turn.content ?? turn.prompt ?? ''}`);
+          }));
+        } else if (this.aiHistoryEl.firstChild) {
+          this.aiHistoryEl.replaceChildren();
+        }
+        this.aiInput.disabled = readOnly || this.aiBusy;
+        this.aiAskBtn.disabled = readOnly || this.aiBusy;
+        this.aiClearBtn.hidden = !history.length;
+        this.aiClearBtn.disabled = readOnly || this.aiBusy || !history.length;
+      }
+    }
+
+    // --- Tab 2: Settings ---
+    // Group 1 — Blending & continuity
+    this.exitFieldEl.hidden = !showExitMode;
+    const exitValue = patch.exit_mode ?? 'keep_ending';
+    this.exitSelect.value = exitValue;
+    this.exitSelect.disabled = readOnly;
+    setText(this.exitHintEl, EXIT_MODE_HINTS[exitValue] ?? '');
+
     this.loosenFieldEl.hidden = !showLoosenRef;
     this.loosenInput.checked = (patch.ref_mode ?? 'video_ref') === 'no_video_ref';
     this.loosenInput.disabled = readOnly;
@@ -1450,12 +1750,25 @@ export class PatchInspector {
     if (document.activeElement !== this.fadeOutInput) this.fadeOutInput.value = String(patch.fade_out ?? 0);
     this.fadeInInput.disabled = readOnly;
     this.fadeOutInput.disabled = readOnly;
-    this.settingsEl.hidden = this.exitFieldEl.hidden && this.audioFieldEl.hidden && this.audioHintEl.hidden
-      && this.audioExtraEl.hidden && this.loosenFieldEl.hidden && this.fadeRowEl.hidden;
 
-    // 7. Render controls
+    this.settingsEl.hidden = this.exitFieldEl.hidden && this.settingsAudioSlotEl.hidden
+      && this.loosenFieldEl.hidden && this.fadeRowEl.hidden;
+
+    // Group 2 — Render & seed + quiet technical 17f render window note
+    const snapped = computeSnappedWindow(editor, boxIndex, patch);
+    if (snapped && snapped.snapped_start != null && snapped.snapped_end != null) {
+      const sFrames = Math.max(0, snapped.snapped_end - snapped.snapped_start);
+      setText(
+        this.snappedEl,
+        `Range f${patch.in_frame}–f${patch.out_frame} · 17f render window: f${snapped.snapped_start}–f${snapped.snapped_end} (${sFrames}f)`,
+      );
+      this.snappedEl.hidden = false;
+    } else {
+      this.snappedEl.hidden = true;
+    }
+
     this.renderWrapEl.hidden = !showRenderControls;
-    this.renderBtn.hidden = !showRenderControls;
+    this.renderWrapEl.classList.toggle('h3cp-group-sep', !this.settingsEl.hidden && !this.renderWrapEl.hidden);
     if (showRenderControls) {
       if (document.activeElement !== this.seedInput) {
         this.seedInput.value = patch.seed != null ? String(patch.seed) : '';
@@ -1465,64 +1778,63 @@ export class PatchInspector {
       this.seedModeSelect.disabled = readOnly;
       this.rollSeedBtn.disabled = readOnly;
       this.takesSelect.disabled = readOnly;
-
-      const customLabel = typeof audioSpec?.renderButtonLabel === 'function'
-        ? audioSpec.renderButtonLabel(patch, renderCtx)
-        : audioSpec?.renderButtonLabel;
-      setText(this.renderBtn, customLabel || 'Render Chunk');
-
-      this.renderBtn.disabled = Boolean(blockedReason);
-      this.renderBtn.title = blockedReason || 'Queue GPU render for this chunk patch';
-      setText(this.renderHintEl, kindBlockedMsg);
-      this.renderHintEl.hidden = !kindBlockedMsg;
-    } else {
-      this.renderHintEl.hidden = true;
     }
 
-    // 8. Action buttons
-    this.bypassBtn.setAttribute('aria-pressed', String(!!patch.bypass));
-    setText(this.bypassBtn, patch.bypass ? '👁 Bypassed' : '👁 Bypass');
-    this.bypassBtn.disabled = readOnly;
-    const canPromote = Boolean(patch.source_take || patchStatus?.created || editor.patchCreatedMapFor?.(boxIndex)?.[patch.id]);
-    this.promoteBtn.disabled = readOnly || !canPromote;
-    this.promoteBtn.title = canPromote
-      ? 'Promote this patch into a standalone clip on the timeline'
-      : 'Render the patch first before promoting it to a standalone clip';
-    this.deleteBtn.disabled = readOnly;
-
-    // 9. Inspector status note
-    setText(this.noteEl, this.note?.text ?? '');
-    this.noteEl.classList.toggle('problem', Boolean(this.note?.problem));
-    this.noteEl.hidden = !this.note?.text;
-
-    // 10. Embedded Patch TakesPanel
+    // --- Tab 3: Takes ---
     this.takesSlotEl.hidden = !showPatchTakes;
     if (showPatchTakes) {
       const panel = this._ensureTakesPanel(editor);
       panel?.renderPatch(box.id, patch.id);
     }
+    this._syncTakesTabBadge();
+
+    // Sync tab bar visibility & active tab fallback
+    const hasSettingsTab = !this.settingsEl.hidden || !this.renderWrapEl.hidden;
+    this.tabButtons.settings.hidden = !hasSettingsTab;
+    this.tabButtons.takes.hidden = !showPatchTakes;
+    const visibleTabCount = TABS.filter(([key]) => !this.tabButtons[key].hidden).length;
+    this.tabsEl.hidden = visibleTabCount < 2;
+    this.setTab(this.activeTab);
+
+    // D. Sticky Primary Footer Action Bar
+    this.renderBtn.hidden = !showRenderControls;
+    if (showRenderControls) {
+      const label = this._renderButtonLabel(patch, audioSpec, renderCtx);
+      setIconLabel(this.renderBtn, label);
+      this.renderBtn.disabled = Boolean(blockedReason);
+      this.renderBtn.title = blockedReason || 'Queue GPU render for this patch';
+      setText(this.renderHintEl, blockedReason);
+      this.renderHintEl.hidden = !blockedReason;
+    } else {
+      this.renderHintEl.hidden = true;
+    }
+
+    setText(this.noteEl, this.note?.text ?? '');
+    this.noteEl.classList.toggle('problem', Boolean(this.note?.problem));
+    this.noteEl.hidden = !this.note?.text;
+    this.footerEl.hidden = this.renderBtn.hidden && this.renderHintEl.hidden && this.noteEl.hidden;
   }
 }
 
 // --- Milestone 2.1: Audio-Only Patch Modes (`mute`, `duck`, `ai_audio_only`) ---
 
 PatchInspector.registerAudioMode('mute', {
-  label: 'Mute (CPU)',
+  label: 'Mute',
   kinds: ['audio_patch'],
   usesGpu: false,
   suppressStale: true,
   showAiAssist: false,
-  hint: 'Silenced · 20ms cosine ramp · instant',
+  hint: 'Silenced · 20ms cosine ramp · instant (CPU)',
 });
 
 PatchInspector.registerAudioMode('duck', {
-  label: 'Duck (CPU)',
+  label: 'Duck volume',
   kinds: ['audio_patch'],
   usesGpu: false,
   suppressStale: true,
   showAiAssist: false,
   preserveDom: true,
-  hint: 'Gain envelope · 20ms cosine ramp · instant',
+  hint: 'Volume envelope · 20ms cosine ramp · instant (CPU)',
   renderControls(container, renderCtx) {
     const {patch, readOnly} = renderCtx;
     const parseGain = (raw) => {
@@ -1583,14 +1895,14 @@ PatchInspector.registerAudioMode('duck', {
 });
 
 PatchInspector.registerAudioMode('ai_audio_only', {
-  label: 'AI Audio Only (GPU)',
+  label: 'Regenerate audio (AI)',
   kinds: ['audio_patch'],
   usesGpu: true,
   suppressStale: false,
   showAiAssist: true,
   preserveDom: true,
-  renderButtonLabel: 'Render Audio Patch',
-  hint: 'Regenerates audio only on 40 Hz ticks (video stream-copied bit-identically).',
+  renderButtonLabel: 'Render audio patch',
+  hint: 'Re-generates only the soundtrack for this range while keeping video untouched.',
   renderControls(container, {editor, boxIndex, patch}) {
     const context = model.isFresh(editor.state, boxIndex) ? 0 : (editor.host?.context?.() ?? 39);
     const rendered = model.renderedFrames(editor.state, boxIndex);
@@ -1613,7 +1925,8 @@ PatchInspector.registerAudioMode('ai_audio_only', {
 });
 
 PatchInspector.registerKindSection('audio_patch', {
-  label: 'Audio Only',
+  label: 'Audio',
+  icon: 'sound',
   showPrompt: true,
   showExitMode: false,
   showLoosenRef: false,
@@ -1626,7 +1939,8 @@ PatchInspector.registerKindSection('audio_patch', {
 // --- Milestone 2.2: Keyframe-First Surgical Still Fix (`keyframe_chunk`) ---
 
 PatchInspector.registerKindSection('keyframe_chunk', {
-  label: 'Keyframe Fix',
+  label: 'Fix frame',
+  icon: 'image',
   showPrompt: true,
   showExitMode: true,
   showLoosenRef: true,
@@ -1649,17 +1963,19 @@ PatchInspector.registerKindSection('keyframe_chunk', {
 
     let nodes = container._h3cpNodes;
     if (!nodes) {
-      // 1. Guide Frame: f{k} + number input + Use Playhead
+      const card = el('div', 'h3cp-card');
+      const stepHeading = el('p', 'h3cp-group-title', 'Step 1: Guide frame');
+
+      // 1. Frame picker + Use playhead
       const head = el('div', 'h3cp-kf-head');
       const guideLabel = el('span', 'h3cp-kf-label');
       const guideInput = el('input', 'h3ct-number h3cp-num');
       Object.assign(guideInput, {type: 'number', step: '1'});
       guideInput.setAttribute('aria-label', 'Guide frame');
-      const usePlayheadBtn = button('Use Playhead', '', () => nodes.ctx.inspector.setGuideFrameFromPlayhead());
+      const usePlayheadBtn = button('Use playhead', '', () => nodes.ctx.inspector.setGuideFrameFromPlayhead());
       head.append(guideLabel, guideInput, usePlayheadBtn);
 
-      // 2. Thumbnail preview + Clear + Download Frame k
-      const mediaRow = el('div', 'h3cp-kf-thumb-wrap');
+      // 2. Thumbnail preview + Clear
       const thumbSlot = el('div', 'h3cp-kf-thumb-wrap');
       const thumbImg = el('img', 'h3cp-kf-thumb');
       const clearBtn = button('Clear', 'Clear the current guide still', () => {
@@ -1669,20 +1985,20 @@ PatchInspector.registerKindSection('keyframe_chunk', {
         cur.inspector._dismissPatchReceipt(cur.editor, cur.box.id, cur.patch.id);
         cur.updatePatch({keyframe_image: null});
       });
-      const emptyThumbNote = el('span', 'h3cp-note', 'No guide still yet.');
-      const downloadBtn = button('', '', () => nodes.ctx.inspector.downloadGuideFrame());
-      mediaRow.append(thumbSlot, downloadBtn);
+      const emptyThumbNote = el('span', 'h3cp-note', 'No guide still yet — fix with AI or upload a still.');
 
-      // 3. Still Fix Prompt + Fix Still Frame + Upload Retouched Still
+      // 3. Nested still-edit prompt
       const promptField = el('label', 'h3cp-field');
       const stillPromptEl = el('textarea', 'h3ct-text h3cp-kf-prompt');
       stillPromptEl.rows = 2;
       stillPromptEl.setAttribute('aria-label', 'Still fix prompt');
-      stillPromptEl.placeholder = 'Describe the still-frame fix for <Picture 1> (defaults to patch prompt if blank)…';
-      promptField.append(el('span', 'h3cp-label', 'Still Fix Prompt'), stillPromptEl);
+      stillPromptEl.placeholder = 'Describe the still-frame fix for <Picture 1> (defaults to motion prompt if blank)…';
+      promptField.append(el('span', 'h3cp-label', 'Still edit prompt'), stillPromptEl);
 
-      const controlsRow = el('div', 'h3cp-row');
-      const fixBtn = button('Fix Still Frame', '', () => nodes.ctx.inspector.fixStillFrame(), 'h3ct-primary');
+      // 4. Clear action row: [Fix with AI] [Upload still] [Download frame]
+      const controlsRow = el('div', 'h3cp-kf-actions');
+      const fixBtn = button('', '', () => nodes.ctx.inspector.fixStillFrame(), 'h3ct-primary');
+      decorateIcon(fixBtn, 'sparkles', 'Fix with AI', {text: true});
 
       const fileInput = el('input', 'h3cp-kf-file');
       fileInput.type = 'file';
@@ -1691,11 +2007,17 @@ PatchInspector.registerKindSection('keyframe_chunk', {
       fileInput.setAttribute('aria-label', 'Upload retouched still');
 
       const uploadBtn = button(
-        'Upload Retouched Still',
-        'Upload a manually retouched PNG to use as the guide still for this keyframe patch',
+        '',
+        'Upload a manually retouched image to use as the guide still',
         () => fileInput.click(),
       );
-      controlsRow.append(fixBtn, uploadBtn, fileInput);
+      decorateIcon(uploadBtn, 'upload', 'Upload still', {text: true});
+      uploadBtn.title = 'Upload a manually retouched image to use as the guide still';
+
+      const downloadBtn = button('', '', () => nodes.ctx.inspector.downloadGuideFrame());
+      decorateIcon(downloadBtn, 'download', 'Download frame', {text: true});
+
+      controlsRow.append(fixBtn, uploadBtn, downloadBtn, fileInput);
 
       const genHintEl = el('p', 'h3cp-note h3cp-kf-gen-hint');
       genHintEl.hidden = true;
@@ -1747,14 +2069,15 @@ PatchInspector.registerKindSection('keyframe_chunk', {
         fileInput.value = '';
       });
 
-      container.replaceChildren(head, mediaRow, promptField, controlsRow, genHintEl, statusNoteEl);
+      card.append(stepHeading, head, thumbSlot, promptField, controlsRow, genHintEl, statusNoteEl);
+      container.replaceChildren(card);
       container._h3cpNodes = nodes;
     }
 
     nodes.ctx = renderCtx;
 
     // 1. Update Guide Frame controls
-    setText(nodes.guideLabel, `Guide Frame: f${k}`);
+    setText(nodes.guideLabel, `Guide frame: f${k}`);
     nodes.guideInput.min = String(minFrame);
     nodes.guideInput.max = String(maxFrame);
     if (document.activeElement !== nodes.guideInput) nodes.guideInput.value = String(k);
@@ -1762,7 +2085,7 @@ PatchInspector.registerKindSection('keyframe_chunk', {
     nodes.usePlayheadBtn.title = `Set guide frame to the current playhead frame (clamped to f${minFrame}–f${maxFrame})`;
     nodes.usePlayheadBtn.disabled = readOnly;
 
-    // 2. Update thumbnail preview + Clear + Download Frame k
+    // 2. Update thumbnail preview + Clear + Download frame
     const hasImage = Boolean(patch.keyframe_image?.filename);
     if (nodes.hasImage !== hasImage) {
       nodes.hasImage = hasImage;
@@ -1778,11 +2101,10 @@ PatchInspector.registerKindSection('keyframe_chunk', {
       nodes.thumbImg.alt = `Guide frame f${k}`;
       nodes.clearBtn.disabled = readOnly || inspector._kfBusy;
     }
-    setText(nodes.downloadBtn, `Download Frame ${k}`);
     nodes.downloadBtn.title = `Extract frame f${k} from the active clip take and download as PNG`;
     nodes.downloadBtn.disabled = inspector._kfBusy;
 
-    // 3. Update Still Fix Prompt + Fix Still Frame + Upload controls
+    // 3. Update Still edit prompt + Fix with AI + Upload controls
     if (document.activeElement !== nodes.stillPromptEl) {
       nodes.stillPromptEl.value = inspector._stillFixPrompts.get(reqKey) ?? '';
     }

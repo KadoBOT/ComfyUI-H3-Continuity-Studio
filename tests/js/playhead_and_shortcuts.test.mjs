@@ -990,10 +990,10 @@ test('StageTransport mounts beneath Stage, formats tabular timecode, emits trans
     },
   });
 
-  // Mounted immediately beneath this.stage inside player
+  // Mounted inside Timeline footer (`studio.track`) right above the lane so controls stay visible across tabs
   assert.ok(studio.transport, 'Studio must instantiate StageTransport');
-  const playerKids = studio.player.children;
-  assert.equal(playerKids[playerKids.indexOf(studio.stage) + 1], studio.transport.root, 'StageTransport mounts right beneath Stage');
+  assert.equal(studio.transport.root.parentNode, studio.track, 'StageTransport mounts inside Timeline footer');
+  assert.ok(!studio.player.children.includes(studio.transport.root), 'StageTransport is not mounted inside Viewer player');
 
   // Timecode formatting: MM:SS.FF · fN
   assert.equal(transportMod.formatTimecode(60, 24), '00:02.12 · f60');

@@ -434,26 +434,28 @@ test('PatchInspector renders Mode Switcher (hidden on take), M2.1 Mute/Duck (zer
     },
   });
 
-  // 1. Mode Switcher shown on ai_chunk with Visual (AI) | Audio Only | Keyframe Fix
+  // 1. Mode Switcher shown on ai_chunk with Visual AI | Audio | Fix frame
   studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_vis' });
   const root = studio.pages.patch;
   const switcher = byClass(root, 'h3cp-mode-switcher')[0];
   assert.ok(switcher && !switcher.hidden, 'Mode switcher must be visible for non-take patches');
-  const switcherLabels = findAll(switcher, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
-  assert.deepEqual(switcherLabels, ['Visual (AI)', 'Audio Only', 'Keyframe Fix']);
-  assert.equal(buttonNamed(switcher, 'Visual (AI)').getAttribute('aria-pressed'), 'true');
+  const switcherButtons = findAll(switcher, (n) => n.tagName === 'BUTTON');
+  const switcherLabels = switcherButtons.map((b) => b.textContent);
+  assert.deepEqual(switcherLabels, ['Visual AI', 'Audio', 'Fix frame']);
+  assert.deepEqual(switcherButtons.map((b) => b.dataset.patchKind), ['ai_chunk', 'audio_patch', 'keyframe_chunk']);
+  assert.equal(buttonNamed(switcher, 'Visual AI').getAttribute('aria-pressed'), 'true');
 
-  // Mode Switcher cycles Visual (AI) -> Audio Only -> Keyframe Fix -> Visual (AI) cleanly
-  buttonNamed(switcher, 'Audio Only').click();
+  // Mode Switcher cycles Visual AI -> Audio -> Fix frame -> Visual AI cleanly
+  buttonNamed(switcher, 'Audio').click();
   assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').kind, 'audio_patch');
   assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').audio_mode, 'mute');
   assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').fade_out, 0);
   assert.match(studio.inspectorTitle.textContent, /Audio patch/);
-  buttonNamed(switcher, 'Keyframe Fix').click();
+  buttonNamed(switcher, 'Fix frame').click();
   assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').kind, 'keyframe_chunk');
   assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').guide_frame, 0);
   assert.match(studio.inspectorTitle.textContent, /Keyframe patch/);
-  buttonNamed(switcher, 'Visual (AI)').click();
+  buttonNamed(switcher, 'Visual AI').click();
   assert.equal(editor.state.boxes[1].patches.find((p) => p.id === 'p_vis').kind, 'ai_chunk');
   assert.match(studio.inspectorTitle.textContent, /Chunk patch/);
 
@@ -464,7 +466,7 @@ test('PatchInspector renders Mode Switcher (hidden on take), M2.1 Mute/Duck (zer
   // 2. M2.1 audio_patch 'mute': instant, zero GPU button, hides Exit Mode & AI Assist, never renders stale banner
   studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_aud' });
   assert.equal(switcher.hidden, false);
-  assert.equal(buttonNamed(switcher, 'Audio Only').getAttribute('aria-pressed'), 'true');
+  assert.equal(buttonNamed(switcher, 'Audio').getAttribute('aria-pressed'), 'true');
   assert.match(root.textContent, /Silenced · 20ms cosine ramp · instant/);
   assert.equal(byClass(root, 'h3cp-render-btn')[0].hidden, true, 'CPU mute must hide GPU render button');
   assert.equal(byClass(root, 'h3cp-stale-banner')[0].hidden, true, 'CPU mute must NEVER render stale banner');
@@ -511,7 +513,7 @@ test('PatchInspector renders Mode Switcher (hidden on take), M2.1 Mute/Duck (zer
   assert.equal(byClass(root, 'h3cp-ai-assist')[0].hidden, false, 'ai_audio_only shows AI Assist');
   assert.equal(byClass(root, 'h3cp-stale-banner')[0].hidden, false, 'Stale ai_audio_only renders stale banner on base take mismatch');
   assert.equal(studio.patchInspector.takesSlotEl.hidden, false, 'ai_audio_only shows Patch Takes');
-  const renderAudioBtn = buttonNamed(root, 'Render Audio Patch');
+  const renderAudioBtn = buttonNamed(root, 'Render audio patch');
   assert.equal(renderAudioBtn.hidden, false);
 
   // AI Assist on ai_audio_only drafts audio prompt without corrupting audio_mode or queueing GPU
@@ -526,12 +528,12 @@ test('PatchInspector renders Mode Switcher (hidden on take), M2.1 Mute/Duck (zer
   assert.equal(pAudLive.prompt, 'Loud rain patter against the kitchen window.');
   assert.equal(calls.queued.length, 0, 'AI Assist must NEVER auto-queue GPU');
 
-  // Render Audio Patch with Takes=2 queues 2 patch renders via queueBatchTarget
+  // Render audio patch with Takes=2 queues 2 patch renders via queueBatchTarget
   const takesSel = byAria(root, 'Patch takes');
   assert.deepEqual(takesSel.options.map((o) => o.value), ['1', '2', '3', '4', '5', '6']);
   takesSel.value = '2';
   takesSel.fire('change');
-  buttonNamed(root, 'Render Audio Patch').click();
+  buttonNamed(root, 'Render 2 audio takes').click();
   await tick();
   assert.equal(calls.queued.length, 2);
   assert.equal(calls.queued[0][5], 'p_aud');
@@ -589,11 +591,11 @@ test('PatchInspector M2.2 Keyframe Fix: Guide Frame + Use Playhead, Download Fra
     studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
     await tick();
     const root = studio.pages.patch;
-    const fixBtn = buttonNamed(root, 'Fix Still Frame');
-    assert.equal(fixBtn.disabled, true, 'Fix Still Frame must be disabled when no still generator is connected');
+    const fixBtn = buttonNamed(root, 'Fix with AI');
+    assert.equal(fixBtn.disabled, true, 'Fix with AI must be disabled when no still generator is connected');
     assert.match(root.textContent + ' ' + fixBtn.title, /still|generator|image/i);
 
-    // Non-pixel v1 H3 recipe (adapter omitted) must ALSO disable Fix Still Frame with clear hint
+    // Non-pixel v1 H3 recipe (adapter omitted) must ALSO disable Fix with AI with clear hint
     const { studio: studioV1 } = await makeHarness(doc, {
       status: {
         ok: true,
@@ -604,8 +606,8 @@ test('PatchInspector M2.2 Keyframe Fix: Guide Frame + Use Playhead, Download Fra
     });
     studioV1.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
     await tick();
-    const fixBtnV1 = buttonNamed(studioV1.pages.patch, 'Fix Still Frame');
-    assert.equal(fixBtnV1.disabled, true, 'v1 non-pixel still recipe must disable Fix Still Frame');
+    const fixBtnV1 = buttonNamed(studioV1.pages.patch, 'Fix with AI');
+    assert.equal(fixBtnV1.disabled, true, 'v1 non-pixel still recipe must disable Fix with AI');
     assert.match(fixBtnV1.title, /pixel/i);
   }
 
@@ -675,14 +677,14 @@ test('PatchInspector M2.2 Keyframe Fix: Guide Frame + Use Playhead, Download Fra
   await tick();
   const root = studio.pages.patch;
 
-  // 1. Render Chunk is DISABLED while !patch.keyframe_image with clear hint
-  const renderBtn = buttonNamed(root, 'Render Chunk');
-  assert.equal(renderBtn.disabled, true, 'Render Chunk must be disabled while !patch.keyframe_image');
+  // 1. Render patch is DISABLED while !patch.keyframe_image with clear hint
+  const renderBtn = buttonNamed(root, 'Render patch');
+  assert.equal(renderBtn.disabled, true, 'Render patch must be disabled while !patch.keyframe_image');
   assert.match(renderBtn.title, /Generate or upload a guide still first/);
   assert.match(root.textContent, /Generate or upload a guide still first/);
-  assert.match(root.textContent, /Guide Frame:\s*f60/);
+  assert.match(root.textContent, /Guide frame:\s*f60/i);
 
-  // 2. Guide Frame input clamps to [39, 84] and "Use Playhead" respects clip trim_in=10
+  // 2. Guide Frame input clamps to [39, 84] and "Use playhead" respects clip trim_in=10
   const guideInput = byAria(root, 'Guide frame');
   assert.ok(guideInput);
   guideInput.value = '999';
@@ -694,30 +696,30 @@ test('PatchInspector M2.2 Keyframe Fix: Guide Frame + Use Playhead, Download Fra
 
   // Playhead at global frame 55 on clip with trim_in=10 -> clip-local frame 65!
   editor.setPlayhead(55);
-  buttonNamed(root, 'Use Playhead').click();
-  assert.equal(editor.state.boxes[0].patches[0].guide_frame, 65, 'Use Playhead maps global 55 + trim_in 10 -> f65');
-  assert.match(root.textContent, /Guide Frame:\s*f65/);
+  buttonNamed(root, 'Use playhead').click();
+  assert.equal(editor.state.boxes[0].patches[0].guide_frame, 65, 'Use playhead maps global 55 + trim_in 10 -> f65');
+  assert.match(root.textContent, /Guide frame:\s*f65/i);
 
-  // 3. Download Frame 65 calls /h3c/patches/extract-frame and triggers /view download
-  buttonNamed(root, 'Download Frame 65').click();
+  // 3. Download frame calls /h3c/patches/extract-frame and triggers /view download
+  buttonNamed(root, 'Download frame').click();
   await tick();
   assert.equal(calls.extractFrame.length, 1);
   assert.deepEqual({ box: calls.extractFrame[0].box, frame: calls.extractFrame[0].frame }, { box: 'b1', frame: 65 });
   assert.equal(calls.downloads.length, 1);
   assert.match(calls.downloads[0].href, /\/view\?filename=import_frame_65\.png/);
 
-  // 4. Fix Still Frame extracts frame -> calls /h3c/stills/prepare with target.kind='patch_frame' -> /prompt -> /h3c/stills/result -> populates keyframe_image!
+  // 4. Fix with AI extracts frame -> calls /h3c/stills/prepare with target.kind='patch_frame' -> /prompt -> /h3c/stills/result -> populates keyframe_image!
   const stillPromptInput = byAria(root, 'Still fix prompt');
-  assert.ok(stillPromptInput, 'Keyframe Fix section must have a Still fix prompt input');
+  assert.ok(stillPromptInput, 'Fix frame section must have a Still fix prompt input');
   stillPromptInput.value = 'Fix left hand fingers in <Picture 1>.';
   stillPromptInput.fire('input');
-  buttonNamed(root, 'Fix Still Frame').click();
+  buttonNamed(root, 'Fix with AI').click();
   await tick();
   await tick();
 
   assert.equal(calls.extractFrame.length, 2);
   const prepCall = serverCalls.find(([url]) => url === '/h3c/stills/prepare');
-  assert.ok(prepCall, 'Fix Still Frame must call /h3c/stills/prepare');
+  assert.ok(prepCall, 'Fix with AI must call /h3c/stills/prepare');
   assert.deepEqual(prepCall[1].target, {
     kind: 'patch_frame',
     patch: 'p_kf',
@@ -725,8 +727,8 @@ test('PatchInspector M2.2 Keyframe Fix: Guide Frame + Use Playhead, Download Fra
     source_file: { filename: 'import_frame_65.png', subfolder: 'h3_previews', type: 'output' },
   });
   assert.equal(prepCall[1].prompt, 'Fix left hand fingers in <Picture 1>.');
-  assert.ok(serverCalls.some(([url]) => url === '/prompt'), 'Fix Still Frame must submit /prompt');
-  assert.ok(serverCalls.some(([url]) => url === '/h3c/stills/result'), 'Fix Still Frame must collect /h3c/stills/result');
+  assert.ok(serverCalls.some(([url]) => url === '/prompt'), 'Fix with AI must submit /prompt');
+  assert.ok(serverCalls.some(([url]) => url === '/h3c/stills/result'), 'Fix with AI must collect /h3c/stills/result');
 
   // keyframe_image is populated on p_kf, NOT leaked into box.previews, and FrameImages recovery ignores completed patch_frame!
   assert.equal(editor.state.boxes[0].patches[0].keyframe_image.filename, 'import_fixed_60.png');
@@ -734,32 +736,32 @@ test('PatchInspector M2.2 Keyframe Fix: Guide Frame + Use Playhead, Download Fra
   editor.frameImages.renderRecovery();
   assert.equal(editor.frameImages.recoveryEl.childNodes.length, 0, 'Completed patch_frame receipt must not show as unassigned candidate in FrameImages');
 
-  // Thumbnail preview appears and Render Chunk becomes ENABLED!
+  // Thumbnail preview appears and Render patch becomes ENABLED!
   const thumbImg = findAll(root, (n) => n.tagName === 'IMG')[0];
   assert.ok(thumbImg, 'Thumbnail preview must render once keyframe_image is set');
   assert.match(thumbImg.src, /\/view\?filename=import_fixed_60\.png/);
-  assert.equal(buttonNamed(root, 'Render Chunk').disabled, false, 'Render Chunk enables once keyframe_image is populated');
+  assert.equal(buttonNamed(root, 'Render patch').disabled, false, 'Render patch enables once keyframe_image is populated');
 
-  // Clicking Render Chunk queues keyframe_chunk render via queueBatchTarget
-  buttonNamed(root, 'Render Chunk').click();
+  // Clicking Render patch queues keyframe_chunk render via queueBatchTarget
+  buttonNamed(root, 'Render patch').click();
   await tick();
   assert.equal(calls.queued.length, 1);
   assert.equal(calls.queued[0][5], 'p_kf');
 
-  // 5. Clear button clears keyframe_image and re-disables Render Chunk
+  // 5. Clear button clears keyframe_image and re-disables Render patch
   buttonNamed(root, 'Clear').click();
   assert.equal(editor.state.boxes[0].patches[0].keyframe_image, null);
-  assert.equal(buttonNamed(root, 'Render Chunk').disabled, true);
+  assert.equal(buttonNamed(root, 'Render patch').disabled, true);
 
-  // 6. Upload Retouched Still posts image to /h3c/stills/import (via host.importGuide) and populates keyframe_image
+  // 6. Upload still posts image to /h3c/stills/import (via host.importGuide) and populates keyframe_image
   const fileInput = findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'file')[0];
-  assert.ok(fileInput, 'Upload Retouched Still file input must exist');
+  assert.ok(fileInput, 'Upload still file input must exist');
   fileInput.files = [{ name: 'retouched_hand.png', type: 'image/png' }];
   fileInput.fire('change');
   await tick();
   assert.equal(calls.importGuide.length, 1);
   assert.equal(editor.state.boxes[0].patches[0].keyframe_image.filename, 'import_uploaded_retouched_hand.png');
-  assert.equal(buttonNamed(root, 'Render Chunk').disabled, false);
+  assert.equal(buttonNamed(root, 'Render patch').disabled, false);
 
   // 7. Async race safety: switch from p_kf to p_other while Fix Still Frame is in flight -> updates ONLY p_kf!
   let releaseExtract;
@@ -872,10 +874,16 @@ test('Quick-create Audio Patch & Fix Still Frame triggers alongside Edit Chunk w
     },
   });
 
-  const audioQuickBtn = buttonNamed(studio.transport.root, 'Audio Patch');
-  const kfQuickBtn = buttonNamed(studio.transport.root, 'Fix Still Frame');
-  assert.ok(audioQuickBtn, 'StageTransport must expose Audio Patch quick-create trigger');
-  assert.ok(kfQuickBtn, 'StageTransport must expose Fix Still Frame quick-create trigger');
+  const audioQuickBtn = findAll(
+    studio.transport.root,
+    (n) => n.tagName === 'BUTTON' && (n.dataset?.actionId === 'audio-patch' || /^(Audio|Audio Patch)$/.test(n.textContent)),
+  )[0];
+  const kfQuickBtn = findAll(
+    studio.transport.root,
+    (n) => n.tagName === 'BUTTON' && (n.dataset?.actionId === 'fix-still-frame' || /^(Fix frame|Fix Still Frame)$/.test(n.textContent)),
+  )[0];
+  assert.ok(audioQuickBtn, 'StageTransport must expose Audio quick-create trigger');
+  assert.ok(kfQuickBtn, 'StageTransport must expose Fix frame quick-create trigger');
 
   // 1. Disabled when no active [In, Out] range
   assert.equal(audioQuickBtn.disabled, true, 'Audio Patch disabled without active [In, Out] range');
@@ -977,8 +985,10 @@ test('stackEl renders Mute, Duck (-12 dB / decimals / +dB), AI Audio, and Keyfra
   assert.equal(byClass(rowOf('p_ai_aud'), 'h3ct-stale-badge').length, 1, 'Stale ai_audio_only must show stale warning in stackEl');
   assert.equal(byClass(rowOf('p_kf'), 'h3ct-stale-badge').length, 1, 'Stale keyframe_chunk must show stale warning in stackEl');
 
-  // Flatten label with active CPU mute/duck -> "Flatten & Encode Latents (GPU)"
-  assert.ok(buttonNamed(editor.stackEl, 'Flatten & Encode Latents (GPU)'));
+  // Flatten label with active CPU mute/duck -> GPU flatten / Bake edits
+  const gpuBakeBtn = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
+  assert.ok(gpuBakeBtn);
+  assert.match(gpuBakeBtn.textContent, /Flatten & Encode Latents \(GPU\)|Bake edits/);
 
   // Positive gain decimal formatting (+3.5 dB)
   editor.updatePatch('b1', 'p_duck_dec', { gain_db: 3.5 });
@@ -1007,7 +1017,9 @@ test('stackEl renders Mute, Duck (-12 dB / decimals / +dB), AI Audio, and Keyfra
     }],
   });
   editor.renderTrack();
-  assert.ok(buttonNamed(editor.stackEl, 'Instant Flatten'), 'Single full-clip unfaded keyframe_chunk must show Instant Flatten');
+  const instantBakeBtn = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
+  assert.ok(instantBakeBtn);
+  assert.match(instantBakeBtn.textContent, /Instant Flatten|Bake edits \(instant\)/, 'Single full-clip unfaded keyframe_chunk must show instant flatten/bake');
 });
 
 test('Fix Round 1 regressions: DOM stability during Duck drag & Keyframe typing, async queued->complete/failed still fix, invalidateStillProbe, staleRerenderBtn/renderChunk gate, empty Duck gain & regenerate audio_mode preservation', async () => {
@@ -1170,19 +1182,19 @@ test('Fix Round 1 regressions: DOM stability during Duck drag & Keyframe typing,
   const fileInputBefore = findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'file')[0];
   assert.ok(guideInputBefore && stillPromptBefore && fileInputBefore);
 
-  // Initially disconnected -> Fix Still Frame disabled
-  assert.equal(buttonNamed(root, 'Fix Still Frame').disabled, true, 'Fix Still Frame disabled when no still generator connected');
+  // Initially disconnected -> Fix with AI disabled
+  assert.equal(buttonNamed(root, 'Fix with AI').disabled, true, 'Fix with AI disabled when no still generator connected');
 
   // Focus Still Fix Prompt & type while triggering background probe invalidation + refresh
   stillPromptBefore.focus();
   stillPromptBefore.value = 'Repair left hand';
   stillPromptBefore.fire('input');
 
-  // Important #2: Wire pixel still generator and call invalidateStillProbe() -> Fix Still Frame enables WITHOUT replacing inputs!
+  // Important #2: Wire pixel still generator and call invalidateStillProbe() -> Fix with AI enables WITHOUT replacing inputs!
   controlsValue = { adapter: 'pixels', label: 'MiniMax H3 Image' };
   studio.patchInspector.invalidateStillProbe();
   await tick();
-  assert.equal(buttonNamed(root, 'Fix Still Frame').disabled, false, 'invalidateStillProbe() must refresh Fix Still Frame availability');
+  assert.equal(buttonNamed(root, 'Fix with AI').disabled, false, 'invalidateStillProbe() must refresh Fix with AI availability');
   assert.ok(byAria(root, 'Guide frame') === guideInputBefore, 'Guide frame input DOM node must persist across refresh/probe');
   assert.ok(byAria(root, 'Still fix prompt') === stillPromptBefore, 'Still fix prompt textarea DOM node must persist across refresh/probe');
   assert.ok(findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'file')[0] === fileInputBefore, 'File input DOM node must persist so open OS picker is not detached');
@@ -1199,7 +1211,7 @@ test('Fix Round 1 regressions: DOM stability during Duck drag & Keyframe typing,
   const staleBanner = byClass(root, 'h3cp-stale-banner')[0];
   const staleRerenderBtn = buttonNamed(staleBanner, 'Re-render patch on new take');
   assert.equal(staleBanner.hidden, false, 'Stale keyframe_chunk must show stale banner');
-  assert.equal(buttonNamed(root, 'Render Chunk').disabled, true, 'Render Chunk disabled without keyframe_image');
+  assert.equal(buttonNamed(root, 'Render patch').disabled, true, 'Render patch disabled without keyframe_image');
   assert.equal(staleRerenderBtn.disabled, true, 'staleRerenderBtn must ALSO be disabled without keyframe_image');
   assert.match(staleRerenderBtn.title, /Generate or upload a guide still first/);
   const blockedRes = await studio.patchInspector.renderChunk();
@@ -1269,16 +1281,16 @@ test('Fix Round 1 regressions: DOM stability during Duck drag & Keyframe typing,
   await tick();
   studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
   await tick();
-  assert.equal(buttonNamed(root, 'Fix Still Frame').disabled, true, 'studio.open() must invalidate stale still generator probe');
+  assert.equal(buttonNamed(root, 'Fix with AI').disabled, true, 'studio.open() must invalidate stale still generator probe');
 
   // --- 5. Minor #2 (switching ai_chunk <-> keyframe_chunk preserves valid audio_mode: 'regenerate') ---
   studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
   assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').audio_mode, 'regenerate');
-  buttonNamed(byClass(root, 'h3cp-mode-switcher')[0], 'Visual (AI)').click();
+  buttonNamed(byClass(root, 'h3cp-mode-switcher')[0], 'Visual AI').click();
   assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').kind, 'ai_chunk');
   assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').audio_mode, 'regenerate',
     'Switching keyframe_chunk -> ai_chunk must preserve audio_mode: regenerate');
-  buttonNamed(byClass(root, 'h3cp-mode-switcher')[0], 'Keyframe Fix').click();
+  buttonNamed(byClass(root, 'h3cp-mode-switcher')[0], 'Fix frame').click();
   assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').kind, 'keyframe_chunk');
   assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').audio_mode, 'regenerate',
     'Switching ai_chunk -> keyframe_chunk must preserve audio_mode: regenerate');

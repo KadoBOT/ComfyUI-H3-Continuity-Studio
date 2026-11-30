@@ -370,14 +370,14 @@ test('Studio.inspect({ kind: "patch" }) renders PatchInspector with M1 controls,
   // Built-in Exit Mode, Audio Mode, Loosen ref, Fade In/Out, Takes 1..6, Seed
   const exitSelect = byAria(root, 'Exit mode');
   assert.deepEqual(exitSelect.options.map((o) => [o.value, o.textContent]), [
-    ['keep_ending', 'Keep Ending'],
-    ['continue_to_end', 'Edit & Continue to End'],
+    ['keep_ending', 'Keep original ending'],
+    ['continue_to_end', 'Continue to end of clip'],
   ]);
   const audioSelect = byAria(root, 'Audio mode');
   assert.equal(audioSelect.value, 'keep_original');
   assert.deepEqual(audioSelect.options.map((o) => [o.value, o.textContent]), [
-    ['keep_original', 'Keep Original Audio'],
-    ['regenerate', 'Regenerate Video + Audio'],
+    ['keep_original', 'Keep original audio'],
+    ['regenerate', 'Regenerate video + audio'],
   ]);
   const loosenCheck = byAria(root, 'Loosen / drop @chunk ref');
   assert.equal(loosenCheck.checked, false);
@@ -423,12 +423,14 @@ test('Studio.inspect({ kind: "patch" }) renders PatchInspector with M1 controls,
   assert.match(byClass(root, 'h3cp-media-route')[0].textContent, /keyframes/i);
   assert.match(root.textContent, /f5[–-]f?124/, 'Snapped window updates to end of clip for continue_to_end');
 
-  // Render Chunk queues count=2 batch via queueBatchTarget with patchId
+  // Render patch queues count=2 batch via queueBatchTarget with patchId (and updates button label dynamically)
+  assert.equal(studio.patchInspector.renderBtn.textContent, 'Render patch');
   takesSelect.value = '2';
   takesSelect.fire('change');
-  buttonNamed(root, 'Render Chunk').click();
+  assert.equal(studio.patchInspector.renderBtn.textContent, 'Render 2 takes');
+  buttonNamed(root, 'Render 2 takes').click();
   await tick();
-  assert.equal(calls.queued.length, 2, 'Render Chunk with Takes=2 queues 2 patch renders');
+  assert.equal(calls.queued.length, 2, 'Render patch with Takes=2 queues 2 patch renders');
   assert.equal(calls.queued[0][5], 'p1');
   assert.equal(calls.queued[0][6].deferFullVideo, true);
   assert.equal(calls.queued[1][6].deferFullVideo, false);
@@ -757,7 +759,7 @@ test('Takes "Add to Comp" creates kind:"take" patch with zero GPU render, stackE
   assert.ok(byClass(aiRow, 'h3ct-stale-badge').length === 1, 'Stale AI patch must show stale badge in stackEl');
   assert.ok(byClass(takeRow, 'h3ct-stale-badge').length === 0, 'Promoted take must NEVER show stale badge');
   assert.ok(byClass(aiRow, 'h3ct-fade-handle').length >= 2, 'Patch lane must render fade handles');
-  assert.ok(buttonNamed(editor.stackEl, '+ Add Take'), 'stackEl must have + Add Take button');
+  assert.ok(byClass(editor.stackEl, 'h3ct-add-take')[0], 'stackEl must have add-take button');
 
   // Inline 👁 Bypass in stackEl
   const inlineBypass = byClass(aiRow, 'h3ct-patch-bypass')[0];
@@ -768,7 +770,9 @@ test('Takes "Add to Comp" creates kind:"take" patch with zero GPU render, stackE
   assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_ai').bypass, false);
 
   // Transparent GPU Flatten label (due to legacy layers + fade_out: 4)
-  const gpuFlattenBtn = buttonNamed(editor.stackEl, 'Flatten & Encode Latents (GPU)');
+  const gpuFlattenBtn = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
+  assert.ok(gpuFlattenBtn);
+  assert.match(gpuFlattenBtn.textContent, /Flatten & Encode Latents \(GPU\)|Bake edits/);
   gpuFlattenBtn.click();
   await tick();
   assert.equal(calls.flatten.length, 1);
@@ -809,7 +813,9 @@ test('Takes "Add to Comp" creates kind:"take" patch with zero GPU render, stackE
   editor.renderTrack();
   assert.equal(editor.stackEl.hidden, false, 'stackEl must expand when box.patches.length > 0 even without legacy layers');
   flattenModeToReturn = 'instant';
-  const instantBtn = buttonNamed(editor.stackEl, 'Instant Flatten');
+  const instantBtn = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
+  assert.ok(instantBtn);
+  assert.match(instantBtn.textContent, /Instant Flatten|Bake edits \(instant\)/);
   instantBtn.click();
   await tick();
   assert.equal(calls.flatten.length, 2);
@@ -1208,11 +1214,11 @@ test('Final Review regressions: M1 (aiNoteEl cleared on show & mid-flight guard)
   assert.equal(flattenBtnBlocked.dataset.flattenBlocked, 'true');
   assert.match(flattenBtnBlocked.title, /p2/);
 
-  // Bypassing unrendered draft p2 unblocks Flatten cleanly -> Instant Flatten enabled
+  // Bypassing unrendered draft p2 unblocks Flatten cleanly -> Instant Flatten / Bake edits (instant) enabled
   editor.togglePatchBypass('b1', 'p2');
   const flattenBtnReady = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
   assert.equal(flattenBtnReady.disabled, false, 'Bypassing unrendered draft must unblock Flatten');
-  assert.equal(flattenBtnReady.textContent, 'Instant Flatten');
+  assert.match(flattenBtnReady.textContent, /Instant Flatten|Bake edits \(instant\)/);
 
   // M1a: Completed askAi() note on p1 must clear when switching to p2 via show()
   studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
@@ -1242,4 +1248,155 @@ test('Final Review regressions: M1 (aiNoteEl cleared on show & mid-flight guard)
   await pending;
   assert.equal(studio.patchInspector.aiNoteEl.hidden, true, 'Stale error from p1 must NOT unhide p2 aiNoteEl');
   assert.equal(studio.patchInspector.aiNoteEl.textContent, '', 'Stale error from p1 must NOT overwrite p2 aiNoteEl');
+});
+
+test('PatchInspector UX overhaul: header bar (← Clip N + SVG icon buttons), Edit | Settings | Takes tabs with Takes (N) badge, collapsible refs, and dynamic sticky footer', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      cut: true,
+      prompt: 'Kitchen.',
+      seed: 1,
+      patches: [
+        {
+          id: 'p1',
+          kind: 'ai_chunk',
+          in_frame: 24,
+          out_frame: 72,
+          exit_mode: 'keep_ending',
+          audio_mode: 'keep_original',
+          ref_mode: 'video_ref',
+          fade_in: 0,
+          fade_out: 4,
+          bypass: false,
+          seed: 777,
+          seed_mode: 'fixed',
+          prompt: '',
+          ai_history: [],
+        },
+        {
+          id: 'p_mute',
+          kind: 'audio_patch',
+          in_frame: 72,
+          out_frame: 96,
+          audio_mode: 'mute',
+          bypass: false,
+        },
+      ],
+    }],
+  };
+
+  const { studio, editor } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{
+        id: 'b1',
+        status: 'done',
+        created: 'T1',
+        video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 },
+        patches: [{ id: 'p1', kind: 'ai_chunk', status: 'done', stale: false, created: 'P1_CUR', base_take: 'T1' }],
+      }],
+    },
+    takesImpl: async (action, body) => {
+      if (action === 'list' && body.patch === 'p1') {
+        return {
+          ok: true,
+          busy: false,
+          patch: {
+            in_use: { created: '2026-11-10T12:00:00', seed: 777 },
+            takes: [{
+              folder: 'takes/patch@p1_1',
+              created: '2026-11-10T11:55:00',
+              seed: 888,
+              usable: true,
+              why: '',
+              bytes: 1024,
+              video: { filename: 'patch@p1.mp4', subfolder: 'h3_sequences/test-seq/takes/patch@p1_1', type: 'output' },
+            }],
+          },
+        };
+      }
+      return { ok: true, busy: false, box: { in_use: null, takes: [] }, bridge: null, patch: { in_use: null, takes: [] } };
+    },
+    connected: {
+      images: [{ name: 'image1', title: 'Hero' }, { name: 'image2', title: 'Prop' }],
+      audios: [{ name: 'audio1', title: 'Ambience' }],
+      videos: [],
+      video_audios: [],
+    },
+  });
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  await tick();
+  const pi = studio.patchInspector;
+  const root = studio.pages.patch;
+
+  // 1. Header bar: ← Clip 1 back button + plain human seconds range + SVG icon actions (zero emoji!)
+  assert.equal(pi.backBtn.textContent, 'Clip 1');
+  assert.ok(findAll(pi.backBtn, (n) => n.tagName === 'SVG').length === 1, 'Back button must render SVG icon');
+  assert.match(pi.rangeEl.textContent, /^Patch on Clip 1 · 1\.0s–3\.0s \(48f\)$/);
+  assert.ok(findAll(pi.bypassBtn, (n) => n.tagName === 'SVG').length === 1, 'Bypass button must use SVG icon');
+  assert.ok(findAll(pi.promoteBtn, (n) => n.tagName === 'SVG').length === 1, 'Promote button must use SVG icon');
+  assert.ok(findAll(pi.deleteBtn, (n) => n.tagName === 'SVG').length === 1, 'Delete button must use SVG icon');
+  assert.ok(findAll(pi.rollSeedBtn, (n) => n.tagName === 'SVG').length === 1, 'Roll seed button must use SVG icon');
+  assert.doesNotMatch(root.textContent, /🎲|👁/, 'Inspector must not render raw emoji');
+
+  // 2. Collapsible references collapsed by default with count summary
+  assert.equal(pi.refsDetailsEl.tagName, 'DETAILS');
+  assert.equal(pi.refsDetailsEl.open, false, 'Reference chips disclosure must be collapsed by default');
+  assert.equal(pi.refsSummaryEl.textContent, 'Insert reference (4)');
+
+  // 3. AI Assist: labeled Vision input + Clear chat hidden when history is empty
+  assert.match(pi.aiAssistEl.textContent, /Vision input/);
+  assert.equal(pi.aiClearBtn.hidden, true, 'Clear chat button hides when AI history is empty');
+
+  // 4. Edit | Settings | Takes underline tabs + Takes (2) badge + keyboard navigation
+  const tabsEl = byClass(root, 'h3cp-tabs')[0];
+  assert.equal(tabsEl.getAttribute('role'), 'tablist');
+  assert.ok(tabsEl.classList.contains('h3ct-panel-tabs'));
+  assert.equal(pi.tabButtons.edit.getAttribute('aria-selected'), 'true');
+  assert.equal(pi.tabPanels.edit.hidden, false);
+  assert.equal(pi.tabPanels.settings.hidden, true);
+  assert.equal(pi.tabPanels.takes.hidden, true);
+  assert.equal(pi.tabButtons.takes.textContent, 'Takes (2)', 'Takes tab must show count badge when takes exist');
+
+  // Click Settings tab -> reveals Settings panel & hides Edit
+  pi.tabButtons.settings.click();
+  assert.equal(pi.activeTab, 'settings');
+  assert.equal(pi.tabPanels.edit.hidden, true);
+  assert.equal(pi.tabPanels.settings.hidden, false);
+  assert.equal(pi.tabPanels.takes.hidden, true);
+  assert.match(pi.snappedEl.textContent, /17f render window:/);
+
+  // ArrowRight keyboard navigation moves from Settings -> Takes
+  pi.tabButtons.settings.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {} });
+  assert.equal(pi.activeTab, 'takes');
+  assert.equal(pi.tabPanels.takes.hidden, false);
+
+  // Sticky footer shows clear hint when prompt is empty, then enables & dynamically reflects takes count
+  assert.equal(pi.renderBtn.disabled, true);
+  assert.equal(pi.renderHintEl.hidden, false);
+  assert.match(pi.renderHintEl.textContent, /Write what should change/i);
+  pi.insertReference('@chunk');
+  assert.equal(pi.activeTab, 'edit', 'Inserting a reference brings user back to Edit tab');
+  assert.equal(pi.renderBtn.disabled, false);
+  assert.equal(pi.renderHintEl.hidden, true);
+  pi.takesSelect.value = '3';
+  pi.takesSelect.fire('change');
+  assert.equal(pi.renderBtn.textContent, 'Render 3 takes');
+
+  // Switching to CPU mute audio patch resets to Edit tab, hides Settings/Takes tabs, and mounts Audio action in Edit
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_mute' });
+  assert.equal(pi.activeTab, 'edit');
+  assert.equal(pi.tabButtons.settings.hidden, true, 'CPU mute hides empty Settings tab');
+  assert.equal(pi.tabButtons.takes.hidden, true, 'CPU mute hides Takes tab');
+  assert.equal(pi.tabsEl.hidden, true, 'Single-tab CPU mute hides redundant tab bar');
+  assert.equal(pi.audioBlockEl.parentNode, pi.editAudioSlotEl, 'Audio action mounts in Edit tab for audio_patch');
+
+  // Clicking ← Clip 1 back button returns to clip inspector
+  pi.backBtn.click();
+  assert.equal(studio.inspectorTarget.kind, 'clip', 'Back button must return to clip inspector');
 });

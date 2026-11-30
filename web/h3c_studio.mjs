@@ -1,18 +1,18 @@
-import {decorateIcon} from './h3c_icons.mjs?v=cded590ffdc9';
+import {decorateIcon} from './h3c_icons.mjs?v=8ec514e79db3';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8b58f81142da';
+import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=54cec697a063';
 import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
 
 import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';
-import {historyShortcut} from './h3c_history.mjs?v=51379ac92fc6';
+import {historyShortcut} from './h3c_history.mjs?v=fa1d1be73187';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {StageTransport} from './h3c_transport.mjs?v=2252317f86f4';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=373166d9837e';
+import {StageTransport} from './h3c_transport.mjs?v=427db9207a24';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b92db06bde92';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -25,6 +25,21 @@ export function isEditableTarget(node) {
     if (ce != null && String(ce).toLowerCase() !== 'false') return true;
     cur = cur.parentNode;
   }
+  return false;
+}
+
+// Native <Space> should only pass through on links, selects, summaries, checkboxes/radios/switches, or buttons inside dialogs/forms.
+export function shouldNativeSpacePassThrough(node) {
+  if (!node || typeof node !== 'object') return false;
+  const tag = String(node.tagName || '').toUpperCase();
+  if (tag === 'A' || tag === 'SELECT' || tag === 'SUMMARY') return true;
+  if (tag === 'INPUT') return true;
+  if (tag === 'BUTTON') {
+    if (node.closest?.('dialog, form')) return true;
+    return false;
+  }
+  const role = typeof node.getAttribute === 'function' ? node.getAttribute('role') : null;
+  if (role === 'checkbox' || role === 'radio' || role === 'switch' || role === 'link') return true;
   return false;
 }
 
@@ -196,8 +211,8 @@ const CSS = `
 .h3cx-track { flex: 0 0 clamp(250px, var(--h3cx-track-h, 250px), 70vh); min-height: 0; max-height: max(250px, 70vh); overflow-y: auto; padding: 6px 10px 8px;
   background: #1d2027; border-top: 1px solid #2c313c; }
 .h3cx-track .h3ct-hint { margin-top: 4px; }
-.h3cx-track .h3ct-ruler { height:1.2em; }
-.h3cx-track .h3ct-tick { height:100%; }
+.h3cx-track .h3ct-ruler { height: 24px; }
+.h3cx-track .h3ct-tick { height: 100%; }
 .h3cx-bar { flex: 0 0 auto; min-height: 50px; flex-wrap: wrap; }
 .h3cx-bar > * { min-width:0; max-width:100%; }
 .h3cx-bar .h3cx-slot { flex-wrap:wrap; }
@@ -611,8 +626,9 @@ export class Studio {
     this.transport = new StageTransport({ fps: FPS });
     this.transport.registerAction({
       id: 'audio-patch',
-      label: 'Audio Patch',
-      title: 'Create an audio-only patch (Mute, Duck, or AI Audio) on the marked [In, Out] range (requires a rendered clip)',
+      label: 'Audio',
+      icon: 'sound',
+      title: 'Create an audio edit (Mute, Duck, or AI Audio) on the marked In/Out range (requires a rendered clip)',
       className: 'h3c-tr-audio-patch',
       event: 'h3c-create-audio-patch',
       onClick: (detail) => this.createAudioPatchFromRange(detail),
@@ -620,8 +636,9 @@ export class Studio {
     });
     this.transport.registerAction({
       id: 'fix-still-frame',
-      label: 'Fix Still Frame',
-      title: 'Create a Keyframe Fix patch anchored at the playhead inside the marked [In, Out] range (requires a rendered clip)',
+      label: 'Fix frame',
+      icon: 'image',
+      title: 'Create a Keyframe Fix edit anchored at the playhead inside the marked In/Out range (requires a rendered clip)',
       className: 'h3c-tr-fix-still-frame',
       event: 'h3c-create-keyframe-patch',
       onClick: (detail) => this.createKeyframePatchFromRange(detail),
@@ -637,7 +654,7 @@ export class Studio {
     player.id = 'h3cx-page-viewer'; player.setAttribute('role', 'tabpanel');
     player.setAttribute('aria-labelledby', 'h3cx-tab-viewer');
     this.player = player;
-    player.append(views, this.exportStatus, stage, this.transport.root, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, this.exportStatus, stage, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
@@ -800,9 +817,14 @@ export class Studio {
     const zoom = el('span', 'h3cx-zoom');
     zoom.setAttribute('role', 'group'); zoom.setAttribute('aria-label', 'Timeline zoom');
     zoom.append(this.zoomOut, this.zoomText, this.zoomIn, this.zoomFit);
-    this.markerButton = button('◆ Marker (M)', 'Add or edit a Timeline marker at the playhead (M)', () => this.addOrEditMarkerAtPlayhead(), 'h3cx-marker-btn');
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), this.actionsSlot, this.markerButton, zoom);
-    this.track.append(toolbar);
+    this.markerButton = button('', 'Add marker (M)', () => {
+      this.markerButton.blur?.();
+      this.addOrEditMarkerAtPlayhead();
+    }, 'h3cx-marker-btn');
+    decorateIcon(this.markerButton, 'marker', 'Add marker (M)');
+    this.transport.toolsSlot.append(this.markerButton);
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), this.actionsSlot, zoom);
+    this.track.append(toolbar, this.transport.root);
     main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
     root.append(bar, this.conflictBanner, this.syncNoticeBanner, this.notice, activity, main, this.splitTrack, this.track, this.mobileNav);
@@ -1674,7 +1696,8 @@ export class Studio {
     this.pages.overlap.hidden=target!=='overlap';
     const editor = this.host?.editor;
     if (editor) editor.inspectedPatchId = target === 'patch' ? this.inspectorTarget.patchId : null;
-    this.clipPromptButton.hidden = target === 'clip' || !editor?.box();
+    this.clipPromptButton.hidden = target === 'clip' || target === 'patch' || !editor?.box();
+    this.inspectorTitle.hidden = target === 'patch';
     this.emptyInspector.hidden = target !== 'clip' || !!editor?.box();
     const patchBoxIdx = target === 'patch'
       ? (editor?.state?.boxes?.findIndex((b) => b.id === this.inspectorTarget.boxId) ?? -1)
@@ -1787,12 +1810,18 @@ export class Studio {
     this.applyLaneView();
     this.host.editor.onPlayheadChange = () => this.syncTransport?.();
     this.host.editor.renderTrack();
+    if (this.host.editor.playheadFrame == null && this.host.editor.state?.boxes?.length > 0) {
+      this.host.editor.setPlayhead(0);
+    }
   }
 
   giveBack() {
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
-    if (this.host?.editor) this.host.editor.onPlayheadChange = null;
+    if (this.host?.editor) {
+      this.host.editor.onPlayheadChange = null;
+      this.host.editor.setPlayhead?.(null);
+    }
     this.returnStory();
     this.restore(this.borrowed);
     this.borrowed = [];
@@ -2191,85 +2220,89 @@ export class Studio {
     const inModal = Boolean(this.historyDialog?.open || this.projectErrorDialog?.open);
     const lower = String(event.key ?? '').toLowerCase();
 
-    if (!editable && !inModal && !this.focusPage && !event.defaultPrevented && !event.isComposing) {
-      // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
-      if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
+    if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
+      if (!event.ctrlKey && !event.metaKey && !event.altKey
+        && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
+        && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
         event.preventDefault();
         event.stopPropagation();
-        this.host?.editor?.clearRange?.();
-        this.syncRangeLoopPlayback?.();
-        this.syncTransport?.();
+        this.togglePlayback();
         return;
       }
-      if (!event.ctrlKey && !event.metaKey && !event.altKey) {
-        if ((event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat) {
+      if (!this.focusPage) {
+        // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
+        if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
           event.preventDefault();
           event.stopPropagation();
-          this.togglePlayback();
-          return;
-        }
-        if (lower === 'j' && !event.repeat) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.shuttle(-1);
-          return;
-        }
-        if (lower === 'k' && !event.repeat) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.shuttle(0);
-          return;
-        }
-        if (lower === 'l' && !event.repeat) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.shuttle(1);
-          return;
-        }
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-          event.preventDefault();
-          event.stopPropagation();
-          const dir = event.key === 'ArrowRight' ? 1 : -1;
-          this.stepFrames(dir * (event.shiftKey ? 17 : 1));
-          return;
-        }
-        if (lower === 'i' && !event.shiftKey && !event.repeat) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
+          this.host?.editor?.clearRange?.();
           this.syncRangeLoopPlayback?.();
           this.syncTransport?.();
           return;
         }
-        if (lower === 'o' && !event.shiftKey && !event.repeat) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
-          this.syncRangeLoopPlayback?.();
-          this.syncTransport?.();
-          return;
-        }
-        if (lower === 's' && !event.shiftKey && !event.repeat) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.splitAtPlayhead();
-          return;
-        }
-        if (lower === 'm' && !event.shiftKey && !event.repeat) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.addOrEditMarkerAtPlayhead();
-          return;
-        }
-        if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat) {
-          event.preventDefault();
-          event.stopPropagation();
-          if (this.inspectorTarget?.kind === 'patch' && this.inspectorTarget.boxId && this.inspectorTarget.patchId) {
-            this.host?.editor?.removePatch?.(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
-          } else if (this.inspectorTarget?.kind === 'clip' || !this.inspectorTarget?.kind) {
-            this.host?.editor?.deleteSelected?.({ lift: Boolean(event.shiftKey) });
+        if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+          if (lower === 'j' && !event.repeat) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.shuttle(-1);
+            return;
           }
-          return;
+          if (lower === 'k' && !event.repeat) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.shuttle(0);
+            return;
+          }
+          if (lower === 'l' && !event.repeat) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.shuttle(1);
+            return;
+          }
+          if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+            event.preventDefault();
+            event.stopPropagation();
+            const dir = event.key === 'ArrowRight' ? 1 : -1;
+            this.stepFrames(dir * (event.shiftKey ? 17 : 1));
+            return;
+          }
+          if (lower === 'i' && !event.shiftKey && !event.repeat) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
+            this.syncRangeLoopPlayback?.();
+            this.syncTransport?.();
+            return;
+          }
+          if (lower === 'o' && !event.shiftKey && !event.repeat) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
+            this.syncRangeLoopPlayback?.();
+            this.syncTransport?.();
+            return;
+          }
+          if (lower === 's' && !event.shiftKey && !event.repeat) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.splitAtPlayhead();
+            return;
+          }
+          if (lower === 'm' && !event.shiftKey && !event.repeat) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.addOrEditMarkerAtPlayhead();
+            return;
+          }
+          if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (this.inspectorTarget?.kind === 'patch' && this.inspectorTarget.boxId && this.inspectorTarget.patchId) {
+              this.host?.editor?.removePatch?.(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
+            } else if (this.inspectorTarget?.kind === 'clip' || !this.inspectorTarget?.kind) {
+              this.host?.editor?.deleteSelected?.({ lift: Boolean(event.shiftKey) });
+            }
+            return;
+          }
         }
       }
     }
@@ -2304,7 +2337,12 @@ export class Studio {
   togglePlayback() {
     const wasReverse = (this.shuttleSpeed ?? 0) < 0;
     this._stopReverseShuttle();
-    const video = this.activeVideo();
+    const editor = this.host?.editor;
+    let video = this.activeVideo();
+    if (!video && editor && !editor.fullLink?.hidden) {
+      this.seekTimeline(this.currentPlayheadFrame());
+      video = this.activeVideo();
+    }
     if (!video) {
       this.syncTransport?.();
       return;
@@ -2319,7 +2357,6 @@ export class Studio {
     if (video.paused) {
       video.playbackRate = 1;
       this.shuttleSpeed = 1;
-      const editor = this.host?.editor;
       if (editor?.loopRange && editor.activeRange?.()) {
         this.playActiveRangeLoop();
       } else {
@@ -2585,7 +2622,7 @@ export class Studio {
       rangeIn: editor?.rangeIn ?? null,
       rangeOut: editor?.rangeOut ?? null,
       loop: Boolean(editor?.loopRange),
-      hasVideo: Boolean(video),
+      hasVideo: Boolean(video) || Boolean(editor && !editor.fullLink?.hidden),
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
     });
@@ -2843,7 +2880,7 @@ export class Studio {
       video.load();
     }
     this.screen.replaceChildren(...nodes);
-    this.host?.editor.setPlayhead?.(null);
+    if (!this.host?.editor?.state?.boxes?.length) this.host?.editor?.setPlayhead?.(null);
     this.syncTransport?.();
   }
 

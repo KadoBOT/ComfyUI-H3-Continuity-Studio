@@ -1,31 +1,31 @@
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=cded590ffdc9';
-import {TrackEditor} from './h3c_track_editor.mjs?v=063fd75d722a';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=8ec514e79db3';
+import {TrackEditor} from './h3c_track_editor.mjs?v=b8d59f2dd485';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=badc03325a64';
 import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=8b07e7ccd27d';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=4469ae793886';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel} from './h3c_prompt_form.mjs?v=e6941b2717a5';
-import * as model from './h3c_timeline_model.mjs?v=8b58f81142da';
-import * as videoLayers from './h3c_layers.mjs?v=8b58f81142da';
+import {PromptFormPanel} from './h3c_prompt_form.mjs?v=7a7cba939363';
+import * as model from './h3c_timeline_model.mjs?v=54cec697a063';
+import * as videoLayers from './h3c_layers.mjs?v=54cec697a063';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=bd74dae313e1';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=8b58f81142da';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=643f85cd8e49';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=44f3b201fded';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=5d77cd453c0f';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=54cec697a063';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=ac67fc52fca7';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=ca36b1eff218';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=01d08e13de79';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=10a87a02360a';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=0c5feaa71fa2';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=92ea792627c6';
+import { CastPage } from './h3c_cast.mjs?v=eb1e73ace2bd';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=3cc8799ab3c8';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=e0388f7cad99';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=350e9e673c53';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=9626be577444';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=cf782c09ce86';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=3d1b69b87f3a';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=87ae9ebd168c';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 
 export { MAX_TAKES };
@@ -109,12 +109,30 @@ const CSS = `
 .h3ct-lane > .h3ct-stills, .h3ct-lane > .h3ct-ruler, .h3ct-lane > .h3ct-track, .h3ct-lane > .h3ct-stack, .h3ct-lane > .h3ct-audio { width: calc(100% * var(--h3ct-zoom, 1)); }
 .h3ct-stack { position: relative; padding: 6px 0; border-top: 1px solid #262a33; }
 .h3ct-stack[hidden] { display: none; }
+.h3ct-stack.h3ct-stack-tray { position: sticky; left: 0; margin-left: 0; width: 100%; box-sizing: border-box; padding: 8px 10px; background: #161920; border-top: 1px solid #2e3440; }
+.h3ct-stack-header { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+  margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #262b36; }
+.h3ct-stack.collapsed .h3ct-stack-header { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
+.h3ct-stack-header-info { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.h3ct-stack-header-info svg { width: 15px; height: 15px; flex: 0 0 15px; color: #8fbcff; }
+.h3ct-stack-heading-title { font-size: 12px; font-weight: 600; color: #e6ecf5; }
+.h3ct-stack-duration { font: 500 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
+  padding: 1px 6px; border-radius: 4px; background: #212631; color: #b8c2d1; }
+.h3ct-stack-scope { font-size: 11px; color: #8c95a4; }
+.h3ct-stack-header-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.h3ct-stack-header-actions .h3ct-button { min-height: 24px; padding: 2px 8px; font-size: 11px; }
+.h3ct-stack-collapse { min-width: 24px !important; padding: 2px 4px !important; }
 .h3ct-stack-title { position: absolute; left: 6px; top: 6px; font-size: 10px; letter-spacing: .04em; text-transform: uppercase;
   color: #aab1bd; pointer-events: none; }
 .h3ct-stack-rows { display: flex; flex-direction: column; gap: 6px; min-width: 150px; }
-.h3ct-stack-row { position: relative; border: 1px solid #465066; border-radius: 4px; background: #1a1f29; font-size: 11px; }
+.h3ct-stack.h3ct-stack-tray .h3ct-stack-rows { width: 100%; min-width: 0; gap: 5px; }
+.h3ct-stack-rows[hidden] { display: none; }
+.h3ct-stack-row { position: relative; border: 1px solid #3a4254; border-radius: 5px; background: #1b202a; font-size: 11px; }
 .h3ct-stack-row.main { min-height: 16px; padding: 1px 6px 3px; border-style: dashed; color: #aab1bd; white-space: nowrap; overflow: hidden; }
 .h3ct-stack-row.main b { color: #e6e6e6; }
+.h3ct-stack-row.main.base-take { min-height: 30px; padding: 4px 8px; border-style: solid; border-left: 3px solid #5b9cf0;
+  background: #1e2430; display: flex; align-items: center; gap: 6px; color: #b7c0ce; }
+.h3ct-stack-row.main.base-take b { color: #edf2fa; font-weight: 600; }
 .h3ct-stack-row.layer { height: 50px; }
 .h3ct-edge { top: 2px; width: 54px; height: 38px; }
 .h3ct-edge.first { left: 2px; } .h3ct-edge.last { right: 2px; }
@@ -131,25 +149,31 @@ const CSS = `
 .h3ct-stack-add { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: #aab1bd; }
 .h3ct-stack-row { cursor: pointer; }
 .h3ct-stack-row.picked { border-color: #8fbcff; box-shadow: 0 0 0 1px #8fbcff; }
-.h3ct-stack-row.patch { min-height: 28px; padding: 2px 6px; display: flex; align-items: center; overflow: hidden; }
+.h3ct-stack-row.patch { min-height: 32px; padding: 3px 8px; display: flex; align-items: center; overflow: hidden; border-left-width: 3px; }
+.h3ct-stack-row.patch-ai_chunk { border-left-color: #5b9cf0; }
+.h3ct-stack-row.patch-take { border-left-color: #e0a94f; }
+.h3ct-stack-row.patch-audio_patch { border-left-color: #b07ce8; }
+.h3ct-stack-row.patch-keyframe_chunk { border-left-color: #5cc98f; }
 .h3ct-stack-row.patch.bypassed { opacity: .52; border-style: dashed; }
 .h3ct-stack-row.patch.stale { border-color: #d9a04a; }
-.h3ct-patch-bar { position: absolute; top: 2px; bottom: 2px; border-radius: 3px; background: rgba(78,161,243,.28); border: 1px solid rgba(78,161,243,.7); pointer-events: none; }
-.h3ct-stack-row.patch-take .h3ct-patch-bar { background: rgba(224,169,79,.28); border-color: rgba(224,169,79,.75); }
-.h3ct-stack-row.patch-audio_patch .h3ct-patch-bar { background: rgba(176,124,232,.28); border-color: rgba(176,124,232,.75); }
-.h3ct-stack-row.patch-keyframe_chunk .h3ct-patch-bar { background: rgba(92,201,143,.28); border-color: rgba(92,201,143,.75); }
-.h3ct-fade-handle { position: absolute; top: 0; bottom: 0; min-width: 6px; cursor: ew-resize; z-index: 4; pointer-events: auto; }
+.h3ct-patch-bar { position: absolute; top: 2px; bottom: 2px; border-radius: 3px; background: rgba(78,161,243,.24); border: 1px solid rgba(78,161,243,.65); pointer-events: none; }
+.h3ct-stack-row.patch-take .h3ct-patch-bar { background: rgba(224,169,79,.24); border-color: rgba(224,169,79,.7); }
+.h3ct-stack-row.patch-audio_patch .h3ct-patch-bar { background: rgba(176,124,232,.24); border-color: rgba(176,124,232,.7); }
+.h3ct-stack-row.patch-keyframe_chunk .h3ct-patch-bar { background: rgba(92,201,143,.24); border-color: rgba(92,201,143,.7); }
+.h3ct-fade-handle { position: absolute; top: 0; bottom: 0; min-width: 10px; cursor: ew-resize; z-index: 4; pointer-events: auto; }
 .h3ct-fade-handle.in { left: 0; background: linear-gradient(90deg, rgba(255,255,255,.32), transparent); border-right: 1px dotted rgba(255,255,255,.45); }
 .h3ct-fade-handle.out { right: 0; background: linear-gradient(270deg, rgba(255,255,255,.32), transparent); border-left: 1px dotted rgba(255,255,255,.45); }
-.h3ct-patch-meta { position: relative; z-index: 3; display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; pointer-events: none; }
-.h3ct-patch-badge { padding: 0 4px; border-radius: 3px; font-size: 10px; font-weight: 600; background: #263650; color: #dbe9ff; white-space: nowrap; }
+.h3ct-patch-meta { position: relative; z-index: 3; display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; pointer-events: none; }
+.h3ct-patch-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #243652; color: #dbe9ff; white-space: nowrap; }
+.h3ct-patch-badge svg { width: 12px; height: 12px; flex: 0 0 12px; }
 .h3ct-stack-row.patch-take .h3ct-patch-badge { background: #4a391e; color: #f6e3bf; }
 .h3ct-stack-row.patch-audio_patch .h3ct-patch-badge { background: #3b2852; color: #ebd9ff; }
 .h3ct-stack-row.patch-keyframe_chunk .h3ct-patch-badge { background: #1e4231; color: #ccf2dd; }
-.h3ct-patch-range { font-variant-numeric: tabular-nums; color: #d5dce6; white-space: nowrap; }
-.h3ct-stale-badge { padding: 0 4px; border-radius: 3px; font-size: 10px; font-weight: 600; background: #4a3216; border: 1px solid #d9a04a; color: #f6e3bf; white-space: nowrap; }
-.h3ct-patch-bypass { margin-left: auto; padding: 0 5px; font-size: 11px; pointer-events: auto; }
-.h3ct-patch-bypass[aria-pressed="true"] { border-color: #d9a04a; background: #3b2d18; color: #f6e3bf; }
+.h3ct-patch-range { font-variant-numeric: tabular-nums; font-size: 11px; color: #d5dce6; white-space: nowrap; }
+.h3ct-stale-badge { padding: 1px 5px; border-radius: 3px; font-size: 10px; font-weight: 600; background: #4a3216; border: 1px solid #d9a04a; color: #f6e3bf; white-space: nowrap; }
+.h3ct-patch-bypass { margin-left: auto; min-width: 24px !important; min-height: 24px !important; padding: 3px !important; font-size: 11px; pointer-events: auto; }
+.h3ct-patch-bypass svg { width: 14px; height: 14px; }
+.h3ct-patch-bypass[aria-pressed="true"] { border-color: #d9a04a !important; background: #3b2d18 !important; color: #f6e3bf !important; }
 .h3ct-stripe .on.bypassed { opacity: .35; }
 .h3ct-video-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
 .h3ct-video-picker[hidden] { display: none; }
@@ -189,14 +213,20 @@ const CSS = `
 .h3ct-advanced .h3ct-row { margin-top: 6px; }
 .h3ct-advanced .h3ct-field { min-width: 0; max-width: 100%; }
 .h3ct-advanced .h3ct-select { min-width: 0; flex: 1; }
-.h3ct-ruler { position: relative; height: 16px; overflow: hidden; background: #171a21; border-bottom: 1px solid #262a33; cursor: col-resize; touch-action: none; }
+.h3ct-ruler { position: relative; height: 24px; overflow: hidden; background: #171a21; border-bottom: 1px solid #2c313c; cursor: col-resize; touch-action: none; user-select: none; }
 .h3ct-playhead-overlay { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% * var(--h3ct-zoom, 1)); overflow: hidden; pointer-events: none; z-index: 5; }
 .h3ct-playhead-overlay[hidden] { display: none; }
-.h3ct-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff6b6b; box-shadow: 0 0 3px #000a;
+.h3ct-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff6b6b; box-shadow: 0 0 4px rgba(255,107,107,.35);
   pointer-events: none; z-index: 5; }
 .h3ct-playhead[hidden] { display: none; }
-.h3ct-tick { position: absolute; top: 0; height: 16px; padding-left: 3px; border-left: 1px solid #3a414d;
-  font-size: 11px; line-height: 16px; color: #aab1bd; pointer-events: none; }
+.h3ct-playhead-handle { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 12px; height: 15px;
+  background: #ff6b6b; border: 1px solid #101218; clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%);
+  pointer-events: auto; cursor: grab; touch-action: none; transition: background-color .12s; }
+.h3ct-playhead-handle:hover { background: #ff8585; }
+.h3ct-playhead-handle:active, .h3ct-playhead-handle.scrubbing { cursor: grabbing; background: #ff9898; }
+.h3ct-tick { position: absolute; top: 0; height: 24px; padding-left: 4px; border-left: 1px solid #3a414d;
+  font-size: 11px; line-height: 22px; font-variant-numeric: tabular-nums; color: #9ea7b5; pointer-events: none; }
+.h3ct-subtick { position: absolute; bottom: 0; height: 6px; border-left: 1px solid #2b313d; pointer-events: none; }
 .h3ct-track { position: relative; height: 54px; cursor: crosshair; touch-action: none; user-select: none; }
 .h3ct-audio { display: flex; flex-direction: column; gap: 4px; }
 .h3ct-audio-lanes { position: relative; }
@@ -604,6 +634,10 @@ export class TimelineEditor {
     this.playheadEl = el('div', 'h3ct-playhead');
     this.playheadEl.hidden = true;
     this.playheadEl.setAttribute('aria-hidden', 'true');
+    this.playheadHandleEl = el('div', 'h3ct-playhead-handle');
+    this.playheadHandleEl.title = 'Drag to scrub playhead';
+    this.playheadHandleEl.addEventListener('pointerdown', (event) => this.scrubStart(event));
+    this.playheadEl.append(this.playheadHandleEl);
     this.playheadOverlay.append(this.playheadEl);
     this.playheads = [this.playheadEl];
     this.trackEl.addEventListener('pointerdown', (event) => this.drawStart(event));
@@ -611,6 +645,7 @@ export class TimelineEditor {
     // The selected clip's videos, one row each, when it has several.
     this.stackEl = el('div', 'h3ct-stack');
     this.stackEl.hidden = true;
+    this.stackCollapsed = false;
     this.audioLanes = new AudioLanes(this);
     this.trackEditor = new TrackEditor(this);
     this.dialogue = new DialoguePanel(this);
@@ -3065,24 +3100,33 @@ export class TimelineEditor {
     event.preventDefault();
     event.stopPropagation();
     const ruler = this.rulerEl;
+    const source = event.currentTarget && event.currentTarget !== ruler ? event.currentTarget : null;
+    this.playheadHandleEl?.classList?.add('scrubbing');
     const seek = (e) => {
       const rect = ruler.getBoundingClientRect();
-      const frame = Math.max(0, Math.round((e.clientX - rect.left) / (rect.width || 1) * (this.span ?? this.defaultSpan())));
+      const span = this.span ?? this.defaultSpan();
+      const frame = Math.max(0, Math.min(span, Math.round((e.clientX - rect.left) / (rect.width || 1) * span)));
+      this.setPlayhead(frame);
       ruler.dispatchEvent(new CustomEvent('h3c-seek', {bubbles: true, detail: {frame}}));
     };
     seek(event);
     const id = event.pointerId;
-    try { ruler.setPointerCapture(id); } catch { /* synthetic events have no active pointer */ }
+    try { (source ?? ruler).setPointerCapture(id); } catch { /* synthetic events have no active pointer */ }
     const move = (e) => { if (e.pointerId === id) seek(e); };
     const end = (e) => {
       if (e.pointerId !== id) return;
-      ruler.removeEventListener('pointermove', move);
-      ruler.removeEventListener('pointerup', end);
-      ruler.removeEventListener('pointercancel', end);
+      this.playheadHandleEl?.classList?.remove('scrubbing');
+      for (const target of source ? [ruler, source] : [ruler]) {
+        target.removeEventListener('pointermove', move);
+        target.removeEventListener('pointerup', end);
+        target.removeEventListener('pointercancel', end);
+      }
     };
-    ruler.addEventListener('pointermove', move);
-    ruler.addEventListener('pointerup', end);
-    ruler.addEventListener('pointercancel', end);
+    for (const target of source ? [ruler, source] : [ruler]) {
+      target.addEventListener('pointermove', move);
+      target.addEventListener('pointerup', end);
+      target.addEventListener('pointercancel', end);
+    }
   }
 
   // Shows the playhead at Timeline `frame` (24 fps), or hides it for null.
@@ -3692,16 +3736,24 @@ export class TimelineEditor {
     item.append(stripes);
   }
 
+  patchIconName(patch) {
+    if (!patch) return 'sparkles';
+    if (patch.kind === 'take') return 'takes';
+    if (patch.kind === 'audio_patch') return 'sound';
+    if (patch.kind === 'keyframe_chunk') return 'image';
+    return 'sparkles';
+  }
+
   patchLaneLabel(patch) {
-    if (!patch) return 'Patch';
-    if (patch.kind === 'take') return 'Promoted Take';
+    if (!patch) return 'Visual AI';
+    if (patch.kind === 'take') return 'Alt take';
     if (patch.kind === 'audio_patch') {
       if (patch.audio_mode === 'mute') return 'Mute';
       if (patch.audio_mode === 'duck') return `Duck ${model.formatGainDb(patch.gain_db)}`;
       return 'AI Audio';
     }
     if (patch.kind === 'keyframe_chunk') return `Keyframe f${patch.guide_frame ?? patch.in_frame}`;
-    return 'AI Patch';
+    return 'Visual AI';
   }
 
   played(index) {
@@ -3709,7 +3761,7 @@ export class TimelineEditor {
     return model.playedFrames(box.frames, box.exact, model.isFresh(this.state, index));
   }
 
-  // The selected clip's comp lanes (Base Take, Legacy Layers, Promoted Takes & AI Patches) inside the clip's own time.
+  // The selected clip's comp lanes (Base Take, Legacy Layers, Promoted Takes & AI Patches).
   // Expands whenever box.patches.length > 0 || box.layers.length > 0.
   renderStack(span) {
     const index = this.selected, box = this.state.boxes[index];
@@ -3719,6 +3771,7 @@ export class TimelineEditor {
     const show = hasLayers || hasPatches;
     if (this.stackEl.hidden !== !show) this.stackEl.hidden = !show;
     if (!show) {
+      this.stackEl.classList.remove('h3ct-stack-tray', 'collapsed');
       if (this.stackEl.firstChild) this.stackEl.replaceChildren();
       return;
     }
@@ -3729,10 +3782,18 @@ export class TimelineEditor {
     const visible = Math.max(1, tOut - tIn);
     const widthFrames = (hasLayers && tIn === 0 && tOut === rendered) ? box.frames : visible;
     const status = this.statusOf(box);
+    const isTray = hasPatches;
+    const collapsed = isTray && Boolean(this.stackCollapsed);
+    this.stackEl.classList.toggle('h3ct-stack-tray', isTray);
+    this.stackEl.classList.toggle('collapsed', collapsed);
+
     const rows = el('div', 'h3ct-stack-rows');
-    rows.style.marginLeft = percent(start / span);
-    rows.style.width = percent(widthFrames / span);
-    rows.dataset.stackKey = `${box.id}|L:${(box.layers ?? []).map((l) => l.id).join(',')}|P:${patches.map((p) => p.id).join(',')}`;
+    if (!isTray) {
+      rows.style.marginLeft = percent(start / span);
+      rows.style.width = percent(widthFrames / span);
+    }
+    rows.hidden = collapsed;
+    rows.dataset.stackKey = `${box.id}|T:${isTray ? 1 : 0}|L:${(box.layers ?? []).map((l) => l.id).join(',')}|P:${patches.map((p) => p.id).join(',')}`;
 
     if (hasLayers) {
       const bars = videoLayers.onScreenBars(box, this.played(index));
@@ -3745,7 +3806,7 @@ export class TimelineEditor {
           this.pick(row.dataset.video);
           if (hasPatches) this.inspectClip();
         });
-        if (video.main) row.append(el('b', null, video.label), hasPatches ? ' · Base Take · First and Last: marker row ↑' : ' First and Last: marker row ↑');
+        if (video.main) row.append(el('b', null, video.label), hasPatches ? ' · Original clip · First and Last: marker row ↑' : ' First and Last: marker row ↑');
         else {
           const layer = box.layers[number - 1];
           const take = status?.videos?.find((item) => item.id === video.id);
@@ -3773,11 +3834,12 @@ export class TimelineEditor {
       const baseRow = el('div', 'h3ct-stack-row main base-take');
       baseRow.dataset.video = box.id;
       baseRow.dataset.role = 'base';
-      baseRow.setAttribute('aria-label', `Clip ${index + 1}, Base Take`);
+      baseRow.setAttribute('aria-label', `Clip ${index + 1}, Original clip`);
+      baseRow.title = `Base render of Clip ${index + 1} before layered edits are applied. Click to inspect Clip ${index + 1}.`;
       baseRow.classList.toggle('picked', !this.inspectedPatchId);
       baseRow.addEventListener('click', () => this.inspectClip());
       const baseDetail = box.source_take ? ` · pinned ${box.source_take.slice(5, 16).replace('T', ' ')}` : ` · seed ${box.seed ?? 'auto'}`;
-      baseRow.append(el('b', null, 'Base Take'), ` · Clip ${index + 1}${baseDetail}`);
+      baseRow.append(el('b', null, 'Original clip'), `Clip ${index + 1}${baseDetail}`);
       const baseBar = el('span', 'h3ct-onscreen');
       baseBar.style.left = '0.000%';
       baseBar.style.width = '100.000%';
@@ -3831,21 +3893,26 @@ export class TimelineEditor {
         }
 
         const meta = el('div', 'h3ct-patch-meta');
-        const badge = el('span', 'h3ct-patch-badge', this.patchLaneLabel(patch));
+        const badge = el('span', 'h3ct-patch-badge');
+        badge.append(icon(this.patchIconName(patch)), this.patchLaneLabel(patch));
         const doneMark = pStatus?.status === 'done' ? ' ✓' : '';
-        const rangeText = el('span', 'h3ct-patch-range', `f${patch.in_frame}–f${patch.out_frame}${doneMark}`);
+        const secStart = (patch.in_frame / model.FPS).toFixed(1);
+        const secEnd = (patch.out_frame / model.FPS).toFixed(1);
+        const rangeText = el('span', 'h3ct-patch-range', `${secStart}s–${secEnd}s · f${patch.in_frame}–f${patch.out_frame}${doneMark}`);
         meta.append(badge, rangeText);
         if (isStale) {
-          const staleBadge = el('span', 'h3ct-stale-badge', '⚠ Stale');
-          staleBadge.title = 'Base take changed since this patch was rendered; auto-bypassed until re-rendered';
+          const staleBadge = el('span', 'h3ct-stale-badge', 'Stale');
+          staleBadge.title = 'Base take changed since this edit was rendered; auto-bypassed until re-rendered';
           meta.append(staleBadge);
         }
         const bypassBtn = button(
-          patch.bypass ? '👁 Off' : '👁',
-          patch.bypass ? 'Re-enable patch (A/B compare)' : 'Bypass patch (A/B compare)',
+          '',
+          '',
           () => this.togglePatchBypass(row.dataset.box, row.dataset.patch),
           'h3ct-patch-bypass',
         );
+        decorateIcon(bypassBtn, patch.bypass ? 'eyeOff' : 'eye', patch.bypass ? 'Re-enable edit' : 'Bypass edit');
+        bypassBtn.title = patch.bypass ? 'Re-enable edit (A/B compare)' : 'Bypass edit (A/B compare)';
         bypassBtn.setAttribute('aria-label', `Bypass patch ${patch.id}`);
         bypassBtn.setAttribute('aria-pressed', String(!!patch.bypass));
         bypassBtn.disabled = this.readOnly.length > 0;
@@ -3856,6 +3923,73 @@ export class TimelineEditor {
       }
     }
 
+    const addTakeBtn = button(
+      '',
+      '',
+      () => {
+        this.setTab('takes');
+        this.inspectClip();
+      },
+      'h3ct-add-take',
+    );
+    decorateIcon(addTakeBtn, 'takes', '+ Layer take', { text: true });
+    addTakeBtn.title = 'Open Clip Takes to layer a saved take over this clip without re-rendering';
+    addTakeBtn.disabled = this.readOnly.length > 0;
+
+    const elig = this.flattenEligibilityOf(index);
+    const flattenLabel = elig.mode === 'instant' ? 'Bake edits (instant)' : 'Bake edits';
+    const flattenTitle = elig.blocked
+      ? elig.reason
+      : elig.mode === 'instant'
+        ? `Bake layered edits permanently into Clip ${index + 1} immediately (no GPU needed). ${elig.reason}`
+        : `Bake layered edits permanently into Clip ${index + 1} (re-encodes on GPU). ${elig.reason}`;
+    const flattenBtn = button(
+      flattenLabel,
+      flattenTitle,
+      () => this.flattenClip(this.selected),
+      'h3ct-flatten-btn',
+    );
+    flattenBtn.dataset.flattenMode = elig.mode;
+    if (elig.blocked) flattenBtn.dataset.flattenBlocked = 'true';
+    flattenBtn.disabled = this.readOnly.length > 0 || this.queuing || Boolean(elig.blocked);
+
+    if (isTray) {
+      if (hasLayers) {
+        const layerFoot = el('div', 'h3ct-stack-add');
+        const blocked = this.addVideoBlocked(index);
+        const add = button('+ Video', blocked || `Add a video to clip ${index + 1}`, () => this.addVideo(), 'h3ct-add-video');
+        add.disabled = !!blocked || this.readOnly.length > 0;
+        layerFoot.append(add, el('small', null, `copies clip ${index + 1}'s prompt and seed`));
+        rows.append(layerFoot);
+      }
+      const header = el('div', 'h3ct-stack-header');
+      const info = el('div', 'h3ct-stack-header-info');
+      info.append(
+        icon('layers'),
+        el('strong', 'h3ct-stack-heading-title', `Edits on Clip ${index + 1}`),
+        el('span', 'h3ct-stack-duration', `${model.seconds(visible)} s · ${visible}f`),
+        el('span', 'h3ct-stack-scope', `Layered edits for Clip ${index + 1} only`),
+      );
+      const collapseBtn = button(
+        '',
+        '',
+        () => {
+          this.stackCollapsed = !this.stackCollapsed;
+          this.renderStack(this.span ?? this.defaultSpan());
+          this.placePlayhead();
+        },
+        'h3ct-stack-collapse',
+      );
+      decorateIcon(collapseBtn, collapsed ? 'expand' : 'collapse', collapsed ? 'Expand clip edits' : 'Collapse clip edits');
+      collapseBtn.setAttribute('aria-expanded', String(!collapsed));
+      const actions = el('div', 'h3ct-stack-header-actions');
+      actions.append(addTakeBtn, flattenBtn, collapseBtn);
+      header.append(info, actions);
+      replaceChanged(this.stackEl, [header, rows], (node) => node.dataset?.stackKey ?? node.className);
+      this.stackRows = this.stackEl.lastChild;
+      return;
+    }
+
     const foot = el('div', 'h3ct-stack-add');
     if (hasLayers) {
       const blocked = this.addVideoBlocked(index);
@@ -3863,33 +3997,10 @@ export class TimelineEditor {
       add.disabled = !!blocked || this.readOnly.length > 0;
       foot.append(add, el('small', null, `copies clip ${index + 1}'s prompt and seed`));
     }
-    const addTakeBtn = button(
-      '+ Add Take',
-      'Open Clip Takes to add a saved take as a non-destructive comp lane',
-      () => {
-        this.setTab('takes');
-        this.inspectClip();
-      },
-      'h3ct-add-take',
-    );
-    addTakeBtn.disabled = this.readOnly.length > 0;
-    const elig = this.flattenEligibilityOf(index);
-    const flattenLabel = elig.mode === 'instant' ? 'Instant Flatten' : 'Flatten & Encode Latents (GPU)';
-    const flattenBtn = button(
-      flattenLabel,
-      elig.reason,
-      () => this.flattenClip(this.selected),
-      'h3ct-flatten-btn',
-    );
-    flattenBtn.dataset.flattenMode = elig.mode;
-    if (elig.blocked) flattenBtn.dataset.flattenBlocked = 'true';
-    flattenBtn.disabled = this.readOnly.length > 0 || this.queuing || Boolean(elig.blocked);
     foot.append(addTakeBtn, flattenBtn);
     rows.append(foot);
 
-    const title = hasLayers && hasPatches
-      ? `Clip ${index + 1} comp & videos`
-      : hasLayers ? `Clip ${index + 1} videos` : `Clip ${index + 1} comp`;
+    const title = `Clip ${index + 1} videos`;
     replaceChanged(this.stackEl, [el('div', 'h3ct-stack-title', title), rows],
       (node) => node.dataset?.stackKey ?? node.className);
     this.stackRows = this.stackEl.lastChild;
@@ -4065,10 +4176,17 @@ export class TimelineEditor {
     const items = [];
     const total = span / model.FPS;
     const step = [1, 2, 5, 10, 15, 30, 60, 120].find((s) => total / (this.zoom ?? 1) / s <= 10) ?? 300;
+    const subStep = step >= 2 ? step / 2 : 0.5;
     for (let t = 0; t < total; t += step) {
       const tick = el('span', 'h3ct-tick', `${t}s`);
       tick.style.left = percent((t * model.FPS) / span);
       items.push(tick);
+      const mid = t + subStep;
+      if (mid < total) {
+        const sub = el('span', 'h3ct-subtick');
+        sub.style.left = percent((mid * model.FPS) / span);
+        items.push(sub);
+      }
     }
     const range = this.activeRange();
     if (range) {
