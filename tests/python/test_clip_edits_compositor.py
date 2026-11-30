@@ -1,0 +1,1208 @@
+"""Milestone 1 Task 4 tests: whole-clip compositor (stacks.py), Review Focus #2 (stale base_take),
+Review Focus #3 (split/freeze/patch GC safety & checkpoint restore), lazy H3C_SaveSegment + save_patch,
+two-tier Flatten (instant CPU + GPU render_flatten E2E), and trimmed ordered_parts/track_output."""
+
+import copy
+import datetime
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import av
+import numpy as np
+import torch
+
+from tests.continuity_support import enable_comfy_cpu
+
+enable_comfy_cpu()
+
+import comfy.nested_tensor  # noqa: E402
+from h3_continuity import (  # noqa: E402
+    media,
+    nodes,
+    patches,
+    project_store,
+    routes,
+    stacks,
+    store,
+    takes,
+    timeline as rules,
+    timeline_node,
+    timing,
+    track_output,
+    tracks,
+)
+
+from .helpers import box, document  # noqa: E402
+from .test_partial_video import coded, label  # noqa: E402
+
+RATE = 8000
+SIZE = 64
+KNOWN = {
+    "width": SIZE,
+    "height": SIZE,
+    "context_frames": 39,
+    "carry_audio": True,
+    "ref_image_size": "match",
+}
+
+
+def _make_latents(frames, fill_v=0.25, fill_a=0.1, h=4, w=4):
+    tokens = timing.tokens_for_frames(frames)
+    ticks = timing.ticks_for_frames(frames)
+    video = torch.full((1, 24, tokens, h, w), float(fill_v), dtype=torch.float32)
+    audio = torch.full((1, 32, 2, ticks), float(fill_a), dtype=torch.float32)
+    return video, audio
+
+
+def _av_latent(video, audio):
+    return {"samples": comfy.nested_tensor.NestedTensor((video, audio))}
+
+
+def _write_segment(
+    folder,
+    stem,
+    images,
+    audio_level,
+    *,
+    created,
+    index=None,
+    box_id=None,
+    patch_id=None,
+    base_take=None,
+    context_frames=0,
+    played=None,
+    video_latent=None,
+    audio_latent=None,
+    extra=None,
+):
+    frame_count = images.shape[0]
+    total_frames = context_frames + (frame_count if played is None else max(frame_count, played))
+    # Snap latent total to H3 17k+5 grid if needed for synthetic latents.
+    grid_total = total_frames
+    if grid_total < 5 or (grid_total - 5) % 17 != 0:
+        grid_total = 5 + 17 * max(0, (grid_total - 5 + 16) // 17)
+    if video_latent is None or audio_latent is None:
+        v_lat, a_lat = _make_latents(grid_total, fill_v=0.2, fill_a=audio_level)
+        if video_latent is None:
+            video_latent = v_lat
+        if audio_latent is None:
+            audio_latent = a_lat
+    wave_frames = grid_total
+    waveform = torch.full((2, timing.sample_at_frame(wave_frames, RATE)), float(audio_level), dtype=torch.float32)
+    tl = {}
+    if box_id is not None:
+        tl["box"] = box_id
+    if patch_id is not None:
+        tl["patch"] = patch_id
+    if base_take is not None:
+        tl["base_take"] = base_take
+    entry = {
+        "stem": stem,
+        "frames": grid_total,
+        "context_frames": context_frames,
+        "latent_width": video_latent.shape[4] * 16,
+        "latent_height": video_latent.shape[3] * 16,
+        "audio_sample_rate": RATE,
+        "created": created,
+        "video": {
+            "file": stem + ".mp4",
+            "frames": frame_count,
+            "fps": 24,
+            "width": images.shape[2],
+            "height": images.shape[1],
+            "color_space": "sRGB",
+            "codec": "H.264",
+        },
+        "timeline": tl,
+    }
+    if index is not None:
+        entry["index"] = index
+    if patch_id is not None:
+        entry["patch"] = patch_id
+        entry["box"] = box_id
+    if base_take is not None:
+        entry["base_take"] = base_take
+    if played is not None or grid_total > context_frames + frame_count:
+        entry["played"] = frame_count if played is None else played
+    if extra:
+        entry.update(extra)
+    media.write_segment_video(os.path.join(folder, entry["video"]["file"]), images, 24, 16)
+    store.save_last_frame(folder, entry, images[-1])
+    store.save_segment(folder, entry, video_latent, audio_latent, waveform)
+    return entry
+
+
+class FakeVideoVAE:
+    def __init__(self, fill=0.77):
+        self.fill = fill
+        self.calls = 0
+
+    def encode(self, pixels):
+        self.calls += 1
+        frames = int(pixels.shape[0])
+        tokens = timing.tokens_for_frames(frames)
+        h = pixels.shape[1] // 16
+        w = pixels.shape[2] // 16
+        return torch.full((1, 24, tokens, h, w), self.fill, dtype=torch.float32)
+
+
+class FakeAudioVAE:
+    audio_sample_rate = RATE
+
+    def __init__(self, fill=0.66):
+        self.fill = fill
+        self.calls = 0
+
+    def encode(self, wave_blc):
+        self.calls += 1
+        samples = int(wave_blc.shape[1])
+        ticks = max(1, round(samples * timing.AUDIO_TICKS_PER_SECOND / self.audio_sample_rate))
+        return torch.full((1, 32, 2, ticks), self.fill, dtype=torch.float32)
+
+
+class ClipEditsCompositorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="h3c-clip-edits-")
+        self.seq_root = os.path.join(self.tmp, "sequences")
+        self.proj_root = os.path.join(self.tmp, "projects")
+        os.makedirs(self.seq_root, exist_ok=True)
+        os.makedirs(self.proj_root, exist_ok=True)
+        self.folder = os.path.join(self.seq_root, "seq_comp")
+        os.makedirs(self.folder, exist_ok=True)
+        self._patches = [
+            mock.patch.object(nodes, "sequences_root", return_value=self.seq_root),
+            mock.patch.object(project_store, "projects_root", return_value=self.proj_root),
+            mock.patch("h3_continuity.timeline_api.service.authorize_sequence", lambda *a, **k: None),
+            mock.patch.object(takes, "busy", return_value=False),
+        ]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self):
+        nodes.wait_full_video(self.folder, 15)
+        for p in reversed(self._patches):
+            p.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _read_labels(self, entry):
+        path = os.path.join(self.folder, entry["video"]["file"])
+        found = media.read_frames(path, range(entry["video"]["frames"]))
+        return [label(found[i]) for i in range(entry["video"]["frames"])]
+
+    # ------------------------------------------------------------------
+    # Test 1: Split right-half via box.source_take after left re-render / delete
+    # ------------------------------------------------------------------
+    def test_split_right_half_resolves_source_take_after_left_rerender_and_delete(self):
+        t1_id = "2026-11-30T01:00:01"
+        t2_id = "2026-11-30T01:05:00"
+        t1 = _write_segment(self.folder, "seg_0001", coded(39, 0, SIZE), 0.2, created=t1_id, index=1, box_id="a")
+        # Archive T1 into takes/ and replace A's active take with T2 (channel 1).
+        now = datetime.datetime(2026, 11, 30, 1, 5, 0)
+        rel_t1 = store.move_take(self.folder, "seg_0001", now)
+        t2 = _write_segment(self.folder, "seg_0001", coded(39, 1, SIZE), 0.4, created=t2_id, index=1, box_id="a")
+        manifest = {
+            "version": 1,
+            "name": "seq_comp",
+            "segments": [t2],
+            "takes": [{"index": 1, "archived": now.isoformat(timespec="seconds"), "folder": rel_t1}],
+        }
+        store.write_manifest(self.folder, manifest)
+
+        tl_split = rules.parse(
+            json.dumps(
+                document(
+                    [
+                        box("a", 39, "Left.", cut=True, exact=True, trim_out=17),
+                        box("b", 39, "Right.", cut=True, exact=True, trim_in=17, trim_out=39, source_take=t1_id, source_box="a"),
+                    ],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        self.assertTrue(stacks.has_clip_edits(tl_split, 0))
+        self.assertTrue(stacks.has_clip_edits(tl_split, 1))
+
+        # Count takes before substitute to verify zero disk duplication of T1.
+        takes_before = len(takes.saved_takes(self.folder))
+        view, notes = stacks.substitute(self.folder, tl_split, manifest, 2, 16)
+        self.assertEqual(notes, [])
+        self.assertEqual(len(view["segments"]), 2)
+        self.assertEqual(len(takes.saved_takes(self.folder)), takes_before)
+        # Left half plays T2 [0..17), right half resolves T1 from takes/ [17..39).
+        self.assertEqual(self._read_labels(view["segments"][0]), [(1, f) for f in range(0, 17)])
+        self.assertEqual(self._read_labels(view["segments"][1]), [(0, f) for f in range(17, 39)])
+
+        # Delete left half A entirely; right half B alone still resolves T1 from takes/.
+        tl_only_b = rules.parse(
+            json.dumps(
+                document(
+                    [box("b", 39, "Right.", cut=True, exact=True, trim_in=17, trim_out=39, source_take=t1_id, source_box="a")],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        manifest_no_a = {**manifest, "segments": []}
+        view_b, notes_b = stacks.substitute(self.folder, tl_only_b, manifest_no_a, 1, 16)
+        self.assertEqual(notes_b, [])
+        self.assertEqual(len(view_b["segments"]), 1)
+        self.assertEqual(view_b["segments"][0]["index"], 1)
+        self.assertEqual(self._read_labels(view_b["segments"][0]), [(0, f) for f in range(17, 39)])
+
+    # ------------------------------------------------------------------
+    # Test 2: Review Focus #2 — stale base_take auto-bypass vs kind="take"
+    # ------------------------------------------------------------------
+    def test_review_focus_2_stale_ai_patch_auto_bypassed_while_take_comp_lane_stays_active(self):
+        t1_id = "2026-11-30T02:00:01"
+        t2_id = "2026-11-30T02:05:01"
+        t3_id = "2026-11-30T02:03:01"
+        # Archive T3 (comp lane take, channel 2) into takes/.
+        _write_segment(self.folder, "seg_0001", coded(22, 2, SIZE), 0.6, created=t3_id, index=1, box_id="a")
+        rel_t3 = store.move_take(self.folder, "seg_0001", datetime.datetime(2026, 11, 30, 2, 3, 1))
+        # Active base take is now T2 (channel 1).
+        t2 = _write_segment(self.folder, "seg_0001", coded(22, 1, SIZE), 0.3, created=t2_id, index=1, box_id="a")
+        # Rendered ai_chunk patch was produced against OLD base_take T1 (channel 0).
+        p_ai_entry = _write_segment(
+            self.folder,
+            "patch@pai",
+            coded(22, 0, SIZE),
+            0.8,
+            created="2026-11-30T02:01:00",
+            box_id="a",
+            patch_id="pai",
+            base_take=t1_id,
+            extra={"patch_window": {"is_full_clip": True, "output_start_l": 0}},
+        )
+        manifest = {
+            "version": 1,
+            "name": "seq_comp",
+            "segments": [t2],
+            "patches": [p_ai_entry],
+            "takes": [{"index": 1, "archived": "2026-11-30T02:03:01", "folder": rel_t3}],
+        }
+        store.write_manifest(self.folder, manifest)
+
+        # Subcase A: Only stale ai_chunk (fade_in=0, fade_out=0) — single-pass fast path must NOT hide T2!
+        tl_stale_only = rules.parse(
+            json.dumps(
+                document(
+                    [
+                        box(
+                            "a",
+                            22,
+                            "Base.",
+                            cut=True,
+                            exact=True,
+                            patches=[
+                                {
+                                    "id": "pai",
+                                    "kind": "ai_chunk",
+                                    "in_frame": 0,
+                                    "out_frame": 22,
+                                    "fade_in": 0,
+                                    "fade_out": 0,
+                                    "audio_mode": "keep_original",
+                                }
+                            ],
+                        )
+                    ],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        view_a, _ = stacks.substitute(self.folder, tl_stale_only, manifest, 1, 16)
+        self.assertEqual(self._read_labels(view_a["segments"][0]), [(1, f) for f in range(22)])
+
+        # Subcase B: Stale ai_chunk on [0, 8) + active kind="take" comp lane on [10, 18) ->
+        # stale ai_chunk skipped (frames 0..9 stay T2 channel 1), comp lane applied (frames 10..17 show T3 channel 2)!
+        tl_mixed = rules.parse(
+            json.dumps(
+                document(
+                    [
+                        box(
+                            "a",
+                            22,
+                            "Base.",
+                            cut=True,
+                            exact=True,
+                            patches=[
+                                {
+                                    "id": "pai",
+                                    "kind": "ai_chunk",
+                                    "in_frame": 0,
+                                    "out_frame": 8,
+                                    "fade_in": 0,
+                                    "fade_out": 0,
+                                    "audio_mode": "keep_original",
+                                },
+                                {
+                                    "id": "ptake",
+                                    "kind": "take",
+                                    "in_frame": 10,
+                                    "out_frame": 18,
+                                    "fade_in": 0,
+                                    "fade_out": 0,
+                                    "audio_mode": "keep_original",
+                                    "source_take": t3_id,
+                                },
+                            ],
+                        )
+                    ],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        view_b, _ = stacks.substitute(self.folder, tl_mixed, manifest, 1, 16)
+        got = self._read_labels(view_b["segments"][0])
+        self.assertEqual(got[:10], [(1, f) for f in range(10)])
+        self.assertEqual(got[10:18], [(2, f) for f in range(10, 18)])
+        self.assertEqual(got[18:], [(1, f) for f in range(18, 22)])
+
+    # ------------------------------------------------------------------
+    # Test 3: Single-pass fast path + _sound keep_original / preserve_source / regenerate
+    # ------------------------------------------------------------------
+    def test_single_pass_fast_path_copies_patch_video_and_preserves_base_audio_by_mode(self):
+        t1_id = "2026-11-30T03:00:01"
+        t1 = _write_segment(self.folder, "seg_0001", coded(22, 0, SIZE), 0.2, created=t1_id, index=1, box_id="a")
+        p1 = _write_segment(
+            self.folder,
+            "patch@p1",
+            coded(22, 2, SIZE),
+            0.75,
+            created="2026-11-30T03:01:00",
+            box_id="a",
+            patch_id="p1",
+            base_take=t1_id,
+            extra={"patch_window": {"is_full_clip": True, "output_start_l": 0}},
+        )
+        manifest = {"version": 1, "name": "seq_comp", "segments": [t1], "patches": [p1], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        tl_keep = rules.parse(
+            json.dumps(
+                document(
+                    [
+                        box(
+                            "a",
+                            22,
+                            "Base.",
+                            cut=True,
+                            exact=True,
+                            patches=[
+                                {
+                                    "id": "p1",
+                                    "kind": "ai_chunk",
+                                    "in_frame": 5,
+                                    "out_frame": 17,
+                                    "fade_in": 0,
+                                    "fade_out": 0,
+                                    "audio_mode": "keep_original",
+                                }
+                            ],
+                        )
+                    ],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        # Single-pass fast path copies packets directly from patch@p1.mp4 without re-encoding video frames.
+        with mock.patch.object(av.VideoFrame, "from_ndarray", side_effect=AssertionError("fast path must not re-encode")):
+            view, notes = stacks.substitute(self.folder, tl_keep, manifest, 1, 16)
+        self.assertEqual(notes, [])
+        stack_entry = view["segments"][0]
+        self.assertEqual(self._read_labels(stack_entry), [(2, f) for f in range(22)])
+        wave = store.load_waveform(self.folder, stack_entry)
+        self.assertTrue(torch.allclose(wave, torch.full_like(wave, 0.2), atol=1e-4))
+
+        # Direct _sound check: "preserve_source" normalizes to "keep_original".
+        preserved = stacks._sound(
+            self.folder,
+            "a",
+            None,
+            {"a": t1},
+            22,
+            patch_spans=[{"patch": {"in_frame": 5, "out_frame": 17, "audio_mode": "preserve_source"}, "entry": p1}],
+        )
+        self.assertIsNotNone(preserved)
+        self.assertTrue(torch.allclose(preserved[0], torch.full_like(preserved[0], 0.2), atol=1e-4))
+
+        # Direct _sound check: "regenerate" splices with 20ms cosine overlap inside [s0, s1) and leaves outside untouched.
+        regen = stacks._sound(
+            self.folder,
+            "a",
+            None,
+            {"a": t1},
+            22,
+            patch_spans=[{"patch": {"in_frame": 6, "out_frame": 16, "audio_mode": "regenerate"}, "entry": p1}],
+        )
+        self.assertIsNotNone(regen)
+        r_wave, r_sr = regen
+        s0 = timing.sample_at_frame(6, r_sr)
+        s1 = timing.sample_at_frame(16, r_sr)
+        xf = round(0.020 * r_sr)
+        self.assertTrue(torch.allclose(r_wave[:, :s0], torch.full((2, s0), 0.2)))
+        self.assertTrue(torch.allclose(r_wave[:, s1:], torch.full((2, r_wave.shape[1] - s1), 0.2)))
+        self.assertTrue(torch.allclose(r_wave[:, s0 + xf : s1 - xf], torch.full((2, s1 - s0 - 2 * xf), 0.75)))
+        # Smooth ramp at entry boundary (no 0.55 step jump).
+        self.assertLess(float(r_wave[0, s0 - 1 : s0 + xf + 1].diff().abs().max()), 0.05)
+
+    # ------------------------------------------------------------------
+    # Test 4: YUV 4:2:0 patch fades + Freeze hold clip
+    # ------------------------------------------------------------------
+    def test_yuv420_fade_blending_and_freeze_frame_hold(self):
+        t1_id = "2026-11-30T03:30:01"
+        base_img = torch.full((22, SIZE, SIZE, 3), 0.1, dtype=torch.float32)
+        patch_img = torch.full((22, SIZE, SIZE, 3), 0.9, dtype=torch.float32)
+        t1 = _write_segment(self.folder, "seg_0001", base_img, 0.2, created=t1_id, index=1, box_id="a")
+        p1 = _write_segment(
+            self.folder,
+            "patch@pfade",
+            patch_img,
+            0.2,
+            created="2026-11-30T03:31:00",
+            box_id="a",
+            patch_id="pfade",
+            base_take=t1_id,
+            extra={"patch_window": {"is_full_clip": True, "output_start_l": 0}},
+        )
+        manifest = {"version": 1, "name": "seq_comp", "segments": [t1], "patches": [p1], "takes": []}
+        tl_fade = rules.parse(
+            json.dumps(
+                document(
+                    [
+                        box(
+                            "a",
+                            22,
+                            "Base.",
+                            cut=True,
+                            exact=True,
+                            patches=[
+                                {
+                                    "id": "pfade",
+                                    "kind": "ai_chunk",
+                                    "in_frame": 4,
+                                    "out_frame": 18,
+                                    "fade_in": 4,
+                                    "fade_out": 4,
+                                    "audio_mode": "keep_original",
+                                }
+                            ],
+                        )
+                    ],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        stack_entry = stacks.ensure_clip_stack(self.folder, tl_fade, manifest, 0, crf=16)
+        self.assertIsNotNone(stack_entry)
+        frames = media.read_frames(os.path.join(self.folder, stack_entry["video"]["file"]), range(22))
+        luma = [float(frames[i].mean()) for i in range(22)]
+        # Outside [4, 18): dark (~25). Middle [8..13]: bright (~230). Entry [4..7] rises, exit [14..17] falls.
+        self.assertLess(luma[2], 35.0)
+        self.assertGreater(luma[10], 215.0)
+        self.assertLess(luma[20], 35.0)
+        self.assertLess(luma[4], luma[7])
+        self.assertGreater(luma[14], luma[17])
+
+        # Freeze hold clip repeating coded frame 5 for 12 frames with silence.
+        t_coded_id = "2026-11-30T03:40:01"
+        t_coded = _write_segment(self.folder, "seg_0002", coded(22, 0, SIZE), 0.3, created=t_coded_id, index=2, box_id="src")
+        manifest_f = {"version": 1, "name": "seq_comp", "segments": [t_coded], "takes": []}
+        tl_freeze = rules.parse(
+            json.dumps(
+                document(
+                    [
+                        box(
+                            "frz",
+                            12,
+                            "Hold.",
+                            cut=True,
+                            exact=True,
+                            freeze={"source_take": t_coded_id, "source_frame": 5, "frames": 12},
+                        )
+                    ],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        view_f, _ = stacks.substitute(self.folder, tl_freeze, manifest_f, 1, 16)
+        self.assertEqual(self._read_labels(view_f["segments"][0]), [(0, 5)] * 12)
+        f_wave = store.load_waveform(self.folder, view_f["segments"][0])
+        self.assertIsNotNone(f_wave)
+        self.assertEqual(float(f_wave.abs().max()), 0.0)
+
+    # ------------------------------------------------------------------
+    # Test 5: SegmentPlan.get, lazy H3C_SaveSegment.check_lazy_status, save_patch
+    # ------------------------------------------------------------------
+    def test_lazy_save_segment_and_save_patch_base_take_and_defer_full_video(self):
+        # SegmentPlan.get checks timeline, patch_meta, and dataclass fields.
+        fake_avae = object()
+        seg_raw = nodes.SegmentPlan(
+            None,
+            0,
+            0,
+            22,
+            (4, 4),
+            None,
+            None,
+            timeline={"skip_video_decode": True, "use_raw_audio_vae": True, "defer_full_video": True},
+            audio_vae=fake_avae,
+            patch_meta={"custom": 123},
+        )
+        self.assertIs(seg_raw.get("skip_video_decode"), True)
+        self.assertIs(seg_raw.get("use_raw_audio_vae"), True)
+        self.assertIs(seg_raw.get("audio_vae"), fake_avae)
+        self.assertEqual(seg_raw.get("custom"), 123)
+        self.assertEqual(seg_raw.get("missing_key", "fallback"), "fallback")
+
+        # UNSAVED contains all transient patch/flatten keys.
+        for key in ("defer_full_video", "render_patch", "render_seed", "render_flatten"):
+            self.assertIn(key, nodes.UNSAVED)
+
+        # check_lazy_status matrix.
+        self.assertEqual(nodes.H3C_SaveSegment.check_lazy_status(seg_raw, None, 24.0, True, 16), [])
+        seg_fb = nodes.SegmentPlan(
+            None, 0, 0, 22, (4, 4), None, None, timeline={"skip_video_decode": True, "use_raw_audio_vae": False}
+        )
+        self.assertEqual(nodes.H3C_SaveSegment.check_lazy_status(seg_fb, None, 24.0, True, 16), ["audio"])
+        seg_vis = nodes.SegmentPlan(None, 0, 0, 22, (4, 4), None, None, timeline={"patch": "p1"})
+        self.assertEqual(
+            set(nodes.H3C_SaveSegment.check_lazy_status(seg_vis, None, 24.0, True, 16)),
+            {"images", "audio", "guide_frames"},
+        )
+        self.assertEqual(
+            set(nodes.H3C_SaveSegment.check_lazy_status(seg_vis, None, 24.0, True, 16, images=torch.zeros(1))),
+            {"audio", "guide_frames"},
+        )
+
+        # save_patch writes patch@p1.mp4 + .safetensors + manifest["patches"] with base_take,
+        # skips rebuild_full_video when defer_full_video=True, and archives prior take on re-save.
+        t1_id = "2026-11-30T04:00:01"
+        t1 = _write_segment(self.folder, "seg_0001", coded(22, 0, SIZE), 0.2, created=t1_id, index=1, box_id="a")
+        manifest = {"version": 1, "name": "seq_comp", "segments": [t1], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        seq_ref = nodes.SequenceRef("seq_comp", self.folder, 1, t1, None, None)
+        v_lat, a_lat = _make_latents(22, fill_v=0.5, fill_a=0.3)
+        lat = _av_latent(v_lat, a_lat)
+        audio_in = {"waveform": torch.full((1, 2, timing.sample_at_frame(22, RATE)), 0.5), "sample_rate": RATE}
+        patch_seg = nodes.SegmentPlan(
+            seq_ref,
+            0,
+            0,
+            22,
+            (4, 4),
+            None,
+            None,
+            description="Red sweater.",
+            timeline={
+                "patch": "p1",
+                "box": "a",
+                "base_take": t1_id,
+                "defer_full_video": True,
+                "render_patch": "p1",
+                "render_seed": 42,
+                "seed": 42,
+                "patch_window": {"is_full_clip": True, "output_start_l": 0, "context_frames": 0},
+            },
+            timeline_complete=True,
+        )
+        with mock.patch.object(nodes, "rebuild_full_video", side_effect=AssertionError("must defer full video")):
+            nodes.H3C_SaveSegment.save_patch(
+                self.folder,
+                store.load_manifest(self.folder),
+                patch_seg,
+                lat,
+                coded(22, 1, SIZE),
+                audio_in,
+                24.0,
+                crf=16,
+            )
+
+        saved_manifest = store.load_manifest(self.folder)
+        self.assertEqual(len(saved_manifest.get("patches", [])), 1)
+        p_entry = saved_manifest["patches"][0]
+        self.assertEqual(p_entry["patch"], "p1")
+        self.assertEqual(p_entry["stem"], "patch@p1")
+        self.assertEqual(p_entry["base_take"], t1_id)
+        self.assertNotIn("defer_full_video", p_entry["timeline"])
+        self.assertNotIn("render_patch", p_entry["timeline"])
+        self.assertNotIn("render_seed", p_entry["timeline"])
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "patch@p1.mp4")))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "patch@p1.safetensors")))
+
+        # Second save of p1 archives prior take into takes/patch@p1_<ts>/ and takes._target recognizes ("patch", "p1").
+        first_created = p_entry["created"]
+        v_lat2, a_lat2 = _make_latents(22, fill_v=0.9, fill_a=0.4)
+        nodes.H3C_SaveSegment.save_patch(
+            self.folder,
+            store.load_manifest(self.folder),
+            patch_seg,
+            _av_latent(v_lat2, a_lat2),
+            coded(22, 2, SIZE),
+            audio_in,
+            24.0,
+            crf=16,
+        )
+        archived = takes.saved_takes(self.folder)
+        self.assertEqual(len(archived), 1)
+        self.assertTrue(archived[0]["folder"].startswith("takes/patch@p1_"))
+        self.assertEqual(takes._target(archived[0]["entry"]), ("patch", "p1"))
+        second_created = store.load_manifest(self.folder)["patches"][0]["created"]
+        self.assertNotEqual(second_created, first_created)
+
+    # ------------------------------------------------------------------
+    # Test 6: Review Focus #3 — GC safety + checkpoint patch restore
+    # ------------------------------------------------------------------
+    def test_review_focus_3_gc_protection_and_checkpoint_patch_restore(self):
+        t_split = "2026-11-30T05:00:01"
+        t_freeze = "2026-11-30T05:00:02"
+        t_comp = "2026-11-30T05:00:03"
+        t_unprot = "2026-11-30T05:00:04"
+        t_active = "2026-11-30T05:00:05"
+        t_patch_v1 = "2026-11-30T05:01:01"
+        t_patch_v2 = "2026-11-30T05:02:01"
+
+        # Archive t_split, t_freeze, t_comp, t_unprot into takes/.
+        rels = {}
+        for idx, (cid, ch) in enumerate([(t_split, 0), (t_freeze, 1), (t_comp, 2), (t_unprot, 0)], 1):
+            _write_segment(self.folder, "seg_0001", coded(22, ch, SIZE), 0.2, created=cid, index=1, box_id="a")
+            rels[cid] = store.move_take(self.folder, "seg_0001", datetime.datetime(2026, 11, 30, 5, 0, idx))
+
+        # Active segment t_active + active patch p1 (v1).
+        active_seg = _write_segment(self.folder, "seg_0001", coded(22, 1, SIZE), 0.2, created=t_active, index=1, box_id="a")
+        patch_v1 = _write_segment(
+            self.folder,
+            "patch@p1",
+            coded(22, 2, SIZE),
+            0.5,
+            created=t_patch_v1,
+            box_id="a",
+            patch_id="p1",
+            base_take=t_active,
+        )
+        manifest = {
+            "version": 1,
+            "name": "seq_comp",
+            "segments": [active_seg],
+            "patches": [patch_v1],
+            "takes": [{"index": 1, "archived": "2026-11-30T05:00:01", "folder": rel} for rel in rels.values()],
+        }
+        store.write_manifest(self.folder, manifest)
+
+        # Save checkpoint C1 whose timeline references patch.source_take=t_comp and snapshots active patch p1 (t_patch_v1).
+        tl_c1 = document(
+            [
+                box(
+                    "a",
+                    22,
+                    "A.",
+                    cut=True,
+                    exact=True,
+                    patches=[
+                        {"id": "p1", "kind": "ai_chunk", "in_frame": 0, "out_frame": 10},
+                        {"id": "pcomp", "kind": "take", "in_frame": 12, "out_frame": 20, "source_take": t_comp},
+                    ],
+                )
+            ],
+            requires=[patches.FEATURE],
+        )
+        project_store.save_current("proj-gc", title="GC Test", sequence="seq_comp", timeline=tl_c1)
+        c1 = project_store.save_checkpoint("proj-gc", "With Patch v1", timeline=tl_c1, sequence="seq_comp")
+        self.assertEqual(c1["active_takes"]["patch:p1"], t_patch_v1)
+
+        # Update current.json to reference box.source_take=t_split and box.freeze.source_take=t_freeze
+        # (no longer referencing t_comp in current.json, only in checkpoint C1).
+        tl_cur = document(
+            [
+                box("a", 22, "A.", cut=True, exact=True, trim_out=10),
+                box("b_split", 22, "Split.", cut=True, exact=True, trim_in=10, trim_out=22, source_take=t_split, source_box="a"),
+                box("c_frz", 12, "Frz.", cut=True, exact=True, freeze={"source_take": t_freeze, "source_frame": 3, "frames": 12}),
+            ],
+            requires=[patches.FEATURE],
+        )
+        project_store.save_current("proj-gc", title="GC Test", sequence="seq_comp", timeline=tl_cur)
+
+        # Verify referenced_takes includes all four protected IDs (and NOT t_unprot).
+        ref = project_store.referenced_takes("seq_comp")
+        self.assertTrue({t_split, t_freeze, t_comp, t_patch_v1}.issubset(ref))
+        self.assertNotIn(t_unprot, ref)
+
+        # takes.delete(scope="other", box="a", apply=True) deletes ONLY t_unprot and protects the 3 referenced takes.
+        res = takes.delete(
+            {
+                "name": "seq_comp",
+                "timeline": json.dumps(tl_cur),
+                "settings": KNOWN,
+                "scope": "other",
+                "box": "a",
+                "apply": True,
+            }
+        )
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["count"], 1)
+        self.assertGreaterEqual(res["protected_by_checkpoints"], 3)
+        self.assertTrue(os.path.isdir(os.path.join(self.folder, rels[t_split])))
+        self.assertTrue(os.path.isdir(os.path.join(self.folder, rels[t_freeze])))
+        self.assertTrue(os.path.isdir(os.path.join(self.folder, rels[t_comp])))
+        self.assertFalse(os.path.isdir(os.path.join(self.folder, rels[t_unprot])))
+
+        # Re-render patch p1 -> t_patch_v2 (archiving t_patch_v1), then restore C1 cleanly with zero stem collision.
+        v1_bytes = Path(self.folder, "patch@p1.mp4").read_bytes()
+        now_p2 = datetime.datetime(2026, 11, 30, 5, 2, 1)
+        rel_p1 = store.move_take(self.folder, "patch@p1", now_p2)
+        patch_v2 = _write_segment(
+            self.folder,
+            "patch@p1",
+            coded(22, 0, SIZE),
+            0.9,
+            created=t_patch_v2,
+            box_id="a",
+            patch_id="p1",
+            base_take=t_active,
+        )
+        m = store.load_manifest(self.folder)
+        m["patches"] = [patch_v2]
+        m.setdefault("takes", []).append({"patch": "p1", "archived": now_p2.isoformat(timespec="seconds"), "folder": rel_p1})
+        store.write_manifest(self.folder, m)
+
+        restored = project_store.restore_checkpoint("proj-gc", c1["id"])
+        self.assertEqual(restored["safety_checkpoint"]["name"], "Before restore")
+        m_after = store.load_manifest(self.folder)
+        self.assertEqual(len(m_after.get("patches", [])), 1)
+        self.assertEqual(m_after["patches"][0]["created"], t_patch_v1)
+        self.assertEqual(Path(self.folder, "patch@p1.mp4").read_bytes(), v1_bytes)
+
+    # ------------------------------------------------------------------
+    # Test 7: Two-Tier Flatten (Instant CPU + GPU eligibility & E2E render_flatten)
+    # ------------------------------------------------------------------
+    def test_two_tier_flatten_instant_cpu_and_gpu_e2e(self):
+        from h3_continuity import flatten
+
+        t1_id = "2026-11-30T06:00:01"
+        v_base, a_base = _make_latents(22, fill_v=0.15, fill_a=0.25)
+        v_patch, a_patch = _make_latents(22, fill_v=0.85, fill_a=0.75)
+        t1 = _write_segment(
+            self.folder,
+            "seg_0001",
+            coded(22, 0, SIZE),
+            0.2,
+            created=t1_id,
+            index=1,
+            box_id="a",
+            video_latent=v_base,
+            audio_latent=a_base,
+        )
+        p1 = _write_segment(
+            self.folder,
+            "patch@p1",
+            coded(22, 2, SIZE),
+            0.7,
+            created="2026-11-30T06:01:00",
+            box_id="a",
+            patch_id="p1",
+            base_take=t1_id,
+            video_latent=v_patch,
+            audio_latent=a_patch,
+            extra={"patch_window": {"is_full_clip": True, "output_start_l": 0}},
+        )
+        manifest = {"version": 1, "name": "seq_comp", "segments": [t1], "patches": [p1], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        # Tier 1: On-grid unfaded full-clip ai_chunk -> flatten_instant_cpu stitches real latents and clears patches[].
+        tl_inst = rules.parse(
+            json.dumps(
+                document(
+                    [
+                        box(
+                            "a",
+                            22,
+                            "Base.",
+                            cut=True,
+                            exact=True,
+                            patches=[
+                                {
+                                    "id": "p1",
+                                    "kind": "ai_chunk",
+                                    "in_frame": 0,
+                                    "out_frame": 22,
+                                    "fade_in": 0,
+                                    "fade_out": 0,
+                                    "audio_mode": "keep_original",
+                                }
+                            ],
+                        )
+                    ],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        res = flatten.flatten_instant_cpu(self.folder, tl_inst, manifest, 0)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["mode"], "instant")
+        self.assertEqual(tl_inst.patches[0], [])
+        m_after = store.load_manifest(self.folder)
+        self.assertEqual(len(m_after["segments"]), 1)
+        flat_entry = m_after["segments"][0]
+        self.assertNotEqual(flat_entry["created"], t1_id)
+        flat_v, flat_a = store.load_segment_latents(self.folder, flat_entry)
+        self.assertTrue(torch.allclose(flat_v, v_patch))
+        # audio_mode="keep_original" keeps base audio latents!
+        self.assertTrue(torch.allclose(flat_a, a_base))
+        self.assertEqual(self._read_labels(flat_entry), [(2, f) for f in range(22)])
+
+        # Tier 2: Comp with fade_out > 0 -> GPU eligibility + GPU render_flatten E2E through H3C_Timeline & H3C_SaveSegment.
+        flat_created = flat_entry["created"]
+        p2 = _write_segment(
+            self.folder,
+            "patch@p2",
+            coded(22, 1, SIZE),
+            0.5,
+            created="2026-11-30T06:05:00",
+            box_id="a",
+            patch_id="p2",
+            base_take=flat_created,
+            extra={"patch_window": {"is_full_clip": True, "output_start_l": 0}},
+        )
+        m_after["patches"] = [p2]
+        store.write_manifest(self.folder, m_after)
+
+        tl_gpu_doc = document(
+            [
+                box(
+                    "a",
+                    22,
+                    "Base.",
+                    cut=True,
+                    exact=True,
+                    patches=[
+                        {
+                            "id": "p2",
+                            "kind": "ai_chunk",
+                            "in_frame": 4,
+                            "out_frame": 18,
+                            "fade_in": 0,
+                            "fade_out": 4,
+                            "audio_mode": "regenerate",
+                        }
+                    ],
+                )
+            ],
+            requires=[patches.FEATURE],
+        )
+        tl_gpu = rules.parse(json.dumps(tl_gpu_doc))
+        elig = patches.check_flatten_eligibility(tl_gpu, 0, self.folder, m_after)
+        self.assertEqual(elig.mode, "gpu")
+        self.assertTrue(elig.needs_audio_vae)
+
+        route_res = flatten.request({"name": "seq_comp", "box": "a", "timeline": json.dumps(tl_gpu_doc)})
+        self.assertTrue(route_res["ok"], route_res)
+        self.assertEqual(route_res["mode"], "gpu")
+        self.assertEqual(route_res["plan"]["render_flatten"], "a")
+        self.assertEqual(routes.FLATTEN_ROUTE, "/h3c/timeline/flatten")
+
+        # Execute GPU flatten E2E: H3C_Timeline -> H3C_SaveSegment (lazy skip + all-zero noise_mask).
+        fake_vae = FakeVideoVAE(fill=0.77)
+        fake_avae = FakeAudioVAE(fill=0.66)
+        tl_exec = json.dumps({**tl_gpu_doc, "render_flatten": "a"})
+        out = timeline_node.H3C_Timeline.execute(
+            clip=None,
+            vae=fake_vae,
+            audio_vae=fake_avae,
+            name="seq_comp",
+            width=SIZE,
+            height=SIZE,
+            timeline=tl_exec,
+        )
+        latent_out, seg_out = out.args[2], out.args[3]
+        self.assertEqual(fake_vae.calls, 1)
+        self.assertEqual(fake_avae.calls, 1)
+        vm, am = latent_out["noise_mask"].tensors
+        self.assertEqual(float(vm.abs().max()), 0.0)
+        self.assertEqual(float(am.abs().max()), 0.0)
+        self.assertEqual(nodes.H3C_SaveSegment.check_lazy_status(seg_out, latent_out, 24.0, True, 16), [])
+
+        # Missing audio_vae when needs_audio_vae=True raises clear ValueError.
+        with self.assertRaises(ValueError):
+            timeline_node.H3C_Timeline.execute(
+                clip=None, vae=fake_vae, audio_vae=None, name="seq_comp", width=SIZE, height=SIZE, timeline=tl_exec
+            )
+
+        save_out = nodes.H3C_SaveSegment.execute(seg_out, latent_out, 24.0, True, 16)
+        self.assertIn("Flattened", save_out.args[0])
+        m_gpu = store.load_manifest(self.folder)
+        gpu_entry = m_gpu["segments"][0]
+        gpu_v, gpu_a = store.load_segment_latents(self.folder, gpu_entry)
+        self.assertTrue(torch.allclose(gpu_v, torch.full_like(gpu_v, 0.77)))
+        self.assertTrue(torch.allclose(gpu_a, torch.full_like(gpu_a, 0.66)))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, gpu_entry["video"]["file"])))
+
+    # ------------------------------------------------------------------
+    # Test 8: Trimmed ordered_parts / audio_parts and track_output (no double trim)
+    # ------------------------------------------------------------------
+    def test_trimmed_ordered_parts_audio_parts_and_track_output(self):
+        t1_id = "2026-11-30T07:00:01"
+        t1 = _write_segment(self.folder, "seg_0001", coded(39, 0, SIZE), 0.3, created=t1_id, index=1, box_id="a")
+        manifest = {"version": 1, "name": "seq_comp", "segments": [t1], "takes": []}
+        tl_seq = rules.parse(
+            json.dumps(document([box("a", 39, "Trim.", cut=True, exact=True, trim_in=10, trim_out=30)], requires=[patches.FEATURE]))
+        )
+
+        # Raw manifest + timeline -> ordered_parts slices [10, 30) (count=20, first=10).
+        raw_parts = nodes.ordered_parts(manifest, timeline=tl_seq)
+        self.assertEqual(len(raw_parts), 1)
+        self.assertEqual((raw_parts[0][1], raw_parts[0][2]), (10, 20))
+        raw_audio = nodes.audio_parts(manifest, raw_parts)
+        self.assertEqual(raw_audio[0]["coverage"], [{"box": "a", "first": 10, "frames": 20}])
+
+        # Stacked manifest -> ordered_parts does NOT double-trim (first=0, count=20), audio_parts keeps base first=10.
+        view, _ = stacks.substitute(self.folder, tl_seq, manifest, 1, 16)
+        stacked_parts = nodes.ordered_parts(view, timeline=tl_seq)
+        self.assertEqual((stacked_parts[0][1], stacked_parts[0][2]), (0, 20))
+        stacked_audio = nodes.audio_parts(view, stacked_parts)
+        self.assertEqual(stacked_audio[0]["coverage"], [{"box": "a", "first": 10, "frames": 20}])
+
+        # Tracks mode: edit_list uses trim_in + frame - start on raw manifest; build outputs exact visible frames.
+        tl_tracks = rules.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "requires": [tracks.FEATURE, patches.FEATURE],
+                    "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+                    "boxes": [
+                        {
+                            "id": "a",
+                            "track": "v1",
+                            "start": 5,
+                            "frames": 39,
+                            "exact": True,
+                            "cut": True,
+                            "prompt": "Trimmed track.",
+                            "trim_in": 10,
+                            "trim_out": 30,
+                        }
+                    ],
+                }
+            )
+        )
+        spans = track_output.edit_list(tl_tracks, {"segments": []})
+        clip_span = next(s for s in spans if s["sources"])
+        self.assertEqual(clip_span["sources"][0]["first"], 10)
+        self.assertEqual(clip_span["outputEnd"] - clip_span["outputStart"], 20)
+
+        rec, note = track_output.build(self.folder, "seq_comp", tl_tracks, manifest, 16, "full")
+        self.assertTrue(rec, note)
+        self.assertEqual(rec["frames"], 25)  # 5 black lead + 20 visible frames
+        out_frames = media.read_frames(os.path.join(self.folder, rec["file"]), range(25))
+        self.assertEqual([label(out_frames[5 + i]) for i in range(20)], [(0, 10 + i) for i in range(20)])
+
+    # ------------------------------------------------------------------
+    # Test 9: Windowed patch save, compositor alignment & instant CPU flatten
+    # ------------------------------------------------------------------
+    def test_windowed_patch_save_compositing_and_instant_cpu_flatten(self):
+        from h3_continuity import flatten
+
+        t1_id = "2026-11-30T08:00:01"
+        v_base, a_base = _make_latents(73, fill_v=0.1, fill_a=0.2)
+        t1 = _write_segment(
+            self.folder,
+            "seg_0001",
+            coded(73, 0, SIZE),
+            0.2,
+            created=t1_id,
+            index=1,
+            box_id="a",
+            video_latent=v_base,
+            audio_latent=a_base,
+        )
+        manifest = {"version": 1, "name": "seq_comp", "segments": [t1], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        # Windowed run covering [17..73) = 56f (17*3+5), editing on-grid [34..51).
+        win_v, win_a = _make_latents(56, fill_v=0.9, fill_a=0.8)
+        seq_ref = nodes.SequenceRef("seq_comp", self.folder, 1, t1, None, None)
+        seg = nodes.SegmentPlan(
+            seq_ref,
+            0,
+            0,
+            56,
+            (4, 4),
+            None,
+            None,
+            timeline={
+                "patch": "pwin",
+                "box": "a",
+                "base_take": t1_id,
+                "defer_full_video": True,
+                "patch_window": {
+                    "is_full_clip": False,
+                    "output_start_l": 17,
+                    "output_end_l": 73,
+                    "edit_start_l": 34,
+                    "edit_end_l": 51,
+                    "context_frames": 0,
+                },
+            },
+        )
+        audio_in = {"waveform": torch.full((1, 2, timing.sample_at_frame(56, RATE)), 0.8), "sample_rate": RATE}
+        nodes.H3C_SaveSegment.save_patch(
+            self.folder,
+            store.load_manifest(self.folder),
+            seg,
+            _av_latent(win_v, win_a),
+            coded(56, 2, SIZE, start=17),
+            audio_in,
+            24.0,
+            crf=16,
+        )
+        m = store.load_manifest(self.folder)
+        self.assertEqual(m["patches"][0]["patch_origin_frame"], 17)
+        self.assertTrue(m["patches"][0].get("latent_is_full_clip"))
+
+        tl = rules.parse(
+            json.dumps(
+                document(
+                    [
+                        box(
+                            "a",
+                            73,
+                            "Long.",
+                            cut=True,
+                            exact=True,
+                            patches=[
+                                {
+                                    "id": "pwin",
+                                    "kind": "ai_chunk",
+                                    "in_frame": 34,
+                                    "out_frame": 51,
+                                    "fade_in": 0,
+                                    "fade_out": 0,
+                                    "audio_mode": "keep_original",
+                                }
+                            ],
+                        )
+                    ],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        view, _ = stacks.substitute(self.folder, tl, m, 1, 16)
+        got = self._read_labels(view["segments"][0])
+        self.assertEqual(got[:34], [(0, f) for f in range(34)])
+        self.assertEqual(got[34:51], [(2, f) for f in range(34, 51)])
+        self.assertEqual(got[51:], [(0, f) for f in range(51, 73)])
+
+        res = flatten.flatten_instant_cpu(self.folder, tl, m, 0)
+        self.assertEqual(res["mode"], "instant")
+        flat_v, _ = store.load_segment_latents(self.folder, store.load_manifest(self.folder)["segments"][0])
+        # Tokens 10..15 (frames 34..51) came from patch (0.9); prefix/suffix tokens stayed base (0.1).
+        self.assertTrue(torch.allclose(flat_v[:, :, :10], torch.full((1, 24, 10, 4, 4), 0.1)))
+        self.assertTrue(torch.allclose(flat_v[:, :, 10:15], torch.full((1, 24, 5, 4, 4), 0.9)))
+        self.assertTrue(torch.allclose(flat_v[:, :, 15:], torch.full((1, 24, flat_v.shape[2] - 15, 4, 4), 0.1)))
+
+    # ------------------------------------------------------------------
+    # Test 10: 48fps patch alignment + _status full_video on split clips
+    # ------------------------------------------------------------------
+    def test_48fps_patch_compositing_and_status_full_video_for_split_clip(self):
+        t1_id = "2026-11-30T09:00:01"
+        t2_id = "2026-11-30T09:01:01"
+        # 22 timeline frames @ 48fps = 44 video frames.
+        base_48 = coded(44, 0, SIZE)
+        take_48 = coded(44, 2, SIZE)
+        e_take = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 22,
+            "context_frames": 0,
+            "audio_sample_rate": RATE,
+            "created": t2_id,
+            "video": {"file": "seg_0001.mp4", "frames": 44, "fps": 48, "width": SIZE, "height": SIZE},
+            "timeline": {"box": "a"},
+        }
+        media.write_segment_video(os.path.join(self.folder, "seg_0001.mp4"), take_48, 48, 16)
+        v_lat, a_lat = _make_latents(22)
+        store.save_segment(self.folder, e_take, v_lat, a_lat, torch.full((2, timing.sample_at_frame(22, RATE)), 0.2))
+        rel_t2 = store.move_take(self.folder, "seg_0001", datetime.datetime(2026, 11, 30, 9, 1, 1))
+
+        e_base = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 22,
+            "context_frames": 0,
+            "audio_sample_rate": RATE,
+            "created": t1_id,
+            "video": {"file": "seg_0001.mp4", "frames": 44, "fps": 48, "width": SIZE, "height": SIZE},
+            "timeline": {"box": "a"},
+        }
+        media.write_segment_video(os.path.join(self.folder, "seg_0001.mp4"), base_48, 48, 16)
+        store.save_segment(self.folder, e_base, v_lat, a_lat, torch.full((2, timing.sample_at_frame(22, RATE)), 0.2))
+        manifest = {
+            "version": 1,
+            "name": "seq_comp",
+            "segments": [e_base],
+            "takes": [{"index": 1, "archived": "2026-11-30T09:01:01", "folder": rel_t2}],
+        }
+        store.write_manifest(self.folder, manifest)
+
+        tl_48 = rules.parse(
+            json.dumps(
+                document(
+                    [
+                        box(
+                            "a",
+                            22,
+                            "48fps.",
+                            cut=True,
+                            exact=True,
+                            patches=[
+                                {
+                                    "id": "pt48",
+                                    "kind": "take",
+                                    "in_frame": 4,
+                                    "out_frame": 12,
+                                    "fade_in": 0,
+                                    "fade_out": 0,
+                                    "audio_mode": "keep_original",
+                                    "source_take": t2_id,
+                                }
+                            ],
+                        )
+                    ],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        stack_48 = stacks.ensure_clip_stack(self.folder, tl_48, manifest, 0, crf=16)
+        self.assertEqual(stack_48["video"]["frames"], 44)
+        f48 = media.read_frames(os.path.join(self.folder, stack_48["video"]["file"]), range(44))
+        # Timeline frames [4, 12) map to 48fps frames [8..23] with exact 0-offset alignment!
+        self.assertEqual([label(f48[i]) for i in range(8, 24)], [(2, i) for i in range(8, 24)])
+        self.assertEqual(label(f48[7]), (0, 7))
+        self.assertEqual(label(f48[24]), (0, 24))
+
+        # Materializing _status on a split clip [A, B(source_take=T1)] marks both done and builds full_video.
+        tl_split = rules.parse(
+            json.dumps(
+                document(
+                    [
+                        box("a", 22, "Left.", cut=True, exact=True, trim_out=10),
+                        box("b", 22, "Right.", cut=True, exact=True, trim_in=10, trim_out=22, source_take=t1_id, source_box="a"),
+                    ],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        st = timeline_node._status("seq_comp", self.folder, tl_split, manifest, lambda i, e: True, materialize=True)
+        nodes.wait_full_video(self.folder, 15)
+        st2 = timeline_node._status("seq_comp", self.folder, tl_split, store.load_manifest(self.folder), lambda i, e: True, materialize=True)
+        self.assertIsNotNone(st2.get("full_video"), st2)
+        self.assertEqual(st2["boxes"][0]["status"], "done")
+        self.assertEqual(st2["boxes"][1]["status"], "done")
+
+
+if __name__ == "__main__":
+    unittest.main()

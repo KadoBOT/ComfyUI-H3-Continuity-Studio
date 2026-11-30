@@ -2,8 +2,11 @@
 
 import copy
 import datetime
+import hashlib
 import json
 import os
+import re
+import shutil
 import threading
 import time
 from dataclasses import dataclass
@@ -21,9 +24,32 @@ SegmentType = io.Custom("H3C_SEGMENT")
 # ponytail: serialize local saves/exports; use per-sequence locks if concurrent exports become common.
 SEQUENCE_LOCK = threading.RLock()
 # The Timeline hands H3 Save these record keys for this save only; saved entries never hold them.
-UNSAVED = ("splice", "replace", "soundtrack", "export_error", "layer_ids")
+UNSAVED = (
+    "splice",
+    "replace",
+    "soundtrack",
+    "export_error",
+    "layer_ids",
+    "defer_full_video",
+    "render_patch",
+    "render_seed",
+    "render_flatten",
+    "skip_video_decode",
+    "use_raw_audio_vae",
+    "patch_meta",
+    "stack_stem",
+    "stack_video",
+    "patch_ids",
+)
 # Frames of footage a candidate's previews show on each side of it.
 PREVIEW_FRAMES = 48
+
+
+def patch_stem(patch_id: str) -> str:
+    """The patch's file stem, unique the way bridges.stem and layers.stem are."""
+    if re.fullmatch(r"[a-z0-9]{1,40}", patch_id):
+        return f"patch@{patch_id}"
+    return "patch@_" + hashlib.sha1(patch_id.encode("utf-8")).hexdigest()[:12]
 
 
 def sequences_root():
@@ -64,6 +90,19 @@ class SegmentPlan:
     restack: object = None
     protection_source: dict | None = None
     protection_receipt: object | None = None
+    audio_vae: object = None
+    patch_meta: dict | None = None
+
+    def get(self, key: str, default=None):
+        """Read optional runtime/patch metadata from timeline, patch_meta, or dataclass attributes."""
+        if isinstance(self.timeline, dict) and key in self.timeline:
+            return self.timeline[key]
+        if isinstance(self.patch_meta, dict) and key in self.patch_meta:
+            return self.patch_meta[key]
+        if hasattr(self, key):
+            value = getattr(self, key)
+            return default if value is None else value
+        return default
 
 
 def _plural(count, word):
@@ -289,10 +328,10 @@ class H3C_SaveSegment(io.ComfyNode):
             inputs=[
                 SegmentType.Input("segment"),
                 io.Latent.Input("latent", tooltip="The sampler's output latent."),
-                io.Image.Input("images", optional=True,
+                io.Image.Input("images", optional=True, lazy=True,
                                tooltip="Finished frames of this run, after any upscaling or grading. Needed for "
                                        "the segment and full videos."),
-                io.Audio.Input("audio", optional=True, tooltip="Decoded audio of this run."),
+                io.Audio.Input("audio", optional=True, lazy=True, tooltip="Decoded audio of this run."),
                 io.Float.Input("fps", default=24.0, min=1.0, max=240.0, step=0.001,
                                tooltip="Frame rate of images: 24 unless you interpolate."),
                 io.String.Input("description", optional=True, force_input=True,
@@ -309,7 +348,7 @@ class H3C_SaveSegment(io.ComfyNode):
                                        "what phones decode in hardware for HDR and what Apple players need for HLG; "
                                        "a browser without HEVC support can't play it in the Studio. The full video "
                                        "keeps the codec of its segments."),
-                io.Image.Input("guide_frames", optional=True,
+                io.Image.Input("guide_frames", optional=True, lazy=True,
                                tooltip="The sampler's latent decoded as is (24 fps, before any second pass, upscale "
                                        "or grade). When connected, the next H3 Timeline box is guided from this "
                                        "run's last frame as it is in the latent it carries, not as finished, so a "
@@ -317,6 +356,25 @@ class H3C_SaveSegment(io.ComfyNode):
             ],
             outputs=[io.String.Output(display_name="info")],
         )
+
+    @classmethod
+    def check_lazy_status(cls, segment, latent, fps, write_full_video, crf, images=None, audio=None,
+                          description="", color_space="sRGB", codec="H.264", guide_frames=None):
+        """Request only the lazy inputs required by this run (omitting video decode / workflow audio when flagged)."""
+        from comfy_execution.graph_utils import ExecutionBlocker
+        if isinstance(segment, ExecutionBlocker):
+            return []
+        needed = []
+        skip_video = bool(segment is not None and segment.get("skip_video_decode"))
+        use_raw_audio = bool(segment is not None and segment.get("use_raw_audio_vae"))
+        if not skip_video:
+            if images is None:
+                needed.append("images")
+            if guide_frames is None:
+                needed.append("guide_frames")
+        if not use_raw_audio and audio is None:
+            needed.append("audio")
+        return needed
 
     @classmethod
     def execute(cls, segment, latent, fps, write_full_video, crf, images=None, audio=None, description="", color_space="sRGB",
@@ -348,6 +406,14 @@ class H3C_SaveSegment(io.ComfyNode):
         waveform = sample_rate = None
         if audio is not None:
             waveform, sample_rate = audio["waveform"][0, :2].float().cpu(), int(audio["sample_rate"])
+        if "flatten" in (segment.timeline or {}):
+            return cls.save_flatten(segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate,
+                                    description, notes, color_space, codec)
+        if "patch" in (segment.timeline or {}):
+            with SEQUENCE_LOCK:
+                manifest = store.load_manifest(sequence.folder)
+                return cls.save_patch(sequence.folder, manifest, segment, latent, images, audio, fps, crf=crf,
+                                      description=description, color_space=color_space, codec=codec, notes=notes)
         if "bridge" in (segment.timeline or {}):
             return cls.save_bridge(segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate,
                                    description, notes, color_space, codec)
@@ -440,7 +506,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     f"Sequence: {count} {_plural(count, 'segment')}, {store.sequence_seconds(manifest, spliced):.1f} s.")
             if archived:
                 info += f" Moved {_plural(len(archived), 'segment')} {', '.join(map(str, archived))} to takes/."
-            if (write_full_video and not segment.timeline) or segment.timeline_complete:
+            if ((write_full_video and not segment.timeline) or segment.timeline_complete) and not segment.get("defer_full_video"):
                 joined = (manifest if segment.box_order is None
                           else {**manifest, "segments": store.placed(manifest, len(segment.box_order))})
                 info += " " + ((segment.timeline or {})['export_error'] if (segment.timeline or {}).get('export_error') else
@@ -549,7 +615,248 @@ class H3C_SaveSegment(io.ComfyNode):
                     f"({timing.seconds(played):.2f} s).")
             if earlier is not None:
                 info += " Moved its earlier take to takes/."
-            if segment.timeline_complete:
+            if segment.timeline_complete and not segment.get("defer_full_video"):
+                info += " " + (record['export_error'] if record.get('export_error') else
+                               rebuild_full_video(folder, sequence.name, manifest if segment.box_order is None else
+                                                  {**manifest, "segments": store.placed(manifest, len(segment.box_order))},
+                                                  crf, bridges.spliced(folder, manifest, keys) if keys else [],
+                                                  record.get("soundtrack", ()), managed_owner=sequence_owner(cls),
+                                                  replaced=_replaced(folder, manifest, record), background=True,
+                                                  restack=segment.restack))
+            if notes:
+                info += " " + " ".join(notes)
+        _notify(sequence.name)
+        return io.NodeOutput(info, ui=ui.PreviewText(info))
+
+    @classmethod
+    def save_patch(cls, folder, manifest, segment, latent, images, audio, fps, crf=16,
+                   description="", color_space="sRGB", codec="H.264", notes=None):
+        """Saves a clip patch run under `patch@<id>`, archiving any previous take, recording `base_take` in
+        `manifest['patches']`, and respecting `defer_full_video`."""
+        sequence, record = segment.sequence, (segment.timeline or {})
+        notes = list(notes) if notes is not None else []
+        from .timeline_api.service import authorize_sequence, sequence_owner
+        video, audio_latent = latents.split_h3_latent(latent, "H3 Save Segment")
+        video, audio_latent = video[:1], audio_latent[:1]
+        frames = timing.frames_for_tokens(video.shape[2])
+        waveform = sample_rate = None
+        if audio is not None:
+            if isinstance(audio, dict):
+                waveform, sample_rate = audio["waveform"][0, :2].float().cpu(), int(audio["sample_rate"])
+            elif isinstance(audio, tuple) and len(audio) == 2:
+                waveform, sample_rate = audio[0].float().cpu(), int(audio[1])
+        patch_id = record["patch"]
+        keys = record.get("splice", {})
+        with SEQUENCE_LOCK:
+            authorize_sequence(sequence.name, sequence_owner(cls), "save_segment")
+            now = datetime.datetime.now()
+            os.makedirs(folder, exist_ok=True)
+            if manifest is None:
+                manifest = store.load_manifest(folder)
+            manifest.pop("full_video", None)
+            if segment.box_order is not None:
+                store.align(manifest, segment.box_order)
+            earlier = next((item for item in manifest.get("patches", []) if item.get("patch") == patch_id), None)
+            if earlier is not None:
+                relative = store.move_take(folder, earlier["stem"], now)
+                manifest.setdefault("takes", []).append(
+                    {"patch": patch_id, "archived": now.isoformat(timespec="seconds"), "folder": relative}
+                )
+                manifest["patches"] = [other for other in manifest.get("patches", []) if other is not earlier]
+                if now.isoformat(timespec="seconds") == earlier.get("created"):
+                    now = now + datetime.timedelta(seconds=1)
+
+            base_take = record.get("base_take") or segment.get("base_take")
+            if base_take is None and record.get("box"):
+                base_seg = next(
+                    (e for e in manifest.get("segments", []) if store.box_of(e) == record.get("box")),
+                    None,
+                )
+                if base_seg is not None:
+                    base_take = base_seg.get("created")
+
+            patch_window = record.get("patch_window") or segment.get("patch_window")
+            save_video, save_audio = video, audio_latent
+            entry_context = segment.context_frames
+            entry_origin = 0
+            latent_is_full_clip = False
+            if isinstance(patch_window, dict) and not patch_window.get("is_full_clip", True):
+                out_start_l = int(patch_window.get("output_start_l") or 0)
+                base_ctx = int(patch_window.get("context_frames") or 0)
+                entry_context = max(0, base_ctx - out_start_l)
+                entry_origin = max(0, out_start_l - base_ctx)
+                # Splice edited tokens into base full latent when available and grid-aligned.
+                edit_start_l = patch_window.get("edit_start_l")
+                edit_end_l = patch_window.get("edit_end_l")
+                if (edit_start_l is not None and edit_end_l is not None and out_start_l % timing.GRID_STEP == 0
+                        and base_take):
+                    from . import stacks
+                    base_found = stacks._find_take_by_created(folder, manifest, base_take)
+                    if base_found is not None and store.has_segment_latents(*base_found):
+                        base_v, base_a = store.load_segment_latents(*base_found)
+                        if base_v.shape[3:] == video.shape[3:]:
+                            spliced_v = base_v[:1].clone()
+                            spliced_a = base_a[:1].clone()
+                            t_off = (out_start_l // timing.GRID_STEP) * 5
+                            t0 = (int(edit_start_l) // timing.GRID_STEP) * 5
+                            t1 = (spliced_v.shape[2] if int(edit_end_l) >= timing.frames_for_tokens(spliced_v.shape[2])
+                                  else (int(edit_end_l) // timing.GRID_STEP) * 5)
+                            rel0, rel1 = t0 - t_off, t1 - t_off
+                            if 0 <= rel0 < rel1 <= video.shape[2] and t1 <= spliced_v.shape[2]:
+                                spliced_v[:, :, t0:t1] = video[:, :, rel0:rel1].to(device=spliced_v.device, dtype=spliced_v.dtype)
+                                a_off = timing.ticks_for_frames(out_start_l)
+                                a0 = timing.ticks_for_frames(int(edit_start_l))
+                                a1 = min(spliced_a.shape[-1], timing.ticks_for_frames(int(edit_end_l)))
+                                ra0, ra1 = a0 - a_off, a1 - a_off
+                                if 0 <= ra0 < ra1 <= audio_latent.shape[-1]:
+                                    spliced_a[..., a0:a1] = audio_latent[..., ra0:ra1].to(
+                                        device=spliced_a.device, dtype=spliced_a.dtype
+                                    )
+                                save_video, save_audio = spliced_v, spliced_a
+                                latent_is_full_clip = True
+
+            width, height = latents.pixel_size(video)
+            entry = {
+                "patch": patch_id,
+                "box": record.get("box"),
+                "stem": patch_stem(patch_id),
+                "frames": frames,
+                "context_frames": entry_context,
+                "base_take": base_take,
+                "latent_width": width,
+                "latent_height": height,
+                "video": None,
+                "audio_sample_rate": sample_rate,
+                "description": description or segment.description or "",
+                "created": now.isoformat(timespec="seconds"),
+                "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
+            }
+            if patch_window is not None:
+                entry["patch_window"] = copy.deepcopy(patch_window)
+            if entry_origin:
+                entry["patch_origin_frame"] = entry_origin
+            if latent_is_full_clip:
+                entry["latent_is_full_clip"] = True
+            if "played" in record:
+                entry["played"] = record["played"]
+            if images is not None:
+                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+            store.save_segment(folder, entry, save_video, save_audio, waveform)
+            manifest.setdefault("patches", []).append(entry)
+            store.write_manifest(folder, manifest)
+
+            played = store.played_frames(entry)
+            info = (f"Saved patch {patch_id} of clip {sequence.index} of '{sequence.name}': {played} frames "
+                    f"({timing.seconds(played):.2f} s).")
+            if earlier is not None:
+                info += " Moved its earlier take to takes/."
+            if segment.timeline_complete and not segment.get("defer_full_video"):
+                info += " " + (record['export_error'] if record.get('export_error') else
+                               rebuild_full_video(folder, sequence.name, manifest if segment.box_order is None else
+                                                  {**manifest, "segments": store.placed(manifest, len(segment.box_order))},
+                                                  crf, bridges.spliced(folder, manifest, keys) if keys else [],
+                                                  record.get("soundtrack", ()), managed_owner=sequence_owner(cls),
+                                                  replaced=_replaced(folder, manifest, record), background=True,
+                                                  restack=segment.restack))
+            if notes:
+                info += " " + " ".join(notes)
+        _notify(sequence.name)
+        return io.NodeOutput(info, ui=ui.PreviewText(info))
+
+    @classmethod
+    def save_flatten(cls, segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate,
+                     description, notes, color_space="sRGB", codec="H.264"):
+        """Saves a GPU-flattened clip as a native segment with real H3 video+audio latents, archiving the previous
+        clip take and flattened patch takes to `takes/`."""
+        sequence, record = segment.sequence, (segment.timeline or {})
+        from .timeline_api.service import authorize_sequence, sequence_owner
+        box_id = record.get("flatten") or record.get("box")
+        keys = record.get("splice", {})
+        with SEQUENCE_LOCK:
+            authorize_sequence(sequence.name, sequence_owner(cls), "save_segment")
+            now = datetime.datetime.now()
+            folder = sequence.folder
+            os.makedirs(folder, exist_ok=True)
+            manifest = store.load_manifest(folder)
+            manifest.pop("full_video", None)
+            if segment.box_order is not None:
+                store.align(manifest, segment.box_order)
+            prev_created = next(
+                (e.get("created") for e in manifest.get("segments", []) if store.box_of(e) == box_id), None
+            )
+            archived = store.archive_box(folder, manifest, box_id, now)
+            if prev_created and now.isoformat(timespec="seconds") == prev_created:
+                now = now + datetime.timedelta(seconds=1)
+            patch_ids = set(record.get("patch_ids") or [])
+            if patch_ids and manifest.get("patches"):
+                kept_patches = []
+                for p_entry in manifest["patches"]:
+                    if p_entry.get("patch") in patch_ids:
+                        rel = store.move_take(folder, p_entry["stem"], now)
+                        manifest.setdefault("takes", []).append(
+                            {"patch": p_entry["patch"], "archived": now.isoformat(timespec="seconds"), "folder": rel}
+                        )
+                    else:
+                        kept_patches.append(p_entry)
+                manifest["patches"] = kept_patches
+
+            new_stem = store.free_stem(folder, manifest, sequence.index)
+            stack_stem = record.get("stack_stem")
+            stack_video = record.get("stack_video")
+            if waveform is None and stack_stem:
+                stack_stub = {"stem": stack_stem}
+                if store.has_segment_latents(folder, stack_stub):
+                    waveform = store.load_waveform(folder, stack_stub)
+                    from . import stacks as stacks_mod
+                    saved_stack = stacks_mod.saved(folder, box_id)
+                    if saved_stack is not None:
+                        sample_rate = saved_stack.get("audio_sample_rate")
+
+            width, height = latents.pixel_size(video)
+            entry = {
+                "index": sequence.index,
+                "stem": new_stem,
+                "frames": frames,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": width,
+                "latent_height": height,
+                "video": None,
+                "audio_sample_rate": sample_rate,
+                "description": description or segment.description or "",
+                "created": now.isoformat(timespec="seconds"),
+                "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
+            }
+            if "played" in record and record["played"] is not None:
+                entry["played"] = int(record["played"])
+
+            if images is not None:
+                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+            elif isinstance(stack_video, dict) and stack_video.get("file"):
+                src_mp4 = os.path.join(folder, stack_video["file"])
+                if not os.path.isfile(src_mp4):
+                    raise ValueError(f"H3 Save Segment: flattened stack video {stack_video['file']!r} is missing")
+                dst_file = new_stem + ".mp4"
+                dst_mp4 = os.path.join(folder, dst_file)
+                tmp_mp4 = dst_mp4 + ".tmp.mp4"
+                shutil.copy2(src_mp4, tmp_mp4)
+                os.replace(tmp_mp4, dst_mp4)
+                frame_total = int(stack_video.get("frames") or store.played_frames(entry))
+                last_rgb = media.read_frames(dst_mp4, [max(0, frame_total - 1)])[max(0, frame_total - 1)]
+                store.save_last_frame(folder, entry, torch.from_numpy(last_rgb.astype("float32") / 255.0))
+                entry["video"] = {**stack_video, "file": dst_file}
+
+            store.save_segment(folder, entry, video, audio_latent, waveform)
+            manifest["segments"].append(entry)
+            manifest["segments"].sort(key=lambda e: e["index"])
+            store.write_manifest(folder, manifest)
+
+            played = store.played_frames(entry)
+            info = (f"Flattened clip {sequence.index} of '{sequence.name}' into native segment {new_stem}: "
+                    f"{played} frames ({timing.seconds(played):.2f} s).")
+            if archived:
+                info += f" Moved earlier take to takes/."
+            if segment.timeline_complete and not segment.get("defer_full_video"):
                 info += " " + (record['export_error'] if record.get('export_error') else
                                rebuild_full_video(folder, sequence.name, manifest if segment.box_order is None else
                                                   {**manifest, "segments": store.placed(manifest, len(segment.box_order))},
@@ -697,14 +1004,16 @@ def _not_rebuilt(error):
     return f"Full video not rebuilt: {str(error).removeprefix('H3 Timeline: ').rstrip('.')}."
 
 
-def ordered_parts(manifest, spliced=(), replaced=()):
+def ordered_parts(manifest, spliced=(), replaced=(), *, timeline=None):
     """The full video's parts in order, each (entry, first frame, frames, inserts time): every saved segment, each
     `spliced` bridge before the segment of its box, and each `replaced` candidate at its box's join in place of the
-    frames it covers on both sides."""
+    frames it covers on both sides. When `timeline` is provided, raw (unstacked) segments are sliced to their
+    non-destructive `[trim_in : trim_out]` visible range without double-trimming already-sliced stacks."""
     segments = manifest["segments"]
     by_box = {(entry.get("timeline") or {}).get("box"): entry for entry in segments}
     leading = {entry["box"]: entry for entry in spliced}
     candidates = {entry["box"]: entry for entry in replaced}
+    box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)} if timeline is not None else {}
     cuts = {}
     for candidate in replaced:
         after = by_box.get(candidate["box"])
@@ -723,15 +1032,27 @@ def ordered_parts(manifest, spliced=(), replaced=()):
         if box_id in candidates:
             parts.append((candidates[box_id], 0, store.played_frames(candidates[box_id]), False))
         start, end = cuts.get(entry["index"], (0, 0))
-        count = store.played_frames(entry) - start - end
+        total_played = store.played_frames(entry)
+        trim_in = 0
+        trim_end = total_played
+        if timeline is not None and "stack" not in entry and box_id in box_indices:
+            b_idx = box_indices[box_id]
+            ti_list = getattr(timeline, "trim_in", None) or []
+            to_list = getattr(timeline, "trim_out", None) or []
+            if b_idx < len(ti_list) and ti_list[b_idx]:
+                trim_in = int(ti_list[b_idx])
+            if b_idx < len(to_list) and to_list[b_idx] is not None:
+                trim_end = min(total_played, int(to_list[b_idx]))
+        first = trim_in + start
+        count = (trim_end - trim_in) - start - end
         if count < 1:
             raise ValueError(f"H3 Timeline: replacements leave no frame of segment {entry['index']}")
-        parts.append((entry, start, count, False))
+        parts.append((entry, first, count, False))
     return parts
 
 
 def audio_parts(manifest, ordered):
-    """Delivered box ownership of every assembled frame, including replacement regions."""
+    """Delivered box ownership of every assembled frame, including replacement regions and trimmed stacks."""
     segments = manifest['segments']
     result = []
     for entry, first, count, inserted in ordered:
@@ -744,7 +1065,8 @@ def audio_parts(manifest, ordered):
                 original = [dict(box=before['timeline']['box'],first=store.played_frames(before)-record['left'],frames=record['left']),
                             dict(box=after['timeline']['box'],first=0,frames=record['right'])]
             else:
-                original = [dict(box=record.get('box'),first=0,frames=store.played_frames(entry))]
+                base_offset = int(entry.get('trim_in') or 0) if 'stack' in entry else 0
+                original = [dict(box=record.get('box'),first=base_offset,frames=store.played_frames(entry))]
             cursor = 0
             for span in original:
                 left,right=max(first,cursor),min(first+count,cursor+span['frames'])

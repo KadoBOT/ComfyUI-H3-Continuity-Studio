@@ -24,6 +24,7 @@ from . import (
 
 STATUS_ROUTE = "/h3c/timeline/status"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
+FLATTEN_ROUTE = "/h3c/timeline/flatten"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
 DELETE_TAKES_ROUTE = "/h3c/timeline/takes/delete"
@@ -64,6 +65,14 @@ async def timeline_regeneration(request):
     if body is None:
         return web.json_response({"ok": False, "error": "H3 Timeline: regeneration requires a JSON object"}, status=400)
     return web.json_response(await asyncio.to_thread(regeneration.request, body))
+
+
+async def timeline_flatten(request):
+    from . import flatten
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "H3 Timeline: flatten requires a JSON object"}, status=400)
+    return web.json_response(await asyncio.to_thread(flatten.request, body))
 
 
 async def _takes_request(request, action):
@@ -570,6 +579,7 @@ def register():
     story_writer.WRITER_JOBS.updated = lambda job: instance.send_sync("h3c-story", {"job": job.id}, getattr(job, "client", None) or None)
     routes.post(STATUS_ROUTE)(timeline_status)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
+    routes.post(FLATTEN_ROUTE)(timeline_flatten)
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)
     routes.post(DELETE_TAKES_ROUTE)(timeline_delete_takes)

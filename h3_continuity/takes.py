@@ -80,13 +80,17 @@ def saved_takes(folder):
 
 
 def _target(entry):
-    """("box", id), ("bridge", id) or ("layer", id): what saved `entry` was rendered for; (None, None) when it doesn't
-    say."""
+    """("box", id), ("bridge", id), ("layer", id) or ("patch", id): what saved `entry` was rendered for;
+    (None, None) when it doesn't say."""
     record = (entry or {}).get("timeline") or {}
     if "bridge" in record:
         return "bridge", record["bridge"]
     if "layer" in record:
         return "layer", record["layer"]
+    if "patch" in record:
+        return "patch", record["patch"]
+    if "patch" in (entry or {}):
+        return "patch", entry["patch"]
     if "index" in (entry or {}) and "box" in record:
         return "box", record["box"]
     return None, None
@@ -152,6 +156,8 @@ class _Sequence:
             return "its files are missing"
         if kind == "layer":
             return layer_fit(self, box_id, take)
+        if kind == "patch":
+            return patch_fit(self, box_id, take)
         index = next((number for number, item in enumerate(self.parsed.boxes) if item.id == box_id), None)
         if index is None:
             return "its box isn't in the Timeline"
@@ -258,6 +264,29 @@ def layer_fit(sequence, layer_id, take):
     why = layers.reason(directory, sequence.parsed, index, {**found[1], "seed": seed}, entry, sequence.known,
                         sequence.context)
     return why[:1].lower() + why[1:].removesuffix(".")
+
+
+def patch_fit(sequence, patch_id, take):
+    """Why `take` can't be used for patch `patch_id` as the Timeline is now, or ''."""
+    from . import patches as patch_rules
+    entry, directory = take["entry"], os.path.join(sequence.folder, take["folder"])
+    if not _files(directory, entry):
+        return "its files are missing"
+    found_box_idx, found_patch = None, None
+    for idx, box_patches in enumerate(getattr(sequence.parsed, "patches", []) or []):
+        for item in box_patches:
+            if item.get("id") == patch_id:
+                found_box_idx, found_patch = idx, item
+                break
+        if found_patch is not None:
+            break
+    if found_patch is None:
+        return "its patch isn't in the Timeline"
+    base_entry = sequence.entries.get(found_box_idx + 1)
+    active_base = base_entry.get("created") if base_entry else None
+    if patch_rules.is_stale_ai_patch(found_patch, entry, active_base):
+        return "its clip take changed"
+    return ""
 
 
 def warnings(sequence, index):
@@ -519,6 +548,8 @@ def _chosen(sequence, body):
     if scope == "take":
         return [take for take in sequence.saved if take["folder"] == body.get("take")]
     if scope == "other":
+        if body.get("patch"):
+            return sequence.takes_of("patch", body.get("patch"))
         return sequence.takes_of("bridge" if body.get("bridge") is True else "box", body.get("box"))
     if scope == "unusable":
         return [take for take in sequence.saved if sequence.why(take)]
@@ -528,8 +559,8 @@ def _chosen(sequence, body):
 def delete(body):
     """{"ok": True, "count", "bytes", "protected_by_checkpoints"} for the takes `body["scope"]` names (see `_chosen`),
     removed only with `"apply": true`. Any take whose immutable `entry["created"]` ID is referenced by a saved
-    checkpoint in `h3c_projects/` is skipped. Every folder must sit directly in takes/ before any is removed, and the
-    manifest keeps the entries of folders that couldn't be removed."""
+    checkpoint, active split/freeze/comp in `h3c_projects/`, or the posted timeline is skipped. Every folder must sit
+    directly in takes/ before any is removed, and the manifest keeps the entries of folders that couldn't be removed."""
     with continuity.SEQUENCE_LOCK:
         try:
             from . import project_store
@@ -539,7 +570,15 @@ def delete(body):
             if busy(sequence.folder):
                 return {"ok": False, "error": BUSY}
             chosen = _chosen(sequence, body)
-            protected = project_store.referenced_takes(sequence.name)
+            protected = set(project_store.referenced_takes(sequence.name))
+            raw_tl = body.get("timeline")
+            if isinstance(raw_tl, str) and raw_tl.strip():
+                try:
+                    project_store._collect_timeline_source_takes(json.loads(raw_tl), protected)
+                except ValueError:
+                    pass
+            elif isinstance(raw_tl, dict):
+                project_store._collect_timeline_source_takes(raw_tl, protected)
             protected_count = 0
             if protected:
                 eligible = []
@@ -552,12 +591,18 @@ def delete(body):
                 chosen = eligible
             if body.get("apply") is True and chosen:
                 _remove(sequence, chosen)
-            return {
+            result = {
                 "ok": True,
                 "count": len(chosen),
                 "bytes": sum(take["bytes"] for take in chosen),
                 "protected_by_checkpoints": protected_count,
             }
+            if protected_count:
+                result["protected_note"] = (
+                    f"Kept {protected_count} take{'s' if protected_count != 1 else ''} referenced by "
+                    "split clips, active comps, or checkpoints."
+                )
+            return result
         except ERRORS as error:
             return {"ok": False, "error": str(error)}
 

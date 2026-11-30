@@ -93,7 +93,7 @@ def video_clock(parsed, ordered):
     starts, position = {}, 0
     for index, box in enumerate(parsed.boxes):
         starts[box.id] = position
-        position += rules.played_frames(parsed, index)
+        position += rules.visible_frames(parsed, index)
     clock, video = [], 0
     for entry, first, count, inserted in ordered:
         if "box" not in entry:  # a saved segment names its box in its record; bridges and candidates at the top
@@ -174,6 +174,14 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         # A box with a saved take keeps it in the Timeline and the full video even when it is outdated; Render only
         # renders the boxes that have none.
         kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
+        for i in range(count):
+            if i in done or i in kept:
+                continue
+            if stacks._box_source_take(parsed, i) is not None or stacks._box_freeze(parsed, i) is not None:
+                resolved = stacks._resolve_base_entry(folder, parsed, manifest, i)
+                if (resolved is not None and resolved[1].get("video")
+                        and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
+                    done.add(i)
         next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept), None)
         known = known or {}
         keys = bridges.splice(parsed, known)
@@ -181,18 +189,21 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         found_replacements, replaced, unchecked = replacement_states(folder, parsed, manifest, done, known)
 
         def thumb(entry):
+            if not entry:
+                return None
             filename = entry["stem"] + "_last.png"
             if not os.path.exists(os.path.join(folder, filename)):
                 return None
             return _view(name, filename, entry.get("created", ""))
 
-        # A stacked clip plays its stack; one is built only by a materializing status, from the takes there are.
+        # A stacked or clip-edited clip plays its stack; one is built only by a materializing status.
         view, restack, waiting = manifest, None, []
-        if parsed.layers:
+        has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
+        if parsed.layers or has_edits:
             restack = stacks.restacker(parsed, count, partial=True)
             view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
                                               make=materialize)
-        complete = bool(count) and len(placed) == count and next_index is None
+        complete = bool(count) and len(done | kept) == count and next_index is None
         track_mode=parsed.tracks is not None
         current = complete and not waiting and not track_mode
         joined = {**view, "segments": store.placed(view, count)}
@@ -711,9 +722,25 @@ class H3C_Timeline(io.ComfyNode):
                 audio_vae=None, images=None, audios=None, negative=None, story=None, videos=None, video_audios=None, still_recipe=None, audio_context_frames=0, still_image=None, project_id="", text_generator=None) -> io.NodeOutput:
         from .timeline_api.service import authorize_sequence, sequence_owner
         owner_job = authorize_sequence(name, sequence_owner(cls), "conditioning")
+        parsed = rules.parse(timeline)
+        raw_timeline = json.loads(timeline or "{}")
+        render_flatten = raw_timeline.get("render_flatten")
+        defer_full_video = bool(raw_timeline.get("defer_full_video", False))
+        if render_flatten is not None:
+            if vae is None:
+                raise ValueError("H3 Timeline: GPU flatten requires an H3 VAE")
+            reference_replacements.refmods(parsed)
+            folder = store.sequence_dir(continuity.sequences_root(), name)
+            name = os.path.basename(folder)
+            manifest = saved_manifest(folder, parsed)
+            index = next((i for i, b in enumerate(parsed.boxes) if b.id == render_flatten), None)
+            if index is None:
+                raise ValueError(f"H3 Timeline: render_flatten box {render_flatten!r} is not in this timeline")
+            return cls.flatten(index, parsed, name, folder, manifest, width, height, int(context_frames), carry_audio,
+                               ref_image_size, audio_context_frames, clip, vae, audio_vae, negative,
+                               defer_full_video=defer_full_video)
         if clip is None or vae is None:
             raise ValueError("H3 Timeline video generation requires an H3 CLIP and VAE")
-        parsed = rules.parse(timeline)
         reference_replacements.refmods(parsed)
         if not parsed.boxes:
             raise ValueError("H3 Timeline: the timeline has no boxes; draw one in the editor")
@@ -988,12 +1015,15 @@ class H3C_Timeline(io.ComfyNode):
         from . import protection
         segment.protection_source = protection.source_info(parsed, next_index, by_index, is_done, guides, ending)
         segment.box_order = [item.id for item in parsed.boxes]
-        segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None else None
+        has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
+        segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or has_edits else None
         segment.description = box.prompt
         segment.timeline = {"box": box.box.id, "layout": box.layout, "mode": box.slots.mode,
                             "settings": box.settings, "media": hashes[next_index].of(box.slots),
                             "references": hashes[next_index].of(box.slots, keyframes=False),
                             "guide_chain": rules.guide_chain(parsed, next_index, context), "seed": box.box.seed}
+        if defer_full_video:
+            segment.timeline["defer_full_video"] = True
         if box.generated > box.frames + box.carried:
             segment.timeline["played"] = box.frames
         if rules.text_chain(parsed, next_index, context):
@@ -1101,7 +1131,8 @@ class H3C_Timeline(io.ComfyNode):
             latent, next_video, next_audio, frozen, carry_audio, segment.context_frames)
         segment.preserve_following = True
         segment.box_order = [item.id for item in parsed.boxes]
-        segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None else None
+        has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
+        segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or has_edits else None
         segment.description = plan.prompt
         segment.timeline = {"bridge": state.bridge["before"], "layout": plan.layout, "settings": plan.settings,
                             "from": bridges.link(folder, before), "to": bridges.link(folder, after),
@@ -1151,6 +1182,151 @@ class H3C_Timeline(io.ComfyNode):
         status = _status(name, folder, parsed, manifest, is_done, known=known)
         return io.NodeOutput(positive, negative, latent, segment, bridge["seed"], plan.prompt, info,
                              ui={"h3c_timeline": [status]})
+
+    @classmethod
+    def flatten(cls, index, parsed, name, folder, manifest, width, height, context, carry_audio, ref_image_size,
+                audio_context_frames, clip, vae, audio_vae, negative, *, defer_full_video=False):
+        """GPU Flatten (Tier 2): encode clip `index`'s composited `stack@<clip_id>.mp4` + waveform through Video VAE
+        and Audio VAE into real H3 latents with all-zero noise_mask and lazy video/audio skip flags."""
+        import copy
+        from fractions import Fraction
+        import av
+        import numpy as np
+        import torch
+        import comfy.nested_tensor
+        from . import color as color_mod, flatten as flatten_mod, media as media_mod
+
+        box = parsed.boxes[index]
+        plan = flatten_mod.build_gpu_flatten_plan(folder, parsed, manifest, index)
+        stack_entry = stacks.ensure_clip_stack(folder, parsed, manifest, index, crf=FULL_VIDEO_CRF)
+        if stack_entry is None or not stack_entry.get("video"):
+            raise ValueError(f"H3 Timeline: clip {index + 1} has no composited video to flatten")
+
+        video_path = os.path.join(folder, stack_entry["video"]["file"])
+        _, _, _, _, src_rate, src_space = media_mod._signature(video_path)
+        visible = plan["visible_frames"]
+        grid_frames = plan["grid_frames"]
+        src_count = media_mod._source_frames(video_path, 0, None)
+        picks, _ = media_mod._picks(0, src_count, src_rate, Fraction(timing.FPS), Fraction(0))
+        if not picks:
+            raise ValueError(f"H3 Timeline: {os.path.basename(video_path)} has no frames to flatten")
+        picks = (picks + picks[-1:] * visible)[:visible]
+
+        decoded = []
+        position, last_rgb = 0, None
+        with av.open(video_path) as container:
+            for number, frame in enumerate(container.decode(video=0)):
+                if position >= len(picks):
+                    break
+                if number < picks[position]:
+                    continue
+                last_rgb = media_mod._frame_to_rgb(frame, src_space, "sRGB", width, height, color_mod)
+                while position < len(picks) and picks[position] == number:
+                    decoded.append(last_rgb)
+                    position += 1
+        while position < len(picks) and last_rgb is not None:
+            decoded.append(last_rgb)
+            position += 1
+        frames_t = torch.from_numpy(np.stack(decoded, axis=0)).float()
+        padded = media_mod.fit_frame_count(frames_t, grid_frames)
+        video_latent = vae.encode(padded)
+        if video_latent.ndim == 4:
+            video_latent = video_latent.unsqueeze(0)
+        video_latent = video_latent[:1]
+        expected_tokens = timing.tokens_for_frames(grid_frames)
+        if video_latent.ndim != 5 or video_latent.shape[1] != 24 or video_latent.shape[2] != expected_tokens:
+            raise ValueError(
+                f"H3 Timeline: VAE encoded flattened clip as {tuple(video_latent.shape)}, "
+                f"expected (1, 24, {expected_tokens}, H/16, W/16)"
+            )
+
+        expected_ticks = timing.ticks_for_frames(grid_frames)
+        stack_sr = stack_entry.get("audio_sample_rate")
+        stack_wave = store.load_waveform(folder, stack_entry) if stack_sr else None
+        if stack_wave is not None and stack_sr:
+            if plan["needs_audio_vae"]:
+                if audio_vae is None:
+                    raise ValueError("H3 Timeline: connect audio_vae to GPU-flatten composited audio")
+                vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
+                wave = stack_wave.float().cpu()
+                if int(stack_sr) != vae_sr:
+                    import comfy.audio
+                    wave = comfy.audio.resample(wave, int(stack_sr), vae_sr)
+                wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
+                want_samples = timing.sample_at_frame(grid_frames, vae_sr)
+                if wave.shape[1] < want_samples:
+                    wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
+                elif wave.shape[1] > want_samples:
+                    wave = wave[:, :want_samples]
+                audio_latent = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
+                if audio_latent.shape[-1] < expected_ticks:
+                    audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))
+                elif audio_latent.shape[-1] > expected_ticks:
+                    audio_latent = audio_latent[..., :expected_ticks]
+            else:
+                base_pair = stacks._resolve_base_entry(folder, parsed, manifest, index)
+                if base_pair is not None and store.has_segment_latents(*base_pair):
+                    _, base_audio = store.load_segment_latents(*base_pair)
+                    base_ctx = int(base_pair[1].get("context_frames") or 0)
+                    t0 = timing.ticks_for_frames(base_ctx)
+                    audio_latent = base_audio[:1, ..., t0:t0 + expected_ticks].clone()
+                    if audio_latent.shape[-1] < expected_ticks:
+                        audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))
+                else:
+                    audio_latent = torch.zeros((1, 32, 2, expected_ticks), dtype=video_latent.dtype, device=video_latent.device)
+        else:
+            audio_latent = torch.zeros((1, 32, 2, expected_ticks), dtype=video_latent.dtype, device=video_latent.device)
+
+        video_mask = torch.zeros((1, 1) + tuple(video_latent.shape[2:]), device=video_latent.device)
+        audio_mask = torch.zeros((1, 1) + tuple(audio_latent.shape[2:]), device=audio_latent.device)
+        latent = {
+            "samples": comfy.nested_tensor.NestedTensor((video_latent, audio_latent)),
+            "noise_mask": comfy.nested_tensor.NestedTensor((video_mask, audio_mask)),
+        }
+
+        sequence = continuity.SequenceRef(name, folder, index + 1, None, None, None)
+        segment = continuity.SegmentPlan(
+            sequence=sequence,
+            context_frames=0,
+            carried_ticks=audio_latent.shape[-1],
+            frames=grid_frames,
+            latent_size=tuple(video_latent.shape[3:]),
+            carried_video=video_latent,
+            carried_audio=audio_latent,
+            description=box.prompt,
+            preserve_following=True,
+            box_order=[b.id for b in parsed.boxes],
+            restack=stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None else None,
+            timeline={
+                "flatten": box.id,
+                "render_flatten": box.id,
+                "box": box.id,
+                "seed": box.seed,
+                "played": visible,
+                "stack_stem": stack_entry["stem"],
+                "stack_video": copy.deepcopy(stack_entry["video"]),
+                "patch_ids": [p["id"] for p in stacks._box_patches(parsed, index)],
+                "skip_video_decode": True,
+                "use_raw_audio_vae": True,
+                "defer_full_video": defer_full_video,
+                "flattened": True,
+            },
+        )
+        known = bridges.settings(width, height, context, carry_audio, audio_context_frames=audio_context_frames)
+        by_index = {entry["index"]: entry for entry in manifest["segments"]}
+        taken = {i for i in range(len(parsed.boxes))
+                 if i + 1 in by_index and store.has_segment_latents(folder, by_index[i + 1])}
+        segment.timeline_complete = (
+            all(i == index or i in taken for i in range(len(parsed.boxes)))
+            and layers_taken(folder, parsed, manifest)
+        )
+        if parsed.bridges:
+            segment.timeline["splice"] = bridges.splice(parsed, known)
+        attach_soundtrack(segment.timeline, parsed, manifest)
+        positive = negative if negative is not None else []
+        neg_out = negative if negative is not None else []
+        info = f"GPU Flatten clip {index + 1} ({box.id}): {visible} visible frames encoded to {grid_frames}-frame H3 latents."
+        return io.NodeOutput(positive, neg_out, latent, segment, box.seed, box.prompt, info)
 
     @classmethod
     def finish(cls, name, folder, parsed, manifest, is_done, known=None):

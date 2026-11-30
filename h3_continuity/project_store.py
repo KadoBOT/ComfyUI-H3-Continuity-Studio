@@ -123,7 +123,7 @@ def _normalize_title(title, default: str = "Untitled project") -> str:
 
 
 def _manifest_entries(manifest: dict) -> list[tuple[str, str, dict]]:
-    """Yield (kind, active_key, entry) across active segments, bridges, and layers."""
+    """Yield (kind, active_key, entry) across active segments, bridges, layers, and patches."""
     found = []
     for entry in manifest.get("segments", []):
         if not isinstance(entry, dict):
@@ -146,6 +146,12 @@ def _manifest_entries(manifest: dict) -> list[tuple[str, str, dict]]:
         layer_id = entry.get("layer") or (entry.get("timeline") or {}).get("layer")
         if layer_id:
             found.append(("layer", f"layer:{layer_id}", entry))
+    for entry in manifest.get("patches", []):
+        if not isinstance(entry, dict):
+            continue
+        patch_id = entry.get("patch") or (entry.get("timeline") or {}).get("patch")
+        if patch_id:
+            found.append(("patch", f"patch:{patch_id}", entry))
     return found
 
 
@@ -154,6 +160,8 @@ def _key_kind(key: str) -> tuple[str, str]:
         return "bridge", key[len("bridge:"):]
     if key.startswith("layer:"):
         return "layer", key[len("layer:"):]
+    if key.startswith("patch:"):
+        return "patch", key[len("patch:"):]
     if key.startswith("segment:"):
         return "segment", key[len("segment:"):]
     return "box", key
@@ -177,6 +185,8 @@ def _archive_record(kind: str, entry: dict, relative: str, now: datetime.datetim
         return {"bridge": entry.get("box") or (entry.get("timeline") or {}).get("bridge"), "archived": ts, "folder": relative}
     if kind == "layer":
         return {"layer": entry.get("layer") or (entry.get("timeline") or {}).get("layer"), "archived": ts, "folder": relative}
+    if kind == "patch":
+        return {"patch": entry.get("patch") or (entry.get("timeline") or {}).get("patch"), "archived": ts, "folder": relative}
     return {"index": entry.get("index"), "archived": ts, "folder": relative}
 
 
@@ -629,13 +639,15 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
 
                 # 2c. Rebuild manifest sections from kept + restored entries.
                 combined = {**kept_entries, **restored_entries}
-                new_segments, new_bridges, new_layers = [], [], []
+                new_segments, new_bridges, new_layers, new_patches = [], [], [], []
                 for key in wanted:
                     kind, entry = combined[key]
                     if kind == "bridge":
                         new_bridges.append(entry)
                     elif kind == "layer":
                         new_layers.append(entry)
+                    elif kind == "patch":
+                        new_patches.append(entry)
                     else:
                         new_segments.append(entry)
                 new_segments.sort(key=lambda e: e.get("index", 0))
@@ -644,6 +656,8 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
                     new_manifest["bridges"] = new_bridges
                 if new_layers or "layers" in new_manifest:
                     new_manifest["layers"] = new_layers
+                if new_patches or "patches" in new_manifest:
+                    new_manifest["patches"] = new_patches
                 new_manifest["takes"] = new_takes
 
                 boxes = (cp.get("timeline") or {}).get("boxes")
@@ -705,8 +719,38 @@ def delete_checkpoint(project_id, checkpoint_id) -> dict:
         return {"ok": True, "id": cid}
 
 
+def _collect_timeline_source_takes(timeline, out: set[str]) -> None:
+    """Collect immutable `created` IDs referenced via box.source_take, box.freeze.source_take, and patch.source_take."""
+    if not isinstance(timeline, dict):
+        return
+    boxes = timeline.get("boxes")
+    if not isinstance(boxes, list):
+        return
+    for box in boxes:
+        if not isinstance(box, dict):
+            continue
+        source_take = box.get("source_take")
+        if isinstance(source_take, str) and source_take.strip():
+            out.add(source_take.strip())
+        freeze = box.get("freeze")
+        if isinstance(freeze, dict):
+            f_take = freeze.get("source_take")
+            if isinstance(f_take, str) and f_take.strip():
+                out.add(f_take.strip())
+        box_patches = box.get("patches")
+        if isinstance(box_patches, list):
+            for patch in box_patches:
+                if not isinstance(patch, dict):
+                    continue
+                p_take = patch.get("source_take")
+                if isinstance(p_take, str) and p_take.strip():
+                    out.add(p_take.strip())
+
+
 def referenced_takes(sequence) -> set[str]:
-    """Return immutable entry['created'] IDs referenced by any saved checkpoint for `sequence`."""
+    """Return immutable entry['created'] IDs referenced by any project's current.json or saved checkpoints for
+    `sequence` (active checkpoint takes including patches, plus box.source_take, box.freeze.source_take, and
+    patch.source_take)."""
     if not isinstance(sequence, str) or not sequence.strip():
         return set()
     try:
@@ -722,6 +766,15 @@ def referenced_takes(sequence) -> set[str]:
         for entry in os.scandir(root):
             if not entry.is_dir() or entry.name.startswith(("_", ".")):
                 continue
+            cur_path = os.path.join(entry.path, _CURRENT_FILE)
+            try:
+                cur_data = read_json(cur_path)
+            except (OSError, ValueError):
+                cur_data = None
+            if isinstance(cur_data, dict):
+                cur_seq = cur_data.get("sequence")
+                if isinstance(cur_seq, str) and os.path.normcase(cur_seq) == target:
+                    _collect_timeline_source_takes(cur_data.get("timeline"), protected)
             for cp_path in _checkpoint_files(entry.path):
                 try:
                     data = read_json(cp_path)
@@ -737,6 +790,7 @@ def referenced_takes(sequence) -> set[str]:
                     for created_id in active.values():
                         if isinstance(created_id, str) and created_id:
                             protected.add(created_id)
+                _collect_timeline_source_takes(data.get("timeline"), protected)
         return protected
 
 
