@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ UNSAVED = (
     "render_patch",
     "render_seed",
     "render_flatten",
+    "flatten",
     "skip_video_decode",
     "use_raw_audio_vae",
     "patch_meta",
@@ -41,8 +43,39 @@ UNSAVED = (
     "stack_video",
     "patch_ids",
 )
+# Sentinel distinguishing an omitted/unconnected optional lazy socket from a connected unevaluated one (None).
+_UNCONNECTED = object()
 # Frames of footage a candidate's previews show on each side of it.
 PREVIEW_FRAMES = 48
+
+
+def unique_created(folder: str, manifest: dict | None, now: datetime.datetime | None = None) -> tuple[datetime.datetime, str]:
+    """Return `(now, created_iso)` strictly distinct from all existing active and archived take `created` IDs."""
+    from . import takes
+    now = now or datetime.datetime.now()
+    existing = set()
+    if isinstance(manifest, dict):
+        for section in ("segments", "bridges", "layers", "patches"):
+            for item in manifest.get(section) or []:
+                if isinstance(item, dict) and isinstance(item.get("created"), str) and item["created"]:
+                    existing.add(item["created"])
+    if folder and os.path.isdir(folder):
+        for item in takes.saved_takes(folder):
+            entry = item.get("entry") if isinstance(item, dict) else None
+            if isinstance(entry, dict) and isinstance(entry.get("created"), str) and entry["created"]:
+                existing.add(entry["created"])
+    created = now.isoformat(timespec="seconds")
+    while created in existing:
+        now = now + datetime.timedelta(seconds=1)
+        created = now.isoformat(timespec="seconds")
+    return now, created
+
+
+def _frame_to_token(frame_l: int) -> int:
+    """Convert an H3 grid-aligned saved-run frame index (`17q` or `17q + 5`) to its exact video token index."""
+    if frame_l % timing.GRID_STEP == 0:
+        return (frame_l // timing.GRID_STEP) * 5
+    return timing.tokens_for_frames(frame_l)
 
 
 def patch_stem(patch_id: str) -> str:
@@ -358,9 +391,13 @@ class H3C_SaveSegment(io.ComfyNode):
         )
 
     @classmethod
-    def check_lazy_status(cls, segment, latent, fps, write_full_video, crf, images=None, audio=None,
-                          description="", color_space="sRGB", codec="H.264", guide_frames=None):
-        """Request only the lazy inputs required by this run (omitting video decode / workflow audio when flagged)."""
+    def check_lazy_status(cls, segment, latent, fps, write_full_video, crf, images=_UNCONNECTED, audio=_UNCONNECTED,
+                          description="", color_space="sRGB", codec="H.264", guide_frames=_UNCONNECTED):
+        """Request only connected, unevaluated lazy inputs required by this run.
+
+        ComfyUI passes `None` for connected-but-unevaluated lazy inputs and omits unconnected optional inputs.
+        Using `_UNCONNECTED` as the default ensures unconnected optional sockets (e.g., `guide_frames` in standard
+        workflows) are never requested."""
         from comfy_execution.graph_utils import ExecutionBlocker
         if isinstance(segment, ExecutionBlocker):
             return []
@@ -559,7 +596,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     f"({timing.seconds(played):.2f} s).")
             if earlier is not None:
                 info += " Moved its earlier take to takes/."
-            if segment.timeline_complete:
+            if segment.timeline_complete and not segment.get("defer_full_video"):
                 info += " " + (record['export_error'] if record.get('export_error') else
                                rebuild_full_video(folder, sequence.name, manifest if segment.box_order is None else
                                                   {**manifest, "segments": store.placed(manifest, len(segment.box_order))},
@@ -649,10 +686,10 @@ class H3C_SaveSegment(io.ComfyNode):
         keys = record.get("splice", {})
         with SEQUENCE_LOCK:
             authorize_sequence(sequence.name, sequence_owner(cls), "save_segment")
-            now = datetime.datetime.now()
             os.makedirs(folder, exist_ok=True)
             if manifest is None:
                 manifest = store.load_manifest(folder)
+            now, created = unique_created(folder, manifest)
             manifest.pop("full_video", None)
             if segment.box_order is not None:
                 store.align(manifest, segment.box_order)
@@ -660,11 +697,9 @@ class H3C_SaveSegment(io.ComfyNode):
             if earlier is not None:
                 relative = store.move_take(folder, earlier["stem"], now)
                 manifest.setdefault("takes", []).append(
-                    {"patch": patch_id, "archived": now.isoformat(timespec="seconds"), "folder": relative}
+                    {"patch": patch_id, "archived": created, "folder": relative}
                 )
                 manifest["patches"] = [other for other in manifest.get("patches", []) if other is not earlier]
-                if now.isoformat(timespec="seconds") == earlier.get("created"):
-                    now = now + datetime.timedelta(seconds=1)
 
             base_take = record.get("base_take") or segment.get("base_take")
             if base_take is None and record.get("box"):
@@ -697,10 +732,11 @@ class H3C_SaveSegment(io.ComfyNode):
                         if base_v.shape[3:] == video.shape[3:]:
                             spliced_v = base_v[:1].clone()
                             spliced_a = base_a[:1].clone()
-                            t_off = (out_start_l // timing.GRID_STEP) * 5
-                            t0 = (int(edit_start_l) // timing.GRID_STEP) * 5
-                            t1 = (spliced_v.shape[2] if int(edit_end_l) >= timing.frames_for_tokens(spliced_v.shape[2])
-                                  else (int(edit_end_l) // timing.GRID_STEP) * 5)
+                            t_off = _frame_to_token(out_start_l)
+                            t0 = _frame_to_token(int(edit_start_l))
+                            total_base_frames = timing.frames_for_tokens(spliced_v.shape[2])
+                            t1 = (spliced_v.shape[2] if int(edit_end_l) >= total_base_frames
+                                  else _frame_to_token(int(edit_end_l)))
                             rel0, rel1 = t0 - t_off, t1 - t_off
                             if 0 <= rel0 < rel1 <= video.shape[2] and t1 <= spliced_v.shape[2]:
                                 spliced_v[:, :, t0:t1] = video[:, :, rel0:rel1].to(device=spliced_v.device, dtype=spliced_v.dtype)
@@ -728,7 +764,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 "video": None,
                 "audio_sample_rate": sample_rate,
                 "description": description or segment.description or "",
-                "created": now.isoformat(timespec="seconds"),
+                "created": created,
                 "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
             }
             if patch_window is not None:
@@ -774,82 +810,105 @@ class H3C_SaveSegment(io.ComfyNode):
         keys = record.get("splice", {})
         with SEQUENCE_LOCK:
             authorize_sequence(sequence.name, sequence_owner(cls), "save_segment")
-            now = datetime.datetime.now()
             folder = sequence.folder
             os.makedirs(folder, exist_ok=True)
             manifest = store.load_manifest(folder)
+            now, created = unique_created(folder, manifest)
             manifest.pop("full_video", None)
             if segment.box_order is not None:
                 store.align(manifest, segment.box_order)
-            prev_created = next(
-                (e.get("created") for e in manifest.get("segments", []) if store.box_of(e) == box_id), None
-            )
-            archived = store.archive_box(folder, manifest, box_id, now)
-            if prev_created and now.isoformat(timespec="seconds") == prev_created:
-                now = now + datetime.timedelta(seconds=1)
-            patch_ids = set(record.get("patch_ids") or [])
-            if patch_ids and manifest.get("patches"):
-                kept_patches = []
-                for p_entry in manifest["patches"]:
-                    if p_entry.get("patch") in patch_ids:
-                        rel = store.move_take(folder, p_entry["stem"], now)
-                        manifest.setdefault("takes", []).append(
-                            {"patch": p_entry["patch"], "archived": now.isoformat(timespec="seconds"), "folder": rel}
-                        )
-                    else:
-                        kept_patches.append(p_entry)
-                manifest["patches"] = kept_patches
 
-            new_stem = store.free_stem(folder, manifest, sequence.index)
+            # Stage waveform and video copy BEFORE archiving box_id/patches so returning base_entry never moves
+            # source files out from under us or leaves manifest desynced on error.
             stack_stem = record.get("stack_stem")
             stack_video = record.get("stack_video")
             if waveform is None and stack_stem:
                 stack_stub = {"stem": stack_stem}
                 if store.has_segment_latents(folder, stack_stub):
-                    waveform = store.load_waveform(folder, stack_stub)
-                    from . import stacks as stacks_mod
-                    saved_stack = stacks_mod.saved(folder, box_id)
-                    if saved_stack is not None:
-                        sample_rate = saved_stack.get("audio_sample_rate")
+                    from . import takes
+                    raw_wave = store.load_waveform(folder, stack_stub)
+                    stack_meta = takes.read_entry(os.path.join(folder, stack_stem + ".safetensors")) or {}
+                    sample_rate = stack_meta.get("audio_sample_rate")
+                    if raw_wave is not None and sample_rate:
+                        if not stack_meta.get("stack") and int(stack_meta.get("context_frames") or 0) > 0:
+                            s_ctx = int(stack_meta["context_frames"])
+                            vis = int(record.get("played") or store.played_frames(stack_meta))
+                            p0 = timing.sample_at_frame(s_ctx, int(sample_rate))
+                            want = timing.sample_at_frame(vis, int(sample_rate))
+                            raw_wave = raw_wave[:, p0:p0 + want]
+                            if raw_wave.shape[1] < want:
+                                raw_wave = torch.nn.functional.pad(raw_wave, (0, want - raw_wave.shape[1]))
+                        waveform = raw_wave
 
-            width, height = latents.pixel_size(video)
-            entry = {
-                "index": sequence.index,
-                "stem": new_stem,
-                "frames": frames,
-                "context_frames": 0,
-                "carried_audio": False,
-                "latent_width": width,
-                "latent_height": height,
-                "video": None,
-                "audio_sample_rate": sample_rate,
-                "description": description or segment.description or "",
-                "created": now.isoformat(timespec="seconds"),
-                "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
-            }
-            if "played" in record and record["played"] is not None:
-                entry["played"] = int(record["played"])
-
-            if images is not None:
-                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
-            elif isinstance(stack_video, dict) and stack_video.get("file"):
+            staged_mp4 = None
+            staged_last_rgb = None
+            if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
                 src_mp4 = os.path.join(folder, stack_video["file"])
                 if not os.path.isfile(src_mp4):
                     raise ValueError(f"H3 Save Segment: flattened stack video {stack_video['file']!r} is missing")
-                dst_file = new_stem + ".mp4"
-                dst_mp4 = os.path.join(folder, dst_file)
-                tmp_mp4 = dst_mp4 + ".tmp.mp4"
-                shutil.copy2(src_mp4, tmp_mp4)
-                os.replace(tmp_mp4, dst_mp4)
-                frame_total = int(stack_video.get("frames") or store.played_frames(entry))
-                last_rgb = media.read_frames(dst_mp4, [max(0, frame_total - 1)])[max(0, frame_total - 1)]
-                store.save_last_frame(folder, entry, torch.from_numpy(last_rgb.astype("float32") / 255.0))
-                entry["video"] = {**stack_video, "file": dst_file}
+                fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
+                os.close(fd)
+                try:
+                    shutil.copy2(src_mp4, staged_mp4)
+                    frame_total = int(stack_video.get("frames") or record.get("played") or frames)
+                    last_idx = max(0, frame_total - 1)
+                    staged_last_rgb = media.read_frames(staged_mp4, [last_idx])[last_idx]
+                except BaseException:
+                    if os.path.exists(staged_mp4):
+                        os.remove(staged_mp4)
+                    raise
 
-            store.save_segment(folder, entry, video, audio_latent, waveform)
-            manifest["segments"].append(entry)
-            manifest["segments"].sort(key=lambda e: e["index"])
-            store.write_manifest(folder, manifest)
+            try:
+                archived = store.archive_box(folder, manifest, box_id, now)
+                patch_ids = set(record.get("patch_ids") or [])
+                if patch_ids and manifest.get("patches"):
+                    kept_patches = []
+                    for p_entry in manifest["patches"]:
+                        if p_entry.get("patch") in patch_ids:
+                            rel = store.move_take(folder, p_entry["stem"], now)
+                            manifest.setdefault("takes", []).append(
+                                {"patch": p_entry["patch"], "archived": created, "folder": rel}
+                            )
+                        else:
+                            kept_patches.append(p_entry)
+                    manifest["patches"] = kept_patches
+
+                new_stem = store.free_stem(folder, manifest, sequence.index)
+                width, height = latents.pixel_size(video)
+                entry = {
+                    "index": sequence.index,
+                    "stem": new_stem,
+                    "frames": frames,
+                    "context_frames": 0,
+                    "carried_audio": False,
+                    "latent_width": width,
+                    "latent_height": height,
+                    "video": None,
+                    "audio_sample_rate": sample_rate,
+                    "description": description or segment.description or "",
+                    "created": created,
+                    "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
+                }
+                if "played" in record and record["played"] is not None:
+                    entry["played"] = int(record["played"])
+
+                if images is not None:
+                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+                elif staged_mp4 is not None:
+                    dst_file = new_stem + ".mp4"
+                    dst_mp4 = os.path.join(folder, dst_file)
+                    os.replace(staged_mp4, dst_mp4)
+                    staged_mp4 = None
+                    store.save_last_frame(folder, entry, torch.from_numpy(staged_last_rgb.astype("float32") / 255.0))
+                    entry["video"] = {**stack_video, "file": dst_file}
+
+                store.save_segment(folder, entry, video, audio_latent, waveform)
+                manifest["segments"].append(entry)
+                manifest["segments"].sort(key=lambda e: e["index"])
+                store.write_manifest(folder, manifest)
+            finally:
+                if staged_mp4 and os.path.exists(staged_mp4):
+                    os.remove(staged_mp4)
 
             played = store.played_frames(entry)
             info = (f"Flattened clip {sequence.index} of '{sequence.name}' into native segment {new_stem}: "

@@ -9,6 +9,7 @@ import datetime
 import math
 import os
 import shutil
+import tempfile
 
 import torch
 
@@ -229,78 +230,84 @@ def flatten_instant_cpu(folder: str, timeline, manifest: dict, index: int, *, cr
 
     cleared_patch_ids = [p["id"] for p in stacks._box_patches(timeline, index)]
     with nodes.SEQUENCE_LOCK:
-        now = datetime.datetime.now()
-        created = now.isoformat(timespec="seconds")
-        if created == base_entry.get("created"):
-            now = now + datetime.timedelta(seconds=1)
-            created = now.isoformat(timespec="seconds")
-
         live_manifest = store.load_manifest(folder) if os.path.isfile(os.path.join(folder, store.MANIFEST)) else manifest
-        store.align(live_manifest, [b.id for b in timeline.boxes])
-        store.archive_box(folder, live_manifest, box.id, now)
-        if cleared_patch_ids and live_manifest.get("patches"):
-            cleared_set = set(cleared_patch_ids)
-            kept_patches = []
-            for p_entry in live_manifest["patches"]:
-                if p_entry.get("patch") in cleared_set:
-                    rel = store.move_take(folder, p_entry["stem"], now)
-                    live_manifest.setdefault("takes", []).append(
-                        {"patch": p_entry["patch"], "archived": created, "folder": rel}
-                    )
-                else:
-                    kept_patches.append(p_entry)
-            live_manifest["patches"] = kept_patches
+        now, created = nodes.unique_created(folder, live_manifest)
 
-        new_stem = store.free_stem(folder, live_manifest, index + 1)
+        # Stage the copied .mp4 and extract its last frame BEFORE archiving box.id/patches, so when
+        # ensure_clip_stack returns base_entry (e.g., bypassed/unedited clip) archive_box never moves src_mp4 first.
         src_mp4 = os.path.join(stack_dir, stack_entry["video"]["file"])
-        dst_file = new_stem + ".mp4"
-        dst_mp4 = os.path.join(folder, dst_file)
-        tmp_mp4 = dst_mp4 + ".tmp.mp4"
-        shutil.copy2(src_mp4, tmp_mp4)
-        os.replace(tmp_mp4, dst_mp4)
+        if not os.path.isfile(src_mp4):
+            raise ValueError(f"H3 Timeline: clip {index + 1}'s video {stack_entry['video']['file']!r} is missing")
+        fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
+        os.close(fd)
+        try:
+            shutil.copy2(src_mp4, staged_mp4)
+            video_frames = int(stack_entry["video"].get("frames") or out_played)
+            last_idx = max(0, video_frames - 1)
+            last_rgb = media.read_frames(staged_mp4, [last_idx])[last_idx]
 
-        video_frames = int(stack_entry["video"].get("frames") or out_played)
-        last_idx = max(0, video_frames - 1)
-        last_rgb = media.read_frames(dst_mp4, [last_idx])[last_idx]
+            store.align(live_manifest, [b.id for b in timeline.boxes])
+            store.archive_box(folder, live_manifest, box.id, now)
+            if cleared_patch_ids and live_manifest.get("patches"):
+                cleared_set = set(cleared_patch_ids)
+                kept_patches = []
+                for p_entry in live_manifest["patches"]:
+                    if p_entry.get("patch") in cleared_set:
+                        rel = store.move_take(folder, p_entry["stem"], now)
+                        live_manifest.setdefault("takes", []).append(
+                            {"patch": p_entry["patch"], "archived": created, "folder": rel}
+                        )
+                    else:
+                        kept_patches.append(p_entry)
+                live_manifest["patches"] = kept_patches
 
-        width, height = latents.pixel_size(out_video)
-        base_tl = {k: v for k, v in (base_entry.get("timeline") or {}).items() if k not in nodes.UNSAVED}
-        entry = {
-            "index": index + 1,
-            "stem": new_stem,
-            "frames": out_frames,
-            "context_frames": out_ctx,
-            "carried_audio": bool(out_ctx > 0 and base_entry.get("carried_audio")),
-            "latent_width": width,
-            "latent_height": height,
-            "video": {
-                "file": dst_file,
-                "fps": stack_entry["video"].get("fps") or FPS,
-                "width": stack_entry["video"].get("width") or width,
-                "height": stack_entry["video"].get("height") or height,
-                "frames": video_frames,
-                "color_space": stack_entry["video"].get("color_space") or "sRGB",
-                "codec": stack_entry["video"].get("codec") or "H.264",
-            },
-            "audio_sample_rate": out_sr,
-            "description": base_entry.get("description") or box.prompt or "",
-            "created": created,
-            "timeline": {**base_tl, "box": box.id, "seed": box.seed, "flattened": True},
-        }
-        if out_ctx > 0 and base_entry.get("carried_from"):
-            entry["carried_from"] = base_entry["carried_from"]
-        if out_frames > out_ctx + out_played:
-            entry["played"] = out_played
+            new_stem = store.free_stem(folder, live_manifest, index + 1)
+            dst_file = new_stem + ".mp4"
+            dst_mp4 = os.path.join(folder, dst_file)
+            os.replace(staged_mp4, dst_mp4)
+            staged_mp4 = None
 
-        store.save_last_frame(folder, entry, torch.from_numpy(last_rgb.astype("float32") / 255.0))
-        store.save_segment(folder, entry, out_video, out_audio, out_wave)
-        live_manifest.pop("full_video", None)
-        live_manifest["segments"].append(entry)
-        live_manifest["segments"].sort(key=lambda e: e["index"])
-        store.write_manifest(folder, live_manifest)
-        if live_manifest is not manifest:
-            manifest.clear()
-            manifest.update(live_manifest)
+            width, height = latents.pixel_size(out_video)
+            base_tl = {k: v for k, v in (base_entry.get("timeline") or {}).items() if k not in nodes.UNSAVED}
+            entry = {
+                "index": index + 1,
+                "stem": new_stem,
+                "frames": out_frames,
+                "context_frames": out_ctx,
+                "carried_audio": bool(out_ctx > 0 and base_entry.get("carried_audio")),
+                "latent_width": width,
+                "latent_height": height,
+                "video": {
+                    "file": dst_file,
+                    "fps": stack_entry["video"].get("fps") or FPS,
+                    "width": stack_entry["video"].get("width") or width,
+                    "height": stack_entry["video"].get("height") or height,
+                    "frames": video_frames,
+                    "color_space": stack_entry["video"].get("color_space") or "sRGB",
+                    "codec": stack_entry["video"].get("codec") or "H.264",
+                },
+                "audio_sample_rate": out_sr,
+                "description": base_entry.get("description") or box.prompt or "",
+                "created": created,
+                "timeline": {**base_tl, "box": box.id, "seed": box.seed, "flattened": True},
+            }
+            if out_ctx > 0 and base_entry.get("carried_from"):
+                entry["carried_from"] = base_entry["carried_from"]
+            if out_frames > out_ctx + out_played:
+                entry["played"] = out_played
+
+            store.save_last_frame(folder, entry, torch.from_numpy(last_rgb.astype("float32") / 255.0))
+            store.save_segment(folder, entry, out_video, out_audio, out_wave)
+            live_manifest.pop("full_video", None)
+            live_manifest["segments"].append(entry)
+            live_manifest["segments"].sort(key=lambda e: e["index"])
+            store.write_manifest(folder, live_manifest)
+            if live_manifest is not manifest:
+                manifest.clear()
+                manifest.update(live_manifest)
+        finally:
+            if staged_mp4 and os.path.exists(staged_mp4):
+                os.remove(staged_mp4)
 
     # Clear non-destructive edits on the parsed timeline object so callers observe the flattened state.
     if index < len(getattr(timeline, "patches", [])):

@@ -268,7 +268,7 @@ def layer_fit(sequence, layer_id, take):
 
 def patch_fit(sequence, patch_id, take):
     """Why `take` can't be used for patch `patch_id` as the Timeline is now, or ''."""
-    from . import patches as patch_rules
+    from . import patches as patch_rules, stacks
     entry, directory = take["entry"], os.path.join(sequence.folder, take["folder"])
     if not _files(directory, entry):
         return "its files are missing"
@@ -282,8 +282,12 @@ def patch_fit(sequence, patch_id, take):
             break
     if found_patch is None:
         return "its patch isn't in the Timeline"
-    base_entry = sequence.entries.get(found_box_idx + 1)
-    active_base = base_entry.get("created") if base_entry else None
+    resolved = stacks._resolve_base_entry(sequence.folder, sequence.parsed, sequence.manifest, found_box_idx)
+    if resolved is not None:
+        active_base = resolved[1].get("created")
+    else:
+        st_list = getattr(sequence.parsed, "source_take", None) or []
+        active_base = st_list[found_box_idx] if found_box_idx < len(st_list) else None
     if patch_rules.is_stale_ai_patch(found_patch, entry, active_base):
         return "its clip take changed"
     return ""

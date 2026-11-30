@@ -220,25 +220,31 @@ def _used(clip_id, switch):
     return list(dict.fromkeys([clip_id, *(cut["to"] for cut in switch["cuts"]), *sound]))
 
 
-def _file_stamp(directory: str, entry: dict | None, *, require_latents: bool = True):
-    if entry is None or not entry.get("video"):
+def _file_stamp(directory: str, entry: dict | None, *, require_latents: bool = True, require_video: bool = True):
+    if entry is None:
         return None
-    path = os.path.join(directory, entry["video"]["file"])
-    if not os.path.isfile(path):
+    video = entry.get("video")
+    video_stamp = None
+    if isinstance(video, dict) and video.get("file"):
+        path = os.path.join(directory, video["file"])
+        if not os.path.isfile(path):
+            return None
+        stat = os.stat(path)
+        video_stamp = [stat.st_size, stat.st_mtime_ns, video.get("fps")]
+    elif require_video:
         return None
     has_latents = store.has_segment_latents(directory, entry)
     if require_latents and not has_latents:
         return None
-    stat = os.stat(path)
     lat_stamp = store.latent_stamp(directory, entry) if has_latents else None
+    if video_stamp is None and lat_stamp is None:
+        return None
     return [
         entry["stem"],
         entry.get("created"),
-        stat.st_size,
-        stat.st_mtime_ns,
+        video_stamp,
         lat_stamp,
         entry.get("context_frames", 0),
-        entry["video"].get("fps"),
     ]
 
 
@@ -283,7 +289,16 @@ def sources(
         for patch, p_dir, p_entry in active_patches:
             p_stamp = None
             if p_entry is not None:
-                p_stamp = _file_stamp(p_dir or folder, p_entry, require_latents=False)
+                is_audio_only = (
+                    patch.get("kind") == "audio_patch"
+                    or normalize_audio_mode(patch.get("audio_mode")) == "ai_audio_only"
+                )
+                p_stamp = _file_stamp(
+                    p_dir or folder,
+                    p_entry,
+                    require_latents=False,
+                    require_video=not is_audio_only,
+                )
             patch_stamps.append(
                 {
                     "id": patch.get("id"),
@@ -384,7 +399,7 @@ def _needs_compositing(timeline, index, has_layers, active_patches):
 
 
 def _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make):
-    """Return `(stack_or_none, used_layers_switch)` for clip `index`, reusing a current stack when valid."""
+    """Return the current/built stack entry for clip `index`, or None when no compositing applies."""
     clip_id = timeline.boxes[index].id
     has_layers = clip_id in timeline.layers
     found, missing, switch = {}, [], None
@@ -486,6 +501,9 @@ def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=Tr
                 segments.append(entry)
                 continue
             base_dir, main_entry = resolved
+            if not main_entry.get("video") or not os.path.isfile(os.path.join(base_dir, main_entry["video"]["file"])):
+                segments.append(entry)
+                continue
         else:
             if not entry.get("video"):
                 segments.append(entry)
@@ -733,7 +751,7 @@ def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(
     return sound
 
 
-def _packet_copy_video_with_audio(source_path: str, output_path: str, sound) -> dict:
+def _packet_copy_video_with_audio(source_path: str, output_path: str, sound, *, max_frames: int | None = None) -> dict:
     """Zero-reencode PyAV video packet copy from `source_path` to `output_path` with optional muxed `sound`."""
     codec, _, width, height, rate, space = media._signature(source_path)
     temporary = output_path + ".tmp.mp4"
@@ -749,6 +767,8 @@ def _packet_copy_video_with_audio(source_path: str, output_path: str, sound) -> 
             for packet in src_container.demux(src_stream):
                 if packet.pts is None or packet.size == 0:
                     continue
+                if max_frames is not None and frames >= max_frames:
+                    break
                 if origin is None:
                     origin = packet.pts
                 if origin != 0:
@@ -855,7 +875,9 @@ def build(
     if fast is not None and untrimmed:
         _, patch_dir, patch_entry = fast
         patch_path = os.path.join(patch_dir or folder, patch_entry["video"]["file"])
-        video_meta = _packet_copy_video_with_audio(patch_path, path, sound)
+        patch_fps = patch_entry["video"].get("fps") or FPS
+        max_packets = media.window_at_fps(0, visible, patch_fps)[1]
+        video_meta = _packet_copy_video_with_audio(patch_path, path, sound, max_frames=max_packets)
         out_entry = {
             "stack": clip_id,
             "stem": name,
