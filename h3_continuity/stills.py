@@ -11,6 +11,7 @@ from pathlib import Path
 from collections import OrderedDict
 from threading import Lock
 
+import av
 import folder_paths
 import torch
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -225,7 +226,75 @@ def resolve_pin(body, pin):
             'conditioning': 'pixels' if pixels else 'original_latent'}
 
 
+def _active_clip_entry(folder, parsed, index):
+    """Resolve `(entry_dir, entry)` for box `index`: pinned `source_take` (manifest or takes/) or native segment."""
+    _contained(folder, store.MANIFEST)
+    manifest = store.load_manifest(folder)
+    source_take = parsed.source_take[index] if index < len(getattr(parsed, 'source_take', ())) else None
+    if source_take:
+        for section in ('segments', 'patches', 'layers'):
+            for entry in manifest.get(section) or []:
+                if isinstance(entry, dict) and entry.get('created') == source_take:
+                    return folder, entry
+        take_root = _contained(folder, 'takes')
+        if os.path.isdir(take_root):
+            for saved in takes.saved_takes(folder):
+                entry = saved.get('entry') if isinstance(saved, dict) else None
+                if isinstance(entry, dict) and entry.get('created') == source_take:
+                    directory = _contained(folder, saved['folder'])
+                    return directory, entry
+        raise ValueError(f'H3 clip take {source_take!r} is missing')
+    clip_id = parsed.boxes[index].id
+    segments = manifest.get('segments') or []
+    matches = [e for e in segments if isinstance(e, dict) and store.box_of(e) == clip_id]
+    if matches:
+        return folder, max(matches, key=lambda e: str(e.get('created') or ''))
+    fallback = next(
+        (e for e in segments if isinstance(e, dict) and e.get('index') == index + 1 and store.box_of(e) in (None, clip_id)),
+        None,
+    )
+    if fallback is not None:
+        return folder, fallback
+    raise ValueError(f'H3 clip {clip_id!r} has no rendered take yet')
+
+
+def extract_clip_frame(body: dict) -> dict:
+    """Extract clip-local 24fps frame `k` from a clip's active take via PyAV and import it into output/h3_previews."""
+    try:
+        parsed, folder, _ = _sequence(body)
+        index = next((i for i, box in enumerate(parsed.boxes) if box.id == body.get('box')), None)
+        if index is None:
+            raise ValueError('H3 still target box is missing')
+        frame = body.get('frame')
+        if type(frame) is not int:
+            raise ValueError('H3 patch frame must be an integer')
+        played = rules.played_frames(parsed, index)
+        if not 0 <= frame < played:
+            raise ValueError(f'H3 patch frame {frame} is outside [0, {played})')
+        with continuity.SEQUENCE_LOCK:
+            directory, entry = _active_clip_entry(folder, parsed, index)
+            path = _file(directory, entry, pixels=True)
+            fps = (entry.get('video') or {}).get('fps')
+            video_frame = media.window_at_fps(frame, 1, fps)[0]
+            rgb = media.read_frames(path, [video_frame])[video_frame]
+        height, width = int(rgb.shape[0]), int(rgb.shape[1])
+        buffer = io.BytesIO()
+        Image.fromarray(rgb, mode='RGB').save(buffer, format='PNG')
+        file = import_image(buffer.getvalue())
+        return {'ok': True, 'file': file, 'frame': frame, 'width': width, 'height': height}
+    except (ValueError, OSError, TypeError, KeyError, AttributeError, av.error.FFmpegError) as error:
+        return {'ok': False, 'error': str(error)}
+
+
 def _target_frame(parsed, index, target, context):
+    if isinstance(target, dict) and target.get('kind') == 'patch_frame':
+        raw_frame = target.get('frame')
+        if type(raw_frame) is not int:
+            raise ValueError('H3 still patch_frame target needs an integer frame')
+        played = rules.played_frames(parsed, index)
+        if not 0 <= raw_frame < played:
+            raise ValueError(f'H3 still patch_frame target frame {raw_frame} is outside [0, {played})')
+        return raw_frame
     probe = copy.deepcopy(parsed)
     probe.boxes[index].previews = [{'target': target, 'frame': 0}]
     resolved = rules.resolved_previews(probe, index, context)
@@ -320,6 +389,8 @@ def prepare(body):
         recipe = body['recipe']
         if recipe.get('version') == 2 and recipe.get('adapter') == 'pixels':
             return _prepare_pixels(body, parsed, index, frame, name, reference_text, entities)
+        if isinstance(body.get('target'), dict) and body['target'].get('kind') == 'patch_frame':
+            raise ValueError('Fix Still Frame requires a pixel image generator (such as MiniMax H3 Image Still or a connected still_image workflow).')
         graph = copy.deepcopy(body['workflow']['api'])
         bindings = recipe['bindings']
         output, condition = recipe['output'], bindings['conditioning']['node']
@@ -708,7 +779,7 @@ def _frame_reference_scope(body, parsed, index, frame, context):
     shots, style = _shots(prompt)
     target = body.get('target') or {'kind': 'first'}
     number = target.get('shot', 1)
-    if len(shots) > 1 and target['kind'] == 'last':
+    if len(shots) > 1 and target['kind'] in ('last', 'patch_frame'):
         played, carried = rules.box_length(parsed, index, context)
         frames = rules._shot_frames(prompt, carried, played - (0 if carried else 1))
         number = max((n for n in frames if frames[n] <= frame), key=lambda n: (frames[n], n), default=1)
@@ -748,8 +819,25 @@ def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entit
             ref['roles'].append('identity')
     recipe = _recipe_references(body, selection['prompt'])
     refs += recipe
+    target = body.get('target')
+    is_patch_frame = isinstance(target, dict) and target.get('kind') == 'patch_frame'
+    if is_patch_frame:
+        source_file = target.get('source_file')
+        if not isinstance(source_file, dict):
+            raise ValueError('H3 still patch_frame target needs a source_file')
+        pinned = pin_image(source_file)
+        refs.insert(0, {'slot': 'patch_source', 'kind': 'image', 'roles': ['current action state'],
+                        'title': 'Original video frame', **pinned})
+        size_bindings = ((body.get('recipe') or {}).get('bindings') or {}).get('size') or {}
+        if body.get('size') is None and all(size_bindings.get(d) for d in ('width', 'height')):
+            with Image.open(reference_replacements.file_path(source_file, 'image')) as picture:
+                raw_w, raw_h = ImageOps.exif_transpose(picture).size
+            body = dict(body, size={
+                'width': max(256, min(8192, round(raw_w / 32) * 32)),
+                'height': max(256, min(8192, round(raw_h / 32) * 32)),
+            })
     from . import scene_maps
-    layout = scene_maps.still_layout(parsed, index, body.get('target'))
+    layout = None if is_patch_frame else scene_maps.still_layout(parsed, index, target)
     if layout is not None:
         slot = f'still{1 + max((int(ref["slot"][5:]) for ref in recipe), default=0)}'
         refs.append({'slot': slot, 'kind': 'image', 'roles': ['blocking map: ' + slot], 'title': 'Scene map',

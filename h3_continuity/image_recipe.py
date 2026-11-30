@@ -215,7 +215,8 @@ def prepare(recipe, workflow, request, references):
         if qwen:
             label = '<image{index}>'
     if scene:
-        environment = next((ref for role in ('scene_layout', 'location', 'scene anchor', 'current action state') for ref in unique if role in _roles(ref)), None)
+        environment = next((ref for ref in unique if ref.get('slot') == 'patch_source'), None) or next(
+            (ref for role in ('scene_layout', 'location', 'scene anchor', 'current action state') for ref in unique if role in _roles(ref)), None)
         priority = {'scene_layout': 0, 'location': 1, 'identity': 2, 'additional identity': 2, 'appearance': 3, 'prop': 4,
                     'scene anchor': 5, 'current action state': 6}
         unique.sort(key=lambda ref: (ref is not environment, min((priority.get(role, 7) for role in _roles(ref)), default=7)))
@@ -237,7 +238,8 @@ def prepare(recipe, workflow, request, references):
                   for dimension in ('width','height')]
     # MiniMax H3 Image edits <Picture 1> and keeps its canvas, so a multi-view location sheet there becomes a grid.
     sheet = []
-    if minimax and clip_request and environment and environment.get('file') and 'pin' not in environment \
+    if minimax and clip_request and environment and environment.get('slot') != 'patch_source' \
+            and environment.get('file') and 'pin' not in environment \
             and _roles(environment) & {'location', 'scene_layout'}:
         from . import reference_panels, reference_replacements
         try:

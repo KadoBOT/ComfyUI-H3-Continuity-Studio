@@ -112,6 +112,14 @@ async def audio_info(request):
         return web.json_response({"error": str(error)}, status=400)
 
 
+async def patch_extract_frame(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "H3 Timeline: frame extraction requires a JSON object"}, status=400)
+    result = await asyncio.to_thread(stills.extract_clip_frame, body)
+    return web.json_response(result, status=200 if result["ok"] else 400)
+
+
 async def still_import(request):
     try:
         if request.content_type != "multipart/form-data":
@@ -695,6 +703,7 @@ def register():
     routes.post('/h3c/reference-assets/catalog')(reference_catalog)
     routes.post('/h3c/reference-assets/prepare')(reference_prepare)
     routes.post('/h3c/reference-assets/result')(reference_result)
+    routes.post("/h3c/patches/extract-frame")(patch_extract_frame)
     routes.post("/h3c/stills/import")(still_import)
     routes.post("/h3c/stills/pin")(still_pin)
     routes.post("/h3c/stills/sources")(still_sources)
