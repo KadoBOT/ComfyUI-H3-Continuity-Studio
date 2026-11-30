@@ -97,6 +97,10 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
                         prev_start_tok = (start_l // timing.GRID_STEP) * 5
                     else:
                         skip_raw_overlap = True
+                elif carried_from and prev_created and carried_from == prev_created:
+                    # Same base take; only non-destructive edits (trim_out/patch) changed the tail.
+                    # Defer to _status()'s reversible soft `tail_changed` seam warning instead of hard staleness.
+                    return None
             if skip_raw_overlap:
                 return None
             if prev_start_tok >= 0 and prev_start_tok + ctx_tok <= prev_tok and curr_tok >= ctx_tok:

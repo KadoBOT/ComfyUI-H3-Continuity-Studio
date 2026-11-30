@@ -196,13 +196,6 @@ def _identity(entry):
                                            'latent_width', 'latent_height', 'timeline')}
 
 
-def _resolve_source_dir(segment, source):
-    folder = segment.sequence.folder
-    if store.has_segment_latents(folder, source):
-        return folder
-    return (segment.protection_source or {}).get('source_dir') or folder
-
-
 def _current_source(segment, descriptor=None):
     info = segment.protection_source or {}
     if info.get('status') != 'ready':
@@ -227,12 +220,11 @@ def _current_source(segment, descriptor=None):
         raise ValueError(f'{WHO}: source latent is unavailable: {error}') from None
     if descriptor is not None and stamp != descriptor['source_stamp']:
         raise ValueError(f'{WHO}: source latent changed; prepare the Timeline again.')
-    return current, stamp
+    return current, stamp, src_dir
 
 
 def load_anchors(segment):
-    source, stamp = _current_source(segment)
-    folder = _resolve_source_dir(segment, source)
+    source, stamp, folder = _current_source(segment)
     delivered = source.get('context_frames', 0) + store.played_frames(source)
     cap_slot = 5 * ((delivered - 1) // 17)
     front = store.load_video_window(folder, source, 0, 1)
@@ -259,8 +251,7 @@ def load_anchor_clip(segment, descriptor=None):
     opening-frame composition sweeps (such as camera orbits from dark furniture onto sunlit walls)
     do not skew downstream shots; cuts and post-cut continuations use the full played anchor.
     """
-    source, _ = _current_source(segment, descriptor)
-    folder = _resolve_source_dir(segment, source)
+    source, _, folder = _current_source(segment, descriptor)
     src_ctx = source.get('context_frames', 0)
     anc_start = timing.tokens_for_frames(src_ctx) if src_ctx else 0
     delivered = src_ctx + store.played_frames(source)
@@ -887,7 +878,9 @@ class H3C_ContinuityProtection(io.ComfyNode):
             strength=strength, mode=mode)
         prepared[RECEIPT_KEY] = owned.protection_receipt
         mode_note = 'cut memory' if descriptor.get('mode') == 'cut_memory' else 'continuation'
-        source_label = descriptor.get('source_index', descriptor.get('source_box', 'anchor'))
+        source_label = descriptor.get('source_index')
+        if source_label is None:
+            source_label = descriptor.get('source_box') or 'anchor'
         message = (f'{WHO}: prepared ({mode_note}, anchor box {source_label}, '
                    f'mode {mode}, strength {float(strength):.2f}); sampler-level stabilization active. '
                    f'Disk sampling cache bypassed.')

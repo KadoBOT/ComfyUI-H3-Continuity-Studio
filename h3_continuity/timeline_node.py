@@ -371,7 +371,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             prev_idx = rules.previous_index(parsed, index)
             if prev_idx is None:
                 continue
-            prev_entry = placed.get(prev_idx + 1)
+            has_pinned = (
+                stacks._box_source_take(parsed, prev_idx) is not None
+                or stacks._box_freeze(parsed, prev_idx) is not None
+            )
+            prev_entry = None if has_pinned else placed.get(prev_idx + 1)
             prev_pair = (folder, prev_entry) if prev_entry is not None else stacks._resolve_base_entry(folder, parsed, manifest, prev_idx)
             if prev_pair is None:
                 continue
@@ -384,7 +388,12 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 folder, parsed, prev_idx, prev_entry, manifest, carried_c, carried_audio=carried_audio_flag
             )
             recorded_tail = (entry.get("timeline") or {}).get("carried_tail")
-            expected_tail = recorded_tail if recorded_tail is not None else _default_tail_digest(prev_base, carried_c)
+            prev_has_layers = bool(parsed.boxes[prev_idx].id in parsed.layers and parsed.layers[parsed.boxes[prev_idx].id])
+            expected_tail = (
+                recorded_tail
+                if recorded_tail is not None
+                else _default_tail_digest(prev_base, carried_c, has_layers=prev_has_layers)
+            )
             if current_tail is not None and expected_tail is not None and current_tail != expected_tail:
                 seam_warns.setdefault(index, []).append({
                     "kind": "tail_changed",
@@ -590,7 +599,7 @@ def _slice_audio_ticks(audio_latent, start_l, frames):
     return audio_latent[:1, ..., tick:tick + ticks]
 
 
-def _default_tail_digest(base_entry, context):
+def _default_tail_digest(base_entry, context, *, has_layers=False):
     """Digest representing an unedited clip's closing `context` frames at its full played end."""
     if not isinstance(base_entry, dict):
         return None
@@ -599,14 +608,22 @@ def _default_tail_digest(base_entry, context):
         "end": store.played_frames(base_entry),
         "context": int(context),
         "freeze": None,
-        "layers": False,
+        "layers": bool(has_layers),
         "patches": [],
     })
 
 
 def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context, *, carried_audio=True):
     """Fingerprint of clip `prev_index`'s effective closing `context` frames (trim_out, freeze, layers, active patches)."""
-    base_pair = (folder, prev_entry) if prev_entry is not None else stacks._resolve_base_entry(folder, parsed, manifest, prev_index)
+    has_pinned = (
+        stacks._box_source_take(parsed, prev_index) is not None
+        or stacks._box_freeze(parsed, prev_index) is not None
+    )
+    base_pair = (
+        stacks._resolve_base_entry(folder, parsed, manifest, prev_index)
+        if (has_pinned or prev_entry is None)
+        else (folder, prev_entry)
+    )
     if base_pair is None:
         return None
     _, base_entry = base_pair
@@ -660,7 +677,11 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
     from . import color as color_mod, media as media_mod
 
     manifest = store.load_manifest(folder)
-    if previous_entry is not None and store.has_segment_latents(folder, previous_entry):
+    has_pinned = (
+        stacks._box_source_take(parsed, previous_index) is not None
+        or stacks._box_freeze(parsed, previous_index) is not None
+    )
+    if not has_pinned and previous_entry is not None and store.has_segment_latents(folder, previous_entry):
         base_dir, base_entry = folder, previous_entry
     else:
         resolved = stacks._resolve_base_entry(folder, parsed, manifest, previous_index)
@@ -1163,7 +1184,7 @@ class H3C_Timeline(io.ComfyNode):
         scheduled_next = (owner_job and parsed.render_box is not None and parsed.render_box < len(parsed.boxes)
                           and any(attempt["unit_id"] == "box:" + parsed.boxes[parsed.render_box].id
                                   and attempt["state"] == "pending" for attempt in owner_job["attempts"]))
-        if parsed.render_box is not None and (receipt is not None or not scheduled_next):
+        if render_patch is None and parsed.render_box is not None and (receipt is not None or not scheduled_next):
             known = dict(width=width, height=height, context_frames=context, carry_audio=carry_audio,
                          ref_image_size=ref_image_size, audio_context_frames=audio_context_frames)
             box_id = parsed.boxes[parsed.render_box - 1].id
@@ -1175,7 +1196,7 @@ class H3C_Timeline(io.ComfyNode):
                     raise ValueError(f"H3 Timeline: {check['reason']} Regenerate this clip in the Studio and "
                                      "confirm rebuilding the affected clips.")
                 recovery = dict(timeline=json.loads(timeline), settings=known, box=box_id, receipt=receipt)
-        elif parsed.render_box is None and receipt is not None:
+        elif render_patch is None and parsed.render_box is None and receipt is not None:
             raise ValueError("H3 Timeline: continuity recovery requires a selected clip")
         with continuity.SEQUENCE_LOCK:
             records = manifest.get('reference_audio', {})
@@ -1247,8 +1268,10 @@ class H3C_Timeline(io.ComfyNode):
             if not isinstance(render_patch, str) or not render_patch.strip():
                 raise ValueError("H3 Timeline: render_patch must be a nonempty patch id")
             complete = len(taken) == len(parsed.boxes) and layers_taken(folder, parsed, manifest)
+            # Include all wired autogrow `videos` keys (even lazy-unevaluated None slots) so another wired video
+            # can never leak into silent `@video1` aliasing.
             connected_videos = sorted(
-                {k for k, v in (videos or {}).items() if v is not None and k in rules.VIDEO_SLOTS}
+                {k for k in (videos or {}) if k in rules.VIDEO_SLOTS}
                 | {k for k in images if k in rules.VIDEO_SLOTS},
                 key=rules.slot_number,
             )
@@ -1330,13 +1353,12 @@ class H3C_Timeline(io.ComfyNode):
         carried_tail_digest = None
         if not box.fresh:
             prev_resolved = None
-            if previous is None and previous_index is not None and (
+            if previous_index is not None and (
                 stacks._box_source_take(parsed, previous_index) is not None
                 or stacks._box_freeze(parsed, previous_index) is not None
             ):
                 prev_resolved = stacks._resolve_base_entry(folder, parsed, manifest, previous_index)
-                if prev_resolved is not None:
-                    previous = prev_resolved[1]
+                previous = prev_resolved[1] if prev_resolved is not None else None
             if (previous is None
                     or (prev_resolved is None and (not store.has_segment_latents(folder, previous)
                                                    or (previous.get("timeline") or {}).get("box") != parsed.boxes[previous_index].id))):

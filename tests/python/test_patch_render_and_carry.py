@@ -890,8 +890,12 @@ class PatchRenderAndCarryTests(unittest.TestCase):
         t1 = "2026-11-30T01:00:01"
         t2 = "2026-11-30T01:01:00"
         # Continuing clip: ctx=39, rendered=119, total=158 (47 video tokens)
+        t1_v, t1_a = _make_latents(124, fill_v=0.25, fill_a=0.2)
         cont_v, cont_a = _make_latents(158, pattern=True)
-        seg_a = _write_segment(self.folder, "seg_0001", coded(124, 0, SIZE), 0.2, created=t1, index=1, box_id="a")
+        seg_a = _write_segment(
+            self.folder, "seg_0001", coded(124, 0, SIZE), 0.2, created=t1, index=1, box_id="a",
+            video_latent=t1_v, audio_latent=t1_a,
+        )
         seg_b = _write_segment(
             self.folder, "seg_0002", coded(119, 1, SIZE), 0.3, created=t2, index=2, box_id="b",
             context_frames=39, video_latent=cont_v, audio_latent=cont_a,
@@ -943,10 +947,16 @@ class PatchRenderAndCarryTests(unittest.TestCase):
         self.assertEqual(originals.shape[2], 12)
 
         # Split right-half referencing archived T1 in takes/ + protection load_anchors
+        # Give T3 distinctly different latents under the same stem seg_0001 to prove anchors load from takes/ (T1),
+        # never from the newer active take in folder/ (T3)!
         now = datetime.datetime(2026, 11, 30, 1, 5, 0)
         rel_t1 = store.move_take(self.folder, "seg_0001", now)
         t3 = "2026-11-30T01:05:00"
-        seg_a_new = _write_segment(self.folder, "seg_0001", coded(124, 2, SIZE), 0.2, created=t3, index=1, box_id="a")
+        t3_v, t3_a = _make_latents(124, fill_v=0.95, fill_a=0.9)
+        seg_a_new = _write_segment(
+            self.folder, "seg_0001", coded(124, 2, SIZE), 0.2, created=t3, index=1, box_id="a",
+            video_latent=t3_v, audio_latent=t3_a,
+        )
         manifest_split = {
             "version": 1,
             "name": "seq_p",
@@ -988,6 +998,9 @@ class PatchRenderAndCarryTests(unittest.TestCase):
         self.assertIsNone(protection.passthrough_reason(seg_s))
         front_s, _, desc_s = protection.load_anchors(seg_s)
         self.assertEqual(desc_s["source_created"], t1)
+        self.assertTrue(torch.equal(front_s, t1_v[:, :, :1]))
+        anc_s, off_s = protection.load_anchor_clip(seg_s, desc_s)
+        self.assertTrue(torch.equal(anc_s, t1_v[:, :, off_s:off_s + anc_s.shape[2]]))
         protection.prepare_latent(latent_s, seg_s, front_s)
 
     def test_off_grid_ref_and_trim_fallbacks_and_tail_patch_seam_warning_reversibility(self):
@@ -1129,6 +1142,286 @@ class PatchRenderAndCarryTests(unittest.TestCase):
                     context_frames=39, carry_audio=True, timeline=json.dumps(doc_cap),
                     videos={"video1": ext_vid, "video2": ext_vid, "video3": ext_vid},
                 )
+
+    # ------------------------------------------------------------------
+    # 9. Review Fix Round 1 regressions (#2-#9)
+    # ------------------------------------------------------------------
+    def test_fix_important_2_post_rerender_trim_undo_stays_soft_tail_changed_while_take_swap_stays_hard(self):
+        t_a = "2026-11-30T01:00:01"
+        t_a2 = "2026-11-30T01:09:00"
+        base_v, base_a = _make_latents(124, pattern=True)
+        seg_a = _write_segment(
+            self.folder, "seg_0001", coded(124, 0, SIZE), 0.2, created=t_a, index=1, box_id="a",
+            video_latent=base_v, audio_latent=base_a,
+        )
+        manifest_init = {"version": 1, "name": "seq_p", "segments": [seg_a], "takes": []}
+        store.write_manifest(self.folder, manifest_init)
+
+        parsed_trim90 = rules.parse(json.dumps(document(
+            [box("a", 124, "A.", cut=True, trim_out=90), box("b", 85, "B.", cut=False)],
+            requires=[patches.FEATURE],
+        )))
+        tail_90 = timeline_node._tail_carry_digest(self.folder, parsed_trim90, 0, seg_a, manifest_init, 39, carried_audio=True)
+        b_v90, b_a90 = _make_latents(39 + 85, pattern=True)
+        b_v90[:, :, :12] = base_v[:, :, 15:27]
+        seg_b90 = _write_segment(
+            self.folder, "seg_0002", coded(85, 1, SIZE), 0.3, created="2026-11-30T01:04:00", index=2, box_id="b",
+            context_frames=39, video_latent=b_v90, audio_latent=b_a90,
+            extra={"carried_from": t_a}, timeline_extra={"carried_tail": tail_90},
+        )
+        manifest = {"version": 1, "name": "seq_p", "segments": [seg_a, seg_b90], "takes": []}
+        store.write_manifest(self.folder, manifest)
+        known = bridges.settings(SIZE, SIZE, 39, True)
+
+        # Undo A.trim_out back to None (same base take t_a!): MUST NOT emit hard stale_continuation;
+        # _status() must emit reversible soft tail_changed warning instead.
+        parsed_untrimmed = rules.parse(json.dumps(document(
+            [box("a", 124, "A.", cut=True), box("b", 85, "B.", cut=False)],
+            requires=[patches.FEATURE],
+        )))
+        self.assertIsNone(box_checks.stale_continuation_problem(
+            self.folder, parsed_untrimmed, 1, seg_b90, {1: seg_a, 2: seg_b90}
+        ))
+        st_undo = timeline_node._status("seq_p", self.folder, parsed_untrimmed, manifest, lambda i, e: True, known=known)
+        kinds = [w["kind"] for w in st_undo["boxes"][1].get("seam_warnings", [])]
+        self.assertIn("tail_changed", kinds)
+        self.assertNotIn("stale_continuation", kinds)
+
+        # Re-rendering A to a new take t_a2 (carried_from != prev_created): MUST still trigger hard stale_continuation!
+        base_v2, base_a2 = _make_latents(124, fill_v=0.88, fill_a=0.5)
+        seg_a2 = _write_segment(
+            self.folder, "seg_0001", coded(124, 2, SIZE), 0.2, created=t_a2, index=1, box_id="a",
+            video_latent=base_v2, audio_latent=base_a2,
+        )
+        manifest2 = {"version": 1, "name": "seq_p", "segments": [seg_a2, seg_b90], "takes": []}
+        store.write_manifest(self.folder, manifest2)
+        hard = box_checks.stale_continuation_problem(
+            self.folder, parsed_untrimmed, 1, seg_b90, {1: seg_a2, 2: seg_b90}
+        )
+        self.assertIsNotNone(hard)
+        self.assertEqual(hard["kind"], "stale_continuation")
+
+    def test_fix_important_3_and_4_lazy_wired_video_blocks_alias_and_video_audio1_never_aliases(self):
+        t1 = "2026-11-30T01:00:01"
+        base_entry = _write_segment(self.folder, "seg_0001", coded(124, 0, SIZE), 0.2, created=t1, index=1, box_id="a")
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_p", "segments": [base_entry], "takes": []})
+
+        # Important #3: wired but lazy-unevaluated videos={"video2": None} MUST block silent @video1 aliasing!
+        p_alias = {
+            "id": "p_lazy",
+            "kind": "ai_chunk",
+            "in_frame": 39,
+            "out_frame": 85,
+            "prompt": "Keep @video1 sweater.",
+            "bypass": False,
+        }
+        doc = document([box("a", 124, "A.", cut=True, patches=[p_alias])], requires=[patches.FEATURE])
+        doc["render_patch"] = "p_lazy"
+        fake_core = FakeCoreNodes()
+        fake_vae = FakeVideoVAE()
+        with mock.patch.object(conditioning, "_core", return_value=fake_core):
+            with self.assertRaisesRegex(ValueError, r"video1.*not connected"):
+                timeline_node.H3C_Timeline.execute(
+                    clip=RecordingClip(),
+                    vae=fake_vae,
+                    name="seq_p",
+                    width=SIZE,
+                    height=SIZE,
+                    context_frames=39,
+                    carry_audio=True,
+                    timeline=json.dumps(doc),
+                    videos={"video2": None},  # ComfyUI unevaluated lazy wired slot!
+                )
+
+        # Important #4: @video_audio1 without @video1 when connected == [] MUST NOT trigger silent @video1 alias!
+        rewritten, tags = rules.resolve_chunk_prompt("Use @chunk visuals with @video_audio1 soundtrack", [])
+        self.assertEqual(tags.get("chunk"), "<Video 1>")
+        self.assertEqual(tags.get("video1"), "<Video 2>")
+        self.assertNotEqual(tags.get("video1"), "<Video 1>")
+
+        p_va = {
+            "id": "p_va",
+            "kind": "ai_chunk",
+            "in_frame": 39,
+            "out_frame": 85,
+            "prompt": "Use @chunk visuals with @video_audio1 soundtrack.",
+            "bypass": False,
+        }
+        doc_va = document([box("a", 124, "A.", cut=True, patches=[p_va])], requires=[patches.FEATURE])
+        doc_va["render_patch"] = "p_va"
+        fake_audio = {"waveform": torch.zeros(1, 2, 8000), "sample_rate": 8000}
+        with mock.patch.object(conditioning, "_core", return_value=fake_core):
+            with self.assertRaisesRegex(ValueError, r"video1.*not connected"):
+                timeline_node.H3C_Timeline.execute(
+                    clip=RecordingClip(),
+                    vae=fake_vae,
+                    name="seq_p",
+                    width=SIZE,
+                    height=SIZE,
+                    context_frames=39,
+                    carry_audio=True,
+                    timeline=json.dumps(doc_va),
+                    video_audios={"video_audio1": fake_audio},
+                )
+
+    def test_fix_minors_legacy_layers_pinned_precedence_stale_render_box_and_e2e_save_patch(self):
+        t_a = "2026-11-30T01:00:01"
+        t_b = "2026-11-30T01:02:00"
+        t_pin = "2026-11-30T00:30:00"
+        base_v, base_a = _make_latents(124, fill_v=0.2, fill_a=0.1)
+        pin_v, pin_a = _make_latents(124, fill_v=0.65, fill_a=0.4)
+        seg_pin = _write_segment(
+            self.folder, "seg_0001", coded(124, 2, SIZE), 0.4, created=t_pin, index=1, box_id="a",
+            video_latent=pin_v, audio_latent=pin_a,
+        )
+        now = datetime.datetime(2026, 11, 30, 0, 45, 0)
+        rel_pin = store.move_take(self.folder, "seg_0001", now)
+        seg_a = _write_segment(
+            self.folder, "seg_0001", coded(124, 0, SIZE), 0.1, created=t_a, index=1, box_id="a",
+            video_latent=base_v, audio_latent=base_a,
+        )
+        b_v, b_a = _make_latents(39 + 85, pattern=True)
+        b_v[:, :, :12] = base_v[:, :, 25:37]
+        seg_b = _write_segment(
+            self.folder, "seg_0002", coded(85, 1, SIZE), 0.3, created=t_b, index=2, box_id="b",
+            context_frames=39, video_latent=b_v, audio_latent=b_a,
+            extra={"carried_from": t_a},
+        )
+        manifest = {
+            "version": 1,
+            "name": "seq_p",
+            "segments": [seg_a, seg_b],
+            "takes": [{"index": 1, "archived": now.isoformat(timespec="seconds"), "folder": rel_pin}],
+        }
+        store.write_manifest(self.folder, manifest)
+        known = bridges.settings(SIZE, SIZE, 39, True)
+
+        # Minor #5: legacy layers clip without carried_tail does NOT emit spurious tail_changed warning
+        parsed_layers = rules.parse(json.dumps(document([box("a", 124, "A.", cut=True), box("b", 85, "B.", cut=False)])))
+        parsed_layers.layers = {"a": [{"id": "a2", "seed": 2, "prompt": "Alt."}]}
+        st_layers = timeline_node._status("seq_p", self.folder, parsed_layers, manifest, lambda i, e: True, known=known)
+        self.assertNotIn("seam_warnings", st_layers["boxes"][1])
+
+        # Minor #6: source_take takes precedence over positional seg_0001 in _resolve_tail_carry
+        parsed_pin = rules.parse(json.dumps(document(
+            [box("a", 124, "A.", cut=True, source_take=t_pin), box("b", 85, "B.", cut=False)],
+            requires=[patches.FEATURE],
+        )))
+        fake_vae = FakeVideoVAE()
+        tv_pin, ta_pin, _ = timeline_node._resolve_tail_carry(
+            self.folder, parsed_pin, 0, seg_a, 39, True, fake_vae, None
+        )
+        self.assertTrue(torch.equal(tv_pin, pin_v))
+
+        # Minor #7: stale render_box in JSON must NOT trigger regeneration block when render_patch is set
+        p1 = {
+            "id": "p_e2e",
+            "kind": "ai_chunk",
+            "in_frame": 39,
+            "out_frame": 85,
+            "exit_mode": "keep_ending",
+            "prompt": "Fix @chunk sweater.",
+            "bypass": False,
+        }
+        doc_e2e = document(
+            [box("a", 124, "A changed prompt.", cut=True, patches=[p1]), box("b", 85, "B.", cut=False)],
+            requires=[patches.FEATURE],
+        )
+        doc_e2e["render_box"] = 1  # stale render_box present alongside render_patch!
+        doc_e2e["render_patch"] = "p_e2e"
+        fake_core = FakeCoreNodes()
+        with mock.patch.object(conditioning, "_core", return_value=fake_core), \
+                mock.patch.object(timeline_node.regeneration, "inspect", side_effect=AssertionError("should not inspect render_box")):
+            out_full = timeline_node.H3C_Timeline.execute(
+                clip=RecordingClip(), vae=fake_vae, name="seq_p", width=SIZE, height=SIZE,
+                context_frames=39, carry_audio=True, timeline=json.dumps(doc_e2e),
+            )
+
+        # Minor #9: E2E _render_ai_chunk_patch -> H3C_SaveSegment.execute (full-clip <=362f)
+        _, _, lat_full, seg_full, _, _, _ = out_full.args
+        v_s, a_s = latents.split_h3_latent(lat_full, "e2e")
+        # Simulate sampler keeping frozen [0:12] & [25:37] exact and writing new tokens in [12:25]
+        v_out = v_s.clone()
+        v_out[:, :, 12:25] = 0.77
+        a_out = a_s.clone()
+        a_out[..., 65:142] = 0.55
+        sampled_full = _av_latent(v_out, a_out)
+        audio_full = {"waveform": torch.zeros(1, 2, timing.sample_at_frame(124, RATE)), "sample_rate": RATE}
+        nodes.H3C_SaveSegment.execute(
+            seg_full, sampled_full, 24.0, False, 16, images=coded(124, 1, SIZE), audio=audio_full
+        )
+        saved_m = store.load_manifest(self.folder)
+        p_entry = next(e for e in saved_m["patches"] if e["patch"] == "p_e2e")
+        self.assertEqual(p_entry["base_take"], t_a)
+        self.assertEqual(p_entry["video"]["frames"], 124)
+        pv, _ = store.load_segment_latents(self.folder, p_entry)
+        self.assertTrue(torch.equal(pv[:, :, :12], base_v[:, :, :12]))
+        self.assertTrue(torch.allclose(pv[:, :, 12:25], torch.full_like(pv[:, :, 12:25], 0.77)))
+        self.assertTrue(torch.equal(pv[:, :, 25:37], base_v[:, :, 25:37]))
+
+        # Minor #9: E2E _render_ai_chunk_patch -> H3C_SaveSegment.execute (windowed >362f splice into full latent)
+        t_long = "2026-11-30T01:10:00"
+        long_v, long_a = _make_latents(498, fill_v=0.15, fill_a=0.1)
+        seg_long = _write_segment(
+            self.folder, "seg_0001", coded(498, 0, SIZE), 0.1, created=t_long, index=1, box_id="a",
+            video_latent=long_v, audio_latent=long_a,
+        )
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_p", "segments": [seg_long], "takes": []})
+        p_win = {
+            "id": "p_win",
+            "kind": "ai_chunk",
+            "in_frame": 200,
+            "out_frame": 240,
+            "exit_mode": "keep_ending",
+            "prompt": "Fix @chunk hand.",
+            "bypass": False,
+        }
+        doc_win = document(
+            [box("a", 498, "Long.", cut=True, patches=[p_win])],
+            requires=[patches.FEATURE],
+            max_frames=498,
+        )
+        doc_win["render_patch"] = "p_win"
+        with mock.patch.object(conditioning, "_core", return_value=fake_core):
+            out_win = timeline_node.H3C_Timeline.execute(
+                clip=RecordingClip(), vae=fake_vae, name="seq_p", width=SIZE, height=SIZE,
+                context_frames=39, carry_audio=True, timeline=json.dumps(doc_win),
+            )
+        _, _, lat_win, seg_win, _, _, _ = out_win.args
+        wv, wa = latents.split_h3_latent(lat_win, "e2e_win")
+        wmeta = seg_win.get("patch_window")
+        self.assertFalse(wmeta["is_full_clip"])
+        run_f = wmeta["output_end_l"] - wmeta["output_start_l"]
+        t_off = nodes._frame_to_token(wmeta["output_start_l"])
+        t0 = nodes._frame_to_token(wmeta["edit_start_l"])
+        t1_tok = nodes._frame_to_token(wmeta["edit_end_l"])
+        wv_out = wv.clone()
+        wv_out[:, :, (t0 - t_off):(t1_tok - t_off)] = 0.82
+        sampled_win = _av_latent(wv_out, wa.clone())
+        audio_win = {"waveform": torch.zeros(1, 2, timing.sample_at_frame(run_f, RATE)), "sample_rate": RATE}
+        nodes.H3C_SaveSegment.execute(
+            seg_win, sampled_win, 24.0, False, 16, images=coded(run_f, 2, SIZE), audio=audio_win
+        )
+        saved_m2 = store.load_manifest(self.folder)
+        pw_entry = next(e for e in saved_m2["patches"] if e["patch"] == "p_win")
+        self.assertTrue(pw_entry.get("latent_is_full_clip"))
+        self.assertEqual(pw_entry["base_take"], t_long)
+        spliced_v, _ = store.load_segment_latents(self.folder, pw_entry)
+        self.assertEqual(spliced_v.shape[2], long_v.shape[2])
+        self.assertTrue(torch.equal(spliced_v[:, :, :t0], long_v[:, :, :t0]))
+        self.assertTrue(torch.allclose(spliced_v[:, :, t0:t1_tok], torch.full_like(spliced_v[:, :, t0:t1_tok], 0.82)))
+        self.assertTrue(torch.equal(spliced_v[:, :, t1_tok:], long_v[:, :, t1_tok:]))
+
+        # Minor #8: H3C_ContinuityProtection.execute formats source_box (never "None") when source_index is None
+        fake_model = mock.MagicMock()
+        fake_model.model_options = {}
+        with mock.patch.object(protection, "load_anchors", return_value=(None, None, {"mode": "continuation", "source_index": None, "source_box": "a_r"})), \
+                mock.patch.object(protection, "load_anchor_clip", return_value=(None, 0)), \
+                mock.patch.object(protection, "prepare_latent", return_value=({}, None)), \
+                mock.patch.object(protection, "patch_model", return_value=(fake_model, object())):
+            prot_out = protection.H3C_ContinuityProtection.execute(fake_model, lat_full, seg_full)
+        self.assertIn("anchor box a_r", prot_out.args[3])
+        self.assertNotIn("anchor box None", prot_out.args[3])
 
 
 if __name__ == "__main__":

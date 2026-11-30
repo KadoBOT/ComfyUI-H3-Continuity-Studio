@@ -1283,12 +1283,10 @@ def resolve_chunk_prompt(prompt: str, external_video_slots: list[str], loosen_re
     connected.sort(key=slot_number)
 
     found = mentions(text)
+    direct_videos = sorted({name for kind, name in found if kind == "video"}, key=slot_number)
     mentioned_video_audios = sorted([name for kind, name in found if kind == "video_audio"], key=slot_number)
     mentioned_videos = sorted(
-        set(
-            [name for kind, name in found if kind == "video"]
-            + [name.replace("video_audio", "video") for name in mentioned_video_audios]
-        ),
+        set(direct_videos + [name.replace("video_audio", "video") for name in mentioned_video_audios]),
         key=slot_number,
     )
     for name in mentioned_videos:
@@ -1317,9 +1315,13 @@ def resolve_chunk_prompt(prompt: str, external_video_slots: list[str], loosen_re
         return rewritten, tags
 
     tags = {"chunk": "<Video 1>"}
-    if not connected:
-        if "video1" in mentioned_videos:
-            tags["video1"] = "<Video 1>"
+    can_alias_video1 = (
+        not connected
+        and "video1" in direct_videos
+        and "video_audio1" not in mentioned_video_audios
+    )
+    if can_alias_video1:
+        tags["video1"] = "<Video 1>"
         external_used = [slot for slot in mentioned_videos if slot != "video1"]
     else:
         external_used = list(mentioned_videos)
