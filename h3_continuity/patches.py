@@ -3,9 +3,11 @@ patch schema validation, staleness checks, and two-tier flatten eligibility. Pur
 
 import copy
 import math
+import re
 from dataclasses import dataclass
 
-from .timing import FPS, GRID_STEP
+from . import timing
+from .timing import AUDIO_TICKS_PER_SECOND, FPS, GRID_STEP
 
 FEATURE = "clip-edits-1"
 GRID_BASE = 5
@@ -37,6 +39,18 @@ class PatchWindow:
     snapped_end: int
     has_prefix_pin: bool
     has_suffix_pin: bool
+    is_full_clip: bool
+
+
+@dataclass
+class AudioPatchWindow:
+    in_tick: int
+    out_tick: int
+    rel_in_tick: int
+    rel_out_tick: int
+    output_start_l: int
+    output_end_l: int
+    run_frames: int
     is_full_clip: bool
 
 
@@ -181,6 +195,127 @@ def compute_window(
     )
 
 
+def compute_audio_tick_window(
+    rendered_frames: int,
+    context_frames: int,
+    in_frame: int,
+    out_frame: int,
+    total_audio_ticks: int,
+    max_frames: int = MAX_FRAMES,
+) -> AudioPatchWindow:
+    """Compute 40 Hz audio latent tick bounds (and 17f-aligned window for >max_frames clips)."""
+    for name, value in (
+        ("rendered_frames", rendered_frames),
+        ("context_frames", context_frames),
+        ("in_frame", in_frame),
+        ("out_frame", out_frame),
+        ("total_audio_ticks", total_audio_ticks),
+        ("max_frames", max_frames),
+    ):
+        if not _is_int(value):
+            raise ValueError(f"{name} must be an integer")
+    if rendered_frames <= 0:
+        raise ValueError("rendered_frames must be positive")
+    if context_frames < 0:
+        raise ValueError("context_frames must be nonnegative")
+    if not 0 <= in_frame < out_frame <= rendered_frames:
+        raise ValueError(f"patch range [{in_frame}, {out_frame}) is outside [0, {rendered_frames})")
+    if total_audio_ticks <= 0:
+        raise ValueError("total_audio_ticks must be positive")
+    if max_frames < GRID_BASE:
+        raise ValueError(f"max_frames must be at least {GRID_BASE}")
+
+    total_l = context_frames + rendered_frames
+    in_l = context_frames + in_frame
+    out_l = context_frames + out_frame
+    in_tick = max(0, min(math.floor(in_l * AUDIO_TICKS_PER_SECOND / FPS), total_audio_ticks - 1))
+    out_tick = max(in_tick + 1, min(math.ceil(out_l * AUDIO_TICKS_PER_SECOND / FPS), total_audio_ticks))
+    if total_l <= max_frames:
+        return AudioPatchWindow(in_tick, out_tick, in_tick, out_tick, 0, total_l, total_l, True)
+
+    output_start_l = (in_l // GRID_STEP) * GRID_STEP
+    output_end_l = min(
+        total_l,
+        max(
+            output_start_l + GRID_BASE,
+            ((max(out_l - GRID_BASE, 0) + GRID_STEP - 1) // GRID_STEP) * GRID_STEP + GRID_BASE,
+        ),
+    )
+    run_frames = output_end_l - output_start_l
+    if run_frames > max_frames:
+        raise ValueError(f"Audio patch span ({run_frames}f) exceeds max_frames ({max_frames})")
+
+    def _window_ticks(start_l: int, frames: int) -> tuple[int, int]:
+        w_ticks = timing.ticks_for_frames(frames)
+        b_tick = max(0, min(round(start_l * AUDIO_TICKS_PER_SECOND / FPS), max(0, total_audio_ticks - w_ticks)))
+        return b_tick, w_ticks
+
+    base_tick, win_ticks = _window_ticks(output_start_l, run_frames)
+    if in_tick < base_tick and output_start_l >= GRID_STEP and (output_end_l - (output_start_l - GRID_STEP)) <= max_frames:
+        output_start_l -= GRID_STEP
+        run_frames = output_end_l - output_start_l
+        base_tick, win_ticks = _window_ticks(output_start_l, run_frames)
+    if out_tick > base_tick + win_ticks:
+        if output_end_l + GRID_STEP <= total_l and ((output_end_l + GRID_STEP) - output_start_l) <= max_frames:
+            output_end_l += GRID_STEP
+            run_frames = output_end_l - output_start_l
+            base_tick, win_ticks = _window_ticks(output_start_l, run_frames)
+        elif output_start_l >= GRID_STEP and (output_end_l - (output_start_l - GRID_STEP)) <= max_frames:
+            output_start_l -= GRID_STEP
+            run_frames = output_end_l - output_start_l
+            base_tick, win_ticks = _window_ticks(output_start_l, run_frames)
+
+    if in_tick < base_tick or out_tick > base_tick + win_ticks:
+        raise ValueError(f"Audio patch span ({run_frames + GRID_STEP}f) exceeds max_frames ({max_frames})")
+
+    rel_in = max(0, min(in_tick - base_tick, win_ticks - 1))
+    rel_out = max(rel_in + 1, min(out_tick - base_tick, win_ticks))
+    return AudioPatchWindow(in_tick, out_tick, rel_in, rel_out, output_start_l, output_end_l, run_frames, False)
+
+
+def compute_keyframe_guide_index(context_frames: int, guide_frame: int, window: PatchWindow) -> int:
+    """Resolve clip-local `guide_frame` to the sampler-local `MiniMaxH3AddGuide` frame index."""
+    if not _is_int(context_frames) or context_frames < 0:
+        raise ValueError("context_frames must be a nonnegative integer")
+    if not _is_int(guide_frame) or guide_frame < 0:
+        raise ValueError("guide_frame must be a nonnegative integer")
+    if not isinstance(window, PatchWindow):
+        raise ValueError("window must be a PatchWindow")
+    if context_frames != window.context_frames:
+        raise ValueError(
+            f"context_frames ({context_frames}) does not match PatchWindow.context_frames ({window.context_frames})"
+        )
+    idx = (context_frames + guide_frame) - window.output_start_l
+    edit_start_rel = window.edit_start_l - window.output_start_l
+    edit_end_rel = window.edit_end_l - window.output_start_l
+    if not (edit_start_rel <= idx < edit_end_rel):
+        raise ValueError(
+            f"Keyframe guide frame {guide_frame} resolves to index {idx}, "
+            f"outside editable window span [{edit_start_rel}, {edit_end_rel})"
+        )
+    return idx
+
+
+def _validate_keyframe_image(patch_id: str, image) -> dict:
+    if not isinstance(image, dict):
+        raise ValueError(f"patch {patch_id!r} keyframe_image must be an object")
+    from . import timeline as rules
+
+    if image.get("type") == "output" and image.get("subfolder") == "h3_previews":
+        rules.preview_file(image)
+    else:
+        rules.picture_file(image)
+        subfolder = image.get("subfolder", "")
+        if (
+            subfolder.startswith(("/", "\\"))
+            or ":" in subfolder
+            or "\x00" in subfolder
+            or ".." in re.split(r"[\\/]", subfolder)
+        ):
+            raise ValueError(f"patch {patch_id!r} keyframe_image subfolder must stay inside its ComfyUI folder")
+    return copy.deepcopy(image)
+
+
 def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[dict]:
     """Validate and normalize `raw_box["patches"]`.
 
@@ -323,11 +458,29 @@ def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[
         elif source_take is not None and (not isinstance(source_take, str) or not source_take.strip()):
             raise ValueError(f"patch {patch_id!r} source_take must be a nonempty string")
 
-        keyframe_image = item.get("keyframe_image")
-        if keyframe_image is not None:
-            if not isinstance(keyframe_image, dict):
-                raise ValueError(f"patch {patch_id!r} keyframe_image must be an object")
-            keyframe_image = copy.deepcopy(keyframe_image)
+        if kind == "audio_patch":
+            keyframe_image = None
+            guide_frame = None
+        elif kind == "keyframe_chunk":
+            raw_image = item.get("keyframe_image")
+            if raw_image is None:
+                raw_image = item.get("guide_image")
+            keyframe_image = _validate_keyframe_image(patch_id, raw_image) if raw_image is not None else None
+            raw_guide_frame = item.get("guide_frame")
+            if raw_guide_frame is None:
+                guide_frame = in_frame
+            else:
+                if not _is_int(raw_guide_frame):
+                    raise ValueError(f"patch {patch_id!r} guide_frame must be a whole number")
+                if not in_frame <= raw_guide_frame < out_frame:
+                    raise ValueError(
+                        f"patch {patch_id!r} guide_frame ({raw_guide_frame}) must be within [{in_frame}, {out_frame})"
+                    )
+                guide_frame = raw_guide_frame
+        else:
+            guide_frame = None
+            raw_image = item.get("keyframe_image")
+            keyframe_image = _validate_keyframe_image(patch_id, raw_image) if raw_image is not None else None
 
         if kind == "audio_patch" and audio_mode == "duck":
             raw_gain = item.get("gain_db")
@@ -360,6 +513,7 @@ def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[
             "seed_mode": seed_mode,
             "source_take": source_take,
             "keyframe_image": keyframe_image,
+            "guide_frame": guide_frame,
             "gain_db": gain_db,
         })
     return parsed
