@@ -108,11 +108,13 @@ test('only insertion bridges add time', () => {
   assert.equal(model.isReplacement(model.bridgeOf(state, 2)), false);
 });
 
-test('dropped frames block an insertion bridge but not a replacement', () => {
+test('dropped frames do not block an insertion bridge when both sides have at least 5 visible frames', () => {
   const boxes = [{id: 'a', frames: 100, exact: true, prompt: 'One.', seed: 1, cut: false, first: '', last: ''},
     {id: 'b', frames: 107, prompt: 'Two.', seed: 2, cut: true, first: '', last: ''}];
   const state = parse(line({bridges: [{before: 'b', frames: 12, seed: 1, prompt: ''}]}, boxes));
-  assert.match(model.bridgeProblem(state, 1), /drops/);
+  assert.equal(model.bridgeProblem(state, 1), '');
+  state.boxes[0].frames = 4;
+  assert.match(model.bridgeProblem(state, 1), /at least 5/);
   model.setBridgeMode(state, 1, 'replace');
   assert.equal(model.bridgeProblem(state, 1), '');
 });

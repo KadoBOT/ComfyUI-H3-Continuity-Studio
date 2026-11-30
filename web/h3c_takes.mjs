@@ -1,11 +1,11 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
+import * as model from './h3c_timeline_model.mjs?v=78f4b1ffde92';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
 
-export const MAX_TAKES = 10;
+export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', delete: '/h3c/timeline/takes/delete',
   rate: '/h3c/timeline/takes/rate'};
 const STYLE_ID = 'h3ctk-style';
@@ -21,7 +21,8 @@ const CSS = `
 .h3ctk-why.problem, .h3ctk-note.problem { color: #ff8a80; }
 .h3ctk-confirm { padding: 4px 6px; border: 1px solid #c49a3a; border-radius: 4px; }
 .h3ctk-ask { flex: 1 1 260px; overflow-wrap: anywhere; }
-.h3ct-number.h3ctk-count { width: 56px; }
+.h3ct-number.h3ctk-count, .h3ct-select.h3ctk-count { width: 52px; min-width: 44px; }
+.h3ctk-takes { display: inline-flex; align-items: center; gap: 4px; }
 .h3ctk-render { display: inline-flex; align-items: center; gap: 6px; }
 .h3ctk-marks { display: inline-flex; align-items: center; gap: 1px; }
 .h3ctk-star { padding: 0 3px; min-width: 0; }

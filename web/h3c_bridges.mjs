@@ -3,7 +3,8 @@
 // so the video keeps its length and recordings stay in place. Plain DOM without ComfyUI imports; the editor's host
 // queues the run, and Play asks the Studio to show a take or candidate. Every region, protection and choice comes from
 // the Timeline's status.
-import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
+import * as model from './h3c_timeline_model.mjs?v=78f4b1ffde92';
+import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
 import {decorateIcon} from './h3c_icons.mjs?v=cded590ffdc9';
 
 const STYLE_ID = 'h3cb-style';
@@ -13,8 +14,12 @@ const CSS = `
 .h3cb-root { display: flex; flex-direction: column; gap: 5px; padding: 6px 8px; min-width: 0;
   background: rgba(0,0,0,.12); border: 1px solid #465066; border-radius: 4px; }
 .h3cb-root.problem { border-color: #e0605a; }
-.h3cb-head, .h3cb-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.h3cb-head, .h3cb-row, .h3cb-badges, .h3cb-prompt-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .h3cb-title { margin-right: auto; font-weight: 600; }
+.h3cb-prompt-head .h3ct-label { margin-right: auto; }
+.h3cb-badge { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid #5a6782; background: rgba(90,103,130,.2); color: #dce3f0; }
+.h3cb-badge.warn { border-color: #c49a3a; background: rgba(196,154,58,.18); color: #f6d586; }
+.h3cb-badge.stale { border-color: #e0605a; background: rgba(224,96,90,.18); color: #ffb3ad; }
 .h3cb-prompt { display: flex; flex-direction: column; gap: 3px; }
 .h3cb-state { color: #c7cdd8; overflow-wrap: anywhere; }
 .h3cb-state.problem, .h3cb-list .problem { color: #ff8a80; }
@@ -144,6 +149,40 @@ export function candidateLine(candidate, number, selected) {
   return `Candidate ${number} · seed ${candidate.seed} · ${candidate.frames} frames${selected ? ' · selected' : ''}${state}`;
 }
 
+function hasEditedBox(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) return false;
+  if (Number.isInteger(box.trim_in) && box.trim_in > 0) return true;
+  if (Number.isInteger(box.trim_out)) return true;
+  if (box.source_take || box.freeze) return true;
+  if ((box.patches ?? []).some((patch) => !patch?.bypass)) return true;
+  if (box.layers?.length) return true;
+  return model.droppedFrames(state, index) > 0;
+}
+
+// Clear badges shown on an insertion bridge when it carries trimmed/patched footage or is edge-stale.
+export function bridgeBadges(state, index, item) {
+  const badges = [];
+  const before = tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
+  const edited = Boolean(item?.edited_edges) || (before !== null && hasEditedBox(state, before)) || hasEditedBox(state, index);
+  if (edited) {
+    badges.push({
+      kind: 'edited',
+      text: 'Trimmed / patched footage',
+      title: 'This bridge uses footage from a trimmed, patched, exact-length, or layered clip edge',
+    });
+  }
+  const stale = Boolean(item?.edge_stale) || (item?.status !== 'done' && /edge changed/i.test(item?.note ?? ''));
+  if (stale) {
+    badges.push({
+      kind: 'stale',
+      text: 'Edge stale · re-render',
+      title: item?.note ? sentence(item.note) : 'An adjacent clip edge changed since this bridge was rendered',
+    });
+  }
+  return badges;
+}
+
 function timeInput(label) {
   const input = el('input', 'h3ct-number');
   input.type = 'number'; input.min = '0'; input.step = '0.01';
@@ -156,6 +195,7 @@ export class BridgePanel {
   constructor(editor) {
     injectStyle();
     this.editor = editor;
+    this.drafting = false;
     this.insertButton = button('Insert bridge', '', () => this.add('insert'));
     this.replaceButton = button('Replace around the cut', '', () => this.add('replace'));
     this.field = el('div', 'h3ct-field');
@@ -180,6 +220,8 @@ export class BridgePanel {
     });
     const head = el('div', 'h3cb-head');
     head.append(this.titleEl, this.modeSelect, this.renderButton, this.playButton, this.removeButton);
+    this.badgesEl = el('div', 'h3cb-badges');
+    this.badgesEl.hidden = true;
     this.lengthSelect = el('select', 'h3ct-select');
     this.lengthSelect.setAttribute('aria-label', 'Bridge length');
     for (const frames of model.BRIDGE_FRAMES) {
@@ -250,13 +292,20 @@ export class BridgePanel {
       bridge.prompt = this.promptEl.value;
       this.editor.typed();
     });
+    this.draftButton = button('AI Draft Bridge', 'Ask AI to draft a transition prompt from both clip edges (never auto-renders)',
+      () => this.draftWithAI());
+    this.draftNoteEl = el('div', 'h3ct-hint');
+    this.draftNoteEl.setAttribute('role', 'status');
+    this.draftNoteEl.hidden = true;
+    const promptHead = el('div', 'h3cb-prompt-head');
+    promptHead.append(el('span', 'h3ct-label', 'Bridge prompt'), this.draftButton);
     const prompt = el('div', 'h3cb-prompt');
-    prompt.append(el('span', 'h3ct-label', 'Bridge prompt'), this.promptEl);
+    prompt.append(promptHead, this.promptEl, this.draftNoteEl);
     this.stateEl = el('div', 'h3cb-state');
     this.stateEl.setAttribute('role', 'status');
     this.panel = el('div', 'h3cb-root');
     this.panel.setAttribute('aria-label', 'Bridge');
-    this.panel.append(head, row, this.replaceRoot, prompt, this.stateEl);
+    this.panel.append(head, this.badgesEl, row, this.replaceRoot, prompt, this.stateEl);
     this.root = el('div', 'h3cb-wrap');
     this.root.append(this.hint, this.panel);
   }
@@ -351,8 +400,8 @@ export class BridgePanel {
     return this.editor.status?.replacement_unavailable ?? '';
   }
 
-  // Why the Bridge field's buttons are off, or '' when they are on. An insertion needs both boxes rendered, and the one
-  // before plays all it generates; a replacement waits for its region in the status instead.
+  // Why the Bridge field's buttons are off, or '' when they are on. An insertion accepts both up-to-date ('done')
+  // and outdated ('outdated' / kept) rendered clips as long as both sides have >= 5 visible frames.
   blocked(mode) {
     const editor = this.editor;
     if (editor.stale || !editor.status?.ok) return WAIT;
@@ -361,8 +410,70 @@ export class BridgePanel {
     if (model.lockedClips(editor.state).length) return this.unavailable() ? KEEP_CUT : LOCKED;
     const problem = model.bridgeProblem(editor.state, index);
     if (problem) return problem;
-    const waiting = [index, index + 1].filter((n) => editor.statusOf(editor.state.boxes[n - 1])?.status !== 'done');
+    const beforeIdx = tracks.enabled(editor.state) ? tracks.previousIndex(editor.state, index) : index > 0 ? index - 1 : null;
+    const pair = beforeIdx !== null ? [beforeIdx, index] : [index];
+    const waiting = pair
+      .filter((idx) => !['done', 'outdated'].includes(editor.statusOf(editor.state.boxes[idx])?.status))
+      .map((idx) => idx + 1);
     return waiting.length ? `Render ${waiting.map((n) => `box ${n}`).join(' and ')} first.` : '';
+  }
+
+  async draftWithAI() {
+    const editor = this.editor;
+    const index = editor.selected;
+    const box = editor.box();
+    const bridge = box ? model.bridgeOf(editor.state, index) : undefined;
+    if (!bridge || model.isReplacement(bridge) || this.drafting) return null;
+    const beforeIdx = tracks.enabled(editor.state) ? tracks.previousIndex(editor.state, index) : index > 0 ? index - 1 : null;
+    if (beforeIdx === null) return null;
+    const beforeBox = editor.state.boxes[beforeIdx];
+    const targetBoxId = box.id;
+    this.drafting = true;
+    this.draftNoteEl.textContent = 'Drafting bridge prompt…';
+    this.draftNoteEl.classList.remove('problem');
+    this.draftNoteEl.hidden = false;
+    this.render();
+    try {
+      let result;
+      if (typeof editor.host?.draftBridge === 'function') {
+        result = await editor.host.draftBridge({
+          beforeBoxId: beforeBox.id,
+          afterBoxId: box.id,
+          bridgeFrames: bridge.frames,
+        });
+      } else if (typeof editor.host?.storyClient?.draftBridge === 'function') {
+        result = await editor.host.storyClient.draftBridge({
+          timeline: JSON.parse(model.serialize(editor.state)),
+          before_box_id: beforeBox.id,
+          after_box_id: box.id,
+          bridge_frames: bridge.frames,
+        });
+      } else {
+        throw new Error('AI Draft Bridge is unavailable on this host.');
+      }
+      if (this.editor.box()?.id !== targetBoxId) return result;
+      const liveBridge = model.bridgeOf(this.editor.state, this.editor.selected);
+      if (!liveBridge) return result;
+      const drafted = String(result?.prompt ?? '').trim();
+      if (!drafted) throw new Error(result?.error || 'AI returned an empty bridge prompt.');
+      this.editor.host?.undoStep?.();
+      liveBridge.prompt = drafted;
+      this.promptEl.value = drafted;
+      this.editor.commit();
+      this.editor.host?.undoStep?.();
+      this.draftNoteEl.textContent = result?.note || 'Drafted bridge prompt. Review it, then press Render bridge.';
+      this.draftNoteEl.classList.remove('problem');
+      this.draftNoteEl.hidden = false;
+      return result;
+    } catch (error) {
+      this.draftNoteEl.textContent = error?.message ?? String(error);
+      this.draftNoteEl.classList.add('problem');
+      this.draftNoteEl.hidden = false;
+      return null;
+    } finally {
+      this.drafting = false;
+      this.render();
+    }
   }
 
   renderField(index) {
@@ -476,6 +587,20 @@ export class BridgePanel {
     this.stateEl.textContent = line.text;
     this.stateEl.classList.toggle('problem', line.problem);
     this.panel.classList.toggle('problem', line.problem);
+    const badges = replacing ? [] : bridgeBadges(editor.state, index, item);
+    this.badgesEl.hidden = !badges.length;
+    this.badgesEl.replaceChildren(...badges.map((badge) => {
+      const chip = el('span', `h3cb-badge ${badge.kind === 'stale' ? 'stale' : 'warn'}`, badge.text);
+      chip.title = badge.title;
+      return chip;
+    }));
+    const canDraft = typeof editor.host?.draftBridge === 'function' || typeof editor.host?.storyClient?.draftBridge === 'function';
+    this.draftButton.hidden = replacing;
+    this.draftButton.textContent = this.drafting ? 'Drafting…' : 'AI Draft Bridge';
+    this.draftButton.disabled = replacing || this.drafting || !canDraft || (editor.readOnly?.length > 0);
+    this.draftButton.title = canDraft
+      ? 'Ask AI to draft a transition prompt from both clip edges (never auto-renders)'
+      : 'Connect Generate Text or configure an AI story provider to draft a bridge prompt';
     if (replacing) this.renderReplacement(bridge, item, index, problem);
     this.renderButton.textContent = replacing ? 'Render candidate' : 'Render bridge';
     let why;

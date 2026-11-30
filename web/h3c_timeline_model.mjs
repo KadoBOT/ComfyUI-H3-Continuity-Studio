@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6d49103a0823';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=78f4b1ffde92';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6d49103a0823';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=78f4b1ffde92';
 export const FPS = 24;
 export const MAX_FRAMES = 362;
 export const GRID = 17;
@@ -67,6 +67,17 @@ export function fitExact(frames, fresh, context, limit = MAX_FRAMES) {
 export function droppedFrames(state, index) {
   const box = state.boxes[index];
   return box.exact ? generatedFrames(box.frames, isFresh(state, index)) - box.frames : 0;
+}
+
+// The frames box `index` visibly plays after non-destructive trim_in/trim_out or freeze hold, mirroring timeline.visible_frames.
+export function visibleFrames(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) return 0;
+  const freezeFrames = box.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : null;
+  const rendered = freezeFrames ?? playedFrames(box.frames, box.exact, isFresh(state, index));
+  const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  return Math.max(0, trimOut - trimIn);
 }
 
 export function setExact(state, index, exact, context) {
@@ -392,8 +403,8 @@ export function normalize(state, context) {
   return state;
 }
 
-// The bridges timeline.py accepts: the first one into each box after box 1 that starts with Cut or New scene, where
-// neither box beside it holds several videos.
+// The bridges timeline.py accepts: the first one into each box after box 1 that starts with Cut or New scene.
+// Insertion bridges are allowed beside clips with trims, patches, exact lengths, or layers; replacements still refuse stacks.
 export function keptBridges(state) {
   const seen = new Set();
   return (state.bridges ?? []).filter((bridge) => {
@@ -401,7 +412,7 @@ export function keptBridges(state) {
     // On tracks a bridge leads out of the clip right before this one on its own track, not the previous catalog entry.
     const before = index < 0 ? null : tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
     if (before === null || !state.boxes[index].cut || seen.has(bridge.before)) return false;
-    if (state.boxes[index].layers?.length || state.boxes[before].layers?.length) return false;
+    if (isReplacement(bridge) && (state.boxes[index].layers?.length || state.boxes[before].layers?.length)) return false;
     seen.add(bridge.before);
     return true;
   });
@@ -481,18 +492,25 @@ export function setBoxDialogue(state, index, mode) {
   else delete state.boxes[index].dialogue;
 }
 
-// Why the bridge into box `index` can't render, as bridges.problem words it: mentions read as words, so its prompt is
-// empty only when the shared prompt and its own are. A replacement reads saved footage, so dropped frames don't matter.
+// Why the bridge into box `index` can't render, as bridges.problem words it: insertion bridges only require
+// at least 5 visible frames on both sides and a non-empty prompt (dropped frames, trims, patches, and layers are allowed).
 export function bridgeProblem(state, index) {
   const existing = bridgeOf(state, index);
   const replacing = existing ? isReplacement(existing) : lockedClips(state).length > 0;
-  const dropped = index > 0 && !replacing ? droppedFrames(state, index - 1) : 0;
-  if (dropped) {
-    return `Box ${index} drops ${dropped} frames, so the bridge before box ${index + 1} can't start from its last frame: `
-      + `use a replacement bridge, or give box ${index} a length on the grid, which moves every later box.`;
+  const before = tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
+  if (!replacing && before !== null) {
+    const beforeVis = visibleFrames(state, before);
+    if (beforeVis < 5) {
+      return `Box ${before + 1} plays only ${beforeVis} visible ${beforeVis === 1 ? 'frame' : 'frames'}; `
+        + `the bridge before box ${index + 1} needs at least 5 frames before the cut.`;
+    }
+    const afterVis = visibleFrames(state, index);
+    if (afterVis < 5) {
+      return `Box ${index + 1} plays only ${afterVis} visible ${afterVis === 1 ? 'frame' : 'frames'}; `
+        + `the bridge before box ${index + 1} needs at least 5 frames after the cut.`;
+    }
   }
-  const bridge = bridgeOf(state, index);
-  if (bridge && !state.prompt.trim() && !String(bridge.prompt ?? '').trim()) {
+  if (existing && !state.prompt.trim() && !String(existing.prompt ?? '').trim()) {
     return `The bridge before box ${index + 1} has no prompt.`;
   }
   return '';

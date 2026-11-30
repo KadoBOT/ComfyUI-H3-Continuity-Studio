@@ -409,3 +409,249 @@ test('steady-state 60Hz setPlayhead ticks skip layout reads and unchanged CSS va
 
   editor.destroy();
 });
+
+// --- Task 7: Multi-Take Batching (1..6) 4-Trap Fixes & Unblocked Insertion Bridges ---
+
+test('Task 7: allocateBatchSeeds yields 1..6 unique seeds, preserves fixed seed on run 0 without mutating it, and clamps MAX_TAKES = 6', async () => {
+  const takesMod = await import('../../web/h3c_takes.mjs');
+  const editorMod = await import('../../web/h3c_timeline_editor.mjs');
+  assert.equal(takesMod.MAX_TAKES, 6, 'MAX_TAKES must be clamped to 6');
+  assert.equal(typeof editorMod.allocateBatchSeeds, 'function', 'allocateBatchSeeds must be exported');
+  assert.equal(typeof editorMod.buildRunRequest, 'function', 'buildRunRequest must be exported');
+
+  // Fixed seed mode: preserves savedSeed on run 0, unique random seeds on runs 1..count-1
+  const fixedSeeds = editorMod.allocateBatchSeeds(6, 424242, 'fixed');
+  assert.equal(fixedSeeds.length, 6);
+  assert.equal(fixedSeeds[0], 424242);
+  assert.equal(new Set(fixedSeeds).size, 6, 'all 6 seeds must be unique');
+
+  // Clamping: > 6 clamps to 6, < 1 clamps to 1
+  assert.equal(editorMod.allocateBatchSeeds(12, 424242, 'fixed').length, 6);
+  assert.equal(editorMod.allocateBatchSeeds(0, 424242, 'fixed').length, 1);
+
+  // Randomize mode: never repeats savedSeed and all seeds unique
+  const randomSeeds = editorMod.allocateBatchSeeds(5, 424242, 'randomize');
+  assert.equal(randomSeeds.length, 5);
+  assert.equal(new Set(randomSeeds).size, 5);
+  assert.equal(randomSeeds.includes(424242), false);
+
+  // buildRunRequest covers box, layer, patch, bridge, receipt, seedOverride, deferFullVideo
+  assert.deepEqual(
+    editorMod.buildRunRequest({ box: 2, receipt: { box: 'b' }, seedOverride: 99, deferFullVideo: true }),
+    { render_box: 2, rebuild_continuity: { box: 'b' }, render_seed: 99, defer_full_video: true },
+  );
+  assert.deepEqual(
+    editorMod.buildRunRequest({ layer: 'b2v1', seedOverride: 101, deferFullVideo: true }),
+    { render_layer: 'b2v1', render_seed: 101, defer_full_video: true },
+  );
+  assert.deepEqual(
+    editorMod.buildRunRequest({ patch: 'p1', seedOverride: 202, deferFullVideo: false }),
+    { render_patch: 'p1', render_seed: 202 },
+  );
+});
+
+test('Task 7: queueBatchTarget passes receipt ONLY on run 0, sets deferFullVideo = (run < count - 1), preserves fixed seed, and works for box, layer, and patch', async () => {
+  setupDom();
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const receipt = { box: 'a', fingerprint: 'b'.repeat(64) };
+  const doc = {
+    version: 1,
+    requires: ['video-layers-1'],
+    boxes: [
+      {
+        id: 'a',
+        frames: 90,
+        cut: true,
+        seed: 777,
+        seed_mode: 'fixed',
+        prompt: 'Main clip.',
+        layers: [{ id: 'av2', seed: 888, prompt: 'Layer 2.', first: '', last: '', previews: [], memory: 'off', memories: [], dialogue: 'cues' }],
+        switch: { cuts: [{ at: 30, to: 'av2' }], fade: 6, sound: 'screen' },
+      },
+    ],
+  };
+
+  const calls = [];
+  let preflightCalls = [];
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+    preflight: async (box, count, rebuild) => {
+      preflightCalls.push({ box, count, rebuild });
+      return { cancelled: false, receipt };
+    },
+    queue: async (count, box, bridge, rcpt, layer, patch, options) => {
+      calls.push({ count, box, bridge, receipt: rcpt, layer, patch, options });
+    },
+  };
+  const editor = new TimelineEditor(host);
+  // Attach a patch on state box 0 for patch batching test (even before Task 8 model adds parseState patches)
+  editor.state.boxes[0].patches = [{ id: 'p1', kind: 'ai_chunk', in_frame: 10, out_frame: 40, seed: 999, prompt: 'Edit.' }];
+
+  // Compact Takes: [1..6] selector must be mounted beside boxRenderButton
+  assert.ok(editor.countInput.parentNode, 'countInput must be mounted in the panel DOM');
+  assert.equal(editor.countInput.options.length, 6, 'Takes selector must offer 1..6');
+
+  // 1) Box batch (count = 4, rebuild = true, fixed seed 777)
+  const boxOutcome = await editor.queueBatchTarget({ count: 4, boxIndex: 0, rebuild: true });
+  assert.equal(boxOutcome.queued, 4);
+  assert.equal(editor.state.boxes[0].seed, 777, 'fixed saved seed must NOT be mutated');
+  assert.equal(calls.length, 4);
+  assert.equal(calls[0].box, 1);
+  assert.equal(calls[0].receipt, receipt, 'receipt must be passed on run === 0');
+  assert.equal(calls[1].receipt, null, 'receipt must NOT be passed on run === 1');
+  assert.equal(calls[2].receipt, null, 'receipt must NOT be passed on run === 2');
+  assert.equal(calls[3].receipt, null, 'receipt must NOT be passed on run === 3');
+  assert.deepEqual(calls.map((c) => c.options.deferFullVideo), [true, true, true, false]);
+  const boxSeeds = calls.map((c) => c.options.seedOverride);
+  assert.equal(boxSeeds[0], 777);
+  assert.equal(new Set(boxSeeds).size, 4);
+  assert.equal(preflightCalls.length, 1);
+
+  // 2) Layer batch (count = 3)
+  calls.length = 0;
+  preflightCalls = [];
+  const layerOutcome = await editor.queueBatchTarget({ count: 3, boxIndex: 0, layerId: 'av2', rebuild: true });
+  assert.equal(layerOutcome.queued, 3);
+  assert.equal(editor.state.boxes[0].layers[0].seed, 888, 'layer fixed seed must NOT be mutated');
+  assert.equal(preflightCalls.length, 1);
+  assert.equal(preflightCalls[0].rebuild, false, 'layer batch never requests a box continuation rebuild');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map((c) => c.layer), ['av2', 'av2', 'av2']);
+  assert.deepEqual(calls.map((c) => c.box), [null, null, null]);
+  assert.deepEqual(calls.map((c) => c.receipt), [null, null, null]);
+  assert.deepEqual(calls.map((c) => c.options.deferFullVideo), [true, true, false]);
+  const layerSeeds = calls.map((c) => c.options.seedOverride);
+  assert.equal(layerSeeds[0], 888);
+  assert.equal(new Set(layerSeeds).size, 3);
+
+  // 3) Patch batch (count = 3)
+  calls.length = 0;
+  const patchOutcome = await editor.queueBatchTarget({ count: 3, boxIndex: 0, patchId: 'p1' });
+  assert.equal(patchOutcome.queued, 3);
+  assert.equal(editor.state.boxes[0].patches[0].seed, 999, 'patch fixed seed must NOT be mutated');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map((c) => c.patch), ['p1', 'p1', 'p1']);
+  assert.deepEqual(calls.map((c) => c.box), [null, null, null]);
+  assert.deepEqual(calls.map((c) => c.layer), [null, null, null]);
+  assert.deepEqual(calls.map((c) => c.receipt), [null, null, null]);
+  assert.deepEqual(calls.map((c) => c.options.deferFullVideo), [true, true, false]);
+  const patchSeeds = calls.map((c) => c.options.seedOverride);
+  assert.equal(patchSeeds[0], 999);
+  assert.equal(new Set(patchSeeds).size, 3);
+
+  // 4) boxRenderButton click uses countInput value (e.g. 3) and resets countInput back to '1'; randomize mode commits once
+  calls.length = 0;
+  let commitCount = 0;
+  const origCommit = editor.commit.bind(editor);
+  editor.commit = (...args) => { commitCount += 1; return origCommit(...args); };
+  editor.state.boxes[0].seed = 777;
+  editor.state.boxes[0].seed_mode = 'randomize';
+  editor.countInput.value = '3';
+  editor.boxRenderButton.click();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls.length, 3, 'clicking boxRenderButton with Takes=3 must queue 3 runs');
+  assert.equal(commitCount, 1, 'randomize batch commits ONCE before loop');
+  assert.notEqual(editor.state.boxes[0].seed, 777);
+  assert.equal(editor.countInput.value, '1', 'Takes resets to 1 after all takes queue');
+  assert.equal(new Set(calls.map((c) => c.options.seedOverride)).size, 3);
+  assert.equal(calls.map((c) => c.options.seedOverride).includes(777), false);
+
+  // 5) Structural verification on web/h3c_timeline.js unified queue/postRun & draftBridge wiring
+  const timelineJs = readWeb('h3c_timeline.js');
+  assert.match(timelineJs, /queue:\s*\(count,\s*box,\s*bridge,\s*receipt,\s*layer,\s*patch,\s*options\)/);
+  assert.match(timelineJs, /async\s+postRun\([^)]*seedOverride[^)]*deferFullVideo/);
+  assert.match(timelineJs, /draftBridge/);
+
+  editor.destroy();
+});
+
+test('Task 7: BridgePanel wires AI Draft Bridge to StoryClient.draftBridge and shows trimmed/patched and edge-stale badges', async () => {
+  setupDom();
+  const model = await import('../../web/h3c_timeline_model.mjs');
+  const { BridgePanel, bridgeBadges } = await import('../../web/h3c_bridges.mjs');
+  const { StoryClient } = await import('../../web/h3c_story_client.mjs');
+
+  const draftRequests = [];
+  const storyClient = new StoryClient({
+    fetchImpl: async (url, init) => {
+      draftRequests.push({ url, body: JSON.parse(init.body) });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          ok: true,
+          prompt: 'Camera glides smoothly through warm rain into the doorway.',
+          note: 'Drafted from closing and opening keyframes.',
+        }),
+      };
+    },
+  });
+
+  const value = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Noir street.',
+    boxes: [
+      { id: 'a', frames: 100, exact: true, prompt: 'One.', seed: 1, cut: true },
+      { id: 'b', frames: 90, prompt: 'Two.', seed: 2, cut: true },
+    ],
+    bridges: [{ before: 'b', frames: 29, seed: 7, prompt: 'Old prompt.' }],
+  }));
+  // Simulate trimmed & edge-stale status + outdated (`kept`) box
+  value.boxes[0].trim_out = 50;
+  assert.equal(model.bridgeProblem(value, 1), '', 'droppedFrames and trim_out >= 5 must NOT block insertion bridge');
+  value.boxes[0].trim_out = 4;
+  assert.match(model.bridgeProblem(value, 1), /at least 5/, 'visibleFrames < 5 must block insertion bridge');
+  value.boxes[0].trim_out = 50;
+
+  let commits = 0;
+  let queued = 0;
+  const mockEditor = {
+    state: value,
+    selected: 1,
+    stale: false,
+    queuing: false,
+    readOnly: [],
+    status: {
+      ok: true,
+      boxes: [{ id: 'a', status: 'outdated' }, { id: 'b', status: 'done' }],
+      bridges: [{ box: 'b', mode: 'insert', status: 'pending', note: "box 1's closing edge changed", edited_edges: true, edge_stale: true }],
+    },
+    host: { projectAttached: false, context: () => 39, storyClient },
+    box() { return this.state.boxes[this.selected]; },
+    statusOf(b) { return this.status.boxes.find((item) => item.id === b?.id); },
+    bridgeStatusOf(id) { return this.status.bridges.find((item) => item.box === id); },
+    commit() { commits += 1; },
+    queueBridge() { queued += 1; },
+  };
+
+  const panel = new BridgePanel(mockEditor);
+  assert.equal(panel.blocked('insert'), '', 'outdated (kept) box must NOT block Insert bridge');
+  panel.render();
+
+  // Badges for trimmed/patched footage AND edge-stale
+  const badges = bridgeBadges(value, 1, mockEditor.status.bridges[0]);
+  assert.ok(badges.some((b) => b.kind === 'edited'), 'must include edited footage badge');
+  assert.ok(badges.some((b) => b.kind === 'stale'), 'must include edge-stale badge');
+  assert.equal(panel.badgesEl.hidden, false);
+  assert.equal(panel.badgesEl.children.length, 2);
+
+  // AI Draft Bridge button calls StoryClient.draftBridge and fills prompt without queueing GPU
+  assert.ok(panel.draftButton, 'BridgePanel must expose draftButton');
+  assert.equal(panel.draftButton.textContent, 'AI Draft Bridge');
+  assert.equal(panel.draftButton.disabled, false);
+  await panel.draftWithAI();
+  assert.equal(draftRequests.length, 1);
+  assert.equal(draftRequests[0].url, '/h3c/story/bridge-draft');
+  assert.equal(draftRequests[0].body.before_box_id, 'a');
+  assert.equal(draftRequests[0].body.after_box_id, 'b');
+  assert.equal(value.bridges[0].prompt, 'Camera glides smoothly through warm rain into the doorway.');
+  assert.equal(panel.promptEl.value, 'Camera glides smoothly through warm rain into the doorway.');
+  assert.equal(commits, 1);
+  assert.equal(queued, 0, 'AI Draft Bridge must NEVER auto-queue GPU');
+});

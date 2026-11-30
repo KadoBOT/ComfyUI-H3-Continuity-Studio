@@ -622,10 +622,6 @@ def _bridges(raw, parsed):
         previous=previous_index(parsed,position)
         if previous is None:
             raise BridgeError(index, f"bridge {n} leads into box 1, which has no box before it")
-        if layers.stacked(parsed, position):
-            raise BridgeError(index, f"bridge {n} leads into box {position + 1}, which has several videos")
-        if layers.stacked(parsed, previous):
-            raise BridgeError(index, f"bridge {n} leads out of box {position}, which has several videos")
         if not is_fresh(parsed, position):
             raise BridgeError(index, f"bridge {n} leads into box {position + 1}, which continues box {position}: "
                                      "a bridge needs a box that starts with Cut or New scene")
@@ -634,6 +630,11 @@ def _bridges(raw, parsed):
         mode = item.get("mode", "insert")
         if mode not in ("insert", "replace"):
             raise BridgeError(index, f"bridge {n} mode must be insert or replace")
+        if mode == "replace":
+            if layers.stacked(parsed, position):
+                raise BridgeError(index, f"bridge {n} leads into box {position + 1}, which has several videos")
+            if layers.stacked(parsed, previous):
+                raise BridgeError(index, f"bridge {n} leads out of box {position}, which has several videos")
         if mode == "replace":
             if "frames" in item:
                 raise BridgeError(index, f"bridge {n} replaces footage, so it has left and right coverage, not frames")

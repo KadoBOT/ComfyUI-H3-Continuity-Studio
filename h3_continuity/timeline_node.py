@@ -190,8 +190,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     done.add(i)
         next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept), None)
         known = known or {}
-        keys = bridges.splice(parsed, known)
-        spliced = bridges.spliced(folder, manifest, keys) if keys else []
+        keys = bridges.splice(parsed, known, folder=folder, manifest=manifest)
+        spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
         found_replacements, replaced, unchecked = replacement_states(folder, parsed, manifest, done, known)
 
         def thumb(entry):
@@ -329,7 +329,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                                      f"{layers.label(parsed, upcoming.index, upcoming.layer['id'])} is next.")
         if parsed.all_bridges:
             items = {}
-            found = bridges.states(folder, parsed, manifest, done, known)
+            found = bridges.states(folder, parsed, manifest, done | kept, known)
             items.update((state.bridge["before"], _bridge_item(name, state)) for state in found)
             upcoming = next((state for state in found if state.status == "next"), None)
             if upcoming is not None:
@@ -441,6 +441,10 @@ def _bridge_item(name, state):
     item = {"box": state.bridge["before"], "mode": "insert", "status": state.status}
     if state.note:
         item["note"] = state.note
+    if state.edited_edges:
+        item["edited_edges"] = True
+    if state.edge_stale:
+        item["edge_stale"] = True
     video = (state.entry or {}).get("video")
     if video:
         item["video"] = {"file": _view(name, video["file"], state.entry.get("created", "")),
@@ -875,6 +879,217 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
         else:
             tail_a = torch.zeros((1, 32, 2, expected_ticks), dtype=tail_v.dtype, device=tail_v.device)
     return tail_v, tail_a, guide
+
+
+def _resolve_bridge_edge(
+    folder,
+    parsed,
+    manifest,
+    index,
+    edge_frames,
+    side,
+    width,
+    height,
+    carry_audio,
+    vae,
+    audio_vae,
+):
+    """Extract `(edge_video, edge_audio, used_edited_edge)` for one side (`"before"` or `"after"`) of an insertion
+    bridge.
+
+    Fast-paths exact on-grid `.safetensors` slicing from the intact base take or a single active unfaded AI patch
+    (zero VAE re-encode), and decodes + VAE-encodes from `stack@<clip_id>.mp4` via `stacks.ensure_clip_stack` when
+    off-grid, faded-patched, frozen, or layered.
+    """
+    from fractions import Fraction
+    import av
+    import numpy as np
+    import torch
+    from . import color as color_mod, media as media_mod
+
+    if side not in ("before", "after"):
+        raise ValueError(f"H3 Timeline: bridge edge side must be 'before' or 'after', got {side!r}")
+    resolved = stacks._resolve_base_entry(folder, parsed, manifest, index)
+    if resolved is None:
+        raise ValueError(f"H3 Timeline: box {index + 1} has no rendered take for bridge")
+    base_dir, base_entry = resolved
+
+    edge_frames = int(edge_frames)
+    trim_in, trim_end, _base_frames = stacks._box_trim(parsed, index)
+    visible = max(0, trim_end - trim_in)
+    if visible < edge_frames:
+        raise ValueError(
+            f"H3 Timeline: box {index + 1} plays only {visible} visible frames, fewer than the {edge_frames} needed"
+        )
+    if side == "before":
+        edge_start_clip = trim_end - edge_frames
+        edge_end_clip = trim_end
+    else:
+        edge_start_clip = trim_in
+        edge_end_clip = trim_in + edge_frames
+
+    freeze = stacks._box_freeze(parsed, index)
+    clip_id = parsed.boxes[index].id
+    has_layers = bool(clip_id in parsed.layers and parsed.layers[clip_id])
+    active_patches = stacks._active_patches(folder, parsed, manifest, index, base_entry)
+    edge_patches = [
+        (p, p_dir, p_entry)
+        for (p, p_dir, p_entry) in active_patches
+        if p["out_frame"] > edge_start_clip and p["in_frame"] < edge_end_clip
+    ]
+    base_has_latents = store.has_segment_latents(base_dir, base_entry)
+    base_ctx = int(base_entry.get("context_frames") or 0)
+    start_l = base_ctx + edge_start_clip
+    used_edited = (
+        stacks.has_clip_edits(parsed, index)
+        or has_layers
+        or rules.dropped_frames(parsed, index) > 0
+        or bool(edge_patches)
+    )
+
+    # Fast path 1: exact on-grid unpatched/unlayered/non-freeze edge directly from base `.safetensors` (zero VAE).
+    if freeze is None and not has_layers and not edge_patches and base_has_latents and start_l >= 0 and start_l % timing.GRID_STEP == 0:
+        base_v, base_a = store.load_segment_latents(base_dir, base_entry)
+        if start_l + edge_frames <= timing.frames_for_tokens(base_v.shape[2]):
+            edge_v, edge_a = latents.window(base_v, base_a, start_l, edge_frames)
+            return edge_v, edge_a, used_edited
+
+    # Fast path 2: single active unfaded AI patch covering the entire edge on the 17-frame grid (zero VAE).
+    if freeze is None and not has_layers and len(edge_patches) == 1 and start_l >= 0:
+        p, p_dir, p_entry = edge_patches[0]
+        fade_in = int(p.get("fade_in") or 0)
+        fade_out = int(p.get("fade_out") or 0)
+        covers_edge = p["in_frame"] <= edge_start_clip and p["out_frame"] >= edge_end_clip
+        fade_clear = (fade_in == 0 or p["in_frame"] + fade_in <= edge_start_clip) and (
+            fade_out == 0 or p["out_frame"] - fade_out >= edge_end_clip
+        )
+        if (
+            p.get("kind") in ("ai_chunk", "keyframe_chunk")
+            and covers_edge
+            and fade_clear
+            and p_entry is not None
+            and store.has_segment_latents(p_dir, p_entry)
+        ):
+            patch_v, patch_a = store.load_segment_latents(p_dir, p_entry)
+            is_full = bool(
+                p_entry.get("latent_is_full_clip")
+                or (p_entry.get("patch_window") or {}).get("is_full_clip", True)
+            )
+            out_start_l = 0 if is_full else int((p_entry.get("patch_window") or {}).get("output_start_l") or 0)
+            patch_start_l = start_l - out_start_l
+            patch_total = timing.frames_for_tokens(patch_v.shape[2])
+            if 0 <= patch_start_l and patch_start_l % timing.GRID_STEP == 0 and patch_start_l + edge_frames <= patch_total:
+                edge_v, patch_edge_a = latents.window(patch_v, patch_a, patch_start_l, edge_frames)
+                audio_mode = stacks.normalize_audio_mode(p.get("audio_mode"))
+                if audio_mode == "keep_original" and base_has_latents:
+                    _, base_a = store.load_segment_latents(base_dir, base_entry)
+                    edge_a = _slice_audio_ticks(base_a, start_l, edge_frames)
+                else:
+                    edge_a = patch_edge_a
+                return edge_v, edge_a, True
+
+    # General path 3: off-grid or composited edge from `stack@<clip_id>.mp4` encoded via `vae` (+ optional `audio_vae`).
+    if vae is None:
+        raise ValueError(
+            f"H3 Timeline: connect vae to extract off-grid or composited bridge edge from clip {index + 1}"
+        )
+    stack_entry = stacks.ensure_clip_stack(folder, parsed, manifest, index, crf=FULL_VIDEO_CRF)
+    if stack_entry is None or not stack_entry.get("video"):
+        if freeze is None and not has_layers and not edge_patches and base_has_latents and start_l >= 0:
+            base_v, base_a = store.load_segment_latents(base_dir, base_entry)
+            edge_v, edge_a = latents.window(base_v, base_a, start_l, edge_frames, vae=vae)
+            return edge_v, edge_a, used_edited
+        raise ValueError(f"H3 Timeline: clip {index + 1} has no composited video for bridge")
+
+    video_path = os.path.join(folder, stack_entry["video"]["file"])
+    _, _, _, _, src_rate, src_space = media_mod._signature(video_path)
+    src_count = media_mod._source_frames(video_path, 0, None)
+    picks, _ = media_mod._picks(0, src_count, src_rate, Fraction(timing.FPS), Fraction(0))
+    if not picks:
+        raise ValueError(f"H3 Timeline: {os.path.basename(video_path)} has no frames for bridge")
+    vis_len = max(1, visible)
+    picks = (picks + picks[-1:] * vis_len)[:vis_len]
+    if len(picks) < edge_frames:
+        raise ValueError(
+            f"H3 Timeline: clip {index + 1} plays only {len(picks)} visible frames, fewer than the {edge_frames} needed"
+        )
+    edge_picks = picks[-edge_frames:] if side == "before" else picks[:edge_frames]
+    decoded = []
+    pos, last_rgb = 0, None
+    with av.open(video_path) as container:
+        for number, frame in enumerate(container.decode(video=0)):
+            if pos >= len(edge_picks):
+                break
+            if number < edge_picks[pos]:
+                continue
+            last_rgb = media_mod._frame_to_rgb(frame, src_space, "sRGB", width, height, color_mod)
+            while pos < len(edge_picks) and edge_picks[pos] == number:
+                decoded.append(last_rgb)
+                pos += 1
+    while pos < len(edge_picks) and last_rgb is not None:
+        decoded.append(last_rgb)
+        pos += 1
+    frames_t = torch.from_numpy(np.stack(decoded, axis=0)).float()
+    edge_v = vae.encode(frames_t)
+    if edge_v.ndim == 4:
+        edge_v = edge_v.unsqueeze(0)
+    edge_v = edge_v[:1]
+    expected_tokens = timing.tokens_for_frames(edge_frames)
+    if edge_v.ndim != 5 or edge_v.shape[1] != 24 or edge_v.shape[2] != expected_tokens:
+        raise ValueError(
+            f"H3 Timeline: VAE encoded bridge edge as {tuple(edge_v.shape)}, "
+            f"expected (1, 24, {expected_tokens}, H/16, W/16)"
+        )
+
+    expected_ticks = timing.ticks_for_frames(edge_frames)
+    audio_changed = (
+        freeze is not None
+        or has_layers
+        or any(
+            stacks.normalize_audio_mode(p.get("audio_mode")) != "keep_original"
+            for p, _, _ in edge_patches
+        )
+    )
+    if not carry_audio:
+        edge_a = torch.zeros((1, 32, 2, expected_ticks), dtype=edge_v.dtype, device=edge_v.device)
+    elif not audio_changed and base_has_latents and start_l >= 0:
+        _, base_a = store.load_segment_latents(base_dir, base_entry)
+        edge_a = _slice_audio_ticks(base_a, start_l, edge_frames)
+    else:
+        stack_sr = stack_entry.get("audio_sample_rate")
+        stack_wave = store.load_waveform(folder, stack_entry) if stack_sr else None
+        if stack_wave is not None and stack_sr:
+            if audio_vae is None:
+                raise ValueError(
+                    f"H3 Timeline: connect audio_vae to carry composited bridge audio from clip {index + 1}"
+                )
+            vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
+            wave = stack_wave.float().cpu()
+            if not stack_entry.get("stack") and int(stack_entry.get("context_frames") or 0) > 0:
+                s_ctx = int(stack_entry["context_frames"])
+                p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
+                want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
+                wave = wave[:, p0:p0 + want_vis]
+            want_src = timing.sample_at_frame(edge_frames, int(stack_sr))
+            if wave.shape[1] >= want_src:
+                wave = wave[:, -want_src:] if side == "before" else wave[:, :want_src]
+            if int(stack_sr) != vae_sr:
+                import comfy.audio
+                wave = comfy.audio.resample(wave, int(stack_sr), vae_sr)
+            wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
+            want_samples = timing.sample_at_frame(edge_frames, vae_sr)
+            if wave.shape[1] < want_samples:
+                wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
+            elif wave.shape[1] > want_samples:
+                wave = wave[:, -want_samples:] if side == "before" else wave[:, :want_samples]
+            edge_a = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
+            if edge_a.shape[-1] < expected_ticks:
+                edge_a = torch.nn.functional.pad(edge_a, (0, expected_ticks - edge_a.shape[-1]))
+            elif edge_a.shape[-1] > expected_ticks:
+                edge_a = edge_a[..., -expected_ticks:] if side == "before" else edge_a[..., :expected_ticks]
+        else:
+            edge_a = torch.zeros((1, 32, 2, expected_ticks), dtype=edge_v.dtype, device=edge_v.device)
+    return edge_v, edge_a, True
 
 
 def status_test(parsed, folder, entries, known, context):
@@ -1315,7 +1530,7 @@ class H3C_Timeline(io.ComfyNode):
         replacing = parsed.render_bridge in {item["before"] for item in parsed.replacements}
         if (parsed.render_bridge is not None and not replacing) or (next_index is None and parsed.bridges):
             done = {i for i in range(len(parsed.boxes)) if i + 1 in by_index and is_done(i, by_index[i + 1])}
-            found = bridges.states(folder, parsed, manifest, done, known)
+            found = bridges.states(folder, parsed, manifest, done | taken, known)
             if parsed.render_bridge is not None:
                 chosen = next(state for state in found if state.bridge["before"] == parsed.render_bridge)
                 if chosen.status in ("problem", "waiting"):
@@ -1325,7 +1540,8 @@ class H3C_Timeline(io.ComfyNode):
             if chosen is not None:
                 complete = len(taken) == len(parsed.boxes) and layers_taken(folder, parsed, manifest)
                 return cls.bridge(chosen, parsed, name, folder, manifest, by_index, is_done, known, complete,
-                                  clip, vae, audio_vae, ref_image_size, negative)
+                                  clip, vae, audio_vae, ref_image_size, negative,
+                                  render_seed=render_seed, defer_full_video=defer_full_video)
         if replacing or (next_index is None and parsed.replacements):
             done = {i for i in range(len(parsed.boxes)) if i + 1 in by_index and is_done(i, by_index[i + 1])}
             found = replacement_candidates.states(folder, parsed, manifest, done, known, context)
@@ -1510,7 +1726,7 @@ class H3C_Timeline(io.ComfyNode):
         if ending:
             segment.timeline["ending_context_frames"] = ending
         if parsed.bridges:
-            segment.timeline["splice"] = bridges.splice(parsed, known)
+            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest)
         if parsed.replacements:
             segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, known)
         attach_soundtrack(segment.timeline, parsed, manifest)
@@ -1822,7 +2038,7 @@ class H3C_Timeline(io.ComfyNode):
         if window.is_full_clip and "played" in base_entry:
             segment.timeline["played"] = base_entry["played"]
         if parsed.bridges:
-            segment.timeline["splice"] = bridges.splice(parsed, known)
+            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest)
         if parsed.replacements:
             segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, known)
         attach_soundtrack(segment.timeline, parsed, manifest)
@@ -1885,7 +2101,7 @@ class H3C_Timeline(io.ComfyNode):
         if memories:
             segment.timeline["memories"] = memories
         if parsed.bridges:
-            segment.timeline["splice"] = bridges.splice(parsed, bridge_known)
+            segment.timeline["splice"] = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest)
         if parsed.replacements:
             segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, bridge_known)
         attach_soundtrack(segment.timeline, parsed, manifest)
@@ -1902,41 +2118,62 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def bridge(cls, state, parsed, name, folder, manifest, by_index, is_done, known, complete,
-               clip, vae, audio_vae, ref_image_size, negative):
-        """Renders the bridge of `state` between the saved segments of its two boxes."""
-        before, after = by_index[rules.previous_index(parsed,state.index)+1], by_index[state.index + 1]
+               clip, vae, audio_vae, ref_image_size, negative, *, render_seed=None, defer_full_video=False):
+        """Renders the bridge of `state` between the effective visible edges of its two boxes."""
+        before_idx = rules.previous_index(parsed, state.index)
+        after_idx = state.index
+        before_pair = stacks._resolve_base_entry(folder, parsed, manifest, before_idx)
+        after_pair = stacks._resolve_base_entry(folder, parsed, manifest, after_idx)
+        before_dir, before = before_pair if before_pair is not None else (folder, by_index[before_idx + 1])
+        after_dir, after = after_pair if after_pair is not None else (folder, by_index[after_idx + 1])
         width, height, context, carry_audio = (known[key] for key in ("width", "height", "context_frames", "carry_audio"))
         audio_context_frames = known.get('audio_context_frames', 0)
         plan = bridges.plan(parsed, state.bridge, context, carry_audio, width, height, before, after,
                             audio_context_frames=audio_context_frames)
+        c_frames = plan.carried
+        e_frames = plan.generated - plan.carried - plan.frames
+        video, audio, before_edited = _resolve_bridge_edge(
+            folder, parsed, manifest, before_idx, c_frames, "before", width, height, carry_audio, vae, audio_vae,
+        )
+        next_video, next_audio, after_edited = _resolve_bridge_edge(
+            folder, parsed, manifest, after_idx, e_frames, "after", width, height, carry_audio, vae, audio_vae,
+        )
         positive, latent = conditioning.encode(plan, clip, vae, audio_vae, width, height, ref_image_size, {}, {})
-        video, audio = store.load_segment_latents(folder, before)
         sequence = continuity.SequenceRef(name, folder, state.index + 1, before, video, audio)
         latent, positive, negative, segment, _ = continuity.prepare_segment(
-            sequence, latent, plan.carried, carry_audio, positive, negative, node="H3 Timeline", audio_context_frames=audio_context_frames)
-        frozen = plan.generated - plan.carried - plan.frames
-        next_video, next_audio = store.load_segment_latents(folder, after)
+            sequence, latent, c_frames, carry_audio, positive, negative, node="H3 Timeline",
+            audio_context_frames=audio_context_frames,
+        )
         latent, segment.ending_video, segment.ending_audio = latents.build_ending(
-            latent, next_video, next_audio, frozen, carry_audio, segment.context_frames)
+            latent, next_video, next_audio, e_frames, carry_audio, segment.context_frames,
+        )
         segment.preserve_following = True
         segment.box_order = [item.id for item in parsed.boxes]
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
         segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or has_edits else None
         segment.description = plan.prompt
-        segment.timeline = {"bridge": state.bridge["before"], "layout": plan.layout, "settings": plan.settings,
-                            "from": bridges.link(folder, before), "to": bridges.link(folder, after),
-                            "played": plan.frames, "splice": bridges.splice(parsed, known), "seed": plan.box.seed}
+        effective_seed = render_seed if render_seed is not None else plan.box.seed
+        segment.timeline = bridges.record(
+            folder, parsed, state.bridge, plan, before, after, known, manifest=manifest,
+            before_index=before_idx, after_index=after_idx,
+            before_dir=before_dir, after_dir=after_dir,
+            used_edited_edge=before_edited or after_edited,
+        )
+        segment.timeline["seed"] = effective_seed
+        if defer_full_video:
+            segment.timeline["defer_full_video"] = True
         if parsed.replacements:
             segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, known)
         attach_soundtrack(segment.timeline, parsed, manifest)
         segment.timeline_complete = complete
-        n = state.index + 1
-        info = (f"Bridge before box {n}: {plan.frames} new frames, from box {n - 1}'s last {plan.carried} frames "
-                f"to box {n}'s first {frozen}. Seed {plan.box.seed}.")
+        n = after_idx + 1
+        prev_n = before_idx + 1
+        info = (f"Bridge before box {n}: {plan.frames} new frames, from box {prev_n}'s last {c_frames} frames "
+                f"to box {n}'s first {e_frames}. Seed {effective_seed}.")
         if state.entry is not None:
             info += " Saving it moves its earlier take to takes/."
         status = _status(name, folder, parsed, manifest, is_done, known=known)
-        return io.NodeOutput(positive, negative, latent, segment, plan.box.seed, plan.prompt, info,
+        return io.NodeOutput(positive, negative, latent, segment, effective_seed, plan.prompt, info,
                              ui={"h3c_timeline": [status]})
 
     @classmethod
@@ -1961,7 +2198,7 @@ class H3C_Timeline(io.ComfyNode):
                             "windows": [list(shape.left_window), list(shape.right_window)],
                             "played": shape.frames, "seed": bridge["seed"]}
         if parsed.bridges:
-            segment.timeline["splice"] = bridges.splice(parsed, known)
+            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest)
         attach_soundtrack(segment.timeline, parsed, manifest)
         n = state.index + 1
         info = (f"Replacement candidate before box {n}: {shape.frames} frames in place of the last {shape.left} of box "
@@ -2168,7 +2405,7 @@ class H3C_Timeline(io.ComfyNode):
             and layers_taken(folder, parsed_after, manifest)
         )
         if parsed_after.bridges:
-            segment.timeline["splice"] = bridges.splice(parsed_after, known)
+            segment.timeline["splice"] = bridges.splice(parsed_after, known, folder=folder, manifest=manifest)
         attach_soundtrack(segment.timeline, parsed_after, manifest)
         # Empty positive/negative conditionings skip DiT sampling (0 steps) even when `negative` is wired.
         positive = []
@@ -2200,8 +2437,8 @@ class H3C_Timeline(io.ComfyNode):
                 info += f"; moved {moved} bridge{'s' if moved > 1 else ''} the Timeline no longer has to takes/"
             if moved_layers:
                 info += f"; moved {moved_layers} video{'s' if moved_layers > 1 else ''} the Timeline no longer has to takes/"
-            keys = bridges.splice(parsed, known or {})
-            spliced = bridges.spliced(folder, manifest, keys) if keys else []
+            keys = bridges.splice(parsed, known or {}, folder=folder, manifest=manifest)
+            spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
             joined = {**manifest, "segments": store.placed(manifest, count)}
             info += f" ({store.sequence_seconds(joined, spliced):.1f} s). Nothing to generate."
             blocked = ExecutionBlocker(None)

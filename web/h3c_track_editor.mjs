@@ -1,7 +1,7 @@
 import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=75795a184586';
 import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
-import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
+import * as model from './h3c_timeline_model.mjs?v=78f4b1ffde92';
 import {icon,iconButton} from './h3c_icons.mjs?v=cded590ffdc9';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.

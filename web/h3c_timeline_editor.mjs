@@ -1,32 +1,85 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=cded590ffdc9';
-import {TrackEditor} from './h3c_track_editor.mjs?v=3fd5ce0256b6';
+import {TrackEditor} from './h3c_track_editor.mjs?v=7d33540bb74c';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=97ce6114a0c6';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=85b0cf5492ed';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=ea480e981445';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel} from './h3c_prompt_form.mjs?v=43ef3279b428';
-import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
-import * as videoLayers from './h3c_layers.mjs?v=6d49103a0823';
+import {PromptFormPanel} from './h3c_prompt_form.mjs?v=2c6e5bf3e78e';
+import * as model from './h3c_timeline_model.mjs?v=78f4b1ffde92';
+import * as videoLayers from './h3c_layers.mjs?v=78f4b1ffde92';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=813d08923d74';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=6d49103a0823';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=5addca527bcd';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=16c776f9712c';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=e22cf4821f1b';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=78f4b1ffde92';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=fe7ce17dea61';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=f07952ca23ba';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=0dbfe60a5bda';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=edac81e378f3';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=f7db07143f5b';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=d13577315428';
+import { CastPage } from './h3c_cast.mjs?v=493fda49f18e';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=dd6fc2efcbb1';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=1c0e7d8a5377';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=208c589cbca9';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=33a37ba3c7e5';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=a081bc0e23c3';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=1b3768127daa';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=a3360f1f6062';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=be663aca2966';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
+
+export { MAX_TAKES };
+
+// Pre-allocates `count` (clamped 1..MAX_TAKES) strictly unique seeds for a batch run.
+// Run 0 honors `savedSeed` when `seedMode !== 'randomize'` without mutating caller state; runs 1..count-1 always get distinct random seeds.
+export function allocateBatchSeeds(count, savedSeed, seedMode = 'fixed', nextSeed = model.newSeed) {
+  const total = Number.isFinite(Number(count))
+    ? Math.min(MAX_TAKES, Math.max(1, Math.round(Number(count))))
+    : 1;
+  const hasSaved = Number.isSafeInteger(savedSeed) && savedSeed >= 0;
+  const randomize = seedMode === 'randomize';
+  const used = new Set();
+  const seeds = [];
+  const rollUnique = (avoid = null) => {
+    let candidate;
+    do {
+      candidate = nextSeed();
+    } while (used.has(candidate) || (avoid !== null && candidate === avoid));
+    used.add(candidate);
+    return candidate;
+  };
+  if (!randomize && hasSaved) {
+    used.add(savedSeed);
+    seeds.push(savedSeed);
+  } else {
+    seeds.push(rollUnique(hasSaved ? savedSeed : null));
+  }
+  for (let run = 1; run < total; run += 1) {
+    seeds.push(rollUnique(randomize && hasSaved ? savedSeed : null));
+  }
+  return seeds;
+}
+
+// Transient per-run render keys merged into the submitted timeline JSON (all stripped by UNSAVED in nodes.py).
+export function buildRunRequest({
+  box = null,
+  bridge = null,
+  receipt = null,
+  layer = null,
+  patch = null,
+  seedOverride = null,
+  deferFullVideo = false,
+} = {}) {
+  const request = {};
+  if (patch != null) request.render_patch = patch;
+  else if (layer != null) request.render_layer = layer;
+  else if (bridge != null) request.render_bridge = bridge;
+  else if (box != null) request.render_box = box;
+  if (receipt) request.rebuild_continuity = receipt;
+  if (seedOverride != null) request.render_seed = seedOverride;
+  if (deferFullVideo) request.defer_full_video = true;
+  return request;
+}
 
 const STYLE_ID = 'h3ct-style';
 const PANEL_HEIGHT = 470;
@@ -518,26 +571,31 @@ export class TimelineEditor {
     this.rightButton = button('▶', 'Move the clip later', () => this.move(1));
     this.duplicateButton = button('Duplicate', 'Copy the clip after itself, with a new seed', () => this.duplicate());
     this.deleteButton = button('Delete', 'Delete the clip', () => this.remove());
-    this.countInput = el('input', 'h3ct-number h3ctk-count');
-    this.countInput.type = 'number';
-    this.countInput.min = '1';
-    this.countInput.max = String(MAX_TAKES);
-    this.countInput.step = '1';
+    this.countInput = el('select', 'h3ct-select h3ctk-count');
+    for (let n = 1; n <= MAX_TAKES; n += 1) {
+      const choice = el('option', null, String(n));
+      choice.value = String(n);
+      this.countInput.append(choice);
+    }
     this.countInput.value = '1';
     this.countInput.setAttribute('aria-label', 'Takes to render');
-    this.countInput.title = 'How many takes to render using the clip’s seed mode';
-    this.countInput.addEventListener('input', () => {
-      setIconLabel(this.boxRenderButton,this.generateLabel());
-    });
+    this.countInput.title = `How many takes to render (1–${MAX_TAKES}); fixed seed stays on take 1 and extra takes get unique random seeds`;
+    const onCountChange = () => {
+      setIconLabel(this.boxRenderButton, this.generateLabel());
+    };
+    this.countInput.addEventListener('change', onCountChange);
+    this.countInput.addEventListener('input', onCountChange);
+    this.takesField = el('label', 'h3ct-field h3ctk-takes');
+    this.takesField.append(el('span', 'h3ct-label', 'Takes'), this.countInput);
     // Ctrl or ⌘ with Generate gives the clip a new ending, even when the next clip continues the one it has.
     this.boxRenderButton = button('Generate clip', '', async (event) => {
-      const outcome = await this.queueBox(1, {rebuild: !!(event.ctrlKey || event.metaKey)});
+      const outcome = await this.queueBox(this.takeCount(), {rebuild: !!(event.ctrlKey || event.metaKey)});
       if (outcome.queued === outcome.requested) this.countInput.value = '1';
       else if (outcome.queued > 0 && outcome.retryable) this.countInput.value = String(outcome.remaining);
       this.renderPanelInfo();
     }, 'h3ct-primary');
     const render = el('span', 'h3ctk-render');
-    render.append(this.boxRenderButton);
+    render.append(this.takesField, this.boxRenderButton);
     this.playJoinButton = button('Play join', 'Play across the join into this clip in the Studio viewer', () => {
       const region = this.joinPreviewRegion();
       if (!region) return;
@@ -1374,30 +1432,86 @@ export class TimelineEditor {
     if (this.remaining() > 0) await this.submit(1);
   }
 
-  // Queues takes using the selected clip's seed mode; stop if its identity or position changes.
-  async queueBox(count = 1, {rebuild = false} = {}) {
-    const outcome = {requested:count, queued:0, remaining:count, retryable:false};
-    if(this.promptDraftsReady?.()===false)return outcome;
-    if (!this.box() || (typeof this.host.hasVideo === 'function' && !this.host.hasVideo()) || this.readOnly.length || this.queuing || this.queueBatch || this.seedInput?.validity?.valid === false) return outcome;
-    const index = this.selected, id = this.box().id, layer = this.pickedLayer()?.id ?? null;
-    const same = () => this.state.boxes[index]?.id === id && this.box()?.id === id
-      && (this.pickedLayer()?.id ?? null) === layer;
+  // Unified 1..6 multi-take batching for box, layer, and patch targets:
+  // 1) Pre-allocates distinct seeds (preserving fixed seed on run 0 without mutating it; commits once before loop),
+  // 2) Unifies box / layer / patch targets cleanly,
+  // 3) Passes rebuild continuity approval.receipt ONLY on run === 0,
+  // 4) Sets deferFullVideo = (run < count - 1) so full_video rebuilds once after the final take.
+  async queueBatchTarget({ count = 1, boxIndex = this.selected, layerId = null, patchId = null, rebuild = false } = {}) {
+    const clamped = Number.isFinite(Number(count))
+      ? Math.min(MAX_TAKES, Math.max(1, Math.round(Number(count))))
+      : 1;
+    const outcome = { requested: clamped, queued: 0, remaining: clamped, retryable: false, seeds: [] };
+    if (this.promptDraftsReady?.() === false) return outcome;
+    const box = this.state?.boxes?.[boxIndex];
+    if (!box || (typeof this.host.hasVideo === 'function' && !this.host.hasVideo())
+        || this.readOnly?.length || this.queuing || this.queueBatch
+        || this.seedInput?.validity?.valid === false) {
+      return outcome;
+    }
+    const id = box.id;
+    let layerObj = null;
+    let patchObj = null;
+    if (layerId != null) {
+      layerObj = (box.layers ?? []).find((item) => item.id === layerId) ?? null;
+      if (!layerObj) return outcome;
+    } else if (patchId != null) {
+      patchObj = (box.patches ?? []).find((item) => item.id === patchId) ?? null;
+      if (!patchObj) return outcome;
+    }
+    const startedSelected = this.selected;
+    const isBoxTarget = layerId == null && patchId == null;
+    const same = () => {
+      const currentBox = this.state.boxes[boxIndex];
+      if (!currentBox || currentBox.id !== id) return false;
+      if (layerId != null) return (currentBox.layers ?? []).some((item) => item.id === layerId);
+      if (patchId != null) return (currentBox.patches ?? []).some((item) => item.id === patchId);
+      return boxIndex !== startedSelected
+        || (this.box?.()?.id === id && (this.pickedLayer?.()?.id ?? null) === null);
+    };
     this.queueBatch = true;
     try {
-      // A clip's other videos have no continuation to replace.
-      const approval = await this.host.preflight?.(index + 1, count, rebuild && !layer);
+      // Only whole-clip box renders can replace a continuation; layers always pass rebuild=false, and patches skip box preflight.
+      const approval = patchId == null
+        ? await this.host.preflight?.(boxIndex + 1, (rebuild && isBoxTarget) ? 1 : clamped, Boolean(rebuild && isBoxTarget))
+        : null;
       if (approval?.cancelled) return outcome;
-      for (let run = 0; run < count; run += 1) {
+      if (!same()) {
+        this.setStatus({ ok: false, error: `Queued 0 of ${clamped} takes. The selected clip changed; ${clamped} takes were not queued.` });
+        return outcome;
+      }
+      const seedTarget = patchObj ?? layerObj ?? box;
+      const savedSeed = seedTarget.seed ?? (patchObj ? box.seed : undefined);
+      const seedMode = seedTarget.seed_mode ?? box.seed_mode ?? 'fixed';
+      const seeds = allocateBatchSeeds(clamped, savedSeed, seedMode);
+      outcome.seeds = seeds;
+      // Commit ONCE before the loop; never overwrite a fixed saved seed.
+      if (seedMode === 'randomize' || (savedSeed == null && !patchObj)) {
+        seedTarget.seed = seeds[0];
+        this.commit();
+      }
+      for (let run = 0; run < clamped; run += 1) {
         if (!same()) {
-          this.setStatus({ok:false,error:`Queued ${outcome.queued} of ${count} takes. The selected clip changed; ${outcome.remaining} takes were not queued.`});
+          this.setStatus({ ok: false, error: `Queued ${outcome.queued} of ${clamped} takes. The selected clip changed; ${outcome.remaining} takes were not queued.` });
           return outcome;
         }
-        if (!await this.submit(1, layer ? null : index + 1, null, approval?.receipt, layer)) {
+        const singleDirect = clamped === 1 && patchId == null;
+        const runReceipt = run === 0
+          ? (isBoxTarget ? (approval?.receipt ?? (singleDirect ? undefined : null)) : (singleDirect ? approval?.receipt : null))
+          : null;
+        const deferFullVideo = run < clamped - 1;
+        const options = singleDirect ? null : { seedOverride: seeds[run], deferFullVideo };
+        if (!await this.submit(1, isBoxTarget ? boxIndex + 1 : null, null, runReceipt, layerId, patchId, options)) {
           outcome.retryable = same();
           const detail = this.status?.error ?? 'Could not queue this take.';
-          if (outcome.queued > 0) this.setStatus({ok:false,error:`Queued ${outcome.queued} of ${count} takes. ${outcome.retryable
-            ? `${outcome.remaining} takes remain; Generate retries the remaining takes.`
-            : `The selected clip changed; ${outcome.remaining} takes were not queued.`} ${detail}`});
+          if (outcome.queued > 0) {
+            this.setStatus({
+              ok: false,
+              error: `Queued ${outcome.queued} of ${clamped} takes. ${outcome.retryable
+                ? `${outcome.remaining} takes remain; Generate retries the remaining takes.`
+                : `The selected clip changed; ${outcome.remaining} takes were not queued.`} ${detail}`,
+            });
+          }
           return outcome;
         }
         outcome.queued += 1;
@@ -1405,9 +1519,22 @@ export class TimelineEditor {
       }
       return outcome;
     } catch (error) {
-      this.setStatus({ok:false,error:error?.message??String(error)});
+      this.setStatus({ ok: false, error: error?.message ?? String(error) });
       return outcome;
-    } finally { this.queueBatch = false; this.renderHead(); }
+    } finally {
+      this.queueBatch = false;
+      this.renderHead();
+    }
+  }
+
+  // Queues takes using the selected clip's seed mode; stop if its identity or position changes.
+  async queueBox(count = 1, { rebuild = false } = {}) {
+    const layerId = this.pickedLayer?.()?.id ?? null;
+    return this.queueBatchTarget({ count, boxIndex: this.selected, layerId, patchId: null, rebuild });
+  }
+
+  async queuePatch(patchId, count = 1, { boxIndex = this.selected } = {}) {
+    return this.queueBatchTarget({ count, boxIndex, layerId: null, patchId, rebuild: false });
   }
 
   generateLabel() {
@@ -1429,25 +1556,35 @@ export class TimelineEditor {
   }
 
   // Whether the run was queued: false while another is being queued, or when queueing failed.
-  // `layer` asks for one of a clip's other videos instead of a box or bridge; it keeps its own seed.
-  async submit(count, box, bridge, receipt, layer = null) {
-    if(this.promptDraftsReady?.()===false)return false;
-    if (this.readOnly.length || this.queuing || (bridge == null && this.seedInput?.validity?.valid === false)) return false;
+  // `layer` / `patch` target one of a clip's other videos or patches; `options` carries `{ seedOverride, deferFullVideo }`.
+  async submit(count, box, bridge, receipt, layer = null, patch = null, options = null) {
+    if (this.promptDraftsReady?.() === false) return false;
+    if (this.readOnly?.length || this.queuing || (bridge == null && this.seedInput?.validity?.valid === false)) return false;
     this.queuing = true;
     this.renderHead();
     this.renderPanelInfo();
     try {
-      const targets = bridge != null || layer != null ? [] : box != null ? [this.state.boxes[box - 1]]
-        : this.state.boxes.filter(item => !hasTake(this.statusOf(item))).slice(0, count);
-      let changed = false;
-      for (const target of targets) {
-        if (target.seed_mode !== 'randomize' && target.seed != null) continue;
-        const previous = target.seed;
-        do { target.seed = model.newSeed(); } while (target.seed === previous);
-        changed = true;
+      const hasPreallocated = options != null && options.seedOverride != null;
+      if (!hasPreallocated && !this.queueBatch) {
+        const targets = bridge != null || layer != null || patch != null ? [] : box != null ? [this.state.boxes[box - 1]]
+          : this.state.boxes.filter(item => !hasTake(this.statusOf(item))).slice(0, count);
+        let changed = false;
+        for (const target of targets) {
+          if (target.seed_mode !== 'randomize' && target.seed != null) continue;
+          const previous = target.seed;
+          do { target.seed = model.newSeed(); } while (target.seed === previous);
+          changed = true;
+        }
+        if (changed) this.commit();
       }
-      if (changed) this.commit();
-      await this.host.queue(count, box, bridge, receipt, ...(layer != null ? [layer] : []));
+      const extra = options != null
+        ? [layer, patch, options]
+        : patch != null
+          ? [layer, patch]
+          : layer != null
+            ? [layer]
+            : [];
+      await this.host.queue(count, box, bridge, receipt, ...extra);
       return true;
     } catch (error) {
       this.setStatus({ ok: false, error: `Could not queue: ${error?.message ?? error}` });
@@ -3023,6 +3160,7 @@ export class TimelineEditor {
     this.clipShotsEl.hidden = this.clipTakesEl.hidden = !!layer;
     this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || blocking.length > 0
       || !this.seedInput.validity.valid || this.readOnly.length > 0;
+    this.countInput.disabled = this.boxRenderButton.disabled || !!this.queueBatch;
     const tags = info.tags.map((item) => `${item.tag} = ${item.name}`).join(', ');
     const guides = info.guides.map((item) => ` · ${item.name} guides the ${item.frame} frame`).join('');
     const problems = info.problems.length ? ` · ${info.problems.join(' ')}` : '';

@@ -38,8 +38,11 @@ test('H3C_Story shim openStudio shows toast/note when unlinked or linked to mult
   assert.match(storyShimSrc, /validBaseUrl = \/\^https\?:\\\/\\\/\/i\.test\(base_url\)/);
 });
 
-test('TimelineHost forwards 5th layer arg in queue callback', () => {
-  assert.match(timelineSrc, /queue:\s*\(count,\s*box,\s*bridge,\s*receipt,\s*layer\)\s*=>\s*this\.queue\(count,\s*box,\s*bridge,\s*receipt,\s*layer\)/);
+test('TimelineHost forwards layer, patch, and options args in queue callback', () => {
+  assert.match(
+    timelineSrc,
+    /queue:\s*\(count,\s*box,\s*bridge,\s*receipt,\s*layer,\s*patch,\s*options\)\s*=>\s*this\.queue\(count,\s*box,\s*bridge,\s*receipt,\s*layer,\s*patch,\s*options\)/,
+  );
 });
 
 test('TimelineHost fixes Studio open stale status race and legacy migration reload/schedule', () => {

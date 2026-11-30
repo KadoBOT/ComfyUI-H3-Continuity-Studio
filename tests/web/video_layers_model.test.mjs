@@ -215,10 +215,13 @@ test('split refuses a clip with several videos', () => {
   assert.throws(() => splitTiming(s, 0, 2, CONTEXT), /^Error: Split is not available on a clip with several videos\.$/);
 });
 
-test('no bridge leads into or out of a stack', () => {
+test('insertion bridges are kept on stacks while replacement bridges are excluded', () => {
   const s = model.parseState(JSON.stringify({...shot02(), boxes: [clip(), ...shot02().boxes, clip(68, {id: 'c3'})],
-    bridges: [{id: 'r1', before: 'b2', frames: 12}, {id: 'r2', before: 'c3', frames: 12}]}));
-  assert.deepEqual(model.keptBridges(s), []);
+    bridges: [
+      {id: 'r1', before: 'b2', frames: 12},
+      {id: 'r2', before: 'c3', mode: 'replace', left: 14, right: 15},
+    ]}));
+  assert.deepEqual(model.keptBridges(s).map((b) => b.before), ['b2']);
 });
 
 test('renderFrames sums every video', () => {
