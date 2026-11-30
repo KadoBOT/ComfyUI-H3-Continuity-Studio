@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from dataclasses import asdict
 from unittest import mock
 
 import av
@@ -450,6 +451,145 @@ class M2AudioAndStacksTests(unittest.TestCase):
         self.assertEqual(float(tw[:, :100].abs().max()), 0.0)
         # After base frame 24 (trimmed frame 12 = sample 16000), audio is untouched base level 0.4.
         self.assertTrue(torch.allclose(tw[:, timing.sample_at_frame(12, RATE):], torch.full((2, timing.sample_at_frame(12, RATE)), 0.4)))
+
+    # ------------------------------------------------------------------
+    # 6. Regression (Important #1): audio-only fast path caps longer source and falls back on short source
+    # ------------------------------------------------------------------
+    def test_audio_only_fast_path_caps_long_source_and_falls_back_on_short_source(self):
+        sr = 8000
+        # Case A: source video has 36 frames while clip visible length is 22 -> stream-copy must cap at 22 packets.
+        long_id = "2026-11-30T12:00:01"
+        long_wave = torch.full((2, timing.sample_at_frame(36, sr)), 0.4, dtype=torch.float32)
+        long_entry = _write_seg(
+            self.folder, "seg_long", coded(36, 0, SIZE), long_wave,
+            created=long_id, sr=sr, fps=24, index=1, box_id="a", played=22,
+        )
+        m_long = {"version": 1, "name": "seq_cap", "segments": [long_entry], "patches": [], "takes": []}
+        tl_long = rules.parse(json.dumps(document([
+            box("a", 22, "Exact.", cut=True, exact=True, patches=[
+                {"id": "p_duck", "kind": "audio_patch", "in_frame": 4, "out_frame": 18, "audio_mode": "duck", "gain_db": -12.0}
+            ])
+        ], requires=[patches.FEATURE])))
+        with mock.patch.object(
+            media, "stream_copy_video_with_audio", wraps=media.stream_copy_video_with_audio
+        ) as spy_copy, mock.patch.object(
+            av.VideoFrame, "from_ndarray", side_effect=AssertionError("long source must still stream-copy")
+        ):
+            view_long, _ = stacks.substitute(self.folder, tl_long, m_long, 1, 16)
+        self.assertEqual(spy_copy.call_count, 1)
+        self.assertEqual(spy_copy.call_args.kwargs.get("max_frames"), 22)
+        stack_long = view_long["segments"][0]
+        self.assertEqual(stack_long["video"]["frames"], 22)
+        self.assertEqual(len(_inspect_video(os.path.join(self.folder, stack_long["video"]["file"]))["packets"]), 22)
+
+        # Case B: source video has fewer frames (14) than visible (22) -> must NOT truncate via stream-copy;
+        # falls back to frame decode/tail-repeat producing exactly 22 frames.
+        short_id = "2026-11-30T12:05:01"
+        short_wave = torch.full((2, timing.sample_at_frame(14, sr)), 0.3, dtype=torch.float32)
+        short_entry = _write_seg(
+            self.folder, "seg_short", coded(14, 1, SIZE), short_wave,
+            created=short_id, sr=sr, fps=24, index=1, box_id="b", played=14,
+        )
+        m_short = {"version": 1, "name": "seq_cap", "segments": [short_entry], "patches": [], "takes": []}
+        tl_short = rules.parse(json.dumps(document([
+            box("b", 22, "Short src.", cut=True, exact=True, source_take=short_id)
+        ], requires=[patches.FEATURE])))
+        with mock.patch.object(
+            media, "stream_copy_video_with_audio", side_effect=AssertionError("short source must fall back to tail-repeat")
+        ):
+            view_short, _ = stacks.substitute(self.folder, tl_short, m_short, 1, 16)
+        stack_short = view_short["segments"][0]
+        self.assertEqual(stack_short["video"]["frames"], 22)
+        self.assertEqual(len(_inspect_video(os.path.join(self.folder, stack_short["video"]["file"]))["packets"]), 22)
+
+    # ------------------------------------------------------------------
+    # 7. Regression (Important #2 & Minor #2): windowed continuing AudioPatchWindow & defensive guards
+    # ------------------------------------------------------------------
+    def test_windowed_continuing_audio_window_origin_and_defensive_guards(self):
+        sr = 8000
+        base_ctx = 39
+        played = 360
+        total_l = base_ctx + played
+        win = patches.compute_audio_tick_window(played, base_ctx, 200, 260, timing.ticks_for_frames(total_l))
+        self.assertFalse(win.is_full_clip)
+        win_dict = asdict(win)
+        self.assertNotIn("context_frames", win_dict)
+
+        base_id = "2026-11-30T13:00:01"
+        base_wave = torch.cat([
+            torch.full((2, timing.sample_at_frame(base_ctx, sr)), 0.1, dtype=torch.float32),
+            torch.full((2, timing.sample_at_frame(played, sr)), 0.5, dtype=torch.float32),
+        ], dim=1)
+        v_lat, a_lat = _make_latents(total_l)
+        base_entry = {
+            "index": 1,
+            "stem": "seg_cont",
+            "frames": total_l,
+            "context_frames": base_ctx,
+            "played": played,
+            "audio_sample_rate": sr,
+            "created": base_id,
+            "video": {"file": "seg_cont.mp4", "frames": played, "fps": 24, "width": SIZE, "height": SIZE},
+            "timeline": {"box": "a"},
+        }
+        store.save_segment(self.folder, base_entry, v_lat, a_lat, base_wave)
+
+        # Build windowed patch waveform starting at win.output_start_l with sentinel -0.1 outside [in_l, out_l)
+        # and -0.6 strictly inside [base_ctx + 200, base_ctx + 260).
+        p_wave = torch.full((2, timing.sample_at_frame(win.run_frames, sr)), -0.1, dtype=torch.float32)
+        rel_in_f = (base_ctx + 200) - win.output_start_l
+        rel_out_f = (base_ctx + 260) - win.output_start_l
+        p_wave[:, timing.sample_at_frame(rel_in_f, sr):timing.sample_at_frame(rel_out_f, sr)] = -0.6
+        pv_lat, pa_lat = _make_latents(win.run_frames)
+        p_entry = {
+            "patch": "p_win_aud",
+            "box": "a",
+            "stem": "patch@p_win_aud",
+            "frames": win.run_frames,
+            "context_frames": max(0, base_ctx - win.output_start_l),
+            "base_take": base_id,
+            "video": None,
+            "audio_sample_rate": sr,
+            "created": "2026-11-30T13:01:00",
+            "audio_window": win_dict,
+            "timeline": {"patch": "p_win_aud", "box": "a", "base_take": base_id},
+        }
+        store.save_segment(self.folder, p_entry, pv_lat, pa_lat, p_wave)
+
+        res = stacks._sound(
+            self.folder,
+            "a",
+            None,
+            {"a": base_entry},
+            played,
+            patch_spans=[
+                {"patch": {"id": "p_win_aud", "kind": "audio_patch", "in_frame": 200, "out_frame": 260, "audio_mode": "ai_audio_only"}, "entry": p_entry}
+            ],
+        )
+        self.assertIsNotNone(res)
+        out_w, out_sr = res
+        self.assertEqual(out_sr, sr)
+        s0 = timing.sample_at_frame(200, sr)
+        s1 = timing.sample_at_frame(260, sr)
+        xf = round(0.020 * sr)
+        self.assertTrue(torch.equal(out_w[:, :s0], torch.full((2, s0), 0.5)))
+        self.assertTrue(torch.equal(out_w[:, s1:], torch.full((2, out_w.shape[1] - s1), 0.5)))
+        # Entire interior [s0 + xf, s1 - xf) must match -0.6 (zero base_ctx frame shift!).
+        self.assertTrue(torch.allclose(out_w[:, s0 + xf:s1 - xf], torch.full((2, s1 - s0 - 2 * xf), -0.6), atol=1e-4))
+
+        # Minor #2 defensive guards: 0-channel patch with SR mismatch & stream_copy with sample_rate=0.
+        empty_ch = torch.zeros((0, 1000), dtype=torch.float32)
+        base_2ch = torch.full((2, 2000), 0.25, dtype=torch.float32)
+        spliced_empty = media.splice_audio_range(base_2ch, empty_ch, 16000, 400, 1600, patch_sample_rate=8000)
+        self.assertEqual(tuple(spliced_empty.shape), (2, 2000))
+        self.assertTrue(torch.equal(spliced_empty[:, :400], base_2ch[:, :400]))
+
+        src_mp4 = os.path.join(self.folder, "guard_src.mp4")
+        dst_mp4 = os.path.join(self.folder, "guard_dst.mp4")
+        media.write_segment_video(src_mp4, coded(10, 0, SIZE), 24, 16)
+        meta_zero_sr = media.stream_copy_video_with_audio(src_mp4, dst_mp4, (base_2ch, 0))
+        self.assertEqual(meta_zero_sr["frames"], 10)
+        self.assertEqual(_inspect_video(dst_mp4)["audio_streams"], 0)
 
 
 if __name__ == "__main__":

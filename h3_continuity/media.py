@@ -443,7 +443,14 @@ def splice_audio_range(
     patch = patch_waveform.float().cpu()
     if patch.ndim == 1:
         patch = patch.unsqueeze(0)
-    if patch_sample_rate is not None and int(patch_sample_rate) != int(sample_rate):
+    if (
+        patch_sample_rate is not None
+        and patch.shape[0] > 0
+        and patch.shape[1] > 0
+        and int(patch_sample_rate) > 0
+        and int(sample_rate) > 0
+        and int(patch_sample_rate) != int(sample_rate)
+    ):
         import comfy.audio
         patch = comfy.audio.resample(patch, int(patch_sample_rate), int(sample_rate))
     if patch.shape[0] == 0:
@@ -500,7 +507,7 @@ def stream_copy_video_with_audio(
         os.makedirs(parent, exist_ok=True)
     temporary = output_path + ".tmp.mp4"
     frames = 0
-    has_audio = audio is not None and audio[0] is not None and audio[0].shape[-1] > 0
+    has_audio = audio is not None and audio[0] is not None and audio[0].shape[-1] > 0 and bool(audio[1])
     try:
         with av.open(source_video_path) as src_container, av.open(temporary, mode="w") as dst_container:
             src_stream = src_container.streams.video[0]

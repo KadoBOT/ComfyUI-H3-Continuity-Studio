@@ -169,8 +169,8 @@ def _active_patches(
     return result
 
 
-def _patch_origin_frame(patch_entry: dict | None) -> int:
-    """Clip-local frame index corresponding to frame 0 of `patch_entry`'s video file."""
+def _patch_origin_frame(patch_entry: dict | None, *, base_context_frames: int = 0) -> int:
+    """Clip-local frame index corresponding to frame 0 of `patch_entry`'s video/audio file."""
     if not isinstance(patch_entry, dict):
         return 0
     if "patch_origin_frame" in patch_entry and patch_entry["patch_origin_frame"] is not None:
@@ -184,7 +184,8 @@ def _patch_origin_frame(patch_entry: dict | None) -> int:
     )
     if isinstance(win, dict) and not win.get("is_full_clip", True):
         out_start = int(win.get("output_start_l") or 0)
-        base_ctx = int(win.get("context_frames") or 0)
+        raw_ctx = win.get("context_frames")
+        base_ctx = int(base_context_frames or 0) if raw_ctx is None else int(raw_ctx)
         return max(0, out_start - base_ctx)
     return 0
 
@@ -684,7 +685,8 @@ def _audio_splice_patch(waveform, sr, span, folder, played):
     s1 = timing.sample_at_frame(out_frame, sr)
 
     p_ctx = int(p_entry.get("context_frames") or 0)
-    p_origin = _patch_origin_frame(p_entry)
+    base_ctx = int(span.get("base_context_frames") or 0)
+    p_origin = _patch_origin_frame(p_entry, base_context_frames=base_ctx)
     p_ctx_samples = timing.sample_at_frame(p_ctx, p_sr) if p_ctx > 0 else 0
     p_aligned = p_wave[:, p_ctx_samples:] if p_ctx_samples > 0 else p_wave
     if p_origin > 0:
@@ -757,7 +759,9 @@ def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(
             sound = None
 
     if patch_spans:
-        active_base_created = (entries.get(clip_id) or {}).get("created")
+        base_entry_meta = entries.get(clip_id) or {}
+        active_base_created = base_entry_meta.get("created")
+        base_context_frames = int(base_entry_meta.get("context_frames") or 0)
         wave, sr = sound if sound is not None else (None, None)
         for span in patch_spans:
             patch = span.get("patch") or span
@@ -768,7 +772,8 @@ def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(
                 continue
             mode = normalize_audio_mode(patch.get("audio_mode"))
             handler = _AUDIO_MODE_HANDLERS.get(mode, _audio_keep_original)
-            wave, sr = handler(wave, sr, span, folder, played)
+            span_ctx = span if "base_context_frames" in span else {**span, "base_context_frames": base_context_frames}
+            wave, sr = handler(wave, sr, span_ctx, folder, played)
         sound = (wave, sr) if (wave is not None and sr) else None
 
     trim_in, trim_out = trim
@@ -867,6 +872,9 @@ def build(
         for p, pd, pe in active_patches
         if p.get("kind") in ("ai_chunk", "keyframe_chunk", "take") and pe is not None
     ]
+    effective_main_fps = float(rate) if rate else main_fps
+    main_packets = media.window_at_fps(0, visible, effective_main_fps)[1]
+    main_video_frames = int(main_entry["video"].get("frames") or 0)
     audio_only_copy = (
         fast is None
         and switch is None
@@ -874,6 +882,7 @@ def build(
         and freeze is None
         and untrimmed
         and not visual_patches
+        and (main_video_frames == 0 or main_video_frames >= main_packets)
     )
     if (fast is not None and untrimmed) or audio_only_copy:
         if fast is not None:
@@ -883,7 +892,7 @@ def build(
             max_packets = media.window_at_fps(0, visible, patch_fps)[1]
             stream_meta = media.stream_copy_video_with_audio(patch_path, path, sound, max_frames=max_packets)
         else:
-            stream_meta = media.stream_copy_video_with_audio(main_path, path, sound)
+            stream_meta = media.stream_copy_video_with_audio(main_path, path, sound, max_frames=main_packets)
         video_meta = {"file": name + ".mp4", **stream_meta}
         out_entry = {
             "stack": clip_id,
@@ -947,9 +956,10 @@ def build(
             streams[video] = _frames(os.path.join(e_dir, entry["video"]["file"]), picks, (width, height), fmt)
 
         patch_streams = []
+        base_context_frames = int(main_entry.get("context_frames") or 0)
         for patch, patch_dir, patch_entry in visual_patches:
             p_fps = patch_entry["video"].get("fps") or FPS
-            p_origin = _patch_origin_frame(patch_entry)
+            p_origin = _patch_origin_frame(patch_entry, base_context_frames=base_context_frames)
             p_picks = []
             for number in range(count):
                 frame_time = trim_in + number * FPS / float(rate)
