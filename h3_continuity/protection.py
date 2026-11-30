@@ -98,6 +98,7 @@ def attention_override(previous, receipt, tokens, held, balance, blocks):
 def passthrough_reason(segment):
     info = getattr(segment, 'protection_source', None) or {}
     record = getattr(segment, 'timeline', None) or {}
+    # Chunk patches (`"patch" in record`) intentionally stay protected and root at their base clip's seg_NNNN latent.
     if any(kind in record for kind in ('bridge', 'replacement', 'layer')):
         return 'Bridge, replacement or layer: no protected continuing chain.'
     if getattr(segment, 'carried_video', False) is None and info.get('mode') != 'cut_memory':
@@ -173,9 +174,33 @@ def source_info(parsed, index, entries, is_done, guides, ending):
                 source=copy.deepcopy(source), context_noise=parsed.context_noise, capstone_suppressed=reason)
 
 
+def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, has_prefix_pin=True, has_suffix_pin=False):
+    """Build `protection_source` for a chunk patch rooted directly at its host clip's own `seg_NNNN` latent."""
+    import os
+    if not has_prefix_pin:
+        return dict(status='skip', reason='Near-start chunk patch has no frozen prefix.')
+    if not isinstance(base_entry, dict):
+        return dict(status='error', reason='The base clip needs rendering before protection can run.')
+    reason = 'Chunk patch holds the ending.' if has_suffix_pin else ''
+    info = dict(status='ready', mode='continuation', same_shot=True, source=copy.deepcopy(base_entry),
+                context_noise=False, capstone_suppressed=reason)
+    if base_dir is not None and (
+        folder is None or os.path.normcase(os.path.abspath(base_dir)) != os.path.normcase(os.path.abspath(folder))
+    ):
+        info['source_dir'] = base_dir
+    return info
+
+
 def _identity(entry):
     return {key: entry.get(key) for key in ('index', 'stem', 'created', 'frames', 'context_frames', 'played',
                                            'latent_width', 'latent_height', 'timeline')}
+
+
+def _resolve_source_dir(segment, source):
+    folder = segment.sequence.folder
+    if store.has_segment_latents(folder, source):
+        return folder
+    return (segment.protection_source or {}).get('source_dir') or folder
 
 
 def _current_source(segment, descriptor=None):
@@ -184,13 +209,20 @@ def _current_source(segment, descriptor=None):
         raise ValueError(f"{WHO}: source unavailable. {info.get('reason', 'Use a native Timeline segment.')}")
     expected = info['source']
     folder = segment.sequence.folder
-    current = next((e for e in store.load_manifest(folder)['segments'] if store.box_of(e) == store.box_of(expected)), None)
+    manifest = store.load_manifest(folder)
+    src_dir = folder
+    current = next((e for e in manifest['segments'] if store.box_of(e) == store.box_of(expected)), None)
+    if (current is None or _identity(current) != _identity(expected)) and info.get('source_dir') and expected.get('created'):
+        from . import stacks
+        found = stacks._find_take_by_created(folder, manifest, expected.get('created'))
+        if found is not None and _identity(found[1]) == _identity(expected):
+            src_dir, current = found
     if current is None or _identity(current) != _identity(expected):
         raise ValueError(f'{WHO}: source take changed; prepare the Timeline again.')
     if (current.get('latent_height'), current.get('latent_width')) != tuple(d * 16 for d in segment.latent_size):
         raise ValueError(f'{WHO}: source resolution differs; render the chain at the same resolution.')
     try:
-        stamp = store.latent_stamp(folder, current)
+        stamp = store.latent_stamp(src_dir, current)
     except OSError as error:
         raise ValueError(f'{WHO}: source latent is unavailable: {error}') from None
     if descriptor is not None and stamp != descriptor['source_stamp']:
@@ -200,7 +232,7 @@ def _current_source(segment, descriptor=None):
 
 def load_anchors(segment):
     source, stamp = _current_source(segment)
-    folder = segment.sequence.folder
+    folder = _resolve_source_dir(segment, source)
     delivered = source.get('context_frames', 0) + store.played_frames(source)
     cap_slot = 5 * ((delivered - 1) // 17)
     front = store.load_video_window(folder, source, 0, 1)
@@ -211,7 +243,7 @@ def load_anchors(segment):
         raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
     from .disk_cache import content_digest
     descriptor = dict(method=METHOD, mode=(segment.protection_source or {}).get('mode', 'continuation'),
-                      source_box=store.box_of(source), source_index=source['index'],
+                      source_box=store.box_of(source), source_index=source.get('index'),
                       source_stem=source['stem'], source_created=source.get('created'),
                       source_layout=(source.get('timeline') or {}).get('layout'), source_stamp=stamp,
                       source_digest=content_digest((front, back)).hex(), context_frames=segment.context_frames,
@@ -228,7 +260,7 @@ def load_anchor_clip(segment, descriptor=None):
     do not skew downstream shots; cuts and post-cut continuations use the full played anchor.
     """
     source, _ = _current_source(segment, descriptor)
-    folder = segment.sequence.folder
+    folder = _resolve_source_dir(segment, source)
     src_ctx = source.get('context_frames', 0)
     anc_start = timing.tokens_for_frames(src_ctx) if src_ctx else 0
     delivered = src_ctx + store.played_frames(source)
@@ -262,8 +294,9 @@ def prepare_latent(latent, segment, front=None):
         prepared = dict(latent, samples=NestedTensor((video.clone(), audio.clone())))
         return prepared, None
 
-    count = timing.tokens_for_frames(segment.context_frames)
-    if count >= video.shape[2]:
+    is_patch = 'patch' in (getattr(segment, 'timeline', None) or {})
+    count = segment.carried_video.shape[2] if is_patch else timing.tokens_for_frames(segment.context_frames)
+    if count <= 0 or count >= video.shape[2]:
         raise ValueError(f'{WHO}: carried length does not match this latent.')
 
     def same(actual, expected, label):

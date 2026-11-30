@@ -34,6 +34,7 @@ MAX_SEED = 2**64 - 1
 # A bridge's new frames: 17j - 5, so carried and frozen ends of 17k + 5 frames keep the run on H3's latent grid.
 BRIDGE_FRAMES = (12, 29, 46)
 MENTION = re.compile(r"(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)", re.IGNORECASE)
+CHUNK_MENTION = re.compile(r"(?<![\w@])@chunk(?!\w)", re.IGNORECASE)
 RAW_TAG = re.compile(r"<(?:Picture|Audio|Video) \d+>")
 IMAGE_SLOT = re.compile(r"@?image(\d+)", re.IGNORECASE)
 MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
@@ -1223,20 +1224,136 @@ def without_disabled_refs(text, disabled):
                        if reference_disabled(f"{match.group(1).lower()}{int(match.group(2))}", disabled) else match.group(0), text)
 
 
-def mentions(text):
+def mentions(text, *, include_chunk=False):
     """Distinct mentions in order of appearance, as (kind, slot) pairs such as ("image", "image3")."""
+    if not include_chunk:
+        found = []
+        for match in MENTION.finditer(text):
+            kind = match.group(1).lower()
+            item = (kind, f"{kind}{int(match.group(2))}")
+            if item not in found:
+                found.append(item)
+        return found
+    events = [(match.start(), match.group(1).lower(), f"{match.group(1).lower()}{int(match.group(2))}")
+              for match in MENTION.finditer(text)]
+    events.extend((match.start(), "chunk", "chunk") for match in CHUNK_MENTION.finditer(text))
+    events.sort(key=lambda entry: entry[0])
     found = []
-    for match in MENTION.finditer(text):
-        kind = match.group(1).lower()
-        item = (kind, f"{kind}{int(match.group(2))}")
+    for _, kind, slot in events:
+        item = (kind, slot)
         if item not in found:
             found.append(item)
     return found
 
 
+def _strip_chunk_mention(text):
+    stripped = CHUNK_MENTION.sub("", text)
+    lines = []
+    for line in stripped.splitlines():
+        line = re.sub(r"[ \t]{2,}", " ", line)
+        line = re.sub(r"[ \t]+([,;:.!?])", r"\1", line)
+        lines.append(line.strip(" \t"))
+    return "\n".join(lines)
+
+
+def resolve_chunk_prompt(prompt: str, external_video_slots: list[str], loosen_ref: bool = False) -> tuple[str, dict[str, str]]:
+    """Resolve `@chunk` and external `@videoN` mentions for a chunk patch prompt.
+
+    When `loosen_ref=False` (default):
+    - `@chunk` maps to `<Video 1>`, shifting external `@video1..2` to `<Video 2..3>`.
+    - Using 3 external videos alongside `@chunk` raises a clear slot-cap `ValueError`.
+    - When `external_video_slots` is empty, `@video1` silently aliases to `<Video 1>` (`@chunk`).
+
+    When `loosen_ref=True`:
+    - `@chunk` is omitted and no `<Video 1>` chunk reference is injected.
+    - External `@video1..3` remain unshifted (`<Video 1..3>`), with no silent `@video1` alias.
+    """
+    text = str(prompt or "")
+    connected = []
+    for slot in (external_video_slots or ()):
+        if not isinstance(slot, str):
+            continue
+        norm = slot.strip().lower()
+        if not norm:
+            continue
+        if not re.fullmatch(r"video[1-9]\d*", norm):
+            raise _error(f"invalid external video slot {slot!r}")
+        if norm not in connected:
+            connected.append(norm)
+    connected.sort(key=slot_number)
+
+    found = mentions(text)
+    mentioned_video_audios = sorted([name for kind, name in found if kind == "video_audio"], key=slot_number)
+    mentioned_videos = sorted(
+        set(
+            [name for kind, name in found if kind == "video"]
+            + [name.replace("video_audio", "video") for name in mentioned_video_audios]
+        ),
+        key=slot_number,
+    )
+    for name in mentioned_videos:
+        if name not in VIDEO_SLOTS:
+            raise _error(f"patch uses unsupported @{name}; video and video_audio slots run from 1 to {MAX_REF_VIDEOS}")
+
+    if loosen_ref:
+        rewritten = _strip_chunk_mention(text)
+        used_external = [slot for slot in mentioned_videos if slot in connected]
+        if len(used_external) > MAX_REF_VIDEOS:
+            raise _error(
+                f"chunk patch uses {len(used_external)} external videos; H3 takes at most {MAX_REF_VIDEOS}"
+            )
+        tags = {slot: f"<Video {num}>" for num, slot in enumerate(used_external, 1)}
+        if tags:
+            rewritten = MENTION.sub(
+                lambda match: tags.get(f"{match.group(1).lower()}{int(match.group(2))}", match.group(0)),
+                rewritten,
+            )
+            rewritten = re.sub(
+                r"(?<![\w@])(video)(\d+)(?!\w)",
+                lambda match: tags.get(f"{match.group(1).lower()}{int(match.group(2))}", match.group(0)),
+                rewritten,
+                flags=re.IGNORECASE,
+            )
+        return rewritten, tags
+
+    tags = {"chunk": "<Video 1>"}
+    if not connected:
+        if "video1" in mentioned_videos:
+            tags["video1"] = "<Video 1>"
+        external_used = [slot for slot in mentioned_videos if slot != "video1"]
+    else:
+        external_used = list(mentioned_videos)
+
+    max_external = MAX_REF_VIDEOS - 1
+    if len(external_used) > max_external:
+        listed = ", ".join(external_used)
+        raise _error(
+            f"chunk patch injects @chunk as <Video 1>, leaving at most {max_external} external reference "
+            f"videos (H3 slot cap is {MAX_REF_VIDEOS}; got {len(external_used)}: {listed}); drop one external "
+            "video or enable Loosen / drop @chunk ref"
+        )
+
+    for offset, slot in enumerate(external_used, 2):
+        tags[slot] = f"<Video {offset}>"
+
+    rewritten = CHUNK_MENTION.sub(lambda _: tags["chunk"], text)
+    rewritten = MENTION.sub(
+        lambda match: tags.get(f"{match.group(1).lower()}{int(match.group(2))}", match.group(0)),
+        rewritten,
+    )
+    rewritten = re.sub(
+        r"(?<![\w@])(video)(\d+)(?!\w)",
+        lambda match: tags.get(f"{match.group(1).lower()}{int(match.group(2))}", match.group(0)),
+        rewritten,
+        flags=re.IGNORECASE,
+    )
+    return rewritten, tags
+
+
 def rewrite(text, tags):
     """Replaces mentions and bare names of selected references with their H3 tags."""
-    rewritten = MENTION.sub(lambda match: tags[f"{match.group(1).lower()}{int(match.group(2))}"], text)
+    rewritten = CHUNK_MENTION.sub(lambda _: tags["chunk"], text) if "chunk" in tags else text
+    rewritten = MENTION.sub(lambda match: tags[f"{match.group(1).lower()}{int(match.group(2))}"], rewritten)
     rewritten = re.sub(r"(?<![\w@])(image|audio|video_audio|video)(\d+)(?!\w)",
                        lambda match: tags.get(f"{match.group(1).lower()}{int(match.group(2))}", match.group(0)),
                        rewritten, flags=re.IGNORECASE)

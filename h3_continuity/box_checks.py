@@ -75,8 +75,32 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
             ctx_tok = timing.tokens_for_frames(context)
             prev_tok = store.video_tokens(src_dir, previous)
             curr_tok = store.video_tokens(src_dir, entry)
-            if prev_tok >= ctx_tok and curr_tok >= ctx_tok:
-                prev_tail = store.load_video_window(src_dir, previous, prev_tok - ctx_tok, ctx_tok)
+            carried_tail = (entry.get("timeline") or {}).get("carried_tail")
+            prev_start_tok = prev_tok - ctx_tok
+            skip_raw_overlap = False
+            if carried_tail:
+                from . import stacks, timeline_node as tl_node
+                manifest = store.load_manifest(src_dir)
+                current_tail = tl_node._tail_carry_digest(
+                    src_dir, parsed, prev_idx, previous, manifest, context,
+                    carried_audio=bool(entry.get("carried_audio", True)),
+                )
+                if current_tail == carried_tail:
+                    trim_in, trim_end, _ = stacks._box_trim(parsed, prev_idx)
+                    tail_start = max(trim_in, trim_end - context)
+                    active_p = stacks._active_patches(src_dir, parsed, manifest, prev_idx, previous)
+                    has_tail_p = any(p["out_frame"] > tail_start and p["in_frame"] < trim_end for p, _, _ in active_p)
+                    has_layers = bool(prev_box in parsed.layers and parsed.layers[prev_box])
+                    start_l = int(previous.get("context_frames") or 0) + trim_end - context
+                    if (not has_tail_p and not has_layers and stacks._box_freeze(parsed, prev_idx) is None
+                            and start_l >= 0 and start_l % timing.GRID_STEP == 0):
+                        prev_start_tok = (start_l // timing.GRID_STEP) * 5
+                    else:
+                        skip_raw_overlap = True
+            if skip_raw_overlap:
+                return None
+            if prev_start_tok >= 0 and prev_start_tok + ctx_tok <= prev_tok and curr_tok >= ctx_tok:
+                prev_tail = store.load_video_window(src_dir, previous, prev_start_tok, ctx_tok)
                 curr_head = store.load_video_window(src_dir, entry, 0, ctx_tok)
                 check = seam_checks.latent_overlap_mismatch(prev_tail, curr_head, ctx_tok)
                 if check["status"] == "ok":
