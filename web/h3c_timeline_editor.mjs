@@ -107,7 +107,7 @@ const CSS = `
 .h3ct-link[hidden] { display: none; }
 .h3ct-lane { position: relative; overflow-x: auto; flex-shrink: 0; background: #101218; border: 1px solid var(--border-color, #333); border-radius: 6px; --h3ct-playhead-offset: 0px; }
 .h3ct-lane > .h3ct-stills, .h3ct-lane > .h3ct-ruler, .h3ct-lane > .h3ct-track, .h3ct-lane > .h3ct-stack, .h3ct-lane > .h3ct-audio { width: calc(100% * var(--h3ct-zoom, 1)); }
-.h3ct-stack { position: relative; padding: 6px 0; border-top: 1px solid #262a33; }
+.h3ct-stack { position: relative; z-index: 6; padding: 6px 0; background: #161920; border-top: 1px solid #262a33; }
 .h3ct-stack[hidden] { display: none; }
 .h3ct-stack.h3ct-stack-tray { position: sticky; left: 0; margin-left: 0; width: 100%; box-sizing: border-box; padding: 8px 10px; background: #161920; border-top: 1px solid #2e3440; }
 .h3ct-stack-header { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;

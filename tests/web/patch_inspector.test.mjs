@@ -1400,3 +1400,108 @@ test('PatchInspector UX overhaul: header bar (← Clip N + SVG icon buttons), Ed
   pi.backBtn.click();
   assert.equal(studio.inspectorTarget.kind, 'clip', 'Back button must return to clip inspector');
 });
+
+test('UI polish regressions: render button CSS specificity & disabled contrast, clip edits tray playhead layering, and tab-aware disabled hint', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      cut: true,
+      prompt: 'Kitchen.',
+      seed: 1,
+      patches: [{
+        id: 'p1',
+        kind: 'ai_chunk',
+        in_frame: 24,
+        out_frame: 72,
+        exit_mode: 'keep_ending',
+        audio_mode: 'keep_original',
+        ref_mode: 'video_ref',
+        fade_in: 0,
+        fade_out: 4,
+        bypass: false,
+        seed: 777,
+        seed_mode: 'fixed',
+        prompt: '',
+        ai_history: [],
+      }],
+    }],
+  };
+
+  const { studio } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{
+        id: 'b1',
+        status: 'done',
+        created: 'T1',
+        video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 },
+      }],
+    },
+  });
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  await tick();
+  const pi = studio.patchInspector;
+
+  // 1. Injected PatchInspector CSS raises .h3cp-render-btn specificity above Studio button base rule & sets disabled opacity .55
+  const patchStyle = document.getElementById('h3c-patch-inspector-style')?.textContent ?? '';
+  const renderBtnRule = /\.h3cx-studio\s+\.h3cp-root\s+button\.h3cp-render-btn[\s\S]*?\.h3cx-studio\s+\.h3cp-root\s+\.h3cp-render-btn[^{]*\{[^}]*\}/.exec(patchStyle)?.[0] ?? '';
+  assert.ok(renderBtnRule, 'Injected CSS must include .h3cx-studio .h3cp-root .h3cp-render-btn specificity rule');
+  assert.match(renderBtnRule, /min-height:\s*36px/, 'Render button rule must enforce min-height: 36px');
+  assert.match(renderBtnRule, /font-weight:\s*600/, 'Render button rule must enforce font-weight: 600');
+  const renderBtnDisabledRule = /\.h3cx-studio\s+\.h3cp-root\s+\.h3cp-render-btn:disabled[^{]*\{[^}]*\}/.exec(patchStyle)?.[0] ?? '';
+  assert.ok(renderBtnDisabledRule, 'Injected CSS must include disabled specificity rule for .h3cp-render-btn');
+  assert.match(renderBtnDisabledRule, /opacity:\s*0?\.55/, 'Disabled render button must raise opacity to .55');
+
+  // 2. Timeline editor CSS places .h3ct-stack (z-index: 6 + opaque dark background) above .h3ct-playhead-overlay (z-index: 5)
+  const editorStyle = document.getElementById('h3ct-style')?.textContent ?? '';
+  const stackRule = /\.h3ct-stack\s*\{[^}]*\}/.exec(editorStyle)?.[0] ?? '';
+  const overlayRule = /\.h3ct-playhead-overlay\s*\{[^}]*\}/.exec(editorStyle)?.[0] ?? '';
+  const stackZ = Number(/z-index:\s*(\d+)/.exec(stackRule)?.[1] ?? 0);
+  const overlayZ = Number(/z-index:\s*(\d+)/.exec(overlayRule)?.[1] ?? 0);
+  assert.equal(overlayZ, 5, '.h3ct-playhead-overlay must remain at z-index: 5');
+  assert.equal(stackZ, 6, '.h3ct-stack must be at z-index: 6 above .h3ct-playhead-overlay');
+  assert.ok(stackZ > overlayZ, '.h3ct-stack z-index must exceed .h3ct-playhead-overlay z-index');
+  assert.match(stackRule, /background:\s*#[0-9a-f]{6}\b/i, '.h3ct-stack must have an opaque dark surface background');
+
+  // 3. Tab-aware disabled hint switches cleanly between "above" on edit tab and "on the Edit tab" on settings/takes tabs
+  assert.equal(pi.activeTab, 'edit');
+  assert.equal(pi.renderBtn.disabled, true);
+  assert.equal(pi.renderHintEl.hidden, false);
+  assert.equal(
+    pi.renderHintEl.textContent,
+    'Write what should change above (or ask AI Assist) to enable rendering',
+  );
+  assert.equal(
+    pi.renderBtn.title,
+    'Write what should change above (or ask AI Assist) to enable rendering',
+  );
+
+  pi.tabButtons.settings.click();
+  assert.equal(pi.activeTab, 'settings');
+  assert.equal(
+    pi.renderHintEl.textContent,
+    'Write what should change on the Edit tab (or ask AI Assist) to enable rendering',
+  );
+  assert.equal(
+    pi.renderBtn.title,
+    'Write what should change on the Edit tab (or ask AI Assist) to enable rendering',
+  );
+
+  pi.tabButtons.takes.click();
+  assert.equal(pi.activeTab, 'takes');
+  assert.equal(
+    pi.renderHintEl.textContent,
+    'Write what should change on the Edit tab (or ask AI Assist) to enable rendering',
+  );
+
+  pi.tabButtons.edit.click();
+  assert.equal(pi.activeTab, 'edit');
+  assert.equal(
+    pi.renderHintEl.textContent,
+    'Write what should change above (or ask AI Assist) to enable rendering',
+  );
+});

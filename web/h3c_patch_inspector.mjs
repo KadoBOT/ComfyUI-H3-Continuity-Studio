@@ -116,7 +116,11 @@ const CSS = `
   font-size: 12px; color: #8c95a6; line-height: 1.45; }
 .h3cp-footer { position: sticky; bottom: 0; z-index: 2; display: flex; flex-direction: column; gap: 6px;
   padding: 10px 0 4px; margin-top: auto; background: #1a1c22; border-top: 1px solid #2c313c; }
+.h3cx-studio .h3cp-root button.h3cp-render-btn,
+.h3cx-studio .h3cp-root .h3cp-render-btn,
 .h3cp-render-btn { width: 100%; min-height: 36px; justify-content: center; font-weight: 600; }
+.h3cx-studio .h3cp-root .h3cp-render-btn:disabled,
+.h3cp-render-btn:disabled { opacity: .55; }
 .h3cp-render-hint { color: #f0c674; }
 `;
 
@@ -437,7 +441,7 @@ export class PatchInspector {
     return this.target ? `${this.target.boxId}:${this.target.patchId}` : null;
   }
 
-  setTab(key) {
+  setTab(key, {syncHint = true} = {}) {
     const next = this.tabButtons[key] && !this.tabButtons[key].hidden ? key : 'edit';
     this.activeTab = next;
     for (const [id] of TABS) {
@@ -448,6 +452,7 @@ export class PatchInspector {
       btn.tabIndex = selected ? 0 : -1;
       panel.hidden = !selected;
     }
+    if (syncHint) this._syncRenderBlockedUi();
   }
 
   show(boxId, patchId) {
@@ -628,13 +633,38 @@ export class PatchInspector {
       : {ok: true};
     const emptyPrompt = showPrompt && !(patch.prompt ?? '').trim();
     const kindBlockedMsg = kindCheck && kindCheck.ok === false ? (kindCheck.reason || 'Patch is not ready to render') : '';
+    const emptyPromptHint = this.activeTab === 'edit'
+      ? 'Write what should change above (or ask AI Assist) to enable rendering'
+      : 'Write what should change on the Edit tab (or ask AI Assist) to enable rendering';
     const blockedReason = readOnly ? 'Read-only timeline'
       : editor.queuing ? 'Render already queueing…'
       : editor.host?.hasVideo?.() === false ? 'Connect video output to render'
       : kindBlockedMsg ? kindBlockedMsg
-      : emptyPrompt ? 'Write what should change above (or ask AI Assist) to enable rendering'
+      : emptyPrompt ? emptyPromptHint
       : '';
     return {blockedReason, kindBlockedMsg};
+  }
+
+  _syncRenderBlockedUi(ctx = null, renderCtx = null) {
+    const live = ctx ?? this._resolve();
+    if (!live) return '';
+    const {blockedReason} = this._renderBlockedState(live, renderCtx);
+    if (this.staleRerenderBtn) {
+      this.staleRerenderBtn.disabled = Boolean(blockedReason);
+      this.staleRerenderBtn.title = blockedReason || 'Queue a new render of this patch against the clip’s current base take';
+    }
+    if (this.renderBtn && !this.renderBtn.hidden) {
+      this.renderBtn.disabled = Boolean(blockedReason);
+      this.renderBtn.title = blockedReason || 'Queue GPU render for this patch';
+      setText(this.renderHintEl, blockedReason);
+      this.renderHintEl.hidden = !blockedReason;
+    } else if (this.renderHintEl) {
+      this.renderHintEl.hidden = true;
+    }
+    if (this.footerEl) {
+      this.footerEl.hidden = this.renderBtn.hidden && this.renderHintEl.hidden && this.noteEl.hidden;
+    }
+    return blockedReason;
   }
 
   async renderChunk() {
@@ -1512,7 +1542,6 @@ export class PatchInspector {
       commit: () => editor.commit(),
       refresh: () => this.render(),
     };
-    const {blockedReason} = this._renderBlockedState(ctx, renderCtx);
 
     // A. Header bar: ← Clip N + icon action buttons + plain human time range
     setIconLabel(this.backBtn, `Clip ${boxIndex + 1}`);
@@ -1543,10 +1572,8 @@ export class PatchInspector {
     );
     this.rangeEl.title = `Clip ${boxIndex + 1} frames f${patch.in_frame}–f${patch.out_frame} (${frames}f)`;
 
-    // Stale banner
+    // Stale banner (disabled state & tooltip synced below once activeTab is finalized)
     this.staleBannerEl.hidden = !showStale;
-    this.staleRerenderBtn.disabled = Boolean(blockedReason);
-    this.staleRerenderBtn.title = blockedReason || 'Queue a new render of this patch against the clip’s current base take';
 
     // B. Iconic Patch Type Segmented Control
     const editableKinds = patch.kind === 'take' ? [] : this.editableKinds();
@@ -1794,25 +1821,19 @@ export class PatchInspector {
     this.tabButtons.takes.hidden = !showPatchTakes;
     const visibleTabCount = TABS.filter(([key]) => !this.tabButtons[key].hidden).length;
     this.tabsEl.hidden = visibleTabCount < 2;
-    this.setTab(this.activeTab);
+    this.setTab(this.activeTab, {syncHint: false});
 
     // D. Sticky Primary Footer Action Bar
     this.renderBtn.hidden = !showRenderControls;
     if (showRenderControls) {
       const label = this._renderButtonLabel(patch, audioSpec, renderCtx);
       setIconLabel(this.renderBtn, label);
-      this.renderBtn.disabled = Boolean(blockedReason);
-      this.renderBtn.title = blockedReason || 'Queue GPU render for this patch';
-      setText(this.renderHintEl, blockedReason);
-      this.renderHintEl.hidden = !blockedReason;
-    } else {
-      this.renderHintEl.hidden = true;
     }
 
     setText(this.noteEl, this.note?.text ?? '');
     this.noteEl.classList.toggle('problem', Boolean(this.note?.problem));
     this.noteEl.hidden = !this.note?.text;
-    this.footerEl.hidden = this.renderBtn.hidden && this.renderHintEl.hidden && this.noteEl.hidden;
+    this._syncRenderBlockedUi(ctx, renderCtx);
   }
 }
 
