@@ -2,6 +2,7 @@
   "version": 1,
   "skills": [
     "h3-continuity-video",
+    "h3-continuity-editing",
     "h3-continuity-joins",
     "h3-continuity-timing",
     "h3-continuity-references",
@@ -30,7 +31,8 @@
     "H3C_JoinChain",
     "H3C_PH3StillSize",
     "H3C_DiskCache",
-    "H3C_SceneMap"
+    "H3C_SceneMap",
+    "H3C_ChunkMediaSource"
   ],
   "features": {
     "host": {
@@ -69,6 +71,17 @@
         "h3_save_project"
       ],
       "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+    },
+    "clip_edits": {
+      "exposure": "data",
+      "skills": [
+        "h3-continuity-editing"
+      ],
+      "tools": [
+        "h3_get_project",
+        "h3_save_project"
+      ],
+      "source": "guide/build/video-editing.md"
     },
     "shot_split": {
       "exposure": "data",

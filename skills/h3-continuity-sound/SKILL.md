@@ -1,6 +1,6 @@
 ---
 name: h3-continuity-sound
-description: Use when an H3 Timeline uses music, singing, lip sync, dialogue, ambience, voice cloning or on-screen lyrics/subtitles — including audio_clips (@audio1..3), master soundtrack muxing (in_full_video), box_windows (box-audio-windows-1), dialogue cues (dialogue-cues-1) vs <d> tags, disabled_refs behavior, carry_audio, audio_feather, voice_clips (audio4+) and Whisper timed_text or text_lanes.
+description: Use when an H3 Timeline uses music, singing, lip sync, dialogue, ambience, voice cloning, clip-level audio patches (mute, duck, ai_audio_only) or on-screen lyrics/subtitles — including audio_clips (@audio1..3), master soundtrack muxing (in_full_video), box_windows (box-audio-windows-1), dialogue cues (dialogue-cues-1) vs <d> tags, disabled_refs, base_start on trimmed clips, carry_audio, audio_feather, voice_clips (audio4+) and Whisper timed_text or text_lanes.
 ---
 
 # Audio lanes, soundtracks, dialogue and timed text
@@ -14,7 +14,7 @@ Read `timeline-audio`, `timeline-text`, and `examples/whisper-source30.json` in 
                  "description": "Main track", "layer": "music", "in_full_video": true, "file": {…}}]
 ```
 
-- **Clock mapping:** `start` is movie seconds; `source_start` is recording seconds (`movie = start + source - source_start`). `duration` is placed length; `layer` is `"music" | "soundscape" | "shot"`. Keep uploaded `file` OR wired `audios.audioN`, never both; short sources pad (never stretch/loop).
+- **Clock mapping:** `start` is movie seconds; `source_start` is recording seconds (`movie = start + source - source_start`). `duration` is placed length; `layer` is `"music" | "soundscape" | "shot"`. Keep uploaded `file` OR wired `audios.audioN`, never both; short sources pad (never stretch/loop). Both audio lanes and `dialogue` cues align to unified `timeline.base_start` so trimmed clips (`visible_frames`) stay synchronized with their base recording window.
 - **Rendering:** Each box hears active lanes over its carried replay + new frames (`audio_vae` must be connected on Timeline, or `@audioN` only labels text). Audio lanes default a box to `ref2va` unless `flf_refmods: true` applies (`h3-continuity-references`). Across `cut: false` continuations, `carry_audio: true` aligns seamlessly on H3's 40 Hz audio tick grid (`audio_feather: N` lets the last `N` carried ticks regenerate).
 - **Ref generation:** H3 generates audio conditioned on the lane; boxes needing silence need silence in their window. Moving/trimming a lane marks covered boxes outdated.
 
@@ -39,3 +39,4 @@ Read `timeline-audio`, `timeline-text`, and `examples/whisper-source30.json` in 
 
 - **`voice_clips` (`audio4` up, API `voice_clip`):** Attached to Cast entities; sent automatically when that character has a line/voiceover (uses leftover capacity in H3's 3-audio-slot cap; never plays in full video; keep samples `<= 30 s`; requires `audio_vae`).
 - **On-screen lettering (`timed_text`, or `text_lanes` under `timeline-tracks-1`):** `{source_name, source_sha256, enabled, sync_audio, audio_slot, start, source_start, duration, direction, cues: [{id, start, end, text}], words}` imported cleanly with `h3_continuity.timed_text.import_whisper`. Keep transcript text verbatim without H3 tokens (`<d>`, `<|…|>`, `<scenetrans>`, `<cutoff>`). With `sync_audio: true`, transcript tracks follow their `audio_slot` (`audio1..3`). Guides/plates may store `visible_text` + `text_contract`; changing timed text stops renders if a contract mismatches. These are model rendering requests, not burned overlays — visually verify spelling and clearing.
+- **Clip-level `audio_patch` (`clip-edits-1`):** To mute, duck, or regenerate sound over just an `[In, Out]` range inside a rendered clip without touching video pixels, use `h3-continuity-editing` (`audio_patch` supports instant CPU `mute`/`duck` with 20 ms cosine ramps & video stream-copy, plus Arm D 40 Hz `ai_audio_only` with lazy `VAEDecode` skip and optional `audio_vae` raw decode).

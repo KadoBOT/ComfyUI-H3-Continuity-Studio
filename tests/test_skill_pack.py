@@ -30,6 +30,8 @@ class SkillPackTest(unittest.TestCase):
         self.names = sorted(path.parent.name for path in PACK.glob("*/SKILL.md"))
 
     def test_bundle_serves_every_skill_with_the_entry_first(self):
+        self.assertEqual(len(self.names), 8)
+        self.assertIn("h3-continuity-editing", self.names)
         bundle = timeline_prepare.instructions()
         self.assertEqual([skill["name"] for skill in bundle["skills"]],
                          [ENTRY] + [name for name in self.names if name != ENTRY])

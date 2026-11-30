@@ -1,6 +1,6 @@
 ---
 name: h3-continuity-references
-description: Use when writing H3 Timeline clip prompts or wiring visual, video or audio references — including t2va, flf2va and ref2va mode selection, flf_refmods, native prompt sections, <Subject N> definitions, [Shot N] stages, CFG=1 clean-frame lints, @image/@video/@audio mentions, pictures (image17+), first/last frames, Shot preview guides, still generation (h3_stills), RefMods, plates and reference_replacements.
+description: Use when writing H3 Timeline clip or patch prompts or wiring visual, video or audio references — including t2va, flf2va and ref2va mode selection, flf_refmods, native prompt sections, <Subject N> definitions, [Shot N] stages, CFG=1 clean-frame lints, @chunk, @image/@video/@audio mentions, pictures (image17+), first/last frames, Shot preview guides, patch_frame still fixes (MiniMaxH3AddGuide), still generation (h3_stills), RefMods, plates and reference_replacements.
 ---
 
 # Prompts, references, guides and stills
@@ -40,11 +40,12 @@ description: Use when writing H3 Timeline clip prompts or wiring visual, video o
 | Audio / voice clips | `audio1..3`, `voice_clips` `audio4+` | `@audioN` | Max **3**; needs `audio_vae` connected to decode sound |
 
 - `disabled_refs`: omits slot from H3 conditioning and rewrites mentions to plain nouns (note: does NOT remove `in_full_video: true` audio playback; see `h3-continuity-sound`). `reference_replacements`: swaps a slot with another slot or file (paired `video_audioN` follows `videoN`).
+- **Chunk patch `@chunk` & patch-only refs (`clip-edits-1`):** On `ai_chunk` / `keyframe_chunk` patches, `@chunk` binds `<Video 1>` to the original chunk latent slice and shifts external wired `@video1..2` to `<Video 2..3>` (`@video1` silently aliases `@chunk` only when no external videos are wired; `ref_mode: "no_video_ref"` / `loosen_ref` drops `@chunk`). Studio `pictures[]` (`@image17+`) and `voice_clips` (`@audio4+`) also load automatically when mentioned solely in a patch prompt (`h3-continuity-editing`).
 - **One long video (`video_slices: ["video1"]`):** slices `video1` / `video_audio1` per box (carried overlap included) to restyle long footage box-by-box. Timeline `image_1..` outputs emit the selected box's final `<Picture N>` tensors.
 
 ## Guides, still generation, RefMods & plates
 
-- **Guides (`previews[]`):** `{shot, frame, guide}` (or `target: {kind: "first"|"last"|"shot", shot}`, PNG in `output/h3_previews`, optional `visible_text`/`text_contract`). On a continue join, accepting B's First sets A's Last if both are unrendered, or converts B to a cut if rendered (`Use saved predecessor ending` restores continue).
+- **Guides (`previews[]` & `patch_frame`):** `{shot, frame, guide}` (or `target: {kind: "first"|"last"|"shot", shot}`, PNG in `output/h3_previews`, optional `visible_text`/`text_contract`). On a continue join, accepting B's First sets A's Last if both are unrendered, or converts B to a cut if rendered (`Use saved predecessor ending` restores continue). For surgical still fixes on rendered clips, `target: {kind: "patch_frame", patch, frame, source_file}` (from `/h3c/patches/extract-frame`) pins the extracted frame as `<Picture 1>` in `H3C_MiniMaxH3ImageStill` / custom pixel still workflows, then anchors the retouched still via `MiniMaxH3AddGuide` inside `keyframe_chunk` (`h3-continuity-editing`).
 - **Still workflows (`still_image` vs `still_recipe`):** Connect a subgraph to `still_image` with `prompt` + `seed` (optional `width`/`height`/`negative` and `IMAGE` refs; labels `<image1>` Qwen / `<Picture 1>` P-H3/MiniMax / override `h3c_still_reference_label`). Or connect `still_recipe` (`H3C_PH3ImageStill` at 8 MP/4 MP/custom with `lora_stack`; `H3C_MiniMaxH3ImageStill` which splits 2×2 location sheets into `<Picture 1..4>` and keeps `prompt_enhancer: off` by default). Candidate generation always uses the clip's prompt verbatim and never mutates renders until explicitly accepted.
 - **MCP `h3_stills`:** `prepare` builds prompts/graphs; `generate` submits one owned candidate (`h3_job_status`); save/accept explicitly under the current revision.
 - **RefMods (`refmods[]`):** Encoded H3 conditioning via ComfyUI-MiniMaxH3Mod; forces `ref2va` unless `flf_refmods: true` (needs H3 image VAE for cached conversion + audio VAE for raw audio; no raw `@video`).
