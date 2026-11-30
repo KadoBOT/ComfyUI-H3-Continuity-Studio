@@ -20,6 +20,27 @@ const button = (text, action) => {
 const LANE_SLOTS = Array.from({length: model.MAX_REF_AUDIOS}, (_, i) => `audio${i + 1}`);
 const SNAP_KEY = 'h3c-snap-to-beats';
 const MAX_CANVAS = 8192;
+const DEFAULT_TRACK_HEAD = 68;
+
+export function parseTrackHeadOffset(value, fallback = DEFAULT_TRACK_HEAD) {
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : fallback;
+  const parsed = Number.parseFloat(String(value ?? '').trim());
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+export function computeLaneTrackWidth({
+  lanesWidth = 0,
+  laneWidth = 0,
+  independent = false,
+  trackHeadOffset = DEFAULT_TRACK_HEAD,
+} = {}) {
+  const total = Number.isFinite(lanesWidth) && lanesWidth > 0 ? lanesWidth : 0;
+  const measuredLane = Number.isFinite(laneWidth) && laneWidth > 0 ? laneWidth : 0;
+  if (!independent) return measuredLane > 0 ? measuredLane : total;
+  const offset = parseTrackHeadOffset(trackHeadOffset, DEFAULT_TRACK_HEAD);
+  if (measuredLane > 0 && (total <= 0 || measuredLane < total)) return measuredLane;
+  return Math.max(0, total - offset);
+}
 
 export class AudioLanes {
   constructor(editor) {
@@ -363,8 +384,36 @@ export class AudioLanes {
     finally { this.busy = false; this.addButton.disabled = false; }
   }
 
+  laneTrackWidth() {
+    const laneHost = this.editor?.laneEl;
+    const independent = Boolean(
+      laneHost?.classList?.contains?.('h3ct-independent')
+      || tracks.enabled(this.editor?.state),
+    );
+    const lanesWidth = this.lanes.getBoundingClientRect?.().width ?? 0;
+    const audioLane = [...(this.lanes.children ?? [])].find(
+      child => child.classList?.contains?.('h3ct-audio-lane') && !child.classList?.contains?.('h3ct-row'),
+    );
+    const laneWidth = audioLane?.getBoundingClientRect?.().width ?? 0;
+    let trackHeadOffset = DEFAULT_TRACK_HEAD;
+    if (independent) {
+      const styleTarget = laneHost ?? this.root;
+      let raw = '';
+      if (typeof globalThis.getComputedStyle === 'function' && styleTarget) {
+        try { raw = globalThis.getComputedStyle(styleTarget)?.getPropertyValue?.('--h3ct-track-head') ?? ''; } catch { /* detached/fake node */ }
+      }
+      if (!raw) {
+        raw = styleTarget?.style?.getPropertyValue?.('--h3ct-track-head')
+          || styleTarget?.style?.['--h3ct-track-head']
+          || '';
+      }
+      trackHeadOffset = parseTrackHeadOffset(raw, DEFAULT_TRACK_HEAD);
+    }
+    return computeLaneTrackWidth({lanesWidth, laneWidth, independent, trackHeadOffset});
+  }
+
   width() {
-    return this.lanes.getBoundingClientRect().width;
+    return this.laneTrackWidth();
   }
 
   render(span, laneWidth) {
@@ -496,7 +545,7 @@ export class AudioLanes {
       && getComputedStyle(this.root).touchAction.includes('pan-x'))) return;
     event.preventDefault(); event.stopPropagation();
     const before = {...clip}, x = event.clientX, id = event.pointerId;
-    const perPixel = this.span / model.FPS / (this.lanes.getBoundingClientRect().width || 1);
+    const perPixel = this.span / model.FPS / (this.laneTrackWidth() || 1);
     this.selectAudio(clip.slot);
     try { this.root.setPointerCapture(id); } catch { /* synthetic test pointers */ }
     const move = e => {

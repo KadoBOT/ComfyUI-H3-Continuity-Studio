@@ -64,11 +64,11 @@ const CSS=`
 .h3ct-track-footer{flex:0 0 auto;background:#1d2027;border-top:1px solid #3c4350}.h3ct-track-message{margin:0;padding:0 8px;max-width:80ch;color:#edbd83;font-size:12px}.h3ct-track-message:empty{display:none}.h3ct-snap-guide{position:absolute;top:0;bottom:0;width:1px;background:#c8dfff;pointer-events:none;z-index:5}
 .h3ct-track-editor .h3ct-empty{position:static;padding:8px;display:inline-flex;align-items:center;gap:6px;pointer-events:auto}.h3ct-track-editor .h3ct-button{white-space:nowrap}
 .h3ct-lane.h3ct-independent>.h3ct-track{display:none!important}
-.h3ct-lane.h3ct-independent>.h3ct-stills,.h3ct-lane.h3ct-independent>.h3ct-ruler{margin-left:var(--h3ct-track-head,96px);width:calc(100% * var(--h3ct-zoom,1) - var(--h3ct-track-head,96px))}
+.h3ct-lane.h3ct-independent>.h3ct-stills,.h3ct-lane.h3ct-independent>.h3ct-ruler,.h3ct-lane.h3ct-independent>.h3ct-stack{margin-left:var(--h3ct-track-head,96px);width:calc(100% * var(--h3ct-zoom,1) - var(--h3ct-track-head,96px))}
 .h3ct-lane>.h3ct-track-editor{width:calc(100% * var(--h3ct-zoom,1))}
 .h3ct-independent>.h3ct-audio .h3ct-audio-lanes>.h3ct-audio-lane{margin-left:var(--h3ct-track-head,96px);overflow:visible}
 .h3ct-independent .h3ct-lane-header{position:sticky;left:0;margin-left:calc(-1 * var(--h3ct-track-head,96px));width:var(--h3ct-track-head,96px);height:40px;display:flex;align-items:center;gap:2px;background:#242932;padding:0 2px 0 8px;z-index:3;font-size:12px;color:#aab1bd}
-.h3ct-lane.h3ct-independent{--h3ct-track-head:68px}
+.h3ct-lane.h3ct-independent{--h3ct-track-head:68px;--h3ct-playhead-offset:var(--h3ct-track-head)}
 .h3ct-independent .h3ct-audio>.h3ct-row,.h3ct-independent .h3ct-text-lane{display:none!important}
 .h3ct-independent .h3ct-audio .h3ct-audio-lanes>.h3ct-row{display:none!important}
 .h3cx-track{display:flex;flex-direction:column}.h3cx-track>.h3ct-lane{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;border-radius:3px}.h3cx-track>.h3ct-lane>*{flex-shrink:0}.h3cx-track>.h3ct-lane>.h3ct-track-editor{flex:0 0 auto;min-height:0}.h3cx-track>.h3ct-hint{margin-bottom:0}.h3ct-track-editor .h3ct-text-cue{position:absolute;top:8px;bottom:8px;background:#4b405e;color:#f0e7fc;border:1px solid #847297;padding:3px;overflow:hidden;font:12px system-ui}
@@ -179,7 +179,7 @@ export class TrackEditor {
   const state=this.editor.state,active=tracks.enabled(state),rows=[];
   this.editor.laneEl.classList.toggle('h3ct-independent',active);
   this.add.querySelectorAll?.('button').forEach(b=>b.disabled=this.editor.readOnly.length>0);
-  if(!active){if(this.rows.firstChild)this.rows.replaceChildren();return;}
+  if(!active){if(this.rows.firstChild)this.rows.replaceChildren();this.editor.placePlayhead?.(this.span);return;}
   const videoTracks=state.tracks.filter(t=>t.type==='video');
   const master=this.row({id:'combined',type:'video',name:'All video lanes'},false);
   const toggle=laneAction(this.expanded?'collapse':'expand',this.expanded?'Collapse video lanes':'Expand video lanes',()=>{this.expanded=!this.expanded;this.render(this.span);});toggle.setAttribute('aria-expanded',String(this.expanded));master.head.append(toggle);
@@ -212,6 +212,7 @@ export class TrackEditor {
   }
   for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);row.body.append(iconButton('upload',`Add audio to ${track.name}`,()=>{this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();}));rows.push(row.root);}
   this.rows.replaceChildren(...rows);
+  this.editor.placePlayhead?.(this.span);
  }
  row(track,deletable=true) {
   const root=el('div','h3ct-track-row'),head=el('div','h3ct-track-head'),body=el('div','h3ct-track-body');root.dataset.track=track.id;

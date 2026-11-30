@@ -14,7 +14,7 @@ import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } f
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
 import { studio } from './h3c_studio.mjs?v=9d808fc63887';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c4004cb2b46f';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=6a7bf10f16ce';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=a7a0eb6577a2';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6d49103a0823';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=94acf5a18a93';
 import { pictureRefs } from './h3c_pictures.mjs?v=d13577315428';
@@ -333,6 +333,7 @@ export class TimelineHost {
       changed: () => this.changed(),
       loaded: () => this.history.capture(true),
       story: () => this.story(),
+      hasTextGenerator: () => this.hasTextGenerator(),
       storyBusy: () => Boolean(this.storyJob || this.checkJob),
       bible: async (body) => (await api.fetchApi(BIBLE_URL, {method: 'POST',
         headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).json(),
@@ -1463,6 +1464,12 @@ export class TimelineHost {
     const link = linkOf(this.node.graph, input?.link);
     if (!link || !delivers(this.node.graph, link)) return null;
     return this.node.graph?.getNodeById?.(link.origin_id)?.h3cStory ?? null;
+  }
+
+  hasTextGenerator() {
+    const input = this.node.inputs?.find(input => input.name === 'text_generator');
+    const link = linkOf(this.node.graph, input?.link);
+    return Boolean(link && delivers(this.node.graph, link));
   }
 
   connected() {

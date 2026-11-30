@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=cded590ffdc9';
-import {TrackEditor} from './h3c_track_editor.mjs?v=b6ab8fc98275';
+import {TrackEditor} from './h3c_track_editor.mjs?v=72efa45a5418';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=97ce6114a0c6';
 import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
@@ -11,7 +11,7 @@ import {PromptFormPanel} from './h3c_prompt_form.mjs?v=43ef3279b428';
 import * as model from './h3c_timeline_model.mjs?v=6d49103a0823';
 import * as videoLayers from './h3c_layers.mjs?v=6d49103a0823';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=e2f650ebe5c1';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=93da8014ff98';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=6d49103a0823';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=5addca527bcd';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=16c776f9712c';
@@ -50,7 +50,7 @@ const CSS = `
 .h3ct-primary { border-color: #5b8fe8; }
 .h3ct-link { color: #8fbcff; white-space: nowrap; }
 .h3ct-link[hidden] { display: none; }
-.h3ct-lane { overflow-x: auto; flex-shrink: 0; background: #101218; border: 1px solid var(--border-color, #333); border-radius: 6px; }
+.h3ct-lane { position: relative; overflow-x: auto; flex-shrink: 0; background: #101218; border: 1px solid var(--border-color, #333); border-radius: 6px; --h3ct-playhead-offset: 0px; }
 .h3ct-lane > .h3ct-stills, .h3ct-lane > .h3ct-ruler, .h3ct-lane > .h3ct-track, .h3ct-lane > .h3ct-stack, .h3ct-lane > .h3ct-audio { width: calc(100% * var(--h3ct-zoom, 1)); }
 .h3ct-stack { position: relative; padding: 6px 0; border-top: 1px solid #262a33; }
 .h3ct-stack[hidden] { display: none; }
@@ -115,6 +115,8 @@ const CSS = `
 .h3ct-advanced .h3ct-field { min-width: 0; max-width: 100%; }
 .h3ct-advanced .h3ct-select { min-width: 0; flex: 1; }
 .h3ct-ruler { position: relative; height: 16px; overflow: hidden; background: #171a21; border-bottom: 1px solid #262a33; cursor: col-resize; touch-action: none; }
+.h3ct-playhead-overlay { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% * var(--h3ct-zoom, 1)); pointer-events: none; z-index: 5; }
+.h3ct-playhead-overlay[hidden] { display: none; }
 .h3ct-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff6b6b; box-shadow: 0 0 3px #000a;
   pointer-events: none; z-index: 5; }
 .h3ct-playhead[hidden] { display: none; }
@@ -382,6 +384,26 @@ function percent(fraction) {
   return `${(fraction * 100).toFixed(3)}%`;
 }
 
+export function playheadFraction(frame, span) {
+  if (!Number.isFinite(frame)) return null;
+  const total = Number.isFinite(span) && span > 0 ? span : 1;
+  return Math.max(0, Math.min(frame, total)) / total;
+}
+
+export function playheadLeftCss(frame, span) {
+  const ratio = playheadFraction(frame, span);
+  if (ratio === null) return null;
+  return `calc(var(--h3ct-playhead-offset, 0px) + ${ratio.toFixed(6)} * (100% - var(--h3ct-playhead-offset, 0px)))`;
+}
+
+export function playheadPixelX(frame, span, laneWidth, trackHeadPx = 0) {
+  const ratio = playheadFraction(frame, span);
+  if (ratio === null) return null;
+  const width = Number.isFinite(laneWidth) && laneWidth > 0 ? laneWidth : 0;
+  const offset = Number.isFinite(trackHeadPx) && trackHeadPx > 0 ? Math.min(trackHeadPx, width) : 0;
+  return offset + ratio * Math.max(0, width - offset);
+}
+
 function injectStyle() {
   if (document.getElementById(STYLE_ID)) return;
   const style = el('style');
@@ -463,14 +485,16 @@ export class TimelineEditor {
     this.rulerEl.title = 'Click or drag to move the playhead: the video so far, or the full video, plays from there';
     this.rulerEl.addEventListener('pointerdown', (event) => this.scrubStart(event));
     this.trackEl = el('div', 'h3ct-track');
-    // The playhead: where the playing video is on the Timeline, drawn over the ruler, the clips and the audio lanes.
+    // Unified playhead overlay attached to laneEl, spanning ruler, track/trackEditor, stack, and audio lanes.
     this.playheadFrame = null;
-    this.playheads = [0, 1, 2].map(() => {
-      const line = el('div', 'h3ct-playhead');
-      line.hidden = true;
-      line.setAttribute('aria-hidden', 'true');
-      return line;
-    });
+    this.playheadOverlay = el('div', 'h3ct-playhead-overlay');
+    this.playheadOverlay.hidden = true;
+    this.playheadOverlay.setAttribute('aria-hidden', 'true');
+    this.playheadEl = el('div', 'h3ct-playhead');
+    this.playheadEl.hidden = true;
+    this.playheadEl.setAttribute('aria-hidden', 'true');
+    this.playheadOverlay.append(this.playheadEl);
+    this.playheads = [this.playheadEl];
     this.trackEl.addEventListener('pointerdown', (event) => this.drawStart(event));
     this.stillsEl = el('div', 'h3ct-stills');
     // The selected clip's videos, one row each, when it has several.
@@ -481,7 +505,7 @@ export class TimelineEditor {
     this.dialogue = new DialoguePanel(this);
     this.chain = new ChainSettings(this);
     lane.append(this.stillsEl, this.rulerEl, this.trackEl, this.trackEditor.root, this.stackEl, this.audioLanes.root, this.audioLanes.settings,
-      this.dialogue.root);
+      this.dialogue.root, this.playheadOverlay);
     this.hintEl = el('p', 'h3ct-hint');
     this.readOnlyEl = el('p', 'h3ct-hint problem');
     this.readOnlyEl.hidden = true;
@@ -1547,10 +1571,54 @@ export class TimelineEditor {
 
   placePlayhead(span = this.span ?? this.defaultSpan()) {
     const frame = this.playheadFrame;
-    for (const line of this.playheads) {
-      line.hidden = frame == null;
-      if (frame != null) line.style.left = percent(Math.min(frame, span) / span);
+    const independent = this.laneEl?.classList?.contains?.('h3ct-independent') ?? tracks.enabled(this.state);
+    const offsetVar = independent ? 'var(--h3ct-track-head, 68px)' : '0px';
+    if (typeof this.laneEl?.style?.setProperty === 'function') {
+      this.laneEl.style.setProperty('--h3ct-playhead-offset', offsetVar);
+    } else if (this.laneEl?.style) {
+      this.laneEl.style['--h3ct-playhead-offset'] = offsetVar;
     }
+    const left = playheadLeftCss(frame, span);
+    const hidden = left == null;
+    if (this.playheadOverlay) {
+      this.playheadOverlay.hidden = hidden;
+      if (!hidden) this.syncPlayheadOverlayBounds();
+    }
+    for (const line of this.playheads) {
+      line.hidden = hidden;
+      if (!hidden) line.style.left = left;
+    }
+  }
+
+  syncPlayheadOverlayBounds() {
+    const lane = this.laneEl, overlay = this.playheadOverlay;
+    if (!lane || !overlay) return;
+    const verticalRange = (node) => {
+      if (!node || node.hidden || !(node.offsetHeight > 0)) return null;
+      let y = 0, cur = node;
+      while (cur && cur !== lane) {
+        y += cur.offsetTop || 0;
+        cur = cur.offsetParent;
+      }
+      return cur === lane ? {top: y, bottom: y + node.offsetHeight} : null;
+    };
+    const rulerBox = verticalRange(this.rulerEl);
+    if (!rulerBox) {
+      overlay.style.top = '';
+      overlay.style.height = '';
+      return;
+    }
+    const boxes = [
+      rulerBox,
+      verticalRange(this.trackEl),
+      verticalRange(this.trackEditor?.root),
+      verticalRange(this.stackEl),
+      verticalRange(this.audioLanes?.lanes),
+    ].filter(Boolean);
+    const top = rulerBox.top;
+    const bottom = Math.max(...boxes.map((box) => box.bottom));
+    overlay.style.top = `${top}px`;
+    overlay.style.height = `${Math.max(0, bottom - top)}px`;
   }
 
   // The Timeline frame nearest `frame` on a detected beat of an audio clip, within `reach` frames, or null.
@@ -1699,8 +1767,8 @@ export class TimelineEditor {
 
   renderHead() {
     this.frameImages.preparation.render();
-    this.feedbackEl.hidden = !this.host.story?.() || !this.state.boxes.some(box => box.prompt.trim());
-    this.feedbackButton.disabled = !!this.host.story?.()?.job || !this.box();
+    this.feedbackEl.hidden = !(this.host.hasTextGenerator?.() || this.host.story?.()) || !this.state.boxes.some(box => box.prompt.trim());
+    this.feedbackButton.disabled = !!this.host.story?.()?.job || !!this.host.storyBusy?.() || !this.box();
     const count = this.state.boxes.length;
     const ok = this.status?.ok === true;
     const remaining = this.remaining();
@@ -1792,6 +1860,7 @@ export class TimelineEditor {
     const context = this.host.context();
     const connected = this.connectedSets();
     const span = this.span ?? this.defaultSpan();
+    this.laneEl.classList.toggle('h3ct-independent', tracks.enabled(this.state));
     // Measured before drawing: a size read after the track is redrawn restyles the whole ComfyUI page once more.
     const stillsWidth = this.stillsWidth(), laneWidth = this.audioLanes.width();
     const nodes = [];
@@ -1899,7 +1968,7 @@ export class TimelineEditor {
       nodes.push(el('span', 'h3ct-empty', 'Start with + Clip or drag here. Use Story in Studio to write prompts.'));
     }
     // Clips' and bridges' listeners use only their place, which their label names.
-    replaceChanged(this.trackEl, [...nodes, this.playheads[1]], (node) => node.getAttribute('aria-label'));
+    replaceChanged(this.trackEl, nodes, (node) => node.getAttribute('aria-label'));
     this.renderStack(span);
     this.renderRuler(span);
     this.renderStills(span, stillsWidth);
@@ -1907,7 +1976,7 @@ export class TimelineEditor {
     this.audioLanes.render(span, laneWidth);
     this.trackEditor.render(span);
     this.trackEditor.decorateAudio();
-    if (this.audioLanes.lanes.lastChild !== this.playheads[2]) this.audioLanes.lanes.append(this.playheads[2]);
+    if (this.playheadOverlay.parentNode !== this.laneEl) this.laneEl.append(this.playheadOverlay);
     this.placePlayhead(span);
     this.dialogue.render();
     this.chain.render();
@@ -2130,7 +2199,7 @@ export class TimelineEditor {
       tick.style.left = percent((t * model.FPS) / span);
       ticks.push(tick);
     }
-    replaceChanged(this.rulerEl, [...ticks, this.playheads[0]], () => 'tick');
+    replaceChanged(this.rulerEl, ticks, () => 'tick');
   }
 
   renderPanel() {
@@ -2915,7 +2984,7 @@ export class TimelineEditor {
     this.clipActions.setAttribute('aria-label',`Clip ${this.selected+1} actions`);
     const layer = this.pickedLayer(), label = this.pickedLabel();
     const info = this.pickedInfo(this.connectedSets(), context);
-    const joinRegion = this.clipActions.closest?.('.h3cs') ? this.joinPreviewRegion() : null;
+    const joinRegion = this.clipActions.closest?.('.h3cx-studio, .h3cs') ? this.joinPreviewRegion() : null;
     this.playJoinButton.hidden = !joinRegion;
     if (joinRegion) {
       this.playJoinButton.title = `Play ${(joinRegion.end - joinRegion.start).toFixed(1)} s across the join into clip ${this.selected + 1}`;
