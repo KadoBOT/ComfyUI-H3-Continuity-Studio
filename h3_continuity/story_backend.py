@@ -396,7 +396,7 @@ def resolve_chunk_media_mode(
     timeline_id: str | None,
     requested_mode: str | None = "auto",
 ) -> dict:
-    """Resolve effective chunk media routing (`video`, `video_audio`, or `keyframes`) with human-readable reason."""
+    """Resolve effective chunk media routing (`video`, `video_audio`, `keyframes`, or `none`) with human-readable reason."""
     req = _normalize_chunk_media_mode(requested_mode)
     info = detect_text_generator(snapshot, timeline_id) if isinstance(snapshot, dict) else None
     if info is None:
@@ -408,22 +408,35 @@ def resolve_chunk_media_mode(
         return {"mode": "keyframes", "reason": reason, "clip_name": ""}
 
     class_type = info["class_type"]
+    supports_video_audio = (
+        class_type in TEXTGEN_AUTOGROW_IMAGE_CLASSES or class_type in TEXTGEN_SINGLE_IMAGE_CLASSES
+    )
+    supports_images = bool(info.get("supports_images"))
     clip_info = detect_clip_family(snapshot, info["node_id"])
     clip_name = clip_info["clip_name"]
     family = clip_info["family"]
+
+    if not supports_video_audio and not supports_images:
+        detail = f" (requested {req})" if req != "auto" else ""
+        return {
+            "mode": "none",
+            "reason": f"{class_type} node does not support video/image chunk media inputs{detail}",
+            "clip_name": clip_name,
+        }
+
+    if not supports_video_audio:
+        detail = f" (requested {req})" if req in ("video", "video_audio") else ""
+        return {
+            "mode": "keyframes",
+            "reason": f"{class_type} node supports image inputs only · sending keyframes{detail}",
+            "clip_name": clip_name,
+        }
 
     if req != "auto":
         detail = f" ({clip_name})" if clip_name else ""
         return {
             "mode": req,
             "reason": f"Manual override · {req}{detail}",
-            "clip_name": clip_name,
-        }
-
-    if class_type not in TEXTGEN_AUTOGROW_IMAGE_CLASSES and class_type not in TEXTGEN_SINGLE_IMAGE_CLASSES:
-        return {
-            "mode": "keyframes",
-            "reason": f"{class_type} node detected · sending keyframes",
             "clip_name": clip_name,
         }
 
@@ -466,10 +479,10 @@ def _parse_chunk_media(chunk_media: dict) -> dict:
         str(chunk_media.get("video_file") or ""),
         label="video_file",
     )
-    raw_audio = str(chunk_media.get("audio_file") or "").strip()
+    raw_audio = "" if chunk_media.get("audio_file") is None else str(chunk_media.get("audio_file"))
     audio_file = (
         chunk_media_nodes.validate_relative_media_path(raw_audio, label="audio_file")
-        if raw_audio
+        if raw_audio.strip()
         else ""
     )
     raw_start = chunk_media.get("start_frame", chunk_media.get("in_frame"))
@@ -515,13 +528,24 @@ def _keyframe_indices(start_frame: int, end_frame: int, count: int = DEFAULT_CHU
     return list(dict.fromkeys(raw))
 
 
-def sample_chunk_keyframes(chunk_media: dict, *, as_data_urls: bool = False) -> list[dict]:
-    """Extract evenly spaced PNG keyframes (always including `start_frame` and `end_frame - 1`) via pure PyAV."""
+def sample_chunk_keyframes(
+    chunk_media: dict,
+    *,
+    as_data_urls: bool = False,
+    max_frames: int | None = None,
+) -> list[dict]:
+    """Extract evenly spaced PNG keyframes (always including `start_frame` and `end_frame - 1` when >= 2) via pure PyAV."""
     spec = _parse_chunk_media(chunk_media)
     video_path = chunk_media_nodes.resolve_sequence_media_path(
         spec["sequence"], spec["video_file"], label="video_file"
     )
-    frame_indices = _keyframe_indices(spec["start_frame"], spec["end_frame"], spec["keyframe_count"])
+    if max_frames is not None and int(max_frames) <= 1:
+        frame_indices = [spec["start_frame"]]
+    else:
+        desired = spec["keyframe_count"]
+        if max_frames is not None:
+            desired = min(desired, int(max_frames))
+        frame_indices = _keyframe_indices(spec["start_frame"], spec["end_frame"], desired)
     fps = spec["fps"]
     video_indices = (
         frame_indices
@@ -817,14 +841,39 @@ def build_comfy_prompt(
                 if route_mode == "video_audio":
                     inputs["audio"] = [media_id, 1]
         elif route_mode == "keyframes" and info["supports_images"]:
-            keyframes = sample_chunk_keyframes(chunk_spec, as_data_urls=False)
-            effective_images.extend(keyframes)
-            if "sending keyframes" in resolved_route["reason"]:
-                resolved_route["reason"] = resolved_route["reason"].replace(
-                    "sending keyframes",
-                    f"sending {len(keyframes)} keyframes",
-                    1,
+            if class_type in TEXTGEN_SINGLE_IMAGE_CLASSES:
+                has_caller_image = any(
+                    (isinstance(item, dict) and _is_link(item.get("output")) and str(item["output"][0]) in snapshot)
+                    or _to_still_image_source(item) is not None
+                    for item in effective_images
                 )
+                if has_caller_image:
+                    resolved_route["mode"] = "none"
+                    resolved_route["reason"] = (
+                        f"{class_type} single image slot occupied by caller image · 0 chunk keyframes sent"
+                    )
+                else:
+                    keyframes = sample_chunk_keyframes(chunk_spec, as_data_urls=False, max_frames=1)
+                    effective_images.extend(keyframes)
+                    if "sending keyframes" in resolved_route["reason"]:
+                        resolved_route["reason"] = resolved_route["reason"].replace(
+                            "sending keyframes",
+                            f"sending {len(keyframes)} keyframe (single image slot)",
+                            1,
+                        )
+                    else:
+                        resolved_route["reason"] = (
+                            f"{resolved_route['reason']} · sending {len(keyframes)} keyframe (single image slot)"
+                        )
+            else:
+                keyframes = sample_chunk_keyframes(chunk_spec, as_data_urls=False)
+                effective_images.extend(keyframes)
+                if "sending keyframes" in resolved_route["reason"]:
+                    resolved_route["reason"] = resolved_route["reason"].replace(
+                        "sending keyframes",
+                        f"sending {len(keyframes)} keyframes",
+                        1,
+                    )
 
     if isinstance(media_route_out, dict):
         media_route_out.clear()
@@ -1096,7 +1145,7 @@ async def generate_text(
         )
         return texts["text_generator"]
 
-    http_images = list(images or ())
+    http_images = list(images or ()) if effective_settings.get("pictures", True) else []
     http_settings = effective_settings
     resolved_route = {
         "mode": "keyframes",

@@ -5,6 +5,7 @@ import base64
 import copy
 import io
 import json
+import math
 import os
 import tempfile
 import unittest
@@ -221,12 +222,18 @@ class ChunkMediaRoutingTests(unittest.TestCase):
         self.assertEqual(_resolve_mode("qwen3.5_9b_int8_convrot.safetensors", "keyframes")["mode"], "keyframes")
         self.assertEqual(_resolve_mode("gemma4_12b_it.safetensors", "video")["mode"], "video")
 
-        # API LLM nodes and unwired HTTP backend resolve to keyframes in auto
+        # API LLM nodes without video/image support report honest `none` route (even on manual overrides);
+        # unwired HTTP backend resolves to keyframes in auto.
         api_snap = {
             "10": {"class_type": "OpenAIChatNode", "inputs": {"prompt": "", "model": "gpt-4o"}},
             "3": {"class_type": "H3C_Timeline", "inputs": {"name": "demo", "timeline": "{}", "text_generator": ["10", 0]}},
         }
-        self.assertEqual(story_backend.resolve_chunk_media_mode(api_snap, "3", "auto")["mode"], "keyframes")
+        api_auto = story_backend.resolve_chunk_media_mode(api_snap, "3", "auto")
+        self.assertEqual(api_auto["mode"], "none")
+        self.assertNotIn("sending keyframes", api_auto["reason"])
+        api_override = story_backend.resolve_chunk_media_mode(api_snap, "3", "video_audio")
+        self.assertEqual(api_override["mode"], "none")
+        self.assertIn("requested video_audio", api_override["reason"])
         self.assertEqual(story_backend.resolve_chunk_media_mode(None, None, "auto")["mode"], "keyframes")
 
         with self.assertRaises(ValueError):
@@ -358,13 +365,60 @@ class ChunkMediaRoutingTests(unittest.TestCase):
         self.assertNotIn("audio", tg_lv)
 
         legacy_kf = _snapshot_for_clip("qwen3vl_8b_bf16.safetensors", class_type="TextGenerate")
+        kf_cache_dir = self.temp_dir / "h3c_chunk_keyframes"
+        if kf_cache_dir.exists():
+            for existing in kf_cache_dir.iterdir():
+                existing.unlink()
+        route_lkf = {}
         prompt_lkf, nid_lkf, _ = story_backend.build_comfy_prompt(
-            legacy_kf, "3", "sys", "usr", chunk_media=chunk_media, chunk_media_mode="auto"
+            legacy_kf, "3", "sys", "usr", chunk_media=chunk_media, chunk_media_mode="auto", media_route_out=route_lkf
         )
         tg_lkf = prompt_lkf[nid_lkf]["inputs"]
         self.assertIn("image", tg_lkf)
         self.assertNotIn("video", tg_lkf)
         self.assertNotIn("audio", tg_lkf)
+        self.assertEqual(route_lkf["mode"], "keyframes")
+        self.assertIn("1 keyframe", route_lkf["reason"])
+        self.assertEqual(len(list(kf_cache_dir.glob("*.png"))), 1)
+
+        # Legacy TextGenerate with caller image already occupying the single `image` slot skips chunk keyframes honestly
+        caller_png = self.input_dir / "caller.png"
+        Image.new("RGB", (8, 8), (10, 200, 30)).save(caller_png, format="PNG")
+        for existing in kf_cache_dir.iterdir():
+            existing.unlink()
+        route_lkf_busy = {}
+        prompt_lkf_busy, nid_lkf_busy, _ = story_backend.build_comfy_prompt(
+            legacy_kf,
+            "3",
+            "sys",
+            "usr",
+            images=[{"file": {"filename": "caller.png", "subfolder": "", "type": "input"}}],
+            chunk_media=chunk_media,
+            chunk_media_mode="auto",
+            media_route_out=route_lkf_busy,
+        )
+        self.assertEqual(route_lkf_busy["mode"], "none")
+        self.assertIn("0 chunk keyframes", route_lkf_busy["reason"])
+        self.assertEqual(len(list(kf_cache_dir.glob("*.png"))), 0)
+        busy_src = json.loads(prompt_lkf_busy[prompt_lkf_busy[nid_lkf_busy]["inputs"]["image"][0]]["inputs"]["source"])
+        self.assertEqual(busy_src["file"]["filename"], "caller.png")
+
+        # 5. Non-TextGenerate API node (OpenAIChatNode) never wires media or misreports route
+        api_snap = {
+            "10": {"class_type": "OpenAIChatNode", "inputs": {"prompt": "", "model": "gpt-4o"}},
+            "3": {"class_type": "H3C_Timeline", "inputs": {"name": "demo", "timeline": "{}", "text_generator": ["10", 0]}},
+        }
+        for req_mode in ("auto", "video_audio"):
+            route_api = {}
+            prompt_api, nid_api, _ = story_backend.build_comfy_prompt(
+                api_snap, "3", "sys", "usr", chunk_media=chunk_media, chunk_media_mode=req_mode, media_route_out=route_api
+            )
+            self.assertEqual(route_api["mode"], "none", req_mode)
+            self.assertNotIn("sending keyframes", route_api["reason"])
+            self.assertFalse(any(n.get("class_type") == "H3C_ChunkMediaSource" for n in prompt_api.values()))
+            self.assertFalse(any(n.get("class_type") == "H3C_StillImageSource" for n in prompt_api.values()))
+            self.assertNotIn("videos.video1", prompt_api[nid_api]["inputs"])
+            self.assertNotIn("audios.audio1", prompt_api[nid_api]["inputs"])
 
     def test_generate_text_threads_chunk_media_for_comfy_and_http_and_persists_setting(self):
         video_path = self.seq_dir / "seg_0001.mp4"
@@ -438,6 +492,29 @@ class ChunkMediaRoutingTests(unittest.TestCase):
             with Image.open(io.BytesIO(base64.b64decode(raw_b64))) as im:
                 rgb = np.asarray(im.convert("RGB"), dtype=np.float32).mean(axis=(0, 1))
             self.assertLess(np.abs(rgb - np.array(colors[expected_idx])).max(), 12.0)
+
+        # HTTP backend with pictures=False must NOT leak caller `images` when `chunk_media` forces vision for keyframes
+        seen_no_pic = []
+
+        async def fake_complete_no_pic(base_url, model, messages, **kwargs):
+            seen_no_pic.append(messages)
+            return "ok"
+
+        with mock.patch.object(llm, "complete", side_effect=fake_complete_no_pic):
+            asyncio.run(
+                story_backend.generate_text(
+                    "sys",
+                    "usr",
+                    images=[{"label": "DisabledCallerImage", "url": "data:image/jpeg;base64,CALLER"}],
+                    settings={**http_settings, "pictures": False},
+                    chunk_media=chunk_media,
+                    chunk_media_mode="auto",
+                )
+            )
+        sent_pics = seen_no_pic[0][-1].get("pictures") or []
+        self.assertGreaterEqual(len(sent_pics), 2)
+        self.assertFalse(any(p.get("label") == "DisabledCallerImage" for p in sent_pics))
+        self.assertTrue(all(p["url"].startswith("data:image/png;base64,") for p in sent_pics))
 
         # 3. chunk_media_mode persistence in story_settings & /h3c/story/settings route
         self.assertEqual(story_backend.load_ai_settings()["chunk_media_mode"], "auto")
@@ -514,11 +591,29 @@ class ChunkMediaRoutingTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad_seq):
                 chunk_media_nodes.H3C_ChunkMediaSource.execute(bad_seq, "seg_0001.mp4", 0, 4)
 
-        for bad_path in ("../escape.mp4", "sub/../../escape.mp4", "/etc/passwd", "C:\\Windows\\win.ini", ""):
+        for bad_path in (
+            "../escape.mp4",
+            "sub/../../escape.mp4",
+            "/etc/passwd",
+            "C:\\Windows\\win.ini",
+            "",
+            ".. /escape.mp4",
+            ". /a.mp4",
+            ".../a.mp4",
+            "seg_0001.mp4.",
+            "seg_0001.mp4 ",
+        ):
             with self.assertRaises(ValueError, msg=bad_path):
                 chunk_media_nodes.H3C_ChunkMediaSource.execute(self.seq_name, bad_path, 0, 4)
 
-        for bad_audio in ("../escape.safetensors", "takes/../../escape.safetensors", "/abs.safetensors", "C:\\a.safetensors"):
+        for bad_audio in (
+            "../escape.safetensors",
+            "takes/../../escape.safetensors",
+            "/abs.safetensors",
+            "C:\\a.safetensors",
+            ".. /a.safetensors",
+            "seg_0001.safetensors.",
+        ):
             with self.assertRaises(ValueError, msg=bad_audio):
                 chunk_media_nodes.H3C_ChunkMediaSource.execute(
                     self.seq_name, "seg_0001.mp4", 0, 4, audio_file=bad_audio
@@ -601,6 +696,39 @@ class ChunkMediaRoutingTests(unittest.TestCase):
         self.assertEqual(tuple(out_48.args[0].shape), (6, 16, 16, 3))
         first_48_rgb = out_48.args[0][0].mean(dim=(0, 1)).numpy() * 255.0
         self.assertLess(np.abs(first_48_rgb - np.array(colors_48[6])).max(), 12.0)
+
+        # fingerprint_inputs tracks video + audio file stamps and busts cache when files change on disk
+        fp_before = chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+            self.seq_name, "seg_0001.mp4", 6, 14, audio_file="seg_0001.safetensors", fps=24
+        )
+        fp_same = chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+            self.seq_name, "seg_0001.mp4", 6, 14, audio_file="seg_0001.safetensors", fps=24
+        )
+        self.assertEqual(fp_before, fp_same)
+
+        # Re-render video in place with different length/mtime -> fingerprint changes
+        _write_color_ramp_video(video_path, frame_count=30, fps=24)
+        st = os.stat(video_path)
+        os.utime(video_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        fp_after_vid = chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+            self.seq_name, "seg_0001.mp4", 6, 14, audio_file="seg_0001.safetensors", fps=24
+        )
+        self.assertNotEqual(fp_before, fp_after_vid)
+
+        # Update audio safetensors in place -> fingerprint changes again
+        audio_st_path = self.seq_dir / "seg_0001.safetensors"
+        ast = os.stat(audio_st_path)
+        os.utime(audio_st_path, ns=(ast.st_atime_ns, ast.st_mtime_ns + 2_000_000))
+        fp_after_aud = chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+            self.seq_name, "seg_0001.mp4", 6, 14, audio_file="seg_0001.safetensors", fps=24
+        )
+        self.assertNotEqual(fp_after_vid, fp_after_aud)
+
+        # Missing or invalid file returns NaN so ComfyUI never reuses stale cache
+        fp_missing = chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+            self.seq_name, "missing.mp4", 0, 4
+        )
+        self.assertTrue(math.isnan(fp_missing))
 
     def test_standalone_example_workflow_has_generate_text_and_zero_h3c_story(self):
         wf_path = Path("examples/h3c_timeline_generate_text_editing.json")

@@ -20,9 +20,11 @@ def validate_relative_media_path(rel_path: str, *, label: str = "file") -> str:
     """Validate that `rel_path` is a clean relative path without traversal, drive letters, or absolute roots."""
     if not isinstance(rel_path, str):
         raise ValueError(f"H3 Chunk Media Source: {label} must be a string.")
-    cleaned = rel_path.strip()
-    if not cleaned:
+    if not rel_path or not rel_path.strip():
         raise ValueError(f"H3 Chunk Media Source: {label} is required.")
+    if rel_path != rel_path.strip():
+        raise ValueError(f"H3 Chunk Media Source: {label} must not have leading or trailing whitespace.")
+    cleaned = rel_path
     if "\x00" in cleaned:
         raise ValueError(f"H3 Chunk Media Source: {label} contains invalid null characters.")
     if (
@@ -34,7 +36,13 @@ def validate_relative_media_path(rel_path: str, *, label: str = "file") -> str:
     ):
         raise ValueError(f"H3 Chunk Media Source: {label} must be a relative path inside the sequence folder.")
     parts = cleaned.replace("\\", "/").split("/")
-    if any(part in ("", ".", "..") or ":" in part for part in parts):
+    if any(
+        part in ("", ".", "..")
+        or part.strip(" .") == ""
+        or part != part.rstrip(" .")
+        or ":" in part
+        for part in parts
+    ):
         raise ValueError(f"H3 Chunk Media Source: {label} contains invalid path traversal segments.")
     return "/".join(parts)
 
@@ -161,6 +169,31 @@ class H3C_ChunkMediaSource(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(
+        cls,
+        sequence,
+        video_file,
+        start_frame,
+        end_frame,
+        audio_file="",
+        fps=timing.FPS,
+        max_audio_seconds=0.0,
+    ):
+        try:
+            video_path = resolve_sequence_media_path(sequence, video_file, label="video_file")
+            video_stat = os.stat(video_path)
+            video_stamp = (video_stat.st_mtime_ns, video_stat.st_size)
+            audio_stamp = None
+            raw_audio = "" if audio_file is None else str(audio_file)
+            if raw_audio.strip():
+                audio_path = resolve_sequence_media_path(sequence, raw_audio, label="audio_file")
+                audio_stat = os.stat(audio_path)
+                audio_stamp = (audio_stat.st_mtime_ns, audio_stat.st_size)
+        except (OSError, ValueError, TypeError):
+            return float("nan")
+        return (video_stamp, audio_stamp)
+
+    @classmethod
     def execute(
         cls,
         sequence,
@@ -199,9 +232,9 @@ class H3C_ChunkMediaSource(io.ComfyNode):
         wave = None
         sample_rate = DEFAULT_AUDIO_SAMPLE_RATE
         context_frames = 0
-        cleaned_audio = str(audio_file or "").strip()
-        if cleaned_audio:
-            audio_path = resolve_sequence_media_path(seq_name, cleaned_audio, label="audio_file")
+        raw_audio = "" if audio_file is None else str(audio_file)
+        if raw_audio.strip():
+            audio_path = resolve_sequence_media_path(seq_name, raw_audio, label="audio_file")
             if audio_path.lower().endswith(".safetensors"):
                 audio_folder = os.path.dirname(audio_path)
                 stem = os.path.splitext(os.path.basename(audio_path))[0]
