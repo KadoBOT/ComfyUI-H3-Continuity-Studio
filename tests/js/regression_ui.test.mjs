@@ -363,7 +363,7 @@ test('Classic Studio & TimelineEditor non-UI fixes, story.format roundtrip, and 
   const timelineSrc = readWeb('h3c_timeline.js');
 
   // playRegion waits for loadedmetadata when readyState < 1 and cleans up prior listeners
-  assert.match(studioSrc, /playRegion\(\{start, end\} = \{\}\)[\s\S]*?readyState \?\? 0\) >= 1[\s\S]*?addEventListener\('loadedmetadata', begin, \{once: true\}\)/);
+  assert.match(studioSrc, /playRegion\(\{start, end[^}]*\} = \{\}\)[\s\S]*?readyState \?\? 0\) >= 1[\s\S]*?addEventListener\('loadedmetadata', begin, \{once: true\}\)/);
   assert.match(studioSrc, /this\._clearRegionPlayback\?\.\(\)/);
 
   // Classic Studio wires sync/conflict banners, activity bar, Story switcher, Autosave, Forget key, pictures/thinking, in-place clip revision
