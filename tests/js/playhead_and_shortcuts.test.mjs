@@ -654,4 +654,32 @@ test('Task 7: BridgePanel wires AI Draft Bridge to StoryClient.draftBridge and s
   assert.equal(panel.promptEl.value, 'Camera glides smoothly through warm rain into the doorway.');
   assert.equal(commits, 1);
   assert.equal(queued, 0, 'AI Draft Bridge must NEVER auto-queue GPU');
+
+  // Non-trimming trim_out === rendered frames must NOT trigger the edited-footage badge (Minor #6)
+  const untrimmedState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Scene',
+    boxes: [
+      { id: 'b1', frames: 56, trim_out: 56, prompt: 'One.', seed: 1, cut: true, first: '', last: '' },
+      { id: 'b2', frames: 56, prompt: 'Two.', seed: 2, cut: true, first: '', last: '' },
+    ],
+    bridges: [{ before: 'b2', frames: 29, seed: 3, prompt: 'Cut.' }],
+  }));
+  assert.deepEqual(bridgeBadges(untrimmedState, 1, { status: 'done', edited_edges: false, edge_stale: false }), []);
+
+  // Switching clip selection or bridge mode hides/clears stale draftNoteEl (Minor #5)
+  assert.equal(panel.draftNoteEl.hidden, false);
+  mockEditor.selected = 0;
+  panel.render();
+  assert.equal(panel.draftNoteEl.hidden, true);
+  assert.equal(panel.draftNoteEl.textContent, '');
+  mockEditor.selected = 1;
+  panel.render();
+  assert.equal(panel.draftNoteEl.hidden, true);
+  await panel.draftWithAI();
+  assert.equal(panel.draftNoteEl.hidden, false);
+  model.setBridgeMode(value, 1, 'replace');
+  panel.render();
+  assert.equal(panel.draftNoteEl.hidden, true);
+  assert.equal(panel.draftNoteEl.textContent, '');
 });

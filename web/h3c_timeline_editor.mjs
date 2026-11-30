@@ -21,7 +21,7 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=493fda49f18e';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=dd6fc2efcbb1';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=33a37ba3c7e5';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=62a1cd54adaa';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=a081bc0e23c3';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=1b3768127daa';

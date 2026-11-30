@@ -152,8 +152,9 @@ export function candidateLine(candidate, number, selected) {
 function hasEditedBox(state, index) {
   const box = state?.boxes?.[index];
   if (!box) return false;
+  const rendered = model.playedFrames(box.frames, box.exact, model.isFresh(state, index));
   if (Number.isInteger(box.trim_in) && box.trim_in > 0) return true;
-  if (Number.isInteger(box.trim_out)) return true;
+  if (Number.isInteger(box.trim_out) && box.trim_out < rendered) return true;
   if (box.source_take || box.freeze) return true;
   if ((box.patches ?? []).some((patch) => !patch?.bypass)) return true;
   if (box.layers?.length) return true;
@@ -196,6 +197,7 @@ export class BridgePanel {
     injectStyle();
     this.editor = editor;
     this.drafting = false;
+    this.draftNoteBoxId = null;
     this.insertButton = button('Insert bridge', '', () => this.add('insert'));
     this.replaceButton = button('Replace around the cut', '', () => this.add('replace'));
     this.field = el('div', 'h3ct-field');
@@ -429,6 +431,7 @@ export class BridgePanel {
     const beforeBox = editor.state.boxes[beforeIdx];
     const targetBoxId = box.id;
     this.drafting = true;
+    this.draftNoteBoxId = targetBoxId;
     this.draftNoteEl.textContent = 'Drafting bridge prompt…';
     this.draftNoteEl.classList.remove('problem');
     this.draftNoteEl.hidden = false;
@@ -461,14 +464,18 @@ export class BridgePanel {
       this.promptEl.value = drafted;
       this.editor.commit();
       this.editor.host?.undoStep?.();
+      this.draftNoteBoxId = targetBoxId;
       this.draftNoteEl.textContent = result?.note || 'Drafted bridge prompt. Review it, then press Render bridge.';
       this.draftNoteEl.classList.remove('problem');
       this.draftNoteEl.hidden = false;
       return result;
     } catch (error) {
-      this.draftNoteEl.textContent = error?.message ?? String(error);
-      this.draftNoteEl.classList.add('problem');
-      this.draftNoteEl.hidden = false;
+      if (this.editor.box()?.id === targetBoxId) {
+        this.draftNoteBoxId = targetBoxId;
+        this.draftNoteEl.textContent = error?.message ?? String(error);
+        this.draftNoteEl.classList.add('problem');
+        this.draftNoteEl.hidden = false;
+      }
       return null;
     } finally {
       this.drafting = false;
@@ -556,6 +563,13 @@ export class BridgePanel {
     this.candidatesEl.hidden = !item?.candidates?.length;
   }
 
+  clearDraftNote() {
+    this.draftNoteBoxId = null;
+    this.draftNoteEl.textContent = '';
+    this.draftNoteEl.classList.remove('problem');
+    this.draftNoteEl.hidden = true;
+  }
+
   render() {
     const editor = this.editor;
     const index = editor.selected;
@@ -566,8 +580,12 @@ export class BridgePanel {
     this.panel.hidden = !bridge;
     if (fresh && !bridge) this.renderField(index);
     else this.hint.hidden = true;
-    if (!bridge) return;
+    if (!bridge) {
+      this.clearDraftNote();
+      return;
+    }
     const replacing = model.isReplacement(bridge);
+    if (replacing || this.draftNoteBoxId !== box.id) this.clearDraftNote();
     const item = editor.stale ? undefined : editor.bridgeStatusOf(box.id);
     const problem = model.bridgeProblem(editor.state, index);
     const line = replacing ? replacementLine(item, problem) : bridgeLine(item, problem);

@@ -85,8 +85,10 @@ def _source_settings(known, before):
     """A budget covering the bridge's entire bounded head is the default pin."""
     result = dict(known)
     budget, context = result.get('audio_context_frames', 0), result.get('context_frames')
-    if budget is not None and context is not None and before is not None and budget >= min(context, before['frames']):
-        result.pop('audio_context_frames', None)
+    if budget is not None and context is not None:
+        limit = min(context, before['frames']) if before is not None else context
+        if budget >= limit:
+            result.pop('audio_context_frames', None)
     return result
 
 
@@ -222,6 +224,7 @@ def key(timeline, bridge, known, *, folder=None, manifest=None):
         "settings": {name: value for name, value in known.items() if value is not None or name == 'audio_context_frames'},
     }
     if folder is not None and manifest is not None:
+        from . import stacks
         after_idx = position(timeline, bridge)
         before_idx = rules.previous_index(timeline, after_idx)
         if before_idx is not None:
@@ -231,14 +234,31 @@ def key(timeline, bridge, known, *, folder=None, manifest=None):
             result["after_index"] = after_idx + 1
             if before_pair is not None:
                 result["before_edge_digest"] = edge_digest(folder, timeline, before_idx, before_pair[1], "before", manifest)
+                if (before_pair[0] != folder
+                        or stacks._box_source_take(timeline, before_idx) is not None
+                        or stacks._box_freeze(timeline, before_idx) is not None):
+                    result["before_pinned"] = True
             if after_pair is not None:
                 result["after_edge_digest"] = edge_digest(folder, timeline, after_idx, after_pair[1], "after", manifest)
+                if (after_pair[0] != folder
+                        or stacks._box_source_take(timeline, after_idx) is not None
+                        or stacks._box_freeze(timeline, after_idx) is not None):
+                    result["after_pinned"] = True
     return result
 
 
 def splice(timeline, known, *, folder=None, manifest=None):
     """Every bridge's key by its box id, for H3 Save Segment."""
     return {bridge["before"]: key(timeline, bridge, known, folder=folder, manifest=manifest) for bridge in timeline.bridges}
+
+
+def splicer(timeline, known):
+    """Post-save `(folder, manifest) -> list[dict]` callback that recomputes bridge splice keys against the updated
+    manifest and resolves `spliced(..., timeline=timeline)`."""
+    def resolve(folder, manifest):
+        keys = splice(timeline, known, folder=folder, manifest=manifest)
+        return spliced(folder, manifest, keys, timeline=timeline) if keys else []
+    return resolve
 
 
 def ends(context, before, after, *, before_frames=None, after_frames=None):
@@ -357,9 +377,9 @@ def spliced(folder, manifest, keys, *, timeline=None):
             after_dir, after = after_pair
             order = (after_idx + 1) if after_idx is not None else 0
         else:
-            after = boxes.get(entry["box"])
+            after = None if wanted.get("after_pinned") else boxes.get(entry["box"])
             from_box = (entry.get("timeline") or {}).get("from", {}).get("box") or wanted.get("before_box")
-            before = boxes.get(from_box) if from_box else None
+            before = None if wanted.get("before_pinned") else (boxes.get(from_box) if from_box else None)
             order = after["index"] if after is not None else wanted.get("after_index", 0)
             if before is None and not (wanted.get("before_edge_digest") and (entry.get("timeline") or {}).get("before_edge_digest")):
                 continue

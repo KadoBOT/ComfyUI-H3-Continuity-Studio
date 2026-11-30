@@ -121,6 +121,8 @@ class SegmentPlan:
     regeneration: dict | None = None
     # A Timeline with several videos in a clip: puts each clip's stack in its segment's place (stacks.restacker).
     restack: object = None
+    # Post-save bridge splice resolver `(folder, manifest) -> list[dict]` (runtime-only, never persisted).
+    bridge_splicer: object = None
     protection_source: dict | None = None
     protection_receipt: object | None = None
     audio_vae: object = None
@@ -535,7 +537,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 bridges.keep(folder, manifest, keys, now)
             if not segment.regeneration:
                 store.write_manifest(folder, manifest)
-            spliced = bridges.spliced(folder, manifest, keys) if keys else []
+            spliced = _spliced_bridges(folder, manifest, segment, keys)
 
             new = store.played_frames(entry)
             count = len(manifest["segments"])
@@ -600,7 +602,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 info += " " + (record['export_error'] if record.get('export_error') else
                                rebuild_full_video(folder, sequence.name, manifest if segment.box_order is None else
                                                   {**manifest, "segments": store.placed(manifest, len(segment.box_order))},
-                                                  crf, bridges.spliced(folder, manifest, keys),
+                                                  crf, _spliced_bridges(folder, manifest, segment, keys),
                                                  record.get("soundtrack", ()), managed_owner=sequence_owner(cls),
                                                  replaced=_replaced(folder, manifest, record), background=True,
                                                  restack=segment.restack))
@@ -656,7 +658,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 info += " " + (record['export_error'] if record.get('export_error') else
                                rebuild_full_video(folder, sequence.name, manifest if segment.box_order is None else
                                                   {**manifest, "segments": store.placed(manifest, len(segment.box_order))},
-                                                  crf, bridges.spliced(folder, manifest, keys) if keys else [],
+                                                  crf, _spliced_bridges(folder, manifest, segment, keys),
                                                   record.get("soundtrack", ()), managed_owner=sequence_owner(cls),
                                                   replaced=_replaced(folder, manifest, record), background=True,
                                                   restack=segment.restack))
@@ -790,7 +792,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 info += " " + (record['export_error'] if record.get('export_error') else
                                rebuild_full_video(folder, sequence.name, manifest if segment.box_order is None else
                                                   {**manifest, "segments": store.placed(manifest, len(segment.box_order))},
-                                                  crf, bridges.spliced(folder, manifest, keys) if keys else [],
+                                                  crf, _spliced_bridges(folder, manifest, segment, keys),
                                                   record.get("soundtrack", ()), managed_owner=sequence_owner(cls),
                                                   replaced=_replaced(folder, manifest, record), background=True,
                                                   restack=segment.restack))
@@ -919,7 +921,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 info += " " + (record['export_error'] if record.get('export_error') else
                                rebuild_full_video(folder, sequence.name, manifest if segment.box_order is None else
                                                   {**manifest, "segments": store.placed(manifest, len(segment.box_order))},
-                                                  crf, bridges.spliced(folder, manifest, keys) if keys else [],
+                                                  crf, _spliced_bridges(folder, manifest, segment, keys),
                                                   record.get("soundtrack", ()), managed_owner=sequence_owner(cls),
                                                   replaced=_replaced(folder, manifest, record), background=True,
                                                   restack=segment.restack))
@@ -1049,6 +1051,15 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
                       "color_space": color_space, "codec": codec}
     if overlap_record is not None:
         entry["video"]["overlap"] = overlap_record
+
+
+def _spliced_bridges(folder, manifest, segment, keys):
+    """Resolve current spliced bridges after a save, preferring `segment.bridge_splicer` so post-save edits
+    invalidate stale bridges and preserve pinned `source_take`/`freeze` endpoints."""
+    splicer = getattr(segment, "bridge_splicer", None)
+    if callable(splicer):
+        return splicer(folder, manifest)
+    return bridges.spliced(folder, manifest, keys) if keys else []
 
 
 def _replaced(folder, manifest, record):

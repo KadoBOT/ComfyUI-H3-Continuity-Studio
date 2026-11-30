@@ -12,6 +12,7 @@ from safetensors import SafetensorError, safe_open
 
 from . import bridges, layers, replacement, store, timeline_node
 from . import nodes as continuity
+from . import timeline as rules
 from .timing import tokens_for_frames
 
 TOLERANCE = 1e-3
@@ -239,11 +240,37 @@ def bridge_fit(sequence, bridge, take):
     if trouble:
         return trouble
     index = bridges.position(variant, chosen)
-    waiting = [number for number in (index, index + 1) if not sequence.done(number - 1)]
+    prev_idx = rules.previous_index(variant, index)
+    before_pair = bridges._resolve_side(sequence.folder, variant, sequence.manifest, prev_idx) if prev_idx is not None else None
+    if before_pair is None and prev_idx is not None and sequence.done(prev_idx) and (prev_idx + 1) in sequence.entries:
+        before_pair = (sequence.folder, sequence.entries[prev_idx + 1])
+    after_pair = bridges._resolve_side(sequence.folder, variant, sequence.manifest, index)
+    if after_pair is None and sequence.done(index) and (index + 1) in sequence.entries:
+        after_pair = (sequence.folder, sequence.entries[index + 1])
+    waiting = []
+    if prev_idx is not None and before_pair is None:
+        waiting.append(prev_idx + 1)
+    if after_pair is None:
+        waiting.append(index + 1)
     if waiting:
         return f"render {' and '.join(f'box {number}' for number in waiting)} first"
-    return bridges.reason(sequence.folder, entry, bridges.key(variant, chosen, sequence.bridge_known),
-                          sequence.entries[index], sequence.entries[index + 1], files=directory)
+    before_dir, before_entry = before_pair
+    after_dir, after_entry = after_pair
+    wanted = bridges.key(variant, chosen, sequence.bridge_known, folder=sequence.folder, manifest=sequence.manifest)
+    return bridges.reason(
+        sequence.folder,
+        entry,
+        wanted,
+        before_entry,
+        after_entry,
+        files=directory,
+        before_dir=before_dir,
+        after_dir=after_dir,
+        timeline=variant,
+        manifest=sequence.manifest,
+        before_index=prev_idx,
+        after_index=index,
+    )
 
 
 def layer_fit(sequence, layer_id, take):

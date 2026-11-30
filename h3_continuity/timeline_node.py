@@ -1,5 +1,6 @@
 """H3 Timeline: renders the next or selected box, carrying continuity from its saved neighbors."""
 
+import copy
 import datetime
 import hashlib
 import json
@@ -854,9 +855,9 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                 )
             vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
             wave = stack_wave.float().cpu()
-            if not stack_entry.get("stack") and int(stack_entry.get("context_frames") or 0) > 0:
-                s_ctx = int(stack_entry["context_frames"])
-                p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
+            if not stack_entry.get("stack"):
+                s_ctx = int(stack_entry.get("context_frames") or 0)
+                p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
                 want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                 wave = wave[:, p0:p0 + want_vis]
             want_src = timing.sample_at_frame(context, int(stack_sr))
@@ -963,24 +964,23 @@ def _resolve_bridge_edge(
         fade_clear = (fade_in == 0 or p["in_frame"] + fade_in <= edge_start_clip) and (
             fade_out == 0 or p["out_frame"] - fade_out >= edge_end_clip
         )
+        audio_mode = stacks.normalize_audio_mode(p.get("audio_mode"))
         if (
             p.get("kind") in ("ai_chunk", "keyframe_chunk")
+            and audio_mode in ("keep_original", "regenerate")
             and covers_edge
             and fade_clear
             and p_entry is not None
             and store.has_segment_latents(p_dir, p_entry)
         ):
             patch_v, patch_a = store.load_segment_latents(p_dir, p_entry)
-            is_full = bool(
-                p_entry.get("latent_is_full_clip")
-                or (p_entry.get("patch_window") or {}).get("is_full_clip", True)
-            )
-            out_start_l = 0 if is_full else int((p_entry.get("patch_window") or {}).get("output_start_l") or 0)
+            patch_win = p_entry.get("patch_window") or (p_entry.get("timeline") or {}).get("patch_window") or {}
+            is_full = bool(p_entry.get("latent_is_full_clip") or patch_win.get("is_full_clip", True))
+            out_start_l = 0 if is_full else int(patch_win.get("output_start_l") or 0)
             patch_start_l = start_l - out_start_l
             patch_total = timing.frames_for_tokens(patch_v.shape[2])
             if 0 <= patch_start_l and patch_start_l % timing.GRID_STEP == 0 and patch_start_l + edge_frames <= patch_total:
                 edge_v, patch_edge_a = latents.window(patch_v, patch_a, patch_start_l, edge_frames)
-                audio_mode = stacks.normalize_audio_mode(p.get("audio_mode"))
                 if audio_mode == "keep_original" and base_has_latents:
                     _, base_a = store.load_segment_latents(base_dir, base_entry)
                     edge_a = _slice_audio_ticks(base_a, start_l, edge_frames)
@@ -1065,9 +1065,9 @@ def _resolve_bridge_edge(
                 )
             vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
             wave = stack_wave.float().cpu()
-            if not stack_entry.get("stack") and int(stack_entry.get("context_frames") or 0) > 0:
-                s_ctx = int(stack_entry["context_frames"])
-                p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
+            if not stack_entry.get("stack"):
+                s_ctx = int(stack_entry.get("context_frames") or 0)
+                p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
                 want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                 wave = wave[:, p0:p0 + want_vis]
             want_src = timing.sample_at_frame(edge_frames, int(stack_sr))
@@ -1704,7 +1704,12 @@ class H3C_Timeline(io.ComfyNode):
         segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or has_edits else None
         segment.description = box.prompt
         effective_seed = render_seed if render_seed is not None else box.box.seed
-        segment.timeline = {"box": box.box.id, "layout": box.layout, "mode": box.slots.mode,
+        box_layout = box.layout
+        if effective_seed != box.box.seed:
+            seeded_timeline = copy.deepcopy(parsed)
+            seeded_timeline.boxes[next_index].seed = effective_seed
+            box_layout = rules.layout_key(seeded_timeline, next_index, context)
+        segment.timeline = {"box": box.box.id, "layout": box_layout, "mode": box.slots.mode,
                             "settings": box.settings, "media": hashes[next_index].of(box.slots),
                             "references": hashes[next_index].of(box.slots, keyframes=False),
                             "guide_chain": rules.guide_chain(parsed, next_index, context), "seed": effective_seed}
@@ -1727,6 +1732,7 @@ class H3C_Timeline(io.ComfyNode):
             segment.timeline["ending_context_frames"] = ending
         if parsed.bridges:
             segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest)
+            segment.bridge_splicer = bridges.splicer(parsed, known)
         if parsed.replacements:
             segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, known)
         attach_soundtrack(segment.timeline, parsed, manifest)
@@ -2039,6 +2045,7 @@ class H3C_Timeline(io.ComfyNode):
             segment.timeline["played"] = base_entry["played"]
         if parsed.bridges:
             segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest)
+            segment.bridge_splicer = bridges.splicer(parsed, known)
         if parsed.replacements:
             segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, known)
         attach_soundtrack(segment.timeline, parsed, manifest)
@@ -2089,8 +2096,9 @@ class H3C_Timeline(io.ComfyNode):
         segment.restack = stacks.restacker(parsed, len(parsed.boxes))
         segment.description = plan.prompt
         effective_seed = render_seed if render_seed is not None else item["seed"]
+        seeded_item = item if effective_seed == item["seed"] else {**item, "seed": effective_seed}
         segment.timeline = {"layer": item["id"], "box": parsed.boxes[index].id,
-                            "layout": layers.layer_key(parsed, index, item, context), "mode": plan.slots.mode,
+                            "layout": layers.layer_key(parsed, index, seeded_item, context), "mode": plan.slots.mode,
                             "settings": plan.settings, "media": hashes.of(plan.slots),
                             "references": hashes.of(plan.slots, keyframes=False), "seed": effective_seed,
                             "layer_ids": layers.ids(parsed)}
@@ -2102,6 +2110,7 @@ class H3C_Timeline(io.ComfyNode):
             segment.timeline["memories"] = memories
         if parsed.bridges:
             segment.timeline["splice"] = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest)
+            segment.bridge_splicer = bridges.splicer(parsed, bridge_known)
         if parsed.replacements:
             segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, bridge_known)
         attach_soundtrack(segment.timeline, parsed, manifest)
@@ -2128,7 +2137,9 @@ class H3C_Timeline(io.ComfyNode):
         after_dir, after = after_pair if after_pair is not None else (folder, by_index[after_idx + 1])
         width, height, context, carry_audio = (known[key] for key in ("width", "height", "context_frames", "carry_audio"))
         audio_context_frames = known.get('audio_context_frames', 0)
-        plan = bridges.plan(parsed, state.bridge, context, carry_audio, width, height, before, after,
+        effective_seed = render_seed if render_seed is not None else state.bridge["seed"]
+        bridge_spec = state.bridge if effective_seed == state.bridge["seed"] else {**state.bridge, "seed": effective_seed}
+        plan = bridges.plan(parsed, bridge_spec, context, carry_audio, width, height, before, after,
                             audio_context_frames=audio_context_frames)
         c_frames = plan.carried
         e_frames = plan.generated - plan.carried - plan.frames
@@ -2152,14 +2163,13 @@ class H3C_Timeline(io.ComfyNode):
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
         segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or has_edits else None
         segment.description = plan.prompt
-        effective_seed = render_seed if render_seed is not None else plan.box.seed
         segment.timeline = bridges.record(
-            folder, parsed, state.bridge, plan, before, after, known, manifest=manifest,
+            folder, parsed, bridge_spec, plan, before, after, known, manifest=manifest,
             before_index=before_idx, after_index=after_idx,
             before_dir=before_dir, after_dir=after_dir,
             used_edited_edge=before_edited or after_edited,
         )
-        segment.timeline["seed"] = effective_seed
+        segment.bridge_splicer = bridges.splicer(parsed, known)
         if defer_full_video:
             segment.timeline["defer_full_video"] = True
         if parsed.replacements:
@@ -2406,6 +2416,7 @@ class H3C_Timeline(io.ComfyNode):
         )
         if parsed_after.bridges:
             segment.timeline["splice"] = bridges.splice(parsed_after, known, folder=folder, manifest=manifest)
+            segment.bridge_splicer = bridges.splicer(parsed_after, known)
         attach_soundtrack(segment.timeline, parsed_after, manifest)
         # Empty positive/negative conditionings skip DiT sampling (0 steps) even when `negative` is wired.
         positive = []
