@@ -1283,3 +1283,90 @@ test('Fix Round 1 regressions: DOM stability during Duck drag & Keyframe typing,
   assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').audio_mode, 'regenerate',
     'Switching ai_chunk -> keyframe_chunk must preserve audio_mode: regenerate');
 });
+
+test('Final Review regressions: M2 (thumbImg getAttribute src avoids redundant browser src writes) & M4 (audio_patch filters ref chips and sends patch_kind)', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      cut: true,
+      prompt: 'Rainy street.',
+      seed: 1,
+      patches: [
+        {
+          id: 'p_kf',
+          kind: 'keyframe_chunk',
+          in_frame: 39,
+          out_frame: 85,
+          guide_frame: 60,
+          keyframe_image: { filename: 'import_keep.png', subfolder: 'h3_previews', type: 'output' },
+          prompt: 'Fix hand.',
+          bypass: false,
+        },
+        {
+          id: 'p_aud',
+          kind: 'audio_patch',
+          in_frame: 10,
+          out_frame: 30,
+          audio_mode: 'ai_audio_only',
+          prompt: 'Rain and thunder.',
+          bypass: false,
+        },
+      ],
+    }],
+  };
+
+  const sentChunkEdits = [];
+  const { studio, editor, host } = await makeHarness(doc, {
+    chunkEditImpl: async (payload) => {
+      sentChunkEdits.push(payload);
+      return { ok: true, prompt: 'Heavy thunder and rain with @audio1.', exit_mode: 'keep_ending', audio_mode: 'regenerate', loosen_ref: true, note: 'Audio updated.' };
+    },
+  });
+  host.connected = () => ({
+    images: [{ name: 'image1', title: 'Hero' }],
+    audios: [{ name: 'audio1', title: 'Voice A' }, { name: 'audio2', title: 'Voice B' }],
+    videos: [{ name: 'video1', title: 'Ref Video' }],
+    video_audios: [{ name: 'video_audio1', title: 'Ref Video Audio' }],
+  });
+
+  // M2: Browser-like HTMLImageElement where .src getter returns absolute URL while getAttribute('src') returns relative
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+  const thumbImg = findAll(studio.pages.patch, (n) => n.tagName === 'IMG')[0];
+  assert.ok(thumbImg);
+  let srcSetCount = 0;
+  let rawAttr = thumbImg.getAttribute('src');
+  Object.defineProperty(thumbImg, 'src', {
+    configurable: true,
+    get() { return rawAttr ? `http://localhost:8188${rawAttr}` : ''; },
+    set(val) {
+      srcSetCount += 1;
+      rawAttr = String(val);
+      thumbImg.attributes.set('src', rawAttr);
+    },
+  });
+  // First render with absolute getter already matches getAttribute('src') === nextSrc -> ZERO redundant writes!
+  studio.patchInspector.render();
+  studio.patchInspector.render();
+  studio.patchInspector.render();
+  assert.equal(srcSetCount, 0, 'M2: repeated renders with unchanged keyframe_image must not reassign img.src');
+  // Changing keyframe_image triggers exactly 1 src assignment, then 0 on subsequent re-renders
+  editor.updatePatch('b1', 'p_kf', {
+    keyframe_image: { filename: 'import_next.png', subfolder: 'h3_previews', type: 'output' },
+  });
+  studio.patchInspector.render();
+  studio.patchInspector.render();
+  assert.equal(srcSetCount, 1, 'M2: changing keyframe_image assigns img.src once and does not thrash');
+
+  // M4: audio_patch (ai_audio_only) filters reference chips to audio slots ONLY and sends patch_kind: 'audio_patch'
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_aud' });
+  const chipLabels = findAll(studio.patchInspector.chipsEl, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
+  assert.deepEqual(chipLabels, ['@audio1', '@audio2'], 'M4: audio_patch chips must only include @audioN slots');
+
+  studio.patchInspector.aiInput.value = 'Louder thunder';
+  await studio.patchInspector.askAi();
+  assert.equal(sentChunkEdits.length, 1);
+  assert.equal(sentChunkEdits[0].patch_kind, 'audio_patch', 'M4: askAi must send patch_kind to /h3c/story/chunk-edit');
+});

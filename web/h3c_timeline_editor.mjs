@@ -2206,6 +2206,21 @@ export class TimelineEditor {
     const ctx = model.isFresh(this.state, index) ? 0 : (this.host.context?.() ?? 39);
     const savedTotalL = ctx + rendered + model.droppedFrames(this.state, index);
     const active = (box.patches ?? []).filter((p) => !p.bypass && !this.isPatchStale(box, p));
+    const unrendered = active.filter((p) => {
+      if (!model.isAiPatch(p)) return false;
+      const pStatus = this.patchStatusOf(box, p.id);
+      if (pStatus) return pStatus.status === 'pending';
+      return Boolean(status && !p.source_take);
+    });
+    if (unrendered.length) {
+      const ids = unrendered.map((p) => `'${p.id}'`).join(', ');
+      return {
+        mode: 'gpu',
+        blocked: true,
+        reason: `Active patch ${ids} is unrendered or missing its take; render, bypass, or delete it before flattening.`,
+        needs_audio_vae: true,
+      };
+    }
     if (active.some((p) => model.isCpuAudioPatch(p) || p.gain_db != null)) {
       return { mode: 'gpu', reason: 'Active audio mute/duck envelope requires GPU Audio VAE flatten.', needs_audio_vae: true };
     }
@@ -3867,7 +3882,8 @@ export class TimelineEditor {
       'h3ct-flatten-btn',
     );
     flattenBtn.dataset.flattenMode = elig.mode;
-    flattenBtn.disabled = this.readOnly.length > 0 || this.queuing;
+    if (elig.blocked) flattenBtn.dataset.flattenBlocked = 'true';
+    flattenBtn.disabled = this.readOnly.length > 0 || this.queuing || Boolean(elig.blocked);
     foot.append(addTakeBtn, flattenBtn);
     rows.append(foot);
 
@@ -4567,13 +4583,29 @@ export class TimelineEditor {
 
   async editStory(edit) {
     try {
-      if (!this.host.editStory) throw new Error('Connect an H3 Story node.');
-      this.editMessage.textContent = 'Starting revision…';
-      await this.host.editStory(edit);
-      this.editMessage.textContent = 'Revision is running. Progress and Undo are in H3 Story.';
+      if (!this.host.editStory) throw new Error('Connect a Generate Text or H3 Story node.');
+      const text = String(edit?.text ?? '').trim();
+      if (!text) {
+        this.editMessage.textContent = 'Type feedback describing how to revise this clip.';
+        return null;
+      }
       this.feedbackButton.disabled = true;
+      this.editMessage.textContent = 'Revising clip…';
+      const result = await this.host.editStory(
+        {...edit, text},
+        (view) => {
+          if (view?.progress) this.editMessage.textContent = view.progress;
+        },
+      );
+      this.feedbackInput.value = '';
+      this.renderFeedback();
+      this.editMessage.textContent = result?.note || 'Clip updated.';
+      return result;
     } catch (error) {
-      this.editMessage.textContent = error.message;
+      this.editMessage.textContent = error?.message ?? String(error);
+      return null;
+    } finally {
+      this.renderHead();
     }
   }
 

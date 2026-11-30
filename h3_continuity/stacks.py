@@ -728,9 +728,12 @@ def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(
     def part(start, end, video):
         entry = entries[video]
         carried = int(entry.get("context_frames") or 0)
+        origin = _patch_origin_frame(entry)
         e_dir = entry_dirs.get(video, folder)
         waveform = store.load_waveform(e_dir, entry)
-        return end + carried, start + carried, waveform, entry.get("audio_sample_rate") if waveform is not None else None
+        local_start = max(0, start - origin)
+        local_end = max(local_start, end - origin)
+        return local_end + carried, local_start + carried, waveform, entry.get("audio_sample_rate") if waveform is not None else None
 
     if switch is not None:
         if switch["sound"] != "screen":
@@ -748,12 +751,21 @@ def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(
         base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
         if base_wave is not None and base_sr:
             base_ctx = int(base_entry.get("context_frames") or 0)
+            base_origin = _patch_origin_frame(base_entry)
             s0 = timing.sample_at_frame(base_ctx, base_sr)
-            s1 = timing.sample_at_frame(base_ctx + played, base_sr)
-            want = max(0, s1 - s0)
-            piece = base_wave.float().cpu()[:, s0:s1]
-            if piece.shape[1] < want:
-                piece = torch.nn.functional.pad(piece, (0, want - piece.shape[1]))
+            want = timing.sample_at_frame(played, base_sr)
+            if base_origin > 0:
+                origin_s = timing.sample_at_frame(base_origin, base_sr)
+                src = base_wave.float().cpu()[:, s0:]
+                piece = torch.zeros((src.shape[0], want), dtype=torch.float32)
+                copy_len = min(src.shape[1], max(0, want - origin_s))
+                if copy_len > 0:
+                    piece[:, origin_s:origin_s + copy_len] = src[:, :copy_len]
+            else:
+                s1 = timing.sample_at_frame(base_ctx + played, base_sr)
+                piece = base_wave.float().cpu()[:, s0:s1]
+                if piece.shape[1] < want:
+                    piece = torch.nn.functional.pad(piece, (0, want - piece.shape[1]))
             sound = (piece, int(base_sr))
         else:
             sound = None
@@ -873,6 +885,7 @@ def build(
         if p.get("kind") in ("ai_chunk", "keyframe_chunk", "take") and pe is not None
     ]
     effective_main_fps = float(rate) if rate else main_fps
+    main_origin = _patch_origin_frame(main_entry)
     main_packets = media.window_at_fps(0, visible, effective_main_fps)[1]
     main_video_frames = int(main_entry["video"].get("frames") or 0)
     audio_only_copy = (
@@ -881,6 +894,7 @@ def build(
         and not layer_entries
         and freeze is None
         and untrimmed
+        and main_origin == 0
         and not visual_patches
         and (main_video_frames == 0 or main_video_frames >= main_packets)
     )
@@ -928,7 +942,7 @@ def build(
     count = media.window_at_fps(trim_in, visible, main_fps)[1]
 
     if freeze is not None:
-        src_pick = media.window_at_fps(int(freeze["source_frame"]), 1, main_fps)[0]
+        src_pick = media.window_at_fps(max(0, int(freeze["source_frame"]) - main_origin), 1, main_fps)[0]
         held_frame = next(_frames(main_path, [src_pick], (width, height), fmt))
         streams = None
         patch_streams = []
@@ -950,7 +964,8 @@ def build(
             entry = entries[video]
             e_dir = entry_dirs.get(video, folder)
             fps = entry["video"].get("fps") or FPS
-            v_start, v_count = media.window_at_fps(trim_in, visible, fps)
+            e_origin = main_origin if video == clip_id else _patch_origin_frame(entry)
+            v_start, v_count = media.window_at_fps(max(0, trim_in - e_origin), visible, fps)
             picks, _ = media._picks(v_start, v_count, fps, rate, Fraction(0))
             picks = (picks + picks[-1:] * count)[:count]
             streams[video] = _frames(os.path.join(e_dir, entry["video"]["file"]), picks, (width, height), fmt)

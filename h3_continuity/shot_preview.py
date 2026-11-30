@@ -16,8 +16,14 @@ def load_patch_guide_image(image):
     """Load a keyframe patch's guide still from either `output/h3_previews/*.png` or a Studio `pictures/` file."""
     if not isinstance(image, dict):
         raise ValueError("H3 Timeline: keyframe guide image must be a file descriptor object")
-    if image.get("type") == "output" and image.get("subfolder") == "h3_previews":
-        return load_image(image)
+    raw_subfolder = image.get("subfolder")
+    if (
+        image.get("type") == "output"
+        and isinstance(raw_subfolder, str)
+        and not raw_subfolder.startswith(("/", "\\"))
+        and raw_subfolder.strip("/\\") == "h3_previews"
+    ):
+        return load_image({**image, "subfolder": "h3_previews"})
     rules.picture_file(image)
     subfolder = image.get("subfolder", "")
     parts = [part for part in re.split(r"[\\/]", subfolder) if part]

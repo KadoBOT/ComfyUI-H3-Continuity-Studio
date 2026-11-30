@@ -29,7 +29,6 @@ from h3_continuity import (  # noqa: E402
     studio_pictures,
     timeline as rules,
     timeline_node,
-    timing,
 )
 
 from .helpers import box, document  # noqa: E402
@@ -572,6 +571,70 @@ class M2KeyframeChunkTests(unittest.TestCase):
             set(needed),
             {"images.image1", "videos.video1", "video_audios.video_audio1"},
         )
+
+    # ------------------------------------------------------------------
+    # 5. Final Review I2 & M6: patch-only Studio Picture on keyframe_chunk & h3_previews/ trailing slash
+    # ------------------------------------------------------------------
+    def test_final_review_i2_and_m6_keyframe_patch_only_studio_picture_and_h3_previews_trailing_slash(self):
+        # M6: trailing slash on h3_previews/ normalizes and loads cleanly
+        preview_path = os.path.join(self.output_dir, "h3_previews", "import_slash.png")
+        _write_solid_png(preview_path, rgb=(12, 200, 90))
+        slash_desc = {"filename": "import_slash.png", "subfolder": "h3_previews/", "type": "output"}
+        parsed_list = patches.parse_patches({
+            "frames": 124,
+            "patches": [{
+                "id": "pkf_slash",
+                "kind": "keyframe_chunk",
+                "in_frame": 39,
+                "out_frame": 85,
+                "guide_frame": 60,
+                "keyframe_image": slash_desc,
+            }],
+        })
+        self.assertEqual(parsed_list[0]["keyframe_image"]["subfolder"], "h3_previews")
+        loaded = shot_preview.load_patch_guide_image(slash_desc)
+        self.assertEqual(tuple(loaded.shape), (1, SIZE, SIZE, 3))
+
+        # I2: keyframe_chunk mentioning a Studio Picture (@image17) NOT mentioned in parent box prompt loads cleanly
+        pic_path = os.path.join(self.input_dir, "pictures", "badge.png")
+        _write_solid_png(pic_path, rgb=(240, 180, 40))
+        t1 = "2026-11-30T04:00:01"
+        base_entry = _write_segment(self.folder, "seg_0001", coded(124, 0, SIZE), 0.2, created=t1, index=1, box_id="a")
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_kf", "segments": [base_entry], "takes": []})
+
+        p_kf = {
+            "id": "p_kf_pic",
+            "kind": "keyframe_chunk",
+            "in_frame": 39,
+            "out_frame": 85,
+            "guide_frame": 60,
+            "prompt": "In @chunk, place the badge from @image17 onto the jacket.",
+            "keyframe_image": slash_desc,
+            "bypass": False,
+        }
+        doc = document(
+            [box("a", 124, "Plain jacket shot with no image refs.", cut=True, patches=[p_kf])],
+            requires=[patches.FEATURE],
+            pictures=[{"slot": "image17", "title": "Badge", "file": {"filename": "badge.png", "subfolder": "pictures", "type": "input"}}],
+        )
+        doc["render_patch"] = "p_kf_pic"
+        fake_core = FakeCoreNodes()
+        clip = RecordingClip()
+        with mock.patch.object(conditioning, "_core", return_value=fake_core):
+            out = timeline_node.H3C_Timeline.execute(
+                clip=clip,
+                vae=FakeVideoVAE(),
+                name="seq_kf",
+                width=SIZE,
+                height=SIZE,
+                context_frames=39,
+                carry_audio=True,
+                timeline=json.dumps(doc),
+            )
+        _, _, _, _, _, prompt, _ = out.args
+        self.assertEqual(prompt, "In <Video 1>, place the badge from <Picture 1> onto the jacket.")
+        self.assertEqual([item["type"] for item in clip.calls[0]["ref_items"]], ["image", "video"])
+        self.assertEqual(len(fake_core.guide_calls), 1)
 
 
 if __name__ == "__main__":

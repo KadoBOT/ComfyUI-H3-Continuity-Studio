@@ -1164,3 +1164,82 @@ test('Fix Round 1 regressions: Important #5 (askAi async switch race), #6 (live 
   editor.stackEl.dispatchEvent(pointer('pointerup', 13));
   assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p2').fade_in, 10);
 });
+
+test('Final Review regressions: M1 (aiNoteEl cleared on show & mid-flight guard) & I1 (unrendered AI draft blocks flatten button)', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      cut: true,
+      prompt: 'Alley.',
+      seed: 1,
+      patches: [
+        { id: 'p1', kind: 'ai_chunk', in_frame: 17, out_frame: 51, exit_mode: 'keep_ending', audio_mode: 'keep_original', ref_mode: 'video_ref', fade_in: 0, fade_out: 0, bypass: false, seed: 1, prompt: 'P1.' },
+        { id: 'p2', kind: 'ai_chunk', in_frame: 68, out_frame: 102, exit_mode: 'keep_ending', audio_mode: 'keep_original', ref_mode: 'video_ref', fade_in: 0, fade_out: 0, bypass: false, seed: 2, prompt: 'P2.' },
+      ],
+    }],
+  };
+
+  let nextReply;
+  const { studio, editor } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{
+        id: 'b1',
+        status: 'done',
+        created: 'T1',
+        video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 },
+        patches: [
+          { id: 'p1', kind: 'ai_chunk', status: 'done', stale: false, created: 'P1_T', base_take: 'T1' },
+          { id: 'p2', kind: 'ai_chunk', status: 'pending', stale: false },
+        ],
+      }],
+    },
+    chunkEditImpl: () => nextReply(),
+  });
+
+  // I1: unrendered active AI patch p2 (status === 'pending') blocks Flatten button with actionable reason
+  editor.renderTrack();
+  const flattenBtnBlocked = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
+  assert.ok(flattenBtnBlocked);
+  assert.equal(flattenBtnBlocked.disabled, true, 'Unrendered active AI patch must disable Flatten button');
+  assert.equal(flattenBtnBlocked.dataset.flattenBlocked, 'true');
+  assert.match(flattenBtnBlocked.title, /p2/);
+
+  // Bypassing unrendered draft p2 unblocks Flatten cleanly -> Instant Flatten enabled
+  editor.togglePatchBypass('b1', 'p2');
+  const flattenBtnReady = byClass(editor.stackEl, 'h3ct-flatten-btn')[0];
+  assert.equal(flattenBtnReady.disabled, false, 'Bypassing unrendered draft must unblock Flatten');
+  assert.equal(flattenBtnReady.textContent, 'Instant Flatten');
+
+  // M1a: Completed askAi() note on p1 must clear when switching to p2 via show()
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  nextReply = async () => ({ ok: true, prompt: 'In @chunk, amber glow.', exit_mode: 'keep_ending', audio_mode: 'keep_original', loosen_ref: false, note: 'P1 note only.' });
+  studio.patchInspector.aiInput.value = 'Warm glow';
+  await studio.patchInspector.askAi();
+  assert.equal(studio.patchInspector.aiNoteEl.hidden, false);
+  assert.equal(studio.patchInspector.aiNoteEl.textContent, 'P1 note only.');
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p2' });
+  assert.equal(studio.patchInspector.aiNoteEl.hidden, true, 'Switching patches must hide aiNoteEl');
+  assert.equal(studio.patchInspector.aiNoteEl.textContent, '', 'Switching patches must clear aiNoteEl text');
+
+  // M1b: Mid-flight askAi() rejection on p1 after switching to p2 must NOT overwrite p2's aiNoteEl
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  let rejectInFlight;
+  nextReply = () => new Promise((_, rej) => { rejectInFlight = rej; });
+  studio.patchInspector.aiInput.value = 'Fail later';
+  const pending = studio.patchInspector.askAi();
+  assert.equal(studio.patchInspector.aiNoteEl.textContent, 'Drafting chunk edit…');
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p2' });
+  assert.equal(studio.patchInspector.aiNoteEl.hidden, true);
+  assert.equal(studio.patchInspector.aiNoteEl.textContent, '');
+
+  rejectInFlight(new Error('Network down on P1'));
+  await pending;
+  assert.equal(studio.patchInspector.aiNoteEl.hidden, true, 'Stale error from p1 must NOT unhide p2 aiNoteEl');
+  assert.equal(studio.patchInspector.aiNoteEl.textContent, '', 'Stale error from p1 must NOT overwrite p2 aiNoteEl');
+});

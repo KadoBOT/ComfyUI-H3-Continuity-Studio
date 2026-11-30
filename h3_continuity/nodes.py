@@ -699,6 +699,8 @@ class H3C_SaveSegment(io.ComfyNode):
                 waveform, sample_rate = audio["waveform"][0, :2].float().cpu(), int(audio["sample_rate"])
             elif isinstance(audio, tuple) and len(audio) == 2:
                 w = audio[0].float().cpu()
+                if w.ndim == 1:
+                    w = w.unsqueeze(0)
                 waveform = w[0, :2] if w.ndim == 3 else w[:2]
                 sample_rate = int(audio[1])
         patch_id = record["patch"]
@@ -1019,19 +1021,9 @@ class H3C_SaveSegment(io.ComfyNode):
         if base_mp4_path is not None and not os.path.isfile(base_mp4_path):
             raise ValueError(f"H3 Save Segment: base clip video {base_vid_meta['file']!r} is missing")
 
-        # All validation, decoding, and splicing succeeded; now archive prior take and persist.
-        manifest.pop("full_video", None)
-        if segment.box_order is not None:
-            store.align(manifest, segment.box_order)
-        if earlier is not None:
-            relative = store.move_take(folder, earlier["stem"], now)
-            manifest.setdefault("takes", []).append(
-                {"patch": patch_id, "archived": created, "folder": relative}
-            )
-            manifest["patches"] = [other for other in manifest.get("patches", []) if other is not earlier]
-
         stem = patch_stem(patch_id)
         video_meta = None
+        staged_mp4 = None
         if base_mp4_path is not None:
             base_fps = float(base_vid_meta.get("fps") or 0)
             max_packets = None
@@ -1039,13 +1031,41 @@ class H3C_SaveSegment(io.ComfyNode):
                 expected_packets = media.window_at_fps(0, base_played, base_fps)[1]
                 if int(base_vid_meta.get("frames") or 0) > expected_packets:
                     max_packets = expected_packets
-            video_meta = media.stream_copy_video_with_audio(
-                base_mp4_path, os.path.join(folder, stem + ".mp4"), (played_wave, sr), max_frames=max_packets
-            )
-        base_last = os.path.join(base_dir, base_entry["stem"] + "_last.png")
-        dst_last = os.path.join(folder, stem + "_last.png")
-        if os.path.isfile(base_last) and os.path.abspath(base_last) != os.path.abspath(dst_last):
-            shutil.copy2(base_last, dst_last)
+            fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_audio_patch_", suffix=".staged.mp4")
+            os.close(fd)
+            try:
+                video_meta = media.stream_copy_video_with_audio(
+                    base_mp4_path, staged_mp4, (played_wave, sr), max_frames=max_packets
+                )
+            except BaseException:
+                if os.path.exists(staged_mp4):
+                    os.remove(staged_mp4)
+                raise
+            if isinstance(video_meta, dict):
+                video_meta = {**video_meta, "file": stem + ".mp4"}
+
+        # All validation, decoding, splicing, and stream-copy muxing succeeded; now archive prior take and persist.
+        try:
+            manifest.pop("full_video", None)
+            if segment.box_order is not None:
+                store.align(manifest, segment.box_order)
+            if earlier is not None:
+                relative = store.move_take(folder, earlier["stem"], now)
+                manifest.setdefault("takes", []).append(
+                    {"patch": patch_id, "archived": created, "folder": relative}
+                )
+                manifest["patches"] = [other for other in manifest.get("patches", []) if other is not earlier]
+
+            if staged_mp4 is not None:
+                os.replace(staged_mp4, os.path.join(folder, stem + ".mp4"))
+                staged_mp4 = None
+            base_last = os.path.join(base_dir, base_entry["stem"] + "_last.png")
+            dst_last = os.path.join(folder, stem + "_last.png")
+            if os.path.isfile(base_last) and os.path.abspath(base_last) != os.path.abspath(dst_last):
+                shutil.copy2(base_last, dst_last)
+        finally:
+            if staged_mp4 and os.path.exists(staged_mp4):
+                os.remove(staged_mp4)
 
         width, height = latents.pixel_size(base_video)
         entry = {

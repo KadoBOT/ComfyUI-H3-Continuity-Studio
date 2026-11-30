@@ -102,10 +102,10 @@ class FakeElement {
 
   get nodeName() { return this.tagName; }
 
-  // class, title, id, hidden, style and data-* live in properties here; as attributes they read and write those.
+  // class, title, id, hidden, disabled, style and data-* live in properties here; as attributes they read and write those.
   getAttributeNames() {
     const reflected = [['class', this.className], ['title', this.title], ['id', this.id], ['hidden', this.hidden],
-      ['style', Object.keys(this.style).length]].filter(([, value]) => value).map(([name]) => name);
+      ['disabled', this.disabled], ['style', Object.keys(this.style).length]].filter(([, value]) => value).map(([name]) => name);
     return [...reflected, ...Object.keys(this.dataset).map((name) => `data-${name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`),
       ...this.attributes.keys()];
   }
@@ -115,6 +115,7 @@ class FakeElement {
     if (name === 'class') this.className = value;
     else if (name === 'title' || name === 'id') this[name] = value;
     else if (name === 'hidden') this.hidden = true;
+    else if (name === 'disabled') this.disabled = true;
     else if (name === 'style') this.style = JSON.parse(value);
     else if (name.startsWith('data-')) this.dataset[dataKey(name)] = value;
     else this.attributes.set(name, value);
@@ -124,6 +125,7 @@ class FakeElement {
     if (name === 'class') return this.className || null;
     if (name === 'title' || name === 'id') return this[name] || null;
     if (name === 'hidden') return this.hidden ? '' : null;
+    if (name === 'disabled') return this.disabled ? '' : null;
     if (name === 'style') return Object.keys(this.style).length ? JSON.stringify(this.style) : null;
     if (name.startsWith('data-')) return this.dataset[dataKey(name)] ?? null;
     return this.attributes.get(name) ?? null;
@@ -132,6 +134,7 @@ class FakeElement {
   removeAttribute(name) {
     if (name === 'class' || name === 'title' || name === 'id') this[name === 'class' ? 'className' : name] = '';
     else if (name === 'hidden') this.hidden = false;
+    else if (name === 'disabled') this.disabled = false;
     else if (name === 'style') this.style = {};
     else if (name.startsWith('data-')) delete this.dataset[dataKey(name)];
     else this.attributes.delete(name);

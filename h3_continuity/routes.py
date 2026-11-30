@@ -311,6 +311,7 @@ async def story_chunk_edit(request):
             tl,
             body.get("box_id"),
             body.get("patch_id"),
+            patch_kind=body.get("patch_kind"),
             instruction=str(body.get("instruction") or ""),
             history=body.get("history"),
             in_frame=body.get("in_frame"),

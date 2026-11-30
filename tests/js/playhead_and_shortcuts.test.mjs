@@ -1781,6 +1781,97 @@ test('Fix Round 1 (#7 & Minors): playActiveRangeLoop selects range clip, range c
   const transportStyle = document.getElementById('h3c-transport-style');
   assert.match(transportStyle?.textContent ?? '', /\[aria-pressed="?true"?\]/, 'Minor: StageTransport CSS includes aria-pressed highlight');
 
+  // Final Review M5: syncRangeLoopPlayback() must NOT cancel or hijack non-loop Play join playback
+  editor.setRange(10, 80);
+  editor.loopRange = true;
+  studio.playRegion({ start: 1.0, end: 3.0, view: 'take', loop: false });
+  assert.equal(studio._activeRangeLoopKey, null, 'M5: non-loop Play join must leave _activeRangeLoopKey null');
+  const joinCleanup = studio._clearRegionPlayback;
+  assert.ok(joinCleanup, 'M5: Play join installs a region playback cleanup');
+  editor.setRangeOut(100); // triggers syncRangeLoopPlayback()
+  assert.equal(studio._clearRegionPlayback, joinCleanup, 'M5: adjusting range during Play join must NOT cancel or hijack Play join');
+  assert.equal(studio._activeRangeLoopKey, null, 'M5: Play join must not be converted into a range loop');
+  joinCleanup();
+
   studio.giveBack();
+  editor.destroy();
+});
+
+test('Final Review I6: TimelineHost.editStory wires standalone Generate Text expansion and TimelineEditor.editStory handles progress, success, empty, and error states', async () => {
+  setupDom();
+  const timelineJsSrc = readFileSync(new URL('../../web/h3c_timeline.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(
+    timelineJsSrc,
+    /Use Studio Story \(Outline \/ Expand \/ Update downstream\) to edit beats and clip prompts/,
+    'I6: Phase A editStory throwing stub must be replaced with real in-place revision handler',
+  );
+  assert.match(timelineJsSrc, /async editStory\(/, 'I6: TimelineHost must define editStory method');
+  assert.match(timelineJsSrc, /runStoryExpand\(/, 'I6: TimelineHost.editStory must delegate to runStoryExpand');
+
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'b1', frames: 90, cut: true, prompt: 'Original alley shot.' }],
+  };
+  const calls = [];
+  let impl;
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    hasTextGenerator: () => true,
+    story: () => null,
+    storyBusy: () => false,
+    editStory: async (edit, onProgress) => {
+      calls.push(edit);
+      return impl(edit, onProgress);
+    },
+  };
+
+  const editor = new TimelineEditor(host);
+  assert.equal(editor.feedbackEl.hidden, false);
+
+  // Empty feedback shows validation hint without calling host
+  editor.feedbackInput.value = '   ';
+  await editor.editStory({ kind: 'feedback', text: editor.feedbackInput.value, box: 'b1' });
+  assert.equal(calls.length, 0);
+  assert.match(editor.editMessage.textContent, /Type feedback/i);
+  assert.equal(editor.feedbackButton.disabled, false);
+
+  // Live revision with progress updates disables button mid-flight, clears input, and re-enables on done
+  let release;
+  let sawDisabledMidFlight = false;
+  impl = async (edit, onProgress) => {
+    sawDisabledMidFlight = editor.feedbackButton.disabled;
+    onProgress?.({ progress: 'Rewriting Clip 1…' });
+    await new Promise((r) => { release = r; });
+    return { note: 'Clip 1 updated with rain.' };
+  };
+  editor.feedbackInput.value = 'Add rain and neon reflection.';
+  const runPromise = editor.editStory({ kind: 'feedback', text: editor.feedbackInput.value, box: 'b1' });
+  await Promise.resolve();
+  assert.equal(sawDisabledMidFlight, true, 'feedbackButton must disable while revision is running');
+  assert.equal(editor.editMessage.textContent, 'Rewriting Clip 1…');
+  release();
+  await runPromise;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].box, 'b1');
+  assert.equal(calls[0].text, 'Add rain and neon reflection.');
+  assert.equal(editor.feedbackInput.value, '', 'Successful revision clears feedbackInput');
+  assert.equal(editor.editMessage.textContent, 'Clip 1 updated with rain.');
+  assert.equal(editor.feedbackButton.disabled, false, 'feedbackButton re-enables after completion');
+
+  // Error preserves feedbackInput and re-enables button
+  impl = async () => { throw new Error('Text generator offline.'); };
+  editor.feedbackInput.value = 'Keep my draft on error.';
+  await editor.editStory({ kind: 'feedback', text: editor.feedbackInput.value, box: 'b1' });
+  assert.equal(editor.feedbackInput.value, 'Keep my draft on error.');
+  assert.equal(editor.editMessage.textContent, 'Text generator offline.');
+  assert.equal(editor.feedbackButton.disabled, false);
+
   editor.destroy();
 });

@@ -12,7 +12,7 @@ import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, t
 import {historyShortcut} from './h3c_history.mjs?v=51379ac92fc6';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {StageTransport} from './h3c_transport.mjs?v=2252317f86f4';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0460cf803b09';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=373166d9837e';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -2460,6 +2460,7 @@ export class Studio {
   }
 
   syncRangeLoopPlayback() {
+    if (!this._activeRangeLoopKey) return;
     if (!this._clearRegionPlayback) return;
     const editor = this.host?.editor;
     const range = editor?.activeRange?.();

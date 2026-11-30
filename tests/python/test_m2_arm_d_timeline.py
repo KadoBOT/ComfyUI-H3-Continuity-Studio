@@ -544,6 +544,63 @@ class M2ArmDTimelineTests(unittest.TestCase):
         self.assertTrue(torch.equal(sv_a, arch_v))
         self.assertTrue(torch.equal(sa_a, arch_a))
 
+    # ------------------------------------------------------------------
+    # Final Review I2: voice_clips mentioned solely in audio_patch prompt
+    # ------------------------------------------------------------------
+    def test_final_review_i2_audio_patch_loads_patch_only_voice_clip_and_requires_audio_vae(self):
+        import folder_paths
+        from h3_continuity import audio_tracks
+
+        t1 = "2026-11-30T02:00:01"
+        base_v, base_a = _make_latents(124, fill_v=0.3, fill_a=0.4)
+        base_entry = _write_segment(
+            self.folder, "seg_0001", coded(124, 0, SIZE), 0.2, created=t1, index=1, box_id="a",
+            video_latent=base_v, audio_latent=base_a,
+        )
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_d", "segments": [base_entry], "takes": []})
+
+        input_dir = os.path.join(self.tmp, "input")
+        os.makedirs(os.path.join(input_dir, "voices"), exist_ok=True)
+        voice_path = os.path.join(input_dir, "voices", "narrator.wav")
+        with open(voice_path, "wb") as fh:
+            fh.write(b"RIFF")
+
+        p_aud = {
+            "id": "p_voice_only",
+            "kind": "audio_patch",
+            "in_frame": 20,
+            "out_frame": 60,
+            "audio_mode": "ai_audio_only",
+            "prompt": "Voice of @audio4 whispers <d>[English] Watch the door.</d>",
+            "bypass": False,
+        }
+        # Parent box intentionally does NOT mention @audio4!
+        doc = document(
+            [box("a", 124, "Silent hallway.", cut=True, patches=[p_aud])],
+            requires=[patches.FEATURE],
+            voice_clips=[{"slot": "audio4", "title": "Narrator", "file": {"filename": "narrator.wav", "subfolder": "voices", "type": "input"}}],
+        )
+        doc["render_patch"] = "p_voice_only"
+        fake_voice = {"waveform": torch.zeros(1, 2, 1600), "sample_rate": 32000}
+        fake_core = FakeCoreNodes()
+
+        with mock.patch.object(folder_paths, "get_directory_by_type", side_effect=lambda t: input_dir), \
+                mock.patch.object(audio_tracks, "read", return_value=fake_voice), \
+                mock.patch.object(conditioning, "_core", return_value=fake_core):
+            with self.assertRaisesRegex(ValueError, "audio VAE"):
+                timeline_node.H3C_Timeline.execute(
+                    clip=RecordingClip(), vae=FakeVideoVAE(), audio_vae=None, name="seq_d",
+                    width=SIZE, height=SIZE, context_frames=39, carry_audio=True, timeline=json.dumps(doc),
+                )
+            out = timeline_node.H3C_Timeline.execute(
+                clip=RecordingClip(), vae=FakeVideoVAE(), audio_vae=FakeAudioVAE(), name="seq_d",
+                width=SIZE, height=SIZE, context_frames=39, carry_audio=True, timeline=json.dumps(doc),
+            )
+        _, _, _, _, _, prompt, _ = out.args
+        self.assertEqual(prompt, "Voice of <Audio 1> whispers <d>[English] Watch the door.</d>")
+        self.assertEqual(len(fake_core.ref2v_calls), 1)
+        self.assertEqual(list(fake_core.ref2v_calls[0]["ref_audios"].keys()), ["ref_audio_1"])
+
 
 if __name__ == "__main__":
     unittest.main()

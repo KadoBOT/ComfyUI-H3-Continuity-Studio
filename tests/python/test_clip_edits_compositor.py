@@ -1663,6 +1663,327 @@ class ClipEditsCompositorTests(unittest.TestCase):
             {"created": "2026-11-30T09:10:00", "played": 22},
         )
 
+    # ------------------------------------------------------------------
+    # Test 14: Final Review C1 — GPU Flatten passes through H3C_ContinuityProtection
+    # ------------------------------------------------------------------
+    def test_final_review_c1_gpu_flatten_passes_through_continuity_protection(self):
+        from h3_continuity import protection
+
+        t1_id = "2026-11-30T11:00:01"
+        t1 = _write_segment(self.folder, "seg_0001", coded(22, 0, SIZE), 0.3, created=t1_id, index=1, box_id="a")
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_comp", "segments": [t1], "takes": []})
+
+        tl_doc = document(
+            [box("a", 22, "Trimmed.", cut=True, exact=True, trim_out=16)],
+            requires=[patches.FEATURE],
+        )
+        tl_exec = json.dumps({**tl_doc, "render_flatten": "a"})
+        out = timeline_node.H3C_Timeline.execute(
+            clip=None,
+            vae=FakeVideoVAE(fill=0.5),
+            audio_vae=FakeAudioVAE(fill=0.4),
+            name="seq_comp",
+            width=SIZE,
+            height=SIZE,
+            timeline=tl_exec,
+        )
+        latent_out, seg_out = out.args[2], out.args[3]
+        self.assertEqual(seg_out.protection_source, {"status": "skip", "reason": "GPU flatten"})
+        self.assertEqual(protection.passthrough_reason(seg_out), "GPU flatten: latents already encoded.")
+
+        fake_model = object()
+        prot_out = protection.H3C_ContinuityProtection.execute(fake_model, latent_out, seg_out)
+        self.assertIs(prot_out.args[0], fake_model)
+        self.assertIs(prot_out.args[1], latent_out)
+        self.assertIn("passed through", prot_out.args[3].lower())
+
+    # ------------------------------------------------------------------
+    # Test 15: Final Review C2 — Post-flatten layout & settings match box_problem() == None
+    #          on trimmed, split-right-half, and frozen clips (Instant CPU & GPU)
+    # ------------------------------------------------------------------
+    def test_final_review_c2_flatten_refreshes_layout_and_settings_on_trimmed_split_and_frozen_clips(self):
+        from h3_continuity import flatten
+
+        # 1. Instant CPU flatten on an on-grid trimmed clip via flatten.request() forwarding known/context
+        t_trim = "2026-11-30T11:10:01"
+        v90, a90 = _make_latents(90, fill_v=0.2, fill_a=0.1)
+        seg_trim = _write_segment(
+            self.folder, "seg_0001", coded(90, 0, SIZE), 0.2, created=t_trim, index=1, box_id="a",
+            video_latent=v90, audio_latent=a90,
+            extra={"timeline": {"box": "a", "layout": "stale_old_layout", "settings": {"width": SIZE, "height": SIZE, "context_frames": 0, "carry_audio": False, "ref_image_size": None}}},
+        )
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_comp", "segments": [seg_trim], "takes": []})
+
+        tl_trim_doc = document([box("a", 90, "Trimmed.", cut=True, trim_out=56)], requires=[patches.FEATURE])
+        res_trim = flatten.request({"name": "seq_comp", "box": "a", "timeline": json.dumps(tl_trim_doc), "settings": KNOWN})
+        self.assertTrue(res_trim["ok"], res_trim)
+        self.assertEqual(res_trim["mode"], "instant")
+        self.assertEqual(res_trim["frames"], 56)
+
+        m_after_trim = store.load_manifest(self.folder)
+        entry_trim = m_after_trim["segments"][0]
+        # Mirror JS clearFlattenedClipEdits(): trim_out cleared, frames=56 (on fresh grid 17*3+5 -> exact=False)
+        tl_trim_after = rules.parse(json.dumps(document([box("a", 56, "Trimmed.", cut=True)])))
+        self.assertIsNone(
+            timeline_node.box_problem(tl_trim_after, 0, entry_trim, self.folder, {1: entry_trim}, KNOWN, 39, lambda i, e: True)
+        )
+
+        # 2. Instant CPU flatten on a split right-half of a continuing clip (base had context_frames=39, carry_audio=True;
+        #    split right-half became cut=True -> fresh=True, context_frames=0, carry_audio=False, frames=107).
+        t_cont = "2026-11-30T11:15:01"
+        v158, a158 = _make_latents(158, fill_v=0.3, fill_a=0.2)
+        seg_cont = _write_segment(
+            self.folder, "seg_0001", coded(119, 0, SIZE), 0.25, created=t_cont, index=1, box_id="a",
+            context_frames=39, video_latent=v158, audio_latent=a158,
+            extra={
+                "carried_audio": True,
+                "timeline": {
+                    "box": "a",
+                    "layout": "old_cont_layout",
+                    "settings": {"width": SIZE, "height": SIZE, "context_frames": 39, "carry_audio": True, "ref_image_size": None},
+                },
+            },
+        )
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_comp", "segments": [seg_cont], "takes": []})
+
+        # trim_in=12 on ctx=39 -> start_l = 51 (0 mod 17), span = 158 - 51 = 107 (17*6+5) -> instant CPU flatten!
+        tl_split_doc = document(
+            [
+                box("a", 119, "Left.", cut=True, trim_out=12),
+                box("b_right", 119, "Right.", cut=True, trim_in=12, trim_out=119, source_take=t_cont, source_box="a"),
+            ],
+            requires=[patches.FEATURE],
+        )
+        res_split = flatten.request({"name": "seq_comp", "box": "b_right", "timeline": json.dumps(tl_split_doc), "settings": KNOWN})
+        self.assertTrue(res_split["ok"], res_split)
+        self.assertEqual(res_split["mode"], "instant")
+        self.assertEqual(res_split["frames"], 107)
+
+        m_after_split = store.load_manifest(self.folder)
+        entry_right = next(e for e in m_after_split["segments"] if store.box_of(e) == "b_right")
+        self.assertEqual(entry_right["timeline"]["settings"]["context_frames"], 0)
+        self.assertIs(entry_right["timeline"]["settings"]["carry_audio"], False)
+        tl_split_after = rules.parse(
+            json.dumps(document([box("a", 119, "Left.", cut=True, trim_out=12), box("b_right", 107, "Right.", cut=True)], requires=[patches.FEATURE]))
+        )
+        by_idx_split = {e["index"]: e for e in m_after_split["segments"]}
+        self.assertIsNone(
+            timeline_node.box_problem(tl_split_after, 1, entry_right, self.folder, by_idx_split, KNOWN, 39, lambda i, e: True)
+        )
+
+        # 3. GPU Flatten on an off-grid trimmed clip (visible=16 -> exact=True after clearFlattenedClipEdits)
+        t_gpu_trim = "2026-11-30T11:20:01"
+        seg_gt = _write_segment(self.folder, "seg_0001", coded(22, 0, SIZE), 0.3, created=t_gpu_trim, index=1, box_id="g1")
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_comp", "segments": [seg_gt], "takes": []})
+        tl_gt_doc = document([box("g1", 22, "Off-grid trim.", cut=True, trim_out=16)], requires=[patches.FEATURE])
+        out_gt = timeline_node.H3C_Timeline.execute(
+            clip=None, vae=FakeVideoVAE(fill=0.5), audio_vae=FakeAudioVAE(fill=0.4),
+            name="seq_comp", width=SIZE, height=SIZE, context_frames=39, carry_audio=True,
+            timeline=json.dumps({**tl_gt_doc, "render_flatten": "g1"}),
+        )
+        nodes.H3C_SaveSegment.execute(out_gt.args[3], out_gt.args[2], 24.0, True, 16)
+        nodes.wait_full_video(self.folder, 15)
+        entry_gt = store.load_manifest(self.folder)["segments"][0]
+        tl_gt_after = rules.parse(json.dumps(document([box("g1", 16, "Off-grid trim.", cut=True, exact=True)])))
+        self.assertIsNone(
+            timeline_node.box_problem(tl_gt_after, 0, entry_gt, self.folder, {1: entry_gt}, KNOWN, 39, lambda i, e: True)
+        )
+
+        # 4. GPU Flatten on a frozen clip (box.frames=22, freeze.frames=15 -> visible=15, exact=True after clearFlattenedClipEdits)
+        tl_frz_doc = document(
+            [box("frz", 22, "Freeze.", cut=True, freeze={"source_take": entry_gt["created"], "source_frame": 4, "frames": 15})],
+            requires=[patches.FEATURE],
+        )
+        out_frz = timeline_node.H3C_Timeline.execute(
+            clip=None, vae=FakeVideoVAE(fill=0.6), audio_vae=FakeAudioVAE(fill=0.5),
+            name="seq_comp", width=SIZE, height=SIZE, context_frames=39, carry_audio=True,
+            timeline=json.dumps({**tl_frz_doc, "render_flatten": "frz"}),
+        )
+        nodes.H3C_SaveSegment.execute(out_frz.args[3], out_frz.args[2], 24.0, True, 16)
+        nodes.wait_full_video(self.folder, 15)
+        entry_frz = next(e for e in store.load_manifest(self.folder)["segments"] if store.box_of(e) == "frz")
+        tl_frz_after = rules.parse(json.dumps(document([box("frz", 15, "Freeze.", cut=True, exact=True)])))
+        self.assertIsNone(
+            timeline_node.box_problem(tl_frz_after, 0, entry_frz, self.folder, {1: entry_frz}, KNOWN, 39, lambda i, e: True)
+        )
+
+    # ------------------------------------------------------------------
+    # Test 16: Final Review I1 — check_flatten_eligibility parity (split-pinned source_take,
+    #          mismatched p_ctx / (H,W) -> gpu, unrendered AI draft blocked instead of silently deleted)
+    # ------------------------------------------------------------------
+    def test_final_review_i1_flatten_eligibility_parity_and_unrendered_draft_protection(self):
+        from h3_continuity import flatten
+
+        # 1. Continuing base clip (ctx=39, frames=158) + kind="take" patch rendered fresh (p_ctx=0) at in_frame=12:
+        #    start_l = 39 + 12 = 51 (0 mod 17), end_l = 39 + 46 = 85 (0 mod 17), BUT p_start_l = 12 % 17 != 0 -> MUST be "gpu"!
+        t_base = "2026-11-30T12:00:01"
+        t_fresh_take = "2026-11-30T12:00:02"
+        v_base, a_base = _make_latents(158, fill_v=0.1, fill_a=0.1, h=4, w=4)
+        v_take, a_take = _make_latents(124, fill_v=0.5, fill_a=0.5, h=4, w=4)
+        seg_base = _write_segment(
+            self.folder, "seg_0001", coded(119, 0, SIZE), 0.2, created=t_base, index=1, box_id="a",
+            context_frames=39, video_latent=v_base, audio_latent=a_base,
+        )
+        # Archive t_fresh_take in takes/
+        seg_take = _write_segment(
+            self.folder, "seg_0099", coded(124, 1, SIZE), 0.4, created=t_fresh_take, index=99, box_id="a",
+            context_frames=0, video_latent=v_take, audio_latent=a_take,
+        )
+        now = datetime.datetime(2026, 11, 30, 12, 1, 0)
+        rel_take = store.move_take(self.folder, "seg_0099", now)
+        manifest = {
+            "version": 1, "name": "seq_comp", "segments": [seg_base], "patches": [],
+            "takes": [{"index": 99, "archived": now.isoformat(timespec="seconds"), "folder": rel_take}],
+        }
+        store.write_manifest(self.folder, manifest)
+
+        tl_ctx_mismatch = rules.parse(json.dumps(document([
+            box("a", 119, "Cont.", cut=True, patches=[
+                {"id": "ptake", "kind": "take", "in_frame": 12, "out_frame": 46, "source_take": t_fresh_take}
+            ])
+        ], requires=[patches.FEATURE])))
+        elig_ctx = patches.check_flatten_eligibility(tl_ctx_mismatch, 0, self.folder, manifest)
+        self.assertEqual(elig_ctx.mode, "gpu")
+        self.assertFalse(elig_ctx.blocked)
+        self.assertIn("offset", elig_ctx.reason.lower())
+
+        # 2. Mismatched latent resolution (H, W) = (2, 2) vs base (4, 4) -> MUST fall back to "gpu" (not crash CPU flatten!)
+        t_small = "2026-11-30T12:00:03"
+        v_small, a_small = _make_latents(158, fill_v=0.6, fill_a=0.6, h=2, w=2)
+        seg_small = _write_segment(
+            self.folder, "seg_0098", coded(119, 2, SIZE), 0.5, created=t_small, index=98, box_id="a",
+            context_frames=39, video_latent=v_small, audio_latent=a_small,
+        )
+        rel_small = store.move_take(self.folder, "seg_0098", datetime.datetime(2026, 11, 30, 12, 2, 0))
+        manifest["takes"].append({"index": 98, "archived": "2026-11-30T12:02:00", "folder": rel_small})
+        store.write_manifest(self.folder, manifest)
+
+        tl_res_mismatch = rules.parse(json.dumps(document([
+            box("a", 119, "Cont.", cut=True, patches=[
+                {"id": "psmall", "kind": "take", "in_frame": 12, "out_frame": 46, "source_take": t_small}
+            ])
+        ], requires=[patches.FEATURE])))
+        elig_res = patches.check_flatten_eligibility(tl_res_mismatch, 0, self.folder, manifest)
+        self.assertEqual(elig_res.mode, "gpu")
+        self.assertIn("resolution", elig_res.reason.lower())
+
+        # 3. Split-pinned straddling patch (patch["source_take"] pointing to archived patch@ take with fade/mismatch)
+        t_pin_patch = "2026-11-30T12:00:04"
+        vp_pin, ap_pin = _make_latents(158, fill_v=0.7, fill_a=0.7, h=4, w=4)
+        pin_entry = _write_segment(
+            self.folder, "patch@ppin", coded(119, 1, SIZE), 0.6, created=t_pin_patch, index=1, box_id="a",
+            context_frames=39, video_latent=vp_pin, audio_latent=ap_pin,
+            extra={"patch": "ppin", "base_take": t_base},
+        )
+        rel_pin = store.move_take(self.folder, "patch@ppin", datetime.datetime(2026, 11, 30, 12, 3, 0))
+        manifest["takes"].append({"patch": "ppin", "archived": "2026-11-30T12:03:00", "folder": rel_pin})
+        store.write_manifest(self.folder, manifest)
+
+        tl_pinned = rules.parse(json.dumps(document([
+            box("a", 119, "Cont.", cut=True, patches=[
+                {"id": "ppin_split", "kind": "ai_chunk", "in_frame": 12, "out_frame": 46, "source_take": t_pin_patch}
+            ])
+        ], requires=[patches.FEATURE])))
+        elig_pin = patches.check_flatten_eligibility(tl_pinned, 0, self.folder, manifest)
+        self.assertEqual(elig_pin.mode, "instant")
+        self.assertFalse(elig_pin.blocked)
+
+        # 4. Unrendered active AI patch draft MUST NOT return "instant" or silently discard the draft on flatten!
+        tl_unrendered_doc = document([
+            box("a", 119, "Cont.", cut=True, patches=[
+                {"id": "pdraft", "kind": "ai_chunk", "in_frame": 12, "out_frame": 46, "prompt": "Unrendered draft."}
+            ])
+        ], requires=[patches.FEATURE])
+        tl_unrendered = rules.parse(json.dumps(tl_unrendered_doc))
+        elig_draft = patches.check_flatten_eligibility(tl_unrendered, 0, self.folder, manifest)
+        self.assertEqual(elig_draft.mode, "gpu")
+        self.assertTrue(elig_draft.blocked)
+        self.assertIn("pdraft", elig_draft.reason)
+        with self.assertRaisesRegex(ValueError, "pdraft"):
+            flatten.flatten_instant_cpu(self.folder, tl_unrendered, manifest, 0)
+        with self.assertRaisesRegex(ValueError, "pdraft"):
+            flatten.build_gpu_flatten_plan(self.folder, tl_unrendered, manifest, 0)
+        route_blocked = flatten.request({"name": "seq_comp", "box": "a", "timeline": json.dumps(tl_unrendered_doc)})
+        self.assertFalse(route_blocked["ok"])
+        self.assertTrue(route_blocked.get("blocked"))
+        # Draft stays untouched in timeline and base segment stays untouched on disk
+        self.assertEqual(len(tl_unrendered.patches[0]), 1)
+        self.assertEqual(store.load_manifest(self.folder)["segments"][0]["created"], t_base)
+
+        # Bypassing the unrendered draft unblocks flatten cleanly
+        tl_byp_doc = copy.deepcopy(tl_unrendered_doc)
+        tl_byp_doc["boxes"][0]["patches"][0]["bypass"] = True
+        elig_byp = patches.check_flatten_eligibility(rules.parse(json.dumps(tl_byp_doc)), 0, self.folder, manifest)
+        self.assertEqual(elig_byp.mode, "instant")
+        self.assertFalse(elig_byp.blocked)
+
+    # ------------------------------------------------------------------
+    # Test 17: Final Review I3 — Promoting a >362f windowed patch (patch_origin_frame > 0)
+    #          to a standalone clip slices both video and audio cleanly from patch_origin_frame
+    # ------------------------------------------------------------------
+    def test_final_review_i3_promoted_windowed_patch_slices_video_and_audio_from_origin(self):
+        patch_created = "2026-11-30T12:30:01"
+        origin = 17
+        win_frames = 56  # covers clip-local frames [17..73)
+        # Distinct per-frame audio amplitude: clip-local frame f has amplitude (f + 1) / 100.0
+        parts = [
+            torch.full((2, timing.sample_at_frame(f + 1, RATE) - timing.sample_at_frame(f, RATE)), (origin + f + 1) / 100.0)
+            for f in range(win_frames)
+        ]
+        patch_wave = torch.cat(parts, dim=1)
+        v_win, a_win = _make_latents(win_frames, fill_v=0.8, fill_a=0.7)
+        patch_entry = _write_segment(
+            self.folder,
+            "patch@pwin",
+            coded(win_frames, 2, SIZE, start=origin),
+            0.0,
+            created=patch_created,
+            index=1,
+            box_id="a",
+            context_frames=0,
+            video_latent=v_win,
+            audio_latent=a_win,
+            extra={"patch": "pwin", "patch_origin_frame": origin, "played": win_frames},
+        )
+        store.save_segment(self.folder, patch_entry, v_win, a_win, patch_wave)
+        manifest = {"version": 1, "name": "seq_comp", "segments": [], "patches": [patch_entry], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        # Promoted standalone clip referencing patch@pwin with clip-local trim_in=34, trim_out=51 (17 frames)
+        tl_promoted = rules.parse(
+            json.dumps(
+                document(
+                    [
+                        box(
+                            "mid",
+                            90,
+                            "Promoted patch.",
+                            cut=True,
+                            exact=True,
+                            trim_in=34,
+                            trim_out=51,
+                            source_take=patch_created,
+                            source_box="a",
+                        )
+                    ],
+                    requires=[patches.FEATURE],
+                )
+            )
+        )
+        stack_entry = stacks.ensure_clip_stack(self.folder, tl_promoted, manifest, 0)
+        self.assertIsNotNone(stack_entry)
+        self.assertEqual(stack_entry["video"]["frames"], 17)
+        # Video labels must be exact clip-local frames [34..50] from channel 2 (NOT shifted by +17 to [51..67]!)
+        self.assertEqual(self._read_labels(stack_entry), [(2, f) for f in range(34, 51)])
+        # Audio waveform must match exact slice [34 - 17, 51 - 17) of patch_wave (amplitudes 0.35 .. 0.51, NOT zeros!)
+        stack_wave = store.load_waveform(self.folder, stack_entry)
+        self.assertIsNotNone(stack_wave)
+        for offset, clip_f in enumerate(range(34, 51)):
+            s0 = timing.sample_at_frame(offset, RATE) + 20
+            s1 = timing.sample_at_frame(offset + 1, RATE) - 20
+            expected_amp = (clip_f + 1) / 100.0
+            self.assertAlmostEqual(float(stack_wave[0, s0:s1].mean()), expected_amp, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -881,6 +881,140 @@ class M2ArmDSaveTests(unittest.TestCase):
         self.assertTrue(torch.allclose(sw[:, s0 + xf : s1 - xf], torch.full((2, s1 - s0 - 2 * xf), -0.45), atol=1e-4))
         self.assertTrue(torch.allclose(sw[:, s1:], torch.full((2, sw.shape[1] - s1), 0.3), atol=1e-5))
 
+    # ------------------------------------------------------------------
+    # Final Review I5: Safe temp staging before move_take, 1D mono tuple unsqueeze,
+    #                  new_sr != sr resampling, and base_wave is None
+    # ------------------------------------------------------------------
+    def test_final_review_i5_arm_d_safe_staging_1d_tuple_resample_and_missing_base_wave(self):
+        sr = SR_32K
+        n_frames = 22
+        total_samples = timing.sample_at_frame(n_frames, sr)
+        t_base = "2026-11-30T07:00:01"
+        v_base, a_base = _make_latents(n_frames, fill_v=0.2, fill_a=0.1)
+        base_wave = torch.full((2, total_samples), 0.25, dtype=torch.float32)
+        base_entry = _write_seg_32k(
+            self.folder, "seg_0001", coded(n_frames, 0, SIZE), base_wave,
+            created=t_base, sr=sr, index=1, box_id="a", video_latent=v_base, audio_latent=a_base,
+        )
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_save_d", "segments": [base_entry], "takes": []})
+
+        win = patches.compute_audio_tick_window(n_frames, 0, 4, 18, int(a_base.shape[-1]))
+        sampled_a = a_base.clone()
+        sampled_a[..., win.in_tick:win.out_tick] = 0.7
+        sampled_latent = _av_latent(v_base.clone(), sampled_a)
+
+        def _make_seg(raw_vae=None, use_raw=True):
+            seq_ref = nodes.SequenceRef("seq_save_d", self.folder, 1, base_entry, None, None)
+            return nodes.SegmentPlan(
+                sequence=seq_ref,
+                context_frames=0,
+                carried_ticks=0,
+                frames=n_frames,
+                latent_size=tuple(v_base.shape[3:]),
+                carried_video=v_base.clone(),
+                carried_audio=None,
+                description="Audio fix.",
+                timeline={
+                    "patch": "p1",
+                    "box": "a",
+                    "patch_kind": "audio_patch",
+                    "audio_mode": "ai_audio_only",
+                    "base_take": t_base,
+                    "in_frame": 4,
+                    "out_frame": 18,
+                    "in_tick": win.in_tick,
+                    "out_tick": win.out_tick,
+                    "rel_in_tick": win.rel_in_tick,
+                    "rel_out_tick": win.rel_out_tick,
+                    "output_start_l": 0,
+                    "audio_window": {
+                        "in_tick": win.in_tick, "out_tick": win.out_tick,
+                        "rel_in_tick": win.rel_in_tick, "rel_out_tick": win.rel_out_tick,
+                        "output_start_l": 0, "output_end_l": n_frames, "run_frames": n_frames,
+                        "is_full_clip": True, "context_frames": 0,
+                    },
+                    "skip_video_decode": True,
+                    "use_raw_audio_vae": use_raw,
+                    "audio_only": True,
+                    "defer_full_video": True,
+                    "played": n_frames,
+                },
+                audio_vae=raw_vae,
+            )
+
+        # 1. Save initial take, then fail stream_copy_video_with_audio on re-save:
+        #    earlier patch@p1 MUST stay untouched in folder & manifest, zero temp files left!
+        vae_ok = DecodingAudioVAE(sr=sr, decode_fn=lambda l: torch.full((1, total_samples, 2), 0.6))
+        nodes.H3C_SaveSegment.execute(_make_seg(vae_ok, True), sampled_latent, 24.0, True, 16, images=None, audio=None)
+        m_before = store.load_manifest(self.folder)
+        first_created = m_before["patches"][0]["created"]
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "patch@p1.mp4")))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "patch@p1.safetensors")))
+
+        with mock.patch.object(media, "stream_copy_video_with_audio", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                nodes.H3C_SaveSegment.execute(_make_seg(vae_ok, True), sampled_latent, 24.0, True, 16, images=None, audio=None)
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "patch@p1.mp4")))
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "patch@p1.safetensors")))
+        self.assertEqual(store.load_manifest(self.folder)["patches"][0]["created"], first_created)
+        self.assertEqual(takes.saved_takes(self.folder), [])
+        self.assertEqual([n for n in os.listdir(self.folder) if ".h3c_audio_patch_" in n], [])
+
+        # 2. 1D mono tuple waveform passed to save_patch -> unsqueezed to (1, L), NOT truncated to 2 samples!
+        mono_1d = torch.full((total_samples,), 0.42, dtype=torch.float32)
+        nodes.H3C_SaveSegment.save_patch(
+            self.folder,
+            store.load_manifest(self.folder),
+            _make_seg(None, False),
+            sampled_latent,
+            None,
+            (mono_1d, sr),
+            24.0,
+        )
+        m_mono = store.load_manifest(self.folder)
+        mono_saved = store.load_waveform(self.folder, m_mono["patches"][0])
+        self.assertEqual(tuple(mono_saved.shape), (2, total_samples))
+        s0, s1 = timing.sample_at_frame(4, sr), timing.sample_at_frame(18, sr)
+        xf = round(0.020 * sr)
+        self.assertTrue(torch.allclose(mono_saved[:, s0 + xf:s1 - xf], torch.full((2, s1 - s0 - 2 * xf), 0.42), atol=1e-4))
+
+        # 3. new_sr != sr (48kHz audio_vae decoded onto 32kHz base clip) -> resamples cleanly to base sr (32kHz)
+        sr_48k = 48000
+        samples_48k = timing.sample_at_frame(n_frames, sr_48k)
+        vae_48k = DecodingAudioVAE(sr=sr_48k, decode_fn=lambda l: torch.full((1, samples_48k, 2), -0.35))
+        nodes.H3C_SaveSegment.execute(_make_seg(vae_48k, True), sampled_latent, 24.0, True, 16, images=None, audio=None)
+        p_resamp = store.load_manifest(self.folder)["patches"][0]
+        self.assertEqual(p_resamp["audio_sample_rate"], sr)
+        w_resamp = store.load_waveform(self.folder, p_resamp)
+        self.assertEqual(tuple(w_resamp.shape), (2, total_samples))
+        self.assertTrue(torch.allclose(w_resamp[:, :s0], base_wave[:, :s0]))
+        self.assertTrue(torch.allclose(w_resamp[:, s0 + xf:s1 - xf], torch.full((2, s1 - s0 - 2 * xf), -0.35), atol=1e-2))
+
+        # 4. base_wave is None (silent base clip with no saved waveform) -> builds silent base buffer & splices cleanly
+        t_silent = "2026-11-30T07:10:01"
+        seg_silent = {
+            "index": 1,
+            "stem": "seg_0002",
+            "frames": n_frames,
+            "context_frames": 0,
+            "audio_sample_rate": None,
+            "created": t_silent,
+            "video": {"file": "seg_0002.mp4", "frames": n_frames, "fps": 24, "width": SIZE, "height": SIZE, "color_space": "sRGB", "codec": "H.264"},
+            "timeline": {"box": "a"},
+        }
+        media.write_segment_video(os.path.join(self.folder, "seg_0002.mp4"), coded(n_frames, 1, SIZE), 24, 16, audio=None)
+        store.save_segment(self.folder, seg_silent, v_base, a_base, None)
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_save_d", "segments": [seg_silent], "takes": []})
+        seg_for_silent = _make_seg(vae_ok, True)
+        seg_for_silent.timeline["base_take"] = t_silent
+        nodes.H3C_SaveSegment.execute(seg_for_silent, sampled_latent, 24.0, True, 16, images=None, audio=None)
+        p_silent = store.load_manifest(self.folder)["patches"][0]
+        self.assertEqual(p_silent["audio_sample_rate"], sr)
+        w_silent = store.load_waveform(self.folder, p_silent)
+        self.assertEqual(tuple(w_silent.shape), (2, total_samples))
+        self.assertEqual(float(w_silent[:, :s0].abs().max()), 0.0)
+        self.assertTrue(torch.allclose(w_silent[:, s0 + xf:s1 - xf], torch.full((2, s1 - s0 - 2 * xf), 0.6), atol=1e-4))
+
 
 if __name__ == "__main__":
     unittest.main()

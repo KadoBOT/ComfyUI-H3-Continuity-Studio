@@ -98,6 +98,8 @@ def attention_override(previous, receipt, tokens, held, balance, blocks):
 def passthrough_reason(segment):
     info = getattr(segment, 'protection_source', None) or {}
     record = getattr(segment, 'timeline', None) or {}
+    if 'flatten' in record:
+        return 'GPU flatten: latents already encoded.'
     if record.get('audio_only') or record.get('patch_kind') == 'audio_patch':
         return 'Audio-only patch: video tokens are frozen.'
     # Chunk patches (`"patch" in record`) intentionally stay protected and root at their base clip's seg_NNNN latent.

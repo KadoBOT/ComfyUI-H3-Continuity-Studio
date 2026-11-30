@@ -282,7 +282,7 @@ def extract_clip_frame(body: dict) -> dict:
         Image.fromarray(rgb, mode='RGB').save(buffer, format='PNG')
         file = import_image(buffer.getvalue())
         return {'ok': True, 'file': file, 'frame': frame, 'width': width, 'height': height}
-    except (ValueError, OSError, TypeError, KeyError, AttributeError, av.error.FFmpegError) as error:
+    except (ValueError, OSError, TypeError, KeyError, AttributeError, IndexError, av.error.FFmpegError) as error:
         return {'ok': False, 'error': str(error)}
 
 

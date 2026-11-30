@@ -73,7 +73,7 @@ export async function rippleDownstream(payload = {}, opts = {}) {
   return request('/ripple', {...opts, method: 'POST', body: payload, checkOkField: true});
 }
 
-// Payload supports {timeline, sequence, box_id, patch_id, instruction, history, snapshot, timeline_id, chunk_media_mode}.
+// Payload supports {timeline, sequence, box_id, patch_id, patch_kind, instruction, history, snapshot, timeline_id, chunk_media_mode}.
 export async function chunkEdit(payload = {}, opts = {}) {
   return request('/chunk-edit', {...opts, method: 'POST', body: payload, checkOkField: true});
 }

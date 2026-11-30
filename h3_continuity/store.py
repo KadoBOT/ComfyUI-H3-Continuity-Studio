@@ -172,6 +172,12 @@ def video_tokens(folder, entry):
         return f.get_slice("video").get_shape()[2]
 
 
+def video_latent_shape(folder, entry):
+    """Shape `(B, C, T, H, W)` of saved segment `entry`'s video latent without loading tensor data."""
+    with _open_segment(folder, entry) as f:
+        return tuple(f.get_slice("video").get_shape())
+
+
 def latent_stamp(folder, entry):
     stat = os.stat(_latent_path(folder, entry))
     return [stat.st_mtime_ns, stat.st_size]

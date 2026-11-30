@@ -351,12 +351,21 @@ export class PatchInspector {
     return null;
   }
 
+  _targetKey() {
+    return this.target ? `${this.target.boxId}:${this.target.patchId}` : null;
+  }
+
   show(boxId, patchId) {
-    const prevKey = this.target ? `${this.target.boxId}:${this.target.patchId}` : null;
+    const prevKey = this._targetKey();
     const nextKey = boxId && patchId ? `${boxId}:${patchId}` : null;
     this.target = nextKey ? {boxId, patchId} : null;
     if (prevKey !== nextKey) {
       this.note = null;
+      if (this.aiNoteEl) {
+        setText(this.aiNoteEl, '');
+        this.aiNoteEl.classList.remove('problem');
+        this.aiNoteEl.hidden = true;
+      }
       this.lastMediaRoute = nextKey ? (this._patchMediaRoutes.get(nextKey) ?? null) : null;
       this._stillProbeKey = null;
     }
@@ -558,6 +567,7 @@ export class PatchInspector {
         sequence: editor.host.sequenceName?.() ?? '',
         box_id: reqBoxId,
         patch_id: reqPatchId,
+        patch_kind: patch.kind,
         instruction,
         history: priorHistory,
         in_frame: patch.in_frame,
@@ -574,7 +584,7 @@ export class PatchInspector {
       }
       const live = this._resolveTarget(reqBoxId, reqPatchId);
       if (!live) return res;
-      const stillSameTarget = this.target?.boxId === reqBoxId && this.target?.patchId === reqPatchId;
+      const stillSameTarget = this._targetKey() === reqKey;
       const liveIsAudioOnly = live.patch.kind === 'audio_patch';
       const nextExit = model.EXIT_MODES.includes(res.exit_mode) ? res.exit_mode : (live.patch.exit_mode ?? 'keep_ending');
       const nextAudio = liveIsAudioOnly
@@ -619,7 +629,7 @@ export class PatchInspector {
             ...(snapped ? {snapped_start: snapped.snapped_start, snapped_end: snapped.snapped_end} : {}),
           };
       this._updateSpecific(reqBoxId, reqPatchId, patchUpdates);
-      if (stillSameTarget) {
+      if (this._targetKey() === reqKey) {
         const defaultDraftMsg = liveIsAudioOnly
           ? 'Draft updated — review and click Render Audio Patch when ready.'
           : 'Draft updated — review and click Render Chunk when ready.';
@@ -629,7 +639,7 @@ export class PatchInspector {
       }
       return res;
     } catch (error) {
-      if (this.target?.boxId === reqBoxId && this.target?.patchId === reqPatchId) {
+      if (this._targetKey() === reqKey) {
         setText(this.aiNoteEl, error?.message ?? String(error));
         this.aiNoteEl.classList.add('problem');
         this.aiNoteEl.hidden = false;
@@ -1355,7 +1365,10 @@ export class PatchInspector {
         chunkChip.disabled = readOnly || loosened;
         chips.push(chunkChip);
       }
-      const refOpts = editor.referenceOptions?.() ?? [];
+      const allRefOpts = editor.referenceOptions?.() ?? [];
+      const refOpts = isAudioOnly
+        ? allRefOpts.filter((ref) => /^audio\d+$/i.test(String(ref?.name ?? '')))
+        : allRefOpts;
       for (const ref of refOpts) {
         const chip = button(`@${ref.name}`, `Insert @${ref.name}${ref.title ? ` (${ref.title})` : ''}`, () => {
           this.insertReference(`@${ref.name}`);
@@ -1758,7 +1771,10 @@ PatchInspector.registerKindSection('keyframe_chunk', {
     }
     if (hasImage) {
       const nextSrc = editor.host?.viewUrl?.(patch.keyframe_image) ?? defaultViewUrl(patch.keyframe_image);
-      if (nodes.thumbImg.src !== nextSrc) nodes.thumbImg.src = nextSrc;
+      if (nodes.thumbImg.getAttribute('src') !== nextSrc) {
+        nodes.thumbImg.src = nextSrc;
+        if (nodes.thumbImg.getAttribute('src') !== nextSrc) nodes.thumbImg.setAttribute('src', nextSrc);
+      }
       nodes.thumbImg.alt = `Guide frame f${k}`;
       nodes.clearBtn.disabled = readOnly || inspector._kfBusy;
     }

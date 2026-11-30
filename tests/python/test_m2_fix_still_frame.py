@@ -592,6 +592,46 @@ class M2FixStillFrameTests(unittest.TestCase):
         self.assertEqual((payload["width"], payload["height"]), (160, 96))
         self.assertEqual(payload["file"]["subfolder"], "h3_previews")
 
+        # Final Review M3: audio-only MP4 (no video stream -> IndexError in media.read_frames) returns clean 400 ok=False
+        import av
+
+        audio_only_mp4 = os.path.join(self.folder, "audio_only.mp4")
+        with av.open(audio_only_mp4, mode="w") as container:
+            astream = container.add_stream("aac", rate=32000)
+            frame = av.AudioFrame.from_ndarray(np.zeros((1, 1024), dtype=np.float32), format="fltp", layout="mono")
+            frame.sample_rate = 32000
+            for pkt in astream.encode(frame):
+                container.mux(pkt)
+            for pkt in astream.encode():
+                container.mux(pkt)
+        store.write_manifest(
+            self.folder,
+            {
+                "version": 1,
+                "name": self.seq_name,
+                "segments": [
+                    {
+                        "index": 1,
+                        "stem": "audio_only",
+                        "frames": 22,
+                        "played": 22,
+                        "context_frames": 0,
+                        "created": "2026-11-30T03:05:00",
+                        "video": {"file": "audio_only.mp4", "width": 160, "height": 96, "fps": 24, "frames": 22},
+                        "timeline": {"box": "b1"},
+                    }
+                ],
+                "takes": [],
+            },
+        )
+        no_vid_resp = asyncio.run(
+            routes.patch_extract_frame(
+                _fake_request({"name": self.seq_name, "timeline": tl, "box": "b1", "frame": 0})
+            )
+        )
+        self.assertEqual(no_vid_resp.status, 400)
+        self.assertFalse(json.loads(no_vid_resp.text)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

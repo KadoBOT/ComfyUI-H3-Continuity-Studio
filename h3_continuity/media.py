@@ -395,22 +395,21 @@ def apply_gain_envelope(
         if ramp_seconds > 0 and sample_rate > 0
         else 0
     )
-    if r > 0:
-        t = (torch.arange(r, dtype=torch.float32) + 0.5) / r
+    r_in = r if s0 > 0 else 0
+    r_out = r if s1 < total else 0
+    if r_in > 0:
+        t = (torch.arange(r_in, dtype=torch.float32) + 0.5) / r_in
         fall = g + (1.0 - g) * 0.5 * (1.0 + torch.cos(math.pi * t))
-        rise = g + (1.0 - g) * 0.5 * (1.0 - torch.cos(math.pi * t))
-        out[..., s0:s0 + r] = out[..., s0:s0 + r] * fall
-        if s1 - r > s0 + r:
-            if g == 0.0:
-                out[..., s0 + r:s1 - r].zero_()
-            else:
-                out[..., s0 + r:s1 - r] = out[..., s0 + r:s1 - r] * g
-        out[..., s1 - r:s1] = out[..., s1 - r:s1] * rise
-    else:
+        out[..., s0:s0 + r_in] = out[..., s0:s0 + r_in] * fall
+    if s1 - r_out > s0 + r_in:
         if g == 0.0:
-            out[..., s0:s1].zero_()
+            out[..., s0 + r_in:s1 - r_out].zero_()
         else:
-            out[..., s0:s1] = out[..., s0:s1] * g
+            out[..., s0 + r_in:s1 - r_out] = out[..., s0 + r_in:s1 - r_out] * g
+    if r_out > 0:
+        t = (torch.arange(r_out, dtype=torch.float32) + 0.5) / r_out
+        rise = g + (1.0 - g) * 0.5 * (1.0 - torch.cos(math.pi * t))
+        out[..., s1 - r_out:s1] = out[..., s1 - r_out:s1] * rise
     return out
 
 

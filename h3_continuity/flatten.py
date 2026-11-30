@@ -5,6 +5,7 @@
   `stack@<clip_id>.mp4` + composited waveform into real H3 `.safetensors` when fades, off-grid spans/trims, audio
   envelopes, freeze holds, or legacy layers are present."""
 
+import copy
 import datetime
 import math
 import os
@@ -25,12 +26,39 @@ def _grid_frames_for(visible_frames: int) -> int:
     return patches.GRID_BASE + GRID_STEP * math.ceil((visible_frames - patches.GRID_BASE) / GRID_STEP)
 
 
+def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
+    """Clear clip-edits and legacy layers on `timeline` box `index` and update its flattened length/exact flag."""
+    if index < len(getattr(timeline, "patches", [])):
+        timeline.patches[index] = []
+    if index < len(getattr(timeline, "trim_in", [])):
+        timeline.trim_in[index] = 0
+    if index < len(getattr(timeline, "trim_out", [])):
+        timeline.trim_out[index] = None
+    if index < len(getattr(timeline, "source_take", [])):
+        timeline.source_take[index] = None
+    if index < len(getattr(timeline, "source_box", [])):
+        timeline.source_box[index] = None
+    if index < len(getattr(timeline, "freeze", [])):
+        timeline.freeze[index] = None
+    box = timeline.boxes[index]
+    timeline.layers.pop(box.id, None)
+    timeline.switches.pop(box.id, None)
+    box.frames = int(out_played)
+    fresh = rules.is_fresh(timeline, index)
+    exact_flag = box.frames != rules.snap_frames(box.frames, fresh)
+    if len(timeline.exact) < len(timeline.boxes):
+        timeline.exact.extend([False] * (len(timeline.boxes) - len(timeline.exact)))
+    timeline.exact[index] = exact_flag
+
+
 def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int) -> dict:
     """Return a JSON-serializable GPU Flatten plan for ComfyUI `H3C_Timeline` (`render_flatten`)."""
     if not 0 <= index < len(timeline.boxes):
         raise ValueError(f"H3 Timeline: box index {index} is out of range")
     box = timeline.boxes[index]
     eligibility = patches.check_flatten_eligibility(timeline, index, folder, manifest)
+    if eligibility.blocked:
+        raise ValueError(f"H3 Timeline: {eligibility.reason}")
     visible = max(1, rules.visible_frames(timeline, index))
     grid_frames = _grid_frames_for(visible)
     return {
@@ -96,7 +124,16 @@ def _build_flattened_waveform(
     return torch.cat([lead, played_wave], dim=1), sr
 
 
-def flatten_instant_cpu(folder: str, timeline, manifest: dict, index: int, *, crf: int = 16) -> dict:
+def flatten_instant_cpu(
+    folder: str,
+    timeline,
+    manifest: dict,
+    index: int,
+    *,
+    crf: int = 16,
+    known: dict | None = None,
+    context: int | None = None,
+) -> dict:
     """Losslessly stitch an on-grid, unfaded clip comp into a first-class native segment on CPU.
 
     Writes real H3 video+audio `.safetensors` + `.mp4` + `_last.png`, archives the previous clip take (and flattened
@@ -182,7 +219,7 @@ def flatten_instant_cpu(folder: str, timeline, manifest: dict, index: int, *, cr
                 raise ValueError(f"H3 Timeline: patch {patch['id']!r} end {end_l} is off the 17-frame grid")
 
             p_ctx = int(patch_entry.get("context_frames") or 0)
-            p_origin = stacks._patch_origin_frame(patch_entry)
+            p_origin = stacks._patch_origin_frame(patch_entry, base_context_frames=base_ctx)
             if patch_entry.get("latent_is_full_clip") or (p_origin > 0 and p_video.shape[2] == full_video.shape[2]):
                 p_start_l = start_l
             else:
@@ -269,6 +306,34 @@ def flatten_instant_cpu(folder: str, timeline, manifest: dict, index: int, *, cr
 
             width, height = latents.pixel_size(out_video)
             base_tl = {k: v for k, v in (base_entry.get("timeline") or {}).items() if k not in nodes.UNSAVED}
+            base_settings = base_tl.get("settings") if isinstance(base_tl.get("settings"), dict) else {}
+            eff_known = {**base_settings, **{k: v for k, v in (known or {}).items() if v is not None}}
+            if context is not None:
+                eff_context = int(context)
+            elif eff_known.get("context_frames") not in (None, "", 0):
+                eff_context = int(eff_known["context_frames"])
+            elif base_ctx > 0:
+                eff_context = base_ctx
+            else:
+                eff_context = 39
+            parsed_after = copy.deepcopy(timeline)
+            _apply_flattened_box_state(parsed_after, index, out_played)
+            fresh_after = rules.is_fresh(parsed_after, index)
+            slots_after = rules.box_slots(parsed_after, index, eff_context)
+            flat_layout = rules.layout_key(parsed_after, index, eff_context)
+            carry_audio = eff_known.get("carry_audio")
+            if carry_audio is None:
+                carry_audio = bool(base_entry.get("carried_audio")) if not fresh_after else False
+            flat_settings = rules.box_settings(
+                fresh_after,
+                slots_after.mode,
+                eff_known.get("width") if eff_known.get("width") is not None else width,
+                eff_known.get("height") if eff_known.get("height") is not None else height,
+                eff_context,
+                carry_audio,
+                eff_known.get("ref_image_size"),
+                audio_context_frames=eff_known.get("audio_context_frames", 0),
+            )
             entry = {
                 "index": index + 1,
                 "stem": new_stem,
@@ -289,7 +354,15 @@ def flatten_instant_cpu(folder: str, timeline, manifest: dict, index: int, *, cr
                 "audio_sample_rate": out_sr,
                 "description": base_entry.get("description") or box.prompt or "",
                 "created": created,
-                "timeline": {**base_tl, "box": box.id, "seed": box.seed, "flattened": True},
+                "timeline": {
+                    **base_tl,
+                    "box": box.id,
+                    "layout": flat_layout,
+                    "mode": slots_after.mode,
+                    "settings": flat_settings,
+                    "seed": box.seed,
+                    "flattened": True,
+                },
             }
             if out_ctx > 0 and base_entry.get("carried_from"):
                 entry["carried_from"] = base_entry["carried_from"]
@@ -309,19 +382,8 @@ def flatten_instant_cpu(folder: str, timeline, manifest: dict, index: int, *, cr
             if staged_mp4 and os.path.exists(staged_mp4):
                 os.remove(staged_mp4)
 
-    # Clear non-destructive edits on the parsed timeline object so callers observe the flattened state.
-    if index < len(getattr(timeline, "patches", [])):
-        timeline.patches[index] = []
-    if index < len(getattr(timeline, "trim_in", [])):
-        timeline.trim_in[index] = 0
-    if index < len(getattr(timeline, "trim_out", [])):
-        timeline.trim_out[index] = None
-    if index < len(getattr(timeline, "source_take", [])):
-        timeline.source_take[index] = None
-    if index < len(getattr(timeline, "source_box", [])):
-        timeline.source_box[index] = None
-    if index < len(getattr(timeline, "freeze", [])):
-        timeline.freeze[index] = None
+    # Clear non-destructive edits and update length/exact on the parsed timeline object so callers observe the flattened state.
+    _apply_flattened_box_state(timeline, index, out_played)
 
     return {
         "ok": True,
@@ -344,7 +406,7 @@ def request(body: dict) -> dict:
     with nodes.SEQUENCE_LOCK:
         try:
             authorize_sequence(body.get("name"), None, "save_segment")
-            parsed, folder, _, _ = timeline_node.read_request(body)
+            parsed, folder, known, context = timeline_node.read_request(body)
             if takes.busy(folder):
                 return {"ok": False, "error": takes.BUSY}
             box_id = body.get("box")
@@ -355,6 +417,18 @@ def request(body: dict) -> dict:
                 return {"ok": False, "error": f"H3 Timeline: there is no box {box_id!r}"}
             manifest = timeline_node.saved_manifest(folder, parsed)
             eligibility = patches.check_flatten_eligibility(parsed, index, folder, manifest)
+            if eligibility.blocked:
+                if body.get("dry_run") is True:
+                    return {
+                        "ok": True,
+                        "mode": eligibility.mode,
+                        "blocked": True,
+                        "reason": eligibility.reason,
+                        "needs_audio_vae": bool(eligibility.needs_audio_vae),
+                        "box": box_id,
+                        "index": index + 1,
+                    }
+                return {"ok": False, "blocked": True, "error": f"H3 Timeline: {eligibility.reason}"}
             if eligibility.mode == "instant":
                 if body.get("dry_run") is True:
                     return {
@@ -366,7 +440,9 @@ def request(body: dict) -> dict:
                         "index": index + 1,
                     }
                 crf = int(body.get("crf", timeline_node.FULL_VIDEO_CRF))
-                return flatten_instant_cpu(folder, parsed, manifest, index, crf=crf)
+                return flatten_instant_cpu(
+                    folder, parsed, manifest, index, crf=crf, known=known, context=context
+                )
             plan = build_gpu_flatten_plan(folder, parsed, manifest, index)
             return {
                 "ok": True,

@@ -591,6 +591,32 @@ class M2AudioAndStacksTests(unittest.TestCase):
         self.assertEqual(meta_zero_sr["frames"], 10)
         self.assertEqual(_inspect_video(dst_mp4)["audio_streams"], 0)
 
+    # ------------------------------------------------------------------
+    # Final Review I4: apply_gain_envelope skips edge ramps at s0==0 / s1==total
+    # ------------------------------------------------------------------
+    def test_final_review_i4_apply_gain_envelope_zero_unmuted_burst_at_clip_edges(self):
+        sr = 32000
+        total = sr * 2  # 64000 samples (2s)
+        base = torch.full((2, total), 0.5, dtype=torch.float32)
+        r = round(0.020 * sr)  # 640 samples
+
+        # 1. Full-clip mute [0, total): every sample is strictly 0.0 (zero 20ms burst at either edge)
+        full_mute = media.apply_gain_envelope(base, sr, 0, total, 0.0, ramp_seconds=0.020)
+        self.assertEqual(float(full_mute.abs().max()), 0.0)
+
+        # 2. Start-aligned mute [0, 32000): sample 0 is 0.0 (no entry ramp), smooth 20ms rise at 32000, bit-identical after
+        start_mute = media.apply_gain_envelope(base, sr, 0, 32000, 0.0, ramp_seconds=0.020)
+        self.assertEqual(float(start_mute[:, :32000 - r].abs().max()), 0.0)
+        self.assertGreater(float(start_mute[0, 32000 - 1]), 0.45)
+        self.assertLess(float(start_mute[0, 32000 - r - 1:32001].diff().abs().max()), 0.01)
+        self.assertTrue(torch.equal(start_mute[:, 32000:], base[:, 32000:]))
+
+        # 3. End-aligned mute [32000, total): bit-identical before 32000, smooth 20ms fall at 32000, last sample is 0.0
+        end_mute = media.apply_gain_envelope(base, sr, 32000, total, 0.0, ramp_seconds=0.020)
+        self.assertTrue(torch.equal(end_mute[:, :32000], base[:, :32000]))
+        self.assertLess(float(end_mute[0, 31999:32000 + r + 1].diff().abs().max()), 0.01)
+        self.assertEqual(float(end_mute[:, 32000 + r:].abs().max()), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

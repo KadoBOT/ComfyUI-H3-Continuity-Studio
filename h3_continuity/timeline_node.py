@@ -475,6 +475,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     "mode": elig.mode,
                     "reason": elig.reason,
                     "needs_audio_vae": bool(elig.needs_audio_vae),
+                    **({"blocked": True} if elig.blocked else {}),
                 }
             check = box_checks.status(checks.get(box.id), entry)
             if check is not None:
@@ -1949,6 +1950,33 @@ class H3C_Timeline(io.ComfyNode):
         img_slots = [slot for slot in img_slots if slot not in mod_slots]
         aud_slots = [slot for slot in aud_slots if slot not in mod_slots]
 
+        if parsed.pictures and img_slots:
+            missing_imgs = [slot for slot in img_slots if slot not in box_images]
+            if missing_imgs:
+                extra_imgs = studio_pictures.load_slots(parsed, missing_imgs, {}, label=f"patch {patch_id!r}")
+                if extra_imgs:
+                    box_images = {**box_images, **extra_imgs}
+        if parsed.voice_clips and aud_slots:
+            sent_voices = sorted(
+                (
+                    clip["slot"] for clip in parsed.voice_clips
+                    if clip["slot"] in aud_slots
+                    and not rules.reference_disabled(clip["slot"], parsed.disabled_refs)
+                    and clip["slot"] not in parsed.reference_replacements
+                ),
+                key=rules.slot_number,
+            )
+            if sent_voices and audio_vae is None:
+                raise ValueError(
+                    f"H3 Timeline: patch {patch_id!r} sends {voice_clips.title(parsed, sent_voices[0])}, "
+                    "so connect an audio VAE to Timeline"
+                )
+            missing_auds = [slot for slot in sent_voices if slot not in box_audios]
+            if missing_auds:
+                extra_auds = voice_clips.load_slots(parsed, missing_auds, {}, label=f"patch {patch_id!r}")
+                if extra_auds:
+                    box_audios = {**box_audios, **extra_auds}
+
         for kind, slot in found:
             if silent_video1_alias and kind == "video" and slot == "video1":
                 continue
@@ -2283,6 +2311,26 @@ class H3C_Timeline(io.ComfyNode):
             mods = [assigned[slot] for slot in aud_slots if slot in assigned]
             mod_slots = {ref["slot"] for ref in mods}
             raw_aud_slots = [slot for slot in aud_slots if slot not in mod_slots]
+            if parsed.voice_clips and raw_aud_slots:
+                sent_voices = sorted(
+                    (
+                        clip["slot"] for clip in parsed.voice_clips
+                        if clip["slot"] in raw_aud_slots
+                        and not rules.reference_disabled(clip["slot"], parsed.disabled_refs)
+                        and clip["slot"] not in parsed.reference_replacements
+                    ),
+                    key=rules.slot_number,
+                )
+                if sent_voices and audio_vae is None:
+                    raise ValueError(
+                        f"H3 Timeline: patch {patch_id!r} sends {voice_clips.title(parsed, sent_voices[0])}, "
+                        "so connect an audio VAE to Timeline"
+                    )
+                missing_auds = [slot for slot in sent_voices if slot not in box_audios]
+                if missing_auds:
+                    extra_auds = voice_clips.load_slots(parsed, missing_auds, {}, label=f"patch {patch_id!r}")
+                    if extra_auds:
+                        box_audios = {**box_audios, **extra_auds}
             for slot in aud_slots:
                 if slot not in box_audios and slot not in assigned:
                     listed = ", ".join(sorted(box_audios, key=rules.slot_number)) or "none"
@@ -2678,20 +2726,7 @@ class H3C_Timeline(io.ComfyNode):
         # Build post-flatten timeline view with box `index`'s edits and legacy layers cleared so restacking and
         # layout/settings match the saved native flattened clip cleanly.
         parsed_after = copy.deepcopy(parsed)
-        if index < len(parsed_after.patches):
-            parsed_after.patches[index] = []
-        if index < len(parsed_after.trim_in):
-            parsed_after.trim_in[index] = 0
-        if index < len(parsed_after.trim_out):
-            parsed_after.trim_out[index] = None
-        if index < len(parsed_after.source_take):
-            parsed_after.source_take[index] = None
-        if index < len(parsed_after.source_box):
-            parsed_after.source_box[index] = None
-        if index < len(parsed_after.freeze):
-            parsed_after.freeze[index] = None
-        parsed_after.layers.pop(box.id, None)
-        parsed_after.switches.pop(box.id, None)
+        flatten_mod._apply_flattened_box_state(parsed_after, index, visible)
 
         base_pair = stacks._resolve_base_entry(folder, parsed, manifest, index)
         base_tl = {
@@ -2731,6 +2766,7 @@ class H3C_Timeline(io.ComfyNode):
             preserve_following=True,
             box_order=[b.id for b in parsed_after.boxes],
             restack=restack_after,
+            protection_source={"status": "skip", "reason": "GPU flatten"},
             timeline={
                 **base_tl,
                 "flatten": box.id,

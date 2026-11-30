@@ -1943,6 +1943,7 @@ async def draft_chunk_edit(
     box_id: str,
     patch_id: str | None = None,
     *,
+    patch_kind: str | None = None,
     instruction: str = "",
     history: list | None = None,
     in_frame: int | None = None,
@@ -1987,15 +1988,23 @@ async def draft_chunk_edit(
     if eff_in < 0 or eff_out <= eff_in:
         raise ValueError(f"Chunk range [{eff_in}, {eff_out}) is invalid.")
 
+    raw_kind = patch_kind if patch_kind is not None else ((patch.get("kind") if patch else None) or "ai_chunk")
+    eff_kind = str(raw_kind or "ai_chunk").strip().lower()
+    if eff_kind not in patches.PATCH_KINDS:
+        raise ValueError(f"patch_kind must be one of {patches.PATCH_KINDS!r}.")
+    is_audio_patch = eff_kind == "audio_patch"
+
     raw_exit = exit_mode if exit_mode is not None else (patch.get("exit_mode") if patch else "keep_ending")
     default_exit_mode = str(raw_exit or "keep_ending").strip().lower()
     if default_exit_mode not in patches.EXIT_MODES:
         raise ValueError(f"exit_mode must be one of {patches.EXIT_MODES!r}.")
 
-    raw_audio = audio_mode if audio_mode is not None else (patch.get("audio_mode") if patch else "keep_original")
-    default_audio_mode = str(raw_audio or "keep_original").strip().lower()
+    raw_audio = audio_mode if audio_mode is not None else (patch.get("audio_mode") if patch else ("regenerate" if is_audio_patch else "keep_original"))
+    default_audio_mode = str(raw_audio or ("regenerate" if is_audio_patch else "keep_original")).strip().lower()
     if default_audio_mode == "preserve_source":
         default_audio_mode = "keep_original"
+    if is_audio_patch and default_audio_mode in patches.AUDIO_PATCH_MODES:
+        default_audio_mode = "regenerate"
     if default_audio_mode not in patches.VISUAL_AUDIO_MODES:
         raise ValueError(f"audio_mode must be one of {patches.VISUAL_AUDIO_MODES!r}.")
 
@@ -2070,30 +2079,49 @@ async def draft_chunk_edit(
 
     story = _story_meta(working)
     template_block = story_templates.load_prompt_block(story["template"])
-    json_example = (
-        '{"prompt": "...", "exit_mode": "keep_ending", "audio_mode": "keep_original", '
-        '"loosen_ref": false, "note": "..."}'
-    )
-    system_parts = [
-        "You are MiniMax H3's Chunk Edit AI Assistant. You draft a concise, ready-to-render prompt and render settings "
-        "to re-render ONLY a selected sub-clip chunk `[in_frame, out_frame)` of an existing video clip.",
-        "Reference rule: ALWAYS refer to the selected original video chunk as `@chunk` (NEVER write raw `@video1` — "
-        "H3 maps `@chunk` to `<Video 1>` automatically and shifts any external `@videoN` references).",
-        "If you set `loosen_ref` to `true`, omit `@chunk` so H3 generates fresh motion/lip-sync unconstrained by the "
-        "original chunk video reference.",
-        "Mode recommendation rules:\n"
-        "- Set `exit_mode` to `\"continue_to_end\"` when the edit makes a major blocking, camera, staging, lighting, "
-        "costume, or prop change that should carry forward to the end of the clip instead of snapping back to the "
-        "original ending; otherwise use `\"keep_ending\"` for localized fixes that blend smoothly back into the tail.\n"
-        "- Set `loosen_ref` to `true` (and `audio_mode` to `\"regenerate\"`) when changing spoken dialogue / lip-sync "
-        "or replacing subject motion substantially so the original footage reference does not fight the new speech or "
-        "blocking; otherwise keep `loosen_ref` `false`.\n"
-        "- Set `audio_mode` to `\"keep_original\"` for visual-only edits, or `\"regenerate\"` when dialogue, voice, "
-        "foley, or sound effects must change.",
-        f"Reply with a single flat JSON object: {json_example}.",
-        "Write natural visual prose in `prompt`, wrap any spoken dialogue in `<d>[Language] spoken words</d>`, "
-        "and put a brief 1-sentence explanation of your edit and mode choices in `note`.",
-    ]
+    if is_audio_patch:
+        json_example = (
+            '{"prompt": "...", "exit_mode": "keep_ending", "audio_mode": "regenerate", '
+            '"loosen_ref": true, "note": "..."}'
+        )
+        system_parts = [
+            "You are MiniMax H3's Audio Patch AI Assistant. You draft a concise, ready-to-render AUDIO-ONLY prompt "
+            "to re-synthesize ONLY the soundtrack over a selected sub-clip range `[in_frame, out_frame)` while the "
+            "existing video frames remain completely frozen.",
+            "Reference rule: NEVER write `@chunk`, `@imageN`, or `@videoN` — video tokens are frozen in audio-only "
+            "mode. You may mention connected voice/audio reference slots (`@audio1`–`@audio3`) when appropriate.",
+            "Prompt guidance: Focus strictly on sound design — spoken dialogue (wrapped in "
+            "`<d>[Language] spoken words</d>`), vocal delivery/tone, room ambience, footsteps, foley, sound effects, "
+            "and musical cues synced to the on-screen action. Avoid describing new visual blocking or camera moves.",
+            "Always set `exit_mode` to `\"keep_ending\"`, `audio_mode` to `\"regenerate\"`, and `loosen_ref` to `true`.",
+            f"Reply with a single flat JSON object: {json_example}.",
+            "Put a brief 1-sentence explanation of your audio edit in `note`.",
+        ]
+    else:
+        json_example = (
+            '{"prompt": "...", "exit_mode": "keep_ending", "audio_mode": "keep_original", '
+            '"loosen_ref": false, "note": "..."}'
+        )
+        system_parts = [
+            "You are MiniMax H3's Chunk Edit AI Assistant. You draft a concise, ready-to-render prompt and render settings "
+            "to re-render ONLY a selected sub-clip chunk `[in_frame, out_frame)` of an existing video clip.",
+            "Reference rule: ALWAYS refer to the selected original video chunk as `@chunk` (NEVER write raw `@video1` — "
+            "H3 maps `@chunk` to `<Video 1>` automatically and shifts any external `@videoN` references).",
+            "If you set `loosen_ref` to `true`, omit `@chunk` so H3 generates fresh motion/lip-sync unconstrained by the "
+            "original chunk video reference.",
+            "Mode recommendation rules:\n"
+            "- Set `exit_mode` to `\"continue_to_end\"` when the edit makes a major blocking, camera, staging, lighting, "
+            "costume, or prop change that should carry forward to the end of the clip instead of snapping back to the "
+            "original ending; otherwise use `\"keep_ending\"` for localized fixes that blend smoothly back into the tail.\n"
+            "- Set `loosen_ref` to `true` (and `audio_mode` to `\"regenerate\"`) when changing spoken dialogue / lip-sync "
+            "or replacing subject motion substantially so the original footage reference does not fight the new speech or "
+            "blocking; otherwise keep `loosen_ref` `false`.\n"
+            "- Set `audio_mode` to `\"keep_original\"` for visual-only edits, or `\"regenerate\"` when dialogue, voice, "
+            "foley, or sound effects must change.",
+            f"Reply with a single flat JSON object: {json_example}.",
+            "Write natural visual prose in `prompt`, wrap any spoken dialogue in `<d>[Language] spoken words</d>`, "
+            "and put a brief 1-sentence explanation of your edit and mode choices in `note`.",
+        ]
     if story["format"].strip():
         system_parts.append(f"Creative format / style guidance: {story['format'].strip()}")
     if story["rules"].strip():
@@ -2126,8 +2154,14 @@ async def draft_chunk_edit(
     clip_lines = [
         f"Target clip: Clip {idx + 1} ({clean_box_id}), total duration {clip_dur_s:.2f}s ({rendered_frames} frames).",
         f"Selected chunk range: frames [{eff_in}, {eff_out}) ({eff_in / FPS:.2f}s–{eff_out / FPS:.2f}s, {chunk_dur_s:.2f}s / {chunk_frames} frames).",
-        f"Snapped H3 17-frame patch window: frames [{window.snapped_start}, {window.snapped_end}) ({snapped_dur_s:.2f}s; "
-        f"prefix_pin={window.has_prefix_pin}, suffix_pin={window.has_suffix_pin}, full_clip={window.is_full_clip}).",
+        *(
+            ["Patch kind: audio_patch (audio-only re-synthesis; video frames stay frozen)."]
+            if is_audio_patch
+            else [
+                f"Snapped H3 17-frame patch window: frames [{window.snapped_start}, {window.snapped_end}) ({snapped_dur_s:.2f}s; "
+                f"prefix_pin={window.has_prefix_pin}, suffix_pin={window.has_suffix_pin}, full_clip={window.is_full_clip})."
+            ]
+        ),
         f"Current patch settings: exit_mode={default_exit_mode}, audio_mode={default_audio_mode}, loosen_ref={str(default_loosen_ref).lower()}.",
     ]
     beat_text = str(box.get("beat") or "").strip()

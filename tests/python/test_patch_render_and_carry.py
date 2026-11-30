@@ -1423,6 +1423,71 @@ class PatchRenderAndCarryTests(unittest.TestCase):
         self.assertIn("anchor box a_r", prot_out.args[3])
         self.assertNotIn("anchor box None", prot_out.args[3])
 
+    # ------------------------------------------------------------------
+    # 10. Final Review I2 — Studio pictures & voice clips mentioned solely in ai_chunk prompt
+    # ------------------------------------------------------------------
+    def test_final_review_i2_ai_chunk_loads_patch_only_studio_picture_and_voice_clip(self):
+        from PIL import Image
+        import folder_paths
+        from h3_continuity import audio_tracks
+
+        t1 = "2026-11-30T03:00:01"
+        base_entry = _write_segment(self.folder, "seg_0001", coded(124, 0, SIZE), 0.2, created=t1, index=1, box_id="a")
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_p", "segments": [base_entry], "takes": []})
+
+        input_dir = os.path.join(self.tmp, "input")
+        os.makedirs(os.path.join(input_dir, "pictures"), exist_ok=True)
+        os.makedirs(os.path.join(input_dir, "voices"), exist_ok=True)
+        pic_path = os.path.join(input_dir, "pictures", "prop.png")
+        Image.fromarray(np.full((SIZE, SIZE, 3), 180, dtype=np.uint8)).save(pic_path)
+        voice_path = os.path.join(input_dir, "voices", "mara.wav")
+        with open(voice_path, "wb") as fh:
+            fh.write(b"RIFF")
+
+        pic_desc = {"filename": "prop.png", "subfolder": "pictures", "type": "input"}
+        voice_desc = {"filename": "mara.wav", "subfolder": "voices", "type": "input"}
+        patch_refs = {
+            "id": "p_studio_refs",
+            "kind": "ai_chunk",
+            "in_frame": 39,
+            "out_frame": 85,
+            "prompt": "In @chunk, show @image17 while @audio4 speaks softly.",
+            "bypass": False,
+        }
+        # Parent box prompt intentionally does NOT mention @image17 or @audio4!
+        doc = document(
+            [box("a", 124, "Plain room with no refs.", cut=True, patches=[patch_refs])],
+            requires=[patches.FEATURE],
+            pictures=[{"slot": "image17", "title": "Prop", "file": pic_desc}],
+            voice_clips=[{"slot": "audio4", "title": "Mara", "file": voice_desc}],
+        )
+        doc["render_patch"] = "p_studio_refs"
+
+        fake_voice_audio = {"waveform": torch.zeros(1, 2, 1600), "sample_rate": 32000}
+        fake_core = FakeCoreNodes()
+        fake_vae = FakeVideoVAE()
+        fake_avae = FakeAudioVAE()
+        clip = RecordingClip()
+
+        with mock.patch.object(folder_paths, "get_directory_by_type", side_effect=lambda t: input_dir), \
+                mock.patch.object(folder_paths, "get_input_directory", return_value=input_dir), \
+                mock.patch.object(audio_tracks, "read", return_value=fake_voice_audio), \
+                mock.patch.object(conditioning, "_core", return_value=fake_core):
+            # Missing audio_vae when patch sends a voice clip raises clear error
+            with self.assertRaisesRegex(ValueError, "audio VAE"):
+                timeline_node.H3C_Timeline.execute(
+                    clip=clip, vae=fake_vae, audio_vae=None, name="seq_p", width=SIZE, height=SIZE,
+                    context_frames=39, carry_audio=True, timeline=json.dumps(doc),
+                )
+            # With audio_vae connected, both patch-only @image2 and @audio2 load and flow into conditioning
+            out = timeline_node.H3C_Timeline.execute(
+                clip=clip, vae=fake_vae, audio_vae=fake_avae, name="seq_p", width=SIZE, height=SIZE,
+                context_frames=39, carry_audio=True, timeline=json.dumps(doc),
+            )
+        _, _, _, _, _, prompt, _ = out.args
+        self.assertEqual(prompt, "In <Video 1>, show <Picture 1> while <Audio 1> speaks softly.")
+        self.assertEqual([item["type"] for item in clip.calls[0]["ref_items"]], ["image", "video", "audio"])
+
 
 if __name__ == "__main__":
     unittest.main()

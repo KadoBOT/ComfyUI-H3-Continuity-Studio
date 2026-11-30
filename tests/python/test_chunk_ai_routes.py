@@ -1325,6 +1325,77 @@ class ChunkAiRoutesTest(unittest.TestCase):
         self.assertNotIn("@chunk", bres["prompt"])
         self.assertEqual(bres["note"], "Smooth glide.")
 
+    def test_final_review_m4_audio_patch_kind_guidance_and_route_forwarding(self):
+        tl = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "prompt": "Noir alley.",
+            "boxes": [{
+                "id": "b1",
+                "frames": 90,
+                "prompt": "Elena walks past a dripping awning.",
+                "seed": 1,
+                "cut": True,
+                "first": "",
+                "last": "",
+                "patches": [{
+                    "id": "pa1",
+                    "kind": "audio_patch",
+                    "in_frame": 10,
+                    "out_frame": 50,
+                    "audio_mode": "ai_audio_only",
+                    "prompt": "",
+                }],
+            }],
+        }
+        seen = []
+
+        async def fake_audio_gen(system, user, images=(), **kwargs):
+            seen.append((system, user))
+            return json.dumps({
+                "prompt": "Heavy rain drumming on canvas, distant siren, soft footsteps.",
+                "exit_mode": "keep_ending",
+                "audio_mode": "regenerate",
+                "loosen_ref": True,
+                "note": "Audio-only rain and siren.",
+            })
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_audio_gen):
+            res = asyncio.run(
+                story_writer.draft_chunk_edit(
+                    tl,
+                    "b1",
+                    "pa1",
+                    patch_kind="audio_patch",
+                    audio_mode="ai_audio_only",
+                    instruction="Add heavier rain and a distant siren.",
+                    backend_ctx={},
+                )
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(seen), 1)
+        sys_prompt, user_prompt = seen[0]
+        self.assertIn("AUDIO-ONLY", sys_prompt)
+        self.assertIn("NEVER write `@chunk`, `@imageN`, or `@videoN`", sys_prompt)
+        self.assertIn("audio_patch", user_prompt)
+
+        # Verify POST /h3c/story/chunk-edit forwards patch_kind through routes.story_chunk_edit
+        class FakeReq:
+            async def json(self):
+                return {
+                    "timeline": tl,
+                    "box_id": "b1",
+                    "patch_id": "pa1",
+                    "patch_kind": "audio_patch",
+                    "audio_mode": "ai_audio_only",
+                    "instruction": "Softer footsteps.",
+                }
+
+        with mock.patch.object(story_writer, "draft_chunk_edit", new=mock.AsyncMock(return_value={"ok": True, "prompt": "Soft footsteps."})) as spy_draft:
+            resp = asyncio.run(routes.story_chunk_edit(FakeReq()))
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(spy_draft.call_args.kwargs.get("patch_kind"), "audio_patch")
+
 
 if __name__ == "__main__":
     unittest.main()

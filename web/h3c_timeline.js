@@ -7,14 +7,14 @@ import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=d90150255a42';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier } from './h3c_project_switch.mjs?v=713b51843cec';
-import { StoryClient } from './h3c_story_client.mjs?v=b9d8f4ef6864';
+import { StoryClient } from './h3c_story_client.mjs?v=224255f02803';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=78074b391f38';
+import { studio } from './h3c_studio.mjs?v=cef3d1b90f53';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=9552716623a5';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=25bd0b9ca176';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=9d582959ad97';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=8b58f81142da';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=74d0525335c2';
 import { pictureRefs } from './h3c_pictures.mjs?v=92ea792627c6';
@@ -346,9 +346,7 @@ export class TimelineHost {
       // ComfyUI's Undo history records the graph on clicks and keys, and a Cast edit lands after its click. Unless the
       // edit is recorded when it lands, an Undo right after it also undoes the change before, and Redo loses the edit.
       undoStep: recordStep,
-      editStory: async () => {
-        throw new Error('Use Studio Story (Outline / Expand / Update downstream) to edit beats and clip prompts.');
-      },
+      editStory: (edit, onProgress) => this.editStory(edit, onProgress),
       check: async (boxes) => this.runCheck(boxes),
       runStoryCheck: async (boxes, onProgress) => this.runCheck(boxes, onProgress),
       rendered: () => this.showProgress(),
@@ -1194,6 +1192,7 @@ export class TimelineHost {
     if (this.storyJob) throw new Error('A story job is already running.');
     this.storyAbort = new AbortController();
     this.storyJob = { id: null, starting: true };
+    this.editor?.renderHead?.();
     try {
       const started = await startPromise;
       if (!started?.job) throw new Error(started?.error ?? 'Story request failed to start.');
@@ -1213,7 +1212,20 @@ export class TimelineHost {
       this.storyJob = null;
       this.storyAbort = null;
       this.storyProgress = '';
+      this.editor?.renderHead?.();
     }
+  }
+
+  async editStory(edit = {}, onProgress) {
+    const text = String(edit?.text ?? '').trim();
+    if (!text) throw new Error('Type feedback describing how to revise this clip.');
+    const boxId = edit?.box || this.editor?.box?.()?.id;
+    if (!boxId) throw new Error('Select a clip to revise first.');
+    return this.runStoryExpand(boxId, {
+      force: true,
+      instruction: text,
+      onProgress,
+    });
   }
 
   async runStoryOutline({ totalSeconds = 0, onProgress } = {}) {

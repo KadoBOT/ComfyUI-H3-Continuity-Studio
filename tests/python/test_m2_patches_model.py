@@ -350,6 +350,72 @@ class M2PatchesModelTests(unittest.TestCase):
         res_aud_trim = patches.check_flatten_eligibility(tl_aud_trim, 0, "", base_manifest)
         self.assertEqual((res_aud_trim.mode, res_aud_trim.needs_audio_vae), ("gpu", True))
 
+    def test_final_review_m6_and_i1_audio_ticks_error_trailing_slash_and_faded_windowed_eligibility(self):
+        # M6a: non-canonical total_audio_ticks where run_frames + GRID_STEP <= max_frames reports tick-coverage failure,
+        # NOT a misleading "exceeds max_frames" message!
+        with self.assertRaises(ValueError) as ctx:
+            patches.compute_audio_tick_window(
+                rendered_frames=380,
+                context_frames=0,
+                in_frame=379,
+                out_frame=380,
+                total_audio_ticks=640,
+                max_frames=362,
+            )
+        self.assertNotIn("exceeds max_frames", str(ctx.exception))
+        self.assertIn("total_audio_ticks", str(ctx.exception))
+
+        # M6b: h3_previews/ trailing slash normalizes cleanly to "h3_previews"
+        parsed = patches.parse_patches({
+            "frames": 124,
+            "patches": [{
+                "id": "p_slash",
+                "kind": "keyframe_chunk",
+                "in_frame": 10,
+                "out_frame": 40,
+                "guide_frame": 20,
+                "keyframe_image": {"filename": "import_1.png", "subfolder": "h3_previews/", "type": "output"},
+            }],
+        })
+        self.assertEqual(parsed[0]["keyframe_image"]["subfolder"], "h3_previews")
+
+        # I1 / Triage #6: faded ai_audio_only -> gpu (needs_audio_vae=True); windowed >362f patch on-grid vs off-grid
+        manifest_long = {
+            "segments": [{"index": 1, "stem": "seg_0001", "created": "T1", "frames": 498, "context_frames": 0, "timeline": {"box": "b1"}}],
+            "patches": [
+                {
+                    "patch": "p_win", "stem": "patch@p_win", "base_take": "T1", "frames": 124,
+                    "context_frames": 0, "patch_origin_frame": 102, "latent_is_full_clip": True,
+                    "patch_window": {"is_full_clip": False, "output_start_l": 102, "output_end_l": 226},
+                },
+                {
+                    "patch": "p_aud_fade", "stem": "patch@p_aud_fade", "base_take": "T1", "frames": 498,
+                    "context_frames": 0,
+                },
+            ],
+        }
+        # Windowed patch with on-grid span [102, 170) and latent_is_full_clip=True -> instant!
+        tl_win_on = rules.parse(_doc([{
+            "id": "b1", "frames": 498, "prompt": "Long.",
+            "patches": [{"id": "p_win", "kind": "ai_chunk", "in_frame": 102, "out_frame": 170}],
+        }], max_frames=498, requires=[rules.CLIP_EDITS_FEATURE]))
+        self.assertEqual(patches.check_flatten_eligibility(tl_win_on, 0, "", manifest_long).mode, "instant")
+
+        # Windowed patch with off-grid span [105, 170) -> gpu!
+        tl_win_off = rules.parse(_doc([{
+            "id": "b1", "frames": 498, "prompt": "Long.",
+            "patches": [{"id": "p_win", "kind": "ai_chunk", "in_frame": 105, "out_frame": 170}],
+        }], max_frames=498, requires=[rules.CLIP_EDITS_FEATURE]))
+        self.assertEqual(patches.check_flatten_eligibility(tl_win_off, 0, "", manifest_long).mode, "gpu")
+
+        # Faded ai_audio_only -> gpu with needs_audio_vae=True
+        tl_aud_fade = rules.parse(_doc([{
+            "id": "b1", "frames": 498, "prompt": "Long.",
+            "patches": [{"id": "p_aud_fade", "kind": "audio_patch", "in_frame": 34, "out_frame": 68, "audio_mode": "ai_audio_only", "fade_in": 4}],
+        }], max_frames=498, requires=[rules.CLIP_EDITS_FEATURE]))
+        elig_af = patches.check_flatten_eligibility(tl_aud_fade, 0, "", manifest_long)
+        self.assertEqual((elig_af.mode, elig_af.needs_audio_vae), ("gpu", True))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -59,6 +59,7 @@ class FlattenEligibility:
     mode: str
     reason: str
     needs_audio_vae: bool
+    blocked: bool = False
 
 
 def _is_int(value) -> bool:
@@ -266,7 +267,12 @@ def compute_audio_tick_window(
             base_tick, win_ticks = _window_ticks(output_start_l, run_frames)
 
     if in_tick < base_tick or out_tick > base_tick + win_ticks:
-        raise ValueError(f"Audio patch span ({run_frames + GRID_STEP}f) exceeds max_frames ({max_frames})")
+        if run_frames + GRID_STEP > max_frames:
+            raise ValueError(f"Audio patch span ({run_frames + GRID_STEP}f) exceeds max_frames ({max_frames})")
+        raise ValueError(
+            f"Audio patch tick span [{in_tick}, {out_tick}) cannot be covered by window "
+            f"[{base_tick}, {base_tick + win_ticks}) within total_audio_ticks ({total_audio_ticks})"
+        )
 
     rel_in = max(0, min(in_tick - base_tick, win_ticks - 1))
     rel_out = max(rel_in + 1, min(out_tick - base_tick, win_ticks))
@@ -301,18 +307,26 @@ def _validate_keyframe_image(patch_id: str, image) -> dict:
         raise ValueError(f"patch {patch_id!r} keyframe_image must be an object")
     from . import timeline as rules
 
-    if image.get("type") == "output" and image.get("subfolder") == "h3_previews":
-        rules.preview_file(image)
-    else:
-        rules.picture_file(image)
-        subfolder = image.get("subfolder", "")
-        if (
-            subfolder.startswith(("/", "\\"))
-            or ":" in subfolder
-            or "\x00" in subfolder
-            or ".." in re.split(r"[\\/]", subfolder)
-        ):
-            raise ValueError(f"patch {patch_id!r} keyframe_image subfolder must stay inside its ComfyUI folder")
+    raw_subfolder = image.get("subfolder")
+    if (
+        image.get("type") == "output"
+        and isinstance(raw_subfolder, str)
+        and not raw_subfolder.startswith(("/", "\\"))
+        and raw_subfolder.strip("/\\") == "h3_previews"
+    ):
+        normalized = copy.deepcopy(image)
+        normalized["subfolder"] = "h3_previews"
+        rules.preview_file(normalized)
+        return normalized
+    rules.picture_file(image)
+    subfolder = image.get("subfolder", "")
+    if (
+        subfolder.startswith(("/", "\\"))
+        or ":" in subfolder
+        or "\x00" in subfolder
+        or ".." in re.split(r"[\\/]", subfolder)
+    ):
+        raise ValueError(f"patch {patch_id!r} keyframe_image subfolder must stay inside its ComfyUI folder")
     return copy.deepcopy(image)
 
 
@@ -583,6 +597,43 @@ def _find_base_entry(timeline, box_index: int, folder: str, manifest: dict) -> d
     )
 
 
+def _entry_latent_shape(entry_dir: str | None, entry: dict | None, store_mod) -> tuple[int, ...] | None:
+    if not entry_dir or not isinstance(entry, dict) or not entry.get("stem"):
+        return None
+    if not store_mod.has_segment_latents(entry_dir, entry):
+        return None
+    try:
+        return store_mod.video_latent_shape(entry_dir, entry)
+    except (OSError, ValueError):
+        return None
+
+
+def _spatial_mismatch(
+    base_entry: dict | None,
+    base_shape: tuple[int, ...] | None,
+    patch_entry: dict | None,
+    patch_shape: tuple[int, ...] | None,
+) -> bool:
+    if base_shape is not None and patch_shape is not None and len(base_shape) >= 5 and len(patch_shape) >= 5:
+        return tuple(base_shape[3:5]) != tuple(patch_shape[3:5])
+    if (
+        isinstance(base_entry, dict)
+        and isinstance(patch_entry, dict)
+        and base_entry.get("latent_width") is not None
+        and base_entry.get("latent_height") is not None
+        and patch_entry.get("latent_width") is not None
+        and patch_entry.get("latent_height") is not None
+    ):
+        return (
+            int(base_entry["latent_height"]),
+            int(base_entry["latent_width"]),
+        ) != (
+            int(patch_entry["latent_height"]),
+            int(patch_entry["latent_width"]),
+        )
+    return False
+
+
 def check_flatten_eligibility(
     timeline,
     box_index: int,
@@ -590,7 +641,7 @@ def check_flatten_eligibility(
     manifest: dict,
 ) -> FlattenEligibility:
     """Decide whether flattening clip `box_index` can run losslessly on CPU (`instant`) or needs GPU VAE (`gpu`)."""
-    from . import timeline as rules
+    from . import stacks, store, timeline as rules
 
     box_id = timeline.boxes[box_index].id
     if box_id in getattr(timeline, "layers", {}) and timeline.layers[box_id]:
@@ -601,7 +652,8 @@ def check_flatten_eligibility(
         return FlattenEligibility("gpu", "Freeze frame hold has no native H3 latents; requires GPU VAE flatten.", True)
 
     source_take = timeline.source_take[box_index] if box_index < len(getattr(timeline, "source_take", [])) else None
-    base_entry = _find_base_entry(timeline, box_index, folder, manifest)
+    resolved_base = stacks._resolve_base_entry(folder, timeline, manifest, box_index)
+    base_dir, base_entry = resolved_base if resolved_base is not None else (None, None)
     context_frames = int(base_entry.get("context_frames", 0)) if base_entry else 0
     active_base_created = base_entry.get("created") if base_entry else source_take
     rendered = rules.played_frames(timeline, box_index)
@@ -610,22 +662,41 @@ def check_flatten_eligibility(
     else:
         saved_total_l = context_frames + rendered + rules.dropped_frames(timeline, box_index)
 
-    manifest_patches = {
-        entry.get("patch"): entry
-        for entry in (manifest or {}).get("patches") or []
-        if isinstance(entry, dict) and entry.get("patch")
-    }
     box_patches = timeline.patches[box_index] if box_index < len(getattr(timeline, "patches", [])) else []
     active = []
+    unrendered = []
     for patch in box_patches:
         if patch.get("bypass"):
             continue
-        entry = manifest_patches.get(patch["id"])
+        kind = patch.get("kind")
+        audio_mode = stacks.normalize_audio_mode(patch.get("audio_mode"))
+        if kind == "audio_patch" and audio_mode in ("mute", "duck"):
+            active.append((patch, None, None))
+            continue
+        resolved_patch = stacks._resolve_patch_entry(folder, manifest, patch)
+        p_dir, entry = resolved_patch if resolved_patch is not None else (None, None)
         if is_stale_ai_patch(patch, entry, active_base_created):
             continue
-        active.append((patch, entry))
+        is_ai = kind in ("ai_chunk", "keyframe_chunk") or audio_mode == "ai_audio_only"
+        if entry is None:
+            if is_ai or (kind == "take" and folder):
+                unrendered.append(patch)
+                continue
+        active.append((patch, p_dir, entry))
 
-    if any(p.get("audio_mode") in ("mute", "duck") or p.get("gain_db") is not None for p, _ in active):
+    if unrendered:
+        ids = ", ".join(repr(p["id"]) for p in unrendered)
+        return FlattenEligibility(
+            "gpu",
+            f"Active patch {ids} is unrendered or missing its take; render, bypass, or delete it before flattening.",
+            True,
+            blocked=True,
+        )
+
+    if any(
+        stacks.normalize_audio_mode(p.get("audio_mode")) in ("mute", "duck") or p.get("gain_db") is not None
+        for p, _, _ in active
+    ):
         return FlattenEligibility("gpu", "Active audio mute/duck envelope requires GPU Audio VAE flatten.", True)
 
     trim_in = timeline.trim_in[box_index] if box_index < len(getattr(timeline, "trim_in", [])) else 0
@@ -633,6 +704,14 @@ def check_flatten_eligibility(
     has_trim_in = trim_in > 0
     has_trim_out = trim_out is not None and trim_out < rendered
     has_trim = has_trim_in or has_trim_out
+    any_audio_edit = has_trim or any(
+        stacks.normalize_audio_mode(p.get("audio_mode")) in ("regenerate", "ai_audio_only", "mute", "duck")
+        for p, _, _ in active
+    )
+
+    if folder and base_entry is not None and base_entry.get("stem") and not store.has_segment_latents(base_dir, base_entry):
+        return FlattenEligibility("gpu", "Base clip is missing its latent file; requires GPU VAE flatten.", True)
+    base_shape = _entry_latent_shape(base_dir, base_entry, store) if folder else None
 
     clip_start_l = (context_frames + trim_in) if has_trim_in else 0
     clip_end_l = context_frames + (rendered if trim_out is None else trim_out)
@@ -641,25 +720,49 @@ def check_flatten_eligibility(
         if clip_start_l % GRID_STEP != 0 or span_l < GRID_BASE or (span_l - GRID_BASE) % GRID_STEP != 0:
             return FlattenEligibility("gpu", "Off-grid trim boundaries require GPU VAE flatten.", True)
 
-    if any(p.get("fade_in", 0) > 0 or p.get("fade_out", 0) > 0 for p, _ in active):
-        needs_audio = has_trim or any(
-            p.get("audio_mode") in ("regenerate", "ai_audio_only") for p, _ in active
-        )
-        return FlattenEligibility("gpu", "Non-zero patch fade requires GPU VAE flatten.", needs_audio)
+    if any(p.get("fade_in", 0) > 0 or p.get("fade_out", 0) > 0 for p, _, _ in active):
+        return FlattenEligibility("gpu", "Non-zero patch fade requires GPU VAE flatten.", any_audio_edit)
+
+    # Verify latent availability and spatial shape parity for all active resolved patches before instant eligibility.
+    patch_shapes = []
+    for patch, p_dir, entry in active:
+        p_shape = None
+        if entry is not None:
+            if folder and p_dir:
+                if not entry.get("stem") or not store.has_segment_latents(p_dir, entry):
+                    return FlattenEligibility(
+                        "gpu",
+                        f"Patch {patch['id']!r} is missing its latent file; requires GPU VAE flatten.",
+                        any_audio_edit,
+                    )
+                p_shape = _entry_latent_shape(p_dir, entry, store)
+            if _spatial_mismatch(base_entry, base_shape, entry, p_shape):
+                return FlattenEligibility(
+                    "gpu",
+                    f"Patch {patch['id']!r} resolution does not match base clip; requires GPU VAE flatten.",
+                    any_audio_edit,
+                )
+        patch_shapes.append(p_shape)
 
     # Single active full-clip unfaded AI patch already carries the complete [0..saved_total_l) latent.
     if not has_trim and len(active) == 1:
-        patch, entry = active[0]
-        is_ai = patch.get("kind") in ("ai_chunk", "keyframe_chunk") or patch.get("audio_mode") == "ai_audio_only"
-        if is_ai:
-            window_meta = (entry or {}).get("patch_window") or (entry or {}).get("window")
+        patch, _p_dir, entry = active[0]
+        p_shape = patch_shapes[0]
+        audio_mode = stacks.normalize_audio_mode(patch.get("audio_mode"))
+        is_ai = patch.get("kind") in ("ai_chunk", "keyframe_chunk") or audio_mode == "ai_audio_only"
+        if is_ai and entry is not None:
+            window_meta = entry.get("patch_window") or entry.get("window") or (entry.get("timeline") or {}).get("patch_window")
             if isinstance(window_meta, dict) and "is_full_clip" in window_meta:
                 full_clip = bool(window_meta["is_full_clip"])
-            elif entry is not None and _is_int(entry.get("frames")):
-                full_clip = int(entry["frames"]) >= saved_total_l
+            elif _is_int(entry.get("frames")):
+                full_clip = (
+                    stacks._patch_origin_frame(entry, base_context_frames=context_frames) == 0
+                    and int(entry["frames"]) >= saved_total_l
+                )
             else:
                 full_clip = saved_total_l <= MAX_FRAMES
-            if full_clip:
+            tokens_match = base_shape is None or p_shape is None or p_shape[2] == base_shape[2]
+            if full_clip and tokens_match:
                 return FlattenEligibility(
                     "instant",
                     "Single full-clip unfaded AI patch is eligible for instant CPU flatten.",
@@ -667,7 +770,7 @@ def check_flatten_eligibility(
                 )
 
     clip_end_on_grid = (clip_end_l - clip_start_l) >= GRID_BASE and (clip_end_l - clip_start_l - GRID_BASE) % GRID_STEP == 0
-    for patch, _entry in active:
+    for (patch, _p_dir, entry), p_shape in zip(active, patch_shapes):
         start_l = context_frames + patch["in_frame"]
         end_l = context_frames + patch["out_frame"]
         end_ok = (
@@ -676,12 +779,50 @@ def check_flatten_eligibility(
             or (end_l == clip_end_l and clip_end_on_grid)
         )
         if start_l % GRID_STEP != 0 or not end_ok:
-            needs_audio = has_trim or patch.get("audio_mode") in ("regenerate", "ai_audio_only")
             return FlattenEligibility(
                 "gpu",
                 f"Patch {patch['id']!r} span [{start_l}, {end_l}) is off the 17-frame latent grid; requires GPU VAE flatten.",
-                needs_audio,
+                any_audio_edit,
             )
+        if entry is not None:
+            p_ctx = int(entry.get("context_frames") or 0)
+            p_origin = stacks._patch_origin_frame(entry, base_context_frames=context_frames)
+            p_full_latents = bool(entry.get("latent_is_full_clip"))
+            if not p_full_latents and p_origin > 0 and p_shape is not None and base_shape is not None and p_shape[2] == base_shape[2]:
+                p_full_latents = True
+            p_start_l = start_l if p_full_latents else (int(patch["in_frame"]) - p_origin) + p_ctx
+            if p_start_l < 0 or p_start_l % GRID_STEP != 0:
+                return FlattenEligibility(
+                    "gpu",
+                    f"Patch {patch['id']!r} source latent offset {p_start_l} is off the 17-frame grid; requires GPU VAE flatten.",
+                    any_audio_edit,
+                )
+            t0 = (start_l // GRID_STEP) * 5
+            if end_l == saved_total_l:
+                t1 = base_shape[2] if base_shape is not None else timing.tokens_for_frames(saved_total_l)
+            elif end_l % GRID_STEP == 0:
+                t1 = (end_l // GRID_STEP) * 5
+            else:
+                t1 = ((end_l - GRID_BASE) // GRID_STEP) * 5 + 2
+            pt0 = (p_start_l // GRID_STEP) * 5
+            tok_count = t1 - t0
+            if p_shape is not None:
+                if pt0 < 0 or pt0 + tok_count > p_shape[2]:
+                    return FlattenEligibility(
+                        "gpu",
+                        f"Patch {patch['id']!r} has too few video latent tokens; requires GPU VAE flatten.",
+                        any_audio_edit,
+                    )
+            else:
+                p_frames = saved_total_l if p_full_latents else (int(entry["frames"]) if _is_int(entry.get("frames")) else 0)
+                if p_frames >= GRID_BASE and (p_frames - GRID_BASE) % GRID_STEP == 0:
+                    p_tokens = timing.tokens_for_frames(p_frames)
+                    if pt0 < 0 or pt0 + tok_count > p_tokens:
+                        return FlattenEligibility(
+                            "gpu",
+                            f"Patch {patch['id']!r} has too few video latent tokens; requires GPU VAE flatten.",
+                            any_audio_edit,
+                        )
 
     return FlattenEligibility(
         "instant",
