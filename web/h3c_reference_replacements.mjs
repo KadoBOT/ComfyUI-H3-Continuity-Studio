@@ -1,4 +1,4 @@
-import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=78f4b1ffde92';
+import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=8e575068e4f2';
 import {referenceChip} from './h3c_reference_pictures.mjs?v=8198307be3fa';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
 

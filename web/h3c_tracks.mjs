@@ -4,7 +4,14 @@ export const TYPES = ['video', 'audio', 'text'];
 export const enabled = state => Object.hasOwn(state, 'tracks');
 const fail = message => { throw new Error(`Timeline tracks: ${message}`); };
 const list = value => Array.isArray(value) ? value : fail('expected a list');
-const length = box => box.frames;
+export function visibleLength(box) {
+  if (!box) return 0;
+  const rendered = box.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : (Number(box.frames) || 0);
+  const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  return Math.max(0, trimOut - trimIn);
+}
+const length = (box) => visibleLength(box);
 
 export function placements(state, duration = length) {
   let cursor = 0;
@@ -14,42 +21,61 @@ export function placements(state, duration = length) {
     return {id: box.id, track: box.track ?? 'legacy', start, end: start + count};
   });
 }
-export const durationFrames = (state, duration) => Math.max(0, ...placements(state, duration).map(p => p.end));
-export const startFrame = (state, id) => placements(state).find(p=>p.id===id)?.start ?? 0;
+export const durationFrames = (state, duration = length) => Math.max(0, ...placements(state, duration).map(p => p.end));
+export const startFrame = (state, id, duration = length) => placements(state, duration).find(p=>p.id===id)?.start ?? 0;
+export const endFrame = (state, id, duration = length) => placements(state, duration).find(p=>p.id===id)?.end ?? 0;
+export function visibleSpans(state, duration = length) {
+  const spans = placements(state, duration), priority = new Map((state.tracks ?? [{id: 'legacy'}]).map((t, i) => [t.id, i])), result = [];
+  const boundaries = [...new Set([0, ...spans.flatMap(p => [p.start, p.end]), ...(state.overlap_switches ?? []).map(s => s.at)])].sort((a, b) => a - b);
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const start = boundaries[i], end = boundaries[i + 1];
+    const active = spans.filter(p => p.start <= start && p.end > start).sort((a, b) => priority.get(a.track) - priority.get(b.track));
+    let top = active.at(-1);
+    for (const sw of state.overlap_switches ?? []) {
+      if (top && [sw.from, sw.to].includes(top.id) && [sw.from, sw.to].every(id => active.some(p => p.id === id))) {
+        top = active.find(p => p.id === (start < sw.at ? sw.from : sw.to));
+      }
+    }
+    const id = top?.id ?? null, last = result.at(-1);
+    if (last && last.id === id) last.end = end;
+    else result.push({start, end, id});
+  }
+  return result;
+}
 export function trackIndices(state,index) {
   if (!enabled(state)) return state.boxes.map((_,i)=>i);
   return state.boxes.map((_,i)=>i).filter(i=>state.boxes[i].track===state.boxes[index].track).sort((a,b)=>state.boxes[a].start-state.boxes[b].start);
 }
-export function previousIndex(state,index,adjacent=true) {
+export function previousIndex(state,index,adjacent=true,duration=length) {
   if (!enabled(state)) return index ? index-1 : null;
   const indices=trackIndices(state,index), position=indices.indexOf(index), before=indices[position-1];
-  return position>0 && (!adjacent || state.boxes[before].start+state.boxes[before].frames===state.boxes[index].start) ? before : null;
+  return position>0 && (!adjacent || state.boxes[before].start+duration(state.boxes[before],before)===state.boxes[index].start) ? before : null;
 }
-export function followingIndex(state,index) {
+export function followingIndex(state,index,duration=length) {
   if (!enabled(state)) return index+1<state.boxes.length ? index+1 : null;
   const indices=trackIndices(state,index), after=indices[indices.indexOf(index)+1];
-  return after!==undefined && state.boxes[index].start+state.boxes[index].frames===state.boxes[after].start ? after : null;
+  return after!==undefined && state.boxes[index].start+duration(state.boxes[index],index)===state.boxes[after].start ? after : null;
 }
-export function outputSpans(state) {
-  const events=(state.bridges??[]).filter(b=>b.mode!=='replace').map(b=>({at:startFrame(state,b.before),frames:b.frames,id:b.before})).sort((a,b)=>a.at-b.at);
+export function outputSpans(state, duration = length) {
+  const events=(state.bridges??[]).filter(b=>b.mode!=='replace').map(b=>({at:startFrame(state,b.before,duration),frames:b.frames,id:b.before})).sort((a,b)=>a.at-b.at);
   const result=[]; let frame=0, output=0;
   for (const event of events) {
     if (event.at>frame) { result.push({start:frame,end:event.at,outputStart:output,outputEnd:output+event.at-frame,bridgeId:null}); output+=event.at-frame; }
     result.push({start:event.at,end:event.at,outputStart:output,outputEnd:output+event.frames,bridgeId:event.id});
     output+=event.frames; frame=event.at;
   }
-  const end=durationFrames(state);
+  const end=durationFrames(state, duration);
   if (end>frame) result.push({start:frame,end,outputStart:output,outputEnd:output+end-frame,bridgeId:null});
   return result;
 }
-export function outputFrame(state, frame) {
-  return frame+outputSpans(state).filter(s=>s.bridgeId && s.start<=frame).reduce((n,s)=>n+s.outputEnd-s.outputStart,0);
+export function outputFrame(state, frame, duration = length) {
+  return frame+outputSpans(state, duration).filter(s=>s.bridgeId && s.start<=frame).reduce((n,s)=>n+s.outputEnd-s.outputStart,0);
 }
-export function timelineFrame(state, frame) {
-  const spans=outputSpans(state), span=spans.find(s=>frame>=s.outputStart&&frame<s.outputEnd);
-  return span ? {frame:span.start+(span.bridgeId?0:frame-span.outputStart),bridgeId:span.bridgeId} : {frame:durationFrames(state),bridgeId:null};
+export function timelineFrame(state, frame, duration = length) {
+  const spans=outputSpans(state, duration), span=spans.find(s=>frame>=s.outputStart&&frame<s.outputEnd);
+  return span ? {frame:span.start+(span.bridgeId?0:frame-span.outputStart),bridgeId:span.bridgeId} : {frame:durationFrames(state, duration),bridgeId:null};
 }
-export function predecessor(state, id, duration) {
+export function predecessor(state, id, duration = length) {
   const spans = placements(state, duration), at = spans.find(p => p.id === id);
   return at ? spans.find(p => p.id !== id && p.track === at.track && p.end === at.start)?.id ?? null : null;
 }

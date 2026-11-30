@@ -5,10 +5,10 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots } from './h3c_timeline_model.mjs?v=78f4b1ffde92';
-import * as tracks from './h3c_tracks.mjs?v=7ca9b2420dfa';
+import { soundtrackLine, soundtrackSlots, visibleFrames } from './h3c_timeline_model.mjs?v=8e575068e4f2';
+import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
 
-import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoSeconds } from './h3c_partial_video.mjs?v=1b3768127daa';
+import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';
 import {historyShortcut} from './h3c_history.mjs?v=51379ac92fc6';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
@@ -19,11 +19,11 @@ const CORE_HINT = 'For a moving preview, add KJNodes’ Model Preview Override b
 const OLDER_TAKE = 'Outdated take: this clip changed after it rendered. It still plays in the full video; regenerate the clip to update it.';
 const MOVING = 'Moving the take…';
 const FPS = 24;
-// The Timeline frame where box `index` starts (Track Mode aware).
+// The Timeline frame where box `index` starts (Track Mode and visibleFrames aware).
 const boxStart = (state, index) => {
   const box = state?.boxes?.[index];
   if (!box) return 0;
-  return tracks.startFrame(state, box.id);
+  return tracks.startFrame(state, box.id, (item, i) => visibleFrames(state, i));
 };
 const STORY_TABS = [['brief', 'Brief'], ['outline', 'Outline'], ['continuity', 'Continuity'], ['saved', 'Checkpoints']];
 const STYLE_ID = 'h3cx-style';
@@ -2239,7 +2239,8 @@ export class Studio {
       if (view === 'full' && src && !this.resumeAt && playing?.dataset.view === 'full' && playing.getAttribute('src') !== src) {
         this.resumeAt = {time: playing.currentTime, playing: !playing.paused};
       }
-      if (src) this.showVideo(src, {view, box: view === 'bridge' ? this.bridgeBox : box?.id ?? ''});
+      const stacked = view === 'take' && !layer && !!entry?.stack?.file;
+      if (src) this.showVideo(src, {view, box: view === 'bridge' ? this.bridgeBox : box?.id ?? '', stacked: stacked ? '1' : ''});
       else this.showMessage(view === 'full' ? (this.exportMessage.textContent
         || 'No video yet: render the first clip to watch the video so far.') : 'Not rendered yet');
       setText(this.badge, view === 'chosen' ? this.chosenLabel(chosen) : view === 'candidate' ? this.candidate.label
@@ -2292,17 +2293,23 @@ export class Studio {
     this.host?.editor.setPlayhead?.(null);
   }
 
-  // The Timeline frame `video` shows: through the full video's clock, or from the start of the take's clip; a bridge
-  // holds at the cut it plays across. Null for a candidate.
+  // The Timeline frame `video` shows: through the full video's clock, or from the start of the take's clip honoring
+  // visibleFrames and raw-take trim_in offset; a bridge holds at the cut it plays across. Null for a candidate.
   timelineFrameOf(video) {
     const editor = this.host?.editor;
     if (!editor) return null;
     const time = video.currentTime || 0, view = video.dataset.view;
-    if (view === 'full') return timelineFrame(editor.videoClock, time);
+    if (view === 'full') {
+      const clock = editor.videoClock ?? (editor.state?.boxes?.length ? videoClock(editor.state, (item, i) => visibleFrames(editor.state, i)) : null);
+      return timelineFrame(clock, time);
+    }
     const index = editor.state.boxes.findIndex((box) => box.id === video.dataset.box);
     if (index < 0 || !['take', 'chosen', 'bridge'].includes(view)) return null;
     const start = boxStart(editor.state, index);
-    return view === 'bridge' ? start : start + Math.min(time * FPS, editor.state.boxes[index].frames);
+    if (view === 'bridge') return start;
+    const box = editor.state.boxes[index];
+    const visible = visibleFrames(editor.state, index);
+    return takeTimelineFrame(start, visible, box.trim_in ?? 0, time, { trimmed: video.dataset.stacked === '1', fps: FPS });
   }
 
   syncPlayhead(video) {
@@ -2311,26 +2318,32 @@ export class Studio {
   }
 
   // The ruler moved the playhead to Timeline `frame`: the selected clip's take seeks there while the moment is inside
-  // that clip; otherwise the video so far (or the full video) plays from there, or from its end when it stops sooner.
+  // that clip's visible span; otherwise the video so far (or the full video) plays from there, or from its end.
   seekTimeline(frame) {
     const editor = this.host?.editor;
     if (!editor || !Number.isFinite(frame)) return;
     const shown = this.screen.querySelector('video:not(.h3cx-live)');
     if (shown && ['take', 'chosen'].includes(shown.dataset.view)) {
       const index = editor.state.boxes.findIndex((box) => box.id === shown.dataset.box);
-      const start = boxStart(editor.state, index);
-      if (index >= 0 && frame >= start && frame < start + editor.state.boxes[index].frames) {
-        shown.currentTime = (frame - start) / FPS;
-        return;
+      if (index >= 0) {
+        const start = boxStart(editor.state, index);
+        const box = editor.state.boxes[index];
+        const visible = visibleFrames(editor.state, index);
+        const at = takeVideoSeconds(start, visible, box.trim_in ?? 0, frame, { trimmed: shown.dataset.stacked === '1', fps: FPS });
+        if (at != null) {
+          shown.currentTime = at;
+          return;
+        }
       }
     }
     if (editor.fullLink.hidden) {
       editor.setPlayhead(frame);
       return;
     }
-    let seconds = videoSeconds(editor.videoClock, frame);
+    const clock = editor.videoClock ?? (editor.state?.boxes?.length ? videoClock(editor.state, (item, i) => visibleFrames(editor.state, i)) : null);
+    let seconds = videoSeconds(clock, frame);
     if (seconds == null) {
-      const last = editor.videoClock?.[editor.videoClock.length - 1];
+      const last = clock?.[clock.length - 1];
       seconds = last ? Math.max(0, last[0] + last[1] - 1) / FPS : 0;
     }
     if (shown?.dataset.view !== 'full') this.setView('full');
@@ -2367,8 +2380,9 @@ export class Studio {
     const resume = this.resumeAt;
     this.resumeAt = null;
     if (current?.matches('video:not(.h3cx-live)') && current.getAttribute('src') === src) {
-      if (current.dataset.view !== (shown.view ?? '') || current.dataset.box !== (shown.box ?? '')) {
-        Object.assign(current.dataset, {view: shown.view ?? '', box: shown.box ?? ''});
+      if (current.dataset.view !== (shown.view ?? '') || current.dataset.box !== (shown.box ?? '')
+        || (current.dataset.stacked ?? '') !== (shown.stacked ?? '')) {
+        Object.assign(current.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
         this.syncPlayhead(current);
       }
       return;
@@ -2377,7 +2391,7 @@ export class Studio {
     video.controls = true;
     video.preload = 'metadata';
     video.src = src;
-    Object.assign(video.dataset, {view: shown.view ?? '', box: shown.box ?? ''});
+    Object.assign(video.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
     if (resume) [video.currentTime, video.autoplay] = [resume.time, resume.playing];
     // The playhead follows the video: on each frame while it plays, and whenever it seeks.
     const sync = () => this.syncPlayhead(video);

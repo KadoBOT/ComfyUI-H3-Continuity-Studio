@@ -1,3 +1,4 @@
+import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
 // The video the Studio plays and downloads as the full video: the assembled full video; or, while a Timeline that
 // splits a video across clips still has clips to render, the partial video (rendered clips, the source for the rest);
 // or else the video so far (the clips rendered from the first one on, with the soundtrack), so timing can be checked
@@ -24,6 +25,32 @@ export const previewBadge = (preview) => `Video so far · ${clips(preview)} of $
 
 export const previewTitle = (preview) => `Play ${clips(preview)} of ${preview.total}, rendered so far, joined with the `
   + 'soundtrack: check timing before the rest render. It grows as more clips render.';
+
+// Build a [[videoStart, frames, timelineAt, moves]] clock directly from Timeline state using visibleFrames/visibleLength.
+export function videoClock(state, duration) {
+  if (!state?.boxes?.length) return [];
+  return tracks.outputSpans(state, duration).map((span) => [
+    span.outputStart,
+    span.outputEnd - span.outputStart,
+    span.start,
+    span.bridgeId ? 0 : 1,
+  ]);
+}
+
+// Map a clip take's video playback time to its Timeline frame, honoring visibleFrames and raw-take trim_in offset.
+export function takeTimelineFrame(startFrame, visibleCount, trimIn, seconds, { trimmed = false, fps = 24 } = {}) {
+  const offset = trimmed ? 0 : (Number.isInteger(trimIn) && trimIn > 0 ? trimIn : 0);
+  const local = Math.max(0, (Number(seconds) || 0) * fps - offset);
+  return startFrame + Math.min(local, Math.max(0, visibleCount));
+}
+
+// Map a Timeline frame inside a clip take back to the video's playback seconds, or null if outside [start, start + visible).
+export function takeVideoSeconds(startFrame, visibleCount, trimIn, frame, { trimmed = false, fps = 24 } = {}) {
+  const count = Math.max(0, visibleCount);
+  if (!Number.isFinite(frame) || frame < startFrame || frame >= startFrame + count) return null;
+  const offset = trimmed ? 0 : (Number.isInteger(trimIn) && trimIn > 0 ? trimIn : 0);
+  return (frame - startFrame + offset) / fps;
+}
 
 // The Timeline frame (24 fps) shown at `seconds` into a video whose `clock` is [[first video frame, frames, first
 // Timeline frame, 1 when the Timeline advances with it or 0 while a bridge inserts time]], or the same frame without
