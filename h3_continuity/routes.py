@@ -302,7 +302,7 @@ async def story_hosts(request):
     return web.json_response({"ok": True, "hosts": story_keys.hosts()})
 
 
-_STORY_SETTINGS_KEYS = ("base_url", "model", "pictures", "thinking", "preferred_backend")
+_STORY_SETTINGS_KEYS = ("base_url", "model", "pictures", "thinking", "preferred_backend", "chunk_media_mode")
 
 
 def _story_settings_payload(settings, snapshot=None, timeline_id=None):
@@ -319,6 +319,11 @@ def _story_settings_payload(settings, snapshot=None, timeline_id=None):
             has_key = False
     detected = story_backend.detect_text_generator(snapshot, timeline_id) if isinstance(snapshot, dict) else None
     active_backend = story_backend.resolve_backend(snapshot, timeline_id, settings)
+    chunk_media_route = story_backend.resolve_chunk_media_mode(
+        snapshot if active_backend == "comfy_node" else None,
+        timeline_id if active_backend == "comfy_node" else None,
+        requested_mode=settings.get("chunk_media_mode", "auto"),
+    )
     return {
         "ok": True,
         "settings": settings,
@@ -327,6 +332,7 @@ def _story_settings_payload(settings, snapshot=None, timeline_id=None):
         "hosts": saved_hosts,
         "text_generator": detected,
         "active_backend": active_backend,
+        "chunk_media_route": chunk_media_route,
     }
 
 

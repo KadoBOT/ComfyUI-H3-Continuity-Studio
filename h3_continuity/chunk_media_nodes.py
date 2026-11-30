@@ -1,0 +1,236 @@
+"""Internal media loader node supplying exact sub-clip frames and aligned audio to Generate Text."""
+
+import json
+import os
+from pathlib import PurePosixPath, PureWindowsPath
+
+import av
+import folder_paths
+import numpy as np
+import torch
+from comfy_api.latest import io
+from safetensors import safe_open
+
+from . import media, nodes as continuity, store, timing
+
+DEFAULT_AUDIO_SAMPLE_RATE = 32000
+
+
+def validate_relative_media_path(rel_path: str, *, label: str = "file") -> str:
+    """Validate that `rel_path` is a clean relative path without traversal, drive letters, or absolute roots."""
+    if not isinstance(rel_path, str):
+        raise ValueError(f"H3 Chunk Media Source: {label} must be a string.")
+    cleaned = rel_path.strip()
+    if not cleaned:
+        raise ValueError(f"H3 Chunk Media Source: {label} is required.")
+    if "\x00" in cleaned:
+        raise ValueError(f"H3 Chunk Media Source: {label} contains invalid null characters.")
+    if (
+        cleaned.startswith(("/", "\\"))
+        or os.path.isabs(cleaned)
+        or PurePosixPath(cleaned).is_absolute()
+        or PureWindowsPath(cleaned).is_absolute()
+        or bool(PureWindowsPath(cleaned).drive)
+    ):
+        raise ValueError(f"H3 Chunk Media Source: {label} must be a relative path inside the sequence folder.")
+    parts = cleaned.replace("\\", "/").split("/")
+    if any(part in ("", ".", "..") or ":" in part for part in parts):
+        raise ValueError(f"H3 Chunk Media Source: {label} contains invalid path traversal segments.")
+    return "/".join(parts)
+
+
+def resolve_sequence_media_path(sequence: str, rel_path: str, *, label: str = "file") -> str:
+    """Resolve `rel_path` strictly inside the validated sequence folder and require an existing file."""
+    seq_name = store.validate_name(str(sequence or ""))
+    seq_root = os.path.realpath(continuity.sequences_root())
+    seq_folder = os.path.realpath(store.sequence_dir(seq_root, seq_name))
+    if not folder_paths.is_within_directory(seq_root, seq_folder):
+        raise ValueError("H3 Chunk Media Source: sequence folder escapes sequences root.")
+    clean_rel = validate_relative_media_path(rel_path, label=label)
+    candidate = os.path.realpath(os.path.join(seq_folder, *clean_rel.split("/")))
+    if not folder_paths.is_within_directory(seq_folder, candidate):
+        raise ValueError(f"H3 Chunk Media Source: {label} escapes the sequence folder.")
+    if not os.path.isfile(candidate):
+        raise ValueError(f"H3 Chunk Media Source: {label} not found: {clean_rel}")
+    return candidate
+
+
+def _safetensors_audio_meta(seq_folder: str, audio_path: str, stem: str) -> tuple[int, int]:
+    """Read (sample_rate, context_frames) from safetensors `h3c` metadata, falling back to manifest.json and defaults."""
+    sample_rate = None
+    context_frames = None
+    try:
+        with safe_open(audio_path, framework="pt") as handle:
+            meta = handle.metadata() or {}
+            if "h3c" in meta:
+                entry = json.loads(meta["h3c"])
+                if isinstance(entry, dict):
+                    raw_sr = entry.get("audio_sample_rate")
+                    if isinstance(raw_sr, (int, float)) and not isinstance(raw_sr, bool) and int(raw_sr) > 0:
+                        sample_rate = int(raw_sr)
+                    raw_ctx = entry.get("context_frames")
+                    if isinstance(raw_ctx, int) and not isinstance(raw_ctx, bool) and raw_ctx >= 0:
+                        context_frames = raw_ctx
+    except (OSError, ValueError, TypeError):
+        pass
+
+    if sample_rate is None or context_frames is None:
+        try:
+            manifest = store.load_manifest(seq_folder)
+            for bucket in ("segments", "patches", "layers", "bridges"):
+                for entry in manifest.get(bucket) or ():
+                    if isinstance(entry, dict) and entry.get("stem") == stem:
+                        if sample_rate is None:
+                            raw_sr = entry.get("audio_sample_rate")
+                            if isinstance(raw_sr, (int, float)) and not isinstance(raw_sr, bool) and int(raw_sr) > 0:
+                                sample_rate = int(raw_sr)
+                        if context_frames is None:
+                            raw_ctx = entry.get("context_frames")
+                            if isinstance(raw_ctx, int) and not isinstance(raw_ctx, bool) and raw_ctx >= 0:
+                                context_frames = raw_ctx
+                        break
+        except (OSError, ValueError, TypeError):
+            pass
+
+    return (
+        sample_rate if sample_rate is not None else DEFAULT_AUDIO_SAMPLE_RATE,
+        context_frames if context_frames is not None else 0,
+    )
+
+
+def _decode_container_audio(audio_path: str) -> tuple[torch.Tensor | None, int]:
+    """Decode an audio/video container's first audio stream into float32 [C, L] using pure PyAV."""
+    try:
+        with av.open(audio_path) as container:
+            if not container.streams.audio:
+                return None, DEFAULT_AUDIO_SAMPLE_RATE
+            stream = container.streams.audio[0]
+            rate = int(stream.rate or DEFAULT_AUDIO_SAMPLE_RATE)
+            resampler = av.AudioResampler(format="fltp", rate=rate)
+            chunks = []
+            for frame in container.decode(stream):
+                for out_frame in resampler.resample(frame):
+                    arr = out_frame.to_ndarray()
+                    if arr.ndim == 1:
+                        arr = arr[np.newaxis, :]
+                    chunks.append(arr.astype(np.float32, copy=False))
+            for out_frame in resampler.resample(None):
+                arr = out_frame.to_ndarray()
+                if arr.ndim == 1:
+                    arr = arr[np.newaxis, :]
+                chunks.append(arr.astype(np.float32, copy=False))
+            if not chunks:
+                return None, rate
+            merged = np.concatenate(chunks, axis=1)
+            return torch.from_numpy(np.ascontiguousarray(merged)).float(), rate
+    except (OSError, ValueError, av.error.FFmpegError):
+        return None, DEFAULT_AUDIO_SAMPLE_RATE
+
+
+def _normalize_waveform_2d(wave: torch.Tensor) -> torch.Tensor:
+    wave = wave.detach().float().cpu()
+    if wave.ndim == 1:
+        return wave.unsqueeze(0)
+    if wave.ndim == 3:
+        return wave[0]
+    if wave.ndim == 2:
+        return wave
+    raise ValueError(f"H3 Chunk Media Source: unsupported waveform shape {tuple(wave.shape)}")
+
+
+class H3C_ChunkMediaSource(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3C_ChunkMediaSource",
+            display_name="H3 Chunk Media Source",
+            category=continuity.CATEGORY,
+            inputs=[
+                io.String.Input("sequence", default=""),
+                io.String.Input("video_file", default=""),
+                io.Int.Input("start_frame", default=0, min=0),
+                io.Int.Input("end_frame", default=24, min=1),
+                io.String.Input("audio_file", default="", optional=True),
+                io.Int.Input("fps", default=timing.FPS, min=1, max=240, optional=True),
+                io.Float.Input("max_audio_seconds", default=0.0, min=0.0, optional=True),
+            ],
+            outputs=[
+                io.Image.Output(display_name="images"),
+                io.Audio.Output(display_name="audio"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        sequence,
+        video_file,
+        start_frame,
+        end_frame,
+        audio_file="",
+        fps=timing.FPS,
+        max_audio_seconds=0.0,
+    ) -> io.NodeOutput:
+        if isinstance(start_frame, bool) or isinstance(end_frame, bool) or isinstance(fps, bool):
+            raise ValueError("H3 Chunk Media Source: start_frame, end_frame, and fps must be integers.")
+        start = int(start_frame)
+        end = int(end_frame)
+        rate = int(fps or timing.FPS)
+        if start < 0 or end <= start:
+            raise ValueError(f"H3 Chunk Media Source: invalid frame range [{start}, {end}).")
+        if rate <= 0:
+            raise ValueError(f"H3 Chunk Media Source: invalid fps {rate}.")
+        max_sec = float(max_audio_seconds or 0.0)
+        if max_sec < 0.0:
+            raise ValueError(f"H3 Chunk Media Source: max_audio_seconds must be >= 0 (got {max_sec}).")
+
+        seq_name = store.validate_name(str(sequence or ""))
+        seq_folder = os.path.realpath(store.sequence_dir(continuity.sequences_root(), seq_name))
+        video_path = resolve_sequence_media_path(seq_name, video_file, label="video_file")
+
+        if rate == timing.FPS:
+            indices = list(range(start, end))
+        else:
+            indices = [round(frame_idx * rate / timing.FPS) for frame_idx in range(start, end)]
+        found = media.read_frames(video_path, indices)
+        stacked = np.stack([found[i] for i in indices], axis=0)
+        images_tensor = torch.from_numpy(stacked.astype(np.float32) / 255.0).clamp(0.0, 1.0).contiguous()
+
+        wave = None
+        sample_rate = DEFAULT_AUDIO_SAMPLE_RATE
+        context_frames = 0
+        cleaned_audio = str(audio_file or "").strip()
+        if cleaned_audio:
+            audio_path = resolve_sequence_media_path(seq_name, cleaned_audio, label="audio_file")
+            if audio_path.lower().endswith(".safetensors"):
+                audio_folder = os.path.dirname(audio_path)
+                stem = os.path.splitext(os.path.basename(audio_path))[0]
+                wave = store.load_waveform(audio_folder, {"stem": stem})
+                sample_rate, context_frames = _safetensors_audio_meta(seq_folder, audio_path, stem)
+            else:
+                wave, sample_rate = _decode_container_audio(audio_path)
+                context_frames = 0
+
+        if wave is not None:
+            wave_2d = _normalize_waveform_2d(wave)
+            s0 = timing.sample_at_frame(context_frames + start, sample_rate)
+            s1 = timing.sample_at_frame(context_frames + end, sample_rate)
+            target_len = max(1, s1 - s0)
+            if max_sec > 0.0:
+                target_len = min(target_len, max(1, int(round(max_sec * sample_rate))))
+                s1 = s0 + target_len
+            if s0 < wave_2d.shape[1]:
+                piece = wave_2d[:, s0:s1]
+            else:
+                piece = wave_2d.new_zeros((wave_2d.shape[0], 0))
+            if piece.shape[1] < target_len:
+                piece = torch.nn.functional.pad(piece, (0, target_len - piece.shape[1]))
+            waveform_3d = piece.unsqueeze(0).contiguous()
+        else:
+            sample_rate = DEFAULT_AUDIO_SAMPLE_RATE
+            target_len = max(1, timing.sample_at_frame(end, sample_rate) - timing.sample_at_frame(start, sample_rate))
+            if max_sec > 0.0:
+                target_len = min(target_len, max(1, int(round(max_sec * sample_rate))))
+            waveform_3d = torch.zeros((1, 2, target_len), dtype=torch.float32)
+
+        return io.NodeOutput(images_tensor, {"waveform": waveform_3d, "sample_rate": int(sample_rate)})

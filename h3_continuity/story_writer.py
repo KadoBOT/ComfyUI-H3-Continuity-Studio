@@ -684,13 +684,13 @@ async def _call_backend(
     response_format=None,
     min_max_length: int | None = None,
     seed_offset: int = 0,
+    chunk_media=None,
+    chunk_media_mode=None,
+    media_route_out=None,
 ) -> str:
     custom_fn = _ctx_get(ctx, "generate_text")
     fn = custom_fn if callable(custom_fn) else story_backend.generate_text
-    return await fn(
-        system,
-        user,
-        images,
+    kwargs = dict(
         snapshot=_ctx_get(ctx, "snapshot"),
         timeline_id=_ctx_get(ctx, "timeline_id"),
         settings=_ctx_get(ctx, "settings"),
@@ -700,6 +700,13 @@ async def _call_backend(
         min_max_length=min_max_length,
         seed_offset=seed_offset,
     )
+    if chunk_media is not None:
+        kwargs["chunk_media"] = chunk_media
+    if chunk_media_mode is not None:
+        kwargs["chunk_media_mode"] = chunk_media_mode
+    if media_route_out is not None:
+        kwargs["media_route_out"] = media_route_out
+    return await fn(system, user, images, **kwargs)
 
 
 def _format_cast_block(timeline_dict: dict, box_index: int | None = None) -> str:

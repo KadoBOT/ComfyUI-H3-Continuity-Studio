@@ -13,13 +13,14 @@ from .windows import H3C_ContextWindows, H3C_JoinChain
 from .disk_cache import H3C_DiskCache
 from .protection import H3C_ContinuityProtection
 from .scene_map import H3C_SceneMap
+from .chunk_media_nodes import H3C_ChunkMediaSource
 
 
 class H3ContinuityExtension(ComfyExtension):
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
         return [H3C_Sequence, H3C_Continue, H3C_ContinuationModel, H3C_SigmasTail, H3C_SaveSegment, H3C_Timeline, H3C_Story, H3C_StoryTurn, H3C_StillRecipe, H3C_StillConditioning, H3C_StillImageSource, H3C_PH3ImageStill, H3C_TimelineImage,
                 H3C_ContextWindows, H3C_JoinChain, H3C_PH3StillSize, H3C_DiskCache, H3C_MiniMaxH3ImageStill,
-                H3C_MiniMaxPromptCaption, H3C_ContinuityProtection, H3C_SceneMap]
+                H3C_MiniMaxPromptCaption, H3C_ContinuityProtection, H3C_SceneMap, H3C_ChunkMediaSource]
 
 
 async def comfy_entrypoint() -> H3ContinuityExtension:

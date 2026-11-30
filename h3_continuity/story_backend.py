@@ -1,22 +1,36 @@
 """Unified dual AI backend: wired ComfyUI text_generator node + single OpenAI-compatible HTTP endpoint."""
 
 import asyncio
+import base64
 import copy
 import hashlib
+import io as stdlib_io
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import Literal
 
 import folder_paths
+from PIL import Image
 
-from . import llm, project_store, story_inputs, story_keys, story_vram, studio_pictures
+from . import chunk_media_nodes, llm, media, project_store, store, story_inputs, story_keys, story_vram, studio_pictures, timing
 
 AI_SETTINGS_FILE = "_ai_settings.json"
 DEFAULT_MAX_LENGTH = 512
 MAX_TEXTGEN_IMAGES = 50
 ALLOWED_BACKENDS = ("auto", "comfy_node", "http")
+ALLOWED_CHUNK_MEDIA_MODES = ("auto", "video_audio", "video", "keyframes")
+GEMMA4_MAX_AUDIO_SECONDS = 30.0
+DEFAULT_CHUNK_KEYFRAMES = 6
+MAX_CHUNK_KEYFRAMES = 8
+CLIP_LOADER_INPUT_KEYS = ("clip_name", "clip_name1", "clip_name2", "clip_name3", "clip_name4")
+_CLIP_LINK_KEYS = ("clip", "clip1", "clip2", "clip_a", "clip_b")
+_QWEN3_VL_RE = re.compile(r"qwen[-_]?3[-_]?vl", re.IGNORECASE)
+_QWEN35_RE = re.compile(r"qwen[-_]?3(?:\.[58](?![0-9])|[58](?![0-9b]))", re.IGNORECASE)
+_GEMMA4_RE = re.compile(r"gemma[-_]?4(?![0-9])", re.IGNORECASE)
+_GEMMA4_31B_RE = re.compile(r"(?:^|[^0-9])31b(?:$|[^a-z0-9])", re.IGNORECASE)
 SYSTEM_PROMPT_CLASSES = frozenset({
     "TextGenerateV2",
     "TextGenerate",
@@ -42,6 +56,7 @@ def _default_settings() -> dict:
         "pictures": True,
         "thinking": "off",
         "preferred_backend": "auto",
+        "chunk_media_mode": "auto",
     }
 
 
@@ -103,12 +118,22 @@ def _normalize_settings(data: dict, base: dict | None = None) -> dict:
         else:
             raise ValueError(f"AI preferred_backend must be one of {', '.join(ALLOWED_BACKENDS)}.")
 
+    if "chunk_media_mode" in data:
+        raw_cmm = data["chunk_media_mode"]
+        if raw_cmm is None or raw_cmm == "":
+            merged["chunk_media_mode"] = "auto"
+        elif isinstance(raw_cmm, str) and raw_cmm.strip().lower() in ALLOWED_CHUNK_MEDIA_MODES:
+            merged["chunk_media_mode"] = raw_cmm.strip().lower()
+        else:
+            raise ValueError(f"AI chunk_media_mode must be one of {', '.join(ALLOWED_CHUNK_MEDIA_MODES)}.")
+
     return {
         "base_url": merged["base_url"],
         "model": merged["model"],
         "pictures": bool(merged["pictures"]),
         "thinking": merged["thinking"],
         "preferred_backend": merged["preferred_backend"],
+        "chunk_media_mode": merged["chunk_media_mode"],
     }
 
 
@@ -249,6 +274,306 @@ def resolve_backend(snapshot, timeline_id, settings) -> Literal["comfy_node", "h
             return "http"
         return "comfy_node"
     return "http"
+
+
+def _classify_clip_name(clip_name: str) -> tuple[str, str]:
+    """Classify a normalized CLIP filename into `(family, auto_mode)`.
+
+    Review Focus #4: Qwen3-VL, Gemma 4 31B, and unknown CLIPs MUST route to `"keyframes"` in `"auto"`
+    so ComfyUI never silently drops `videos`/`audios` inputs.
+    """
+    raw = str(clip_name or "").strip()
+    if not raw:
+        return "unknown", "keyframes"
+    base = raw.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if _QWEN3_VL_RE.search(base):
+        return "qwen3vl", "keyframes"
+    if _QWEN35_RE.search(base):
+        return "qwen35", "video"
+    if _GEMMA4_RE.search(base):
+        if _GEMMA4_31B_RE.search(base):
+            return "gemma4_31b", "keyframes"
+        return "gemma4", "video_audio"
+    return "unknown", "keyframes"
+
+
+def _resolve_linked_string(snapshot: dict, link, *, _depth: int = 0) -> str:
+    if _depth > 8 or not isinstance(snapshot, dict) or not _is_link(link):
+        return ""
+    node = snapshot.get(str(link[0]))
+    if not isinstance(node, dict):
+        return ""
+    inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+    for key in ("value", "string", "text"):
+        val = inputs.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        if _is_link(val):
+            resolved = _resolve_linked_string(snapshot, val, _depth=_depth + 1)
+            if resolved:
+                return resolved
+    return ""
+
+
+def _collect_upstream_clip_names(snapshot: dict | None, node_id: str | int | None) -> list[str]:
+    """Walk upstream `clip` links from `node_id` to find CLIPLoader/DualCLIPLoader `clip_name*` values."""
+    if not isinstance(snapshot, dict) or node_id is None:
+        return []
+    start_id = str(node_id)
+    start_node = snapshot.get(start_id)
+    if not isinstance(start_node, dict):
+        return []
+    start_inputs = start_node.get("inputs") if isinstance(start_node.get("inputs"), dict) else {}
+
+    if any(k in start_inputs for k in CLIP_LOADER_INPUT_KEYS):
+        queue = [start_id]
+    elif _is_link(start_inputs.get("clip")):
+        queue = [str(start_inputs["clip"][0])]
+    else:
+        return []
+
+    visited = set()
+    names = []
+    while queue:
+        nid = queue.pop(0)
+        if nid in visited:
+            continue
+        visited.add(nid)
+        node = snapshot.get(nid)
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+        found_here = False
+        for key in CLIP_LOADER_INPUT_KEYS:
+            if key not in inputs:
+                continue
+            val = inputs[key]
+            if isinstance(val, str) and val.strip():
+                names.append(val.strip())
+                found_here = True
+            elif _is_link(val):
+                resolved = _resolve_linked_string(snapshot, val)
+                if resolved:
+                    names.append(resolved)
+                    found_here = True
+        if found_here:
+            continue
+        clip_links = [str(inputs[k][0]) for k in _CLIP_LINK_KEYS if _is_link(inputs.get(k))]
+        if clip_links:
+            queue.extend(clip_links)
+        else:
+            for val in inputs.values():
+                if _is_link(val):
+                    queue.append(str(val[0]))
+    return names
+
+
+def detect_clip_family(snapshot: dict | None, node_id: str | int | None) -> dict:
+    """Detect upstream generative CLIP family for `node_id` and its safe Auto chunk-media route."""
+    names = _collect_upstream_clip_names(snapshot, node_id)
+    if not names:
+        return {"family": "unknown", "clip_name": "", "auto_mode": "keyframes"}
+    for name in names:
+        family, auto_mode = _classify_clip_name(name)
+        if family != "unknown":
+            return {"family": family, "clip_name": name, "auto_mode": auto_mode}
+    return {"family": "unknown", "clip_name": names[0], "auto_mode": "keyframes"}
+
+
+def _normalize_chunk_media_mode(requested_mode) -> str:
+    if requested_mode is None or requested_mode == "":
+        return "auto"
+    if not isinstance(requested_mode, str):
+        raise ValueError(f"chunk_media_mode must be one of {', '.join(ALLOWED_CHUNK_MEDIA_MODES)}.")
+    cleaned = requested_mode.strip().lower()
+    if cleaned not in ALLOWED_CHUNK_MEDIA_MODES:
+        raise ValueError(f"chunk_media_mode must be one of {', '.join(ALLOWED_CHUNK_MEDIA_MODES)}.")
+    return cleaned
+
+
+def resolve_chunk_media_mode(
+    snapshot: dict | None,
+    timeline_id: str | None,
+    requested_mode: str | None = "auto",
+) -> dict:
+    """Resolve effective chunk media routing (`video`, `video_audio`, or `keyframes`) with human-readable reason."""
+    req = _normalize_chunk_media_mode(requested_mode)
+    info = detect_text_generator(snapshot, timeline_id) if isinstance(snapshot, dict) else None
+    if info is None:
+        reason = (
+            "HTTP vision backend · sending keyframes"
+            if req == "auto"
+            else f"HTTP vision backend · sending keyframes (requested {req})"
+        )
+        return {"mode": "keyframes", "reason": reason, "clip_name": ""}
+
+    class_type = info["class_type"]
+    clip_info = detect_clip_family(snapshot, info["node_id"])
+    clip_name = clip_info["clip_name"]
+    family = clip_info["family"]
+
+    if req != "auto":
+        detail = f" ({clip_name})" if clip_name else ""
+        return {
+            "mode": req,
+            "reason": f"Manual override · {req}{detail}",
+            "clip_name": clip_name,
+        }
+
+    if class_type not in TEXTGEN_AUTOGROW_IMAGE_CLASSES and class_type not in TEXTGEN_SINGLE_IMAGE_CLASSES:
+        return {
+            "mode": "keyframes",
+            "reason": f"{class_type} node detected · sending keyframes",
+            "clip_name": clip_name,
+        }
+
+    if family == "qwen35":
+        return {
+            "mode": "video",
+            "reason": "Qwen 3.5/3.8 detected · sending chunk video (2fps)",
+            "clip_name": clip_name,
+        }
+    if family == "gemma4":
+        return {
+            "mode": "video_audio",
+            "reason": "Gemma 4 detected · sending chunk video + audio (30s cap)",
+            "clip_name": clip_name,
+        }
+    if family == "gemma4_31b":
+        return {
+            "mode": "keyframes",
+            "reason": "Gemma 4 31B detected · sending keyframes",
+            "clip_name": clip_name,
+        }
+    if family == "qwen3vl":
+        return {
+            "mode": "keyframes",
+            "reason": "Qwen3-VL detected · sending keyframes",
+            "clip_name": clip_name,
+        }
+    return {
+        "mode": "keyframes",
+        "reason": "Unknown CLIP detected · sending keyframes",
+        "clip_name": clip_name,
+    }
+
+
+def _parse_chunk_media(chunk_media: dict) -> dict:
+    if not isinstance(chunk_media, dict):
+        raise ValueError("chunk_media must be a JSON object.")
+    sequence = store.validate_name(str(chunk_media.get("sequence") or ""))
+    video_file = chunk_media_nodes.validate_relative_media_path(
+        str(chunk_media.get("video_file") or ""),
+        label="video_file",
+    )
+    raw_audio = str(chunk_media.get("audio_file") or "").strip()
+    audio_file = (
+        chunk_media_nodes.validate_relative_media_path(raw_audio, label="audio_file")
+        if raw_audio
+        else ""
+    )
+    raw_start = chunk_media.get("start_frame", chunk_media.get("in_frame"))
+    raw_end = chunk_media.get("end_frame", chunk_media.get("out_frame"))
+    raw_fps = chunk_media.get("fps", timing.FPS)
+    if (
+        raw_start is None
+        or raw_end is None
+        or isinstance(raw_start, bool)
+        or isinstance(raw_end, bool)
+        or isinstance(raw_fps, bool)
+    ):
+        raise ValueError("chunk_media requires integer start_frame and end_frame.")
+    start_frame = int(raw_start)
+    end_frame = int(raw_end)
+    fps = int(raw_fps or timing.FPS)
+    if start_frame < 0 or end_frame <= start_frame:
+        raise ValueError(f"chunk_media has invalid frame range [{start_frame}, {end_frame}).")
+    if fps <= 0:
+        raise ValueError(f"chunk_media has invalid fps {fps}.")
+    raw_count = chunk_media.get("keyframe_count", DEFAULT_CHUNK_KEYFRAMES)
+    if isinstance(raw_count, bool):
+        raw_count = DEFAULT_CHUNK_KEYFRAMES
+    keyframe_count = max(2, min(MAX_CHUNK_KEYFRAMES, int(raw_count or DEFAULT_CHUNK_KEYFRAMES)))
+    return {
+        "sequence": sequence,
+        "video_file": video_file,
+        "audio_file": audio_file,
+        "start_frame": start_frame,
+        "end_frame": end_frame,
+        "fps": fps,
+        "keyframe_count": keyframe_count,
+    }
+
+
+def _keyframe_indices(start_frame: int, end_frame: int, count: int = DEFAULT_CHUNK_KEYFRAMES) -> list[int]:
+    """Evenly spaced frame indices in `[start_frame, end_frame)`, always including `start_frame` and `end_frame - 1`."""
+    span = end_frame - start_frame
+    if span <= 1:
+        return [start_frame]
+    k = min(span, max(2, int(count or DEFAULT_CHUNK_KEYFRAMES)))
+    raw = [start_frame + round(i * (span - 1) / (k - 1)) for i in range(k)]
+    return list(dict.fromkeys(raw))
+
+
+def sample_chunk_keyframes(chunk_media: dict, *, as_data_urls: bool = False) -> list[dict]:
+    """Extract evenly spaced PNG keyframes (always including `start_frame` and `end_frame - 1`) via pure PyAV."""
+    spec = _parse_chunk_media(chunk_media)
+    video_path = chunk_media_nodes.resolve_sequence_media_path(
+        spec["sequence"], spec["video_file"], label="video_file"
+    )
+    frame_indices = _keyframe_indices(spec["start_frame"], spec["end_frame"], spec["keyframe_count"])
+    fps = spec["fps"]
+    video_indices = (
+        frame_indices
+        if fps == timing.FPS
+        else [round(f * fps / timing.FPS) for f in frame_indices]
+    )
+    decoded = media.read_frames(video_path, video_indices)
+
+    items = []
+    if as_data_urls:
+        for timeline_idx, video_idx in zip(frame_indices, video_indices):
+            img = Image.fromarray(decoded[video_idx], mode="RGB")
+            img.thumbnail((llm.PICTURE_SIDE, llm.PICTURE_SIDE))
+            buf = stdlib_io.BytesIO()
+            img.save(buf, format="PNG")
+            encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+            items.append({
+                "label": f"Chunk frame {timeline_idx} ({timeline_idx / timing.FPS:.2f}s)",
+                "url": f"data:image/png;base64,{encoded}",
+                "frame": timeline_idx,
+            })
+        return items
+
+    temp_root = os.path.realpath(folder_paths.get_temp_directory())
+    cache_dir = os.path.join(temp_root, "h3c_chunk_keyframes")
+    os.makedirs(cache_dir, exist_ok=True)
+    for timeline_idx, video_idx in zip(frame_indices, video_indices):
+        img = Image.fromarray(decoded[video_idx], mode="RGB")
+        buf = stdlib_io.BytesIO()
+        img.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        digest = hashlib.sha256(png_bytes).hexdigest()
+        filename = f"kf_{digest[:24]}_f{timeline_idx}.png"
+        dest = os.path.join(cache_dir, filename)
+        if not os.path.isfile(dest):
+            tmp_path = f"{dest}.{secrets.token_hex(4)}.tmp"
+            try:
+                with open(tmp_path, "wb") as handle:
+                    handle.write(png_bytes)
+                os.replace(tmp_path, dest)
+            except BaseException:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+                raise
+        items.append({
+            "file": {"filename": filename, "subfolder": "h3c_chunk_keyframes", "type": "temp"},
+            "path": dest,
+            "sha256": digest,
+            "label": f"Chunk frame {timeline_idx} ({timeline_idx / timing.FPS:.2f}s)",
+            "frame": timeline_idx,
+        })
+    return items
 
 
 def _file_descriptor_for_path(path_str: str) -> dict | None:
@@ -398,8 +723,11 @@ def build_comfy_prompt(
     *,
     min_max_length: int | None = None,
     seed_offset: int = 0,
+    chunk_media: dict | None = None,
+    chunk_media_mode: str | None = "auto",
+    media_route_out: dict | None = None,
 ) -> tuple[dict, str, int]:
-    """Clone the wired text_generator ancestry without mutating `snapshot`, inject prompts/images/guards, and attach PreviewAny."""
+    """Clone the wired text_generator ancestry without mutating `snapshot`, inject prompts/images/chunk media, and attach PreviewAny."""
     info = detect_text_generator(snapshot, timeline_id)
     if info is None:
         raise ValueError("No text_generator node is wired to H3C_Timeline.")
@@ -444,12 +772,70 @@ def build_comfy_prompt(
 
     _bump_seed(inputs, seed_offset)
 
+    # Clear any stale canvas video/audio links on TextGenerateV2 / TextGenerate before routing chunk media.
+    if class_type in TEXTGEN_AUTOGROW_IMAGE_CLASSES:
+        for existing_key in [k for k in list(inputs) if k.startswith(("videos.video", "audios.audio"))]:
+            inputs.pop(existing_key, None)
+    elif class_type in TEXTGEN_SINGLE_IMAGE_CLASSES:
+        inputs.pop("video", None)
+        inputs.pop("audio", None)
+
+    resolved_route = resolve_chunk_media_mode(snapshot, timeline_id, requested_mode=chunk_media_mode)
+    effective_images = list(images or ())
+
+    if chunk_media is not None:
+        chunk_spec = _parse_chunk_media(chunk_media)
+        route_mode = resolved_route["mode"]
+        supports_video_audio = (
+            class_type in TEXTGEN_AUTOGROW_IMAGE_CLASSES or class_type in TEXTGEN_SINGLE_IMAGE_CLASSES
+        )
+        if route_mode in ("video", "video_audio") and supports_video_audio:
+            media_id = _allocate_node_id(prompt, "h3c_chunk_media")
+            node_inputs = {
+                "sequence": chunk_spec["sequence"],
+                "video_file": chunk_spec["video_file"],
+                "start_frame": chunk_spec["start_frame"],
+                "end_frame": chunk_spec["end_frame"],
+                "audio_file": chunk_spec["audio_file"] if route_mode == "video_audio" else "",
+                "fps": chunk_spec["fps"],
+            }
+            if route_mode == "video_audio":
+                node_inputs["max_audio_seconds"] = GEMMA4_MAX_AUDIO_SECONDS
+                duration_s = (chunk_spec["end_frame"] - chunk_spec["start_frame"]) / float(timing.FPS)
+                if duration_s > GEMMA4_MAX_AUDIO_SECONDS and "30s" not in resolved_route["reason"]:
+                    resolved_route["reason"] = f"{resolved_route['reason']} (audio clamped to 30s)"
+            prompt[media_id] = {
+                "class_type": "H3C_ChunkMediaSource",
+                "inputs": node_inputs,
+            }
+            if class_type in TEXTGEN_AUTOGROW_IMAGE_CLASSES:
+                inputs["videos.video1"] = [media_id, 0]
+                if route_mode == "video_audio":
+                    inputs["audios.audio1"] = [media_id, 1]
+            else:
+                inputs["video"] = [media_id, 0]
+                if route_mode == "video_audio":
+                    inputs["audio"] = [media_id, 1]
+        elif route_mode == "keyframes" and info["supports_images"]:
+            keyframes = sample_chunk_keyframes(chunk_spec, as_data_urls=False)
+            effective_images.extend(keyframes)
+            if "sending keyframes" in resolved_route["reason"]:
+                resolved_route["reason"] = resolved_route["reason"].replace(
+                    "sending keyframes",
+                    f"sending {len(keyframes)} keyframes",
+                    1,
+                )
+
+    if isinstance(media_route_out, dict):
+        media_route_out.clear()
+        media_route_out.update(resolved_route)
+
     if info["supports_images"]:
         if class_type in TEXTGEN_AUTOGROW_IMAGE_CLASSES:
             for existing_key in [k for k in list(inputs) if k.startswith("images.image")]:
                 inputs.pop(existing_key, None)
             slot = 1
-            for item in images or ():
+            for item in effective_images:
                 if slot > MAX_TEXTGEN_IMAGES:
                     break
                 if isinstance(item, dict) and _is_link(item.get("output")):
@@ -472,7 +858,7 @@ def build_comfy_prompt(
                 slot += 1
         elif class_type in TEXTGEN_SINGLE_IMAGE_CLASSES:
             inputs.pop("image", None)
-            for item in images or ():
+            for item in effective_images:
                 if isinstance(item, dict) and _is_link(item.get("output")):
                     ref_id, ref_slot = str(item["output"][0]), int(item["output"][1])
                     if ref_id in snapshot:
@@ -642,11 +1028,19 @@ async def generate_text(
     min_max_length: int | None = None,
     seed_offset: int = 0,
     require_vision: bool = False,
+    chunk_media: dict | None = None,
+    chunk_media_mode: str | None = None,
+    media_route_out: dict | None = None,
 ) -> str:
     """Generate text via the wired ComfyUI text_generator node or the Studio OpenAI-compatible HTTP endpoint."""
     base_settings = load_ai_settings()
     effective_settings = _normalize_settings(settings, base=base_settings) if isinstance(settings, dict) else base_settings
     backend = resolve_backend(snapshot, timeline_id, effective_settings)
+    effective_chunk_mode = (
+        _normalize_chunk_media_mode(chunk_media_mode)
+        if chunk_media_mode is not None and str(chunk_media_mode).strip() != ""
+        else effective_settings.get("chunk_media_mode", "auto")
+    )
 
     if backend == "comfy_node":
         if require_vision:
@@ -655,15 +1049,42 @@ async def generate_text(
                 ctype = info.get("class_type") if isinstance(info, dict) else "unknown"
                 raise ValueError(f"Wired text_generator node ({ctype}) does not support image inputs.")
         comfy_images = images if effective_settings.get("pictures", True) else ()
-        built_prompt, node_id, output_slot = build_comfy_prompt(
-            snapshot,
-            timeline_id,
-            system,
-            user,
-            comfy_images,
-            min_max_length=min_max_length,
-            seed_offset=seed_offset,
-        )
+        resolved_route = {}
+        if chunk_media is not None:
+            built_prompt, node_id, output_slot = await asyncio.to_thread(
+                build_comfy_prompt,
+                snapshot,
+                timeline_id,
+                system,
+                user,
+                comfy_images,
+                min_max_length=min_max_length,
+                seed_offset=seed_offset,
+                chunk_media=chunk_media,
+                chunk_media_mode=effective_chunk_mode,
+                media_route_out=resolved_route,
+            )
+        else:
+            built_prompt, node_id, output_slot = build_comfy_prompt(
+                snapshot,
+                timeline_id,
+                system,
+                user,
+                comfy_images,
+                min_max_length=min_max_length,
+                seed_offset=seed_offset,
+                chunk_media=None,
+                chunk_media_mode=effective_chunk_mode,
+                media_route_out=resolved_route,
+            )
+        if isinstance(media_route_out, dict):
+            media_route_out.clear()
+            media_route_out.update(resolved_route)
+        if job is not None:
+            try:
+                setattr(job, "media_route", dict(resolved_route))
+            except AttributeError:
+                pass
         comfy_client = comfy or story_vram.Comfy()
         report = getattr(job, "report", None)
         texts = await story_inputs.resolve(
@@ -675,11 +1096,33 @@ async def generate_text(
         )
         return texts["text_generator"]
 
+    http_images = list(images or ())
+    http_settings = effective_settings
+    resolved_route = {
+        "mode": "keyframes",
+        "reason": "HTTP vision backend · sending keyframes",
+        "clip_name": "",
+    }
+    if chunk_media is not None:
+        keyframe_items = await asyncio.to_thread(sample_chunk_keyframes, chunk_media, as_data_urls=True)
+        http_images.extend(keyframe_items)
+        resolved_route["reason"] = f"HTTP vision backend · sending {len(keyframe_items)} keyframes"
+        if not http_settings.get("pictures", True):
+            http_settings = {**http_settings, "pictures": True}
+    if isinstance(media_route_out, dict):
+        media_route_out.clear()
+        media_route_out.update(resolved_route)
+    if job is not None:
+        try:
+            setattr(job, "media_route", dict(resolved_route))
+        except AttributeError:
+            pass
+
     return await _generate_via_http(
         system,
         user,
-        images,
-        effective_settings=effective_settings,
+        http_images,
+        effective_settings=http_settings,
         comfy=comfy,
         job=job,
         response_format=response_format,
