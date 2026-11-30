@@ -2,6 +2,24 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.0-rc.1] - 2026-11-30
+
+> Pre-release candidate built from `feat/timeline-video-editing` (stacked on #112 / #113; not yet merged to `main`).
+
+### Added
+
+- **Non-destructive video editing and surgical chunk regeneration (`clip-edits-1`, #113).** Select any `[In, Out]` sub-clip span on a rendered clip and regenerate only that section via Arm A (`REF2VA` + exact zero-VAE 17f dual-end pins + `H3C_ContinuityProtection` + single-pass Video VAE decode) with honest **Keep original ending** vs **Continue to end** exit modes, multi-take batching (`1..6` seeds), DAW-style take comping (**Add to Comp**), two-tier **Instant Flatten** vs **GPU Flatten**, and take GC protection across active edits and checkpoints.
+- **Standalone native ComfyUI `Generate Text` multimodal chunk routing (#112, #113).** Connect a native ComfyUI `TextGenerateV2` / LLM node directly to `H3C_Timeline.text_generator` with zero `H3C_Story` node required (`examples/h3c_timeline_generate_text_editing.json`). Adds `H3C_ChunkMediaSource`, automatic model-family media routing (`Qwen 3.5/3.8` video, `Gemma 4` video+audio, keyframe fallback), and `/h3c/story/chunk-edit` + `/h3c/story/bridge-draft` multi-turn AI endpoints.
+- **Audio-only range patches: instant CPU `Mute`/`Duck` and Arm D AI audio regeneration (#113).** Apply instant CPU `Mute` or `Duck` (`-60..+12 dB`, 20 ms cosine ramps, zero-reencode video stream-copy) or Arm D AI audio regeneration (40 Hz audio-tick masking with frozen video latents, `H3C_ContinuityProtection` passthrough, raw `audio_vae` decode + lazy fallback + 20 ms cosine splice).
+- **Keyframe-first surgical still fix (`keyframe_chunk`, #113).** Pure-PyAV `/h3c/patches/extract-frame` (24/48/72 fps and archived `source_take`), `Fix Still Frame` pinning the extracted frame as `<Picture 1>` in `H3C_MiniMaxH3ImageStill` / custom still workflows, retouched still upload (`/h3c/stills/import`), and `MiniMaxH3AddGuide` anchoring combined with Arm A.
+- **NLE timeline controls, unblocked insertion bridges, and redesigned Studio editing UX (#113).** Persistent SVG transport & editing bar inside the Timeline panel (`<Space>` play/pause across tabs, `J`/`K`/`L`, `I`/`O`, `←`/`→`), `24px` ruler with draggable playhead scrubber handle, non-destructive trim/slip/slide, razor split (`S`), Branch-from-Frame, Freeze Frame, ruler markers (`M`), multi-select, unblocked Insertion Bridges with **AI Draft Bridge**, full-width collapsible `Edits on Clip N` tray, and compact tabbed `PatchInspector` (`Edit | Settings | Takes`).
+- **Unified `h3c_projects` persistence, lightweight checkpoints, and live external sync (#112).** Rewrote Story persistence around unified `h3c_projects` storage with lightweight checkpoints, simplified Cast/Bible into a pure Entity Registry, added dual AI backend support, live external update sync without page refresh, and background partial-video builds while preserving the classic 3-column Studio UI.
+
+### Changed
+
+- **Unified PyAV clip compositor (`h3_continuity/stacks.py`) and lazy `H3C_SaveSegment` (#113).** Single-pass PyAV video/audio composition with packet stream-copy fast paths, lazy VAE decode skipping on audio-only/flatten runs, unified `timeline.base_start` across dialogue and audio lanes, and reversible soft `seam_warnings` when trimming or editing a continuing clip's tail.
+- **Pure-PyAV, zero-bundler architecture preserved.** Zero FFmpeg CLI subprocesses; `h3_continuity/layers.py`, `h3_continuity/timeline_api/`, and `h3_continuity/replacement.py` (`UNAVAILABLE = True`) remain untouched.
+
 ## [1.6.0] - 2026-11-28
 
 ### Added
