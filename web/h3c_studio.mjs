@@ -11,7 +11,7 @@ import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
 import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';
 import {historyShortcut} from './h3c_history.mjs?v=51379ac92fc6';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {StageTransport} from './h3c_transport.mjs?v=224e7faea0e1';
+import {StageTransport} from './h3c_transport.mjs?v=2252317f86f4';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -459,9 +459,13 @@ export class Studio {
       if (kind === 'in') editor.setRangeIn(frame);
       else if (kind === 'out') editor.setRangeOut(frame);
       else if (kind === 'clear') editor.clearRange();
+      this.syncRangeLoopPlayback();
       this.syncTransport();
     });
-    root.addEventListener('h3c-range-changed', () => this.syncTransport());
+    root.addEventListener('h3c-range-changed', () => {
+      this.syncRangeLoopPlayback();
+      this.syncTransport();
+    });
     root.addEventListener('h3c-toggle-loop', (event) => this.toggleLoop(event.detail?.loop));
     root.addEventListener('h3c-split', (event) => this.splitAtPlayhead(event.detail?.frame));
     root.addEventListener('h3c-branch', (event) => this.branchAtPlayhead(event.detail?.frame));
@@ -2144,11 +2148,12 @@ export class Studio {
     const lower = String(event.key ?? '').toLowerCase();
 
     if (!editable && !inModal && !this.focusPage && !event.defaultPrevented && !event.isComposing) {
-      // Alt+X clears active [In, Out] range
-      if (event.altKey && !event.ctrlKey && !event.metaKey && lower === 'x') {
+      // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
+      if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
         event.preventDefault();
         event.stopPropagation();
         this.host?.editor?.clearRange?.();
+        this.syncRangeLoopPlayback?.();
         this.syncTransport?.();
         return;
       }
@@ -2188,6 +2193,7 @@ export class Studio {
           event.preventDefault();
           event.stopPropagation();
           this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
+          this.syncRangeLoopPlayback?.();
           this.syncTransport?.();
           return;
         }
@@ -2195,6 +2201,7 @@ export class Studio {
           event.preventDefault();
           event.stopPropagation();
           this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
+          this.syncRangeLoopPlayback?.();
           this.syncTransport?.();
           return;
         }
@@ -2320,12 +2327,15 @@ export class Studio {
     }
     if (dir > 0) {
       this._stopReverseShuttle();
+      if (!video) {
+        this.shuttleSpeed = 0;
+        this.syncTransport?.();
+        return;
+      }
       const next = (this.shuttleSpeed ?? 0) >= 1 ? Math.min(2, this.shuttleSpeed * 2) : 1;
       this.shuttleSpeed = next;
-      if (video) {
-        video.playbackRate = next;
-        video.play?.().catch?.(() => {});
-      }
+      video.playbackRate = next;
+      video.play?.().catch?.(() => {});
       this.syncTransport?.();
       return;
     }
@@ -2333,6 +2343,11 @@ export class Studio {
     if (this._reverseTimer != null) {
       clearInterval(this._reverseTimer);
       this._reverseTimer = null;
+    }
+    if (!video) {
+      this.shuttleSpeed = 0;
+      this.syncTransport?.();
+      return;
     }
     const next = (this.shuttleSpeed ?? 0) <= -1 ? Math.max(-2, this.shuttleSpeed * 2) : -1;
     this.shuttleSpeed = next;
@@ -2351,14 +2366,12 @@ export class Studio {
         this.syncTransport?.();
       }
     };
-    if (video) {
-      video.pause();
-      video.playbackRate = 1;
-      stepReverse();
-      if (this.shuttleSpeed < 0 && (video.currentTime || 0) > 0) {
-        this._reverseTimer = setInterval(stepReverse, Math.max(16, Math.round(1000 / (FPS * Math.abs(next)))));
-        this._reverseTimer.unref?.();
-      }
+    video.pause();
+    video.playbackRate = 1;
+    stepReverse();
+    if (this.shuttleSpeed < 0 && (video.currentTime || 0) > 0) {
+      this._reverseTimer = setInterval(stepReverse, Math.max(16, Math.round(1000 / (FPS * Math.abs(next)))));
+      this._reverseTimer.unref?.();
     }
     this.syncTransport?.();
   }
@@ -2368,12 +2381,17 @@ export class Studio {
     const range = editor?.activeRange?.();
     if (!editor || !range) return;
     const cls = editor.classifyActiveRange(range);
-    const shown = this.activeVideo();
+    let shown = this.activeVideo();
     const preferTake = (this.view === 'take' || shown?.dataset.view === 'take' || editor.fullLink?.hidden)
       && cls?.kind === 'clip';
     if (preferTake) {
       const box = editor.state.boxes[cls.boxIndex];
       if (box) {
+        if (editor.selected !== cls.boxIndex) {
+          editor.select(cls.boxIndex);
+          this.refreshPlayer?.(this.host.watch?.() ?? { running: false, preview: null });
+          shown = this.activeVideo();
+        }
         const startF = boxStart(editor.state, cls.boxIndex);
         const visible = visibleFrames(editor.state, cls.boxIndex);
         const trimmed = shown?.dataset.box === box.id && shown?.dataset.stacked === '1';
@@ -2381,6 +2399,7 @@ export class Studio {
         const endSec = takeVideoSeconds(startF, visible, box.trim_in ?? 0, Math.min(startF + visible - 1, range.outFrame - 1), { trimmed, fps: FPS });
         if (startSec != null && endSec != null) {
           this.playRegion({ start: startSec, end: endSec + 1 / FPS, view: 'take', loop: true });
+          this._activeRangeLoopKey = `${range.inFrame}:${range.outFrame}:${box.id}:take`;
           return;
         }
       }
@@ -2391,7 +2410,25 @@ export class Studio {
       const endSec = videoSeconds(clock, Math.max(range.inFrame, range.outFrame - 1));
       if (startSec != null && endSec != null) {
         this.playRegion({ start: startSec, end: endSec + 1 / FPS, view: 'full', loop: true });
+        this._activeRangeLoopKey = `${range.inFrame}:${range.outFrame}:full`;
       }
+    }
+  }
+
+  syncRangeLoopPlayback() {
+    if (!this._clearRegionPlayback) return;
+    const editor = this.host?.editor;
+    const range = editor?.activeRange?.();
+    if (!editor?.loopRange || !range) {
+      this._clearRegionPlayback();
+      return;
+    }
+    const cls = editor.classifyActiveRange(range);
+    const key = cls?.kind === 'clip' && (this.view === 'take' || editor.fullLink?.hidden)
+      ? `${range.inFrame}:${range.outFrame}:${editor.state.boxes[cls.boxIndex]?.id ?? ''}:take`
+      : `${range.inFrame}:${range.outFrame}:full`;
+    if (key !== this._activeRangeLoopKey) {
+      this.playActiveRangeLoop();
     }
   }
 
@@ -2516,7 +2553,10 @@ export class Studio {
       video.removeEventListener('ended', onEnded);
       video.removeEventListener('seeking', onSeek);
       video.removeEventListener('loadedmetadata', begin);
-      if (this._clearRegionPlayback === cleanup) this._clearRegionPlayback = null;
+      if (this._clearRegionPlayback === cleanup) {
+        this._clearRegionPlayback = null;
+        this._activeRangeLoopKey = null;
+      }
     };
     const onTime = () => {
       if (video.currentTime < end) return;
@@ -2815,7 +2855,17 @@ export class Studio {
     // The playhead follows the video: on each frame while it plays, and whenever it seeks.
     const sync = () => this.syncPlayhead(video);
     for (const type of ['loadedmetadata', 'timeupdate', 'seeking', 'seeked']) video.addEventListener(type, sync);
-    for (const type of ['pause', 'ended', 'ratechange']) video.addEventListener(type, () => this.syncTransport?.());
+    video.addEventListener('pause', () => {
+      if ((this.shuttleSpeed ?? 0) > 0) this.shuttleSpeed = 0;
+      this.syncTransport?.();
+    });
+    video.addEventListener('ended', () => {
+      this._stopReverseShuttle?.();
+      this.shuttleSpeed = 0;
+      video.playbackRate = 1;
+      this.syncTransport?.();
+    });
+    video.addEventListener('ratechange', () => this.syncTransport?.());
     video.addEventListener('play', () => {
       this.syncTransport?.();
       const tick = () => {

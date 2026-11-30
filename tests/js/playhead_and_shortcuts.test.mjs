@@ -784,6 +784,8 @@ function makeKeyEvent(key, target, opts = {}) {
   let prevented = false;
   let stopped = false;
   return {
+    type: opts.type ?? 'keydown',
+    bubbles: opts.bubbles ?? true,
     key,
     code: opts.code ?? (key === ' ' ? 'Space' : ''),
     shiftKey: Boolean(opts.shiftKey),
@@ -793,8 +795,8 @@ function makeKeyEvent(key, target, opts = {}) {
     target,
     get defaultPrevented() { return prevented; },
     get stopped() { return stopped; },
-    preventDefault() { prevented = true; },
-    stopPropagation() { stopped = true; },
+    preventDefault() { prevented = true; opts.preventDefault?.(); },
+    stopPropagation() { stopped = true; opts.stopPropagation?.(); },
   };
 }
 
@@ -1461,6 +1463,323 @@ test('S Razor Split, Branch, Freeze, Delete active patch, legacy trim/slip/slide
   editor.move(1);
   assert.equal(editor.state.boxes[1].id, idsBefore[0]);
   assert.equal(editor.state.boxes[2].id, idsBefore[1]);
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Fix Round 1 (#1, #2, #6, #8): seam handle non-Shift trims instead of marquee, live Shift+Slip after trim, pointercancel reverts, and beat snapping obeys audioLanes.snapping', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 73, cut: true, prompt: 'Clip A.', seed: 1 },
+      { id: 'b', frames: 73, cut: true, prompt: 'Clip B.', seed: 2 },
+    ],
+  };
+  const { studio, editor, host } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Ready',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' } } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: 'T2' } } },
+      ],
+    },
+  });
+  const saves = [];
+  const origWrite = host.write.bind(host);
+  host.write = (v) => { saves.push(v); origWrite(v); };
+
+  // Width matches defaultSpan() -> 1px = 1 frame
+  const legacySpan = editor.defaultSpan();
+  editor.trackEl._rect = { left: 0, top: 0, width: legacySpan, height: 54 };
+  editor.renderTrack();
+
+  // #1 Critical: non-Shift drag on .h3ct-seam-handle triggers trim (NOT marquee!)
+  const seam = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-seam-handle'))[0];
+  assert.ok(seam, 'legacy seam handle renders between adjacent rendered clips');
+  seam._rect = { left: 68, top: 4, width: 10, height: 46 }; // center = 73
+  // Left side of seam (clientX=70 < 73) trims left clip's trim_out
+  seam.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 30, clientX: 70, shiftKey: false, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 30, clientX: 60, shiftKey: false });
+  editor.trackEl.dispatchEvent({ type: 'pointerup', pointerId: 30, clientX: 60, shiftKey: false });
+  assert.equal(editor.state.boxes[0].trim_out, 63, '#1: non-Shift left-side drag on seam handle trims left clip trim_out');
+  assert.equal(editor.state.boxes[0].frames, 73, '#1: box.frames remains untouched');
+  assert.equal(findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-marquee')).length, 0, '#1: no marquee started');
+
+  // Right side of seam (clientX=65 >= 63 after trim) trims right clip's trim_in
+  const seam2 = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-seam-handle'))[0];
+  seam2._rect = { left: 58, top: 4, width: 10, height: 46 }; // center = 63
+  seam2.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 31, clientX: 65, shiftKey: false, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 31, clientX: 75, shiftKey: false });
+  editor.trackEl.dispatchEvent({ type: 'pointerup', pointerId: 31, clientX: 75, shiftKey: false });
+  assert.equal(editor.state.boxes[1].trim_in, 10, '#1: non-Shift right-side drag on seam handle trims right clip trim_in');
+
+  // #2 Important: Clip 0 started untrimmed, was trimmed in-place keeping the DOM node under replaceChanged.
+  // Shift+Drag Slip on Clip 0 body MUST now work (not closed over stale false||false)!
+  const clipAEl = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-box'))[0];
+  const prevTrimOut = editor.state.boxes[0].trim_out; // 63 (trim_in=0, visible=63)
+  clipAEl.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 32, clientX: 30, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 32, clientX: 35, shiftKey: true });
+  editor.trackEl.dispatchEvent({ type: 'pointerup', pointerId: 32, clientX: 35, shiftKey: true });
+  assert.equal(editor.state.boxes[0].trim_in, 5, '#2: live Shift+Drag slip works after clip transitions untrimmed -> trimmed');
+  assert.equal(editor.state.boxes[0].trim_out, prevTrimOut + 5, '#2: visible duration preserved on slip');
+
+  // #6 Important: pointercancel in legacy trimStart, slipStart, slideStart, marqueeStart reverts without committing
+  const savesBeforeCancel = saves.length;
+  const trimInSnap = editor.state.boxes[0].trim_in;
+  const trimOutSnap = editor.state.boxes[0].trim_out;
+  const clipBInSnap = editor.state.boxes[1].trim_in;
+  const leftHandleA = findAll(clipAEl, (n) => n.classList?.contains?.('h3ct-handle') && n.classList?.contains?.('left'))[0];
+  leftHandleA.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 33, clientX: 10, shiftKey: false, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 33, clientX: 22, shiftKey: false });
+  editor.trackEl.dispatchEvent({ type: 'pointercancel', pointerId: 33, clientX: 22, shiftKey: false });
+  assert.equal(editor.state.boxes[0].trim_in, trimInSnap, '#6: pointercancel on trimStart reverts trim_in');
+  assert.equal(saves.length, savesBeforeCancel, '#6: pointercancel on trimStart must not commit');
+
+  clipAEl.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 34, clientX: 30, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 34, clientX: 34, shiftKey: true });
+  editor.trackEl.dispatchEvent({ type: 'pointercancel', pointerId: 34, clientX: 34, shiftKey: true });
+  assert.equal(editor.state.boxes[0].trim_in, trimInSnap, '#6: pointercancel on slipStart reverts trim_in');
+  assert.equal(editor.state.boxes[0].trim_out, trimOutSnap, '#6: pointercancel on slipStart reverts trim_out');
+  assert.equal(saves.length, savesBeforeCancel, '#6: pointercancel on slipStart must not commit');
+
+  const seamCancel = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-seam-handle'))[0];
+  seamCancel.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 35, clientX: 63, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 35, clientX: 60, shiftKey: true });
+  editor.trackEl.dispatchEvent({ type: 'pointercancel', pointerId: 35, clientX: 60, shiftKey: true });
+  assert.equal(editor.state.boxes[0].trim_out, trimOutSnap, '#6: pointercancel on slideStart reverts left.trim_out');
+  assert.equal(editor.state.boxes[1].trim_in, clipBInSnap, '#6: pointercancel on slideStart reverts right.trim_in');
+  assert.equal(saves.length, savesBeforeCancel, '#6: pointercancel on slideStart must not commit');
+
+  editor.select(0);
+  editor.trackEl.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 36, clientX: 1, target: editor.trackEl, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 36, clientX: 120 });
+  editor.trackEl.dispatchEvent({ type: 'pointercancel', pointerId: 36, clientX: 120 });
+  assert.deepEqual([...editor.selectedIds], ['a'], '#6: pointercancel on marqueeStart does not alter selection');
+
+  // #8 Important: nearestSnapPoint obeys audioLanes.snapping for beats while keeping markers active
+  editor.audioLanes.beatFrames = () => [48];
+  editor.state.markers = [{ id: 'm1', frame: 80, label: 'M1', color: '#f0c674' }];
+  editor.audioLanes.snapInput.checked = false;
+  assert.equal(editor.audioLanes.snapping, false);
+  assert.equal(editor.nearestSnapPoint(46, 5), null, '#8: beats ignored when audioLanes.snapping is false');
+  assert.equal(editor.nearestSnapPoint(78, 5), 80, '#8: markers still snap when audioLanes.snapping is false');
+  editor.audioLanes.snapInput.checked = true;
+  assert.equal(editor.audioLanes.snapping, true);
+  assert.equal(editor.nearestSnapPoint(46, 5), 48, '#8: beats snap when audioLanes.snapping is true');
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Fix Round 1 (#1 tracks, #3, #4, #5): TrackEditor slideDrag preserves left clip left, zero-move pointerup keeps DOM attached for Shift/Ctrl+Click, and Space toggles playback on focused clip', async () => {
+  const doc = {
+    version: 1,
+    tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+    boxes: [
+      { id: 'a', track: 'v1', start: 0, frames: 73, trim_out: 60, cut: true, prompt: 'A.', seed: 1 },
+      { id: 'b', track: 'v1', start: 60, frames: 73, trim_in: 10, cut: true, prompt: 'B.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Ready',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' } } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: 'T2' } } },
+      ],
+    },
+  });
+  const stageVideo = studio.activeVideo();
+  assert.ok(stageVideo, 'stage video is mounted');
+
+  editor.trackEditor.expanded = true;
+  editor.span = 123;
+  editor.renderTrack();
+
+  const v1Row = findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')[0];
+  const v1Body = findAll(v1Row, (n) => n.classList?.contains?.('h3ct-track-body'))[0];
+  v1Body._rect = { left: 0, top: 0, width: 123, height: 48 };
+
+  const clipA = findAll(v1Body, (n) => n.dataset?.boxId === 'a')[0];
+  const clipB = findAll(v1Body, (n) => n.dataset?.boxId === 'b')[0];
+  assert.ok(clipA && clipB);
+
+  // #4 Important: zero-movement pointerdown + pointerup keeps v1Row & clipB attached so Shift+Click fires cleanly
+  clipB.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 40, clientX: 80, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  clipB.dispatchEvent({ type: 'pointerup', pointerId: 40, clientX: 80, shiftKey: true });
+  assert.ok(v1Row.parentNode === editor.trackEditor.rows, '#4: zero-move pointerup must NOT detach/re-render track rows before click');
+  assert.equal(clipB.isConnected, true, '#4: clipB stays connected in DOM for browser click dispatch');
+  clipB.dispatchEvent({ type: 'click', button: 0, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(new Set(editor.selectedIds), new Set(['a', 'b']), '#4: Shift+Click works on expanded track lanes');
+
+  // #5 Important: focused clip keydown must NOT swallow Space (bubbles to Studio.key -> play/pause), while Enter still selects
+  editor.renderTrack();
+  const v1BodyAfter = findAll(
+    findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')[0],
+    (n) => n.classList?.contains?.('h3ct-track-body'),
+  )[0];
+  const clipBAfter = findAll(v1BodyAfter, (n) => n.dataset?.boxId === 'b')[0];
+  document.activeElement = clipBAfter;
+  const activeVideo1 = studio.activeVideo();
+  activeVideo1.paused = true;
+  let reachedParent = false;
+  const onParentKey = () => { reachedParent = true; };
+  v1BodyAfter.addEventListener('keydown', onParentKey);
+  clipBAfter.dispatchEvent(makeKeyEvent(' ', clipBAfter));
+  v1BodyAfter.removeEventListener('keydown', onParentKey);
+  assert.equal(reachedParent, true, '#5: Space bubbles past focused TrackEditor clip without stopPropagation');
+  assert.equal(activeVideo1.paused, false, '#5: Space bubbles from focused clip to Studio.key and starts playback');
+
+  // Verify Enter on focused clip still selects it
+  editor.select(0);
+  const clipBForEnter = findAll(
+    findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')[0],
+    (n) => n.dataset?.boxId === 'b',
+  )[0];
+  clipBForEnter.dispatchEvent(makeKeyEvent('Enter', clipBForEnter));
+  assert.equal(editor.selected, 1, '#5: Enter still activates focused clip selection');
+
+  // Also verify legacy .h3ct-box does not swallow Space
+  const activeVideo2 = studio.activeVideo();
+  activeVideo2.paused = true;
+  const legacyBox = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-box'))[0];
+  if (legacyBox) {
+    document.activeElement = legacyBox;
+    let reachedLegacyParent = false;
+    const onLegacyKey = () => { reachedLegacyParent = true; };
+    editor.trackEl.addEventListener('keydown', onLegacyKey);
+    legacyBox.dispatchEvent(makeKeyEvent(' ', legacyBox));
+    editor.trackEl.removeEventListener('keydown', onLegacyKey);
+    assert.equal(reachedLegacyParent, true, '#5: legacy .h3ct-box keydown must not stopPropagation on Space');
+    assert.equal(activeVideo2.paused, false, '#5: Space bubbles from focused legacy clip to Studio.key');
+  }
+
+  // #3 Important: Shift+Drag on left clip's right handle updates left width & right left/width without teleporting left clip left!
+  v1BodyAfter._rect = { left: 0, top: 0, width: 123, height: 48 };
+  const clipA2 = findAll(v1BodyAfter, (n) => n.dataset?.boxId === 'a')[0];
+  const clipB2 = findAll(v1BodyAfter, (n) => n.dataset?.boxId === 'b')[0];
+  const rightHandleA = findAll(clipA2, (n) => n.dataset?.trimEdge === 'right')[0];
+  const initialLeftA = clipA2.style.left;
+  rightHandleA.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 41, clientX: 60, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  clipA2.dispatchEvent({ type: 'pointermove', pointerId: 41, clientX: 65, shiftKey: true });
+  assert.equal(clipA2.style.left, initialLeftA, '#3: left clip style.left must NOT jump to right clip start during slideDrag');
+  assert.notEqual(clipB2.style.left, '0%', '#3: right clip style.left moves with seam');
+  clipA2.dispatchEvent({ type: 'pointerup', pointerId: 41, clientX: 65, shiftKey: true });
+  assert.equal(editor.state.boxes[0].trim_out, 65, '#3: slideDrag committed left trim_out');
+  assert.equal(editor.state.boxes[1].trim_in, 15, '#3: slideDrag committed right trim_in');
+  assert.equal(editor.state.boxes[1].start, 65, '#3: slideDrag committed right start');
+
+  // #1 Critical (tracks mode): non-Shift drag on tracks .h3ct-seam-handle delegates cleanly to trimDrag
+  const v1Body3 = findAll(
+    findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')[0],
+    (n) => n.classList?.contains?.('h3ct-track-body'),
+  )[0];
+  v1Body3._rect = { left: 0, top: 0, width: 123, height: 48 };
+  const seamTracks = findAll(v1Body3, (n) => n.classList?.contains?.('h3ct-seam-handle'))[0];
+  assert.ok(seamTracks);
+  seamTracks._rect = { left: 60, top: 4, width: 10, height: 40 }; // center = 65
+  const clipA3 = findAll(v1Body3, (n) => n.dataset?.boxId === 'a')[0];
+  seamTracks.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 42, clientX: 62, shiftKey: false, preventDefault() {}, stopPropagation() {} });
+  clipA3.dispatchEvent({ type: 'pointermove', pointerId: 42, clientX: 45, shiftKey: false });
+  clipA3.dispatchEvent({ type: 'pointerup', pointerId: 42, clientX: 45, shiftKey: false });
+  assert.equal(editor.state.boxes[0].trim_out, 48, '#1 tracks: non-Shift left-side drag on seam handle trims left clip trim_out');
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Fix Round 1 (#7 & Minors): playActiveRangeLoop selects range clip, range clear/edit stops/updates loop, Option+X, pause resets shuttle, single marker seek, locked-audio bridge mode, and transport CSS', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 73, cut: true, prompt: 'A.', seed: 1 },
+      { id: 'b', frames: 73, cut: true, prompt: 'B.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Ready',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' } } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: 'T2' } } },
+      ],
+    },
+  });
+  let stageVideo = studio.activeVideo();
+  assert.ok(stageVideo);
+
+  // #7: playActiveRangeLoop selects cls.boxIndex when preferTake is true and editor.selected !== cls.boxIndex
+  editor.select(0);
+  studio.view = 'take';
+  editor.fullLink.hidden = true;
+  editor.setRange(80, 110); // strictly inside clip 1 ('b', [73, 146))
+  studio.toggleLoop(true);
+  assert.equal(editor.selected, 1, '#7: playActiveRangeLoop must select range clip before playing take');
+  assert.ok(studio._clearRegionPlayback, '#7: active loop playback registered');
+
+  // #7: modifying [In, Out] while loop active updates active region playback; clearing (Alt+X / Option+X) stops it
+  const prevCleanup = studio._clearRegionPlayback;
+  editor.setRangeOut(120);
+  assert.notEqual(studio._clearRegionPlayback, prevCleanup, '#7: modifying range while loop is active re-syncs region loop');
+
+  // Minor: macOS Option+X (key='≈', code='KeyX', altKey=true) clears range AND stops active loop!
+  document.activeElement = studio.root;
+  studio.key(makeKeyEvent('≈', studio.root, { altKey: true, code: 'KeyX' }));
+  assert.equal(editor.activeRange(), null, 'Minor: macOS Option+X clears [In, Out] range');
+  assert.equal(studio._clearRegionPlayback, null, '#7: clearing range stops active loop playback');
+
+  // Minor: native <video> pause/ended resets positive shuttleSpeed to 0, and shuttle without video is a no-op
+  stageVideo = studio.activeVideo();
+  assert.ok(stageVideo);
+  studio.shuttle(1);
+  studio.shuttle(1);
+  assert.equal(studio.shuttleSpeed, 2);
+  stageVideo.paused = true;
+  stageVideo.dispatchEvent({ type: 'pause' });
+  assert.equal(studio.shuttleSpeed, 0, 'Minor: native video pause resets positive shuttleSpeed to 0');
+  studio.shuttle(1);
+  stageVideo.dispatchEvent({ type: 'ended' });
+  assert.equal(studio.shuttleSpeed, 0, 'Minor: native video ended resets shuttleSpeed to 0');
+
+  const origScreenChildren = [...studio.screen.children];
+  studio.screen.replaceChildren();
+  studio.shuttle(1);
+  assert.equal(studio.shuttleSpeed, 0, 'Minor: shuttle(1) without a video does not leave shuttleSpeed non-zero');
+  studio.screen.append(...origScreenChildren);
+
+  // Minor: non-drag marker pointerdown+pointerup+click emits h3c-seek ONCE; Alt+click deletes with ZERO h3c-seek
+  editor.addOrEditMarkerAt(50, { label: 'Cue' });
+  const pin = findAll(editor.rulerEl, (n) => n.classList?.contains?.('h3ct-marker'))[0];
+  const seeks = [];
+  studio.root.addEventListener('h3c-seek', (e) => seeks.push(e.detail.frame));
+  pin.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 50, clientX: 50, altKey: false, preventDefault() {}, stopPropagation() {} });
+  pin.dispatchEvent({ type: 'pointerup', pointerId: 50, clientX: 50, altKey: false });
+  pin.dispatchEvent({ type: 'click', button: 0, altKey: false, preventDefault() {}, stopPropagation() {} });
+  assert.equal(seeks.length, 1, 'Minor: non-drag marker click emits h3c-seek exactly once');
+  assert.equal(seeks[0], 50);
+
+  seeks.length = 0;
+  pin.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 51, clientX: 50, altKey: true, preventDefault() {}, stopPropagation() {} });
+  pin.dispatchEvent({ type: 'pointerup', pointerId: 51, clientX: 50, altKey: true });
+  pin.dispatchEvent({ type: 'click', button: 0, altKey: true, preventDefault() {}, stopPropagation() {} });
+  assert.equal(seeks.length, 0, 'Minor: Alt+click marker delete must emit zero h3c-seek');
+  assert.equal(editor.state.markers, undefined, 'Minor: Alt+click deletes marker');
+
+  // Minor: insertBridgeAtSeam respects locked audio clips (uses 'replace' instead of hardcoded 'insert')
+  editor.state.audio_clips = [{ slot: 'audio1', file: 'voice.wav', enabled: true, locked: true, start: 0, source_start: 0, duration: 10 }];
+  editor.state.boxes[1].cut = false;
+  editor.insertBridgeAtSeam(1);
+  const br = editor.state.bridges?.find((x) => x.before === 'b');
+  assert.ok(br, 'insertBridgeAtSeam creates bridge');
+  assert.equal(br.mode, 'replace', 'Minor: locked audio clip defaults bridge to replace mode');
+
+  // Minor: transport stylesheet defines explicit [aria-pressed="true"] visual highlight
+  const transportStyle = document.getElementById('h3c-transport-style');
+  assert.match(transportStyle?.textContent ?? '', /\[aria-pressed="?true"?\]/, 'Minor: StageTransport CSS includes aria-pressed highlight');
 
   studio.giveBack();
   editor.destroy();

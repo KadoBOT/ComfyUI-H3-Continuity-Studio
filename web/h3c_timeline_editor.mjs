@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=cded590ffdc9';
-import {TrackEditor} from './h3c_track_editor.mjs?v=b53eaece0df6';
+import {TrackEditor} from './h3c_track_editor.mjs?v=34e35b4cf386';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=badc03325a64';
 import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
@@ -1583,6 +1583,7 @@ export class TimelineEditor {
       for (const idx of order) model.moveBox(this.state, idx, step, context);
       if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
       this.selected = Math.max(0, Math.min(this.state.boxes.length - 1, this.selected + step));
+      this.selectionAnchor = this.selected;
       this.commit();
       this.host.undoStep?.();
       this.inspectClip();
@@ -1623,9 +1624,12 @@ export class TimelineEditor {
     if (!targetIds.length) return false;
     const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
     if (!targets.length) return false;
-    if (targets.length === 1) {
-      const videos = 1 + (this.state.boxes[targets[0]]?.layers?.length ?? 0);
-      if (videos > 1 && !globalThis.confirm?.(`Delete clip ${targets[0] + 1} and its ${videos} videos?`)) return false;
+    const multiVideo = targets.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
+    if (multiVideo.length) {
+      const msg = targets.length === 1
+        ? `Delete clip ${targets[0] + 1} and its ${1 + this.state.boxes[targets[0]].layers.length} videos?`
+        : `Delete ${targets.length} selected clips (including ${multiVideo.length} with multiple videos)?`;
+      if (!globalThis.confirm?.(msg)) return false;
     }
     if (tracks.enabled(this.state)) return this.trackEditor.deleteSelected({ lift, ids: targetIds });
     this.picked = null;
@@ -1695,9 +1699,9 @@ export class TimelineEditor {
     this.notifyRangeChanged();
   }
 
-  classifyActiveRange(range = this.activeRange()) {
+  classifyActiveRange(range = this.activeRange(), { trackId: overrideTrackId = null } = {}) {
     if (!range) return null;
-    const trackId = tracks.enabled(this.state) ? this.trackEditor?.selectedTrack : null;
+    const trackId = overrideTrackId ?? (tracks.enabled(this.state) ? this.trackEditor?.selectedTrack : null);
     let res = model.classifyRangeSelection(this.state, range.inFrame, range.outFrame, { trackId });
     if (trackId && res.kind === 'multi' && !res.indices.length) {
       res = model.classifyRangeSelection(this.state, range.inFrame, range.outFrame);
@@ -1851,6 +1855,7 @@ export class TimelineEditor {
     let range = (Number.isFinite(inFrame) && Number.isFinite(outFrame) && outFrame > inFrame)
       ? { inFrame: Math.round(inFrame), outFrame: Math.round(outFrame) }
       : this.activeRange();
+    let fallbackTrackId = null;
     if (!range) {
       const box = this.box();
       if (!box) return { routed: 'none', reason: 'empty' };
@@ -1858,8 +1863,9 @@ export class TimelineEditor {
       const vis = model.visibleFrames(this.state, this.selected);
       if (!(vis > 0)) return { routed: 'none', reason: 'empty' };
       range = { inFrame: start, outFrame: start + vis };
+      fallbackTrackId = tracks.enabled(this.state) ? (box.track ?? null) : null;
     }
-    const cls = this.classifyActiveRange(range);
+    const cls = this.classifyActiveRange(range, { trackId: fallbackTrackId });
     if (!cls) return { routed: 'none', reason: 'invalid' };
 
     if (cls.kind === 'seam') {
@@ -1869,7 +1875,7 @@ export class TimelineEditor {
       if (afterBox?.cut) {
         if (!this.readOnly.length && !model.bridgeOf(this.state, cls.afterIndex) && !model.bridgeProblem(this.state, cls.afterIndex)) {
           this.host.undoStep?.();
-          model.insertBridge(this.state, cls.afterIndex, 'insert');
+          model.insertBridge(this.state, cls.afterIndex);
           this.commit();
           this.host.undoStep?.();
         }
@@ -1951,7 +1957,10 @@ export class TimelineEditor {
   }
 
   nearestSnapPoint(frame, reach) {
-    const candidates = [this.nearestBeat(frame, reach), this.nearestMarker(frame, reach)].filter((v) => v != null);
+    const candidates = [
+      this.audioLanes?.snapping ? this.nearestBeat(frame, reach) : null,
+      this.nearestMarker(frame, reach),
+    ].filter((v) => v != null);
     if (!candidates.length) return null;
     return candidates.reduce((best, item) => (Math.abs(item - frame) < Math.abs(best - frame) ? item : best));
   }
@@ -2037,7 +2046,7 @@ export class TimelineEditor {
     this.host.undoStep?.();
     if (!box.cut) model.setCut(this.state, clipIndex, true, this.host.context?.() ?? 39);
     if (!model.bridgeOf(this.state, clipIndex) && !model.bridgeProblem(this.state, clipIndex)) {
-      model.insertBridge(this.state, clipIndex, 'insert');
+      model.insertBridge(this.state, clipIndex);
     }
     this.selected = clipIndex;
     this.selectionAnchor = clipIndex;
@@ -2051,6 +2060,7 @@ export class TimelineEditor {
   }
 
   async rerenderFromClip(clipIndex) {
+    if (this.promptDraftsReady?.() === false) return null;
     const box = this.state.boxes[clipIndex];
     if (!box) return null;
     this.select(clipIndex);
@@ -2311,7 +2321,7 @@ export class TimelineEditor {
 
   // Dragging
 
-  capture(event, onMove, onEnd, track = this.trackEl) {
+  capture(event, onMove, onEnd, track = this.trackEl, onCancel = null) {
     const id = event.pointerId;
     try {
       track.setPointerCapture(id);
@@ -2321,16 +2331,25 @@ export class TimelineEditor {
     const move = (e) => {
       if (e.pointerId === id) onMove(e);
     };
-    const end = (e) => {
-      if (e.pointerId !== id) return;
+    const detach = () => {
       track.removeEventListener('pointermove', move);
       track.removeEventListener('pointerup', end);
-      track.removeEventListener('pointercancel', end);
+      track.removeEventListener('pointercancel', cancel);
+    };
+    const end = (e) => {
+      if (e.pointerId !== id) return;
+      detach();
       onEnd(e);
+    };
+    const cancel = (e) => {
+      if (e.pointerId !== id) return;
+      detach();
+      if (typeof onCancel === 'function') onCancel(e);
+      else onEnd(e);
     };
     track.addEventListener('pointermove', move);
     track.addEventListener('pointerup', end);
-    track.addEventListener('pointercancel', end);
+    track.addEventListener('pointercancel', cancel);
   }
 
   resizeStart(event, index) {
@@ -2365,6 +2384,12 @@ export class TimelineEditor {
     }, () => {
       this.span = null;
       this.commit();
+    }, this.trackEl, () => {
+      box.frames = startFrames;
+      this.span = null;
+      this.renderTrack();
+      this.renderPanelInfo();
+      this.renderHead();
     });
   }
 
@@ -2388,6 +2413,8 @@ export class TimelineEditor {
     this.renderPanel();
     this.inspectClip();
     const rendered = model.renderedFrames(this.state, index);
+    const snapIn = box.trim_in;
+    const snapOut = box.trim_out;
     const initIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const initOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
     const initStart = tracks.startFrame(this.state, box.id);
@@ -2424,6 +2451,13 @@ export class TimelineEditor {
       } else {
         this.renderTrack();
       }
+    }, this.trackEl, () => {
+      if (snapIn != null) box.trim_in = snapIn; else delete box.trim_in;
+      if (snapOut != null) box.trim_out = snapOut; else delete box.trim_out;
+      this.span = null;
+      this.renderTrack();
+      this.renderPanelInfo();
+      this.renderHead();
     });
   }
 
@@ -2434,6 +2468,8 @@ export class TimelineEditor {
     const box = this.state.boxes[index];
     if (!box) return;
     const rendered = model.renderedFrames(this.state, index);
+    const snapIn = box.trim_in;
+    const snapOut = box.trim_out;
     const initIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const initOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
     if (initIn === 0 && initOut === rendered) return;
@@ -2461,6 +2497,13 @@ export class TimelineEditor {
       } else {
         this.renderTrack();
       }
+    }, this.trackEl, () => {
+      if (snapIn != null) box.trim_in = snapIn; else delete box.trim_in;
+      if (snapOut != null) box.trim_out = snapOut; else delete box.trim_out;
+      this.span = null;
+      this.renderTrack();
+      this.renderPanelInfo();
+      this.renderHead();
     });
   }
 
@@ -2504,11 +2547,20 @@ export class TimelineEditor {
       } else {
         this.renderTrack();
       }
+    }, this.trackEl, () => {
+      if (snapLeftIn != null) left.trim_in = snapLeftIn; else delete left.trim_in;
+      if (snapLeftOut != null) left.trim_out = snapLeftOut; else delete left.trim_out;
+      if (snapRightIn != null) right.trim_in = snapRightIn; else delete right.trim_in;
+      if (snapRightOut != null) right.trim_out = snapRightOut; else delete right.trim_out;
+      this.span = null;
+      this.renderTrack();
+      this.renderPanelInfo();
+      this.renderHead();
     });
   }
 
   markerDragStart(event, markerEl) {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || event.altKey) return;
     event.preventDefault();
     event.stopPropagation();
     const markerId = markerEl.dataset.markerId;
@@ -2545,12 +2597,11 @@ export class TimelineEditor {
       if (e.pointerId !== id) return;
       cleanup();
       if (dragged) {
+        markerEl._suppressClick = true;
         this.host.undoStep?.();
         model.updateMarker(this.state, markerId, { frame: pendingFrame });
         this.commit();
         this.host.undoStep?.();
-      } else {
-        ruler.dispatchEvent(new CustomEvent('h3c-seek', { bubbles: true, detail: { frame: marker.frame } }));
       }
     };
     markerEl.addEventListener('pointermove', move);
@@ -2559,7 +2610,7 @@ export class TimelineEditor {
   }
 
   marqueeStart(event, container = this.trackEl, { trackId = null } = {}) {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || this.promptDraftsReady?.() === false) return;
     event.preventDefault();
     event.stopPropagation();
     const rect = container.getBoundingClientRect();
@@ -2590,7 +2641,9 @@ export class TimelineEditor {
       if (active && lastIds.length) {
         this.setSelectedIds(lastIds);
       }
-    }, container);
+    }, container, () => {
+      boxEl.remove();
+    });
   }
 
   // Moves the playhead to the pointer: the Studio seeks its video there (`h3c-seek`, a Timeline frame).
@@ -3051,7 +3104,7 @@ export class TimelineEditor {
       item.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
         event.stopPropagation();
-        if (isRendered && event.shiftKey && (isTrimmedLeft || isTrimmedRight)) {
+        if (event.shiftKey && this.isClipRendered(index)) {
           this.slipStart(event, index);
         }
       });
@@ -3061,7 +3114,7 @@ export class TimelineEditor {
         this.selectClip(index, event);
       });
       item.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
+        if (event.key !== 'Enter') return;
         event.preventDefault();
         event.stopPropagation();
         this.selectClip(index, event);
@@ -3076,10 +3129,25 @@ export class TimelineEditor {
       seam.dataset.seamLeft = String(i);
       seam.dataset.seamRight = String(i + 1);
       seam.setAttribute('aria-label', `Seam ${i + 1}-${i + 2}`);
-      seam.title = `Shift+Drag to slide seam between Clip ${i + 1} and Clip ${i + 2}`;
+      seam.title = `Drag side to trim Clip ${i + 1} / Clip ${i + 2}; Shift+Drag to slide seam`;
       seam.style.left = percent(ends[i] / span);
       seam.addEventListener('pointerdown', (event) => {
-        if (event.shiftKey) this.slideStart(event, i, i + 1);
+        if (event.button !== 0) return;
+        if (event.shiftKey) {
+          this.slideStart(event, i, i + 1);
+          return;
+        }
+        const sRect = seam.getBoundingClientRect();
+        let center;
+        if (sRect.width > 0) {
+          center = sRect.left + sRect.width / 2;
+        } else {
+          const tRect = this.trackEl.getBoundingClientRect();
+          const seamFrame = tracks.endFrame(this.state, this.state.boxes[i]?.id, (item, idx) => model.visibleFrames(this.state, idx));
+          center = tRect.left + (seamFrame / (this.span ?? this.defaultSpan())) * tRect.width;
+        }
+        const onLeft = event.clientX < center;
+        this.trimStart(event, onLeft ? i : i + 1, onLeft ? 'right' : 'left');
       });
       nodes.push(seam);
     }
@@ -3394,6 +3462,10 @@ export class TimelineEditor {
       pin.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
+        if (pin._suppressClick) {
+          pin._suppressClick = false;
+          return;
+        }
         const id = pin.dataset.markerId;
         const current = (this.state.markers ?? []).find((m) => m.id === id);
         if (!current) return;

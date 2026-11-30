@@ -269,9 +269,20 @@ export class TrackEditor {
     const seam=el('div','h3ct-seam-handle');
     seam.dataset.seamLeft=String(leftIdx);seam.dataset.seamRight=String(rightIdx);
     seam.setAttribute('aria-label',`Seam ${leftIdx+1}-${rightIdx+1}`);
-    seam.title=`Shift+Drag to slide seam between Clip ${leftIdx+1} and Clip ${rightIdx+1}`;
+    seam.title=`Drag side to trim Clip ${leftIdx+1} / Clip ${rightIdx+1}; Shift+Drag to slide seam`;
     seam.style.left=`${100*leftSpan.end/this.span}%`;
-    seam.addEventListener('pointerdown',event=>{if(event.shiftKey)this.slideDrag(event,leftIdx,rightIdx,seam,row.body);});
+    seam.addEventListener('pointerdown',event=>{
+     if(event.button!==0)return;
+     if(event.shiftKey){this.slideDrag(event,leftIdx,rightIdx,seam,row.body);return;}
+     const sRect=seam.getBoundingClientRect();
+     let center;
+     if(sRect.width>0){center=sRect.left+sRect.width/2;}
+     else{const bRect=row.body.getBoundingClientRect();center=bRect.left+(leftSpan.end/this.span)*bRect.width;}
+     const onLeft=event.clientX<center;
+     const targetIdx=onLeft?leftIdx:rightIdx,targetBox=state.boxes[targetIdx];
+     const targetEl=[...(row.body.children??[])].find(n=>n.dataset?.boxId===targetBox?.id)??seam;
+     this.trimDrag(event,targetIdx,targetEl,row.body,onLeft?'right':'left');
+    });
     row.body.append(seam);
    }
    if(this.editor.buildRangeOverlayNodes)row.body.append(...this.editor.buildRangeOverlayNodes(this.span,{trackId:track.id}));
@@ -326,7 +337,7 @@ export class TrackEditor {
   const warn=!info.problems.length&&(seamWarnings.length>0||checkIssue)?' ⚠':'';
   item.append(el('span',null,`${cutMark?'✂ ':''}#${index+1} · ${model.seconds(visible)} s${mark}${warn}`));
   item.addEventListener('click',event=>{event.stopPropagation();this.selectedTrack=box.track;this.editor.selectClip(index,event);});
-  item.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();this.editor.selectClip(index,event);}});
+  item.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();event.stopPropagation();this.editor.selectClip(index,event);}});
   if(editable){
    item.addEventListener('pointerdown',event=>{
     if(isRendered&&event.shiftKey&&(isTrimmedLeft||isTrimmedRight))return this.slipDrag(event,index,item,body);
@@ -369,7 +380,7 @@ export class TrackEditor {
   const rect=body.getBoundingClientRect(),origin=event.clientX;
   try{item.setPointerCapture?.(event.pointerId);}catch{}
   const guide=el('div','h3ct-snap-guide');guide.hidden=true;body.append(guide);
-  let pendingTrim=null;
+  let pendingTrim=null,mutatedStyle=false;
   const move=e=>{
    if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
    let delta=Math.round((e.clientX-origin)*this.span/(rect.width||1));
@@ -388,16 +399,19 @@ export class TrackEditor {
    const tBox=trial.boxes[index];
    item.style.left=`${100*tBox.start/this.span}%`;
    item.style.width=`${100*res.visible/this.span}%`;
+   mutatedStyle=true;
    guide.hidden=snapped.guide===null;guide.style.left=`${100*(snapped.guide??0)/this.span}%`;
   };
   const cleanup=()=>{item.removeEventListener('pointermove',move);item.removeEventListener('pointerup',finish);item.removeEventListener('pointercancel',cancel);guide.remove();};
   const finish=e=>{
    if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
    cleanup();
-   if(pendingTrim)this.mutate(state=>{model.trimClip(state,index,pendingTrim);return box.id;});
-   this.render(this.span);
+   const changed=pendingTrim&&(edge==='left'?pendingTrim.trim_in!==initIn:pendingTrim.trim_out!==initOut);
+   let committed=false;
+   if(changed)committed=this.mutate(state=>{model.trimClip(state,index,pendingTrim);return box.id;});
+   if(mutatedStyle&&!committed)this.render(this.span);
   };
-  const cancel=()=>{cleanup();this.render(this.span);};
+  const cancel=()=>{cleanup();if(mutatedStyle)this.render(this.span);};
   item.addEventListener('pointermove',move);item.addEventListener('pointerup',finish);item.addEventListener('pointercancel',cancel);
  }
  slipDrag(event,index,item,body) {
@@ -416,9 +430,8 @@ export class TrackEditor {
    if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
    cleanup();
    if(pendingDelta)this.mutate(state=>{model.slipClip(state,index,pendingDelta);return box.id;});
-   this.render(this.span);
   };
-  const cancel=()=>{cleanup();this.render(this.span);};
+  const cancel=()=>{cleanup();};
   item.addEventListener('pointermove',move);item.addEventListener('pointerup',finish);item.addEventListener('pointercancel',cancel);
  }
  slideDrag(event,leftIndex,rightIndex,targetEl,body) {
@@ -427,25 +440,39 @@ export class TrackEditor {
   if(!left||!right)return;
   event.preventDefault();event.stopPropagation();
   const rect=body.getBoundingClientRect(),origin=event.clientX;
+  const bodyChildren=[...(body.children??[])];
+  const leftEl=bodyChildren.find(n=>n.dataset?.boxId===left.id)??null;
+  const rightEl=bodyChildren.find(n=>n.dataset?.boxId===right.id)??null;
+  const seamEl=targetEl.classList?.contains?.('h3ct-seam-handle')
+   ? targetEl
+   : bodyChildren.find(n=>n.dataset?.seamLeft===String(leftIndex)&&n.dataset?.seamRight===String(rightIndex))??null;
   try{targetEl.setPointerCapture?.(event.pointerId);}catch{}
-  let pendingDelta=0;
+  let pendingDelta=0,mutatedStyle=false;
   const move=e=>{
    if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
    pendingDelta=Math.round((e.clientX-origin)*this.span/(rect.width||1));
    const trial=structuredClone(this.editor.state);
    try{
     model.slideSeam(trial,leftIndex,rightIndex,pendingDelta);
-    targetEl.style.left=`${100*trial.boxes[rightIndex].start/this.span}%`;
+    const tLeft=trial.boxes[leftIndex],tRight=trial.boxes[rightIndex];
+    if(leftEl)leftEl.style.width=`${100*tracks.visibleLength(tLeft)/this.span}%`;
+    if(rightEl){
+     rightEl.style.left=`${100*tRight.start/this.span}%`;
+     rightEl.style.width=`${100*tracks.visibleLength(tRight)/this.span}%`;
+    }
+    if(seamEl)seamEl.style.left=`${100*tRight.start/this.span}%`;
+    mutatedStyle=true;
    }catch{}
   };
   const cleanup=()=>{targetEl.removeEventListener('pointermove',move);targetEl.removeEventListener('pointerup',finish);targetEl.removeEventListener('pointercancel',cancel);};
   const finish=e=>{
    if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
    cleanup();
-   if(pendingDelta)this.mutate(state=>{model.slideSeam(state,leftIndex,rightIndex,pendingDelta);return left.id;});
-   this.render(this.span);
+   let committed=false;
+   if(pendingDelta)committed=this.mutate(state=>{model.slideSeam(state,leftIndex,rightIndex,pendingDelta);return left.id;});
+   if(mutatedStyle&&!committed)this.render(this.span);
   };
-  const cancel=()=>{cleanup();this.render(this.span);};
+  const cancel=()=>{cleanup();if(mutatedStyle)this.render(this.span);};
   targetEl.addEventListener('pointermove',move);targetEl.addEventListener('pointerup',finish);targetEl.addEventListener('pointercancel',cancel);
  }
  drag(event,index,item,body,resize=false) {
@@ -454,8 +481,13 @@ export class TrackEditor {
   const groupMove=!resize&&(this.editor.selectedIds?.size??0)>1&&this.editor.selectedIds.has(box.id);
   const groupIds=groupMove?[...this.editor.selectedIds]:null;
   const groupMinStart=groupMove?Math.min(...this.editor.state.boxes.filter(b=>this.editor.selectedIds.has(b.id)).map(b=>b.start)):initial.start;
+  const groupEls=groupMove
+   ? [...(this.rows.querySelectorAll?.('.h3ct-track-clip')??[])]
+      .filter(el=>this.editor.selectedIds.has(el.dataset?.boxId)&&el.closest?.('.h3ct-track-row')?.dataset?.track!=='combined')
+      .map(el=>({el,start:this.editor.state.boxes.find(b=>b.id===el.dataset.boxId)?.start??0}))
+   : null;
   try{item.setPointerCapture?.(event.pointerId);}catch{}
-  const guide=el('div','h3ct-snap-guide');guide.hidden=true;body.append(guide);let target=null,groupDelta=0;
+  const guide=el('div','h3ct-snap-guide');guide.hidden=true;body.append(guide);let target=null,groupDelta=0,mutatedStyle=false;
   const move=e=>{
    if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
    const delta=Math.round((e.clientX-origin)*this.span/(rect.width||1));
@@ -463,7 +495,9 @@ export class TrackEditor {
     const rawDelta=Math.max(-groupMinStart,delta);
     const snapped=snapPlacement(this.editor.state,{id:box.id,track:box.track,start:initial.start+rawDelta,end:initial.start+initVisible+rawDelta,tolerance:Math.ceil(7*this.span/(rect.width||1)),bypass:e.shiftKey,playhead:this.editor.playheadFrame,edge:'move',excludeIds:groupIds});
     groupDelta=Math.max(-groupMinStart,snapped.start-initial.start);
-    item.style.left=`${100*(initial.start+groupDelta)/this.span}%`;
+    if(groupEls?.length){for(const entry of groupEls)entry.el.style.left=`${100*(entry.start+groupDelta)/this.span}%`;}
+    else item.style.left=`${100*(initial.start+groupDelta)/this.span}%`;
+    mutatedStyle=true;
     guide.hidden=snapped.guide===null;guide.style.left=`${100*(snapped.guide??0)/this.span}%`;
     return;
    }
@@ -472,17 +506,22 @@ export class TrackEditor {
    const over=document.elementFromPoint?.(e.clientX,e.clientY)?.closest?.('.h3ct-track-row')?.dataset?.track;
    target.track=!resize&&this.editor.state.tracks.some(t=>t.id===over&&t.type==='video')?over:box.track;
    item.style.left=`${100*target.start/this.span}%`;item.style.width=`${100*(target.end-target.start)/this.span}%`;
+   mutatedStyle=true;
    guide.hidden=target.guide===null;guide.style.left=`${100*(target.guide??0)/this.span}%`;
   };
   const cleanup=()=>{item.removeEventListener('pointermove',move);item.removeEventListener('pointerup',finish);item.removeEventListener('pointercancel',cancel);guide.remove();};
   const finish=e=>{
    if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
    cleanup();
-   if(groupMove){if(groupDelta)this.moveGroup(groupDelta,groupIds);}
-   else if(target)this.mutate(state=>{const b=state.boxes.find(b=>b.id===initial.id);if(resize)b.frames=target.end-target.start;placeClip(state,b.id,target.track,target.start);});
-   this.render(this.span);
+   let committed=false;
+   if(groupMove){if(groupDelta)committed=this.moveGroup(groupDelta,groupIds);}
+   else if(target){
+    const changed=target.start!==initial.start||target.track!==initial.track||(resize&&target.end-target.start!==initial.frames);
+    if(changed)committed=this.mutate(state=>{const b=state.boxes.find(b=>b.id===initial.id);if(resize)b.frames=target.end-target.start;placeClip(state,b.id,target.track,target.start);});
+   }
+   if(mutatedStyle&&!committed)this.render(this.span);
   };
-  const cancel=()=>{cleanup();this.render(this.span);};
+  const cancel=()=>{cleanup();if(mutatedStyle)this.render(this.span);};
   item.addEventListener('pointermove',move);item.addEventListener('pointerup',finish);item.addEventListener('pointercancel',cancel);
  }
 }

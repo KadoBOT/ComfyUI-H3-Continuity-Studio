@@ -16,6 +16,7 @@ const CSS = `
 .h3c-tr-extra { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .h3c-tr-extra:empty { display: none; }
 .h3c-transport .h3ct-button { min-height: 26px; padding: 2px 7px; font-size: 12px; line-height: 1.2; white-space: nowrap; }
+.h3c-transport .h3ct-button[aria-pressed="true"] { background: var(--h3b-pressed, #2a3a55); border-color: var(--h3b-pressed-line, #5b84c9); color: #e3edff; }
 .h3c-tr-timecode { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 4px;
   background: #111318; border: 1px solid #2c313c; color: #e6ecf5; font: 500 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
