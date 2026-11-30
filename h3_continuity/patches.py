@@ -93,6 +93,8 @@ def compute_window(
         raise ValueError(f"carry_budget must be at least {GRID_BASE}")
 
     total_l = context_frames + rendered_frames
+    if total_l < GRID_BASE:
+        raise ValueError(f"total frames ({total_l}) must be at least {GRID_BASE}")
     in_l = context_frames + in_frame
     out_l = context_frames + out_frame
     carry = max(GRID_BASE, ((carry_budget - GRID_BASE) // GRID_STEP) * GRID_STEP + GRID_BASE)
@@ -277,6 +279,17 @@ def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[
                 raise ValueError(f"patch {patch_id!r} snapped_start must be a nonnegative whole number")
             if snapped_end is not None and (not _is_int(snapped_end) or snapped_end < 0):
                 raise ValueError(f"patch {patch_id!r} snapped_end must be a nonnegative whole number")
+            if snapped_start is not None and snapped_end is not None and snapped_start >= snapped_end:
+                raise ValueError(f"patch {patch_id!r} snapped range [{snapped_start}, {snapped_end}) is invalid")
+            if limit is not None:
+                if snapped_start is not None and snapped_start >= limit:
+                    raise ValueError(
+                        f"patch {patch_id!r} snapped_start ({snapped_start}) must be less than clip frames ({limit})"
+                    )
+                if snapped_end is not None and snapped_end > limit:
+                    raise ValueError(
+                        f"patch {patch_id!r} snapped_end ({snapped_end}) exceeds clip frames ({limit})"
+                    )
         else:
             exit_mode = None
             ref_mode = None
@@ -381,13 +394,22 @@ def is_stale_ai_patch(
     return manifest_entry.get("base_take") != active_base_created
 
 
-def _find_base_entry(timeline, box_index: int, manifest: dict) -> dict | None:
+def _find_base_entry(timeline, box_index: int, folder: str, manifest: dict) -> dict | None:
     segments = (manifest or {}).get("segments") or []
     source_take = timeline.source_take[box_index] if box_index < len(getattr(timeline, "source_take", [])) else None
     if source_take:
         found = next((e for e in segments if isinstance(e, dict) and e.get("created") == source_take), None)
         if found is not None:
             return found
+        if folder:
+            from . import takes
+
+            for item in takes.saved_takes(folder):
+                entry = item.get("entry") if isinstance(item, dict) else None
+                if isinstance(entry, dict) and entry.get("created") == source_take:
+                    return entry
+        # Pinned source_take must never fall back to another clip's positional segment.
+        return None
     box_id = timeline.boxes[box_index].id
     found = next(
         (e for e in segments if isinstance(e, dict) and (e.get("timeline") or {}).get("box") == box_id),
@@ -395,7 +417,16 @@ def _find_base_entry(timeline, box_index: int, manifest: dict) -> dict | None:
     )
     if found is not None:
         return found
-    return next((e for e in segments if isinstance(e, dict) and e.get("index") == box_index + 1), None)
+    return next(
+        (
+            e
+            for e in segments
+            if isinstance(e, dict)
+            and e.get("index") == box_index + 1
+            and (e.get("timeline") or {}).get("box") in (None, box_id)
+        ),
+        None,
+    )
 
 
 def check_flatten_eligibility(
@@ -407,7 +438,6 @@ def check_flatten_eligibility(
     """Decide whether flattening clip `box_index` can run losslessly on CPU (`instant`) or needs GPU VAE (`gpu`)."""
     from . import timeline as rules
 
-    del folder  # Reserved for future disk inspection; eligibility is determined from timeline + manifest metadata.
     box_id = timeline.boxes[box_index].id
     if box_id in getattr(timeline, "layers", {}) and timeline.layers[box_id]:
         return FlattenEligibility("gpu", "Clip has legacy video layers; requires GPU VAE flatten.", True)
@@ -416,11 +446,15 @@ def check_flatten_eligibility(
     if freeze is not None:
         return FlattenEligibility("gpu", "Freeze frame hold has no native H3 latents; requires GPU VAE flatten.", True)
 
-    base_entry = _find_base_entry(timeline, box_index, manifest)
+    source_take = timeline.source_take[box_index] if box_index < len(getattr(timeline, "source_take", [])) else None
+    base_entry = _find_base_entry(timeline, box_index, folder, manifest)
     context_frames = int(base_entry.get("context_frames", 0)) if base_entry else 0
-    active_base_created = base_entry.get("created") if base_entry else None
+    active_base_created = base_entry.get("created") if base_entry else source_take
     rendered = rules.played_frames(timeline, box_index)
-    total_l = context_frames + rendered
+    if base_entry is not None and _is_int(base_entry.get("frames")):
+        saved_total_l = int(base_entry["frames"])
+    else:
+        saved_total_l = context_frames + rendered + rules.dropped_frames(timeline, box_index)
 
     manifest_patches = {
         entry.get("patch"): entry
@@ -446,12 +480,11 @@ def check_flatten_eligibility(
     has_trim_out = trim_out is not None and trim_out < rendered
     has_trim = has_trim_in or has_trim_out
 
+    clip_start_l = (context_frames + trim_in) if has_trim_in else 0
+    clip_end_l = context_frames + (rendered if trim_out is None else trim_out)
     if has_trim:
-        end_f = rendered if trim_out is None else trim_out
-        start_l = (context_frames + trim_in) if has_trim_in else 0
-        end_l = context_frames + end_f
-        span_l = end_l - start_l
-        if start_l % GRID_STEP != 0 or span_l < GRID_BASE or (span_l - GRID_BASE) % GRID_STEP != 0:
+        span_l = clip_end_l - clip_start_l
+        if clip_start_l % GRID_STEP != 0 or span_l < GRID_BASE or (span_l - GRID_BASE) % GRID_STEP != 0:
             return FlattenEligibility("gpu", "Off-grid trim boundaries require GPU VAE flatten.", True)
 
     if any(p.get("fade_in", 0) > 0 or p.get("fade_out", 0) > 0 for p, _ in active):
@@ -460,18 +493,18 @@ def check_flatten_eligibility(
         )
         return FlattenEligibility("gpu", "Non-zero patch fade requires GPU VAE flatten.", needs_audio)
 
-    # Single active full-clip unfaded AI patch already carries the complete [0..total_l) latent.
+    # Single active full-clip unfaded AI patch already carries the complete [0..saved_total_l) latent.
     if not has_trim and len(active) == 1:
         patch, entry = active[0]
         is_ai = patch.get("kind") in ("ai_chunk", "keyframe_chunk") or patch.get("audio_mode") == "ai_audio_only"
         if is_ai:
             window_meta = (entry or {}).get("patch_window") or (entry or {}).get("window")
-            if isinstance(window_meta, dict) and window_meta.get("is_full_clip") is False:
-                full_clip = False
-            elif entry is not None and "frames" in entry:
-                full_clip = int(entry["frames"]) >= total_l
+            if isinstance(window_meta, dict) and "is_full_clip" in window_meta:
+                full_clip = bool(window_meta["is_full_clip"])
+            elif entry is not None and _is_int(entry.get("frames")):
+                full_clip = int(entry["frames"]) >= saved_total_l
             else:
-                full_clip = total_l <= getattr(timeline, "max_frames", MAX_FRAMES)
+                full_clip = saved_total_l <= MAX_FRAMES
             if full_clip:
                 return FlattenEligibility(
                     "instant",
@@ -479,11 +512,16 @@ def check_flatten_eligibility(
                     False,
                 )
 
-    clip_end_l = context_frames + (rendered if trim_out is None else trim_out)
+    clip_end_on_grid = (clip_end_l - clip_start_l) >= GRID_BASE and (clip_end_l - clip_start_l - GRID_BASE) % GRID_STEP == 0
     for patch, _entry in active:
         start_l = context_frames + patch["in_frame"]
         end_l = context_frames + patch["out_frame"]
-        if start_l % GRID_STEP != 0 or (end_l != clip_end_l and end_l != total_l and end_l % GRID_STEP != 0):
+        end_ok = (
+            end_l % GRID_STEP == 0
+            or end_l == saved_total_l
+            or (end_l == clip_end_l and clip_end_on_grid)
+        )
+        if start_l % GRID_STEP != 0 or not end_ok:
             needs_audio = has_trim or patch.get("audio_mode") in ("regenerate", "ai_audio_only")
             return FlattenEligibility(
                 "gpu",

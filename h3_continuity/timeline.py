@@ -489,7 +489,7 @@ def _box_trim_in(timeline, index):
     return timeline.trim_in[index] if index < len(timeline.trim_in) else 0
 
 
-def _base_start(timeline, index):
+def base_start(timeline, index):
     """Timeline seconds where box `index`'s base take frame 0 sits (accounts for left-trim start advance in tracks mode)."""
     start = box_start(timeline, index)
     return start - _box_trim_in(timeline, index) / FPS if timeline.tracks is not None else start
@@ -503,7 +503,7 @@ def box_start(timeline, index):
 
 def audio_box_spans(timeline):
     if timeline.tracks is not None:
-        return [dict(id=box.id, start=_base_start(timeline, index), duration=played_frames(timeline, index) / FPS)
+        return [dict(id=box.id, start=base_start(timeline, index), duration=played_frames(timeline, index) / FPS)
                 for index, box in enumerate(timeline.boxes)]
     start, spans = 0, []
     for index, box in enumerate(timeline.boxes):
@@ -517,7 +517,7 @@ def video_window(timeline, index, context):
     """(first frame, frames) of the Timeline's time box `index` generates: it starts the frames it carries before the
     box's own start, as timed audio clips do, and covers every frame H3 generates for it."""
     frames, carried = box_length(timeline, index, context)
-    return round(_base_start(timeline, index) * FPS) - carried, frames + carried + dropped_frames(timeline, index)
+    return round(base_start(timeline, index) * FPS) - carried, frames + carried + dropped_frames(timeline, index)
 
 
 def resolved_audio(timeline):
@@ -527,7 +527,7 @@ def resolved_audio(timeline):
 
 
 def active_audio_clips(timeline, index, context=0):
-    start = _base_start(timeline, index)
+    start = base_start(timeline, index)
     end = start + played_frames(timeline, index) / FPS
     replay = box_length(timeline, index, context)[1] / FPS if context else 0
     windows = resolved_audio(timeline)
@@ -996,7 +996,7 @@ def frame_movie_time(timeline, index, frame, context):
     frames, carried = box_length(timeline, index, context)
     if type(frame) is not int or not 0 <= frame < frames + int(bool(carried)):
         raise _error(f"box {index + 1} preview frame is past its end")
-    return box_start(timeline, index) + (frame - int(bool(carried))) / FPS
+    return base_start(timeline, index) + (frame - int(bool(carried))) / FPS
 
 
 def frame_text(timeline, index, frame, context):
@@ -1430,7 +1430,7 @@ def _digest(value):
 
 def text_window(timeline, index, context):
     frames, carried = box_length(timeline, index, context)
-    start = _base_start(timeline, index)
+    start = base_start(timeline, index)
     if timeline.text_lanes:
         windows=[timed_text.project(lane['attachment'],timeline.audio_clips,start,frames,carried,
                                    placements=resolved_audio(timeline)) for lane in timeline.text_lanes]
@@ -1485,13 +1485,13 @@ def layout_key(timeline, index, context=39):
         value["generated"] = value["frames"] + dropped
     clips = active_audio_clips(timeline, index, context)
     if clips:
-        base_start = _base_start(timeline, index)
+        clip_base_start = base_start(timeline, index)
         value['audio_clips'] = [{key: clip.get(key) for key in ('slot','file','start','source_start','duration')}
                                for clip in clips if 'box_windows' not in clip]
         if value['audio_clips']:
-            value['audio_box_start'] = base_start
-        origin = base_start - box_length(timeline,index,context)[1] / FPS
-        end = base_start + played_frames(timeline,index) / FPS
+            value['audio_box_start'] = clip_base_start
+        origin = clip_base_start - box_length(timeline,index,context)[1] / FPS
+        end = clip_base_start + played_frames(timeline,index) / FPS
         value['audio_windows'] = []
         for clip in clips:
             if 'box_windows' not in clip: continue
@@ -1505,7 +1505,7 @@ def layout_key(timeline, index, context=39):
         if not value['audio_clips']: value.pop('audio_clips')
     sliced_videos = [slot for slot in slots.video_inputs if slot in timeline.video_slices]
     if sliced_videos:
-        value["video_slices"] = {"slots": sliced_videos, "start": round(_base_start(timeline, index) * FPS)}
+        value["video_slices"] = {"slots": sliced_videos, "start": round(base_start(timeline, index) * FPS)}
     from . import studio_pictures, voice_clips
     pictures = studio_pictures.used(timeline, index)
     if pictures:

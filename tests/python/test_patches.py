@@ -2,9 +2,14 @@
 
 import copy
 import json
+import os
+import tempfile
 import unittest
 
-from h3_continuity import patches, timeline as rules, tracks
+import torch
+from safetensors.torch import save_file
+
+from h3_continuity import audio_tracks, dialogue, patches, timeline as rules, tracks
 
 
 def _doc(boxes, **extra):
@@ -260,6 +265,115 @@ class PatchesAndWindowTests(unittest.TestCase):
         stale_manifest["segments"][0]["created"] = "T2"
         self.assertEqual(patches.check_flatten_eligibility(tl_fade, 0, "", stale_manifest).mode, "instant")
 
+    def test_flatten_eligibility_split_clip_archived_source_take_never_grabs_positional_segment(self):
+        # Important #1: split box B has archived source_take="T1" (not in manifest["segments"]), while unrelated
+        # segment C sits at index=2 (box_index + 1). Must NOT grab C's T3 and drop B's valid faded T1 patch!
+        tl_split = rules.parse(_doc([
+            {"id": "A", "frames": 124, "cut": True, "trim_out": 34, "prompt": "Left."},
+            {
+                "id": "B", "frames": 124, "cut": True, "trim_in": 34, "trim_out": 124,
+                "source_take": "T1", "source_box": "A", "prompt": "Right.",
+                "patches": [{"id": "p1", "kind": "ai_chunk", "in_frame": 39, "out_frame": 85, "fade_out": 4}],
+            },
+            {"id": "C", "frames": 107, "cut": True, "prompt": "Third."},
+        ], requires=[rules.CLIP_EDITS_FEATURE]))
+        manifest_with_c_at_pos2 = {
+            "segments": [
+                {"index": 1, "stem": "seg_0001", "created": "T2", "frames": 124, "context_frames": 0, "timeline": {"box": "A"}},
+                {"index": 2, "stem": "seg_0002", "created": "T3", "frames": 107, "context_frames": 0, "timeline": {"box": "C"}},
+            ],
+            "patches": [{"patch": "p1", "stem": "patch@p1", "base_take": "T1", "frames": 124, "context_frames": 0}],
+        }
+        # trim_in=34 (0 mod 17), span=90 (17*5+5) is on-grid, so ONLY the valid faded T1 patch forces GPU!
+        # With C (T3, ctx=0) at index=2, grabbing C would falsely mark T1 patch stale and return "instant".
+        res_no_folder = patches.check_flatten_eligibility(tl_split, 1, "", manifest_with_c_at_pos2)
+        self.assertEqual(res_no_folder.mode, "gpu")
+        self.assertIn("fade", res_no_folder.reason.lower())
+
+        # With real archived T1 in takes/ carrying context_frames=39, _find_base_entry resolves T1 from takes/
+        with tempfile.TemporaryDirectory() as tmp:
+            take_dir = os.path.join(tmp, "takes", "seg_0001_t1")
+            os.makedirs(take_dir, exist_ok=True)
+            t1_meta = {"index": 1, "stem": "seg_0001", "created": "T1", "frames": 158, "context_frames": 39, "timeline": {"box": "A"}}
+            save_file({"video": torch.zeros((1, 1, 1, 1, 1))}, os.path.join(take_dir, "seg_0001.safetensors"),
+                      metadata={"h3c": json.dumps(t1_meta)})
+            # Box B with trim_in=12 on a ctx=39 continuing take: start_l = 39+12 = 51 (0 mod 17), span = 158-51 = 107 (17*6+5) -> instant!
+            # Without resolving T1's context_frames=39 from takes/, start_l would be 0+12=12 (off-grid -> gpu)!
+            tl_cont_split = rules.parse(_doc([
+                {"id": "A", "frames": 119, "cut": True, "trim_out": 12, "prompt": "Left."},
+                {"id": "B", "frames": 119, "cut": True, "trim_in": 12, "trim_out": 119, "source_take": "T1", "source_box": "A", "prompt": "Right."},
+            ], requires=[rules.CLIP_EDITS_FEATURE]))
+            res_from_takes = patches.check_flatten_eligibility(tl_cont_split, 1, tmp, manifest_with_c_at_pos2)
+            self.assertEqual(res_from_takes.mode, "instant")
+
+        # Non-split box B (source_take=None) must NOT match positional index=2 when that segment belongs to box "C"
+        manifest_c_ctx39 = copy.deepcopy(manifest_with_c_at_pos2)
+        manifest_c_ctx39["segments"][1]["context_frames"] = 39
+        tl_non_split = rules.parse(_doc([
+            {"id": "A", "frames": 124, "cut": True, "prompt": "First."},
+            {"id": "B", "frames": 124, "cut": True, "prompt": "Second.",
+             "patches": [{"id": "p_take", "kind": "take", "in_frame": 17, "out_frame": 51, "source_take": "T0"}]},
+            {"id": "C", "frames": 107, "cut": True, "prompt": "Third."},
+        ], requires=[rules.CLIP_EDITS_FEATURE]))
+        # Segment at index=2 belongs to "C" with context_frames=39; if wrongly picked for "B", 39+17=56%17!=0 -> gpu!
+        res_non_split = patches.check_flatten_eligibility(tl_non_split, 1, "", manifest_c_ctx39)
+        self.assertEqual(res_non_split.mode, "instant")
+
+    def test_flatten_eligibility_long_timeline_max_frames_and_exact_clip_saved_length(self):
+        # Important #2a: 498f clip on max_frames=498 timeline with unrendered/window-less ai_chunk [200, 240)
+        # must compare against native MAX_FRAMES (362), NOT timeline.max_frames (498) -> gpu!
+        tl_long = rules.parse(_doc([{
+            "id": "b1", "frames": 498, "prompt": "Long scene.",
+            "patches": [{"id": "p1", "kind": "ai_chunk", "in_frame": 200, "out_frame": 240, "fade_in": 0, "fade_out": 0}],
+        }], max_frames=498, requires=[rules.CLIP_EDITS_FEATURE]))
+        manifest_long_no_patch = {
+            "segments": [{"index": 1, "stem": "seg_0001", "created": "T1", "frames": 498, "context_frames": 0, "timeline": {"box": "b1"}}],
+            "patches": [],
+        }
+        self.assertEqual(patches.check_flatten_eligibility(tl_long, 0, "", manifest_long_no_patch).mode, "gpu")
+
+        # When manifest["patches"] explicitly confirms full-clip (frames >= 498 or is_full_clip=True) -> instant
+        manifest_long_full = copy.deepcopy(manifest_long_no_patch)
+        manifest_long_full["patches"] = [{"patch": "p1", "base_take": "T1", "frames": 498, "patch_window": {"is_full_clip": True}}]
+        self.assertEqual(patches.check_flatten_eligibility(tl_long, 0, "", manifest_long_full).mode, "instant")
+
+        # Important #2b: exact=True clip (frames=96 -> saved_total_l=107, dropped=11)
+        tl_exact_ai = rules.parse(_doc([{
+            "id": "b1", "frames": 96, "exact": True, "prompt": "Exact scene.",
+            "patches": [{"id": "p1", "kind": "ai_chunk", "in_frame": 39, "out_frame": 85, "fade_in": 0, "fade_out": 0}],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        manifest_exact_short_patch = {
+            "segments": [{"index": 1, "stem": "seg_0001", "created": "T1", "frames": 107, "played": 96, "context_frames": 0, "timeline": {"box": "b1"}}],
+            "patches": [{"patch": "p1", "base_take": "T1", "frames": 96, "context_frames": 0}],
+        }
+        # Patch only has 96f (< saved_total_l=107) and [39, 85) is off-grid -> gpu!
+        self.assertEqual(patches.check_flatten_eligibility(tl_exact_ai, 0, "", manifest_exact_short_patch).mode, "gpu")
+        manifest_exact_full_patch = copy.deepcopy(manifest_exact_short_patch)
+        manifest_exact_full_patch["patches"][0]["frames"] = 107
+        self.assertEqual(patches.check_flatten_eligibility(tl_exact_ai, 0, "", manifest_exact_full_patch).mode, "instant")
+
+        # exact=True clip (frames=96, saved_total_l=107) with take [17, 96): 96 != 107 and 96%17 != 0 -> gpu!
+        tl_exact_take = rules.parse(_doc([{
+            "id": "b1", "frames": 96, "exact": True, "prompt": "Exact scene.",
+            "patches": [{"id": "p_t", "kind": "take", "in_frame": 17, "out_frame": 96, "source_take": "T0"}],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        self.assertEqual(patches.check_flatten_eligibility(tl_exact_take, 0, "", manifest_exact_short_patch).mode, "gpu")
+
+    def test_minor_guards_total_l_and_snapped_bounds(self):
+        # Minor #1: total_l < GRID_BASE (5) rejected
+        with self.assertRaises(ValueError):
+            patches.compute_window(3, 0, 0, 3, "keep_ending")
+
+        # Minor #2: snapped_start >= snapped_end or snapped_end > limit or snapped_start >= limit rejected
+        for bad_patch in (
+            {"id": "p1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 40, "snapped_start": 40, "snapped_end": 40},
+            {"id": "p1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 40, "snapped_start": 50, "snapped_end": 30},
+            {"id": "p1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 40, "snapped_start": 0, "snapped_end": 125},
+            {"id": "p1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 40, "snapped_start": 124},
+        ):
+            with self.assertRaises(ValueError):
+                patches.parse_patches({"frames": 124, "patches": [bad_patch]})
+
 
 class ClipEditsTimelineTests(unittest.TestCase):
     def test_clip_edits_feature_in_requires_and_parallel_fields_parsed(self):
@@ -488,6 +602,107 @@ class ClipEditsTimelineTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 rules.parse(_doc([{"id": "a", "frames": 124, "prompt": "One."}], markers=bad_markers))
+
+    def test_tracks_left_trim_preserves_lettering_guide_dialogue_and_audio_tracks(self):
+        # Important #3a: lettering preview guide + timed_text under tracks-mode NLE left-trim (start+=24, trim_in=24)
+        base_text_doc = {
+            "version": 1,
+            "prompt": "",
+            "requires": [tracks.FEATURE, rules.CLIP_EDITS_FEATURE],
+            "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+            "timed_text": {
+                "version": 1,
+                "source_name": "lyrics.srt",
+                "source_sha256": "0" * 64,
+                "direction": "Clean white subtitle.",
+                "enabled": True,
+                "sync_audio": False,
+                "audio_slot": "audio1",
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 6.0,
+                "cues": [{"id": "c1", "text": "HELLO", "start": 1.0, "end": 2.0}],
+            },
+            "boxes": [
+                {"id": "A", "track": "v1", "start": 0, "frames": 124, "cut": True, "seed": 7, "prompt": "A stage."},
+            ],
+        }
+        tl_anchor = rules.parse(json.dumps(base_text_doc))
+        anchor_meta = rules.frame_text(tl_anchor, 0, 36, 39)
+        base_text_doc["boxes"][0]["previews"] = [{
+            "shot": 1,
+            "frame": 36,
+            "guide": {
+                "type": "output",
+                "subfolder": "h3_previews",
+                "filename": "shot1_guide.png",
+                "visible_text": anchor_meta["visible_text"],
+                "text_contract": anchor_meta["text_contract"],
+            },
+        }]
+        tl_guide = rules.parse(json.dumps(base_text_doc))
+        guide_key = rules.layout_key(tl_guide, 0)
+
+        left_trimmed_guide = copy.deepcopy(base_text_doc)
+        left_trimmed_guide["boxes"][0]["start"] = 24
+        left_trimmed_guide["boxes"][0]["trim_in"] = 24
+        tl_guide_trimmed = rules.parse(json.dumps(left_trimmed_guide))
+        # Must NOT raise "box 1 guide timed text changed" and must keep layout_key identical!
+        self.assertEqual(rules.layout_key(tl_guide_trimmed, 0), guide_key)
+
+        # Important #3b: bound dialogue cue under tracks-mode NLE left-trim vs raw move
+        wav = {"type": "input", "filename": "line.wav", "subfolder": ""}
+        base_dlg_doc = {
+            "version": 1,
+            "prompt": "",
+            "requires": [tracks.FEATURE, rules.CLIP_EDITS_FEATURE, "dialogue-cues-1"],
+            "tracks": [
+                {"id": "v1", "type": "video", "name": "Video 1"},
+                {"id": "a1", "type": "audio", "name": "Audio 1"},
+            ],
+            "audio_clips": [
+                {"slot": "audio1", "track": "a1", "start": 0.0, "source_start": 0.0, "duration": 10.0, "file": wav, "locked": True},
+            ],
+            "dialogue": {
+                "version": 1,
+                "cues": [{
+                    "id": "c1",
+                    "recording": {"slot": "audio1", "file": wav},
+                    "start": 1.0,
+                    "end": 2.0,
+                    "text": "Hello there.",
+                    "speaker": "Mara",
+                    "portrayal": "on_screen",
+                }],
+            },
+            "boxes": [
+                {"id": "A", "track": "v1", "start": 0, "frames": 124, "cut": True, "seed": 7, "prompt": "A stage."},
+            ],
+        }
+        tl_dlg = rules.parse(json.dumps(base_dlg_doc))
+        dlg_key = rules.layout_key(tl_dlg, 0)
+        dlg_events = dialogue.box_events(tl_dlg, 0, 39)
+        dlg_speaks = dialogue.speaks(tl_dlg, 0)
+
+        left_trimmed_dlg = copy.deepcopy(base_dlg_doc)
+        left_trimmed_dlg["boxes"][0]["start"] = 24
+        left_trimmed_dlg["boxes"][0]["trim_in"] = 24
+        tl_dlg_trimmed = rules.parse(json.dumps(left_trimmed_dlg))
+        self.assertEqual(rules.layout_key(tl_dlg_trimmed, 0), dlg_key)
+        self.assertEqual(dialogue.box_events(tl_dlg_trimmed, 0, 39), dlg_events)
+        self.assertEqual(dialogue.speaks(tl_dlg_trimmed, 0), dlg_speaks)
+
+        moved_dlg = copy.deepcopy(base_dlg_doc)
+        moved_dlg["boxes"][0]["start"] = 24
+        self.assertNotEqual(rules.layout_key(rules.parse(json.dumps(moved_dlg)), 0), dlg_key)
+
+        # Important #3c: audio_tracks.for_box keeps identical base-take sample slice under NLE left-trim
+        rate = 2400
+        wave = torch.arange(rate * 10, dtype=torch.float32).view(1, 1, -1)
+        sources = {"audio1": {"waveform": wave, "sample_rate": rate}}
+        sliced_orig = audio_tracks.for_box(tl_dlg, 0, 39, sources)["audio1"]["waveform"]
+        sliced_trimmed = audio_tracks.for_box(tl_dlg_trimmed, 0, 39, sources)["audio1"]["waveform"]
+        self.assertTrue(torch.equal(sliced_orig, sliced_trimmed))
 
 
 if __name__ == "__main__":
