@@ -9,13 +9,16 @@ The Timeline contains **clips**, each with its own prompt, seed, length and join
 | To | Do this |
 | --- | --- |
 | Add a clip | Click the trailing **+ Clip** button at the end of the track (or **Add clip** in expanded track mode). |
-| Resize a clip | Drag its right edge. Lengths snap to H3's frame grid (see below), unless the clip uses [Exact length](exact-lengths.md). With [beats detected](../sound/audio.md#add-audio) and **Snap to beats** ticked, the edge also lands on the nearest beat. |
-| Find a moment | Click or drag the ruler: the playhead moves there and the [video so far or the full video](../output/full-video-and-projects.md#the-full-video) plays from that moment. |
-| Select a clip | Click it. The Right Inspector and the Stage follow. |
-| Edit a join or bridge | Click the zero-width **Seam pill** directly on the boundary between two clips to open the **Join & Bridge** inspector (join kind, `Join cue` `ComboField`, `Play join`, and bridge controls). |
-| Add another video of a clip's time | **+ Video** in the clip's **Continuity** tab: a second angle that the clip swaps to. See [Videos in one clip](video-layers.md). |
-| Move, copy or delete | Use the clip header controls (or `•••` overflow menu) above the 4 tabs. The copy gets a new seed. |
-| Split a clip | Press **S** at the playhead, or use **Split before Shot N** in the clip's **Guides** tab when a prompt has multiple `[Shot N]` stages. Later shots need increasing `At MM:SS.mmm,` timestamps. The split separates the shots into two clips, with the second starting as a **Cut**; each half keeps the references it uses and accepted guides move with their shots. A bridge before the clip stays with the first half. |
+| Resize or trim a clip | Drag an **unrendered** clip's right edge to resize its `frames` (snapping to H3's frame grid unless [Exact length](exact-lengths.md) is on; with [beats detected](../sound/audio.md#add-audio) and **Snap to beats** ticked, it snaps to beats). Drag either edge of a **rendered** clip to trim it non-destructively without re-rendering (`Shift+Drag` to Slip or Slide). |
+| Find a moment | Click or drag the `24px` ruler or its playhead scrubber handle: the unified playhead moves across every lane and the [video so far or the full video](../output/full-video-and-projects.md#the-full-video) plays from that moment. |
+| Select a clip | Click it. The Right Inspector and the Stage follow. Use `Shift+Click`, `Ctrl/Cmd+Click`, or marquee drag to select multiple clips. |
+| Edit a join or bridge | Select the following clip and open **Settings → Join with previous clip / Bridge**, or click the bridge diamond on the join. |
+| Add another video of a clip's time | **+ Video** in the clip's **Settings** tab: a second angle that the clip swaps to. See [Videos in one clip](video-layers.md). |
+| Move, copy or delete | Use the clip header controls (`Play join`, reorder, copy, delete). The copy gets a new seed. |
+| Split a clip | Press **S** at the playhead for an instant non-destructive razor split (`source_take` on rendered clips, zero file duplication), or use **Split before Shot N** in the clip's **Shots** tab when a prompt has multiple `[Shot N]` stages. |
+
+!!! tip "Non-destructive editing, sub-clip patches, and take comping"
+    For the full Timeline transport bar, keyboard shortcuts (`Space`, `J`/`K`/`L`, `I`/`O`, `S`, `M`), non-destructive trim/branch/freeze, surgical `[In, Out]` **Visual AI**, **Audio** (`Mute` / `Duck` / Arm D AI audio), and **Fix frame** patches, the collapsible **Edits on Clip N** tray, take comping, and **Bake edits** (Instant vs GPU Flatten), see [Editing clips, patches, and audio](video-editing.md).
 
 !!! info "H3's frame grid"
     H3 generates at 24 fps, in lengths of `17k + 5` frames for a clip that starts fresh (at least 22) and `17k` new frames for a clip that continues the one before (at least 17). Without Exact length, every clip snaps to that grid. The default maximum is 362 frames; see [Long clips](long-clips.md) to raise it.
@@ -53,22 +56,22 @@ A **bridge** is a generated move between two rendered clips; see [Joins and brid
 
 ## Inspector tabs, section by section
 
-**Write tab (Beat, Prompt, Length, Seed & 2-tier Structured cues)**
-:   Edit the clip's 1-line **Beat (Story)**, **Clip prompt**, **Length** (with **Exact length** for [frame-exact edits](exact-lengths.md)), **Seed** & **Seed mode**, and the 2-tier **Structured cues & dialogue** disclosure. See [Writing prompts](prompts.md).
+**Prompt tab (Clip prompt, Sections/Raw text & Story beat)**
+:   Edit the clip's **Prompt** in **Sections** or **Raw text** mode, insert `@imageN` / `@audioN` / `@videoN` mentions, and manage Story beat actions. See [Writing prompts](prompts.md).
 
-**Guides tab (First & last frame, Timed shots & Scene map)**
-:   Pick or upload [First and last frames](frame-guides.md), manage timed-shot guides, **Scene maps** ([Scene maps](scene-maps.md)), and accepted appearance plates. Clips with guides display a **4px top guide bar** directly on the Timeline.
+**Shots tab (First & last frame, Timed shots & Scene map)**
+:   Pick or upload [First and last frames](frame-guides.md), manage timed-shot guides and shot splits, **Scene maps** ([Scene maps](scene-maps.md)), and accepted appearance plates.
 
-**Takes tab (Saved takes & Continuity check)**
-:   Review and switch saved [takes](../continuity/takes.md), rate renders, and inspect [continuity check](../continuity/check.md) results.
+**Takes tab (Saved takes, Add to Comp & Continuity check)**
+:   Review, rate, and switch saved [takes](../continuity/takes.md), click **Add to Comp** to layer a saved take over `[In, Out]` with zero GPU render, and inspect [continuity check](../continuity/check.md) results.
 
-**Continuity tab (Visual memory, Bridge, FLF2VA & Layers)**
-:   Configure [Visual memory](../continuity/visual-memory.md), **Bridge** controls (**Insert bridge** on a Cut join), **+ Video** layers ([Videos in one clip](video-layers.md)), and **FLF2VA + cached RefMods** (an experimental per-clip switch that converts first, last and reference images into reusable RefMods for the matching example workflow).
+**Settings tab (Length, Seed, Join, Bridge, Visual memory, FLF2VA & Layers)**
+:   Configure clip **Length** (with **Exact length** for [frame-exact edits](exact-lengths.md)), **Seed** & **Seed mode**, join type, **Bridge** controls (**Insert bridge** and **AI Draft Bridge**), [Visual memory](../continuity/visual-memory.md), **+ Video** layers ([Videos in one clip](video-layers.md)), and **FLF2VA + cached RefMods** (an experimental per-clip switch that converts first, last and reference images into reusable RefMods for the matching example workflow).
 
     A clip that runs as REF2VA shows **Convert to FLF2VA** under its mode line. The button turns this switch on: the clip's First and Last frames, and accepted guides at those frames, become its start and end frames, and the images it mentions become cached image RefMods. Audio it mentions (`@audio1`, or an audio clip in the audio lane under this clip) stays an audio reference, encoded by the H3 audio VAE exactly as REF2VA encodes it and numbered before any audio RefMods. The button is disabled, with the reason beside it, when the clip cannot convert:
 
-    - **Raw video** (`@video1`, `@video_audio1`): the Studio cannot convert a video to a RefMod. Create a video RefMod with RefForge's **Create H3 RefMod** node, assign it on the **Media** drawer, and mention that slot instead.
-    - **No First frame** on a fresh clip: choose one under **Guides** or accept a First guide.
+    - **Raw video** (`@video1`, `@video_audio1`): the Studio cannot convert a video to a RefMod. Create a video RefMod with RefForge's **Create H3 RefMod** node, assign it on the **References** view, and mention that slot instead.
+    - **No First frame** on a fresh clip: choose one under **Shots** or accept a First guide.
 
 ## Rendering
 

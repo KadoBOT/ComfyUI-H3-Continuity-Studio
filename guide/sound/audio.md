@@ -2,6 +2,9 @@
 
 Place music, ambience and voice on **audio lanes** above the clips. H3 hears the part of each lane that covers a clip as a native audio reference, and you can optionally have the final video play your original recording instead of H3's generated audio.
 
+!!! tip "Per-clip Mute, Duck, and AI audio patches"
+    To silence (`Mute`), adjust volume (`Duck volume`, `-60` to `+12 dB`, instant on CPU with 20 ms cosine ramps and zero video re-encode), or regenerate sound with AI (`Regenerate audio (AI)` — Arm D with frozen video) over a specific `[In, Out]` range inside a rendered clip, see [Audio-only range patches](../build/video-editing.md#audio-only-range-patches).
+
 ## Add audio
 
 In the Studio's Timeline, press **+ Audio** or drop an audio file on the AUDIO lane. Long files keep their original duration; the initial window fits the video when clips already exist.

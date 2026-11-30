@@ -108,7 +108,7 @@ These operate on the unified Studio project store (`h3c_projects/`); managed pro
 
 ## Skills/resources and boundaries
 
-The host `/h3c/agent/catalog` lists all seven canonical `skills/*` packages, complete YAML frontmatter and each contained file's `skill://<name>/<path>`, exact byte size and `sha256:` digest. Reads use the catalog's digest and reject changes; refresh before retrying. `skills/list` and `skills/get` implement `io.modelcontextprotocol/skills` using the released Python SDK's public Extension/MethodBinding API. The SDK owns protocol negotiation/stdio; adapter code does not implement JSON-RPC. Optional directory reads are not advertised. Modern extension behavior and legacy ordinary resources/tools are separately tested.
+The host `/h3c/agent/catalog` lists all eight canonical `skills/*` packages, complete YAML frontmatter and each contained file's `skill://<name>/<path>`, exact byte size and `sha256:` digest. Reads use the catalog's digest and reject changes; refresh before retrying. `skills/list` and `skills/get` implement `io.modelcontextprotocol/skills` using the released Python SDK's public Extension/MethodBinding API. The SDK owns protocol negotiation/stdio; adapter code does not implement JSON-RPC. Optional directory reads are not advertised. Modern extension behavior and legacy ordinary resources/tools are separately tested.
 
 `h3c://instructions` is the maintained host bundle. Allowlisted `h3c://docs/...` guides and `h3c://examples/...` clients supplement skills. Reading them is ordinary context, not automatic client skill activation. Filesystem installer fallback remains `skills/install.py`; it links canonical files without replacing ordinary user folders.
 

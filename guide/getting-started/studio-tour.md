@@ -1,6 +1,6 @@
 # The Studio tour
 
-Press **Open Studio** on the Timeline node. The Studio fills the window in the **Magnetic Cut** workspace; the close icon at the top left returns to the graph, and **Esc** closes it (outside open popovers or dialogs). Compact action buttons use 1.5px stroke icons with names on hover or keyboard focus; rail items and inspector tabs keep crisp icons and labels.
+Press **Open Studio** on the Timeline node. The Studio fills the window in a classic 3-column layout (References on the left, Viewer / Story / Cast / References in the centre, Contextual Inspector on the right) above a full-width Timeline dock. The close icon at the top left returns to the graph, and **Esc** leaves open popovers, fields, or focus views before closing the Studio.
 
 [![The Studio](../assets/screens/studio-overview.png)](../assets/screens/studio-overview.png)
 
@@ -9,65 +9,64 @@ Press **Open Studio** on the Timeline node. The Studio fills the window in the *
 | Control | What it does |
 | --- | --- |
 | **✕** | Close the Studio. |
-| *Project name and status* | The sequence name, clip count, length, and render state ("All 6 boxes are rendered."). |
-| **Saved · Checkpoints ▾** | Shows debounced autosave status and opens the lightweight JSON [Checkpoints](../output/full-video-and-projects.md#checkpoints-and-autosave) popover (`Save checkpoint…`, restore, delete). |
-| **Undo / Redo** | Step backward or forward through Timeline edits. |
-| **History** | Open the list of edits and jump directly to any retained state. |
-| **Download** | Save the assembled full video (enabled once every clip is rendered). |
-| **Project settings** | Opens the Project Settings modal sheet: shared prompt & visual style (`ComboField`), [long continuing chain settings](../continuity/long-chains.md#in-the-studio), reusable **Still prompt conversion instructions**, duplicate, export/import project JSON, and **New project**. |
+| **References / Inspector toggles** | Show or hide the left References sidebar and right Contextual Inspector. |
+| *Project name, story switcher and status* | The sequence name, quick switcher for saved projects in `h3c_projects/`, clip count, length, render state, and active seam warning count. |
+| **Saved · Checkpoints ▾** | Shows debounced autosave status and opens the lightweight JSON [Checkpoints](../output/full-video-and-projects.md#checkpoints-and-autosave) controls. |
+| **Undo / Redo / History** | Step backward or forward through Timeline edits, or jump directly to any retained session state. |
+| **New project / Project settings / Download** | Start a fresh project, open Project Settings (shared prompt, [long continuing chain settings](../continuity/long-chains.md#in-the-studio), project export/import/duplicate, checkpoints, and still prompt conversion instructions), or download the full video. |
 
-Conditional banners appear directly beneath the header only when active: a **Read-only** notice for Timelines requiring a newer version, a non-blocking **Saved draft differs from workflow** conflict banner (`Keep saved draft` / `Load from workflow`), and an **Activity** strip while rendering or running Story tasks.
+Conditional banners appear directly beneath the header only when active: a **Read-only** notice for Timelines requiring a newer version, a non-blocking **Saved draft differs from workflow** conflict banner (`Keep saved draft` / `Load from workflow`), a live **external update sync** notice, reversible **seam warnings** when a clip edit affects a following continuation, and an **Activity** strip while rendering or running Story tasks.
 
-## Left: collapsed 56px Icon Rail & contextual drawers
+## Left: References sidebar
 
-The Left Rail starts collapsed at **56px** so the video Stage stays dominant. Click any rail icon to slide open a **300px** contextual drawer (click its maximize button to expand wider, or click the rail icon again to collapse it) while the Stage remains visible:
-
-| Drawer | Use it to |
-| --- | --- |
-| **Media** | Manage connected & uploaded [Pictures](../build/references.md) (`@imageN` toggle, replace, descriptions) and reusable **RefMods**. |
-| **Story** | Author the living [Story brief & per-clip outline](../story/writer.md): premise, rules, story format (`ComboField`), idea images, AI source (**ComfyUI node** vs **API endpoint**), outline beats, and continuity notes. |
-| **Cast** | Build and edit the [Story bible](../story/cast.md): characters, places, props, looks, voice clips, and reference image preparation. |
-| **Audio** | Inspect audio lanes and timing cues on the Timeline. |
-| **Text** | Inspect Whisper timed-text captions and styles. |
-| **Stills** | Prepare and manage still frame guides across clips. |
+Lists connected and uploaded [Pictures](../build/references.md), audio references, video references, and reusable **RefMods** so you can toggle, inspect, describe, or mention them (`@imageN`, `@audioN`, `@videoN`) while editing clips or patches.
 
 !!! note "RefMods"
-    RefMods are references stored as encoded H3 conditioning instead of pixels. The **Media** drawer lists them and needs the companion **ComfyUI-MiniMaxH3Mod** node pack (its numbered RefMod encoder); without it the drawer says to install it. They share the Timeline's reference slots, and a Timeline picture cannot take a RefMod's slot. This guide does not cover RefMods in depth.
+    RefMods are references stored as encoded H3 conditioning instead of pixels. The **References** view lists them and needs the companion **ComfyUI-MiniMaxH3Mod** node pack (its numbered RefMod encoder); without it the view says to install it. They share the Timeline's reference slots, and a Timeline picture cannot take a RefMod's slot. This guide does not cover RefMods in depth.
 
-## Centre: always-visible Stage
+## Centre: Viewer, Story, Cast, and References
 
-The **Stage** stays visible across desktop editing so you can watch the **Full video** (or **Video so far**), a single **Clip N take**, or **Compare** while adjusting beats, prompts, or seams. **Open in new tab**, **Pin moment for…**, and frame-picking controls sit directly above the video well.
+Four top tabs switch the centre workspace while the Timeline dock and its transport bar remain visible along the bottom:
 
-## Right: flat 4-tab Contextual Inspector
+| View | Use it to |
+| --- | --- |
+| **Viewer** | Watch the **Full video** (or **Video so far**), the selected **Clip take**, or **Compare with active take**, plus **Open in new tab**, **Download**, and **Pin moment for…**. |
+| **Story** | Author the living [Story brief, outline, continuity notes, and checkpoints](../story/writer.md) (`Brief | Outline | Continuity | Checkpoints`) and configure the AI backend (**ComfyUI Generate Text node** vs **OpenAI-compatible API endpoint**) and **Chunk AI media mode**. |
+| **Cast** | Build and edit the [Cast Entity Registry](../story/cast.md): characters, places, props, looks, voice clips, and reference image preparation. |
+| **References** | Manage Timeline **Pictures** and **RefMods** in a wider view. |
 
-The **320px** Right Inspector follows whatever you select on the Timeline — a **Clip**, a **Seam** (join/bridge pill), an **Audio** clip, a **Timed text** lane, or a multi-track **Overlap**:
+## Right: Contextual Inspector
+
+The Right Inspector follows whatever you select on the Timeline — a **Clip**, a **Patch**, an **Audio** lane clip, a **Timed text** lane, or a multi-track **Overlap**:
 
 [![Prompt tab](../assets/screens/clip-prompt.png){ width=240 }](../assets/screens/clip-prompt.png)
 [![Settings tab](../assets/screens/clip-settings.png){ width=240 }](../assets/screens/clip-settings.png)
 
+When inspecting a **Clip**, four tabs organize its controls:
+
 | Tab | Contents |
 | --- | --- |
-| **Write** | Clip **Beat (Story)** + `AI ▾` menu (`Expand beat`, `Rewrite clip`, `Update downstream`), **Clip prompt**, compact Length/Seed controls, full-width **Render clip N** button, and the 2-tier passive disclosure for [Structured cues & dialogue](../build/prompts.md) (all 37 MiniMax-H3 `SHOT_FIELDS` + structured sections). |
-| **Guides** | First, Last, and timed-shot [frame guides](../build/frame-guides.md), plus Scene maps and Appearance plates. |
-| **Takes** | Saved [takes](../continuity/takes.md), ratings, and the [continuity check](../continuity/check.md). |
-| **Continuity** | [Visual memory](../continuity/visual-memory.md), join & bridge summary, FLF2VA + cached RefMods, and alternate video layers. |
+| **Prompt** | Sections or raw-text [clip prompt](../build/prompts.md), Story beat / AI actions, shared reference chips, and **Takes (1–6)** + **Render clip N** in the clip header (plus **Play join** on continuing/cut joins). |
+| **Shots** | First, Last, and timed-shot [frame guides](../build/frame-guides.md), plus **Scene maps** ([Scene maps](../build/scene-maps.md)) and shot splitting. |
+| **Takes** | Saved [takes](../continuity/takes.md) with ratings, tags, **Add to Comp** (`kind: "take"`), take switching, delete protection, and the [continuity check](../continuity/check.md). |
+| **Settings** | Length, **Exact length**, Seed, Join with previous clip, **Bridge** controls (**Insert bridge** + **AI Draft Bridge**), [Visual memory](../continuity/visual-memory.md), **+ Video** layers, and FLF2VA + cached RefMods. |
 
-Clicking any **Seam pill** between clips switches the Inspector directly to the **Join & Bridge** panel (join kind, `Join cue` `ComboField`, `Play join`, and bridge controls).
+When inspecting a **Patch** (after clicking **Edit range**, **Audio**, **Fix frame**, or a patch bar in the edit tray), the Right Inspector switches to the tabbed **Patch Inspector** (`Edit | Settings | Takes`) with header actions (**← Clip N**, **Bypass**, **Promote to Clip**, **Delete Patch**), patch mode switcher (**Visual AI | Audio | Fix frame**), multi-turn **AI Assist**, and a sticky **Render patch** footer. See [Editing clips, patches, and audio](../build/video-editing.md).
 
-## Bottom: magnetic Timeline dock
+## Bottom: Timeline dock, transport bar, and edit tray
 
 [![The Timeline strip](../assets/screens/timeline-strip.png)](../assets/screens/timeline-strip.png)
 
-The bottom dock defaults to **160px** (resizable via its top splitter) with a compact toolbar (**Render next**, **▶ Render**, **[+ Track ▾]** menu for Video / Audio / Timed text lanes, zoom `100%–1600%`):
+The bottom Timeline dock stays visible across every workspace tab and combines four stacked areas:
 
-- Each clip shows its number, length, render state, an optional **4px top guide bar** when frame guides exist, and a **Story changed** badge when an earlier beat was edited.
-- Zero-width overlaid **Seam pills** sit directly on clip boundaries without shifting horizontal alignment against the ruler, audio waveforms, or timed-text cues. Click any Seam pill to edit the join or add a [bridge](../continuity/joins-and-bridges.md#bridges).
-- Drag a clip's right edge to resize it, or click the trailing **+ Clip** button at the end of the track.
-- **NLE shortcuts** (outside text fields): **Space** play/pause, **J / K / L** shuttle reverse / pause / forward, **← / →** step frame, **S** split at playhead, **Delete** remove clip, **Ctrl/Cmd+Z / Y** undo/redo.
+- **Persistent SVG transport & editing bar:** Playback and shuttle (**Rewind**, **−1f**, **Play/Pause**, **+1f**, **Fast forward**), tabular 24 fps timecode readout, **Mark In / Out** + range badge + **Loop**, and one-click editing tools (**Split clip**, **Branch clip**, **Freeze frame**, **Edit range**, **Audio**, **Fix frame**).
+- **`24px` ruler with draggable playhead scrubber:** Click or drag anywhere on the ruler or playhead handle to scrub frame by frame across the unified playhead line; press **M** to place Timeline markers.
+- **Video, Audio, and Timed text tracks:** Drag rendered clip edges to trim non-destructively (`Shift+Drag` to Slip or Slide), drag unrendered clip edges to resize, click **Seam** badges or diamonds to edit joins and bridges, or expand independent video lanes.
+- **Collapsible `Edits on Clip N` tray:** Appears full-width below the Timeline whenever the selected clip has patches or comped takes, showing **Original clip**, colour-coded range bars with **SVG eye bypass toggles**, **+ Layer take**, and **Bake edits** / **Bake edits (instant)**. See [Editing clips, patches, and audio](../build/video-editing.md) for the full shortcut table and editing workflows.
 
 ## Mobile layout
 
-On phones (`<= 600px`) and short landscape viewports, the workspace switches to a **5-tab bottom bar** (**Viewer | Clip | Media | Timeline | More**) with **44px** minimum touch targets and zero horizontal overflow. **Story**, **Cast**, **Audio**, **Text**, **Stills**, **Undo/Redo/History**, and **Project settings** are reachable under **More**.
+On phones (`<= 600px`) and short landscape viewports, the workspace switches to a **5-tab bottom bar** (**Viewer | Clip | References | Timeline | More**) with **44px** minimum touch targets and zero horizontal overflow. **Story**, **Cast**, **References**, **Undo/Redo/History**, and **Project settings** remain reachable under **More**.
 
 ## Undo, redo and history
 
