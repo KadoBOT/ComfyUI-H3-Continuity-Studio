@@ -5,14 +5,14 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=fae54499b87e';
+import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8b58f81142da';
 import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
 
 import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';
 import {historyShortcut} from './h3c_history.mjs?v=51379ac92fc6';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {StageTransport} from './h3c_transport.mjs?v=2252317f86f4';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=8f647983b54c';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0460cf803b09';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -1382,6 +1382,7 @@ export class Studio {
     if (!['box', 'cast'].includes(this.page)) this.host.editor.cast?.refresh({link:page == null && remembered ? false : link});
     this.syncSaveStatus();
     this.refreshStorySwitcher();
+    this.patchInspector?.invalidateStillProbe?.({rerender: false});
     this.refresh();
     this.root.focus();
   }

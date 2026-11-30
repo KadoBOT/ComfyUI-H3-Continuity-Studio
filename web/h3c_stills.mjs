@@ -227,7 +227,11 @@ export class StillClient extends ImageJobClient {
     const state=structuredClone(this.read());
     const receipts=state.still_requests??=[];
     const index=receipts.findIndex(item=>item.request_id===receipt.request_id && item.prompt_id===receipt.prompt_id);
-    if(index<0) receipts.push(structuredClone(receipt));else receipts[index]={...receipts[index],...structuredClone(receipt)};
+    if(index<0) receipts.push(structuredClone(receipt));
+    else {
+      receipts[index]={...receipts[index],...structuredClone(receipt)};
+      if(!('error' in receipt)) delete receipts[index].error;
+    }
     if(receipt.state==='complete') {
       const box=state.boxes.find(box=>box.id===receipt.box);
       if(box) {

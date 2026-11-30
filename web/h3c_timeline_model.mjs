@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=fae54499b87e';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8b58f81142da';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=fae54499b87e';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8b58f81142da';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -352,7 +352,7 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
       : record(item.guide_image) ? item.guide_image : null;
     keyframeImage = rawKf ? structuredClone(rawKf) : null;
     if (kind === 'keyframe_chunk') {
-      const rawGuide = item.guide_frame == null || typeof item.guide_frame === 'boolean'
+      const rawGuide = item.guide_frame == null || typeof item.guide_frame === 'boolean' || String(item.guide_frame).trim() === ''
         ? inFrame
         : Math.round(Number(item.guide_frame));
       const validGuide = Number.isFinite(rawGuide) ? rawGuide : inFrame;
@@ -362,7 +362,9 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
 
   let gainDb = null;
   if (kind === 'audio_patch' && audioMode === 'duck') {
-    const rawGain = item.gain_db == null || typeof item.gain_db === 'boolean' ? -12 : Number(item.gain_db);
+    const rawGain = item.gain_db == null || typeof item.gain_db === 'boolean' || String(item.gain_db).trim() === ''
+      ? -12
+      : Number(item.gain_db);
     gainDb = Number.isFinite(rawGain) ? Math.max(-60, Math.min(12, rawGain)) : -12;
   }
 
@@ -2511,9 +2513,14 @@ export function updatePatch(state, boxIndex, patchId, updates, options = {}) {
     merged.keyframe_image = rest.guide_image;
     delete merged.guide_image;
   }
-  // If switching kind without specifying audio_mode, re-default audio_mode cleanly for the new kind.
+  // If switching kind without specifying audio_mode, preserve valid modes for the target kind (e.g. ai_chunk <-> keyframe_chunk).
   if (rest.kind && rest.kind !== current.kind && !Object.hasOwn(rest, 'audio_mode')) {
-    delete merged.audio_mode;
+    const validForNext = rest.kind === 'audio_patch'
+      ? AUDIO_PATCH_MODES.includes(merged.audio_mode)
+      : rest.kind === 'take'
+        ? false
+        : VISUAL_AUDIO_MODES.includes(merged.audio_mode);
+    if (!validForNext) delete merged.audio_mode;
   }
   const nextIsAi = merged.kind === 'ai_chunk' || merged.kind === 'keyframe_chunk' || merged.audio_mode === 'ai_audio_only';
   if (nextIsAi) {

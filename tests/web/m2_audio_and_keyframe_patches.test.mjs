@@ -1009,3 +1009,277 @@ test('stackEl renders Mute, Duck (-12 dB / decimals / +dB), AI Audio, and Keyfra
   editor.renderTrack();
   assert.ok(buttonNamed(editor.stackEl, 'Instant Flatten'), 'Single full-clip unfaded keyframe_chunk must show Instant Flatten');
 });
+
+test('Fix Round 1 regressions: DOM stability during Duck drag & Keyframe typing, async queued->complete/failed still fix, invalidateStillProbe, staleRerenderBtn/renderChunk gate, empty Duck gain & regenerate audio_mode preservation', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      prompt: 'Studio scene.',
+      seed: 10,
+      cut: true,
+      patches: [
+        {
+          id: 'p_duck',
+          kind: 'audio_patch',
+          in_frame: 0,
+          out_frame: 20,
+          audio_mode: 'duck',
+          gain_db: -12,
+          bypass: false,
+        },
+        {
+          id: 'p_kf',
+          kind: 'keyframe_chunk',
+          in_frame: 30,
+          out_frame: 70,
+          guide_frame: 45,
+          exit_mode: 'keep_ending',
+          audio_mode: 'regenerate',
+          ref_mode: 'video_ref',
+          fade_in: 0,
+          fade_out: 4,
+          prompt: 'Fix hand.',
+          seed: 55,
+          bypass: false,
+        },
+        {
+          id: 'p_ai',
+          kind: 'ai_chunk',
+          in_frame: 80,
+          out_frame: 110,
+          exit_mode: 'keep_ending',
+          audio_mode: 'regenerate',
+          ref_mode: 'video_ref',
+          fade_in: 0,
+          fade_out: 4,
+          prompt: '',
+          seed: 56,
+          bypass: false,
+        },
+      ],
+    }],
+  };
+
+  let controlsValue = null;
+  let resultOk = true;
+  let resultState = 'complete';
+  let resultError = '';
+  let resultFilename = 'import_async_fixed.png';
+  let stillClient;
+  let seq = 0;
+
+  const { studio, editor, host, calls } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{
+        id: 'b1',
+        status: 'done',
+        created: 'T2_CURRENT',
+        video: { file: { filename: 'seg_0001.mp4', v: 'T2_CURRENT' }, frames: 124, fps: 24 },
+        patches: [
+          { id: 'p_kf', kind: 'keyframe_chunk', status: 'stale', stale: true, created: 'PK_OLD', base_take: 'T1_OLD', active_base_take: 'T2_CURRENT' },
+          { id: 'p_ai', kind: 'ai_chunk', status: 'stale', stale: true, created: 'PA_OLD', base_take: 'T1_OLD', active_base_take: 'T2_CURRENT' },
+        ],
+      }],
+    },
+    stillControlsImpl: () => controlsValue,
+    // Real ComfyUI behavior: generateStill returns queued receipt immediately; recover() runs later asynchronously!
+    generateStillImpl: async (req) => stillClient.generate(req),
+  });
+
+  stillClient = new StillClient({
+    context: () => 'ctx-r1',
+    read: () => model.parseState(host.read()),
+    write: async (state) => {
+      host.write(model.serialize(state));
+      editor.load();
+      studio.refresh();
+    },
+    capture: async (request) => {
+      seq += 1;
+      const promptId = `22222222-2222-4222-8222-${String(seq).padStart(12, '0')}`;
+      return {
+        ok: true,
+        prompt_id: promptId,
+        prompt: { '5': { class_type: 'H3C_MiniMaxH3ImageStill', inputs: {} } },
+        outputs: ['h3c_still_output'],
+        provenance: { frame: request.target.frame, target: request.target, prompt: request.prompt },
+        request: { ...request, request_id: `req-${seq}`, workflow: { ui: {} } },
+      };
+    },
+    request: async (url, body) => {
+      if (url === '/prompt') return { prompt_id: body.prompt_id };
+      if (url === '/h3c/stills/result') {
+        if (!resultOk) return { ok: false, error: resultError || 'Still poll error' };
+        return {
+          ok: true,
+          state: resultState,
+          images: resultState === 'complete'
+            ? [{ file: { filename: resultFilename, subfolder: 'h3_previews', type: 'output' }, batch_index: 0 }]
+            : [],
+          provenance: body.provenance,
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  const root = studio.pages.patch;
+
+  // --- 1. Critical #1 (Duck slider & number input DOM identity stability + activeElement preservation) & Minor #1 (empty string -> -12) ---
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_duck' });
+  const sliderBefore = byAria(root, 'Duck gain slider');
+  const numBefore = byAria(root, 'Duck gain (dB)');
+  assert.ok(sliderBefore && numBefore);
+
+  // Simulate mid-drag: focus slider, fire input (which triggers typing commit), then force studio.refresh() / commit(false)
+  sliderBefore.focus();
+  sliderBefore.value = '-18.5';
+  sliderBefore.fire('input');
+  editor.commit(false);
+  studio.refresh();
+  assert.ok(byAria(root, 'Duck gain slider') === sliderBefore, 'Duck slider DOM node must stay identical across refresh/commit mid-drag');
+  assert.ok(byAria(root, 'Duck gain (dB)') === numBefore, 'Duck number input DOM node must stay identical across refresh/commit');
+  assert.equal(sliderBefore.isConnected, true, 'Duck slider must remain connected in DOM during drag');
+  assert.ok(document.activeElement === sliderBefore);
+
+  // Simulate mid-typing in Duck number input: focused partial value is not clobbered by background refresh
+  numBefore.focus();
+  numBefore.value = '-';
+  studio.refresh();
+  assert.ok(byAria(root, 'Duck gain (dB)') === numBefore);
+  assert.equal(numBefore.value, '-', 'Focused Duck number input value must not be overwritten during refresh');
+
+  // Minor #1: empty string in Duck number input falls back to -12 (NOT 0), and model.updatePatch('') also falls back to -12
+  numBefore.value = '';
+  numBefore.fire('change');
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_duck').gain_db, -12, 'Empty Duck input must fall back to -12 dB');
+  assert.equal(numBefore.value, '-12');
+  model.updatePatch(editor.state, 0, 'p_duck', { gain_db: '' });
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_duck').gain_db, -12, 'Model empty gain_db must fall back to -12 dB');
+  numBefore.blur();
+
+  // --- 2. Critical #1 (Keyframe Fix DOM identity stability + activeElement preservation) & Important #2 (invalidateStillProbe) ---
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+  await tick();
+  const guideInputBefore = byAria(root, 'Guide frame');
+  const stillPromptBefore = byAria(root, 'Still fix prompt');
+  const fileInputBefore = findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'file')[0];
+  assert.ok(guideInputBefore && stillPromptBefore && fileInputBefore);
+
+  // Initially disconnected -> Fix Still Frame disabled
+  assert.equal(buttonNamed(root, 'Fix Still Frame').disabled, true, 'Fix Still Frame disabled when no still generator connected');
+
+  // Focus Still Fix Prompt & type while triggering background probe invalidation + refresh
+  stillPromptBefore.focus();
+  stillPromptBefore.value = 'Repair left hand';
+  stillPromptBefore.fire('input');
+
+  // Important #2: Wire pixel still generator and call invalidateStillProbe() -> Fix Still Frame enables WITHOUT replacing inputs!
+  controlsValue = { adapter: 'pixels', label: 'MiniMax H3 Image' };
+  studio.patchInspector.invalidateStillProbe();
+  await tick();
+  assert.equal(buttonNamed(root, 'Fix Still Frame').disabled, false, 'invalidateStillProbe() must refresh Fix Still Frame availability');
+  assert.ok(byAria(root, 'Guide frame') === guideInputBefore, 'Guide frame input DOM node must persist across refresh/probe');
+  assert.ok(byAria(root, 'Still fix prompt') === stillPromptBefore, 'Still fix prompt textarea DOM node must persist across refresh/probe');
+  assert.ok(findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'file')[0] === fileInputBefore, 'File input DOM node must persist so open OS picker is not detached');
+  assert.equal(stillPromptBefore.value, 'Repair left hand');
+
+  // Guide input focused mid-typing keeps partial input across refresh
+  guideInputBefore.focus();
+  guideInputBefore.value = '5';
+  studio.refresh();
+  assert.equal(guideInputBefore.value, '5', 'Focused guide frame input must preserve partial typed value across refresh');
+  guideInputBefore.blur();
+
+  // --- 3. Important #3 (staleRerenderBtn & renderChunk bypass canRender / empty-prompt checks) ---
+  const staleBanner = byClass(root, 'h3cp-stale-banner')[0];
+  const staleRerenderBtn = buttonNamed(staleBanner, 'Re-render patch on new take');
+  assert.equal(staleBanner.hidden, false, 'Stale keyframe_chunk must show stale banner');
+  assert.equal(buttonNamed(root, 'Render Chunk').disabled, true, 'Render Chunk disabled without keyframe_image');
+  assert.equal(staleRerenderBtn.disabled, true, 'staleRerenderBtn must ALSO be disabled without keyframe_image');
+  assert.match(staleRerenderBtn.title, /Generate or upload a guide still first/);
+  const blockedRes = await studio.patchInspector.renderChunk();
+  assert.equal(blockedRes, null, 'renderChunk() must refuse to queue when keyframe_image is missing');
+  assert.equal(calls.queued.length, 0);
+
+  // Empty prompt on stale ai_chunk also disables staleRerenderBtn and blocks renderChunk()
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_ai' });
+  const staleAiBtn = buttonNamed(byClass(root, 'h3cp-stale-banner')[0], 'Re-render patch on new take');
+  assert.equal(staleAiBtn.disabled, true, 'staleRerenderBtn must be disabled on empty prompt');
+  assert.equal(await studio.patchInspector.renderChunk(), null, 'renderChunk() must refuse to queue on empty prompt');
+  assert.equal(calls.queued.length, 0);
+
+  // --- 4. Important #1 (async Fix Still Frame 'queued' -> 'complete', 'queued' -> 'failed', and poll error) ---
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+  await tick();
+  // First async run: queued -> complete
+  resultOk = true;
+  resultState = 'complete';
+  resultError = '';
+  resultFilename = 'import_async_complete_45.png';
+  await studio.patchInspector.fixStillFrame();
+  assert.match(root.textContent, /queued/i, 'Queued message shows while still job is pending');
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').keyframe_image, null);
+
+  await stillClient.recover();
+  await tick();
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').keyframe_image?.filename, 'import_async_complete_45.png');
+  assert.doesNotMatch(root.textContent, /will attach automatically/i, 'Queued note must clear once async receipt completes');
+  assert.match(root.textContent, /Guide still ready for f45/i, 'Completion note must appear after async recover()');
+  // Once keyframe_image is populated, staleRerenderBtn is NOW enabled and queues render!
+  assert.equal(buttonNamed(byClass(root, 'h3cp-stale-banner')[0], 'Re-render patch on new take').disabled, false);
+
+  // Second async run: queued -> failed (real ComfyUI result { ok: true, state: 'failed' }) must NOT be shadowed by queued note!
+  resultOk = true;
+  resultState = 'failed';
+  resultError = '';
+  await studio.patchInspector.fixStillFrame();
+  assert.match(root.textContent, /queued/i);
+  await stillClient.recover();
+  await tick();
+  assert.doesNotMatch(root.textContent, /will attach automatically/i, 'Queued note must clear when async receipt fails');
+  assert.match(root.textContent, /Still generation failed\./, 'Async failure message must surface in inspector');
+  const failedStatusEl = findAll(root, (n) => n.getAttribute?.('role') === 'status' && n.textContent.includes('Still generation failed.'))[0];
+  assert.ok(failedStatusEl?.classList?.contains('problem'), 'Async failure note must have .problem class');
+
+  // Third async run: queued -> poll error ({ ok: false, error: 'VRAM OOM during still fix' }) surfaces error with .problem!
+  resultOk = false;
+  resultError = 'VRAM OOM during still fix';
+  await studio.patchInspector.fixStillFrame();
+  await stillClient.recover();
+  await tick();
+  assert.match(root.textContent, /VRAM OOM during still fix/, 'Poll error must surface instead of being shadowed by queued note');
+  const oomStatusEl = findAll(root, (n) => n.getAttribute?.('role') === 'status' && n.textContent.includes('VRAM OOM'))[0];
+  assert.ok(oomStatusEl?.classList?.contains('problem'), 'Poll error note must have .problem class');
+  // Resolve that receipt to cancelled so it finishes cleanly
+  resultOk = true;
+  resultState = 'cancelled';
+  await stillClient.recover();
+  await tick();
+  assert.match(root.textContent, /Still generation cancelled\./, 'Async cancellation must surface in inspector');
+
+  // Reopen Studio after unwiring generator -> studio.open() invalidates still probe!
+  controlsValue = null;
+  studio.close();
+  studio.open(host);
+  await tick();
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+  await tick();
+  assert.equal(buttonNamed(root, 'Fix Still Frame').disabled, true, 'studio.open() must invalidate stale still generator probe');
+
+  // --- 5. Minor #2 (switching ai_chunk <-> keyframe_chunk preserves valid audio_mode: 'regenerate') ---
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').audio_mode, 'regenerate');
+  buttonNamed(byClass(root, 'h3cp-mode-switcher')[0], 'Visual (AI)').click();
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').kind, 'ai_chunk');
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').audio_mode, 'regenerate',
+    'Switching keyframe_chunk -> ai_chunk must preserve audio_mode: regenerate');
+  buttonNamed(byClass(root, 'h3cp-mode-switcher')[0], 'Keyframe Fix').click();
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').kind, 'keyframe_chunk');
+  assert.equal(editor.state.boxes[0].patches.find((p) => p.id === 'p_kf').audio_mode, 'regenerate',
+    'Switching ai_chunk -> keyframe_chunk must preserve audio_mode: regenerate');
+});
