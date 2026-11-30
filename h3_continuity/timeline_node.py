@@ -418,6 +418,58 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             if stack is not None:
                 item["stack"] = {"file": _view(name, stack["video"]["file"], stack["created"]),
                                  "frames": stack["video"]["frames"], "fps": stack["video"]["fps"]}
+            box_patches = parsed.patches[index] if index < len(getattr(parsed, "patches", ())) else []
+            has_box_layers = bool(box.id in parsed.layers and parsed.layers[box.id])
+            if box_patches:
+                base_res = stacks._resolve_base_entry(folder, parsed, manifest, index)
+                active_base = base_res[1].get("created") if base_res is not None else stacks._box_source_take(parsed, index)
+                patch_items = []
+                for patch in box_patches:
+                    p_kind = patch.get("kind")
+                    p_audio_mode = stacks.normalize_audio_mode(patch.get("audio_mode"))
+                    is_cpu_audio = p_kind == "audio_patch" and p_audio_mode in ("mute", "duck")
+                    resolved_patch = None if is_cpu_audio else stacks._resolve_patch_entry(folder, manifest, patch)
+                    p_entry = resolved_patch[1] if resolved_patch is not None else None
+                    is_stale = patches.is_stale_ai_patch(patch, p_entry, active_base)
+                    if is_stale:
+                        p_status = "stale"
+                    elif is_cpu_audio or p_entry is not None:
+                        p_status = "done"
+                    else:
+                        p_status = "pending"
+                    p_item = {
+                        "id": patch["id"],
+                        "kind": p_kind,
+                        "status": p_status,
+                        "stale": bool(is_stale),
+                    }
+                    if p_entry is not None:
+                        if p_entry.get("created"):
+                            p_item["created"] = p_entry["created"]
+                        if p_entry.get("base_take"):
+                            p_item["base_take"] = p_entry["base_take"]
+                        p_vid = p_entry.get("video")
+                        if p_vid and resolved_patch is not None and resolved_patch[0] == folder:
+                            p_item["video"] = {
+                                "file": _view(name, p_vid["file"], p_entry.get("created", "")),
+                                "frames": p_vid["frames"],
+                                "fps": p_vid["fps"],
+                            }
+                    elif p_kind == "take" and patch.get("source_take"):
+                        p_item["created"] = patch["source_take"]
+                    if active_base:
+                        p_item["active_base_take"] = active_base
+                    if is_stale:
+                        p_item["reason"] = "The clip's base take changed since this patch was rendered."
+                    patch_items.append(p_item)
+                item["patches"] = patch_items
+            if box_patches or has_box_layers or stacks.has_clip_edits(parsed, index):
+                elig = patches.check_flatten_eligibility(parsed, index, folder, manifest)
+                item["flatten"] = {
+                    "mode": elig.mode,
+                    "reason": elig.reason,
+                    "needs_audio_vae": bool(elig.needs_audio_vae),
+                }
             check = box_checks.status(checks.get(box.id), entry)
             if check is not None:
                 item["check"] = check

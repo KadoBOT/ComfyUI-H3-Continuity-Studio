@@ -1533,6 +1533,116 @@ class ClipEditsCompositorTests(unittest.TestCase):
         self.assertEqual(st2["boxes"][0]["status"], "done")
         self.assertEqual(st2["boxes"][1]["status"], "done")
 
+    # ------------------------------------------------------------------
+    # Test 13: _status patch/flatten reporting & takes.listing/use for patch target
+    # ------------------------------------------------------------------
+    def test_status_reports_patch_staleness_and_flatten_and_takes_lists_and_swaps_patch_takes(self):
+        t1_id = "2026-11-30T09:00:01"
+        t2_id = "2026-11-30T09:00:02"
+        p1_take1 = "2026-11-30T09:05:01"
+        p1_take2 = "2026-11-30T09:05:02"
+        t1 = _write_segment(self.folder, "seg_0001", coded(39, 0, SIZE), 0.2, created=t1_id, index=1, box_id="a")
+        p_active = _write_segment(
+            self.folder,
+            "patch@p1",
+            coded(39, 1, SIZE),
+            0.4,
+            created=p1_take2,
+            index=1,
+            box_id="a",
+            patch_id="p1",
+            base_take=t1_id,
+            extra={"latent_is_full_clip": True, "timeline": {"box": "a", "patch": "p1", "base_take": t1_id, "seed": 222}},
+        )
+        p_old_dir = os.path.join(self.folder, "takes", "patch@p1_old")
+        os.makedirs(p_old_dir, exist_ok=True)
+        _write_segment(
+            p_old_dir,
+            "patch@p1",
+            coded(39, 2, SIZE),
+            0.6,
+            created=p1_take1,
+            index=1,
+            box_id="a",
+            patch_id="p1",
+            base_take=t1_id,
+            extra={"latent_is_full_clip": True, "timeline": {"box": "a", "patch": "p1", "base_take": t1_id, "seed": 111}},
+        )
+        manifest = {
+            "version": 1,
+            "name": "seq_comp",
+            "segments": [t1],
+            "patches": [p_active],
+            "takes": [{"patch": "p1", "archived": p1_take2, "folder": "takes/patch@p1_old"}],
+        }
+        store.write_manifest(self.folder, manifest)
+
+        tl_doc = document(
+            [
+                box(
+                    "a",
+                    39,
+                    "Base.",
+                    cut=True,
+                    exact=True,
+                    patches=[
+                        {
+                            "id": "p1",
+                            "kind": "ai_chunk",
+                            "in_frame": 17,
+                            "out_frame": 34,
+                            "fade_in": 0,
+                            "fade_out": 0,
+                            "audio_mode": "keep_original",
+                            "seed": 222,
+                            "prompt": "In @chunk, fix it.",
+                        }
+                    ],
+                )
+            ],
+            requires=[patches.FEATURE],
+        )
+        tl = rules.parse(json.dumps(tl_doc))
+        st_fresh = timeline_node._status("seq_comp", self.folder, tl, manifest, lambda i, e: True, materialize=False)
+        self.assertEqual(st_fresh["boxes"][0]["patches"][0]["id"], "p1")
+        self.assertEqual(st_fresh["boxes"][0]["patches"][0]["status"], "done")
+        self.assertFalse(st_fresh["boxes"][0]["patches"][0]["stale"])
+        self.assertEqual(st_fresh["boxes"][0]["patches"][0]["created"], p1_take2)
+        self.assertEqual(st_fresh["boxes"][0]["flatten"]["mode"], "instant")
+
+        # takes.listing for patch target returns in_use + archived takes
+        listed = takes.listing({"name": "seq_comp", "timeline": json.dumps(tl_doc), "box": "a", "patch": "p1"})
+        self.assertTrue(listed["ok"], listed)
+        self.assertEqual(listed["patch"]["in_use"]["created"], p1_take2)
+        self.assertEqual(len(listed["patch"]["takes"]), 1)
+        self.assertEqual(listed["patch"]["takes"][0]["created"], p1_take1)
+        self.assertTrue(listed["patch"]["takes"][0]["usable"])
+
+        # takes.use swaps patch take to p1_take1 (seed 111) cleanly
+        tl_doc_swapped = copy.deepcopy(tl_doc)
+        tl_doc_swapped["boxes"][0]["patches"][0]["seed"] = 111
+        used = takes.use({
+            "name": "seq_comp",
+            "timeline": json.dumps(tl_doc_swapped),
+            "box": "a",
+            "patch": "p1",
+            "take": "takes/patch@p1_old",
+            "created": p1_take1,
+        })
+        self.assertTrue(used["ok"], used)
+        updated_manifest = store.load_manifest(self.folder)
+        self.assertEqual(updated_manifest["patches"][0]["created"], p1_take1)
+
+        # Base take change T1 -> T2 marks patch stale in _status
+        t2 = _write_segment(self.folder, "seg_0001", coded(39, 0, SIZE), 0.3, created=t2_id, index=1, box_id="a")
+        updated_manifest["segments"] = [t2]
+        store.write_manifest(self.folder, updated_manifest)
+        st_stale = timeline_node._status("seq_comp", self.folder, tl, updated_manifest, lambda i, e: True, materialize=False)
+        self.assertEqual(st_stale["boxes"][0]["patches"][0]["status"], "stale")
+        self.assertTrue(st_stale["boxes"][0]["patches"][0]["stale"])
+        self.assertEqual(st_stale["boxes"][0]["patches"][0]["base_take"], t1_id)
+        self.assertEqual(st_stale["boxes"][0]["patches"][0]["active_base_take"], t2_id)
+
 
 if __name__ == "__main__":
     unittest.main()

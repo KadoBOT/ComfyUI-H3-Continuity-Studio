@@ -12,6 +12,7 @@ import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, t
 import {historyShortcut} from './h3c_history.mjs?v=51379ac92fc6';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {StageTransport} from './h3c_transport.mjs?v=2252317f86f4';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=e880c2c5355a';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -699,6 +700,8 @@ export class Studio {
     this.clipPromptButton.setAttribute('aria-label', 'Inspect selected clip prompt');
     this.emptyInspector = el('p', 'h3cx-note h3cx-empty-inspector',
       'Start with + Clip in the Timeline, or open Story to write prompts.');
+    this.patchInspector = new PatchInspector(this);
+    this.pages.patch.append(this.patchInspector.root);
     this.inspector.append(this.inspectorTitle, this.clipPromptButton, this.emptyInspector, this.pages.box, this.pages.patch, this.pages.audio, this.pages.text, this.pages.overlap);
     this.focus = el('section', 'h3cx-focus');
     this.focus.setAttribute('aria-label', 'Project focus');
@@ -1396,6 +1399,9 @@ export class Studio {
       this.inspectorTarget = {...target};
     } else if(target?.kind==='overlap'&&boxes.some(b=>b.id===target.from)&&boxes.some(b=>b.id===target.to)){
       editor.trackEditor.overlap.show(target.from,target.to);this.inspectorTarget={...target};
+    } else if (target?.kind === 'patch'
+      && boxes.find((b) => b.id === target.boxId)?.patches?.some((p) => p.id === target.patchId)) {
+      this.inspectorTarget = {...target};
     } else if (target?.kind === 'text' && (editor.state.timed_text||editor.state.text_lanes?.some(l=>l.track===target.track))) {
       editor.audioLanes.selectedTextTrack=target.track;editor.audioLanes.renderText();
       editor.audioLanes.selectText();
@@ -1614,6 +1620,9 @@ export class Studio {
   inspect(target) {
     if (!target || !['clip', 'patch', 'audio', 'text', 'overlap'].includes(target.kind)) return;
     this.inspectorTarget = target;
+    if (this.host?.editor) {
+      this.host.editor.inspectedPatchId = target.kind === 'patch' ? target.patchId : null;
+    }
     if (this.trimmingPointer == null) this.setInspectorVisible(true);
     this.refresh();
   }
@@ -1645,28 +1654,24 @@ export class Studio {
     this.pages.text.hidden = target !== 'text';
     this.pages.overlap.hidden=target!=='overlap';
     const editor = this.host?.editor;
+    if (editor) editor.inspectedPatchId = target === 'patch' ? this.inspectorTarget.patchId : null;
     this.clipPromptButton.hidden = target === 'clip' || !editor?.box();
     this.emptyInspector.hidden = target !== 'clip' || !!editor?.box();
     const patchBoxIdx = target === 'patch'
       ? (editor?.state?.boxes?.findIndex((b) => b.id === this.inspectorTarget.boxId) ?? -1)
       : -1;
+    const patchObj = target === 'patch' && patchBoxIdx >= 0
+      ? (editor.state.boxes[patchBoxIdx]?.patches?.find((p) => p.id === this.inspectorTarget.patchId) ?? null)
+      : null;
+    const patchLabel = patchObj?.kind === 'take' ? 'Comp take'
+      : patchObj?.kind === 'audio_patch' ? 'Audio patch'
+      : patchObj?.kind === 'keyframe_chunk' ? 'Keyframe patch'
+      : 'Chunk patch';
     setText(this.inspectorTitle, target === 'audio' ? `Audio @${this.inspectorTarget.slot}`
-      : target === 'patch' ? (patchBoxIdx >= 0 ? `Clip ${patchBoxIdx + 1} · Chunk patch` : 'Chunk patch')
+      : target === 'patch' ? (patchBoxIdx >= 0 ? `Clip ${patchBoxIdx + 1} · ${patchLabel}` : patchLabel)
       : target==='overlap'?'Overlap':target === 'text' ? 'Timed text' : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected');
-    if (target === 'patch' && this.pages.patch && !this.patchInspector && editor) {
-      const box = patchBoxIdx >= 0 ? editor.state.boxes[patchBoxIdx] : null;
-      const patch = box?.patches?.find((p) => p.id === this.inspectorTarget.patchId) ?? null;
-      if (patch) {
-        const note = el('p', 'h3cx-note',
-          `Chunk f${patch.in_frame}–f${patch.out_frame}`
-          + (patch.snapped_start != null && patch.snapped_end != null
-            ? ` (snapped 17f window: f${patch.snapped_start}–f${patch.snapped_end})`
-            : ''));
-        const del = button('Delete Patch', 'Remove this chunk patch', () => editor.removePatch(box.id, patch.id));
-        this.pages.patch.replaceChildren(note, del);
-      } else {
-        this.pages.patch.replaceChildren(el('p', 'h3cx-note', 'Patch no longer exists.'));
-      }
+    if (target === 'patch' && this.patchInspector && editor) {
+      this.patchInspector.show(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
     }
     setText(this.focusContext, editor?.box() ? `Selected clip ${editor.selected + 1}` : 'No clip selected');
     this.renderMobile();
@@ -1674,6 +1679,7 @@ export class Studio {
 
   insertReference(text) {
     const editor = this.host?.editor;
+    if (this.inspectorTarget?.kind === 'patch' && this.patchInspector?.insertReference?.(text)) return;
     this.inspect({kind: 'clip', box: editor?.box()?.id ?? null});
     if (editor?.focusClipPrompt()) editor.insert(text);
   }
@@ -1948,6 +1954,16 @@ export class Studio {
     const aiOptions = el('div', 'h3cx-ai-options');
     aiOptions.append(picCheck, thinkCheck);
 
+    const chunkMediaModeSelect = el('select');
+    chunkMediaModeSelect.setAttribute('aria-label', 'Chunk media mode');
+    for (const [val, lbl] of CHUNK_MEDIA_MODES) {
+      chunkMediaModeSelect.append(Object.assign(el('option', null, lbl), {value: val}));
+    }
+    chunkMediaModeSelect.value = 'auto';
+    const chunkMediaField = el('label', 'h3cx-field');
+    chunkMediaField.append(el('span', 'h3cx-label', 'Chunk AI media mode'), chunkMediaModeSelect);
+    const chunkMediaRouteCaption = el('p', 'h3cx-note h3cx-chunk-media-route', formatMediaRouteCaption(null, 'auto'));
+
     const applyAiResponse = (res) => {
       if (host !== this.host || !res?.settings) return;
       const s = res.settings;
@@ -1960,6 +1976,11 @@ export class Studio {
       thinkingInput.checked = thinking === true || (
         typeof thinking === 'string' && !['', 'off', 'none', 'false'].includes(thinking.trim().toLowerCase())
       );
+      const savedMode = CHUNK_MEDIA_MODES.some(([id]) => id === s.chunk_media_mode) ? s.chunk_media_mode : 'auto';
+      if (document.activeElement !== chunkMediaModeSelect) chunkMediaModeSelect.value = savedMode;
+      const route = res.chunk_media_route ?? res.media_route ?? null;
+      setText(chunkMediaRouteCaption, formatMediaRouteCaption(route, chunkMediaModeSelect.value));
+      this.patchInspector?.syncDefaultMediaMode?.(savedMode, route);
       savedHosts = Array.isArray(res.hosts) ? [...res.hosts] : [];
       settingsHost = typeof res.host === 'string' && res.host ? res.host : this._hostFromUrl(s.base_url);
       settingsHasKey = Boolean(res.has_key);
@@ -1971,6 +1992,9 @@ export class Studio {
     };
 
     urlInput.addEventListener('input', syncKeyStatus);
+    chunkMediaModeSelect.addEventListener('change', () => {
+      setText(chunkMediaRouteCaption, formatMediaRouteCaption(null, chunkMediaModeSelect.value));
+    });
     backendSelect.addEventListener('change', () => {
       this._userToggledBackend = backendSelect.value;
       backendNote.textContent = backendSelect.value === 'http' && !urlInput.value.trim()
@@ -1986,6 +2010,7 @@ export class Studio {
           model: modelInput.value.trim(),
           pictures: !!picturesInput.checked,
           thinking: thinkingInput.checked ? 'on' : 'off',
+          chunk_media_mode: chunkMediaModeSelect.value,
         });
         if (keyInput.value.trim() && urlInput.value.trim()) {
           const keyRes = await host.storyClient.saveApiKey(urlInput.value.trim(), keyInput.value.trim());
@@ -2004,7 +2029,7 @@ export class Studio {
         backendNote.textContent = 'AI settings saved.';
       } catch (err) { backendNote.textContent = err.message; }
     });
-    aiBody.append(backendNote, backendSelect, urlInput, modelInput, keyInput, keyMeta, aiOptions, saveAiBtn);
+    aiBody.append(backendNote, backendSelect, urlInput, modelInput, keyInput, keyMeta, aiOptions, chunkMediaField, chunkMediaRouteCaption, saveAiBtn);
     aiBox.append(aiBody);
     form.append(aiBox);
     this.storyPage.replaceChildren(form);
@@ -2015,7 +2040,7 @@ export class Studio {
       }).then((res) => applyAiResponse(res))
         .catch(() => { backendNote.textContent = 'Configure an API URL & model, or wire a Generate Text node to H3C_Timeline.text_generator.'; });
     };
-    this._storyAiControls = {backendSelect, urlInput, modelInput, keyInput, picturesInput, thinkingInput, forgetKeyBtn, keyStatus, backendNote, templateEl, reload: reloadAiSettings};
+    this._storyAiControls = {backendSelect, urlInput, modelInput, keyInput, picturesInput, thinkingInput, chunkMediaModeSelect, chunkMediaRouteCaption, forgetKeyBtn, keyStatus, backendNote, templateEl, reload: reloadAiSettings};
     reloadAiSettings();
 
     this.storyOutlineList = el('div');
@@ -2518,6 +2543,16 @@ export class Studio {
     const editor = this.host.editor;
     if (!chosen?.video?.filename || !editor.state.boxes.some(box => box.id === chosen.box)
       || (chosen.bridge && !editor.state.bridges?.some(bridge => bridge.before === chosen.box))) return false;
+    if (chosen.patch) {
+      const box = editor.state.boxes.find(item => item.id === chosen.box);
+      if (!box?.patches?.some(p => p.id === chosen.patch)) return false;
+      const pList = this.patchInspector?.takesPanel?.list;
+      if (pList?.patch !== chosen.patch || !pList.found || pList.found.ok === false || pList.found.busy) return true;
+      const section = pList.found.patch;
+      if (pList.found.ok !== true && !Array.isArray(section?.takes)) return true;
+      return (section?.takes ?? []).some(take => take.video?.filename === chosen.video.filename
+        && take.video?.subfolder === chosen.video.subfolder);
+    }
     const list = editor.takes.list;
     if (list?.box !== chosen.box || !list.found || list.found.ok === false || list.found.busy) return true;
     const section = list.found[chosen.bridge ? 'bridge' : 'box'];

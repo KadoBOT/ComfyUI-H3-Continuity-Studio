@@ -67,7 +67,7 @@ const CSS=`
 .h3ct-track-clip.trimmed-left{border-left:2px dotted #9dbef1}.h3ct-track-clip.trimmed-right{border-right:2px dotted #9dbef1}
 .h3ct-track-clip.outdated{border-style:dashed}.h3ct-track-clip.cut{border-left:3px solid #e6e6e6}.h3ct-track-clip.new-scene{border-left:3px double #f0c674}
 .h3ct-track-clip.problem{border-color:#e0605a;box-shadow:inset 0 0 0 1px #e0605a}.h3ct-track-clip.warning:not(.problem){border-color:#d9a04a}
-.h3ct-track-clip img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.45;pointer-events:none}.h3ct-track-clip span{position:relative}
+.h3ct-track-clip img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.45;pointer-events:none}.h3ct-track-clip span{position:relative}.h3ct-track-clip .h3ct-stripes{position:absolute;left:0;right:0;bottom:0;z-index:1;pointer-events:none}.h3ct-track-clip .h3ct-stripe .on{position:absolute;top:0;bottom:0}
 .h3ct-track-clip .h3ct-handle{position:absolute;right:0;top:0;bottom:0;width:8px;cursor:ew-resize;background:#ffffff18;z-index:2}
 .h3ct-track-clip .h3ct-handle.left{left:0;right:auto}.h3ct-track-clip .h3ct-handle.right{right:0;left:auto}.h3ct-track-add{display:flex;align-items:center;gap:6px;position:sticky;left:0;padding:6px 8px;width:max-content;color:#c3cad4;font-size:12px}
 .h3ct-track-footer{flex:0 0 auto;background:#1d2027;border-top:1px solid #3c4350}.h3ct-track-message{margin:0;padding:0 8px;max-width:80ch;color:#edbd83;font-size:12px}.h3ct-track-message:empty{display:none}.h3ct-snap-guide{position:absolute;top:0;bottom:0;width:1px;background:#c8dfff;pointer-events:none;z-index:5}
@@ -335,7 +335,9 @@ export class TrackEditor {
   const thumb=status?.thumb;if(thumb){const img=el('img');img.src=this.editor.host.viewUrl(thumb);img.alt='';img.draggable=false;item.append(img);}
   const mark={done:' ✓',next:' ●',outdated:' ⟳'}[status?.status]??'';
   const warn=!info.problems.length&&(seamWarnings.length>0||checkIssue)?' ⚠':'';
-  item.append(el('span',null,`${cutMark?'✂ ':''}#${index+1} · ${model.seconds(visible)} s${mark}${warn}`));
+  const label=el('span','h3ct-boxlabel',`${cutMark?'✂ ':''}#${index+1} · ${model.seconds(visible)} s${mark}${warn}`);
+  item.append(label);
+  if(box.layers?.length||box.patches?.length)this.editor.drawStack?.(item,label,index);
   item.addEventListener('click',event=>{event.stopPropagation();this.selectedTrack=box.track;this.editor.selectClip(index,event);});
   item.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();event.stopPropagation();this.editor.selectClip(index,event);}});
   if(editable){

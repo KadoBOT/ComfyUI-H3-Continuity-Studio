@@ -12,9 +12,9 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=5d4bce29c0e0';
+import { studio } from './h3c_studio.mjs?v=2a3d4cb89af0';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=80396d61bbf1';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=7389c3fdaece';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=0405b4800001';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=a00385fdb2ee';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=d46cf3ceacdb';
 import { pictureRefs } from './h3c_pictures.mjs?v=e1eb1d22dff4';
@@ -22,7 +22,7 @@ import { voiceRefs } from './h3c_voices.mjs?v=4076daffee67';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=dea9ea6ebb9b';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=765ec707b6cb';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=be88e3c046ac';
-import { TakesClient } from './h3c_takes.mjs?v=55efb61494bf';
+import { TakesClient } from './h3c_takes.mjs?v=431f01d0bb36';
 import {ProjectSession, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=51379ac92fc6';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=943010b9fd43';
@@ -328,6 +328,8 @@ export class TimelineHost {
       queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
       preflight: (box, count, rebuild) => this.prepareRegeneration(box, count, rebuild),
       draftBridge: (payload) => this.draftBridge(payload),
+      chunkEdit: (payload) => this.chunkEdit(payload),
+      flatten: (body) => this.flatten(body),
       storyClient: this.storyClient,
       refresh: () => this.refresh(),
       takes: (action, body) => this.takesClient.send(action, body),
@@ -1289,6 +1291,32 @@ export class TimelineHost {
     });
   }
 
+  async chunkEdit(payload = {}) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    const timeline = parseJSON(this.widget.value || '{}');
+    return this.storyClient.chunkEdit({
+      timeline,
+      sequence: this.sequenceName(),
+      context_frames: this.editor.host.context(),
+      snapshot,
+      timeline_id: timelineId,
+      ...(this.projectId ? { project_id: this.projectId } : {}),
+      ...payload,
+    });
+  }
+
+  async flatten(body = {}) {
+    await this.saved.flush();
+    const response = await api.fetchApi('/h3c/timeline/flatten', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...this.requestBody(), ...body }),
+    });
+    if (response.status === 404) throw new Error('Restart ComfyUI, then refresh this page.');
+    return response.json();
+  }
+
   async cancelStoryJob() {
     const ids = [this.storyJob?.id, this.checkJob?.id].filter(Boolean);
     this.storyAbort?.abort();
@@ -2003,24 +2031,25 @@ export class TimelineHost {
       confirm:options=>app.extensionManager?.dialog?.confirm?.(options)??window.confirm(`${options.title}\n\n${options.message}`)});
   }
 
-  // `layer` / `patch` render one of a clip's other videos or patches; `options` carries `{ seedOverride, deferFullVideo }`.
+  // `layer` / `patch` render one of a clip's other videos or patches; `options` carries `{ flatten, seedOverride, deferFullVideo }`.
   async queue(count, box, bridge, receipt, layer = null, patch = null, options = {}) {
     if(this.editor?.promptDraftsReady?.()===false)throw new Error('Finish or discard the unsaved prompt fields before generating.');
     if (this.feed) throw new Error('A Render is still queueing runs. Press Stop first, or wait for it to finish.');
-    if (this.project && (layer != null || patch != null)) throw new Error("Managed jobs can't render clip videos or patches yet. "
-      + 'Render this Timeline from its node in ComfyUI.');
     const opts = options ?? {};
+    if (this.project && (layer != null || patch != null || opts.flatten != null)) throw new Error("Managed jobs can't render clip videos, patches, or GPU flattens yet. "
+      + 'Render this Timeline from its node in ComfyUI.');
     this.submitting = true;
     this.requested = box ?? null;
     this.requestedBridge = bridge ?? null;
     this.feedMessage = null;
-    const one = patch != null ? 'one patch' : layer != null ? 'one video' : bridge != null ? 'one bridge' : 'one box';
+    const one = opts.flatten != null ? 'one flattened clip' : patch != null ? 'one patch' : layer != null ? 'one video' : bridge != null ? 'one bridge' : 'one box';
     try {
       if (this.project) return await this.project.render({count: box == null && bridge == null ? 1 : count,
         boxId: box != null ? this.editor.state.boxes[box - 1]?.id : undefined, bridgeId: bridge, receipt});
       const definitions=await (await api.fetchApi('/object_info')).json();
       const post = () => this.postRun(definitions, box, bridge, one, receipt, layer, {
         patch,
+        flatten: opts.flatten ?? null,
         seedOverride: opts.seedOverride ?? null,
         deferFullVideo: Boolean(opts.deferFullVideo),
       });
@@ -2056,7 +2085,7 @@ export class TimelineHost {
   }
 
   // Posts one run of the Timeline's video outputs to ComfyUI and returns its prompt id.
-  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, seedOverride = null, deferFullVideo = false } = {}) {
+  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, seedOverride = null, deferFullVideo = false } = {}) {
     if(receipt?.editor) await this.saved.flush();
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
@@ -2065,7 +2094,7 @@ export class TimelineHost {
     }
     const outputs=videoOutputs(snapshot,id,definitions),prompt=isolateVideoPrompt(snapshot,id,outputs);
     const target=prompt.output[id];
-    const request=buildRunRequest({box,bridge,receipt,layer,patch,seedOverride,deferFullVideo});
+    const request=buildRunRequest({box,bridge,receipt,layer,patch,flatten,seedOverride,deferFullVideo});
     if(Object.keys(request).length) {
       if(typeof target.inputs.timeline!=='string') throw new Error(`The Timeline boxes must be editable here to render ${one}.`);
       target.inputs.timeline=stringifyJSON({...parseJSON(target.inputs.timeline),...request});

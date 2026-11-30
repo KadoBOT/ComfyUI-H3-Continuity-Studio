@@ -133,15 +133,17 @@ export class TakesClient {
   }
 }
 
-// One Takes section: the box's, or the bridge's before it.
+// One Takes section: the box's, the bridge's before it, or a chunk patch's.
 class Section {
-  constructor(panel, bridge) {
+  constructor(panel, kind) {
     this.panel = panel;
-    this.bridge = bridge;
+    this.bridge = kind === true || kind === 'bridge';
+    this.patch = kind === 'patch';
+    this.kind = this.patch ? 'patch' : this.bridge ? 'bridge' : 'box';
     this.confirm = null;
     this.note = null;
     this.root = el('div', 'h3ctk-root');
-    this.root.setAttribute('aria-label', bridge ? 'Bridge takes' : 'Clip takes');
+    this.root.setAttribute('aria-label', this.patch ? 'Patch takes' : this.bridge ? 'Bridge takes' : 'Clip takes');
     this.root.hidden = true;
     this.titleEl = el('span', 'h3ctk-title');
     const head = el('div', 'h3ctk-head');
@@ -151,7 +153,7 @@ class Section {
     this.otherButton = button('Delete other takes', '', () => panel.remove(this, {scope: 'other'}));
     this.actions = el('div', 'h3ctk-head');
     this.actions.append(this.otherButton);
-    if (!bridge) {
+    if (this.kind === 'box') {
       this.unusableButton = button('Delete unusable takes in this sequence', '', () => panel.remove(this, {scope: 'unusable'}));
       this.actions.append(this.unusableButton);
     }
@@ -160,7 +162,8 @@ class Section {
     this.yesButton = button('', '', () => this.confirm?.go(), 'h3ct-primary');
     this.noButton = button('Cancel', 'Keep the takes as they are', () => {
       this.confirm = null;
-      panel.show();
+      if (this.patch) panel.showPatch();
+      else panel.show();
     });
     this.confirmEl.append(this.askEl, this.yesButton, this.noButton);
     this.noteEl = el('p', 'h3ctk-note');
@@ -173,10 +176,10 @@ class Section {
   show(part, off) {
     this.root.hidden = !part || (!part.error && !part.in_use && !part.takes?.length && !this.note);
     if (this.root.hidden) return;
-    setText(this.titleEl, this.bridge ? 'Bridge takes' : 'Clip takes');
+    setText(this.titleEl, this.patch ? 'Patch takes' : this.bridge ? 'Bridge takes' : 'Clip takes');
     const inUse = part.in_use, inUseNodes = [];
     if (inUse) {
-      const from = this.bridge ? '' : fromText(inUse.carried_from, this.panel.editor.selected + 1, part.before);
+      const from = this.kind === 'box' ? fromText(inUse.carried_from, this.panel.editor.selected + 1, part.before) : '';
       inUseNodes.push(document.createTextNode(`In use: rendered ${when(inUse.created)} · ${seedText(inUse.seed)}${from ? ` · ${from}` : ''} `));
       if (this.panel.editor.host.projectAttached !== true) inUseNodes.push(this.marks(inUse));
     }
@@ -188,7 +191,7 @@ class Section {
     this.drawnPart = part;
     this.actions.hidden = !!part.error || this.panel.editor.host.projectAttached === true;
     this.otherButton.disabled = !!off;
-    this.otherButton.title = off || `Delete every saved take of this ${this.bridge ? 'bridge' : 'box'}, keeping the take in use`;
+    this.otherButton.title = off || `Delete every saved take of this ${this.patch ? 'patch' : this.bridge ? 'bridge' : 'box'}, keeping the take in use`;
     if (this.unusableButton) {
       this.unusableButton.disabled = !!off;
       this.unusableButton.title = off || 'Delete every saved take in this sequence that can’t be used';
@@ -209,16 +212,29 @@ class Section {
     why.classList.toggle('problem', !take.usable);
     const play = button('Play', take.video ? 'Play this take in the player' : 'This take has no video', () => panel.play(this, take));
     play.disabled = !take.video;
+    let addToComp = null;
+    if (this.kind === 'box') {
+      addToComp = button(
+        'Add to Comp',
+        'Add this saved take as a non-destructive comp lane over the active [In, Out] range (or the full clip) — zero GPU render',
+        () => panel.addToComp(this, take),
+        'h3ctk-add-comp',
+      );
+      addToComp.disabled = panel.editor.readOnly?.length > 0
+        || panel.editor.host.projectAttached === true
+        || !take.created;
+      addToComp.hidden = panel.editor.host.projectAttached === true;
+    }
     const use = button('Use', off || (take.usable ? 'Put this take in place of the take in use' : why.textContent),
       () => panel.askUse(this, take));
     use.disabled = !!off || !take.usable;
     const remove = button('Delete', off || 'Delete this take’s files', () => panel.remove(this, {scope: 'take', take: take.folder}));
     remove.disabled = !!off || panel.editor.host.projectAttached === true;
     remove.hidden = panel.editor.host.projectAttached === true;
-    const from = this.bridge ? '' : fromText(take.carried_from, panel.editor.selected + 1, before);
+    const from = this.kind === 'box' ? fromText(take.carried_from, panel.editor.selected + 1, before) : '';
     row.append(el('span', 'h3ctk-line', `Rendered ${when(take.created)} · ${seedText(take.seed)}${from ? ` · ${from}` : ''}`));
     if (panel.editor.host.projectAttached !== true) row.append(this.marks(take));
-    row.append(why, play, use, remove);
+    row.append(why, play, ...(addToComp ? [addToComp] : []), use, remove);
     return row;
   }
 
@@ -246,22 +262,39 @@ class Section {
 
 export class TakesPanel {
   // editor: the Timeline editor, whose host's takes(action, body) sends the takes requests.
-  constructor(editor) {
+  // options.target: 'box' (default: clip + bridge sections) or 'patch' (single patch takes section inside PatchInspector).
+  constructor(editor, {target = 'box'} = {}) {
     injectStyle();
     this.editor = editor;
+    this.targetKind = target === 'patch' ? 'patch' : 'box';
     this.ticket = 0;
     this.asked = null;
     this.list = null;
     this.loadingBox = null;
     this.shownBox = null;
-    this.boxSection = new Section(this, false);
-    this.bridgeSection = new Section(this, true);
-    this.root = this.boxSection.root;
-    this.bridgeRoot = this.bridgeSection.root;
+    this.patchTarget = null;
+    this.shownPatch = null;
+    if (this.targetKind === 'patch') {
+      this.patchSection = new Section(this, 'patch');
+      this.boxSection = null;
+      this.bridgeSection = null;
+      this.root = this.patchSection.root;
+      this.bridgeRoot = null;
+    } else {
+      this.boxSection = new Section(this, 'box');
+      this.bridgeSection = new Section(this, 'bridge');
+      this.patchSection = null;
+      this.root = this.boxSection.root;
+      this.bridgeRoot = this.bridgeSection.root;
+    }
   }
 
   // Asks for the list once per fresh status and box on Takes or the legacy Box tab.
   render() {
+    if (this.targetKind === 'patch') {
+      if (this.patchTarget) this.renderPatch(this.patchTarget.boxId, this.patchTarget.patchId);
+      return;
+    }
     const editor = this.editor;
     const box = editor.box();
     if (typeof editor.host.takes !== 'function' || !box) {
@@ -273,6 +306,23 @@ export class TakesPanel {
       this.ask(box.id, status);
     }
     this.show();
+  }
+
+  // Asks for the list of takes for patch `patchId` on box `boxId` inside PatchInspector.
+  renderPatch(boxId, patchId) {
+    if (!this.patchSection) return;
+    const editor = this.editor;
+    this.patchTarget = boxId && patchId ? {boxId, patchId} : null;
+    if (typeof editor.host.takes !== 'function' || !this.patchTarget) {
+      this.patchSection.root.hidden = true;
+      return;
+    }
+    const status = editor.stale ? null : editor.status;
+    if (status?.ok === true
+      && (this.asked?.status !== status || this.asked?.box !== boxId || this.asked?.patch !== patchId)) {
+      this.askPatch(boxId, patchId, status);
+    }
+    this.showPatch();
   }
 
   async ask(boxId, status = this.editor.status) {
@@ -295,7 +345,24 @@ export class TakesPanel {
     this.root.dispatchEvent(new CustomEvent('h3c-takes-listed', {bubbles:true}));
   }
 
+  async askPatch(boxId, patchId, status = this.editor.status) {
+    const ticket = ++this.ticket;
+    this.asked = {status, box: boxId, patch: patchId};
+    this.loadingBox = `${boxId}:${patchId}`;
+    let found;
+    try {
+      found = await this.editor.host.takes('list', {box: boxId, patch: patchId});
+    } finally {
+      if (ticket === this.ticket) this.loadingBox = null;
+    }
+    if (ticket !== this.ticket) return;
+    this.list = {box: boxId, patch: patchId, found};
+    this.showPatch();
+    this.root.dispatchEvent(new CustomEvent('h3c-takes-listed', {bubbles: true}));
+  }
+
   show() {
+    if (this.targetKind === 'patch') return this.showPatch();
     const editor = this.editor;
     const box = editor.box();
     if (this.shownBox !== box?.id) {
@@ -313,29 +380,100 @@ export class TakesPanel {
     this.bridgeSection.show(found?.ok ? found.bridge : null, off);
   }
 
-  setNote(section, boxId, text, problem = false) {
+  showPatch() {
+    if (!this.patchSection) return;
+    const editor = this.editor;
+    const target = this.patchTarget;
+    const key = target ? `${target.boxId}:${target.patchId}` : null;
+    if (this.shownPatch !== key) {
+      this.shownPatch = key;
+      this.patchSection.confirm = this.patchSection.note = null;
+    }
+    const found = target && this.list?.box === target.boxId && this.list?.patch === target.patchId
+      ? this.list.found : null;
+    const off = editor.status?.ok !== true ? WAIT : found?.busy ? BUSY : '';
+    if (this.patchSection.note?.text === WAIT && !editor.stale) this.patchSection.note = null;
+    const part = found ? (found.ok ? found.patch : {error: found.error}) : null;
+    this.patchSection.show(part, off);
+  }
+
+  setNote(section, boxId, text, problem = false, patchId = null) {
+    if (section.patch) {
+      if (this.patchTarget?.boxId !== boxId || (patchId && this.patchTarget?.patchId !== patchId)) return;
+      section.note = {text, problem};
+      this.showPatch();
+      return;
+    }
     if (this.editor.box()?.id !== boxId) return;
     section.note = {text, problem};
     this.show();
   }
 
   play(section, take) {
-    const number = this.editor.selected + 1;
-    const label = `${section.bridge ? `Bridge before box ${number}` : `Box ${number}`} · take rendered ${when(take.created)}`
-      + ` · ${seedText(take.seed)}`;
+    const boxId = this.list.box;
+    const idx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
+    const number = (idx >= 0 ? idx : this.editor.selected) + 1;
+    const label = section.patch
+      ? `Box ${number} · patch ${this.list.patch} · take rendered ${when(take.created)} · ${seedText(take.seed)}`
+      : `${section.bridge ? `Bridge before box ${number}` : `Box ${number}`} · take rendered ${when(take.created)}`
+        + ` · ${seedText(take.seed)}`;
     section.root.dispatchEvent(new CustomEvent('h3c-play-take', {bubbles: true,
-      detail: {box: this.list.box, bridge: section.bridge, video: take.video, label}}));
+      detail: {box: boxId, bridge: section.bridge, ...(section.patch ? {patch: this.list.patch} : {}),
+        video: take.video, label}}));
+  }
+
+  // Adds a saved clip take as a non-destructive `kind: 'take'` patch over the active [In, Out] range (or the full clip)
+  // with zero GPU render.
+  addToComp(section, take) {
+    const editor = this.editor;
+    if (editor.readOnly?.length || editor.promptDraftsReady?.() === false || !take?.created) return null;
+    const boxId = this.list?.box ?? editor.box()?.id;
+    const boxIndex = editor.state.boxes.findIndex((box) => box.id === boxId);
+    if (boxIndex < 0) return null;
+    const box = editor.state.boxes[boxIndex];
+    const rendered = model.renderedFrames(editor.state, boxIndex);
+    if (!(rendered > 0)) return null;
+    let inFrame = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    let outFrame = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    const range = editor.activeRange?.();
+    if (range) {
+      const cls = editor.classifyActiveRange?.(range);
+      if (cls?.kind === 'clip' && cls.boxIndex === boxIndex && cls.localOut > cls.localIn) {
+        inFrame = cls.localIn;
+        outFrame = cls.localOut;
+      }
+    }
+    if (outFrame <= inFrame) {
+      inFrame = 0;
+      outFrame = rendered;
+    }
+    try {
+      editor.host.undoStep?.();
+      const patchId = model.addPatch(editor.state, boxIndex, {
+        kind: 'take',
+        in_frame: inFrame,
+        out_frame: outFrame,
+        source_take: take.created,
+      }, {bypassOverlapping: true});
+      editor.commit();
+      editor.host.undoStep?.();
+      this.setNote(section, boxId, `Added take rendered ${when(take.created)} to comp (f${inFrame}–f${outFrame}).`);
+      return patchId;
+    } catch (error) {
+      this.setNote(section, boxId, error?.message ?? String(error), true);
+      return null;
+    }
   }
 
   // Whether a press must wait for the status, saying so.
   waiting(section) {
-    if (this.editor.stale) this.setNote(section, this.list.box, WAIT);
+    if (this.editor.stale) this.setNote(section, this.list.box, WAIT, false, this.list.patch ?? null);
     return this.editor.stale;
   }
 
   askUse(section, take) {
     if (this.waiting(section)) return;
-    const warnings = section.bridge ? [] : this.list.found.box.warnings ?? [];
+    const warnings = (section.bridge || section.patch) ? [] : this.list.found.box.warnings ?? [];
     if (!warnings.length) return this.use(section, take);
     section.confirm = {text: warnings.join(' '), label: 'Use this take', go: () => this.use(section, take)};
     this.show();
@@ -345,67 +483,97 @@ export class TakesPanel {
   async use(section, take) {
     const editor = this.editor;
     const boxId = this.list.box;
-    const target = (state) => (section.bridge ? state.bridges?.find((bridge) => bridge.before === boxId)
-      : state.boxes.find((box) => box.id === boxId));
+    const patchId = section.patch ? this.list.patch : null;
+    const target = (state) => {
+      if (section.patch) {
+        const box = state.boxes.find((item) => item.id === boxId);
+        return box?.patches?.find((item) => item.id === patchId) ?? null;
+      }
+      return section.bridge
+        ? state.bridges?.find((bridge) => bridge.before === boxId)
+        : state.boxes.find((box) => box.id === boxId);
+    };
     const timeline = parseJSON(model.serialize(editor.state));
-    if (!target(timeline)) return;
-    target(timeline).seed = take.seed;
+    const postedTarget = target(timeline);
+    if (!postedTarget) return;
+    postedTarget.seed = take.seed;
+    if (section.patch) delete postedTarget.active_take;
     section.confirm = null;
     // The Studio keeps plain keys from ComfyUI, so a Use pressed from the keyboard comes with no click that records the
     // edits before it, such as Render box's new seed. Unless they are recorded first, the Use's Undo also undoes them.
     editor.host.undoStep?.();
-    await this.change(section, 'use', {box: boxId, bridge: section.bridge, take: take.folder, created: take.created,
-      timeline: stringifyJSON(timeline)}, (found) => {
-      if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true);
+    const requestBody = section.patch
+      ? {box: boxId, patch: patchId, take: take.folder, created: take.created, timeline: stringifyJSON(timeline)}
+      : {box: boxId, bridge: section.bridge, take: take.folder, created: take.created, timeline: stringifyJSON(timeline)};
+    await this.change(section, 'use', requestBody, (found) => {
+      if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
       const live = target(editor.state);
-      if (live) live.seed = take.seed;
+      if (live) {
+        live.seed = take.seed;
+        if (section.patch) delete live.active_take;
+      }
       editor.commit();
       editor.host.undoStep?.();
       const number = editor.state.boxes.findIndex((box) => box.id === boxId) + 1;
-      this.setNote(section, boxId, `${section.bridge ? `The bridge before box ${number}` : `Box ${number}`} now uses the take`
-        + ` rendered ${when(take.created)}.`);
+      const who = section.patch ? `Patch ${patchId}` : section.bridge ? `The bridge before box ${number}` : `Box ${number}`;
+      this.setNote(section, boxId, `${who} now uses the take rendered ${when(take.created)}.`, false, patchId);
+      if (section.patch) this.askPatch(boxId, patchId);
     });
   }
 
   async rate(section, take, rating, tag) {
     const boxId = this.list.box;
+    const patchId = section.patch ? this.list.patch : null;
     const found = await this.editor.host.takes('rate', {created: take.created, rating, tag});
-    if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true);
-    if (this.editor.box()?.id === boxId) this.ask(boxId);
+    if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
+    if (section.patch) {
+      if (this.patchTarget?.boxId === boxId && this.patchTarget?.patchId === patchId) this.askPatch(boxId, patchId);
+    } else if (this.editor.box()?.id === boxId) {
+      this.ask(boxId);
+    }
   }
 
   // Counts what a delete would remove, then asks before removing it.
   async remove(section, request) {
     if (this.waiting(section)) return;
     const boxId = this.list.box;
-    const body = {...request, ...(request.scope === 'other' ? {box: boxId, bridge: section.bridge} : {})};
+    const patchId = section.patch ? this.list.patch : null;
+    const otherTarget = section.patch ? {box: boxId, patch: patchId} : {box: boxId, bridge: section.bridge};
+    const body = {...request, ...(request.scope === 'other' ? otherTarget : {})};
     const found = await this.editor.host.takes('delete', {...body, apply: false});
-    if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true);
+    if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
     const protectedCount = Number(found.protected_by_checkpoints) || 0;
     const protectedNote = protectedCount > 0
       ? ` (${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints)` : '';
-    if (!found.count) return this.setNote(section, boxId, `No takes to delete${protectedNote}.`);
+    if (!found.count) return this.setNote(section, boxId, `No takes to delete${protectedNote}.`, false, patchId);
     const keptNote = protectedCount > 0
       ? ` ${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints will be kept.` : '';
-    section.confirm = {text: `Delete ${counted(found)}? This can’t be undone.${keptNote}`, label: 'Delete', go: () => this.removeNow(section, boxId, body)};
-    this.show();
+    section.confirm = {text: `Delete ${counted(found)}? This can’t be undone.${keptNote}`, label: 'Delete',
+      go: () => this.removeNow(section, boxId, body, patchId)};
+    if (section.patch) this.showPatch();
+    else this.show();
   }
 
-  async removeNow(section, boxId, body) {
+  async removeNow(section, boxId, body, patchId = null) {
     section.confirm = null;
     await this.change(section, 'delete', {...body, apply: true}, (found) => {
-      if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true);
+      if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
       const protectedCount = Number(found.protected_by_checkpoints) || 0;
       const protectedNote = protectedCount > 0
         ? ` (${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints kept)` : '';
-      return this.setNote(section, boxId, `Deleted ${counted(found)}${protectedNote}.`);
+      return this.setNote(section, boxId, `Deleted ${counted(found)}${protectedNote}.`, false, patchId);
     });
-    if (this.editor.box()?.id === boxId) this.ask(boxId);
+    if (section.patch) {
+      if (this.patchTarget?.boxId === boxId && this.patchTarget?.patchId === patchId) this.askPatch(boxId, patchId);
+    } else if (this.editor.box()?.id === boxId) {
+      this.ask(boxId);
+    }
   }
 
   // A request that moves or removes take files: the player lets go of its video first, and takes it back after.
   async change(section, action, body, done) {
-    this.show();
+    if (section.patch) this.showPatch();
+    else this.show();
     section.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true}));
     try {
       done(await this.editor.host.takes(action, body));
