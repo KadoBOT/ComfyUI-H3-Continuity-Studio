@@ -118,6 +118,170 @@ class StillWorkflowTest(unittest.TestCase):
         self.assertEqual(story_context.still_model_for({"1": prompt["1"], **workflow()["api"]}, "1"), "")
         self.assertEqual(story_context.renderer_for({"1": {"class_type": "H3C_Timeline", "inputs": {}}}, "1"), "video")
 
+    def test_zero_reference_capacity_skips_pixel_continuity_and_applies_vl_summary(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        import numpy as np
+        from h3_continuity import stills, store
+
+        with tempfile.TemporaryDirectory() as root:
+            seq_dir = Path(root) / "seq_t2i"
+            seq_dir.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(np.full((16, 16, 3), [180, 120, 90], dtype=np.uint8)).save(seq_dir / "seg_0001_last.png")
+            store.write_manifest(str(seq_dir), {
+                "version": 1, "name": "seq_t2i", "takes": [],
+                "segments": [{
+                    "index": 1, "stem": "seg_0001", "frames": 48, "played": 48, "context_frames": 0,
+                    "created": "2026-12-02T08:00:00", "timeline": {"box": "b1", "layout": "l1"},
+                }],
+            })
+            doc = {"boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Lobby."},
+                {"id": "b2", "frames": 48, "cut": True, "memory": "scene_tail", "prompt": "Inside elevator."},
+            ]}
+            # Plain T2I workflow (e.g. Flux) with 0 IMAGE inputs -> reference_limit == 0
+            t2i_recipe = recipe([], size=True)
+            body = {
+                "name": "seq_t2i", "box": "b2", "target": {"kind": "first"},
+                "prompt": "Inside elevator.", "timeline": json.dumps(doc),
+                "workflow": workflow(), "recipe": t2i_recipe,
+                "vl_summary": "Curly-haired man in charcoal grey suit holding a dark duffel in a warm marble lobby with brass elevator doors.",
+            }
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=root), \
+                 mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, CLASSES):
+                result = stills.prepare(body)
+        self.assertTrue(result.get("ok"), result)
+        cont = result["provenance"]["continuity"]
+        self.assertTrue(cont["applied"])
+        self.assertEqual(cont["refs"], [])
+        self.assertEqual(len(cont["skipped"]), 1)
+        self.assertEqual(cont["skipped"][0]["reason"], "capacity")
+        self.assertIn("Continuity details: Curly-haired man", result["provenance"]["effective_prompt"])
+
+    def test_tight_capacity_caps_auto_continuity_refs_without_crashing(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        import numpy as np
+        from h3_continuity import stills, store
+
+        with tempfile.TemporaryDirectory() as root:
+            seq_dir = Path(root) / "seq_cap"
+            seq_dir.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(np.full((16, 16, 3), [180, 120, 90], dtype=np.uint8)).save(seq_dir / "seg_0001_last.png")
+            Image.fromarray(np.full((16, 16, 3), [100, 120, 140], dtype=np.uint8)).save(seq_dir / "seg_0002_last.png")
+            store.write_manifest(str(seq_dir), {
+                "version": 1, "name": "seq_cap", "takes": [],
+                "segments": [
+                    {"index": 1, "stem": "seg_0001", "frames": 48, "played": 48, "context_frames": 0,
+                     "created": "2026-12-02T08:00:00", "timeline": {"box": "b1", "layout": "l1"}},
+                    {"index": 2, "stem": "seg_0002", "frames": 48, "played": 48, "context_frames": 0,
+                     "created": "2026-12-02T08:01:00", "timeline": {"box": "b2", "layout": "l2"}},
+                ],
+            })
+            # memory="scene" produces 2 sources (pre-cut closing frame b2 + scene start b1), but workflow only has 1 IMAGE slot.
+            doc = {"boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Lobby wide."},
+                {"id": "b2", "frames": 48, "cut": True, "memory": "scene_tail", "prompt": "Running to elevator."},
+                {"id": "b3", "frames": 48, "cut": True, "memory": "scene", "prompt": "Inside elevator."},
+            ]}
+            one_slot_recipe = recipe([at("9:3", "image1")], size=True)
+            body = {
+                "name": "seq_cap", "box": "b3", "target": {"kind": "first"},
+                "prompt": "Inside elevator.", "timeline": json.dumps(doc),
+                "workflow": workflow(), "recipe": one_slot_recipe,
+            }
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=root), \
+                 mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, CLASSES):
+                result = stills.prepare(body)
+        self.assertTrue(result.get("ok"), result)
+        cont = result["provenance"]["continuity"]
+        self.assertTrue(cont["applied"])
+        self.assertEqual(len(cont["refs"]), 1)
+        self.assertEqual(cont["refs"][0]["box_id"], "b2")
+        self.assertIn("image 1", result["provenance"]["effective_prompt"])
+
+    def test_still_prepare_route_wires_optional_vl_continuity_and_falls_back_gracefully(self):
+        import asyncio
+        import json
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        import numpy as np
+        from h3_continuity import image_descriptions, routes, store
+
+        class FakeRequest:
+            def __init__(self, payload):
+                self._payload = payload
+            async def json(self):
+                return self._payload
+
+        with tempfile.TemporaryDirectory() as root:
+            seq_dir = Path(root) / "seq_route"
+            seq_dir.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(np.full((16, 16, 3), [180, 120, 90], dtype=np.uint8)).save(seq_dir / "seg_0001_last.png")
+            store.write_manifest(str(seq_dir), {
+                "version": 1, "name": "seq_route", "takes": [],
+                "segments": [{
+                    "index": 1, "stem": "seg_0001", "frames": 48, "played": 48, "context_frames": 0,
+                    "created": "2026-12-02T08:00:00", "timeline": {"box": "b1", "layout": "l1"},
+                }],
+            })
+            prompt_with_conflict = (
+                "integrated_multimodal_description:\n"
+                "35mm film; each situation keeps its own palette, the concert hall is cold steel blue with one white light bar and haze.\n"
+                "[Shot 1] Inside elevator looking out.\n\n"
+                "overall_soundscape:\nSilent.\n\nnon_diegetic_music:\nN/A"
+            )
+            doc = {"boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Lobby with man carrying black laptop bag."},
+                {"id": "b2", "frames": 48, "cut": True, "memory": "scene_tail", "prompt": prompt_with_conflict},
+            ]}
+            wf = workflow()
+            wf["api"]["story1"] = {"class_type": "H3C_Story", "inputs": {
+                "base_url": "http://localhost:1234/v1", "vision_model": "qwen2.5-vl",
+            }}
+            payload = {
+                "name": "seq_route", "box": "b2", "target": {"kind": "first"},
+                "prompt": prompt_with_conflict, "timeline": json.dumps(doc),
+                "workflow": wf, "recipe": recipe([], size=True),
+            }
+            seen_kwargs = {}
+            async def fake_describe(sources, folder, wf_arg, **kwargs):
+                seen_kwargs.update(kwargs)
+                return {
+                    "facts": "Curly-haired man in grey suit carrying dark duffel in warm marble lobby.",
+                    "conflicting_phrases": ["the concert hall is cold steel blue with one white light bar and haze"],
+                }
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=root), \
+                 mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, CLASSES), \
+                 mock.patch.object(image_descriptions, "describe_continuity", side_effect=fake_describe) as desc:
+                resp = asyncio.run(routes.still_prepare(FakeRequest(payload)))
+                data = json.loads(resp.text)
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(data["ok"])
+                self.assertEqual(desc.call_count, 1)
+                self.assertIn("black laptop bag", seen_kwargs.get("previous_prompt", ""))
+                self.assertIn("cold steel blue", seen_kwargs.get("target_prompt", ""))
+                eff = data["provenance"]["effective_prompt"]
+                self.assertIn("Curly-haired man in grey suit", eff)
+                self.assertNotIn("cold steel blue", eff)
+                self.assertNotIn("overall_soundscape", eff)
+                self.assertIn("[Shot 1] Inside elevator looking out.", eff)
+                self.assertEqual(
+                    data["provenance"]["continuity"]["stripped_conflicts"],
+                    ["the concert hall is cold steel blue with one white light bar and haze"],
+                )
+                # continuity="off" must NOT invoke VL describe_continuity and keeps clip-verbatim-v1 byte-for-byte
+                resp_off = asyncio.run(routes.still_prepare(FakeRequest({**payload, "continuity": "off"})))
+                data_off = json.loads(resp_off.text)
+                self.assertTrue(data_off["ok"])
+                self.assertEqual(desc.call_count, 1)
+                self.assertEqual(data_off["provenance"]["effective_prompt"], prompt_with_conflict)
+
 
 if __name__ == "__main__":
     unittest.main()

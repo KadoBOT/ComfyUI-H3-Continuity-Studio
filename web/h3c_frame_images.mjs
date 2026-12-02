@@ -1,14 +1,15 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=c3173f40aa48';
-import {parseState, serialize, newSeed} from './h3c_timeline_model.mjs?v=c3173f40aa48';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=8958ae1cee83';
+import {parseState, serialize, newSeed, isFresh} from './h3c_timeline_model.mjs?v=8958ae1cee83';
 import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=9ea1bfd9b6b5';
 
-import {seedValue, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
+import {seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 
+const MEMORY_LABELS = {scene: 'Same scene', scene_tail: 'Scene tail', selected: 'Selected moments', cast: 'Cast'};
 const key = target => target.kind === 'shot' ? `shot:${target.shot}` : target.kind;
 export const targetLabel = target => target.kind === 'shot' ? `Shot ${target.shot}` : target.kind === 'last' ? 'Last' : 'First';
 const itemTarget = item => item.target ?? (item.shot === 1 ? {kind:'first'} : {kind:'shot',shot:item.shot});
@@ -66,22 +67,18 @@ export class FrameImages {
     this.titleEl=el('strong');this.titleEl.tabIndex=-1;this.promptEl=el('textarea',null,'h3ct-text');this.promptEl.rows=5;
     this.promptEl.setAttribute('aria-label','Frame image prompt');
     this.promptEl.placeholder='Leave blank to use the clip video prompt.';
-    this.sourcePins=[];this.sourceEl=el('select',null,'h3ct-note');
-    this.sourceEl.setAttribute('aria-label','Pinned still source');
-    this.sourceEl.hidden=typeof this.host.stillSources!=='function';
-    this.guideSourceEl=el('p',null,'h3ct-hint');this.guideSourceEl.hidden=true;
+    this.sourcePins=[];this.continuity=null;
     this.boundaryHintEl=el('p',null,'h3ct-hint');
-    this.momentEl=el('input',null,'h3ct-note');this.momentEl.type='number';this.momentEl.min='0';this.momentEl.step='1';
-    this.momentEl.setAttribute('aria-label','Delivered source frame');this.momentEl.hidden=this.sourceEl.hidden;
-    this.sourceEl.addEventListener('change',()=>{
-      const pin=this.sourceEl.value===''?null:this.sourcePins[Number(this.sourceEl.value)];
-      this.saveSource(pin);this.momentEl.disabled=!pin;this.momentEl.value=pin?String(pin.moment):'';
-    });
-    this.momentEl.addEventListener('change',()=>{
-      const pin=this.sourcePins[Number(this.sourceEl.value)],moment=Number(this.momentEl.value);
-      if (this.sourceEl.value==='' || !pin || !Number.isInteger(moment) || moment<0) {this.note('Choose a nonnegative delivered source frame.');return;}
-      const edited={...structuredClone(pin),moment};this.sourcePins[Number(this.sourceEl.value)]=edited;this.saveSource(edited);
-    });
+    this.continuityBody=el('div',null,'h3ct-continuity-body');
+    this.continuitySection=new SwitchSection('Continuity',{className:'h3ct-image-continuity',onToggle:on=>{
+      this.saveField('still_continuity',on?undefined:'off');
+      if(on&&this.host.stillSources) {
+        const boxId=this.boxId,target=structuredClone(this.target);
+        const ready=this.sourcesReady=this.loadSources();
+        ready.catch(error=>{if(this.sourcesReady===ready&&this.boxId===boxId&&key(this.target)===key(target))this.note(error.message);});
+      }
+    }});
+    this.continuitySection.body.append(this.continuityBody);
     this.seedEl=el('input',null,'h3ct-note');this.seedEl.type='text';this.seedEl.inputMode='numeric';
     this.seedEl.setAttribute('aria-label','Image seed');this.seedEl.placeholder='Random for each candidate';
     this.seedEl.addEventListener('change',()=>{
@@ -118,7 +115,7 @@ export class FrameImages {
     const head=el('div',null,'h3ct-row h3ct-image-head');head.append(this.titleEl);
     // Candidates sit right under the image so a finished generation can be chosen without scrolling past the prompt.
     this.candidatePicker=el('div',null,'h3ct-candidate-picker');this.candidatePicker.append(this.candidateTitle,this.candidatesEl,this.candidateHint);
-    this.root.append(head,this.acceptedEl,this.candidatePicker,actions,this.noteEl,this.guideSourceEl,this.boundaryHintEl,this.endingEl,this.additionalReferencesEl,this.promptSummary,
+    this.root.append(head,this.acceptedEl,this.candidatePicker,actions,this.noteEl,this.continuitySection.root,this.boundaryHintEl,this.endingEl,this.additionalReferencesEl,this.promptSummary,
       this.seedSection.root,this.recoveryEl);
     this.candidateCounts=new Map();
   }
@@ -150,6 +147,7 @@ export class FrameImages {
     if (moved) {
       this.promptEditing=false;
       this.previousGuide=null;
+      this.continuity=null;
       const saved=this.location().box.previews?.find(item=>key(itemTarget(item))===key(target));
       this.recipeAvailable=undefined;this.seedEdited=false;this.seedEl.value=saved?.still_seed==null?'':String(saved.still_seed);
       this.note('');
@@ -158,7 +156,7 @@ export class FrameImages {
     }
     this.render();
     if (moved) {
-      this.sourcePins=[];this.sourceEl.replaceChildren();
+      this.sourcePins=[];
       this.showEnding().catch(error=>this.note(error.message));
     }
     const sourcesReady=this.sourcesReady=this.loadSources();sourcesReady.catch(error=>{
@@ -200,21 +198,11 @@ export class FrameImages {
     if(value===undefined) delete saved[field];else saved[field]=value;
     this.editor.commit(false);this.host.undoStep?.();this.render();
   }
-  saveSource(pin) {
-    this.live();const {box,frame}=this.location();
-    this.host.undoStep?.();
-    let saved=box.previews?.find(item=>key(itemTarget(item))===key(this.target));
-    if (!saved) (box.previews??=[]).push(saved={target:structuredClone(this.target),frame});
-    saved.still_source=structuredClone(pin ?? null);this.editor.commit(false);this.host.undoStep?.();this.render();
-  }
   async loadSources() {
     if (!this.host.stillSources) return;
     const box=this.boxId,target=structuredClone(this.target),stamp=key(target),{frame}=this.location(),load=new AbortController();
     const generation=this.host.referenceContext?.();
-    this.sourceLoad?.abort();this.sourceLoad=load;this.sourcesFailed=false;this.sourceEl.disabled=true;
-    if(!this.sourcePins?.length) {
-      const loading=el('option','Loading saved continuity sources…');loading.value='';this.sourceEl.replaceChildren(loading);this.momentEl.disabled=true;
-    }
+    this.sourceLoad?.abort();this.sourceLoad=load;this.sourcesFailed=false;
     let result;
     try {
       result=await this.host.stillSources({box,target,frame},{signal:load.signal});
@@ -222,32 +210,60 @@ export class FrameImages {
     } catch(error) {
       if(generation!==this.host.referenceContext?.()||this.sourceLoad!==load||this.boxId!==box||key(this.target)!==stamp) return;
       this.sourcesFailed=true;
-      const failed=el('option','Saved sources unavailable; Generate retries.');failed.value='';this.sourceEl.replaceChildren(failed);this.momentEl.disabled=true;
       throw error;
     }
     if (generation!==this.host.referenceContext?.()||this.sourceLoad!==load || this.boxId!==box || key(this.target)!==stamp) return;
-    this.sourceEl.disabled=false;
     this.live?.();
-    const saved=this.location().box?.previews?.find(item=>key(itemTarget(item))===stamp);
     this.previousGuide=structuredClone(result.guide_source??null);
-    const selected=null;
-    if (!Object.hasOwn(saved ?? {},'still_source')) this.saveSource(selected);
+    this.continuity=structuredClone(result.continuity??null);
     this.sourcePins=structuredClone(result.choices ?? []);
-    const equal=(a,b)=>['sequence','box','take','created','layout','latent_stamp','pixel_stamp'].every(field=>stringifyJSON(a?.[field])===stringifyJSON(b?.[field]));
-    let chosen=selected?this.sourcePins.findIndex(pin=>equal(pin,selected)):-1;
-    const missing=selected && chosen<0;
-    if (missing) {chosen=this.sourcePins.length;this.sourcePins.push(structuredClone(selected));}
-    else if (selected) this.sourcePins[chosen]=structuredClone(selected);
-    const none=el('option','Prompt and references only');none.value='';
-    this.sourceEl.replaceChildren();this.sourceEl.append(none);
-    this.sourcePins.forEach((pin,index)=>{
-      const option=el('option',`${pin.box} · ${pin.created ?? pin.take} · ${this.adapter==='pixels'?'Delivered video pixels':pin.latent_stamp?'Original H3 latent':'Pixels only'} · frame ${pin.moment}${missing&&index===chosen?' · missing or changed':''}`);
-      option.value=String(index);this.sourceEl.append(option);
-    });
-    this.sourceEl.value=chosen<0?'':String(chosen);
-    this.momentEl.disabled=!selected;this.momentEl.value=selected?String(selected.moment):'';
-    if (missing) this.note('The selected saved source is missing or changed. Choose another source or clear it.');
     this.render();
+  }
+  renderContinuity(box, index, saved) {
+    const locked = !!(this.editor.readOnly?.length);
+    const optedOut = saved?.still_continuity === 'off';
+    const continuing = !isFresh(this.editor.state, index);
+    const memory = box.memory ?? 'off';
+    const fallbackSummary = continuing ? 'Continue · previous clip' : (MEMORY_LABELS[memory] ?? memory);
+    const info = this.continuity;
+    if (optedOut) {
+      this.continuitySection.set(false, {
+        disabled: locked,
+        state: 'Off for this shot',
+        title: 'Video continuity is disabled for this shot. Turn on to inherit Clip Settings.',
+      });
+      this.continuityBody.replaceChildren();
+      return;
+    }
+    const useInfo = !!info && info.reason !== 'disabled_on_still';
+    const active = useInfo ? !!info.active : (continuing || (memory !== 'off' && (index > 0 || this.target.kind !== 'first')));
+    if (!active) {
+      this.continuitySection.set(false, {
+        disabled: true,
+        state: (useInfo && info.summary) || 'Off (Visual memory is off)',
+        title: 'Turn on Visual memory in Clip Settings (or set this clip to Continue) to carry video continuity into stills.',
+      });
+      this.continuityBody.replaceChildren();
+      return;
+    }
+    const summary = ((useInfo && info.summary) || fallbackSummary) + (useInfo && info.vl_available ? ' · VL' : '');
+    this.continuitySection.set(true, {
+      disabled: locked,
+      state: summary,
+      title: 'Inherits video continuity from Clip Settings. Turn off to generate this shot without video continuity.',
+    });
+    const rows = [];
+    for (const src of (useInfo ? info.sources : null) ?? []) {
+      const where = src.kind === 'guide' ? `Clip ${src.clip}` : `Clip ${src.clip} frame ${src.frame}`;
+      rows.push(el('p', `${where} · ${src.label}`, 'h3ct-hint'));
+    }
+    for (const miss of (useInfo ? info.missing : null) ?? []) {
+      rows.push(el('p', `Clip ${miss.clip} · ${miss.label} (not rendered yet)`, 'h3ct-hint'));
+    }
+    rows.push(el('p', useInfo && info.vl_available
+      ? 'Inherits Clip Settings → Visual memory with VL continuity notes.'
+      : 'Inherits Clip Settings → Visual memory.', 'h3ct-hint'));
+    this.continuityBody.replaceChildren(...rows);
   }
   render() {
     const box=this.editor.state.boxes.find(box=>box.id===this.boxId);
@@ -270,9 +286,8 @@ export class FrameImages {
     this.renderGenerateControls();
     this.preparation.render(this.boxId,this.target);
     this.seedSection.set(this.seedEl.value!=='',{state:this.seedEl.value?'':'Random for each candidate'});
-    this.guideSourceEl.hidden=true;
-    setText(this.guideSourceEl,this.previousGuide?`Continuity: ${guideLabel(this.editor.state,this.previousGuide)} accepted guide. The requested scene controls the new image.`:'');
     const index=this.editor.state.boxes.indexOf(box),next=this.editor.state.boxes[index+1];
+    this.renderContinuity(box,index,saved);
     const paired=this.target.kind==='first'&&index>0&&!box.cut?`Clip ${index} Last`:
       this.target.kind==='last'&&next&&!next.cut?`Clip ${index+2} First`:null;
     this.boundaryHintEl.hidden=!paired;
@@ -329,6 +344,18 @@ export class FrameImages {
       details.append(el('summary','Render details'),el('p',`Seed: ${candidate.seed??'Native default'} · Batch index ${candidate.batch_index??'unknown'}`),
         el('p',source?`Source: ${source.sequence} / ${source.box} · ${source.created} · frame ${source.moment}`:
           candidate.guide_source?`Source: Accepted guide · ${guideLabel(this.editor.state,candidate.guide_source)}`:'Source: Prompt and references only'));
+      if(candidate.continuity) {
+        const c=candidate.continuity;
+        const refs=(c.refs??[]).map(ref=>{
+          const token=ref.label??ref.slot??ref.kind??'Image';
+          const clip=ref.clip??(Number.isInteger(ref.box)?ref.box+1:null);
+          const where=clip!=null?`Clip ${clip}${ref.kind==='guide'?' guide':ref.frame!=null?` frame ${ref.frame}`:''}`:'';
+          return where?`${token} (${where})`:token;
+        }).join(', ');
+        details.append(el('p',`Continuity: ${c.mode??'auto'}${c.applied?(refs?` · ${refs}`:' · applied'):' · not applied'}`));
+        if(c.skipped?.length) details.append(el('p','Skipped continuity: '+c.skipped.map(item=>`${item.label??item.box_id??'ref'} (${item.reason??'skipped'})`).join(', ')));
+        if(c.vl_summary) details.append(el('p',`VL continuity: ${c.vl_summary}`));
+      }
       if(candidate.references?.length)details.append(el('p','References: '+candidate.references.map(ref=>`${ref.label??ref.slot??'Image'} — ${(ref.roles??[]).join(', ')}`).join('; ')));
       const prompt=el('p',`Original prompt: ${candidate.prompt??''}`);prompt.style.whiteSpace='pre-wrap';details.append(prompt);
       if (candidate.effective_prompt && candidate.effective_prompt!==candidate.prompt) {
@@ -485,11 +512,13 @@ export class FrameImages {
       if(missing.length){await this.host.openReferencePreparation(missing);this.note('Prepare and approve the missing references, or disable their preparation requirement.');return;}
       if(boxId!==this.boxId || key(target)!==key(this.target)) throw new Error('The selected still target changed. Generate from the current target.');
       this.live();
-      const {frame}=this.location(boxId,target);
+      const {box,frame}=this.location(boxId,target);
+      const saved=box.previews?.find(item=>key(itemTarget(item))===key(target));
       const seed=this.seedEl.value===''?undefined:seedValue(this.seedEl.value);
       if(this.seedEl.value!=='' && seed===undefined) throw new Error('Image seed must be an unsigned 64-bit integer.');
       const prompt=this.candidatePrompt();if(!prompt.trim())throw new Error('Enter a frame image prompt or a clip video prompt before generating candidates.');
-      const request={box:boxId,target,frame,prompt,seed:seed??newSeed(),source:null};
+      const request={box:boxId,target,frame,prompt,seed:seed??newSeed(),source:null,
+        ...(saved?.still_continuity==='off'?{continuity:'off'}:{})};
       this.note('Submitting still candidates…');
       const receipt=await this.host.generateStill(request);
       this.live();this.note(`Still request ${receipt.state}. Results remain candidates until accepted.`);

@@ -19,6 +19,7 @@ REFERENCE_USE = {
     'scene_layout': 'Use this as the approved environment arrangement and prop placement.',
     'scene anchor': 'Use this for established scene composition; keep the approved location geometry and apply the requested camera and wardrobe.',
     'current action state': 'Use this for pose and action progression; do not override the approved location layout or requested wardrobe.',
+    'video continuity': 'Use this frame from the rendered video for subject identity, wardrobe, props, setting and lighting continuity; follow the requested camera, framing and pose.',
     'blocking map': 'Use this top-down plan only for where the camera and each character stand; nothing drawn on it appears in the picture.',
 }
 
@@ -28,6 +29,7 @@ QWEN_REFERENCE_USE = {
     'location': 'Use this for the authoritative environment geometry, landmarks, furniture placement and materials. Any separate panels show the same place from different cameras. Rebuild the place from the requested camera with the requested lighting; preserve the world layout.',
     'scene anchor': 'Use this for established scene layout and visual continuity, with composition adapted to the requested camera.',
     'current action state': 'Use this for applicable action-state details; the requested pose and moment take precedence over its earlier pose and framing.',
+    'video continuity': 'Use this frame from the rendered video for subject identity, wardrobe, props, setting and lighting continuity; follow the requested camera, framing and pose.',
 }
 
 
@@ -191,6 +193,10 @@ def prepare(recipe, workflow, request, references):
                     match[key] = '\n'.join(filter(None, [match.get(key), ref[key]]))
             for asset in ref.get('assets',[]):
                 if asset not in match.setdefault('assets',[]):match['assets'].append(asset)
+            if ref.get('video_memory') and not match.get('video_memory'):
+                match['video_memory'] = True
+                if ref.get('continuity_source'):
+                    match['continuity_source'] = copy.deepcopy(ref['continuity_source'])
         else:
             ref['slots']=[ref['slot']] if ref.get('slot') else []; unique.append(ref)
     if len(unique)>limit:
@@ -215,9 +221,29 @@ def prepare(recipe, workflow, request, references):
         if qwen:
             label = '<image{index}>'
     if scene:
-        environment = next((ref for role in ('scene_layout', 'location', 'scene anchor', 'current action state') for ref in unique if role in _roles(ref)), None)
-        priority = {'scene_layout': 0, 'location': 1, 'identity': 2, 'additional identity': 2, 'appearance': 3, 'prop': 4,
-                    'scene anchor': 5, 'current action state': 6}
+        has_same_scene_video = any(
+            ref.get('video_memory')
+            and (ref.get('continuity_source') or {}).get('kind') == 'video_frame'
+            and (ref.get('continuity_source') or {}).get('scope', 'full') != 'subject_only'
+            for ref in unique
+        )
+        if has_same_scene_video:
+            environment = next(
+                (
+                    ref for ref in unique
+                    if ref.get('video_memory')
+                    and (ref.get('continuity_source') or {}).get('kind') == 'video_frame'
+                    and (ref.get('continuity_source') or {}).get('scope', 'full') != 'subject_only'
+                ),
+                None,
+            )
+            priority = {'video continuity': 0, 'scene_layout': 1, 'location': 2, 'identity': 3,
+                        'additional identity': 3, 'appearance': 4, 'prop': 5,
+                        'scene anchor': 6, 'current action state': 7}
+        else:
+            environment = next((ref for role in ('scene_layout', 'location', 'scene anchor', 'current action state') for ref in unique if role in _roles(ref)), None)
+            priority = {'scene_layout': 0, 'location': 1, 'identity': 2, 'additional identity': 2, 'appearance': 3, 'prop': 4,
+                        'scene anchor': 5, 'current action state': 6, 'video continuity': 7}
         unique.sort(key=lambda ref: (ref is not environment, min((priority.get(role, 7) for role in _roles(ref)), default=7)))
     if PH3_IMAGE_CLASS in classes and not auto and not size:
         node = 'h3c_ph3_size'
@@ -238,7 +264,7 @@ def prepare(recipe, workflow, request, references):
     # MiniMax H3 Image edits <Picture 1> and keeps its canvas, so a multi-view location sheet there becomes a grid.
     sheet = []
     if minimax and clip_request and environment and environment.get('file') and 'pin' not in environment \
-            and _roles(environment) & {'location', 'scene_layout'}:
+            and not environment.get('video_memory') and _roles(environment) & {'location', 'scene_layout'}:
         from . import reference_panels, reference_replacements
         try:
             path = reference_replacements.file_path(environment['file'], 'image')
@@ -255,7 +281,7 @@ def prepare(recipe, workflow, request, references):
         else:
             node=f'h3c_still_source_{at}'
             if node in graph: raise ValueError('Still recipe collides with invocation image source')
-            source=copy.deepcopy(ref)
+            source={k: copy.deepcopy(v) for k, v in ref.items() if k != 'continuity_source'}
             inputs={'source':json.dumps(source)}
             # Keep calculated dimensions in native inputs so the scheduler evaluates their ancestry.
             if at==0 and sized and not (ph3 or minimax): inputs.update(width=copy.deepcopy(width),height=copy.deepcopy(height))
@@ -302,6 +328,45 @@ def prepare(recipe, workflow, request, references):
     # Translate the authored prose and reference context together, without visiting inserted native tokens.
     prompt=re.sub(r'@(image[1-9]\d*|still[1-9]\d*)\b|(?<![\w@<>])(image[1-9]\d*)(?![\w>])',
                   lambda m:tags.get((m[1] or m[2]).lower(),m[0]),prompt,flags=re.I)
+    continuity_info = body.get('_continuity')
+    continuity_refs = []
+    continuity_vl = ''
+    stripped_conflicts = []
+    superseded_sheets = []
+    if continuity_info:
+        plan = continuity_info['plan']
+        continuity_vl = str(continuity_info.get('vl_summary') or '').strip()
+        continuity_conflicts = continuity_info.get('conflicting_phrases') or []
+        superseded_sheets = copy.deepcopy(continuity_info.get('superseded_sheets') or [])
+        target_kind = continuity_info.get('target_kind') or 'first'
+        slot_entries = [
+            (ref['label'], ref['continuity_source'])
+            for ref in unique
+            if ref.get('video_memory') and ref.get('continuity_source')
+        ]
+        if slot_entries or continuity_vl:
+            from . import still_continuity
+            prompt, stripped_conflicts = still_continuity.apply_prompt_continuity(
+                prompt,
+                plan,
+                slot_entries,
+                target_kind=target_kind,
+                vl_summary=continuity_vl,
+                conflicting_phrases=continuity_conflicts,
+            )
+        continuity_refs = [
+            {
+                'label': ref['label'],
+                'slot': ref.get('slot') or ref['port']['input'],
+                'box': ref['continuity_source'].get('box'),
+                'box_id': ref['continuity_source'].get('box_id'),
+                'clip': ref['continuity_source'].get('clip'),
+                'frame': ref['continuity_source'].get('frame'),
+                'kind': ref['continuity_source'].get('kind'),
+            }
+            for ref in unique
+            if ref.get('video_memory') and ref.get('continuity_source')
+        ]
     if clip_request and bindings.get('instruction'):
         bind(bindings['instruction'], '')
     bind(bindings['prompt'],prompt)
@@ -314,8 +379,20 @@ def prepare(recipe, workflow, request, references):
     graph['h3c_still_output']={'class_type':'SaveImage','inputs':{'images':list(output),'filename_prefix':'h3_previews/still_'+str(uuid.uuid4())}}
     provenance={key:copy.deepcopy(body.get(key)) for key in ('request_id','box','target','prompt','source','size','asset_key','input_fingerprint')}
     provenance['prompt']=original_prompt
+    for ref in unique:
+        ref.pop('continuity_source', None)
     provenance.update(recipe_sha256=digest,adapter='pixels',generator=recipe.get('label','Image generator'),frame=frame,
                       effective_prompt=prompt,seed=_scalar(graph,graph[bindings['seed']['node']]['inputs'][bindings['seed']['input']]),width=width,height=height,references=unique)
+    if continuity_info:
+        provenance['continuity'] = {
+            'mode': continuity_info['plan'].get('mode', 'off'),
+            'applied': bool(continuity_refs or continuity_vl),
+            'refs': continuity_refs,
+            'skipped': copy.deepcopy(continuity_info.get('skipped') or []),
+            'vl_summary': continuity_vl,
+            'stripped_conflicts': stripped_conflicts,
+            'superseded_sheets': superseded_sheets,
+        }
     if clip_request:
         provenance['prompt_policy'] = 'clip-verbatim-v1'
     elif scene and unique:
