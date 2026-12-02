@@ -740,6 +740,8 @@ def _previews(value, n):
             raise _error(f"box {n} preview frame must be a whole number from 0 to {LONG_MAX_FRAMES - 1}")
         if item.get("guide"):
             preview_file(item["guide"])
+        if 'still_continuity' in item and item['still_continuity'] != 'off':
+            raise _error(f"box {n} preview still_continuity must be 'off'")
         if 'images' in item:
             if not isinstance(item['images'], list) or any(not isinstance(image, dict) for image in item['images']):
                 raise _error(f"box {n} preview images must be a list of candidates")

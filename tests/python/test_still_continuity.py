@@ -1,0 +1,847 @@
+"""Tests for video-to-still continuity resolution, frame extraction, prompt clauses, and VL grounding."""
+
+import asyncio
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import asynccontextmanager
+from unittest import mock
+
+import numpy as np
+import torch
+from PIL import Image
+
+from tests.continuity_support import enable_comfy_cpu
+
+enable_comfy_cpu()
+
+from h3_continuity import image_descriptions, media, still_continuity, story_job, story_vram, timeline as rules  # noqa: E402
+
+from .helpers import box, document, parse  # noqa: E402
+
+
+def _segment_entry(index, box_id, *, frames=39, context_frames=0, played=None, stem=None,
+                   fps=24.0, created="2026-12-01T10:00:00", layout="lay1"):
+    stem = stem or f"seg_{index:04d}"
+    entry = {
+        "index": index,
+        "stem": stem,
+        "frames": frames,
+        "context_frames": context_frames,
+        "created": created,
+        "video": {"file": f"{stem}.mp4", "fps": fps, "width": 64, "height": 64, "frames": frames - context_frames},
+        "timeline": {"box": box_id, "layout": layout},
+    }
+    if played is not None:
+        entry["played"] = played
+    return entry
+
+
+def _layer_entry(layer_id, box_id, *, frames=39, stem=None, fps=24.0, created="2026-12-01T10:01:00", layout="lay_l"):
+    stem = stem or f"layer@{layer_id}"
+    return {
+        "layer": layer_id,
+        "box": box_id,
+        "stem": stem,
+        "frames": frames,
+        "context_frames": 0,
+        "created": created,
+        "video": {"file": f"{stem}.mp4", "fps": fps, "width": 64, "height": 64, "frames": frames},
+        "timeline": {"layer": layer_id, "box": box_id, "layout": layout},
+    }
+
+
+def _save_png(path, rgb):
+    Image.new("RGB", (16, 16), rgb).save(path, format="PNG")
+
+
+def _png_bytes(rgb):
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), rgb).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class TimelinePreviewContinuityValidationTest(unittest.TestCase):
+    def test_preview_still_continuity_off_parses(self):
+        parsed = parse([
+            box("b1", 39, "Clip 1.", cut=True, previews=[
+                {"target": {"kind": "first"}, "frame": 0, "still_continuity": "off"}
+            ]),
+        ])
+        self.assertEqual(parsed.boxes[0].previews[0]["still_continuity"], "off")
+
+    def test_preview_still_continuity_rejects_invalid_value(self):
+        with self.assertRaises(ValueError):
+            parse([
+                box("b1", 39, "Clip 1.", cut=True, previews=[
+                    {"target": {"kind": "first"}, "frame": 0, "still_continuity": "auto"}
+                ]),
+            ])
+
+
+class StillContinuityResolveTest(unittest.TestCase):
+    def test_continuing_clip_carries_mid_and_closing_frames_even_when_memory_off(self):
+        parsed = parse([
+            box("b1", 39, "Man enters lobby.", cut=True, memory="off"),
+            box("b2", 34, "Man walks to elevator.", cut=False, memory="off"),
+        ])
+        manifest = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=39)]}
+        plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertEqual(plan["mode"], "continue")
+        self.assertEqual(plan["reason"], "continue")
+        self.assertTrue(plan["inherited"])
+        self.assertEqual(plan["summary"], "Continue · Clip 1 mid-action, Clip 1 last frame")
+        self.assertEqual(len(plan["sources"]), 2)
+        mid, closing = plan["sources"]
+        self.assertEqual(mid["kind"], "video_frame")
+        self.assertEqual(mid["box_id"], "b1")
+        self.assertEqual(mid["clip"], 1)
+        self.assertEqual(mid["frame"], int(39 * 0.40))
+        self.assertFalse(mid["closing"])
+        self.assertEqual(mid["label"], "mid-action view from previous clip")
+        self.assertEqual(closing["box_id"], "b1")
+        self.assertEqual(closing["frame"], 38)
+        self.assertTrue(closing["closing"])
+        self.assertEqual(closing["scope"], "full")
+        self.assertTrue(closing["pin"]["closing"])
+
+    def test_short_clip_deduplicates_to_closing_frame_only(self):
+        parsed = parse([
+            box("b1", 10, "Very short clip.", cut=True, memory="off", exact=True),
+            box("b2", 39, "Next shot.", cut=True, memory="scene_tail"),
+        ])
+        manifest = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=22, played=10)]}
+        plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertEqual(len(plan["sources"]), 1)
+        self.assertTrue(plan["sources"][0]["closing"])
+        self.assertEqual(plan["sources"][0]["frame"], 9)
+        self.assertEqual(plan["summary"], "Scene tail · Clip 1 last frame")
+
+    def test_cut_with_memory_off_returns_inactive(self):
+        parsed = parse([
+            box("b1", 39, "Man enters lobby.", cut=True, memory="off"),
+            box("b2", 39, "Close-up of brass elevator.", cut=True, memory="off"),
+        ])
+        manifest = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=39)]}
+        plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        self.assertFalse(plan["active"])
+        self.assertEqual(plan["mode"], "off")
+        self.assertEqual(plan["reason"], "off")
+        self.assertEqual(plan["summary"], "Off (Visual memory is off)")
+        self.assertEqual(plan["sources"], [])
+        self.assertEqual(plan["missing"], [])
+
+    def test_cut_scene_mode_prioritizes_pre_cut_mid_and_closing_then_establishing(self):
+        parsed = parse([
+            box("b1", 39, "Lobby wide.", cut=True, memory="off"),
+            box("b2", 39, "Lobby mid.", cut=True, memory="scene"),
+            box("b3", 39, "Elevator door close-up.", cut=True, memory="scene"),
+        ])
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+        plan = still_continuity.resolve(parsed, 2, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertEqual(plan["mode"], "scene")
+        self.assertEqual(plan["reason"], "cut")
+        self.assertEqual(plan["summary"], "Scene · Clip 2 mid-action, Clip 2 last frame")
+        self.assertEqual(len(plan["sources"]), 3)
+        self.assertEqual(plan["sources"][0]["box_id"], "b2")
+        self.assertFalse(plan["sources"][0]["closing"])
+        self.assertEqual(plan["sources"][0]["frame"], int(39 * 0.40))
+        self.assertEqual(plan["sources"][0]["label"], "mid-action view from previous clip")
+        self.assertEqual(plan["sources"][1]["box_id"], "b2")
+        self.assertTrue(plan["sources"][1]["closing"])
+        self.assertEqual(plan["sources"][1]["frame"], 38)
+        self.assertEqual(plan["sources"][1]["label"], "moment before this cut")
+        self.assertEqual(plan["sources"][2]["box_id"], "b1")
+        self.assertFalse(plan["sources"][2]["closing"])
+        self.assertEqual(plan["sources"][2]["frame"], 0)
+        self.assertEqual(plan["sources"][2]["label"], "scene establishing view")
+
+    def test_cut_scene_tail_mode_carries_pre_cut_mid_and_closing(self):
+        parsed = parse([
+            box("b1", 39, "Lobby wide.", cut=True, memory="off"),
+            box("b2", 39, "Elevator angle.", cut=True, memory="scene_tail"),
+        ])
+        manifest = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=39)]}
+        plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertEqual(plan["mode"], "scene_tail")
+        self.assertEqual(plan["summary"], "Scene tail · Clip 1 mid-action, Clip 1 last frame")
+        self.assertEqual(len(plan["sources"]), 2)
+        self.assertEqual(plan["sources"][0]["frame"], int(39 * 0.40))
+        self.assertFalse(plan["sources"][0]["closing"])
+        self.assertTrue(plan["sources"][1]["closing"])
+        self.assertEqual(plan["sources"][1]["frame"], 38)
+
+    def test_cut_selected_same_scene_and_new_scene(self):
+        parsed = parse([
+            box("b1", 39, "Lobby wide.", cut=True, memory="off"),
+            box("b2", 39, "Hallway.", cut=True, memory="selected",
+                memories=[{"box": "b1", "frame": 10, "label": "suit and suitcase"}]),
+            box("b3", 39, "Rooftop night.", cut=True, new_scene=True, memory="selected",
+                memories=[{"box": "b1", "frame": 10, "label": "suit and suitcase"}]),
+        ])
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+        # Same-scene cut prepends closing frame + user's selected moment
+        plan_same = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan_same["active"])
+        self.assertEqual([s["frame"] for s in plan_same["sources"]], [38, 10])
+        self.assertEqual([s["scope"] for s in plan_same["sources"]], ["full", "full"])
+
+        # New scene blocks previous-scene closing frame and marks selected moment subject_only
+        plan_new = still_continuity.resolve(parsed, 2, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan_new["active"])
+        self.assertTrue(plan_new["new_scene"])
+        self.assertEqual(len(plan_new["sources"]), 1)
+        self.assertEqual(plan_new["sources"][0]["box_id"], "b1")
+        self.assertEqual(plan_new["sources"][0]["frame"], 10)
+        self.assertEqual(plan_new["sources"][0]["scope"], "subject_only")
+
+    def test_cut_cast_mode_same_scene_and_new_scene_blocks_place_and_tail(self):
+        bible = {
+            "entities": [
+                {"id": "e1", "kind": "character", "name": "Marco", "pictures": [], "description": "Curly hair, grey suit.", "looks": []},
+                {"id": "e2", "kind": "place", "name": "Lobby", "pictures": [], "description": "Warm marble lobby.", "looks": []},
+                {"id": "e3", "kind": "place", "name": "Street", "pictures": [], "description": "Rainy street.", "looks": []},
+            ]
+        }
+        parsed = parse(
+            [
+                box("b1", 39, "Marco enters lobby.", cut=True, memory="off",
+                    schedule={"entities": ["e1"], "place": "e2"}, cast={"<Subject 1>": "e1"}),
+                box("b2", 39, "Marco presses button.", cut=True, memory="cast",
+                    schedule={"entities": ["e1"], "place": "e2"}, cast={"<Subject 1>": "e1"}),
+                box("b3", 39, "Marco steps onto rainy street.", cut=True, new_scene=True, memory="cast",
+                    schedule={"entities": ["e1"], "place": "e3"}, cast={"<Subject 1>": "e1"}),
+            ],
+            bible=bible,
+        )
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+        plan_same = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan_same["active"])
+        self.assertEqual(plan_same["sources"][0]["box_id"], "b1")
+        self.assertEqual(plan_same["sources"][0]["frame"], int(39 * 0.40))
+        self.assertTrue(plan_same["sources"][1]["closing"])
+        self.assertEqual(plan_same["sources"][1]["box_id"], "b1")
+        self.assertEqual(plan_same["sources"][1]["scope"], "full")
+
+        plan_new = still_continuity.resolve(parsed, 2, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan_new["active"])
+        self.assertTrue(plan_new["new_scene"])
+        self.assertEqual(len(plan_new["sources"]), 1)
+        self.assertEqual(plan_new["sources"][0]["box_id"], "b1")
+        self.assertEqual(plan_new["sources"][0]["scope"], "subject_only")
+        self.assertIn("<Subject 1>", plan_new["sources"][0]["label"])
+
+    def test_dialogue_does_not_suppress_still_continuity(self):
+        parsed = parse([
+            box("b1", 39, "Marco says <d>Hold the elevator!</d>", cut=True, memory="off", dialogue="manual"),
+            box("b2", 39, "Marco says <d>Going up.</d>", cut=True, memory="scene_tail", dialogue="manual"),
+        ])
+        manifest = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=39)]}
+        # Video suppresses replays_previous because both sides speak, but stills MUST still carry predecessor frames
+        self.assertFalse(rules.replays_previous(parsed, 1))
+        plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertEqual(len(plan["sources"]), 2)
+        self.assertEqual(plan["sources"][0]["frame"], int(39 * 0.40))
+        self.assertTrue(plan["sources"][1]["closing"])
+
+    def test_opt_out_via_param_or_preview_field(self):
+        parsed = parse([
+            box("b1", 39, "Lobby.", cut=True, memory="off"),
+            box("b2", 39, "Elevator.", cut=True, memory="scene_tail",
+                previews=[{"target": {"kind": "last"}, "frame": 38, "still_continuity": "off"}]),
+        ])
+        manifest = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=39)]}
+
+        off_param = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, continuity="off")
+        self.assertFalse(off_param["active"])
+        self.assertEqual(off_param["reason"], "disabled_on_still")
+        self.assertFalse(off_param["inherited"])
+
+        off_preview = still_continuity.resolve(parsed, 1, {"kind": "last"}, manifest=manifest)
+        self.assertFalse(off_preview["active"])
+        self.assertEqual(off_preview["reason"], "disabled_on_still")
+
+        on_first = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(on_first["active"])
+
+    def test_stacked_layers_resolve_closing_and_on_screen_layer(self):
+        parsed = rules.parse(json.dumps(document(
+            [
+                box("b1", 39, "Wide lobby.", cut=True, memory="off",
+                    layers=[{
+                        "id": "b1v1", "seed": 2, "prompt": "Close on suitcase.",
+                        "first": "", "last": "", "previews": [], "memory": "off", "memories": [], "dialogue": "cues",
+                    }],
+                    switch={"cuts": [{"at": 20, "to": "b1v1"}], "fade": 4, "sound": "screen"}),
+                box("b2", 39, "Elevator doors.", cut=True, memory="scene"),
+            ],
+            requires=["video-layers-1"],
+        )))
+        manifest = {
+            "name": "seq1",
+            "segments": [_segment_entry(1, "b1", frames=39)],
+            "layers": [_layer_entry("b1v1", "b1", frames=39)],
+        }
+        plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        # Mid-action frame 15 (< 20) is on main box b1; closing frame 38 is on layer b1v1
+        self.assertEqual(plan["sources"][0]["video_id"], "b1")
+        self.assertNotIn("video_id", plan["sources"][0]["pin"])
+        self.assertEqual(plan["sources"][1]["video_id"], "b1v1")
+        self.assertEqual(plan["sources"][1]["pin"]["video_id"], "b1v1")
+
+    def test_multi_track_resolves_same_track_predecessor(self):
+        parsed = rules.parse(json.dumps(document(
+            [
+                box("b1", 39, "Track A clip 1.", cut=True, track="v1", start=0),
+                box("b2", 39, "Track B unrelated clip.", cut=True, track="v2", start=0),
+                box("b3", 39, "Track A clip 2.", cut=True, memory="scene_tail", track="v1", start=50),
+            ],
+            requires=["timeline-tracks-1"],
+            tracks=[{"id": "v1", "type": "video", "name": "V1"}, {"id": "v2", "type": "video", "name": "V2"}],
+        )))
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+        plan = still_continuity.resolve(parsed, 2, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertEqual(len(plan["sources"]), 2)
+        self.assertTrue(all(s["box_id"] == "b1" for s in plan["sources"]))
+
+    def test_within_box_earlier_guide_included_for_last_target(self):
+        guide = {"type": "output", "subfolder": "h3_previews", "filename": "still_abc.png"}
+        parsed = parse([
+            box("b1", 39, "Lobby.", cut=True, memory="off"),
+            box("b2", 39, "Elevator interior.", cut=True, memory="scene_tail",
+                previews=[{"target": {"kind": "first"}, "frame": 0, "guide": guide}]),
+        ])
+        manifest = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=39)]}
+        plan = still_continuity.resolve(parsed, 1, {"kind": "last"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertEqual(len(plan["sources"]), 3)
+        self.assertEqual(plan["sources"][0]["kind"], "guide")
+        self.assertEqual(plan["sources"][0]["box_id"], "b2")
+        self.assertEqual(plan["sources"][0]["label"], "earlier guide in this clip")
+        self.assertEqual(plan["sources"][1]["kind"], "video_frame")
+        self.assertEqual(plan["sources"][1]["box_id"], "b1")
+        self.assertEqual(plan["sources"][2]["kind"], "video_frame")
+        self.assertTrue(plan["sources"][2]["closing"])
+
+    def test_unrendered_predecessor_records_missing_and_falls_back_to_same_scene_guide(self):
+        guide = {"type": "output", "subfolder": "h3_previews", "filename": "still_prev.png"}
+        parsed = parse([
+            box("b1", 39, "Lobby.", cut=True, memory="off",
+                previews=[{"target": {"kind": "first"}, "frame": 0, "guide": guide}]),
+            box("b2", 39, "Elevator.", cut=True, memory="scene_tail"),
+            box("b3", 39, "Rooftop.", cut=True, new_scene=True, memory="scene_tail"),
+        ])
+        empty_manifest = {"name": "seq1", "segments": []}
+        plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=empty_manifest)
+        self.assertTrue(plan["active"])
+        self.assertEqual(len(plan["missing"]), 1)
+        self.assertEqual(plan["missing"][0]["box_id"], "b1")
+        self.assertEqual(plan["missing"][0]["reason"], "not_rendered")
+        self.assertEqual(len(plan["sources"]), 1)
+        self.assertEqual(plan["sources"][0]["kind"], "guide")
+        self.assertEqual(plan["sources"][0]["box_id"], "b1")
+
+        # No guide on box 1 -> still active with missing note, never raises
+        parsed_no_guide = parse([
+            box("b1", 39, "Lobby.", cut=True, memory="off"),
+            box("b2", 39, "Elevator.", cut=True, memory="scene_tail"),
+        ])
+        plan_wait = still_continuity.resolve(parsed_no_guide, 1, {"kind": "first"}, manifest=empty_manifest)
+        self.assertTrue(plan_wait["active"])
+        self.assertEqual(plan_wait["sources"], [])
+        self.assertEqual(plan_wait["summary"], "Scene tail · Clip 1 not rendered yet")
+
+        # new_scene=True does not fall back to previous scene's guide
+        plan_new = still_continuity.resolve(parsed, 2, {"kind": "first"}, manifest=empty_manifest)
+        self.assertFalse(plan_new["active"])
+        self.assertEqual(plan_new["sources"], [])
+
+    def test_exact_dropped_frames_uses_played_last_frame(self):
+        parsed = parse([
+            box("b1", 30, "Exact clip.", cut=True, exact=True),
+            box("b2", 39, "Cut after exact.", cut=True, memory="scene_tail"),
+        ])
+        manifest = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=39, played=30)]}
+        plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertEqual(plan["sources"][0]["frame"], int(30 * 0.40))
+        self.assertEqual(plan["sources"][1]["frame"], 29)
+        self.assertTrue(plan["sources"][1]["closing"])
+
+    def test_continuing_clip_with_scene_memory_keeps_mid_closing_and_establishing(self):
+        parsed = parse([
+            box("b1", 39, "Establish lobby.", cut=True, memory="off"),
+            box("b2", 34, "Move to desk.", cut=False, memory="scene"),
+            box("b3", 34, "Turn to elevator.", cut=False, memory="scene"),
+        ])
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=73, context_frames=39),
+            ],
+        }
+        plan = still_continuity.resolve(parsed, 2, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertEqual(plan["reason"], "continue")
+        self.assertEqual(plan["sources"][0]["box_id"], "b2")
+        self.assertEqual(plan["sources"][0]["frame"], int(34 * 0.40))
+        self.assertEqual(plan["sources"][1]["box_id"], "b2")
+        self.assertTrue(plan["sources"][1]["closing"])
+        self.assertEqual(plan["sources"][1]["frame"], 33)
+        self.assertTrue(any(s["box_id"] == "b1" and s["frame"] == 0 for s in plan["sources"]))
+
+    def test_explicit_source_pin_overrides_cut_memory_off(self):
+        parsed = parse([
+            box("b1", 39, "Lobby.", cut=True, memory="off"),
+            box("b2", 39, "Hallway.", cut=True, memory="off"),
+        ])
+        entry = _segment_entry(1, "b1", frames=39)
+        manifest = {"name": "seq1", "segments": [entry]}
+        pin = {
+            "sequence": "seq1",
+            "box": "b1",
+            "take": still_continuity._take_hash(entry),
+            "created": entry["created"],
+            "layout": entry["timeline"]["layout"],
+            "latent_stamp": None,
+            "moment": 12,
+        }
+        plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, explicit_source=pin)
+        self.assertTrue(plan["active"])
+        self.assertEqual(plan["reason"], "explicit")
+        self.assertFalse(plan["inherited"])
+        self.assertEqual(len(plan["sources"]), 1)
+        self.assertEqual(plan["sources"][0]["frame"], 12)
+
+
+class FrameExtractionTest(unittest.TestCase):
+    def test_closing_prefers_last_png_over_mp4(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _save_png(os.path.join(folder, "seg_0001_last.png"), (200, 30, 40))
+            parsed = parse([
+                box("b1", 22, "Clip 1.", cut=True),
+                box("b2", 22, "Clip 2.", cut=True, memory="scene_tail"),
+            ])
+            manifest = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=22)]}
+            plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertEqual(len(plan["sources"]), 1)
+            img = still_continuity.extract_frame_image(plan["sources"][0], folder)
+            self.assertIsNotNone(img)
+            self.assertEqual(img.getpixel((8, 8)), (200, 30, 40))
+            png = still_continuity.extract_frame_png(plan["sources"][0], folder)
+            self.assertTrue(png.startswith(b"\x89PNG"))
+
+    def test_interpolated_48fps_frame_scales_24fps_moment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            # Build a 48fps video of 20 frames (10 frames at 24fps):
+            # 24fps frame 5 -> 48fps index 10. Paint frames 0..9 red, 10..19 green.
+            frames = torch.zeros((20, 16, 16, 3), dtype=torch.float32)
+            frames[:10, :, :, 0] = 1.0  # red
+            frames[10:, :, :, 1] = 1.0  # green
+            video_path = os.path.join(folder, "seg_0001.mp4")
+            media.write_segment_video(video_path, frames, fps=48.0, crf=0)
+
+            source = {
+                "kind": "video_frame",
+                "box": 0,
+                "box_id": "b1",
+                "clip": 1,
+                "frame": 5,
+                "closing": False,
+                "label": "selected",
+                "scope": "full",
+                "pin": None,
+                "file": None,
+                "video_path": video_path,
+                "fps": 48.0,
+            }
+            img = still_continuity.extract_frame_image(source, folder)
+            self.assertIsNotNone(img)
+            r, g, b = img.getpixel((8, 8))
+            self.assertGreater(g, 180)
+            self.assertLess(r, 80)
+
+
+class PromptClauseAndApiSummaryTest(unittest.TestCase):
+    def test_prompt_clause_variants(self):
+        self.assertEqual(still_continuity.prompt_clause({"reason": "cut"}, []), "")
+
+        cont_first = still_continuity.prompt_clause(
+            {"reason": "continue"},
+            [("<Picture 1>", {"scope": "full"})],
+            target_kind="first",
+        )
+        self.assertIn("Seamlessly continue from <Picture 1>", cont_first)
+
+        cut_full = still_continuity.prompt_clause(
+            {"reason": "cut"},
+            [("<Picture 1>", {"scope": "full"}), ("<Picture 2>", {"scope": "full"})],
+            target_kind="first",
+            vl_summary="Curly-haired man in grey suit holding dark suitcase in warm marble lobby.",
+        )
+        self.assertIn("<Picture 1> and <Picture 2>", cut_full)
+        self.assertIn("new camera angle", cut_full)
+        self.assertIn("rather than copying <Picture 1> and <Picture 2>'s pose or composition", cut_full)
+        self.assertIn("Continuity facts from <Picture 1> and <Picture 2>: Curly-haired man", cut_full)
+
+        new_scene_subj = still_continuity.prompt_clause(
+            {"reason": "cut"},
+            [("<Picture 1>", {"scope": "subject_only"})],
+            target_kind="first",
+        )
+        self.assertIn("Preserve only the carried subject identity", new_scene_subj)
+        self.assertIn("new setting, lighting", new_scene_subj)
+
+        vl_only = still_continuity.prompt_clause({"reason": "cut"}, [], vl_summary="Warm brass elevator.")
+        self.assertEqual(vl_only, "Continuity details: Warm brass elevator.")
+
+    def test_surgical_preamble_conflict_stripping_never_mutates_shot_body(self):
+        raw_prompt = (
+            "integrated_multimodal_description:\n"
+            "Live-action 35mm anamorphic photography; each situation keeps its own palette, "
+            "the concert hall is cold steel blue with one white light bar and haze.\n"
+            "[Shot 1] Inside the brass elevator looking out; the concert hall is cold steel blue with one white light bar and haze stays untouched if inside shot.\n"
+            "Camera position: Behind the woman's shoulder.\n\n"
+            "overall_soundscape:\nSilent.\n\n"
+            "non_diegetic_music:\nN/A"
+        )
+        # When inactive, prompt is returned byte-for-byte untouched
+        untouched, stripped_none = still_continuity.apply_prompt_continuity(
+            raw_prompt, {"reason": "off"}, [], vl_summary="", conflicting_phrases=["the concert hall is cold steel blue with one white light bar and haze"]
+        )
+        self.assertEqual(untouched, raw_prompt)
+        self.assertEqual(stripped_none, [])
+
+        # When active, removes conflict ONLY from preamble before [Shot 1], strips video-only wrapper/audio footers
+        grounded, stripped = still_continuity.apply_prompt_continuity(
+            raw_prompt,
+            {"reason": "cut"},
+            [("<Picture 1>", {"scope": "full"}), ("<Picture 2>", {"scope": "full"})],
+            vl_summary="Man carries black duffel bag in dim warm marble lobby.",
+            conflicting_phrases=["the concert hall is cold steel blue with one white light bar and haze"],
+        )
+        self.assertEqual(stripped, ["the concert hall is cold steel blue with one white light bar and haze"])
+        self.assertNotIn("integrated_multimodal_description:", grounded)
+        self.assertNotIn("overall_soundscape:", grounded)
+        self.assertNotIn("non_diegetic_music:", grounded)
+        preamble, shot_body = grounded.split("[Shot 1]", 1)
+        self.assertNotIn("cold steel blue", preamble)
+        self.assertIn("Live-action 35mm anamorphic photography", preamble)
+        # Body after [Shot 1] must NEVER be mutated!
+        self.assertIn("the concert hall is cold steel blue with one white light bar and haze stays untouched if inside shot.", shot_body)
+        self.assertIn("Camera position: Behind the woman's shoulder.", shot_body)
+        self.assertIn("Continuity facts from <Picture 1> and <Picture 2>: Man carries black duffel bag", grounded)
+
+    def test_api_summary_shape_excludes_filesystem_paths(self):
+        parsed = parse([
+            box("b1", 39, "Lobby.", cut=True),
+            box("b2", 39, "Elevator.", cut=True, memory="scene_tail"),
+        ])
+        manifest = {"name": "seq1", "segments": [_segment_entry(1, "b1", frames=39)]}
+        plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        summary = still_continuity.api_summary(plan, vl_available=True)
+        self.assertTrue(summary["active"])
+        self.assertEqual(summary["mode"], "scene_tail")
+        self.assertEqual(summary["reason"], "cut")
+        self.assertFalse(summary["new_scene"])
+        self.assertTrue(summary["inherited"])
+        self.assertTrue(summary["vl_available"])
+        self.assertEqual(summary["summary"], "Scene tail · Clip 1 mid-action, Clip 1 last frame")
+        self.assertEqual(
+            summary["sources"],
+            [
+                {
+                    "kind": "video_frame",
+                    "box": 0,
+                    "box_id": "b1",
+                    "clip": 1,
+                    "frame": int(39 * 0.40),
+                    "label": "mid-action view from previous clip",
+                    "ready": True,
+                },
+                {
+                    "kind": "video_frame",
+                    "box": 0,
+                    "box_id": "b1",
+                    "clip": 1,
+                    "frame": 38,
+                    "label": "moment before this cut",
+                    "ready": True,
+                },
+            ],
+        )
+        self.assertEqual(summary["missing"], [])
+
+
+class VisionContinuityTest(unittest.TestCase):
+    def _workflow(self, *, vision_model="", model="", base_url="http://127.0.0.1:1234/v1", pictures=True):
+        return {
+            "timeline_node": "1",
+            "api": {
+                "1": {"class_type": "H3C_Timeline", "inputs": {"story": ["2", 0]}},
+                "2": {
+                    "class_type": "H3C_Story",
+                    "inputs": {
+                        "base_url": base_url,
+                        "model": model,
+                        "vision_base_url": "",
+                        "vision_model": vision_model,
+                        "pictures": pictures,
+                        "free_vram": True,
+                        "thinking": "off",
+                    },
+                },
+            },
+        }
+
+    def test_has_vision_provider_and_local_discovery(self):
+        self.assertFalse(image_descriptions.has_vision_provider(None))
+        self.assertFalse(image_descriptions.has_vision_provider({"api": {}}))
+        self.assertFalse(image_descriptions.has_vision_provider(self._workflow()))
+        self.assertTrue(image_descriptions.has_vision_provider(self._workflow(vision_model="qwen-vl")))
+        self.assertTrue(image_descriptions.has_vision_provider(self._workflow(model="gpt-4o", pictures=True)))
+        self.assertFalse(image_descriptions.has_vision_provider(self._workflow(model="gpt-4o", pictures=False)))
+
+        with mock.patch("folder_paths.get_filename_list", return_value=[
+            "qwen3vl_32b_h3_ultra_uncensored_heretic_int8_convrot.safetensors",
+            "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+            "qwen3.5_9b_int8_convrot.safetensors",
+            "qwen3.5_9b_w4a8_gptq.safetensors",
+        ]):
+            models = image_descriptions.local_vision_models()
+            self.assertEqual(models, ["qwen3.5_9b_w4a8_gptq.safetensors", "qwen3.5_9b_int8_convrot.safetensors"])
+            self.assertTrue(image_descriptions.has_local_vision_provider())
+            self.assertTrue(image_descriptions.has_continuity_vision(None))
+
+        with mock.patch("folder_paths.get_filename_list", return_value=[
+            "qwen3vl_32b_h3_ultra_uncensored_heretic_int8_convrot.safetensors",
+        ]):
+            self.assertEqual(image_descriptions.local_vision_models(), [])
+            self.assertFalse(image_descriptions.has_local_vision_provider())
+
+    def test_describe_continuity_gracefully_skips_without_provider(self):
+        with mock.patch.object(image_descriptions, "local_vision_models", return_value=[]):
+            result = asyncio.run(image_descriptions.describe_continuity(
+                [{"kind": "video_frame", "scope": "full"}], None, self._workflow()
+            ))
+        self.assertEqual(result, {"facts": "", "conflicting_phrases": []})
+
+    def test_describe_continuity_caches_json_by_sha256_and_unloads_vram(self):
+        wf = self._workflow(vision_model="qwen-vl")
+        png = _png_bytes((120, 90, 60))
+        state = {}
+        calls = {"complete": 0, "unload": 0}
+
+        @asynccontextmanager
+        async def fake_gpu_turn(candidates, free_vram):
+            yield True
+
+        async def fake_complete(url, model, messages, **kwargs):
+            calls["complete"] += 1
+            return json.dumps({
+                "continuity_facts": "Young curly-haired man in grey suit carrying dark suitcase in warm marble lobby.",
+                "conflicting_phrases": ["the concert hall is cold steel blue with one white light bar and haze"],
+            })
+
+        async def fake_unload(url, model, key):
+            calls["unload"] += 1
+            return "LM Studio unloaded the model"
+
+        with (
+            mock.patch.object(image_descriptions, "local_vision_models", return_value=[]),
+            mock.patch.object(image_descriptions, "gpu_turn", side_effect=fake_gpu_turn),
+            mock.patch.object(image_descriptions.llm, "complete", side_effect=fake_complete),
+            mock.patch.object(story_vram, "unload", side_effect=fake_unload),
+            mock.patch.object(story_vram, "on_this_pc", return_value=True),
+            mock.patch.object(story_vram, "Comfy", side_effect=ImportError),
+            mock.patch.object(story_job.JOBS, "busy", return_value=None),
+        ):
+            target = "35mm; the concert hall is cold steel blue with one white light bar and haze.\n[Shot 1] Inside elevator."
+            first = asyncio.run(image_descriptions.describe_continuity(
+                [{"kind": "video_frame", "scope": "full"}], None, wf, state=state,
+                extract_fn=lambda s, f: png, target_prompt=target,
+            ))
+            second = asyncio.run(image_descriptions.describe_continuity(
+                [{"kind": "video_frame", "scope": "full"}], None, wf, state=state,
+                extract_fn=lambda s, f: png, target_prompt=target,
+            ))
+            # subject_only uses a separate cache key and strips conflicting_phrases
+            third = asyncio.run(image_descriptions.describe_continuity(
+                [{"kind": "video_frame", "scope": "subject_only"}], None, wf, state=state,
+                extract_fn=lambda s, f: png, target_prompt=target,
+            ))
+
+        self.assertIn("curly-haired man", first["facts"])
+        self.assertEqual(first["conflicting_phrases"], ["the concert hall is cold steel blue with one white light bar and haze"])
+        self.assertEqual(first, second)
+        self.assertEqual(calls["complete"], 2)  # full (cached on 2nd) + subject_only
+        self.assertEqual(calls["unload"], 2)
+        self.assertIn("curly-haired man", third["facts"])
+        self.assertEqual(third["conflicting_phrases"], [])
+
+    def test_describe_continuity_falls_back_to_local_textgen_v2_and_caches(self):
+        wf = self._workflow()  # No H3C_Story vision model configured
+        png1 = _png_bytes((120, 90, 60))
+        png2 = _png_bytes((80, 70, 50))
+        state = {}
+        local_calls = []
+
+        def fake_local_vl(model_name, png_list, sys_prompt, user_prompt):
+            local_calls.append((model_name, len(png_list), user_prompt))
+            return json.dumps({
+                "continuity_facts": "Curly-haired man carries black laptop bag in dim warm marble lobby.",
+                "conflicting_phrases": ["the concert hall is cold steel blue"],
+            })
+
+        imgs = [png1, png2]
+        with (
+            mock.patch.object(image_descriptions, "local_vision_models", return_value=["qwen3.5_9b_int8_convrot.safetensors"]),
+            mock.patch.object(image_descriptions, "_run_local_textgen_vl", side_effect=fake_local_vl),
+            mock.patch.object(story_vram, "Comfy", side_effect=ImportError),
+            mock.patch.object(story_job.JOBS, "busy", return_value=None),
+        ):
+            target = "35mm; the concert hall is cold steel blue.\n[Shot 1] Inside elevator."
+            out1 = asyncio.run(image_descriptions.describe_continuity(
+                [{"kind": "video_frame", "scope": "full"}, {"kind": "video_frame", "scope": "full"}],
+                None, wf, state=state,
+                extract_fn=lambda s, f: imgs.pop(0) if imgs else png1,
+                previous_prompt="Man runs with laptop bag.",
+                target_prompt=target,
+            ))
+            imgs[:] = [png1, png2]
+            out2 = asyncio.run(image_descriptions.describe_continuity(
+                [{"kind": "video_frame", "scope": "full"}, {"kind": "video_frame", "scope": "full"}],
+                None, wf, state=state,
+                extract_fn=lambda s, f: imgs.pop(0) if imgs else png1,
+                previous_prompt="Man runs with laptop bag.",
+                target_prompt=target,
+            ))
+
+        self.assertEqual(len(local_calls), 1)
+        self.assertEqual(local_calls[0][0], "qwen3.5_9b_int8_convrot.safetensors")
+        self.assertEqual(local_calls[0][1], 2)
+        self.assertIn("Man runs with laptop bag.", local_calls[0][2])
+        self.assertEqual(out1, out2)
+        self.assertIn("black laptop bag", out1["facts"])
+        self.assertEqual(out1["conflicting_phrases"], ["the concert hall is cold steel blue"])
+
+    def test_describe_continuity_unloads_and_returns_empty_on_error(self):
+        wf = self._workflow(vision_model="qwen-vl")
+        png = _png_bytes((50, 50, 50))
+        unloaded = []
+
+        @asynccontextmanager
+        async def fake_gpu_turn(candidates, free_vram):
+            yield True
+
+        async def failing_complete(*args, **kwargs):
+            raise image_descriptions.llm.ChatError("timeout after load", reached=True)
+
+        async def fake_unload(url, model, key):
+            unloaded.append(model)
+            return "LM Studio unloaded the model"
+
+        with (
+            mock.patch.object(image_descriptions, "local_vision_models", return_value=[]),
+            mock.patch.object(image_descriptions, "gpu_turn", side_effect=fake_gpu_turn),
+            mock.patch.object(image_descriptions.llm, "complete", side_effect=failing_complete),
+            mock.patch.object(story_vram, "unload", side_effect=fake_unload),
+            mock.patch.object(story_vram, "on_this_pc", return_value=True),
+            mock.patch.object(story_vram, "Comfy", side_effect=ImportError),
+            mock.patch.object(story_job.JOBS, "busy", return_value=None),
+        ):
+            out = asyncio.run(image_descriptions.describe_continuity(
+                [{"kind": "video_frame", "scope": "full"}], None, wf, state={}, extract_fn=lambda s, f: png
+            ))
+
+        self.assertEqual(out, {"facts": "", "conflicting_phrases": []})
+        self.assertEqual(unloaded, ["qwen-vl"])
+
+    def test_run_local_textgen_vl_always_unloads_vram_in_finally(self):
+        import comfy.model_management
+        import nodes
+
+        png = _png_bytes((110, 95, 80))
+        events = []
+
+        class FakeCLIPLoader:
+            def load_clip(self, clip_name, type, device):
+                events.append(("load", clip_name, type))
+                return ("FAKE_CLIP",)
+
+        class FakeTextGenOK:
+            @classmethod
+            def execute(cls, **kwargs):
+                events.append(("exec", kwargs["clip"], len(kwargs["images"])))
+                return ('{"continuity_facts": "Man holds dark duffel bag.", "conflicting_phrases": []}', "")
+
+        class FakeTextGenFail:
+            @classmethod
+            def execute(cls, **kwargs):
+                raise RuntimeError("OOM during decode")
+
+        with (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGenOK}),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append("unload")),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append("cache")),
+        ):
+            out = image_descriptions._run_local_textgen_vl(
+                "qwen3.5_9b_int8_convrot.safetensors", [png, png], "sys", "user"
+            )
+        self.assertIn("dark duffel bag", out)
+        self.assertEqual(events, [
+            ("load", "qwen3.5_9b_int8_convrot.safetensors", "minimax"),
+            ("exec", "FAKE_CLIP", 2),
+            "unload",
+            "cache",
+        ])
+
+        events.clear()
+        with (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGenFail}),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append("unload")),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append("cache")),
+        ):
+            with self.assertRaises(RuntimeError):
+                image_descriptions._run_local_textgen_vl(
+                    "qwen3.5_9b_int8_convrot.safetensors", [png], "sys", "user"
+                )
+        self.assertEqual(events[-2:], ["unload", "cache"])
+
+
+if __name__ == "__main__":
+    unittest.main()

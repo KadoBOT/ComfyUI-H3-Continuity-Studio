@@ -112,23 +112,158 @@ test('a newer saved-sources load cancels the one it replaces before the host ask
   assert.equal(asked.length, 2);
   assert.equal(asked[0].signal?.aborted, true);
   assert.equal(asked[1].signal?.aborted, false);
-  asked[1].resolve({ok: true, choices: [pin('t2')], suggested: pin('t2')});
+  asked[1].resolve({
+    ok: true,
+    choices: [pin('t2')],
+    suggested: pin('t2'),
+    continuity: {
+      active: true, mode: 'scene_tail', reason: 'cut', new_scene: false, inherited: true,
+      summary: 'Scene tail · Clip 1 last frame', vl_available: false,
+      sources: [{kind: 'video_frame', box: 0, box_id: 'a', clip: 1, frame: 95, label: 'moment before this cut', ready: true}],
+      missing: [],
+    },
+  });
   await Promise.all([first, second]);
   assert.equal(frames.sourcesFailed, false);
   assert.equal(frames.noteEl.textContent, '');
-  assert.equal(frames.sourceEl.options.length, 2);
-  assert.match(frames.sourceEl.options[1].textContent, /^a · 2026-11-01T10:00:00/);
-  assert.equal(frames.sourceEl.value, '');
+  assert.equal(frames.sourcePins.length, 1);
+  assert.equal(frames.sourcePins[0].take, 't2');
+  assert.equal(frames.continuity.summary, 'Scene tail · Clip 1 last frame');
 });
 
-test('the only load for a target is never cancelled and its answer fills the source list', async () => {
+test('the only load for a target is never cancelled and stores continuity without writing default still_source', async () => {
   const {frames, editor, asked} = panel();
   const load = frames.loadSources();
   assert.equal(asked[0].signal?.aborted, false);
-  asked[0].resolve({ok: true, choices: [pin('t1')], suggested: pin('t1')});
+  asked[0].resolve({ok: true, choices: [pin('t1')], suggested: pin('t1'), continuity: {active: false, mode: 'off', summary: 'Off (Visual memory is off)', sources: [], missing: []}});
   await load;
-  assert.equal(frames.sourceEl.options.length, 2);
-  assert.equal(editor.state.boxes[0].previews[0].still_source, null);
+  assert.equal(frames.sourcePins.length, 1);
+  assert.equal(editor.state.boxes[0].previews, undefined);
+});
+
+test('Continuity switch inherits video continuity, toggles per-shot opt-out without writing defaults, and updates generate payload', async () => {
+  const {frames, editor} = panel();
+  editor.state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [
+      {id: 'a', frames: 96, prompt: 'Lobby.', cut: true, memory: 'scene_tail'},
+      {id: 'b', frames: 96, prompt: 'Elevator.', cut: true, memory: 'scene_tail'},
+    ],
+  }));
+  Object.assign(editor, {selected: 1, uploadNote: null});
+  frames.boxId = 'b';
+  frames.target = {kind: 'first'};
+  frames.host.viewUrl = file => `/view?filename=${file.filename}`;
+  frames.host.pinGuide = null;
+  frames.refreshControls = () => {};
+  const submitted = [];
+  frames.host.generateStill = async request => {submitted.push(request); return {state: 'complete', request};};
+  delete frames.render;
+
+  frames.continuity = {
+    active: true, mode: 'scene_tail', reason: 'cut', new_scene: false, inherited: true,
+    summary: 'Scene tail · Clip 1 last frame', vl_available: true,
+    sources: [{kind: 'video_frame', box: 0, box_id: 'a', clip: 1, frame: 95, label: 'moment before this cut', ready: true}],
+    missing: [{box: 0, box_id: 'a', clip: 1, label: 'scene establishing view', reason: 'not_rendered'}],
+  };
+  frames.render();
+  assert.equal(frames.continuitySection.on, true);
+  assert.equal(frames.continuitySection.head.disabled, false);
+  assert.equal(frames.continuitySection.stateEl.textContent, 'Scene tail · Clip 1 last frame · VL');
+  assert.match(frames.continuityBody.textContent, /Clip 1 frame 95 · moment before this cut/);
+  assert.match(frames.continuityBody.textContent, /Clip 1 · scene establishing view \(not rendered yet\)/);
+  assert.match(frames.continuityBody.textContent, /Clip Settings → Visual memory/);
+
+  // Inheriting omits continuity override in request and serialized JSON.
+  await frames.generate();
+  assert.equal('continuity' in submitted[0], false);
+  assert.equal(submitted[0].source, null);
+  assert.equal('still_continuity' in (JSON.parse(model.serialize(editor.state)).boxes[1].previews?.[0] ?? {}), false);
+
+  // Toggle OFF writes still_continuity: 'off' and sends continuity: 'off'.
+  frames.continuitySection.onToggle(false);
+  assert.equal(frames.continuitySection.on, false);
+  assert.equal(frames.continuitySection.stateEl.textContent, 'Off for this shot');
+  assert.equal(JSON.parse(model.serialize(editor.state)).boxes[1].previews[0].still_continuity, 'off');
+  await frames.generate();
+  assert.equal(submitted[1].continuity, 'off');
+
+  // Toggle back ON deletes still_continuity (never serializes 'auto') and omits continuity from request.
+  frames.host.stillSources = undefined;
+  frames.continuitySection.onToggle(true);
+  assert.equal(frames.continuitySection.on, true);
+  assert.equal('still_continuity' in JSON.parse(model.serialize(editor.state)).boxes[1].previews[0], false);
+  await frames.generate();
+  assert.equal('continuity' in submitted[2], false);
+});
+
+test('Continuity switch handles cut with memory off, continuing clip with memory off, and default omission in model', () => {
+  const {frames, editor} = panel();
+  editor.state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [
+      {id: 'a', frames: 96, prompt: 'Lobby.', cut: true, memory: 'off', previews: [{target: {kind: 'first'}, frame: 0, still_continuity: 'auto'}]},
+      {id: 'b', frames: 96, prompt: 'Elevator.', cut: false, memory: 'off', previews: [{target: {kind: 'first'}, frame: 0, still_continuity: 'off'}]},
+    ],
+  }));
+  const saved = JSON.parse(model.serialize(editor.state));
+  assert.equal('still_continuity' in saved.boxes[0].previews[0], false, 'non-off still_continuity is never serialized');
+  assert.equal(saved.boxes[1].previews[0].still_continuity, 'off');
+
+  Object.assign(editor, {uploadNote: null});
+  frames.host.viewUrl = file => `/view?filename=${file.filename}`;
+  frames.host.pinGuide = null;
+  delete frames.render;
+
+  // Box 0 (cut, memory off) -> switch OFF & disabled.
+  frames.boxId = 'a';
+  frames.target = {kind: 'first'};
+  frames.render();
+  assert.equal(frames.continuitySection.on, false);
+  assert.equal(frames.continuitySection.head.disabled, true);
+  assert.equal(frames.continuitySection.stateEl.textContent, 'Off (Visual memory is off)');
+
+  // Box 1 (continuing, memory off, without opt-out) -> switch ON by default.
+  delete editor.state.boxes[1].previews[0].still_continuity;
+  frames.boxId = 'b';
+  frames.target = {kind: 'first'};
+  frames.render();
+  assert.equal(frames.continuitySection.on, true);
+  assert.equal(frames.continuitySection.head.disabled, false);
+  assert.equal(frames.continuitySection.stateEl.textContent, 'Continue · previous clip');
+});
+
+test('candidate Render details displays provenance.continuity refs, skipped reasons, and VL summary', () => {
+  const {frames, editor} = panel();
+  const box = editor.state.boxes[0];
+  box.previews = [{
+    target: {kind: 'first'},
+    frame: 0,
+    images: [{
+      file: {filename: 'c1.png', subfolder: 'h3_previews', type: 'output'},
+      seed: 7,
+      prompt: 'Elevator doors closing.',
+      continuity: {
+        mode: 'scene_tail',
+        applied: true,
+        refs: [{label: '<Picture 2>', slot: 'images.image_2', box: 0, box_id: 'a', clip: 1, frame: 95, kind: 'video_frame'}],
+        skipped: [{label: 'scene establishing view', reason: 'capacity'}],
+        vl_summary: 'Curly-haired man in grey suit holding dark suitcase in warm marble lobby.',
+      },
+    }],
+  }];
+  Object.assign(editor, {uploadNote: null});
+  frames.host.viewUrl = file => `/view?filename=${file.filename}`;
+  frames.host.pinGuide = null;
+  frames.promptEl.value = 'Elevator doors closing.';
+  delete frames.render;
+  frames.render();
+  const cardText = frames.candidatesEl.children[0].textContent;
+  assert.match(cardText, /Continuity: scene_tail · <Picture 2> \(Clip 1 frame 95\)/);
+  assert.match(cardText, /Skipped continuity: scene establishing view \(capacity\)/);
+  assert.match(cardText, /VL continuity: Curly-haired man in grey suit holding dark suitcase/);
 });
 
 test('finished candidates are chosen right under the image, not below the prompt', () => {

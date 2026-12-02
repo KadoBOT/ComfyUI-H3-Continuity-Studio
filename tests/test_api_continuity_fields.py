@@ -27,6 +27,14 @@ class ApiContinuityFieldsTest(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertFalse(LINE.is_valid({"version": 1, "boxes": [BOX], **bad}))
 
+    def test_preview_still_continuity_accepts_only_off(self):
+        with_off = {**BOX, "previews": [{"target": {"kind": "first"}, "frame": 0, "still_continuity": "off"}]}
+        self.assertTrue(LINE.is_valid({"version": 1, "boxes": [with_off]}))
+        for bad in ("auto", "on", "", True, False, None):
+            with self.subTest(still_continuity=bad):
+                box = {**BOX, "previews": [{"target": {"kind": "first"}, "frame": 0, "still_continuity": bad}]}
+                self.assertFalse(LINE.is_valid({"version": 1, "boxes": [box]}))
+
 
 if __name__ == "__main__":
     unittest.main()
