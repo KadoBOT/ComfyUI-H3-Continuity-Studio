@@ -2,6 +2,14 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.7.0] - 2026-12-02
+
+### Added
+
+- **Video-to-still continuity inheritance.** Frame still generation (First, Last, and Shot targets) now automatically inherits the clip's active video continuity and visual memory settings (`continue`, `scene`, `scene_tail`, `selected`, and `cast`, with fallback to within-box and same-scene accepted guides when clips are not yet rendered). Resolved video frames—including closing/last frames, mid-action frames, scene-start anchors, selected moments, cast appearances, and layer renders—are injected as `video continuity` reference pictures across pixel still workflows (**P-H3-Image Still**, **MiniMax H3 Image Still**, **Qwen**, and custom `still_image` subgraphs), prioritizing same-scene rendered video frames as the primary environment reference.
+- **Vision-language (VL) continuity notes and prompt conflict scrubbing.** When a vision provider or local ComfyUI VL model is available, `still_prepare` analyzes resolved continuity frames against the previous and target prompts (cached per source/prompt) to append concise visual continuity facts, strip video-only sections, and remove conflicting preamble phrases.
+- **Per-target Video continuity switch and provenance in Studio.** The Frame Images panel now shows the active continuity mode, resolved clip/frame sources, unrendered-source hints, and a **Video continuity** switch (`still_continuity: "off"` opt-out persisted in Timeline state and API contracts), while each candidate's **Render details** records the applied continuity mode, reference frames, skipped sources, and VL summary.
+
 ## [1.6.0] - 2026-11-28
 
 ### Added
