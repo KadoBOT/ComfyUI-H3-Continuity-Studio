@@ -1,20 +1,20 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=8051c876feca';
-import {LibraryManager} from './h3c_library_manager.mjs?v=e88e18f86f6d';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=007b8ed1efe6';
+import {LibraryManager} from './h3c_library_manager.mjs?v=e5deeb919cb8';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=4e995293c7b4';
+import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=298d75ab8ff5';
 import * as tracks from './h3c_tracks.mjs?v=62215a4c482e';
 
 import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11ee1d31aee6';
-import {historyShortcut} from './h3c_history.mjs?v=db0391392ce2';
+import {historyShortcut} from './h3c_history.mjs?v=7b463a843b43';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=790129382a11';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=aec1507046d4';
+import {StageTransport} from './h3c_transport.mjs?v=44ec764c4004';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=8734f78c7d34';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -2029,6 +2029,7 @@ export class Studio {
     const applyAiResponse = (res) => {
       if (host !== this.host || !res?.settings) return;
       const s = res.settings;
+      host.setAiHttpReady?.(Boolean(s.base_url?.trim() && s.model?.trim()));
       backendSelect.value = this._userToggledBackend ?? (s.preferred_backend || 'auto');
       if (document.activeElement !== urlInput) urlInput.value = s.base_url || '';
       if (document.activeElement !== modelInput) modelInput.value = s.model || '';
@@ -2086,6 +2087,7 @@ export class Studio {
           }).catch(() => saved);
           applyAiResponse(fresh);
         } else {
+          host.setAiHttpReady?.(Boolean((saved?.settings?.base_url ?? urlInput.value).trim() && (saved?.settings?.model ?? modelInput.value).trim()));
           syncKeyStatus();
         }
         backendNote.textContent = 'AI settings saved.';
