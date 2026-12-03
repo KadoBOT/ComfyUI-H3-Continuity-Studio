@@ -18,12 +18,13 @@ import aiohttp
 import folder_paths
 from PIL import Image, ImageOps
 
-from . import llm, project_store, story_backend, story_keys
+from . import llm, project_store, story_backend, story_keys, studio_db
 
 IDENTITY = "identity-traits-v1"
 SCENE = "idea-scene-v1"
 CONTINUITY = "continuity-state-v1"
 CACHE_FILE = "_image_descriptions.json"
+CACHE_SETTING_KEY = "image_descriptions"
 LOCAL_VL_PREFIX = "qwen3.5_"
 OFFICIAL_LOCAL_VL = "qwen3.5_9b_w4a8_gptq.safetensors"
 LOCAL_VL_MAX_SIDE = 1024
@@ -73,7 +74,15 @@ def checksum(path: str) -> str:
 
 def snapshot() -> dict:
     with project_store.LOCK:
-        raw = project_store.read_json(cache_path())
+        raw = studio_db.setting_get(CACHE_SETTING_KEY)
+        if raw is None:
+            try:
+                legacy = project_store.read_json(cache_path())
+            except (OSError, ValueError):
+                legacy = None
+            if isinstance(legacy, dict):
+                raw = legacy
+                studio_db.setting_set(CACHE_SETTING_KEY, legacy)
         if not isinstance(raw, dict):
             return {"revision": 0, "value": {}}
         rev = raw.get("revision") if isinstance(raw.get("revision"), int) and not isinstance(raw.get("revision"), bool) else 0
@@ -97,7 +106,7 @@ def save(source: str, text: str, purpose: str = IDENTITY, *, format=None, revisi
         record = {"source": source, "text": text.strip(), "format": format or purpose}
         items = dict(current["value"] or {})
         items[source + ":" + purpose] = record
-        project_store.write_json(cache_path(), {"version": 1, "revision": current["revision"] + 1, "items": items})
+        studio_db.setting_set(CACHE_SETTING_KEY, {"version": 1, "revision": current["revision"] + 1, "items": items})
         return record
 
 
@@ -109,7 +118,7 @@ def clear_all(sources=()):
                  if isinstance(value, dict)}
         for source in sources:
             items[source + ":" + IDENTITY] = {"source": source, "text": "", "format": "manual"}
-        project_store.write_json(cache_path(), {"version": 1, "revision": current["revision"] + 1, "items": items})
+        studio_db.setting_set(CACHE_SETTING_KEY, {"version": 1, "revision": current["revision"] + 1, "items": items})
 
 
 def vision_metadata(item):

@@ -359,14 +359,15 @@ class ImageDescriptionsPortedTest(unittest.TestCase):
                 self.assertEqual(first["description"]["text"], "Young woman, auburn hair, green eyes, freckles.")
                 self.assertEqual(mock_gen.await_count, 1)
 
-                # Cache file must live inside h3c_projects/_image_descriptions.json
-                cache_file = Path(projects_dir) / "_image_descriptions.json"
-                self.assertTrue(cache_file.is_file())
-                cached_json = json.loads(cache_file.read_text(encoding="utf-8"))
+                # Cache must live inside studio.sqlite3 studio_settings['image_descriptions']
+                from h3_continuity import studio_db
+                cached_json = studio_db.setting_get("image_descriptions")
+                self.assertIsInstance(cached_json, dict)
                 self.assertTrue(any(
                     v.get("text") == "Young woman, auburn hair, green eyes, freckles."
                     for v in (cached_json.get("items") or {}).values()
                 ))
+                self.assertFalse((Path(projects_dir) / "_image_descriptions.json").exists())
 
                 # Second resolve must hit cache without calling generate_text again
                 second = asyncio.run(image_descriptions.handle(body))
@@ -401,6 +402,8 @@ class ImageDescriptionsPortedTest(unittest.TestCase):
                 self.assertEqual(res["description"]["format"], "binding")
                 self.assertEqual(res["description"]["text"], "")
                 self.assertEqual(mock_gen.await_count, 0)
+                from h3_continuity import studio_db
+                self.assertIsNone(studio_db.setting_get("image_descriptions"))
                 self.assertFalse((Path(projects_dir) / "_image_descriptions.json").exists())
 
             # 2) HTTP text-only model returning refuses_pictures=True must NOT retry text-only or cache
@@ -423,6 +426,8 @@ class ImageDescriptionsPortedTest(unittest.TestCase):
                 self.assertEqual(res_http["description"]["text"], "")
                 # Must fail fast on the single vision attempt — never retry without pictures!
                 self.assertEqual(complete_mock.await_count, 1)
+                from h3_continuity import studio_db
+                self.assertIsNone(studio_db.setting_get("image_descriptions"))
                 self.assertFalse((Path(projects_dir) / "_image_descriptions.json").exists())
 
 

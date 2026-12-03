@@ -8,6 +8,7 @@ from aiohttp import web
 
 from . import (
     audio_tracks,
+    library_service,
     llm,
     project_store,
     prompt_fields,
@@ -24,6 +25,7 @@ from . import (
     takes,
     timeline_prepare as preparation,
 )
+from .timeline_api.contracts import APIError
 
 STATUS_ROUTE = "/h3c/timeline/status"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
@@ -532,9 +534,33 @@ async def story_templates_view(request):
 
 async def projects_list(request):
     try:
+        query = getattr(request, "query", None) or {}
+        seq = str(query.get("sequence", "") or "").strip()
+        if seq:
+            from . import studio_db
+            matched_id = await asyncio.to_thread(project_store.find_project_by_sequence, seq)
+            all_projects = await asyncio.to_thread(project_store.list_projects)
+            meta_map = await asyncio.to_thread(studio_db.meta_get_many, [p["id"] for p in all_projects])
+            target = seq.lower()
+            matching = [
+                p
+                for p in all_projects
+                if str(p.get("sequence") or "").strip().lower() == target
+                and (meta_map.get(p["id"]) or {}).get("trashed_at") is None
+            ]
+            return web.json_response({"projects": matching, "project_id": matched_id})
         return web.json_response({"projects": await asyncio.to_thread(project_store.list_projects)})
     except (ValueError, OSError) as error:
         return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_by_sequence(request):
+    try:
+        seq = request.match_info["sequence"]
+        matched_id = await asyncio.to_thread(project_store.find_project_by_sequence, seq)
+        return web.json_response({"ok": True, "sequence": seq, "project_id": matched_id})
+    except (ValueError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
 async def project_load(request):
@@ -667,9 +693,15 @@ async def project_duplicate(request):
 async def project_delete(request):
     try:
         pid = request.match_info["id"]
-        result = await asyncio.to_thread(project_store.delete_project, pid)
+        query = getattr(request, "query", None) or {}
+        body = await _object(request) or {}
+        delete_media = (
+            bool(body.get("delete_media", False))
+            or str(query.get("delete_media", "")).lower() in ("1", "true", "yes")
+        )
+        result = await asyncio.to_thread(project_store.delete_project, pid, delete_media=delete_media)
         return web.json_response(result)
-    except (ValueError, OSError, KeyError, TypeError) as error:
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
 
@@ -699,6 +731,107 @@ async def projects_migrate_legacy(request):
         return web.json_response({"imported": imported})
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
+
+
+async def library_projects_list(request):
+    try:
+        query = request.query
+        result = await asyncio.to_thread(
+            library_service.list_projects,
+            q=query.get("q", ""),
+            view=query.get("view", "active"),
+            folder=query.get("folder", ""),
+            sort=query.get("sort", "updated"),
+            direction=query.get("dir", "desc"),
+        )
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def library_project_meta(request):
+    try:
+        project_id = request.match_info["id"]
+        body = await _object(request) or {}
+        kwargs = {}
+        for key in ("title", "folder", "pinned", "archived"):
+            if key in body:
+                kwargs[key] = body[key]
+        result = await asyncio.to_thread(library_service.update_meta, project_id, **kwargs)
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def library_project_trash(request):
+    try:
+        project_id = request.match_info["id"]
+        result = await asyncio.to_thread(library_service.trash_project, project_id)
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def library_project_restore(request):
+    try:
+        project_id = request.match_info["id"]
+        result = await asyncio.to_thread(library_service.restore_project, project_id)
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def library_project_delete(request):
+    try:
+        project_id = request.match_info["id"]
+        body = await _object(request) or {}
+        result = await asyncio.to_thread(
+            library_service.delete_project,
+            project_id,
+            delete_media=bool(body.get("delete_media", False)),
+        )
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def library_project_duplicate(request):
+    try:
+        project_id = request.match_info["id"]
+        result = await asyncio.to_thread(library_service.duplicate_project, project_id)
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def library_bulk_action(request):
+    try:
+        body = await _object(request) or {}
+        action = body.get("action", "")
+        result = await asyncio.to_thread(
+            library_service.bulk_action,
+            body.get("ids", []),
+            action,
+            folder=body.get("folder", ""),
+            delete_media=bool(body.get("delete_media", False)),
+        )
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def library_folders_manage(request):
+    try:
+        body = await _object(request) or {}
+        result = await asyncio.to_thread(
+            library_service.manage_folder,
+            body.get("action", ""),
+            body.get("name", ""),
+            body.get("new_name", ""),
+        )
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
 def register():
@@ -756,6 +889,7 @@ def register():
     routes.get(TEMPLATES_ROUTE)(story_templates_view)
     routes.post('/h3c/prompts/fields')(prompt_field_view)
     routes.get("/h3c/projects")(projects_list)
+    routes.get("/h3c/projects/by-sequence/{sequence}")(project_by_sequence)
     routes.post("/h3c/projects/import")(project_import)
     routes.post("/h3c/projects/migrate-legacy")(projects_migrate_legacy)
     routes.get("/h3c/projects/{id}")(project_load)
@@ -767,6 +901,14 @@ def register():
     routes.delete("/h3c/projects/{id}/checkpoints/{cid}")(project_checkpoint_delete)
     routes.post("/h3c/projects/{id}/duplicate")(project_duplicate)
     routes.get("/h3c/projects/{id}/export")(project_export)
+    routes.get("/h3c/library/projects")(library_projects_list)
+    routes.post("/h3c/library/projects/{id}/meta")(library_project_meta)
+    routes.post("/h3c/library/projects/{id}/trash")(library_project_trash)
+    routes.post("/h3c/library/projects/{id}/restore")(library_project_restore)
+    routes.post("/h3c/library/projects/{id}/delete")(library_project_delete)
+    routes.post("/h3c/library/projects/{id}/duplicate")(library_project_duplicate)
+    routes.post("/h3c/library/bulk")(library_bulk_action)
+    routes.post("/h3c/library/folders")(library_folders_manage)
     from .timeline_api import routes as project_routes
     api = project_routes.runtime(instance)
     project_routes.register(instance, api)

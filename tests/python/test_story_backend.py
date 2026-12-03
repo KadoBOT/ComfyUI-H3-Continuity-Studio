@@ -516,9 +516,12 @@ class StoryBackendTest(unittest.TestCase):
         self.assertEqual(saved["preferred_backend"], "http")
         self.assertNotIn("key", saved)
 
-        settings_file = Path(project_store.projects_root()) / "_ai_settings.json"
-        self.assertTrue(settings_file.is_file())
-        self.assertNotIn("should-never-be-persisted-here", settings_file.read_text(encoding="utf-8"))
+        from h3_continuity import studio_db
+        stored_settings = studio_db.setting_get("ai_settings")
+        self.assertIsInstance(stored_settings, dict)
+        self.assertNotIn("key", stored_settings)
+        self.assertNotIn("should-never-be-persisted-here", json.dumps(stored_settings))
+        self.assertFalse((Path(project_store.projects_root()) / "_ai_settings.json").exists())
         # Must not show up as a project in project_store.list_projects()
         self.assertEqual(project_store.list_projects(), [])
 
@@ -575,8 +578,9 @@ class StoryBackendTest(unittest.TestCase):
         bad_resp = asyncio.run(routes.story_settings_save(_FakeRequest({"settings": "bad"})))
         self.assertEqual(bad_resp.status, 400)
 
-        # Corrupt _ai_settings.json recovers cleanly to defaults.
-        settings_file.write_text("{not valid json", encoding="utf-8")
+        # Corrupt stored ai_settings JSON recovers cleanly to defaults.
+        with studio_db.transaction() as db:
+            db.execute("UPDATE studio_settings SET value_json = ? WHERE key = ?", ("{not valid json", "ai_settings"))
         self.assertEqual(story_backend.load_ai_settings()["preferred_backend"], "auto")
 
     def test_comfy_node_respects_pictures_false_and_clears_stale_canvas_links_and_wraps_seed(self):

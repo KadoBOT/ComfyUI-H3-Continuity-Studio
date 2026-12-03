@@ -15,9 +15,10 @@ from typing import Literal
 import folder_paths
 from PIL import Image
 
-from . import chunk_media_nodes, llm, media, project_store, store, story_inputs, story_keys, story_vram, studio_pictures, timing
+from . import chunk_media_nodes, llm, media, project_store, store, story_inputs, story_keys, story_vram, studio_db, studio_pictures, timing
 
 AI_SETTINGS_FILE = "_ai_settings.json"
+AI_SETTINGS_KEY = "ai_settings"
 DEFAULT_MAX_LENGTH = 512
 MAX_TEXTGEN_IMAGES = 50
 ALLOWED_BACKENDS = ("auto", "comfy_node", "http")
@@ -138,10 +139,17 @@ def _normalize_settings(data: dict, base: dict | None = None) -> dict:
 
 
 def load_ai_settings() -> dict:
-    """Load persisted Studio AI settings from user/__system/h3c_projects/_ai_settings.json."""
+    """Load persisted Studio AI settings from studio.sqlite3 (auto-migrating legacy _ai_settings.json)."""
     with project_store.LOCK:
         try:
-            stored = project_store.read_json(_settings_path())
+            stored = studio_db.setting_get(AI_SETTINGS_KEY)
+            if stored is None:
+                legacy = project_store.read_json(_settings_path())
+                if isinstance(legacy, dict):
+                    normalized = _normalize_settings(legacy)
+                    studio_db.setting_set(AI_SETTINGS_KEY, normalized)
+                    return normalized
+                return _default_settings()
             if not isinstance(stored, dict):
                 return _default_settings()
             return _normalize_settings(stored)
@@ -150,13 +158,13 @@ def load_ai_settings() -> dict:
 
 
 def save_ai_settings(data: dict) -> dict:
-    """Validate and atomically persist Studio AI settings (API keys stay in story_keys.py)."""
+    """Validate and atomically persist Studio AI settings in studio.sqlite3 (API keys stay in story_keys.py)."""
     if not isinstance(data, dict):
         raise ValueError("AI settings must be a JSON object.")
     with project_store.LOCK:
         current = load_ai_settings()
         updated = _normalize_settings(data, base=current)
-        project_store.write_json(_settings_path(), updated)
+        studio_db.setting_set(AI_SETTINGS_KEY, updated)
         return updated
 
 

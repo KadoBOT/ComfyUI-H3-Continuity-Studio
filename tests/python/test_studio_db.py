@@ -329,10 +329,12 @@ class SqliteBackedModulesTest(unittest.TestCase):
             "h3_continuity.nodes.sequences_root",
             return_value=str(self.root / "output" / "h3_sequences"),
         ).start()
+        mock.patch("h3_continuity.takes.busy", return_value=False).start()
 
-    def _workflow(self, graph="g-sql", title="SQLite Story", sequence="SQLite-Seq", boxes=None):
+    def _workflow(self, project_id="proj-agent", sequence="Seq-Agent", boxes=None):
         if boxes is None:
             boxes = [{"id": "b1", "frames": 22, "seed": 1, "prompt": "Rain over neon bridge"}]
+
         def node(nid, kind, fields):
             return {
                 "id": nid,
@@ -340,9 +342,11 @@ class SqliteBackedModulesTest(unittest.TestCase):
                 "inputs": [{"name": k, "widget": {"name": k}} for k in fields],
                 "widgets_values": list(fields.values()),
             }
+
         fields_t = {
             "name": sequence,
             "timeline": json.dumps({"version": 1, "boxes": boxes}),
+            "project_id": project_id,
             "width": 768,
             "height": 448,
             "context_frames": 39,
@@ -351,93 +355,75 @@ class SqliteBackedModulesTest(unittest.TestCase):
             "audio_context_frames": 0,
         }
         ui = {
-            "id": graph,
-            "nodes": [
-                node(1, "H3C_Story", {"state": json.dumps({"title": title, "timeline": "2"}), "idea": "Rain study"}),
-                node(2, "H3C_Timeline", fields_t),
-            ],
+            "id": project_id,
+            "nodes": [node(2, "H3C_Timeline", fields_t)],
             "links": [],
         }
         api = {
-            "1": {"class_type": "H3C_Story", "inputs": {"state": json.dumps({"title": title, "timeline": "2"}), "idea": "Rain study"}},
             "2": {"class_type": "H3C_Timeline", "inputs": dict(fields_t)},
             "9": {"class_type": "H3C_SaveSegment", "inputs": {"segment": ["2", 3]}},
         }
         return ui, api
 
-    def test_saved_state_stores_in_sqlite_without_writing_json_files(self):
-        from h3_continuity import saved_state
+    def test_project_store_persists_in_sqlite_and_syncs_meta_fts_and_refs(self):
+        from h3_continuity import project_store
 
-        # Pre-seed a legacy file before first DB open.
-        legacy_path = Path(saved_state.path("workflow", "legacy-wf", "workflow"))
-        legacy_path.parent.mkdir(parents=True, exist_ok=True)
-        legacy_path.write_text(json.dumps({"revision": 3, "value": {"k": "legacy"}}), encoding="utf-8")
+        tl = {
+            "version": 1,
+            "story": {"title": "Neon Observatory", "premise": "A quiet rain study"},
+            "boxes": [{"id": "b1", "frames": 22, "seed": 1, "prompt": "Rain over neon bridge", "source_take": "2026-12-01T10:00:00"}],
+        }
+        res = project_store.save_current(
+            "proj-obs",
+            title="Neon Observatory",
+            sequence="Seq-Obs",
+            timeline=tl,
+        )
+        self.assertEqual(res["revision"], 1)
 
-        # Reading legacy file works via SQLite auto-migration.
-        self.assertEqual(saved_state.read("workflow", "legacy-wf", "workflow"), {"revision": 3, "value": {"k": "legacy"}})
+        # Stored in studio.sqlite3 — no per-project current.json directory created.
+        self.assertTrue(os.path.isfile(studio_db.db_path()))
+        self.assertFalse((Path(project_store.projects_root()) / "proj-obs").exists())
 
-        # Writing new state stores in studio.sqlite3, NOT a new h3c_state/*.json file.
-        res = saved_state.write("workflow", "new-wf", "workflow", {"x": 42}, revision=0)
-        self.assertEqual(res, {"revision": 1, "value": {"x": 42}})
-        self.assertFalse(os.path.exists(saved_state.path("workflow", "new-wf", "workflow")))
-        self.assertEqual(saved_state.read("workflow", "new-wf", "workflow"), {"revision": 1, "value": {"x": 42}})
-
-        # Stale revision returns conflict: True.
-        conflict = saved_state.write("workflow", "new-wf", "workflow", {"x": 99}, revision=0)
-        self.assertTrue(conflict.get("conflict"))
-        self.assertEqual(conflict["revision"], 1)
-
-        # Corrupt pre-existing JSON file is set aside on write.
-        corrupt_target = Path(saved_state.path("workflow", "corrupt-wf", "workflow"))
-        corrupt_target.write_text("{broken json", encoding="utf-8")
-        recovered = saved_state.write("workflow", "corrupt-wf", "workflow", {"ok": True})
-        self.assertEqual(recovered["revision"], 1)
-        self.assertIn("set_aside", recovered)
-        self.assertTrue(os.path.isfile(recovered["set_aside"]))
-        self.assertFalse(corrupt_target.exists())
-
-    def test_story_library_syncs_meta_and_fts_on_save_and_delete(self):
-        from h3_continuity import story_library
-
-        ui, _ = self._workflow(graph="g-lib", title="Neon Observatory", sequence="Seq-Obs")
-        saved = story_library.save("g-lib", "1", ui, "Seq-Obs")
-        self.assertRegex(saved["id"], r"^[a-f0-9]{64}$")
-
-        # library_meta and projects_fts are populated.
-        meta = studio_db.meta_get(saved["id"])
+        # library_meta, projects_fts, and project_take_refs are populated.
+        meta = studio_db.meta_get("proj-obs")
         self.assertIsNotNone(meta)
         self.assertTrue(meta["content_hash"])
-        self.assertIn(saved["id"], studio_db.fts_search("Observatory"))
-        self.assertIn(saved["id"], studio_db.fts_search("neon bridge"))
+        self.assertIn("proj-obs", studio_db.fts_search("Observatory"))
+        self.assertIn("proj-obs", studio_db.fts_search("neon bridge"))
+        self.assertIn("2026-12-01T10:00:00", project_store.referenced_takes("Seq-Obs"))
 
-        # listing and load work from SQLite without creating h3c_state/*.json.
-        state_dir = self.root / "h3c_state"
-        self.assertEqual(list(state_dir.glob("*.json")) if state_dir.exists() else [], [])
-        rows = story_library.listing()
-        self.assertEqual([r["id"] for r in rows], [saved["id"]])
-        loaded = story_library.load(saved["id"])
-        self.assertEqual(loaded["graph"], "g-lib")
-
-        # Deleting removes library_meta, projects_fts, and kv_state entry.
-        story_library.delete(saved["id"])
-        self.assertIsNone(studio_db.meta_get(saved["id"]))
+        # Deleting removes projects row, library_meta, projects_fts, and take refs.
+        project_store.delete_project("proj-obs")
+        self.assertIsNone(project_store.load_current("proj-obs"))
+        self.assertIsNone(studio_db.meta_get("proj-obs"))
         self.assertEqual(studio_db.fts_search("Observatory"), [])
-        self.assertEqual(story_library.listing(), [])
+        self.assertEqual(project_store.referenced_takes("Seq-Obs"), set())
 
-    def test_agent_projects_persist_in_sqlite(self):
+    def test_story_backend_and_image_descriptions_use_studio_settings(self):
+        from h3_continuity import image_descriptions, story_backend
+
+        saved = story_backend.save_ai_settings({"model": "qwen3.5", "thinking": "low"})
+        self.assertEqual(saved["model"], "qwen3.5")
+        self.assertEqual(studio_db.setting_get("ai_settings")["model"], "qwen3.5")
+        self.assertFalse((self.root / "h3c_projects" / "_ai_settings.json").exists())
+
+        rec = image_descriptions.save("sha256:abc", "Tall man, dark coat.", image_descriptions.IDENTITY)
+        self.assertEqual(rec["text"], "Tall man, dark coat.")
+        self.assertEqual(image_descriptions.lookup("sha256:abc")["text"], "Tall man, dark coat.")
+        self.assertIsInstance(studio_db.setting_get("image_descriptions"), dict)
+        self.assertFalse((self.root / "h3c_projects" / "_image_descriptions.json").exists())
+
+    def test_agent_projects_persist_in_sqlite_via_project_store(self):
         from h3_continuity.agent_api import projects
 
-        ui, api = self._workflow(graph="g-agent", title="Agent Story", sequence="Seq-Agent")
-        target = {"kind": "native", "graph": "g-agent", "timeline_node": "2", "story_node": "1"}
+        ui, api = self._workflow(project_id="proj-agent", sequence="Seq-Agent")
+        target = {"kind": "native", "project_id": "proj-agent", "timeline_node": "2"}
         registered = projects.register(target, ui, api)
         self.assertTrue(registered["execution_ready"])
 
-        # Stored in SQLite agent_projects, not as h3c_agent/projects/*.json.
-        agent_dir = self.root / "h3c_agent" / "projects"
-        self.assertEqual(list(agent_dir.glob("*.json")) if agent_dir.exists() else [], [])
-        self.assertTrue(bool(studio_db.agent_read("g-agent")))
-
-        # Read, save, and list_projects work cleanly.
+        # Stored in SQLite studio.sqlite3, not legacy JSON files.
+        self.assertFalse((self.root / "h3c_projects" / "proj-agent").exists())
         doc = json.loads(registered["document_json"])
         doc["timeline"]["boxes"][0]["prompt"] = "Updated via SQLite"
         updated = projects.save(target, registered["revision"], doc)
@@ -446,7 +432,7 @@ class SqliteBackedModulesTest(unittest.TestCase):
             "Updated via SQLite",
         )
         listed = projects.list_projects()["projects"]
-        self.assertEqual([p["target"]["graph"] for p in listed], ["g-agent"])
+        self.assertEqual([p["target"]["project_id"] for p in listed], ["proj-agent"])
 
 
 if __name__ == "__main__":

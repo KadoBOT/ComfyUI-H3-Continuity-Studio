@@ -1,11 +1,12 @@
-"""Unified project library query, organization, duplicate/empty detection, and bulk actions."""
+"""Unified project library query, organization, duplicate/empty detection, and bulk actions (RC)."""
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
-from . import saved_state, story_library, story_names, studio_db
+from . import nodes, project_store, store, studio_db
 from .timeline_api.contracts import APIError
 
 VALID_VIEWS = ("active", "pinned", "archived", "trash", "duplicates", "empty", "all")
@@ -20,6 +21,20 @@ def _norm_title(title: str) -> str:
 
 def _is_empty(item: dict[str, Any]) -> bool:
     return item["trashed_at"] is None and item["boxes"] == 0 and (item["rendered"] or 0) == 0
+
+
+def _rendered(sequence: str, cache: dict[str, int | None]) -> int | None:
+    if not sequence:
+        return 0
+    if sequence not in cache:
+        try:
+            manifest = store.load_manifest(store.sequence_dir(nodes.sequences_root(), sequence))
+            cache[sequence] = sum(
+                1 for entry in manifest.get("segments", []) if isinstance(entry, dict) and entry.get("video")
+            )
+        except (OSError, ValueError, TypeError, AttributeError):
+            cache[sequence] = None
+    return cache[sequence]
 
 
 def _annotate_duplicates(items: list[dict[str, Any]]) -> None:
@@ -69,7 +84,6 @@ def _annotate_duplicates(items: list[dict[str, Any]]) -> None:
     for members in groups.values():
         if len(members) < 2:
             continue
-        # Stable deterministic group key across calls.
         nonzero = [
             (_norm_title(items[i]["title"]), int(items[i]["boxes"]))
             for i in members
@@ -80,59 +94,72 @@ def _annotate_duplicates(items: list[dict[str, Any]]) -> None:
             group_key = f"title:{nt}:{nb}"
         else:
             hashes = [items[i].get("_content_hash") or "" for i in members if items[i].get("_content_hash")]
-            group_key = f"hash:{min(hashes)[:16]}" if hashes else f"group:{min(items[i]['id'] for i in members)[:12]}"
+            group_key = (
+                f"hash:{min(hashes)[:16]}"
+                if hashes
+                else f"group:{min(items[i]['id'] for i in members)[:12]}"
+            )
         for i in members:
             items[i]["is_duplicate"] = True
             items[i]["duplicate_group"] = group_key
 
 
 def _load_all_items() -> list[dict[str, Any]]:
-    with saved_state.LOCK:
-        story_library._legacy()
-        entries = studio_db.kv_list_kind("library")
-        names = story_names.read()
-        meta_map = studio_db.meta_get_many([e["key_hash"] for e in entries])
+    with project_store.LOCK:
+        with studio_db.connect() as db:
+            rows = db.execute(
+                """
+                SELECT id, title, sequence, revision, box_count, duration_s,
+                       timeline_json, story_settings_json, created, updated
+                FROM projects
+                WHERE revision > 0
+                ORDER BY updated DESC, id ASC
+                """
+            ).fetchall()
+        project_ids = [row["id"] for row in rows]
+        meta_map = studio_db.meta_get_many(project_ids)
         rendered_counts: dict[str, int | None] = {}
         items: list[dict[str, Any]] = []
-        for entry in entries:
-            raw = entry.get("value")
-            if not isinstance(raw, dict) or raw.get("format") != "h3-library":
-                continue
-            identity = entry["key_hash"]
+
+        for row in rows:
+            pid = row["id"]
+            title = row["title"] or "Untitled project"
+            sequence = row["sequence"] or ""
             try:
-                value = story_library.load(identity, deleting=True)
-                details = story_library._extract_details(value)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                continue
-
-            meta = meta_map.get(identity)
+                ss = json.loads(row["story_settings_json"] or "{}")
+                if not isinstance(ss, dict):
+                    ss = {}
+            except ValueError:
+                ss = {}
+            meta = meta_map.get(pid)
             if meta is None:
-                meta = story_library.sync_index(identity, value, names=names)
-                meta_map[identity] = meta
+                project_store.sync_project_index(pid)
+                meta = studio_db.meta_get(pid) or {}
 
-            title = details["title"]
-            alias = names.get(story_library.group_key(title), "") if isinstance(names, dict) else ""
             custom_title = meta.get("custom_title") or ""
-            display_title = custom_title or alias or title
-            view = details["view"]
-            status = (
-                "Deletion incomplete — retry"
-                if saved_state.deleted(value["graph"])
-                else view.get("state", "saved")
-            )
-            updated = float(value.get("updated") or meta.get("updated") or 0.0)
-            created = float(meta.get("created") or updated)
-            checkpoint_name = details["checkpoint_name"]
-            rendered = story_library._rendered(value["sequence"], rendered_counts)
+            display_title = custom_title or title
+            checkpoint_name = str(ss.get("legacy_checkpoint_name") or "")
+            updated = float(row["updated"] or meta.get("updated") or 0.0)
+            created = float(meta.get("created") or row["created"] or updated)
+            rendered = _rendered(sequence, rendered_counts)
+            content_hash = meta.get("content_hash") or ""
+            if not content_hash:
+                try:
+                    tl = json.loads(row["timeline_json"] or "{}")
+                    boxes = tl.get("boxes") if isinstance(tl, dict) and isinstance(tl.get("boxes"), list) else []
+                except ValueError:
+                    boxes = []
+                content_hash = studio_db.compute_content_hash(title, sequence, boxes)
+
             items.append(
                 {
-                    "id": identity,
+                    "id": pid,
                     "title": title,
                     "display_title": display_title,
-                    "sequence": value["sequence"],
-                    "boxes": details["box_count"],
+                    "sequence": sequence,
+                    "boxes": int(row["box_count"] or 0),
                     "rendered": rendered,
-                    "duration_s": details["duration_s"],
+                    "duration_s": float(row["duration_s"] or 0.0),
                     "updated": updated,
                     "created": created,
                     "folder": meta.get("folder") or "",
@@ -143,11 +170,12 @@ def _load_all_items() -> list[dict[str, Any]]:
                     "checkpoint_name": checkpoint_name,
                     "is_duplicate": False,
                     "duplicate_group": "",
-                    "origin": meta.get("origin") or ("checkpoint" if checkpoint_name else "studio"),
-                    "status": status,
-                    "_content_hash": meta.get("content_hash") or details["content_hash"],
+                    "origin": meta.get("origin") or ("legacy" if checkpoint_name else "studio"),
+                    "status": "saved",
+                    "_content_hash": content_hash,
                 }
             )
+
         _annotate_duplicates(items)
         for item in items:
             item.pop("_content_hash", None)
@@ -233,7 +261,7 @@ def _get_item(project_id: str) -> dict[str, Any]:
     for item in _load_all_items():
         if item["id"] == project_id:
             return item
-    raise ValueError("This saved story is no longer available.")
+    raise ValueError(f"Project {project_id!r} not found.")
 
 
 def list_projects(
@@ -299,7 +327,7 @@ def update_meta(
     pinned: bool | None = None,
     archived: bool | None = None,
 ) -> dict[str, Any]:
-    value = story_library.load(project_id, deleting=True)
+    pid = project_store._validate_id(project_id, "project_id")
     custom_title: str | None = None
     if title is not None:
         if not isinstance(title, str):
@@ -309,53 +337,110 @@ def update_meta(
             raise ValueError(f"A project title can have at most {MAX_TITLE} characters.")
         custom_title = cleaned
 
-    studio_db.meta_upsert(
-        project_id,
-        custom_title=custom_title,
-        folder=folder,
-        pinned=pinned,
-        archived=archived,
-    )
-    story_library.sync_index(project_id, value)
-    return {"ok": True, "project": _get_item(project_id)}
+    notify_payload: dict[str, Any] | None = None
+    with project_store.LOCK:
+        current = project_store.load_current(pid)
+        if current is None:
+            raise ValueError(f"Project {pid!r} not found.")
+
+        if custom_title:
+            # Bidirectional rename on RC: sync projects.title + timeline.story.title + custom_title + revision.
+            tl = dict(current.get("timeline") or {})
+            story = dict(tl.get("story")) if isinstance(tl.get("story"), dict) else {}
+            story["title"] = custom_title
+            tl["story"] = story
+            settings = current.get("story_settings") or {}
+            seq = current.get("sequence") or "timeline"
+            new_rev = int(current.get("revision") or 0) + 1
+            now = time.time()
+            tl_json = project_store._encode_json(tl)
+            ss_json = project_store._encode_json(settings)
+            box_count, duration_s = project_store._project_metrics(tl)
+            disk_sig = project_store._compute_disk_sig(pid, custom_title, seq, new_rev, tl_json, ss_json)
+
+            with studio_db.transaction() as db:
+                db.execute(
+                    """
+                    UPDATE projects
+                    SET title = ?, revision = ?, disk_sig = ?, box_count = ?, duration_s = ?,
+                        timeline_json = ?, updated = ?
+                    WHERE id = ?
+                    """,
+                    (custom_title, new_rev, disk_sig, box_count, duration_s, tl_json, now, pid),
+                )
+            studio_db.meta_upsert(
+                pid,
+                custom_title=custom_title,
+                folder=folder,
+                pinned=pinned,
+                archived=archived,
+                updated=now,
+            )
+            project_store.sync_project_index(pid)
+            notify_payload = {
+                "project_id": pid,
+                "revision": new_rev,
+                "sequence": seq,
+                "title": custom_title,
+            }
+        else:
+            studio_db.meta_upsert(
+                pid,
+                custom_title=custom_title,
+                folder=folder,
+                pinned=pinned,
+                archived=archived,
+            )
+            project_store.sync_project_index(pid)
+
+    if notify_payload is not None:
+        project_store._notify_project_updated(
+            notify_payload["project_id"],
+            revision=notify_payload["revision"],
+            sequence=notify_payload["sequence"],
+            title=notify_payload["title"],
+        )
+    return {"ok": True, "project": _get_item(pid)}
 
 
 def trash_project(project_id: str) -> dict[str, Any]:
-    story_library.load(project_id, deleting=True)
-    studio_db.meta_upsert(project_id, trashed_at=time.time())
-    return {"ok": True, "project": _get_item(project_id)}
+    pid = project_store._validate_id(project_id, "project_id")
+    if project_store.load_current(pid) is None:
+        raise ValueError(f"Project {pid!r} not found.")
+    studio_db.meta_upsert(pid, trashed_at=time.time())
+    return {"ok": True, "project": _get_item(pid)}
 
 
 def restore_project(project_id: str) -> dict[str, Any]:
-    story_library.load(project_id, deleting=True)
-    studio_db.meta_upsert(project_id, trashed_at=None, archived=False)
-    return {"ok": True, "project": _get_item(project_id)}
+    pid = project_store._validate_id(project_id, "project_id")
+    if project_store.load_current(pid) is None:
+        raise ValueError(f"Project {pid!r} not found.")
+    studio_db.meta_upsert(pid, trashed_at=None, archived=False)
+    return {"ok": True, "project": _get_item(pid)}
 
 
 def delete_project(project_id: str, *, delete_media: bool = False) -> dict[str, Any]:
-    _ = delete_media  # main always delegates to story_library.delete's safe media cleanup
-    story_library.delete(project_id)
-    return {"ok": True, "id": project_id}
+    return project_store.delete_project(project_id, delete_media=bool(delete_media))
 
 
 def duplicate_project(project_id: str) -> dict[str, Any]:
-    source = story_library.load(project_id)
-    source_meta = studio_db.meta_get(project_id) or {}
-    details = story_library._extract_details(source)
-    base_title = (source_meta.get("custom_title") or details["title"] or "Untitled story").strip()
+    pid = project_store._validate_id(project_id, "project_id")
+    source = project_store.load_current(pid)
+    if source is None:
+        raise ValueError(f"Project {pid!r} not found.")
+    source_meta = studio_db.meta_get(pid) or {}
+    base_title = (source_meta.get("custom_title") or source.get("title") or "Untitled project").strip()
     suffix = " (Copy)"
-    copy_title = (base_title[: MAX_TITLE - len(suffix)].rstrip() + suffix) if len(base_title) + len(suffix) > MAX_TITLE else (base_title + suffix)
-    created = story_library.duplicate(
-        source["graph"],
-        source["story"],
-        source["workflow"],
-        source["sequence"],
-        title=copy_title,
+    copy_title = (
+        base_title[: MAX_TITLE - len(suffix)].rstrip() + suffix
+        if len(base_title) + len(suffix) > MAX_TITLE
+        else (base_title + suffix)
     )
+    created = project_store.duplicate_project(pid, copy_title)
     new_id = created["id"]
     if source_meta.get("folder"):
         studio_db.meta_upsert(new_id, folder=source_meta["folder"])
-        story_library.sync_index(new_id)
+        project_store.sync_project_index(new_id)
     return {"ok": True, "project": _get_item(new_id)}
 
 
@@ -408,10 +493,10 @@ def manage_folder(action: str, name: str, new_name: str = "") -> dict[str, Any]:
         return {"ok": True, "folder": created, "folders": _folders_summary()}
     if action == "rename":
         renamed = studio_db.folder_rename(name, new_name)
-        story_library.sync_all_fts()
+        project_store.sync_all_fts()
         return {"ok": True, "folder": renamed, "folders": _folders_summary()}
     if action == "delete":
         studio_db.folder_delete(name)
-        story_library.sync_all_fts()
+        project_store.sync_all_fts()
         return {"ok": True, "folders": _folders_summary()}
     raise ValueError(f"Unknown folder action: {action}")
