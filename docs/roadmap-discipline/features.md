@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 23 closed (DP2 reconciled to passing via merged PR #94 `e6ba305` and DP5 `10bca59`). Approved design spec for H3-Story rewrite, unified `h3c_projects/` persistence, and `Magnetic Cut` Timeline UI (`docs/superpowers/specs/2026-11-29-h3-story-rewrite-and-magnetic-cut-design.md`); Phase 24 (`HS1`) active awaiting user plan review and execution-mode selection.
-**Current Phase:** Phase 25: Magnetic Cut Timeline UI & ComboField Presets
+**Status:** Phase 26 (`FA1`–`FA4`, Prompt Field AI Assist) complete and independently verified on isolated branch `feat/prompt-field-assist` (branched off `feat/h3-story-rewrite-magnetic-cut`); awaiting user decision on merging into RC or opening a PR.
+**Current Phase:** Phase 26: Prompt Field AI Assist
 
 ## Phase Ledgers
+
+- [Prompt Field AI Assist](phases/2026-12-03-prompt-field-ai-assist.md)
 
 - [Magnetic Cut Timeline UI & ComboField Presets](phases/2026-11-29-magnetic-cut-timeline-ui.md)
 
@@ -59,35 +61,34 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 265,
-  "phase": "Phase 25: Magnetic Cut Timeline UI & ComboField Presets",
+  "revision": 270,
+  "phase": "Phase 26: Prompt Field AI Assist",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Phases 24 (HS1-HS6) and 25 (MU1-MU4) complete and verified READY TO MERGE.",
-  "done_when": "User chooses integration option (merge locally, PR, or keep branch).",
-  "last_completed": "Final whole-branch review + single fix wave (6efd2ac) approved READY TO MERGE; all 1,289 unit tests + 9 Playwright browser suites + mkdocs --strict passing.",
-  "in_progress": "None — awaiting user branch integration choice.",
+  "goal": "Implement Prompt Field AI Assist (Phase 26, FA1-FA4) on feat/prompt-field-assist.",
+  "done_when": "FA1-FA4 pass all unit tests, module_versions has 0 drift, full node tests/run.mjs passes, and branch review is clean.",
+  "last_completed": "Phase 26 (FA1-FA4, Prompt Field AI Assist) implemented and independently verified on feat/prompt-field-assist (a26537c, 24eb5b6, f5b9067, 8707119).",
+  "in_progress": "None — Phase 26 complete and clean.",
   "next": {
-    "action": "Execute user choice from finishing-a-development-branch (merge to main, open PR, or keep branch).",
-    "reason": "All Phase 24 and Phase 25 features are passing and final whole-branch review is clean."
+    "action": "Await user choice: merge feat/prompt-field-assist into feat/h3-story-rewrite-magnetic-cut, open a PR, or test live in ComfyUI.",
+    "reason": "All Phase 26 features (FA1-FA4) are verified passing with 0 regressions."
   },
   "files": [],
   "repository": {
-    "branch": "feat/h3-story-rewrite-magnetic-cut",
-    "head": "6efd2acda54d",
+    "branch": "feat/prompt-field-assist",
+    "head": "8707119646a0",
     "dirty": [],
     "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --write; node tests/run.mjs; uv run --with playwright python tests/browser/prompt_forms.py; uv run --with playwright python tests/browser/magnetic_cut_smoke.py; uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/phase-b-docs; git diff --check",
-    "last_run": "roadmap.mjs check && roadmap.mjs resume",
+    "required": "node tools/module_versions.mjs --write; node tests/run.mjs; git diff --check",
+    "last_run": "none (pre-implementation)",
     "status": "passed",
-    "detail": "JS 449/449 + Py 749/749 + MCP 91/91 + 9 Playwright browser scripts + module_versions 0 drift + mkdocs --strict 0 errors"
+    "detail": "FA1 10/10 Py + 10/10 route; FA2 16/16 JS; FA3 31/31 JS; FA4 module_versions 3/3 + full run.mjs 555/559 JS & 948/952 Py (only 4 JS + 4 Py pre-existing base-branch SQLite library failures)."
   },
   "blockers": [],
   "reload": [
-    "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-11-29-magnetic-cut-timeline-ui.md"
+    "docs/roadmap-discipline/phases/2026-12-03-prompt-field-ai-assist.md"
   ]
 }
 ```

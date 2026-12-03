@@ -1,0 +1,527 @@
+"""Unit tests for h3_continuity.field_assist and POST /h3c/prompt/field-assist."""
+
+import asyncio
+import json
+import unittest
+from unittest import mock
+
+from tests.continuity_support import enable_comfy_cpu
+
+enable_comfy_cpu()
+
+from h3_continuity import (  # noqa: E402
+    field_assist,
+    llm,
+    prompt_fields,
+    routes,
+    story_backend,
+    story_keys,
+    story_writer,
+)
+
+
+class _FakeRequest:
+    def __init__(self, body=None):
+        self._body = body
+
+    async def json(self):
+        if self._body is None:
+            raise ValueError("no json")
+        return self._body
+
+
+def _base_payload(**overrides):
+    payload = {
+        "field_key": "lighting",
+        "mode": "generate",
+        "current_value": "",
+        "feedback": "warmer sunset rim light",
+        "attempt": 2,
+        "shot_number": 2,
+        "item_index": None,
+        "item_label": "",
+        "context": {
+            "prompt": (
+                "integrated_multimodal_description:\n"
+                "[Shot 1] Wide view of an empty workshop.\n"
+                "[Shot 2] <Subject 1> pauses by the tall window."
+            ),
+            "shared_prompt": "35mm natural drama",
+            "clip_duration": 5.0,
+            "carry_frames": 0,
+            "shot_timing": {
+                "number": 2,
+                "seconds": 2.25,
+                "duration": 2.75,
+                "cut": True,
+            },
+            "cast": [
+                {
+                    "label": "<Subject 1>",
+                    "name": "Elena",
+                    "kind": "character",
+                    "description": "Woman in a worn olive jacket.",
+                    "look": "Jacket rain-soaked, hair damp.",
+                }
+            ],
+        },
+        "snapshot": None,
+        "timeline_id": "12",
+    }
+    payload.update(overrides)
+    return payload
+
+
+class FieldAssistCatalogAndPromptsTest(unittest.TestCase):
+    def test_catalog_covers_all_44_canonical_fields(self):
+        expected_keys = (
+            {f["key"] for f in prompt_fields.SHOT_FIELDS if f["key"] != "dialogue"}
+            | {
+                "dialogue_words",
+                "dialogue_delivery",
+                "shot_description",
+                "subject_description",
+                "summary",
+                "retention_details",
+                "overall_soundscape",
+                "non_diegetic_music",
+            }
+        )
+        self.assertEqual(len(field_assist.FIELD_INSTRUCTIONS), 44)
+        self.assertEqual(set(field_assist.FIELD_INSTRUCTIONS), expected_keys)
+
+        for key, entry in field_assist.FIELD_INSTRUCTIONS.items():
+            self.assertIsInstance(entry.get("label"), str, key)
+            self.assertTrue(entry["label"].strip(), key)
+            self.assertIsInstance(entry.get("guidance"), str, key)
+            self.assertTrue(entry["guidance"].strip(), key)
+            self.assertIn("prefix", entry, key)
+
+        expected_suggestions = {
+            "style": (
+                "Live-action",
+                "Modern digital",
+                "2D animation",
+                "3D CG",
+                "Claymation",
+                "Watercolor",
+                "Vintage film (stylized FX)",
+            ),
+            "composition": ("Wide shot", "Medium shot", "Close-up", "Extreme close-up"),
+            "shot_size": ("Wide", "Medium", "Close-up", "Extreme close-up"),
+            "camera_movement": (
+                "Zoom In",
+                "Zoom Out",
+                "Push In",
+                "Pull Out",
+                "Pan Left",
+                "Pan Right",
+                "Truck Left",
+                "Truck Right",
+                "Tilt Up",
+                "Tilt Down",
+                "Pedestal Up",
+                "Pedestal Down",
+                "Arc Shot",
+                "Tracking Shot",
+                "Static Shot",
+                "Shake Slightly",
+                "Shake Strongly",
+                "POV",
+                "Roll Clockwise",
+                "Roll Counterclockwise",
+                "Orbit",
+                "Swoop",
+                "Whip-pan",
+                "Dive",
+                "Barrel roll",
+                "Handheld",
+            ),
+            "camera_speed": ("Slow", "Normal", "Fast"),
+            "camera_amplitude": ("Small", "Normal", "Large"),
+            "effect": ("Sparks", "Smoke", "Dust", "Debris", "Water", "Energy", "Explosion", "Lightning"),
+            "lighting": (
+                "Natural daylight",
+                "Warm tungsten",
+                "Cool overcast",
+                "Side light",
+                "Backlight",
+                "Soft even key",
+            ),
+            "dialogue_delivery": ("Quietly", "Whispering", "Shouting", "Breathless", "Measured"),
+        }
+        actual_suggestions = {
+            k: v["suggestions"]
+            for k, v in field_assist.FIELD_INSTRUCTIONS.items()
+            if v.get("suggestions")
+        }
+        self.assertEqual(set(actual_suggestions), set(expected_suggestions))
+        for key, expected_tuple in expected_suggestions.items():
+            self.assertIsInstance(actual_suggestions[key], tuple, key)
+            self.assertEqual(actual_suggestions[key], expected_tuple, key)
+
+    def test_build_prompts_generate_enhance_and_context(self):
+        ctx = {
+            "prompt": "[Shot 1] Wide hallway.\n[Shot 2] <Subject 1> pauses at the door.",
+            "shared_prompt": "35mm drama",
+            "clip_duration": 5.0,
+            "carry_frames": 24,
+            "shot_timing": {"number": 2, "seconds": 2.25, "duration": 2.75, "cut": True},
+            "cast": [
+                {
+                    "label": "<Subject 1>",
+                    "name": "Elena",
+                    "kind": "character",
+                    "description": "Olive jacket",
+                    "look": "Rain-soaked",
+                }
+            ],
+        }
+        sys_gen, user_gen = field_assist.build_prompts(
+            "lighting",
+            "generate",
+            feedback="sunset rim",
+            shot_number=2,
+            context=ctx,
+        )
+        self.assertIn("Natural daylight", sys_gen)
+        self.assertIn("Warm tungsten", sys_gen)
+        self.assertIn("<<< TARGET: Shot 2 — Lighting >>>", user_gen)
+        self.assertIn("35mm drama", user_gen)
+        self.assertIn("Rain-soaked", user_gen)
+        self.assertIn("Elena", user_gen)
+        self.assertIn("5.0", user_gen)
+        self.assertIn("24", user_gen)
+        self.assertIn("2.25", user_gen)
+        self.assertIn("2.75", user_gen)
+        self.assertIn("sunset rim", user_gen)
+        self.assertNotIn("Current Field Value", user_gen)
+
+        _sys_enh, user_enh = field_assist.build_prompts(
+            "lighting",
+            "enhance",
+            current_value="Soft light",
+            feedback="more dramatic",
+            shot_number=2,
+            context=ctx,
+        )
+        self.assertIn("Current Field Value", user_enh)
+        self.assertIn("Soft light", user_enh)
+        self.assertIn("Enhance", user_enh)
+
+        sys_eff, user_eff = field_assist.build_prompts(
+            "effect_motion",
+            "generate",
+            shot_number=1,
+            item_index=2,
+            context={"prompt": "[Shot 1] Sparks fly."},
+        )
+        self.assertIn("Effect 2 motion", user_eff)
+        self.assertIn("Effect 2", sys_eff + "\n" + user_eff)
+
+        _sys_act, user_act = field_assist.build_prompts(
+            "action",
+            "generate",
+            shot_number=1,
+            item_index=2,
+            context={"prompt": "[Shot 1] Action 1: She steps forward."},
+        )
+        self.assertIn("Action 2", user_act)
+
+        _sys_dlg, user_dlg = field_assist.build_prompts(
+            "dialogue_words",
+            "generate",
+            shot_number=2,
+            context={
+                "prompt": "[Shot 2] Elena turns.",
+                "dialogue_meta": {
+                    "speakers": ["S1"],
+                    "identity": "<Subject 1>",
+                    "language": "English",
+                    "voiceover": False,
+                    "singing": False,
+                },
+            },
+        )
+        self.assertIn("S1", user_dlg)
+        self.assertIn("<Subject 1>", user_dlg)
+        self.assertIn("English", user_dlg)
+
+    def test_clean_field_output_edge_cases(self):
+        self.assertEqual(
+            field_assist.clean_field_output("<think>reasoning</think>Warm rim light", "lighting"),
+            "Warm rim light",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output("reasoning</think>Warm rim light", "lighting"),
+            "Warm rim light",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output("```text\nSlow push in\n```", "camera_movement"),
+            "Slow push in",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output('"Warm rim light"', "lighting"),
+            "Warm rim light",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output("“Warm rim light”", "lighting"),
+            "Warm rim light",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output("'Warm rim light'", "lighting"),
+            "Warm rim light",
+        )
+        # Preserve internal quotes
+        self.assertEqual(
+            field_assist.clean_field_output('She says "stay here" and turns', "shot_description"),
+            'She says "stay here" and turns',
+        )
+        self.assertEqual(
+            field_assist.clean_field_output('"Wait," he whispers, "not yet."', "dialogue_words"),
+            '"Wait," he whispers, "not yet."',
+        )
+        # Echoed prefixes
+        self.assertEqual(
+            field_assist.clean_field_output("Lighting: Warm sun", "lighting"),
+            "Warm sun",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output("lighting: Warm sun", "lighting"),
+            "Warm sun",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output("Effect 2 motion: Drifts upward", "effect_motion", item_index=2),
+            "Drifts upward",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output("Action 1: Steps back", "action", item_index=1),
+            "Steps back",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output("Shot 2 description: She turns", "shot_description"),
+            "She turns",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output(
+                "<Subject 1> is Woman in olive coat",
+                "subject_description",
+                item_label="<Subject 1>",
+            ),
+            "Woman in olive coat",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output("Summary: A quiet pause.", "summary"),
+            "A quiet pause.",
+        )
+        # dialogue_words <d> and [Lang] cleanup + literal </d> rejection
+        self.assertEqual(
+            field_assist.clean_field_output("<d>[English] Hold still.</d>", "dialogue_words"),
+            "Hold still.",
+        )
+        with self.assertRaises(field_assist.FieldAssistError):
+            field_assist.clean_field_output("Hold </d> still", "dialogue_words")
+
+        # Single-line normalization for suggestion-backed fields
+        self.assertEqual(
+            field_assist.clean_field_output("Warm\ntungsten\r\nkey", "lighting"),
+            "Warm tungsten key",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output("Push\nIn", "camera_movement"),
+            "Push In",
+        )
+
+        # Empty output rejection
+        with self.assertRaises(field_assist.FieldAssistError) as ctx:
+            field_assist.clean_field_output("<think>only thought</think>", "lighting")
+        self.assertEqual(str(ctx.exception), "The AI returned an empty suggestion. Try again.")
+
+
+class FieldAssistRouteTest(unittest.TestCase):
+    def test_route_registered(self):
+        self.assertEqual(routes.FIELD_ASSIST_ROUTE, "/h3c/prompt/field-assist")
+        registered_posts = {}
+
+        class _FakeRoutes:
+            def post(self, path):
+                def _dec(fn):
+                    registered_posts[path] = fn
+                    return fn
+                return _dec
+
+            def get(self, path):
+                return lambda fn: fn
+
+            def delete(self, path):
+                return lambda fn: fn
+
+        fake_instance = mock.MagicMock()
+        fake_instance.routes = _FakeRoutes()
+        fake_server_mod = mock.MagicMock()
+        fake_server_mod.PromptServer.instance = fake_instance
+        with mock.patch.dict("sys.modules", {"server": fake_server_mod}):
+            with mock.patch("h3_continuity.scene_map.register"), \
+                 mock.patch("h3_continuity.timeline_api.routes.runtime"), \
+                 mock.patch("h3_continuity.timeline_api.routes.register"), \
+                 mock.patch("h3_continuity.agent_api.routes.register"):
+                self.assertTrue(routes.register())
+        self.assertIn(routes.FIELD_ASSIST_ROUTE, registered_posts)
+        self.assertIs(registered_posts[routes.FIELD_ASSIST_ROUTE], routes.prompt_field_assist)
+
+    def test_route_success_comfy_node_and_http(self):
+        for backend_name in ("comfy_node", "http"):
+            seen = []
+
+            async def fake_gen(system, user, images=(), **kwargs):
+                seen.append({"system": system, "user": user, "images": images, "kwargs": kwargs})
+                return "<think>x</think>Lighting: Warm golden rim light"
+
+            payload = _base_payload(attempt=3)
+            with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None), \
+                 mock.patch.object(story_writer, "_resolve_snapshot_from_body", return_value=None), \
+                 mock.patch.object(story_backend, "load_ai_settings", return_value={"base_url": "https://api.example/v1", "model": "gpt"}), \
+                 mock.patch.object(story_backend, "resolve_backend", return_value=backend_name), \
+                 mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+                resp = asyncio.run(routes.prompt_field_assist(_FakeRequest(payload)))
+
+            self.assertEqual(resp.status, 200)
+            body = json.loads(resp.text)
+            self.assertEqual(body, {"ok": True, "text": "Warm golden rim light", "backend": backend_name})
+            self.assertEqual(len(seen), 1)
+            call = seen[0]
+            self.assertEqual(call["images"], ())
+            self.assertIsNone(call["kwargs"]["response_format"])
+            self.assertEqual(call["kwargs"]["min_max_length"], 1024)
+            self.assertEqual(call["kwargs"]["seed_offset"], 3)
+            self.assertFalse(call["kwargs"]["require_vision"])
+            self.assertIsNone(call["kwargs"]["chunk_media"])
+            self.assertIsNone(call["kwargs"]["job"])
+
+    def test_route_validation_400_and_unconfigured_backend(self):
+        async def run_cases():
+            # Non-JSON
+            r = await routes.prompt_field_assist(_FakeRequest(None))
+            self.assertEqual(r.status, 400)
+            self.assertFalse(json.loads(r.text)["ok"])
+
+            # Unknown field_key
+            r = await routes.prompt_field_assist(_FakeRequest(_base_payload(field_key="foo")))
+            self.assertEqual(r.status, 400)
+            self.assertEqual(json.loads(r.text), {"ok": False, "error": "Unknown prompt field 'foo'."})
+
+            # Invalid mode
+            r = await routes.prompt_field_assist(_FakeRequest(_base_payload(mode="rewrite")))
+            self.assertEqual(r.status, 400)
+
+            # Enhance with blank current_value
+            r = await routes.prompt_field_assist(_FakeRequest(_base_payload(mode="enhance", current_value="   ")))
+            self.assertEqual(r.status, 400)
+
+            # Invalid attempt (bool / negative)
+            for bad_attempt in (True, -1, "2"):
+                r = await routes.prompt_field_assist(_FakeRequest(_base_payload(attempt=bad_attempt)))
+                self.assertEqual(r.status, 400, f"attempt={bad_attempt!r}")
+
+            # Missing or non-dict context
+            for bad_ctx in (None, "raw string", []):
+                r = await routes.prompt_field_assist(_FakeRequest(_base_payload(context=bad_ctx)))
+                self.assertEqual(r.status, 400, f"context={bad_ctx!r}")
+
+        asyncio.run(run_cases())
+
+    def test_route_unconfigured_backend_returns_400(self):
+        with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None), \
+             mock.patch.object(story_writer, "_resolve_snapshot_from_body", return_value=None), \
+             mock.patch.object(story_backend, "load_ai_settings", return_value=story_backend._default_settings()):
+            resp = asyncio.run(routes.prompt_field_assist(_FakeRequest(_base_payload())))
+        self.assertEqual(resp.status, 400)
+        body = json.loads(resp.text)
+        self.assertFalse(body["ok"])
+        self.assertTrue(body["error"])
+
+    def test_route_busy_returns_409(self):
+        expected_msg = "Another AI prompt request is already running. Wait or cancel it first."
+
+        with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value={"ok": False, "error": "busy"}):
+            resp = asyncio.run(routes.prompt_field_assist(_FakeRequest(_base_payload())))
+        self.assertEqual(resp.status, 409)
+        self.assertEqual(json.loads(resp.text), {"ok": False, "error": expected_msg})
+
+        async def test_lock_held():
+            async with field_assist.FIELD_ASSIST_LOCK:
+                with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None):
+                    return await routes.prompt_field_assist(_FakeRequest(_base_payload()))
+
+        resp2 = asyncio.run(test_lock_held())
+        self.assertEqual(resp2.status, 409)
+        self.assertEqual(json.loads(resp2.text), {"ok": False, "error": expected_msg})
+
+    def test_route_chat_error_returns_500_scrubbed(self):
+        async def fail_chat(*_args, **_kwargs):
+            raise llm.ChatError("Auth failed for sk-secret-123")
+
+        with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None), \
+             mock.patch.object(story_writer, "_resolve_snapshot_from_body", return_value=None), \
+             mock.patch.object(story_backend, "load_ai_settings", return_value={"base_url": "https://api.example/v1", "model": "gpt"}), \
+             mock.patch.object(story_backend, "resolve_backend", return_value="http"), \
+             mock.patch.object(story_keys, "key_for", return_value="sk-secret-123"), \
+             mock.patch.object(story_backend, "generate_text", side_effect=fail_chat):
+            resp = asyncio.run(routes.prompt_field_assist(_FakeRequest(_base_payload())))
+
+        self.assertEqual(resp.status, 500)
+        body = json.loads(resp.text)
+        self.assertFalse(body["ok"])
+        self.assertNotIn("sk-secret-123", body["error"])
+        self.assertIn("[key]", body["error"])
+
+        # Empty reply also returns 500
+        async def empty_reply(*_args, **_kwargs):
+            return "<think>hmm</think>   "
+
+        with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None), \
+             mock.patch.object(story_writer, "_resolve_snapshot_from_body", return_value=None), \
+             mock.patch.object(story_backend, "load_ai_settings", return_value={"base_url": "https://api.example/v1", "model": "gpt"}), \
+             mock.patch.object(story_backend, "resolve_backend", return_value="http"), \
+             mock.patch.object(story_backend, "generate_text", side_effect=empty_reply):
+            resp_empty = asyncio.run(routes.prompt_field_assist(_FakeRequest(_base_payload())))
+
+        self.assertEqual(resp_empty.status, 500)
+        body_empty = json.loads(resp_empty.text)
+        self.assertFalse(body_empty["ok"])
+
+        # ComfyUI node execution failure (ValueError on comfy_node backend) returns 500
+        async def fail_comfy(*_args, **_kwargs):
+            raise ValueError("ComfyUI TextGenerateV2 failed on node 2")
+
+        with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None), \
+             mock.patch.object(story_writer, "_resolve_snapshot_from_body", return_value={"1": {}}), \
+             mock.patch.object(story_backend, "load_ai_settings", return_value=story_backend._default_settings()), \
+             mock.patch.object(story_backend, "resolve_backend", return_value="comfy_node"), \
+             mock.patch.object(story_backend, "generate_text", side_effect=fail_comfy):
+            resp_comfy = asyncio.run(routes.prompt_field_assist(_FakeRequest(_base_payload())))
+
+        self.assertEqual(resp_comfy.status, 500)
+        body_comfy = json.loads(resp_comfy.text)
+        self.assertFalse(body_comfy["ok"])
+        self.assertIn("TextGenerateV2", body_comfy["error"])
+
+    def test_cancellation_releases_lock(self):
+        async def cancel_gen(*_args, **_kwargs):
+            raise asyncio.CancelledError()
+
+        async def run_cancel():
+            with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None), \
+                 mock.patch.object(story_writer, "_resolve_snapshot_from_body", return_value=None), \
+                 mock.patch.object(story_backend, "load_ai_settings", return_value={"base_url": "https://api.example/v1", "model": "gpt"}), \
+                 mock.patch.object(story_backend, "resolve_backend", return_value="http"), \
+                 mock.patch.object(story_backend, "generate_text", side_effect=cancel_gen):
+                with self.assertRaises(asyncio.CancelledError):
+                    await routes.prompt_field_assist(_FakeRequest(_base_payload()))
+            self.assertFalse(field_assist.FIELD_ASSIST_LOCK.locked())
+
+        asyncio.run(run_cancel())
+
+
+if __name__ == "__main__":
+    unittest.main()

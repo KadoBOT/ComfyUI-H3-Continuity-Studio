@@ -3,7 +3,15 @@
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 
 const DEFAULT_BASE = '/h3c/story';
+const DEFAULT_PROMPT_BASE = '/h3c/prompt';
 const DEFAULT_POLL_MS = 250;
+
+function resolvePromptBase(baseUrl) {
+  if (!baseUrl) return DEFAULT_PROMPT_BASE;
+  const trimmed = String(baseUrl).replace(/\/+$/, '');
+  if (/\/story$/.test(trimmed)) return trimmed.replace(/\/story$/, '/prompt');
+  return trimmed || DEFAULT_PROMPT_BASE;
+}
 
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
@@ -84,6 +92,12 @@ export async function draftBridge(payload = {}, opts = {}) {
   return request('/bridge-draft', {...opts, method: 'POST', body: payload, checkOkField: true});
 }
 
+// Payload supports {field_key, mode, current_value, feedback, attempt, shot_number, item_index, item_label, context, snapshot, timeline_id, project_id}.
+export async function assistPromptField(payload = {}, opts = {}) {
+  const baseUrl = resolvePromptBase(opts.baseUrl);
+  return request('/field-assist', {...opts, baseUrl, method: 'POST', body: payload, checkOkField: true});
+}
+
 export async function pollJob(id, onProgress = null, opts = {}) {
   if (!id) throw new Error('pollJob requires a job id.');
   const intervalMs = opts.intervalMs ?? DEFAULT_POLL_MS;
@@ -151,6 +165,10 @@ export class StoryClient {
 
   draftBridge(payload, opts = {}) {
     return draftBridge(payload, {...this._opts, ...opts});
+  }
+
+  assistPromptField(payload, opts = {}) {
+    return assistPromptField(payload, {...this._opts, ...opts});
   }
 
   pollJob(id, onProgress = null, opts = {}) {

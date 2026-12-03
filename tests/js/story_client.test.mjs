@@ -7,6 +7,7 @@ import {
   rippleDownstream,
   chunkEdit,
   draftBridge,
+  assistPromptField,
   pollJob,
   cancel,
   getTemplates,
@@ -24,8 +25,8 @@ function mockFetch(handler) {
   const fetchImpl = async (url, init = {}) => {
     const method = (init.method || 'GET').toUpperCase();
     const body = init.body ? JSON.parse(init.body) : undefined;
-    calls.push({url, method, body});
-    const res = await handler({url, method, body});
+    calls.push({url, method, body, signal: init.signal});
+    const res = await handler({url, method, body, signal: init.signal});
     const status = res.status ?? 200;
     const data = res.data ?? res;
     return {
@@ -224,4 +225,44 @@ test('timeline model preserves living-beat story fields and marks downstream cli
   assert.equal(roundTripped.boxes[1].story_outdated, true);
   assert.equal(roundTripped.boxes[2].story_outdated, true);
   assert.equal(roundTripped.boxes[3].story_outdated, undefined);
+});
+
+test('story client assistPromptField hits /h3c/prompt/field-assist and forwards AbortSignal', async () => {
+  const {fetchImpl, calls} = mockFetch(({url, method, body}) => {
+    if (method === 'POST' && (url === '/h3c/prompt/field-assist' || url === 'http://127.0.0.1:8188/h3c/prompt/field-assist')) {
+      return {data: {ok: true, text: 'Warm rim light', backend: 'http', echo_key: body.field_key}};
+    }
+    return {status: 404, data: {error: 'unexpected route ' + url}};
+  });
+
+  const controller = new AbortController();
+  const payload = {field_key: 'lighting', mode: 'generate', context: {prompt: '[Shot 1] Rain.'}};
+
+  const direct = await assistPromptField(payload, {fetchImpl, signal: controller.signal});
+  assert.equal(direct.ok, true);
+  assert.equal(direct.text, 'Warm rim light');
+  assert.equal(direct.backend, 'http');
+  assert.equal(calls[0].url, '/h3c/prompt/field-assist');
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].signal, controller.signal);
+
+  const client = new StoryClient({fetchImpl});
+  const viaDefaultClient = await client.assistPromptField(payload, {signal: controller.signal});
+  assert.equal(viaDefaultClient.text, 'Warm rim light');
+  assert.equal(calls[1].url, '/h3c/prompt/field-assist');
+  assert.equal(calls[1].signal, controller.signal);
+
+  const customOriginClient = new StoryClient({fetchImpl, baseUrl: 'http://127.0.0.1:8188/h3c/story'});
+  const viaCustomOrigin = await customOriginClient.assistPromptField(payload);
+  assert.equal(viaCustomOrigin.text, 'Warm rim light');
+  assert.equal(calls[2].url, 'http://127.0.0.1:8188/h3c/prompt/field-assist');
+
+  const {fetchImpl: busyFetch} = mockFetch(() => ({
+    status: 409,
+    data: {ok: false, error: 'Another AI prompt request is already running.'},
+  }));
+  await assert.rejects(
+    () => new StoryClient({fetchImpl: busyFetch}).assistPromptField(payload),
+    /Another AI prompt request is already running\./,
+  );
 });

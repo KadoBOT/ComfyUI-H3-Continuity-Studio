@@ -5,11 +5,13 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {ProjectStoreClient} from '../../web/h3c_project_store.mjs';
 import {STATUS_RETRY_DELAYS_MS, statusRetryDelay} from '../../web/h3c_render_watch.mjs';
+import {installDom} from '../web/fake_dom.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const timelineSrc = fs.readFileSync(path.join(root, 'web/h3c_timeline.js'), 'utf8');
 const storyShimSrc = fs.readFileSync(path.join(root, 'web/h3c_story.js'), 'utf8');
 const studioSrc = fs.readFileSync(path.join(root, 'web/h3c_studio.mjs'), 'utf8');
+const iconsSrc = fs.readFileSync(path.join(root, 'web/h3c_icons.mjs'), 'utf8');
 
 test('timeline Story bridge uses from_box_id for ripple and applies partial results', () => {
   assert.match(timelineSrc, /rippleDownstream\(\{[\s\S]*?from_box_id:\s*fromBoxId/);
@@ -107,4 +109,162 @@ test('timeline refreshes on all RUN_ENDS and uses bounded retry backoff on trans
   assert.match(timelineSrc, /if \(RUN_ENDS\.has\(type\)\) \{[\s\S]*?host\.schedule\(0\);[\s\S]*?\}/);
   assert.match(timelineSrc, /schedule\(delay = 300, \{retry = false(?:, force = false)?\} = \{\}\) \{[\s\S]*?if \(!retry\) this\.statusRetries = 0;/);
   assert.match(timelineSrc, /catch \(error\) \{[\s\S]*?statusRetryDelay\(this\.statusRetries\)[\s\S]*?this\.schedule\(retryDelay, \{retry: true\}\)/);
+});
+
+function extractTimelineHostMethod(src, name) {
+  const start = src.search(new RegExp(`^  (?:async )?${name}\\(`, 'm'));
+  assert.notEqual(start, -1, `TimelineHost.${name} must exist in web/h3c_timeline.js`);
+  const openParen = src.indexOf('(', start);
+  let parenDepth = 0;
+  let bodyStart = -1;
+  for (let i = openParen; i < src.length; i += 1) {
+    if (src[i] === '(') parenDepth += 1;
+    else if (src[i] === ')') {
+      parenDepth -= 1;
+      if (parenDepth === 0) {
+        bodyStart = src.indexOf('{', i);
+        break;
+      }
+    }
+  }
+  assert.notEqual(bodyStart, -1, `Could not find body for TimelineHost.${name}`);
+  let depth = 0;
+  for (let i = bodyStart; i < src.length; i += 1) {
+    if (src[i] === '{') depth += 1;
+    else if (src[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  assert.fail(`Could not parse method body for TimelineHost.${name}`);
+}
+
+test('wand icon is registered in h3c_icons.mjs', async () => {
+  assert.match(iconsSrc, /\bwand\s*:/);
+  assert.match(iconsSrc, /\bsparkles\s*:/);
+  installDom();
+  const {icon} = await import('../../web/h3c_icons.mjs');
+  const wandSvg = icon('wand');
+  const moreSvg = icon('more');
+  const sparklesSvg = icon('sparkles');
+  const wandD = wandSvg.children[0]?.getAttribute('d');
+  const moreD = moreSvg.children[0]?.getAttribute('d');
+  const sparklesD = sparklesSvg.children[0]?.getAttribute('d');
+  assert.ok(wandD && wandD.length > 0, 'wand icon renders an SVG path');
+  assert.notEqual(wandD, moreD, 'wand icon must not fall back to more');
+  assert.notEqual(wandD, sparklesD, 'wand icon must be distinct from sparkles');
+});
+
+test('timeline host exposes text-AI readiness, deduplicated refresh, abort-safe assistPromptField, and studio settings sync', () => {
+  assert.match(timelineSrc, /this\.aiHttpReady\s*=\s*false;/);
+  assert.match(timelineSrc, /this\._aiSettingsChecked\s*=\s*false;/);
+  assert.match(timelineSrc, /this\._aiSettingsPromise\s*=\s*null;/);
+  assert.match(timelineSrc, /hasTextAi\(\)\s*\{[\s\S]*?hasTextGenerator\(\)\s*\|\|\s*this\.aiHttpReady/);
+  assert.match(timelineSrc, /setAiHttpReady\(/);
+  assert.match(timelineSrc, /refreshTextAiStatus\(\)\s*\{[\s\S]*?this\._aiSettingsPromise/);
+  assert.match(timelineSrc, /async assistPromptField\([\s\S]*?captureSnapshotForStory\(\)[\s\S]*?signal\?\.aborted/);
+  assert.match(timelineSrc, /new TimelineEditor\(\{[\s\S]*?hasTextAi:\s*\(\)\s*=>\s*this\.hasTextAi\(\)[\s\S]*?refreshTextAiStatus:\s*\(\)\s*=>\s*this\.refreshTextAiStatus\(\)[\s\S]*?aiSettingsChecked:\s*\(\)\s*=>\s*this\._aiSettingsChecked[\s\S]*?assistPromptField:\s*\(payload,\s*opts\)\s*=>\s*this\.assistPromptField\(payload,\s*opts\)/);
+  assert.match(studioSrc, /const applyAiResponse = \(res\) => \{[\s\S]*?host\.setAiHttpReady\?\.\(/);
+  assert.match(studioSrc, /const saveAiBtn = [\s\S]*?\} else \{[\s\S]*?host\.setAiHttpReady\?\.\(/);
+});
+
+test('timeline host assistPromptField aborts before fetch if signal already aborted or aborted during snapshot capture', async () => {
+  const methods = [
+    extractTimelineHostMethod(timelineSrc, 'hasTextAi'),
+    extractTimelineHostMethod(timelineSrc, 'setAiHttpReady'),
+    extractTimelineHostMethod(timelineSrc, 'refreshTextAiStatus'),
+    extractTimelineHostMethod(timelineSrc, 'assistPromptField'),
+  ].join('\n');
+  const HostProto = new Function(`return class { ${methods} };`)();
+
+  // 1. Pre-aborted signal stops before snapshot capture and fetch
+  let snapshotCalls = 0;
+  let fetchCalls = 0;
+  const host = new HostProto();
+  host.projectId = 'proj_1';
+  host.captureSnapshotForStory = async () => {
+    snapshotCalls += 1;
+    return {snapshot: {n1: {}}, timelineId: '12'};
+  };
+  host.storyClient = {
+    assistPromptField: async (body, opts) => {
+      fetchCalls += 1;
+      return {ok: true, text: 'ok', backend: 'http', body, opts};
+    },
+  };
+
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    () => host.assistPromptField({field_key: 'lighting', mode: 'generate'}, {signal: preAborted.signal}),
+    err => err?.name === 'AbortError',
+  );
+  assert.equal(snapshotCalls, 0);
+  assert.equal(fetchCalls, 0);
+
+  // 2. Abort during captureSnapshotForStory stops before fetch
+  const duringAbort = new AbortController();
+  host.captureSnapshotForStory = async () => {
+    snapshotCalls += 1;
+    duringAbort.abort();
+    return {snapshot: {n1: {}}, timelineId: '12'};
+  };
+  await assert.rejects(
+    () => host.assistPromptField({field_key: 'lighting', mode: 'generate'}, {signal: duringAbort.signal}),
+    err => err?.name === 'AbortError',
+  );
+  assert.equal(snapshotCalls, 1);
+  assert.equal(fetchCalls, 0);
+
+  // 3. Normal call forwards snapshot, timeline_id, project_id, and signal
+  const liveCtrl = new AbortController();
+  host.captureSnapshotForStory = async () => ({snapshot: {n1: {class_type: 'H3C_Timeline'}}, timelineId: '42'});
+  const res = await host.assistPromptField({field_key: 'lighting', mode: 'generate'}, {signal: liveCtrl.signal});
+  assert.equal(fetchCalls, 1);
+  assert.deepEqual(res.body, {
+    field_key: 'lighting',
+    mode: 'generate',
+    snapshot: {n1: {class_type: 'H3C_Timeline'}},
+    timeline_id: '42',
+    project_id: 'proj_1',
+  });
+  assert.equal(res.opts.signal, liveCtrl.signal);
+
+  // 4. Readiness cache, deduplicated refresh, and render-on-flip behavior
+  let promptRenders = 0;
+  let loadCalls = 0;
+  host.aiHttpReady = false;
+  host._aiSettingsChecked = false;
+  host._aiSettingsPromise = null;
+  host.removed = false;
+  host.node = {id: 42};
+  host.hasTextGenerator = () => false;
+  host.editor = {promptForm: {render: () => { promptRenders += 1; }}};
+  host.storyClient.loadSettings = async (query) => {
+    loadCalls += 1;
+    assert.deepEqual(query, {project_id: 'proj_1', timeline_id: '42'});
+    return {ok: true, settings: {base_url: 'https://api.example.com/v1', model: 'gpt-4.1'}};
+  };
+
+  assert.equal(host.hasTextAi(), false);
+  const [r1, r2] = await Promise.all([host.refreshTextAiStatus(), host.refreshTextAiStatus()]);
+  assert.equal(r1, true);
+  assert.equal(r2, true);
+  assert.equal(loadCalls, 1, 'concurrent refreshTextAiStatus calls are deduplicated');
+  assert.equal(host._aiSettingsChecked, true);
+  assert.equal(host.hasTextAi(), true);
+  assert.equal(promptRenders, 1, 'renders once when aiHttpReady flips false -> true');
+
+  host.setAiHttpReady(true);
+  assert.equal(promptRenders, 1, 'does not re-render when aiHttpReady does not flip');
+
+  host.setAiHttpReady(false);
+  assert.equal(promptRenders, 2, 're-renders when aiHttpReady flips true -> false');
+
+  // Failure still marks _aiSettingsChecked = true
+  host._aiSettingsChecked = false;
+  host.storyClient.loadSettings = async () => { throw new Error('network down'); };
+  const r3 = await host.refreshTextAiStatus();
+  assert.equal(r3, false);
+  assert.equal(host._aiSettingsChecked, true);
 });

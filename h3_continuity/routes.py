@@ -13,6 +13,7 @@ from aiohttp import web
 
 from . import (
     audio_tracks,
+    field_assist,
     library_service,
     llm,
     project_store,
@@ -146,6 +147,7 @@ KEY_ROUTE = "/h3c/story/key"
 KEYS_ROUTE = "/h3c/story/keys"
 STORY_SETTINGS_ROUTE = "/h3c/story/settings"
 TEMPLATES_ROUTE = "/h3c/story/templates"
+FIELD_ASSIST_ROUTE = "/h3c/prompt/field-assist"
 
 
 async def prompt_field_view(request):
@@ -506,6 +508,21 @@ async def story_bridge_draft(request):
         )
         return web.json_response(result)
     except (ValueError, TypeError, KeyError, OSError, llm.ChatError, av.error.FFmpegError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_field_assist(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "The field assist request is not a JSON object."}, status=400)
+    try:
+        result = await field_assist.assist_field(body, comfy=story_writer.WRITER_JOBS.comfy)
+        return web.json_response(result)
+    except field_assist.FieldAssistBusyError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=409)
+    except field_assist.FieldAssistError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=500)
+    except (ValueError, TypeError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
@@ -1019,6 +1036,7 @@ def register():
     routes.post(STORY_SETTINGS_ROUTE)(story_settings_save)
     routes.get(TEMPLATES_ROUTE)(story_templates_view)
     routes.post('/h3c/prompts/fields')(prompt_field_view)
+    routes.post(FIELD_ASSIST_ROUTE)(prompt_field_assist)
     routes.get("/h3c/projects")(projects_list)
     routes.get("/h3c/projects/by-sequence/{sequence}")(project_by_sequence)
     routes.post("/h3c/projects/import")(project_import)

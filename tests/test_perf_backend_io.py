@@ -427,7 +427,13 @@ class RoutesSingleFlightAndCancelTest(unittest.IsolatedAsyncioTestCase):
                     t1 = asyncio.create_task(client.post(routes.STATUS_ROUTE, json=body))
                     await asyncio.to_thread(started.wait, 5)
                     t2 = asyncio.create_task(client.post(routes.STATUS_ROUTE, json=body))
-                    await asyncio.sleep(0.05)
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + 5.0
+                    while loop.time() < deadline:
+                        entries = routes._INFLIGHT_BY_LOOP.get(loop, {})
+                        if any(e.waiters >= 2 for e in entries.values()) or calls >= 2:
+                            break
+                        await asyncio.sleep(0.005)
                     release.set()
                     r1, r2 = await asyncio.gather(t1, t2)
                     d1, d2 = await r1.json(), await r2.json()
