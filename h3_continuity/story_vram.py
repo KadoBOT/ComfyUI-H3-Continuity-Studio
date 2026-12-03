@@ -3,8 +3,11 @@ ComfyUI's models out of VRAM and keeps later prompts waiting, and the server unl
 ends."""
 
 import asyncio
+from dataclasses import dataclass
 import ipaddress
 import json
+import logging
+import math
 import socket
 import threading
 import time
@@ -13,17 +16,116 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from . import llm, story_keys
+from . import llm, story_keys, vram_fit
+
+_log = logging.getLogger(__name__)
 
 TURN_POLL_SECONDS = 0.1
 UNLOAD_SECONDS = 10
+STATUS_SECONDS = 2.0
+LLM_KVCACHE_HEADROOM_BYTES = 2 * 1024 ** 3
+TARGET_APPEAR_GRACE_SECONDS = 3.0
+TARGET_POLL_SECONDS = 0.05
+RELEASE_WAIT_POLL_SECONDS = 0.05
+_RELEASES_TTL_SECONDS = 3600.0
 TURN = "H3C_StoryTurn"
+RELEASE = "H3C_ReleaseLocalAI"
 TURNS = {}
 DROPPED = "ComfyUI's queue dropped Write's turn."
 ENDED = "ComfyUI's queue ended Write's turn, so Write stopped."
 REFUSED = "{host} refused the key, so the model may still be loaded."
 SILENT = "{host} didn't answer, so the model may still be loaded."
 UNKNOWN = "H3 Story can't unload models on {host}; free its VRAM before rendering."
+
+
+@dataclass(frozen=True)
+class ResidentLLM:
+    base_url: str
+    model: str
+    key: str | None
+    host: str
+    marked_at: float
+
+
+@dataclass(frozen=True)
+class ReleaseRequest:
+    target_prompt_id: str
+    gate_prompt_id: str
+    estimate: vram_fit.PromptVramEstimate
+    created_at: float
+
+
+_STATE_LOCK = threading.RLock()
+_RESIDENT: ResidentLLM | None = None
+_ACTIVE_AI_CALLS: int = 0
+_AI_IDLE = threading.Event()
+_AI_IDLE.set()
+_RELEASE_DONE: threading.Event | None = None
+RELEASES: dict[str, ReleaseRequest] = {}
+
+
+def mark_resident(base_url: str, model: str, key: str | None = None) -> ResidentLLM:
+    cleaned = str(base_url or "").strip()
+    resident = ResidentLLM(
+        base_url=cleaned,
+        model=str(model or ""),
+        key=key,
+        host=story_keys.host_of(cleaned).lower(),
+        marked_at=time.monotonic(),
+    )
+    with _STATE_LOCK:
+        global _RESIDENT
+        _RESIDENT = resident
+    return resident
+
+
+def clear_resident(expected: ResidentLLM | None = None) -> None:
+    with _STATE_LOCK:
+        global _RESIDENT
+        if expected is None or _RESIDENT == expected:
+            _RESIDENT = None
+
+
+def get_resident() -> ResidentLLM | None:
+    with _STATE_LOCK:
+        return _RESIDENT
+
+
+def is_releasing() -> bool:
+    with _STATE_LOCK:
+        return _RELEASE_DONE is not None
+
+
+def has_active_local_ai() -> bool:
+    with _STATE_LOCK:
+        return _ACTIVE_AI_CALLS > 0 or bool(TURNS)
+
+
+def try_enter_fast_local_ai(expected_resident: ResidentLLM, comfy_client) -> bool:
+    with _STATE_LOCK:
+        if _RELEASE_DONE is not None or _RESIDENT != expected_resident:
+            return False
+        if comfy_client is not None and comfy_client.busy():
+            return False
+        global _ACTIVE_AI_CALLS
+        _ACTIVE_AI_CALLS += 1
+        _AI_IDLE.clear()
+        return True
+
+
+def enter_active_local_ai() -> None:
+    with _STATE_LOCK:
+        global _ACTIVE_AI_CALLS
+        _ACTIVE_AI_CALLS += 1
+        _AI_IDLE.clear()
+
+
+def exit_active_local_ai() -> None:
+    with _STATE_LOCK:
+        global _ACTIVE_AI_CALLS
+        _ACTIVE_AI_CALLS = max(0, _ACTIVE_AI_CALLS - 1)
+        if _ACTIVE_AI_CALLS == 0:
+            _AI_IDLE.set()
 
 
 def _own_addresses():
@@ -100,6 +202,13 @@ class Comfy:
             raise ValueError(_refusal(valid[1], valid[3]))
         number = -server.number if front else server.number
         server.number += 1
+        enqueue_release_gate_if_needed(
+            server,
+            prompt_id,
+            prompt,
+            outputs_to_execute=valid[2],
+            assigned_number=number,
+        )
         server.prompt_queue.put((number, prompt_id, prompt, {"create_time": int(time.time() * 1000)}, valid[2], {}))
         return prompt_id
 
@@ -324,3 +433,373 @@ async def unload(base_url, model, key=None, timeout=UNLOAD_SECONDS):
     except (TimeoutError, ValueError, aiohttp.ClientError):
         sentence = SILENT.format(host=host)
     return llm.scrub(sentence, key)
+
+
+def _ollama_names_match(requested: str, running: str) -> bool:
+    def _norm(name: str) -> str:
+        s = str(name or "").strip().lower()
+        return s if ":" in s else f"{s}:latest"
+
+    return bool(requested and running) and _norm(requested) == _norm(running)
+
+
+async def is_server_loaded(resident: ResidentLLM, timeout: float = STATUS_SECONDS) -> bool | None:
+    """Probe Unsloth Studio, Strata, LM Studio, or Ollama (/api/ps) for whether `resident` is loaded."""
+    host = story_keys.host_of(resident.base_url)
+    scheme = urlsplit(resident.base_url.strip()).scheme.lower()
+    if not scheme or not host:
+        return None
+    root = f"{scheme}://{host}"
+    headers = {"Authorization": f"Bearer {resident.key}"} if resident.key else {}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout), headers=headers) as session:
+            status, data, _ = await _call(session, "GET", root + "/api/health")
+            if status in (401, 403):
+                return None
+            if status == 200 and isinstance(data, dict):
+                service = data.get("service")
+                if service == "Unsloth UI Backend":
+                    st, sdata, _ = await _call(session, "GET", root + "/v1/status")
+                    if st != 200 or not isinstance(sdata, dict):
+                        return None
+                    return _unsloth_model(sdata) is not None
+                if service == "strata":
+                    st, sdata, _ = await _call(session, "GET", root + "/v1/status")
+                    if st != 200 or not isinstance(sdata, dict):
+                        return None
+                    loaded = sdata.get("loaded")
+                    return loaded if isinstance(loaded, bool) else None
+
+            status, data, _ = await _call(session, "GET", root + "/api/v1/models")
+            if status in (401, 403):
+                return None
+            if status == 200 and isinstance(data, dict) and isinstance(data.get("models"), list):
+                return bool(_instances(data["models"], resident.model))
+
+            status, data, _ = await _call(session, "GET", root + "/api/version")
+            if status in (401, 403):
+                return None
+            if status == 200 and isinstance(data, dict) and isinstance(data.get("version"), str):
+                st, ps, _ = await _call(session, "GET", root + "/api/ps")
+                if st != 200 or not isinstance(ps, dict) or not isinstance(ps.get("models"), list):
+                    return None
+                for entry in ps["models"]:
+                    if not isinstance(entry, dict):
+                        continue
+                    running_name = entry.get("name") or entry.get("model") or ""
+                    size_vram = entry.get("size_vram")
+                    vram_bytes = 1 if size_vram is None else size_vram
+                    if _ollama_names_match(resident.model, running_name) and vram_bytes > 0:
+                        return True
+                return False
+    except (TimeoutError, ValueError, aiohttp.ClientError, OSError):
+        return None
+    return None
+
+
+def enqueue_release_gate_if_needed(
+    server,
+    target_prompt_id: str,
+    prompt: dict,
+    *,
+    outputs_to_execute=None,
+    gate_number: float | None = None,
+    assigned_number: int | float | None = None,
+) -> str | None:
+    """Synchronously enqueue an H3C_ReleaseLocalAI gate ahead of a GPU prompt when a local LLM is resident/active."""
+    if get_resident() is None and not has_active_local_ai():
+        return None
+    if not isinstance(prompt, dict) or not prompt:
+        return None
+    try:
+        import nodes
+
+        if RELEASE not in (getattr(nodes, "NODE_CLASS_MAPPINGS", None) or {}):
+            return None
+    except Exception:
+        return None
+
+    estimate = vram_fit.estimate_prompt_vram(prompt, partial_execution_targets=outputs_to_execute)
+    if not estimate.needs_gpu:
+        return None
+
+    running, waiting = server.prompt_queue.get_current_queue_volatile()
+    if not running and not waiting and not has_active_local_ai():
+        should_unload, _ = vram_fit.should_unload_local_llm(prompt, estimate=estimate)
+        if not should_unload:
+            return None
+
+    if gate_number is None:
+        base_number = assigned_number if assigned_number is not None else server.number
+        gate_number = float(base_number) - 0.5
+
+    now = time.monotonic()
+    release_id = str(uuid.uuid4())
+    gate_prompt_id = str(uuid.uuid4())
+    with _STATE_LOCK:
+        stale = [rid for rid, req in RELEASES.items() if now - req.created_at > _RELEASES_TTL_SECONDS]
+        for rid in stale:
+            RELEASES.pop(rid, None)
+        RELEASES[release_id] = ReleaseRequest(
+            target_prompt_id=target_prompt_id,
+            gate_prompt_id=gate_prompt_id,
+            estimate=estimate,
+            created_at=now,
+        )
+
+    gate_prompt = {"h3c_release": {"class_type": RELEASE, "inputs": {"release_id": release_id}}}
+    server.prompt_queue.put((
+        gate_number,
+        gate_prompt_id,
+        gate_prompt,
+        {"create_time": int(time.time() * 1000)},
+        ["h3c_release"],
+        {},
+    ))
+    return gate_prompt_id
+
+
+def on_prompt_handler(json_data: dict) -> dict:
+    """ComfyUI PromptServer on_prompt hook scheduling H3C_ReleaseLocalAI ahead of GPU prompts."""
+    if not isinstance(json_data, dict):
+        return json_data
+    if get_resident() is None and not has_active_local_ai():
+        return json_data
+    try:
+        from .timeline_api import native_queue
+
+        if native_queue._internal_validation.get():
+            return json_data
+    except Exception:
+        pass
+
+    prompt = json_data.get("prompt")
+    if not isinstance(prompt, dict) or not prompt:
+        return json_data
+
+    client_prompt_id = json_data.get("prompt_id")
+    if client_prompt_id is None:
+        target_prompt_id = str(uuid.uuid4())
+        minted = True
+    else:
+        if not isinstance(client_prompt_id, str):
+            return json_data
+        try:
+            if str(uuid.UUID(client_prompt_id)) != client_prompt_id:
+                return json_data
+        except ValueError:
+            return json_data
+        target_prompt_id = client_prompt_id
+        minted = False
+
+    try:
+        from server import PromptServer
+
+        server = PromptServer.instance
+    except Exception:
+        return json_data
+    if server is None:
+        return json_data
+
+    if "number" in json_data:
+        raw_number = json_data["number"]
+        if isinstance(raw_number, bool):
+            return json_data
+        try:
+            gate_number = float(raw_number) - 1e-4
+        except (TypeError, ValueError):
+            return json_data
+        if not math.isfinite(gate_number):
+            return json_data
+    elif bool(json_data.get("front")):
+        gate_number = -float(server.number) - 0.5
+    else:
+        gate_number = float(server.number) - 0.5
+
+    gate_id = enqueue_release_gate_if_needed(
+        server,
+        target_prompt_id,
+        prompt,
+        outputs_to_execute=json_data.get("partial_execution_targets"),
+        gate_number=gate_number,
+    )
+    if minted and gate_id is not None:
+        json_data["prompt_id"] = target_prompt_id
+    return json_data
+
+
+def register_prompt_hook(server) -> bool:
+    """Idempotently register `on_prompt_handler` on `server`."""
+    if server is None or not hasattr(server, "add_on_prompt_handler"):
+        return False
+    if getattr(server, "_h3c_local_vram_hook", False):
+        return False
+    server.add_on_prompt_handler(on_prompt_handler)
+    server._h3c_local_vram_hook = True
+    return True
+
+
+def _schedule_history_cleanup(gate_prompt_id: str) -> None:
+    try:
+        from server import PromptServer
+
+        server = PromptServer.instance
+        if server is None:
+            return
+        loop = getattr(server, "loop", None)
+        queue = getattr(server, "prompt_queue", None)
+        if loop is None or queue is None:
+            return
+        loop.call_soon_threadsafe(loop.call_later, 1.0, queue.delete_history_item, gate_prompt_id)
+    except Exception:
+        pass
+
+
+def _throw_if_interrupted() -> None:
+    from comfy import model_management
+
+    model_management.throw_exception_if_processing_interrupted()
+
+
+def _interrupt_exception_type():
+    try:
+        from comfy import model_management
+
+        return model_management.InterruptProcessingException
+    except Exception:
+        return ()
+
+
+async def _perform_release(reason: str, *, interruptible: bool) -> bool:
+    """Serialize local LLM unloads across prompt_worker and aiohttp without duplicate HTTP calls."""
+    global _RELEASE_DONE
+    interrupt_exc = _interrupt_exception_type()
+
+    while True:
+        with _STATE_LOCK:
+            if _RELEASE_DONE is None:
+                if _RESIDENT is None:
+                    return False
+                done = threading.Event()
+                _RELEASE_DONE = done
+                break
+            in_flight = _RELEASE_DONE
+
+        while not in_flight.is_set():
+            if interruptible:
+                _throw_if_interrupted()
+            await asyncio.sleep(RELEASE_WAIT_POLL_SECONDS)
+
+    try:
+        while not _AI_IDLE.is_set():
+            if interruptible:
+                _throw_if_interrupted()
+            await asyncio.sleep(TURN_POLL_SECONDS)
+
+        resident = get_resident()
+        if resident is None:
+            return False
+
+        try:
+            loaded = await is_server_loaded(resident)
+            if loaded is False:
+                clear_resident(resident)
+                _log.info("[H3C VRAM] Local AI (%s) already unloaded; skipping.", resident.model)
+                return False
+
+            if interruptible:
+                _throw_if_interrupted()
+
+            sentence = await unload(resident.base_url, resident.model, resident.key)
+            clear_resident(resident)
+            _log.info("[H3C VRAM] %s (%s)", llm.scrub(str(sentence or ""), resident.key), reason)
+            return True
+        except interrupt_exc:
+            raise
+        except Exception as exc:
+            clear_resident(resident)
+            _log.warning(
+                "[H3C VRAM] Failed to unload local AI (%s on %s): %s",
+                resident.model,
+                resident.host,
+                llm.scrub(str(exc), resident.key),
+            )
+            return False
+    finally:
+        with _STATE_LOCK:
+            if _RELEASE_DONE is done:
+                _RELEASE_DONE = None
+            done.set()
+
+
+async def release_for_gate(release_id: str) -> None:
+    """Execute on ComfyUI's prompt_worker immediately before a target GPU prompt."""
+    with _STATE_LOCK:
+        req = RELEASES.pop(release_id, None)
+    if req is None:
+        return
+
+    try:
+        from server import PromptServer
+
+        queue = PromptServer.instance.prompt_queue
+        deadline = req.created_at + TARGET_APPEAR_GRACE_SECONDS
+        while True:
+            running, waiting = queue.get_current_queue_volatile()
+            if any(item[1] == req.target_prompt_id for item in running) or any(
+                item[1] == req.target_prompt_id for item in waiting
+            ):
+                break
+            if queue.get_history(prompt_id=req.target_prompt_id):
+                return
+            if time.monotonic() >= deadline:
+                _log.debug("[H3C VRAM] Skipping release gate %s; target %s not queued.", release_id, req.target_prompt_id)
+                return
+            _throw_if_interrupted()
+            await asyncio.sleep(TARGET_POLL_SECONDS)
+
+        while not _AI_IDLE.is_set():
+            _throw_if_interrupted()
+            await asyncio.sleep(TURN_POLL_SECONDS)
+
+        if get_resident() is None:
+            return
+
+        should_unload, reason = vram_fit.should_unload_local_llm(None, estimate=req.estimate)
+        if not should_unload:
+            _log.info("[H3C VRAM] Keeping local AI loaded before %s: %s", req.target_prompt_id, reason)
+            return
+
+        await _perform_release(reason=reason, interruptible=True)
+    finally:
+        _schedule_history_cleanup(req.gate_prompt_id)
+
+
+async def release_if_needed(
+    prompt_dict=None,
+    *,
+    partial_execution_targets=None,
+    force: bool = False,
+    reason: str | None = None,
+    comfy=None,
+) -> bool:
+    """Release a resident local LLM from aiohttp (model switch or off-queue VL fallback)."""
+    if get_resident() is None and not is_releasing():
+        return False
+    if not force:
+        comfy_busy = False
+        try:
+            comfy_busy = bool((comfy or Comfy()).busy())
+        except Exception:
+            comfy_busy = False
+        if comfy_busy:
+            should_unload = True
+            fit_reason = "unload (ComfyUI busy)"
+        else:
+            should_unload, fit_reason = vram_fit.should_unload_local_llm(
+                prompt_dict, partial_execution_targets=partial_execution_targets
+            )
+        if not should_unload:
+            return False
+        reason = reason or fit_reason
+    return await _perform_release(reason=reason or "forced release", interruptible=False)

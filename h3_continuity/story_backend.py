@@ -15,7 +15,7 @@ from typing import Literal
 import folder_paths
 from PIL import Image
 
-from . import chunk_media_nodes, llm, media, project_store, store, story_inputs, story_keys, story_vram, studio_db, studio_pictures, timing
+from . import chunk_media_nodes, llm, media, project_store, store, story_inputs, story_keys, story_vram, studio_db, studio_pictures, timing, vram_fit
 
 AI_SETTINGS_FILE = "_ai_settings.json"
 AI_SETTINGS_KEY = "ai_settings"
@@ -1020,15 +1020,50 @@ async def _generate_via_http(
     stream = True
 
     already_has_turn = job is not None and getattr(job, "turn", None) is not None
-    local_gpu = not already_has_turn and await asyncio.to_thread(story_vram.on_this_pc, base_url)
-    comfy_client = comfy or (story_vram.Comfy() if local_gpu else None)
-    turn_id = (getattr(job, "id", None) or f"h3c_ai_{secrets.token_urlsafe(8)}") if local_gpu else None
-    report = (getattr(job, "report", None) or (lambda _msg: None)) if local_gpu else None
+    is_local = await asyncio.to_thread(story_vram.on_this_pc, base_url)
+    comfy_client = None
+    turn_id = None
+    needs_turn = False
+    entered_active = False
+
+    if is_local:
+        comfy_client = comfy or story_vram.Comfy()
+        turn_id = getattr(job, "id", None) or f"h3c_ai_{secrets.token_urlsafe(8)}"
+        report = getattr(job, "report", None) or (lambda _msg: None)
+        host = story_keys.host_of(base_url).lower()
+        resident = story_vram.get_resident()
+        same_resident = resident is not None and resident.host == host and resident.model == model
+
+        if resident is not None and not same_resident:
+            await story_vram.release_if_needed(force=True, reason="switching local AI model", comfy=comfy_client)
+            resident = None
+
+        needs_turn = not already_has_turn
+        if needs_turn and same_resident and not comfy_client.busy() and not story_vram.is_releasing():
+            loaded = await story_vram.is_server_loaded(resident)
+            if loaded is False:
+                story_vram.clear_resident(resident)
+                same_resident = False
+            elif not comfy_client.busy():
+                driver_free = vram_fit.raw_free_vram()
+                comfy_loaded = vram_fit.comfy_has_loaded_models()
+                driver_ok = (
+                    (driver_free >= story_vram.LLM_KVCACHE_HEADROOM_BYTES)
+                    if driver_free is not None
+                    else (not comfy_loaded)
+                )
+                server_ok = (loaded is True) or (loaded is None and not comfy_loaded)
+                if driver_ok and server_ok and story_vram.try_enter_fast_local_ai(resident, comfy_client):
+                    needs_turn = False
+                    entered_active = True
+
+        if needs_turn:
+            await story_vram.take_turn(comfy_client, turn_id, report)
+
+        if not entered_active:
+            story_vram.enter_active_local_ai()
+
     reached = False
-
-    if local_gpu:
-        await story_vram.take_turn(comfy_client, turn_id, report)
-
     try:
         while True:
             prev_reached = reached
@@ -1063,11 +1098,11 @@ async def _generate_via_http(
                 if not changed:
                     raise
     finally:
-        if local_gpu:
-            try:
-                if reached:
-                    await story_vram.unload(base_url, model, key)
-            finally:
+        if is_local:
+            if reached:
+                story_vram.mark_resident(base_url, model, key)
+            story_vram.exit_active_local_ai()
+            if needs_turn:
                 story_vram.end_turn(comfy_client, turn_id)
 
 
