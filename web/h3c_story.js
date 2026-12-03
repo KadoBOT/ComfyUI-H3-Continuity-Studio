@@ -12,15 +12,15 @@ import { api } from '../../scripts/api.js';
 import { mountSavedState, AUTOSAVE_SETTING, autosaveEnabled, userBusy } from './h3c_saved_state.mjs?v=633682c759bb';
 import { migrateStoryDescriptionInputs, migrateSerializedStoryDescriptionInputs } from './h3c_story_inputs.mjs?v=46d6a455ab9a';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import * as story from './h3c_story_model.mjs?v=04c57f5f0ea0';
+import * as story from './h3c_story_model.mjs?v=db04101d696d';
 import { StoryPanel } from './h3c_story_panel.mjs?v=790aad382bc2';
-import { StoryLibrary, isWiringConflict, saveBeforeNewProject, savedStoryContent, recoverSavedStoryContent, independentStoryContent } from './h3c_story_library.mjs?v=cff0b7affb9b';
-import { exportStory, importStory, downloadStory } from './h3c_story_archive.mjs?v=b07a438d2dc4';
-import { parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=8958ae1cee83';
+import { StoryLibrary, isWiringConflict, saveBeforeNewProject, savedStoryContent, recoverSavedStoryContent, independentStoryContent } from './h3c_story_library.mjs?v=6b1e4d1feed4';
+import { exportStory, importStory, downloadStory } from './h3c_story_archive.mjs?v=c1d537c81ebe';
+import { parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=e97147f82a79';
 
-import {exportGeneration,importGeneration,downloadGeneration,generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=10027965cb97';
-import {captureRecipe,hasVideoOutput as compiledVideoOutput} from './h3c_stills.mjs?v=327f6e832a48';
-import {parseJSON,stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
+import {exportGeneration,importGeneration,downloadGeneration,generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=28ab6d5a78ff';
+import {captureRecipe,hasVideoOutput as compiledVideoOutput} from './h3c_stills.mjs?v=c85443cb4c62';
+import {cloneJSON,parseJSON,stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 
 const NODE_TYPE = 'H3C_Story';
 const WRITE_URL = '/h3c/story/write';
@@ -167,7 +167,7 @@ export class StoryHost {
       deleted: async id => {
         if(id===this.libraryId){this.libraryDeleted=this.graphId();this.panel.say('Story permanently deleted. Start a new project before writing again.');}
       },
-      revision: () => structuredClone(this.node.graph.serialize()),
+      revision: () => cloneJSON(this.node.graph.serialize()),
     });
     // Saving serializes the workflow twice and sends all of it, so it waits for a pause in typing.
     this.libraryTimer=setInterval(()=>{if(!userBusy())this.saveLibrary().catch(error=>this.panel.say(error.message,true));},5000);
@@ -310,7 +310,7 @@ export class StoryHost {
       await this.saved.flush();
       if(this.gone||this.libraryDeleted===this.graphId())return;
       const graph=this.node.graph;graph.extra??={};graph.extra.h3c_story_id??=this.graphId();
-      const workflow=structuredClone(graph.serialize());
+      const workflow=cloneJSON(graph.serialize());
       const signature=JSON.stringify(workflow);if(signature===this.librarySignature)return;
       const linked=this.timelines();if(linked.length!==1)throw Error('Connect this Story to one Timeline to save it in the library.');
       const captured=await app.graphToPrompt?.();
@@ -380,7 +380,7 @@ export class StoryHost {
     if(this.library.pending)return;
     if(!name.trim()||name.trim().length>120)throw Error('Give the checkpoint a name of 1–120 characters.');
     this.library.check();
-    const graph=this.node.graph,workflow=structuredClone(graph.serialize());
+    const graph=this.node.graph,workflow=cloneJSON(graph.serialize());
     workflow.extra??={};workflow.extra.h3c_story_id=this.graphId();
     const {node}=this.generationDestination(),sequence=generationControl(node,'name').value.value;
     this.library.pending=true;
@@ -405,7 +405,7 @@ export class StoryHost {
 
   async loadLibrary(value) {
     if(value.restored_checkpoint) {
-      if(await app.loadGraphData(structuredClone(value.workflow),true,true,null)===false)
+      if(await app.loadGraphData(cloneJSON(value.workflow),true,true,null)===false)
         throw Error('ComfyUI could not load the checkpoint. Its saved copy is still available.');
       const loaded=(app.rootGraph??app.graph)?._nodes?.find(node=>node.type===NODE_TYPE&&String(node.id)===String(value.story))?.h3cStory;
       loaded?.openStudio();
@@ -451,7 +451,7 @@ export class StoryHost {
   }
 
   generationRevision() {
-    const graph=structuredClone(this.node.graph.serialize());
+    const graph=cloneJSON(this.node.graph.serialize());
     for(const node of graph.nodes??[])if(node.properties)delete node.properties.h3c_generation_import;
     return stringifyJSON(graph);
   }
@@ -469,7 +469,7 @@ export class StoryHost {
 
   setGenerationPending(value) {
     this.node.properties??={};
-    if(value)this.node.properties.h3c_generation_import=structuredClone(value);else delete this.node.properties.h3c_generation_import;
+    if(value)this.node.properties.h3c_generation_import=cloneJSON(value);else delete this.node.properties.h3c_generation_import;
   }
 
   async requestGeneration(path,body) {
@@ -506,13 +506,13 @@ export class StoryHost {
     this.panel.showLibraryConflict?.(false);
     node.properties??={};
     if(result.project?.mode==='attached') {
-      node.properties.h3c_project=structuredClone(result.project);
+      node.properties.h3c_project=cloneJSON(result.project);
       delete node.properties.h3c_fork_sequence;
     } else {
       node.properties.h3c_fork_sequence=result.sequence;
       delete node.properties.h3c_project;
     }
-    if(result.asset_bindings!==undefined)node.properties.h3c_asset_bindings=structuredClone(result.asset_bindings);
+    if(result.asset_bindings!==undefined)node.properties.h3c_asset_bindings=cloneJSON(result.asset_bindings);
     else delete node.properties.h3c_asset_bindings;
     for(const {control,value}of writes)setGenerationControl(control,value);
     host.configureProject({preserveLocal:result.project?.mode==='attached'});host.editor.load();host.changed();this.showState();this.saved.changed();
@@ -812,7 +812,7 @@ export class StoryHost {
         story: inRoot ? String(this.node.id) : `subgraph:${this.node.id}`,
         client: this.clientId(),
         graph: this.graphId(),
-        ...(inRoot ? {workflow:{...structuredClone(this.node.graph.serialize()),extra:{...this.node.graph.extra,h3c_story_id:this.graphId()}},revision:this.saved.revision,library_revision:this.libraryRevision} : {}),
+        ...(inRoot ? {workflow:{...cloneJSON(this.node.graph.serialize()),extra:{...(this.node.graph.extra ? cloneJSON(this.node.graph.extra) : {}),h3c_story_id:this.graphId()}},revision:this.saved.revision,library_revision:this.libraryRevision} : {}),
         ...(box ? { box } : {}),
         ...(rewriteAll ? {rewrite_all: true} : {}),
         ...(edit ? {edit} : {}),

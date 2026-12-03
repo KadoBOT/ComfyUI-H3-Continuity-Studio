@@ -1,5 +1,5 @@
-import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=8958ae1cee83';
-import {stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
+import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=e97147f82a79';
+import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {referenceChip} from './h3c_reference_pictures.mjs?v=8198307be3fa';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
 

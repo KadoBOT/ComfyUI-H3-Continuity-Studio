@@ -1,30 +1,30 @@
-import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=e979b3a1ad94';
-import {generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=10027965cb97';
+import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=419bfcd1b3d9';
+import {generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=28ab6d5a78ff';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=96adbc29f06d';
-import { saveBeforeNewProject } from './h3c_story_library.mjs?v=cff0b7affb9b';
+import { saveBeforeNewProject } from './h3c_story_library.mjs?v=6b1e4d1feed4';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=4091338d7b30';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=06f9aa8b406b';
 import { api } from '../../scripts/api.js';
 import { mountSavedState, autosaveEnabled, AUTOSAVE_IDLE_MS, AUTOSAVE_OFF, userBusy, releaseUser } from './h3c_saved_state.mjs?v=633682c759bb';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=412120888571';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a0ef2abb760b';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=f2f10799360f';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=8958ae1cee83';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=81db73a034ba';
-import { pictureRefs } from './h3c_pictures.mjs?v=b335d1e5bad8';
-import { voiceRefs } from './h3c_voices.mjs?v=cddecdfb1bfd';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=327f6e832a48';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=154aa42b5fe6';
+import { studio } from './h3c_studio.mjs?v=d0976b7e75bf';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=1aa79d65a643';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=5d00f74a54ed';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=e97147f82a79';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=7a6818f275f5';
+import { pictureRefs } from './h3c_pictures.mjs?v=bdfd07ef8d4b';
+import { voiceRefs } from './h3c_voices.mjs?v=1ae635b02b3e';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=c85443cb4c62';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=fe95a89625d0';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=9ea1bfd9b6b5';
-import { TakesClient } from './h3c_takes.mjs?v=21f756736caf';
-import {ProjectSession, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=fab30a1a3180';
+import { TakesClient } from './h3c_takes.mjs?v=858486f94e42';
+import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=293fe5af834b';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=943010b9fd43';
 import {startGeneration,useGeneration} from './h3c_generations.mjs?v=2ed8014b9ec0';
 
@@ -1276,7 +1276,7 @@ export class TimelineHost {
         for (const name of SETTINGS) if (findWidget(node, name) && value.settings?.[name] != null)
           findWidget(node, name).value = value.settings[name];
         if (value.sequence) findWidget(node, 'name').value = value.sequence;
-        node.properties.h3c_asset_bindings = structuredClone(value.assets ?? []);
+        node.properties.h3c_asset_bindings = cloneJSON(value.assets ?? []);
         this.editor.load(); node.setDirtyCanvas?.(true, true);
       },
       status: (message, conflict = false) => {setText(label, message); choices.hidden = !conflict;},
@@ -1360,7 +1360,7 @@ export class TimelineHost {
       binding.kind==='guide' ? binding.target ?? (binding.shot===1?{kind:'first'}:{kind:'shot',shot:binding.shot}) : null,
       binding.request_id,binding.prompt_id,binding.batch_index]);
     const desired = [...new Map(targets(line).map(item=>[identity(item.binding),item])).values()], prior = targets(old);
-    let bindings = structuredClone(body.assets ?? []);
+    let bindings = cloneJSON(body.assets ?? []);
     for (const target of desired) {
       const was = prior.find(item => identity(item.binding) === identity(target.binding));
       const registered = bindings.some(asset => asset.bindings.some(binding => identity(binding) === identity(target.binding)));

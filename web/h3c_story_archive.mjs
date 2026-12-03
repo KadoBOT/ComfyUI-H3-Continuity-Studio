@@ -1,4 +1,5 @@
 // Keep the native workflow intact: external references and caption subgraphs belong to the snapshot too.
+import {cloneJSON} from './h3c_project.mjs?v=e208a8947e2d';
 const FORMAT = 'h3-story';
 
 function validate(archive) {
@@ -24,14 +25,14 @@ export function exportStory(graph, title = '') {
   }
   // Do not parse/reserialize the Timeline: that would discard future fields or normalize box timing.
   const archive = { format: FORMAT, version: 1, exported_at: new Date().toISOString(), title,
-    workflow: structuredClone(graph.serialize()), views };
+    workflow: cloneJSON(graph.serialize()), views };
   validate(archive);
   return archive;
 }
 
 export async function importStory(app, archive) {
   validate(archive); // Reject malformed files before touching the open workflow.
-  const workflow = structuredClone(archive.workflow);
+  const workflow = cloneJSON(archive.workflow);
   // Every import is an independent snapshot. Reusing the old id would restore later server autosaves/jobs.
   workflow.id = crypto.randomUUID();
   workflow.extra??={};workflow.extra.h3c_story_id=workflow.id;
