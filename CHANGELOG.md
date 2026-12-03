@@ -2,6 +2,15 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.0-rc.3] - 2026-12-03
+
+> Pre-release candidate built from `feat/timeline-video-editing` (synced with `main` / `v1.7.1`; stacked on #112 / #113, not yet merged to `main`).
+
+### Fixed
+
+- **Synced `v1.7.1` 64-bit `BigInt` serialization fix and stripped execution-only still provenance (#116).** Brings `v1.7.1` `stringifyJSON` fixes across `h3c_image_jobs.mjs`, `h3c_timeline.js`, `h3c_takes.mjs`, and `h3c_reference_replacements.mjs`, plus `image_recipe.prepare` stripping of `body`/`pin` from `provenance['references']`, into the `2.0.0` release candidate.
+- **Hardened RC persistence and sync clients for 64-bit `BigInt` values.** Switched `ProjectStoreClient` (`h3c_project_store.mjs`), `StoryClient` (`h3c_story_client.mjs`), `canonicalJson`/`bindProjectState` (`h3c_project_switch.mjs`), Studio JSON export (`h3c_studio.mjs`), and RC `h3c_timeline.js` flatten/status-key paths to `stringifyJSON`/`parseJSON` so 64-bit seeds and nanosecond file stamps never crash project saves, reloads, exports, or external sync diffs.
+
 ## [2.0.0-rc.2] - 2026-12-03
 
 > Pre-release candidate built from `feat/timeline-video-editing` (synced with `main` / `v1.7.0`; stacked on #112 / #113, not yet merged to `main`).
