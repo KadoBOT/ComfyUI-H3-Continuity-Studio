@@ -1,6 +1,6 @@
 """Partial video for `video_slices`: the boxes rendered so far at the Timeline's full length, with the split video's own
 frames and sound in place of the others. The source reaches H3 Timeline only as a frame batch while the graph runs, so
-the node saves it into the sequence folder at render size, and the status builds the partial video from it."""
+the node saves it into the sequence folder at render size, and explicit video builds produce the partial video from it."""
 
 import copy
 import hashlib
@@ -13,7 +13,7 @@ from safetensors.torch import save_file
 
 from . import audio_tracks, media, store, timing
 from . import timeline as rules
-from .nodes import SEQUENCE_LOCK, _notify, _prune_video_files, sequence_lock
+from .nodes import _notify, _prune_video_files, sequence_lock
 
 SOURCE_CRF = 18
 NO_FRAMES = "Partial video skipped: a rendered clip's video or audio file is missing."
@@ -33,7 +33,7 @@ def keep_source(folder, name, slot, images, audios, width, height, digest):
     heard = sound in audios
     fingerprint = hashlib.sha1(json.dumps([slot, digest(slot), digest(sound) if heard else None, width, height])
                                .encode("utf-8")).hexdigest()
-    with SEQUENCE_LOCK:
+    with sequence_lock(folder):
         record = store.load_manifest(folder).get("source") or {}
     if record.get("fingerprint") == fingerprint and os.path.isfile(os.path.join(folder, record.get("file", ""))):
         return False
@@ -47,7 +47,7 @@ def keep_source(folder, name, slot, images, audios, width, height, digest):
         waveform = audios[sound]["waveform"][0, :2].float().cpu().contiguous()
         save_file({"waveform": waveform}, os.path.join(folder, audio_file),
                   metadata={"sample_rate": str(int(audios[sound]["sample_rate"]))})
-    with SEQUENCE_LOCK:
+    with sequence_lock(folder):
         manifest = store.load_manifest(folder)
         manifest["source"] = {"file": os.path.basename(written), "audio": audio_file if heard else None, "slot": slot,
                               "frames": int(frames.shape[0]), "width": width, "height": height,
@@ -77,7 +77,7 @@ def parts(parsed, manifest, done):
     by_index = {entry["index"]: entry for entry in manifest["segments"]}
     found, position = [], 0
     for index in range(len(parsed.boxes)):
-        count = rules.played_frames(parsed, index)
+        count = rules.visible_frames(parsed, index)
         entry = by_index.get(index + 1)
         if index in done and entry is not None and entry.get("video"):
             found.append((entry, 0, store.played_frames(entry)))
@@ -154,25 +154,40 @@ def wait(folder, timeout=None):
         thread.join(timeout)
 
 
+def _build_audio(folder, parsed, source, found, soundtrack):
+    if soundtrack:
+        return audio_tracks.soundtrack_audio(
+            soundtrack,
+            [dict(frames=count, coverage=[dict(box=parsed.boxes[index].id, first=0, frames=count)])
+             for index, (_, _, count) in enumerate(found)],
+        )
+    heard, pieces = _source_audio(folder, source), []
+    idx = 0
+    while idx < len(found):
+        entry, first, count = found[idx]
+        if entry is not None:
+            sr = entry.get("audio_sample_rate")
+            wave = store.load_waveform(folder, entry) if sr else None
+            pieces.append((entry, first, count, store.played_frames(entry), wave, sr, False))
+            idx += 1
+            continue
+        run_start, run_count = first, count
+        idx += 1
+        while idx < len(found) and found[idx][0] is None and found[idx][1] == run_start + run_count:
+            run_count += found[idx][2]
+            idx += 1
+        if heard is not None:
+            waveform, rate = heard
+            wave = waveform[:, timing.sample_at_frame(run_start, rate):timing.sample_at_frame(run_start + run_count, rate)]
+            pieces.append((None, 0, run_count, None, wave, rate, True))
+        else:
+            pieces.append((None, 0, run_count, None, None, None, True))
+    return media.assemble_entry_audio(pieces)
+
+
 def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerprint, soundtrack, crf,
                     *, blend_seams=True, preset="medium", temporary=None):
-    if soundtrack:
-        audio = audio_tracks.soundtrack_audio(soundtrack, [dict(frames=count, coverage=[dict(box=parsed.boxes[index].id, first=0, frames=count)])
-                                                          for index, (_, _, count) in enumerate(found)])
-    else:
-        heard, pieces = _source_audio(folder, source), []
-        for entry, first, count in found:
-            if entry is not None:
-                sr = entry.get("audio_sample_rate")
-                wave = store.load_waveform(folder, entry) if sr else None
-                pieces.append((entry, first, count, store.played_frames(entry), wave, sr, False))
-            elif heard is not None:
-                waveform, rate = heard
-                wave = waveform[:, timing.sample_at_frame(first, rate):timing.sample_at_frame(first + count, rate)]
-                pieces.append((None, 0, count, None, wave, rate, True))
-            else:
-                pieces.append((None, 0, count, None, None, None, True))
-        audio = media.assemble_entry_audio(pieces)
+    audio = _build_audio(folder, parsed, source, found, soundtrack)
     seams = [None] * len(found)
     if blend_seams:
         for idx in range(1, len(found)):
@@ -190,16 +205,30 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
                 "fps": overlap_meta.get("fps") or (entry.get("video") or {}).get("fps") or timing.FPS,
                 "color_space": overlap_meta.get("color_space") or (entry.get("video") or {}).get("color_space") or "sRGB",
             }
-    windows = [(os.path.join(folder, entry["video"]["file"] if entry else source["file"]),
-                *media.window_at_fps(first, count, entry["video"].get("fps") if entry else None))
-               for entry, first, count in found]
+    source_path = os.path.join(folder, source["file"])
+    windows, merged_seams = [], []
+    for (entry, first, count), seam in zip(found, seams):
+        if entry is None:
+            start, frames = media.window_at_fps(first, count, None)
+            if (windows and seam is None and windows[-1][0] == source_path
+                    and windows[-1][2] is not None and frames is not None
+                    and windows[-1][1] + windows[-1][2] == start):
+                prev_path, prev_start, prev_frames = windows[-1]
+                windows[-1] = (prev_path, prev_start, prev_frames + frames)
+                continue
+            windows.append((source_path, start, frames))
+            merged_seams.append(seam)
+        else:
+            windows.append((os.path.join(folder, entry["video"]["file"]),
+                            *media.window_at_fps(first, count, entry["video"].get("fps"))))
+            merged_seams.append(seam)
     kwargs = {}
     if temporary is not None:
         kwargs["temporary"] = temporary
     if preset != "medium":
         kwargs["preset"] = preset
-    if blend_seams and any(item is not None for item in seams):
-        kwargs["seams"] = seams
+    if blend_seams and any(item is not None for item in merged_seams):
+        kwargs["seams"] = merged_seams
     written, note = media.build_full_video(os.path.join(folder, f"{name}_partial.mp4"), windows, audio, crf, **kwargs)
     if written is None:
         return None, f"Partial video skipped: {note.removeprefix('Full video skipped: ')}"
@@ -228,7 +257,7 @@ def build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=
     return record, ""
 
 
-def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=False, preset="veryfast"):
+def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=False, preset="veryfast", restack=None):
     """Non-blocking background partial-video build. Returns `(record_or_None, building, note)`."""
     found, source, rendered_count, fingerprint, note = _prepare(folder, parsed, manifest, done, soundtrack,
                                                                 blend_seams=blend_seams)
@@ -264,7 +293,8 @@ def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_
                     discard = False
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
-                        _, _, _, current_fp, _ = _prepare(folder, parsed, latest, snap_done, snap_soundtrack,
+                        check_manifest = restack(folder, latest, crf, make=False) if callable(restack) else latest
+                        _, _, _, current_fp, _ = _prepare(folder, parsed, check_manifest, snap_done, snap_soundtrack,
                                                           blend_seams=blend_seams)
                         if current_fp == fingerprint:
                             latest["partial_video"] = built

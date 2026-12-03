@@ -17,7 +17,7 @@ from tests.continuity_support import enable_comfy_cpu
 
 enable_comfy_cpu()
 
-from h3_continuity import image_descriptions, media, still_continuity, story_job, story_vram, timeline as rules  # noqa: E402
+from h3_continuity import image_descriptions, media, still_continuity, story_vram, story_writer, timeline as rules  # noqa: E402
 
 from .helpers import box, document, parse  # noqa: E402
 
@@ -608,6 +608,22 @@ class PromptClauseAndApiSummaryTest(unittest.TestCase):
 
 
 class VisionContinuityTest(unittest.TestCase):
+    def setUp(self):
+        self._reset_vram()
+
+    def tearDown(self):
+        self._reset_vram()
+
+    @staticmethod
+    def _reset_vram():
+        with story_vram._STATE_LOCK:
+            story_vram._RESIDENT = None
+            story_vram._ACTIVE_AI_CALLS = 0
+            story_vram._AI_IDLE.set()
+            story_vram._RELEASE_DONE = None
+            story_vram.RELEASES.clear()
+        story_vram.TURNS.clear()
+
     def _workflow(self, *, vision_model="", model="", base_url="http://127.0.0.1:1234/v1", pictures=True):
         return {
             "timeline_node": "1",
@@ -688,7 +704,7 @@ class VisionContinuityTest(unittest.TestCase):
             mock.patch.object(story_vram, "unload", side_effect=fake_unload),
             mock.patch.object(story_vram, "on_this_pc", return_value=True),
             mock.patch.object(story_vram, "Comfy", side_effect=ImportError),
-            mock.patch.object(story_job.JOBS, "busy", return_value=None),
+            mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None),
         ):
             target = "35mm; the concert hall is cold steel blue with one white light bar and haze.\n[Shot 1] Inside elevator."
             first = asyncio.run(image_descriptions.describe_continuity(
@@ -709,7 +725,10 @@ class VisionContinuityTest(unittest.TestCase):
         self.assertEqual(first["conflicting_phrases"], ["the concert hall is cold steel blue with one white light bar and haze"])
         self.assertEqual(first, second)
         self.assertEqual(calls["complete"], 2)  # full (cached on 2nd) + subject_only
-        self.assertEqual(calls["unload"], 2)
+        self.assertEqual(calls["unload"], 0)
+        self.assertIsNotNone(story_vram.get_resident())
+        self.assertEqual(story_vram.get_resident().model, "qwen-vl")
+        self.assertFalse(story_vram.has_active_local_ai())
         self.assertIn("curly-haired man", third["facts"])
         self.assertEqual(third["conflicting_phrases"], [])
 
@@ -732,7 +751,7 @@ class VisionContinuityTest(unittest.TestCase):
             mock.patch.object(image_descriptions, "local_vision_models", return_value=["qwen3.5_9b_int8_convrot.safetensors"]),
             mock.patch.object(image_descriptions, "_run_local_textgen_vl", side_effect=fake_local_vl),
             mock.patch.object(story_vram, "Comfy", side_effect=ImportError),
-            mock.patch.object(story_job.JOBS, "busy", return_value=None),
+            mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None),
         ):
             target = "35mm; the concert hall is cold steel blue.\n[Shot 1] Inside elevator."
             out1 = asyncio.run(image_descriptions.describe_continuity(
@@ -782,14 +801,17 @@ class VisionContinuityTest(unittest.TestCase):
             mock.patch.object(story_vram, "unload", side_effect=fake_unload),
             mock.patch.object(story_vram, "on_this_pc", return_value=True),
             mock.patch.object(story_vram, "Comfy", side_effect=ImportError),
-            mock.patch.object(story_job.JOBS, "busy", return_value=None),
+            mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None),
         ):
             out = asyncio.run(image_descriptions.describe_continuity(
                 [{"kind": "video_frame", "scope": "full"}], None, wf, state={}, extract_fn=lambda s, f: png
             ))
 
         self.assertEqual(out, {"facts": "", "conflicting_phrases": []})
-        self.assertEqual(unloaded, ["qwen-vl"])
+        self.assertEqual(unloaded, [])
+        self.assertIsNotNone(story_vram.get_resident())
+        self.assertEqual(story_vram.get_resident().model, "qwen-vl")
+        self.assertFalse(story_vram.has_active_local_ai())
 
     def test_run_local_textgen_vl_always_unloads_vram_in_finally(self):
         import comfy.model_management
@@ -818,6 +840,12 @@ class VisionContinuityTest(unittest.TestCase):
             mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGenOK}),
             mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append("unload")),
             mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append("cache")),
+            mock.patch.object(
+                comfy.model_management,
+                "cleanup_ephemeral_models",
+                side_effect=lambda: events.append("ephemeral"),
+                create=True,
+            ),
         ):
             out = image_descriptions._run_local_textgen_vl(
                 "qwen3.5_9b_int8_convrot.safetensors", [png, png], "sys", "user"
@@ -828,6 +856,7 @@ class VisionContinuityTest(unittest.TestCase):
             ("exec", "FAKE_CLIP", 2),
             "unload",
             "cache",
+            "ephemeral",
         ])
 
         events.clear()
@@ -835,12 +864,18 @@ class VisionContinuityTest(unittest.TestCase):
             mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGenFail}),
             mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append("unload")),
             mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append("cache")),
+            mock.patch.object(
+                comfy.model_management,
+                "cleanup_ephemeral_models",
+                side_effect=lambda: events.append("ephemeral"),
+                create=True,
+            ),
         ):
             with self.assertRaises(RuntimeError):
                 image_descriptions._run_local_textgen_vl(
                     "qwen3.5_9b_int8_convrot.safetensors", [png], "sys", "user"
                 )
-        self.assertEqual(events[-2:], ["unload", "cache"])
+        self.assertEqual(events[-3:], ["unload", "cache", "ephemeral"])
 
 
 if __name__ == "__main__":

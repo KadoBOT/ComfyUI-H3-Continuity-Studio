@@ -83,6 +83,7 @@ nav:
   - Build:
       - build/index.md
       - Timeline and clips: build/timeline.md
+      - Editing clips, patches, and audio: build/video-editing.md
       - Writing prompts: build/prompts.md
       - References and pictures: build/references.md
       - First and last frames: build/frame-guides.md

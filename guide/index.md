@@ -9,7 +9,7 @@ hide:
 
 **Author and render multi-shot sequences with MiniMax H3 in ComfyUI, and keep people, clothes and places consistent across cuts.**
 
-H3 Continuity is a ComfyUI custom node pack. You lay a film out as **clips** on a **Timeline**; each clip is one H3 generation. Clips can continue the one before, cut to a new angle, start a new scene, or be joined by a generated **bridge**. A **Studio** editor gives you the viewer, prompts, pictures, takes and checks in one place, and an optional **H3 Story** writer can plan the whole Timeline from an idea.
+H3 Continuity is a ComfyUI custom node pack. You lay a film out as **clips** on a **Timeline**; each clip is one H3 generation. Clips can continue the one before, cut to a new angle, start a new scene, or be joined by a generated **bridge**. A **Studio** editor gives you the viewer, non-destructive clip editing and surgical visual/audio/keyframe patching, prompts, pictures, takes and checks in one place; built-in AI Story writing, chunk AI Assist and bridge drafting work through either a standalone native ComfyUI **Generate Text** node (`H3C_Timeline.text_generator`) or an OpenAI-compatible HTTP endpoint.
 
 ![The same living room, seen from another camera angle](assets/memory-comparison.png){ .off-glb }
 
@@ -30,6 +30,14 @@ H3 Continuity is a ComfyUI custom node pack. You lay a film out as **clips** on 
     Add, resize, split and reorder clips, choose how each one joins the one before, and render them one at a time or all at once.
 
     [:octicons-arrow-right-24: Timeline and clips](build/timeline.md)
+
+-   :material-movie-edit-outline: **Edit clips and surgical patches**
+
+    ---
+
+    Trim, slip, split, branch, freeze, comp takes, and run `[In, Out]` visual AI, CPU/AI audio, or keyframe still patches without re-rendering whole clips.
+
+    [:octicons-arrow-right-24: Editing clips, patches, and audio](build/video-editing.md)
 
 -   :material-brain: **Remember what came before**
 
@@ -71,11 +79,11 @@ H3 Continuity is a ComfyUI custom node pack. You lay a film out as **clips** on 
 
     [:octicons-arrow-right-24: The continuity check](continuity/check.md)
 
--   :material-pencil-box-multiple: **Write the story with a model**
+-   :material-pencil-box-multiple: **Write and refine with AI**
 
     ---
 
-    Type an idea and **H3 Story** plans the clips and writes their prompts through any OpenAI-compatible endpoint, local or cloud.
+    Plan outlines, expand clips, draft chunk edits, and write bridge prompts through a standalone ComfyUI **Generate Text** node or an OpenAI-compatible endpoint.
 
     [:octicons-arrow-right-24: The H3 Story writer](story/writer.md)
 

@@ -1,17 +1,10 @@
 # Cast and the Story bible
 
-The **Story bible** is the Timeline's list of **characters, places and props**. Each entity has a name, a kind, its pictures, a description and its **looks** over time; each clip records which of its subjects is which entity. It lives in the Timeline, so saving the workflow, Export and Import carry it. **Rendering never reads it**: the clip prompts are still what render. After rendering, the Story's Vision model can [check](../continuity/check.md) each clip against it.
+The **Story bible** is the Timeline's **Entity Registry** of **characters, places and props**. Each entity has a name, a kind, its pictures, a description, a voice, optional voice clip, pinned moments and its **looks** over time; each clip schedules which entities appear in it. It lives in the Timeline, so saving the project, Export and Import carry it. **Rendering never reads it**: the clip prompts are still what render. Studio's Story writer reads Cast when outlining, expanding or updating beats, and the Vision model can [check](../continuity/check.md) rendered clips against it.
 
-## Build a bible
+## The Cast drawer
 
-Open the Studio's **Cast** page. Until a bible exists it offers **Build bible**, which links each clip's subjects to entities without changing any prompt.
-
-Build bible reads every `<Subject N> is …` line in the clips' `subject_definitions`, plus the linked Story's saved plan when that Story wrote this Timeline. It works without a plan and writes no prompt. Its summary reads like *3 entities from 4 boxes. Mara has 2 looks. Nothing that renders changed.*, followed by any line it left unlinked and why.
-
-!!! note "Prompt format"
-    Build bible links `<Subject N> is …` lines such as `<Subject 1> is a woman with short curly auburn hair in @image17.`, where the subject names a picture. A line the bible can't reproduce exactly is listed as *unlinked* with a reason instead of being rewritten. For example, the bundled memory demo's subject lines point at earlier video moments (`<Video 1>`) rather than pictures, so Build bible lists them as unlinked and changes nothing.
-
-## The Cast page
+Open the **Cast** drawer from Studio's collapsed 56px Left Rail (click the expand icon for a wider 2-column layout).
 
 **Reference images** opens first. Filter Characters, Locations or Objects, or search by name; filtering does not change which categories are generated. Select a reference in the thumbnail list to edit one description and review its images. On a phone, **Back to references** returns to the list.
 
@@ -21,53 +14,47 @@ An uploaded reference is ready immediately. A generated candidate needs an expli
 
 [![The Cast page with three entities](../assets/screens/cast-built.png)](../assets/screens/cast-built.png)
 
-One row per entity shows its first picture, name and kind, the clips it appears in and its number of looks (plus, in amber, how many of its clips differ). Click a row to open the entity.
+One row per entity shows its first picture, name and kind, the clips it appears in and its number of looks. Click a row to open the entity.
 
 [![One entity open](../assets/screens/cast-entity.png)](../assets/screens/cast-entity.png)
 
 | Field | Does |
 | --- | --- |
 | **Name**, **Kind** | Character, place or prop. |
-| **Pictures** | **Replace…** swaps a picture for another connected image or visual RefMod in the entity's wording and its clips' lines. **Upload…** adds a new one in the same edit. |
-| **Clips** | One cell per clip, coloured by the look in force there. Amber = the clip differs; empty = the entity isn't linked. Click a cell to select that clip. |
-| **Description** | Edit and press **Apply** (**Esc** cancels). It writes the new wording into every clip where the description is in force. |
-| **Voice** | How the entity sounds, used by the writer. |
+| **Pictures** | **Replace…** swaps a picture for another connected image or visual RefMod in the entity entry; **+ Picture…** adds another; **Upload…** imports a new one. |
+| **Clips** | One cell per clip, coloured by the look in force there; empty when the entity isn't scheduled in that clip. Click a cell to select that clip. |
+| **Description** | Stored in the entity registry and read by Studio Story actions and Vision continuity checks. Editing it never silently rewrites existing clip prompts. |
+| **Voice** | How the entity sounds, used by Studio's Story writer. |
 | **Voice clip** | See below. |
-| **Looks** | A look applies from its clip until the next one. Each has its starting clip, its wording with **Apply**, **Delete**, and a **Picture…**. **+ Look from clip N** starts a look at the selected clip. |
+| **Looks** | A look applies from its clip until the next one. Each has its starting clip, its wording, **Delete**, and a **Picture…**. **+ Look from clip N** starts a look at the selected clip. |
 | **Pinned moments** | See [Remembering the cast](#remember-the-cast). |
-| **Merge into…**, **Delete entity** | Merge links the entity's subjects to another entity; delete unlinks them and changes no prompt. |
+| **Merge into…**, **Delete entity** | Merge transfers schedules and looks to another entity; delete removes the entity from the registry and changes no prompt. |
 
-The **Style** row above the list holds the look every clip shares. After each change a one-line note says what happened, for example *Updated 6 boxes; box 6 differs and was left alone.*
+The **Style** row above the list holds the shared visual look for the Story writer.
 
 ### A look's picture
 
-A look can have its own picture. When a character changes outfit, choose the picture showing the new outfit with the look's **Picture…**; **None** removes it. Every clip where that look is in force shows the picture instead of the entity's, and wording that named the old picture names the new one. A later look without a picture, such as *soaked*, keeps the picture in force and says the change in words.
-
-### Clips that differ
-
-A linked subject **differs** when its line isn't the one the bible gives it, for example after you edit the Prompt tab or Write rewrites the clip. Bible edits leave differing lines alone. The entity lists each with three choices: **Use the bible's wording**, **Make it a look from clip N**, or **Someone else…** (link to another entity or a new one).
+A look can have its own picture. When a character changes outfit, choose the picture showing the new outfit with the look's **Picture…**; **None** removes it. Studio's Story writer and Vision continuity check use that look's picture for clips where the look is in force. A later look without a picture, such as *soaked*, keeps the picture in force and describes the change in words.
 
 ### Chips on the Clip panel
 
 [![The Clip panel's chips: Mara, Front porch and Add](../assets/screens/box-chips.png){ align=right width=240 }](../assets/screens/box-chips.png)
 
-Above the Clip panel's tabs, chips list the selected clip's subjects: *Mara · from clip 3* names the entity and the look in force; an amber chip differs; a grey *Subject 3 · not linked* chip offers **Link…**. Click a chip to open its entity. With a bible the chips show the clip's **schedule**: who is in it and where, with × to remove, **Add…** and **Place**.
+Above the Clip panel's tabs, chips show the selected clip's **schedule**: who is in it and where (*Mara · from clip 3* names the entity and the look in force), with × to remove from the schedule, **Add…** and **Place**. Click a chip to open its entity in the Cast drawer.
 
-## Writing with the bible
+## Writing with Cast
 
-[Write](writer.md) uses the bible when the Timeline has one, and when it plans an empty Timeline it starts one. A Timeline with clips and no bible writes as before; build its bible first to write with it.
+Studio's [Story](writer.md) drawer reads the Cast entity registry whenever the Timeline has one, and outlining can add new characters, places and props the story needs with their kind, description and voice.
 
-- **Planning**: the planner reads the bible and never changes its entities, though it may add characters, places and props the story needs, with a kind, description and voice. Each clip gets a schedule and a join. A schedule or join you saved is kept.
-- **Joins**: with a bible, the **Join** selector replaces the Cut and New scene switches (Continue, Transition, Cut, New scene, with an optional note).
-- **The compiled prompt**: the writer names entities by id, and **code** writes the prompt from the wording in force at that clip, so definitions, style and voices come from the bible. The writer's reply is kept as the clip's **source**.
-- **Priority**: the Guide, then the idea, the bible, the clip's plan, the shot rules and last the general H3 guidance. A [template](templates.md) ranks after everything you wrote.
-- **Looks**: when the writer changes how an entity looks, the change becomes a look from that clip, with a note.
+- **Living outline & schedules**: generating an outline reads existing Cast entries without overwriting them, and attaches each clip's schedule and join. Schedules and joins you saved are preserved.
+- **Joins**: click any seam pill between clips on the Timeline (or the clip header's Join chip) to set **Continue**, **Transition**, **Cut**, or **New scene** with an optional join cue.
+- **Direct clip prompts**: expanding a beat writes directly into the clip's prompt using the entity descriptions, voices, looks and pictures active at that clip. Clips are plain text you own — there is no hidden compiled prompt layer.
+- **Priority**: your Story rules, premise, Cast entries, clip beat, and shot rules take precedence over a [template](templates.md).
+- **Looks**: when a character's appearance changes at a clip, record it as a look from that clip so later Story expansions and Vision checks stay consistent.
 
-### Cast edits after Write
+### Cast edits after Story expansion
 
-While a clip's prompt is still what its source compiles to, every Cast edit compiles the whole clip again; shots, dialogue, sound and timing stay the writer's. A clip you edited by hand gets only a line-by-line update, and its chips start with *Edited by hand* and **Recompile from source**, which drops your edits.
-
-A new wording can leave shot text that still describes the old look (a dry coat that is now soaked). The Cast page then offers **Update prose with the writer**, which sends only the affected clips and patches only the text the new wording contradicts. It runs like Story feedback, and either every patch lands or none does.
+Cast is a clean **Entity Registry**: editing an entity's description, voice or look updates the registry without rewriting your existing clip prompts. When you want AI to refresh unrendered clips against updated Cast entries, use **AI ▾ → Rewrite clip** in the **Write** tab or **Update downstream** in the **Story** drawer.
 
 ## Voice clips
 
@@ -89,7 +76,7 @@ A Cast clip remembers, in order and up to three moments in total: each scheduled
 
 ## Undo
 
-Each Cast change, **Build bible** included, is one step in the Studio's [editing history](../getting-started/studio-tour.md#undo-redo-and-history): it reverts the bible, the prompts and the links together. **Undo** (Ctrl+Z outside a field) goes back; **Redo** goes forward. A prose update or Story feedback can also be undone with the Story's **Undo**.
+Each Cast change is one step in the Studio's [editing history](../getting-started/studio-tour.md#undo-redo-and-history): it reverts the bible, the prompts and the links together. **Undo** (Ctrl+Z outside a field) goes back; **Redo** goes forward.
 
 ## Prepare references
 
@@ -97,6 +84,6 @@ The optional **Prepare references** section creates reviewable image candidates 
 
 ## Add an entry to a clip
 
-In the selected clip's Prompt tab, choose Add from Cast under In this clip. It inserts the next unused Subject using the entry's look and pictures at this clip, links it to Cast, and updates the schedule as one undo step. Adding an already linked entry does not duplicate it. Place uses the same insertion for locations. Adding a picture can change the clip's H3 reference mode; missing, disabled or excessive references must be fixed first.
+In the selected clip's **Write** tab (under **Structured cues & dialogue → Subjects & references**), choose **Add from Cast**. It inserts the next unused Subject using the entry's look and pictures at this clip, links it to Cast, and updates the schedule as one undo step. Adding an already linked entry does not duplicate it. Place uses the same insertion for locations. Adding a picture can change the clip's H3 reference mode; missing, disabled or excessive references must be fixed first.
 
-Remove from schedule leaves the prompt text in place. Subject text and its Cast link can be edited separately in Sections. Cast bindings belong to the main video when a clip has alternate videos; adding Cast opens that video's prompt.
+Remove from schedule leaves the prompt text in place. Subject text and its Cast link can be edited separately in **Structured cues & dialogue**. Cast bindings belong to the main video when a clip has alternate videos; adding Cast opens that video's prompt.

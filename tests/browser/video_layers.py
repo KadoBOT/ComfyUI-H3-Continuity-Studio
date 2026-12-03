@@ -74,6 +74,7 @@ with sync_playwright() as p:
     }
     page.screenshot(path=str(ROOT/'.tmp'/'video-layers-1440.png'))
     picker.get_by_role('button',name='2b',exact=True).click();settle()
+    page.get_by_role('button',name='Raw text',exact=True).click();settle()
     prompt=page.locator('textarea[aria-label="Clip prompt (raw text)"]')
     found['picked prompt']=prompt.input_value()=='Close on her hands.'
     found['picked row']=page.locator('.h3ct-stack-row.picked[data-video="b2v1"]').count()==1

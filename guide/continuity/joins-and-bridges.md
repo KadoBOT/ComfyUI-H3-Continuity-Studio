@@ -14,6 +14,9 @@ Every clip after the first says how it meets the clip before it.
 
 Story planning chooses between seamless continuation, an in-scene transition and a hard cut according to your story, rhythm and Guide. **Existing Timeline boundaries and Cut flags remain authoritative**: Story never overrides a join you set.
 
+!!! tip "Reversible seam warnings after editing a continuing clip"
+    Trimming (`trim_out`), splitting, deleting, or tail-patching a clip whose next clip is set to **Continue** never silently discards the next clip's render or forces it to **Cut**. Studio displays a reversible **seam warning** with three explicit actions—**Keep as Cut**, **Insert Bridge**, or **Re-render from clip N+1**—and undoing the edit or bypassing the tail patch restores the original seam cleanly. See [Reversible soft seam warnings](../build/video-editing.md#reversible-soft-seam-warnings).
+
 ## Bridges
 
 A **bridge** turns the hard cut between two *rendered* clips into a generated move. **Neither clip renders again**, and every clip keeps its render and its Timeline time. A bridge has one of two modes:
@@ -29,16 +32,16 @@ Select a clip after clip 1 that starts with **Cut** or **New scene**, and open *
 
 [![The bridge panel](../assets/screens/bridge.png){ align=right width=300 }](../assets/screens/bridge.png)
 
-**Insert bridge** is on when this clip and the one before it are rendered, and the one before plays every frame it generates. Otherwise it is off, and the line underneath says why, for example "Render box 3 first." or, after an exact clip that drops frames, "Box 3 drops 9 frames, so the bridge before box 4 can't start from its last frame: use a replacement bridge, or give box 3 a length on the grid, which moves every later box." While a recording is [locked to the sequence clock](../sound/dialogue.md#lock-a-recording), **Insert bridge** is off and the join stays a cut: *A locked recording keeps its place, so this join stays a cut: a bridge would add time, and replacement bridges are unavailable.*
+**Insert bridge** is on whenever this clip and the one before it both have resolvable rendered footage with at least **5 visible frames** on each side—including **trimmed**, **razor-split** (`source_take`), **exact-length** (dropped-frame), **outdated** (`kept`), **patched**, and **stacked** clips. Otherwise it is off and the line underneath says why (for example, "Render box 3 first."). While a recording is [locked to the sequence clock](../sound/dialogue.md#lock-a-recording), **Insert bridge** is off and the join stays a cut: *A locked recording keeps its place, so this join stays a cut: a bridge would add time, and replacement bridges are unavailable.*
 
 A new bridge has 29 frames, a new seed and a copy of the clip's prompt. Its panel has:
 
 - A **mode** selector: **Insert time** or **Replace around the cut**, which is off while replacements are unavailable. Switching keeps the length; switching back to Insert time drops the confirmed region and any selected candidate.
 - **Length**: 12, 29 or 46 new frames, with their seconds.
 - **Seed**, with a button for a new one.
-- **Bridge prompt**: how the shot moves from the clip before into this one.
+- **Bridge prompt** and **AI Draft Bridge**: describe how the shot moves from the clip before into this one, or click **AI Draft Bridge** to have a wired ComfyUI `Generate Text` node or configured HTTP AI backend inspect both clips' edge frames and prompts and propose a transition prompt (never auto-renders). See [Unblocked Insertion Bridges and AI Draft Bridge](../build/video-editing.md#unblocked-insertion-bridges-and-ai-draft-bridge).
 - **Render bridge**, **Play** and **Remove bridge**.
-- A line with the bridge's state.
+- A line with the bridge's state (plus an **Edge stale · re-render** badge if an adjacent trim or edge patch changed after the bridge rendered).
 
 A small **diamond** on the join, in the bridge's state colour, opens the bridge when clicked. The status line adds bridges and the time they add, for example *6 clips · 30.8 s · 1 bridge, +1.9 s*. Replacements are counted separately and add no time: *6 clips · 30.8 s · 1 bridge, +1.9 s · 2 replacements*.
 
@@ -60,7 +63,7 @@ An insertion bridge lives on the join, outside the clips. Clip starts, audio lan
 
 ### When a bridge needs a render
 
-A bridge needs a render when it has no take yet, or when its prompt, length or seed changed, the node's width, height, context or audio changed, a clip beside it rendered again, or its files are missing. Until it renders, the full video leaves it out and the join plays as a hard cut. The state line says which:
+A bridge needs a render when it has no take yet, or when its prompt, length or seed changed, the node's width, height, context or audio changed, a clip beside it rendered again, an adjacent trim or edge patch changed (**Edge stale · re-render**), or its files are missing. Until it renders, the full video leaves it out and the join plays as a hard cut. The state line says which:
 
 | Line | Means |
 | --- | --- |
@@ -70,7 +73,7 @@ A bridge needs a render when it has no take yet, or when its prompt, length or s
 | Render box 3 first. | A clip it joins isn't rendered. |
 | Waiting for the Timeline's status. | The Studio hasn't read the status since the last edit. |
 
-A bridge after an exact clip that drops frames, or one whose prompt and the shared prompt are both empty, has a problem: its panel and diamond turn red and it can't render.
+A bridge whose adjacent clip has fewer than 5 visible frames, or whose prompt and the shared prompt are both empty, has a problem: its panel and diamond turn red and it can't render. On-grid intact edges slice latents directly; off-grid or faded/composited edges automatically encode through `H3C_Timeline.vae` (and `audio_vae` when `carry_audio` is enabled).
 
 ### Rendering and removing
 

@@ -54,7 +54,7 @@ def windows(timeline, index):
 
 def _saved(timeline, index):
     """Box `index`'s Story fields as saved; a Timeline built without `parse` has none."""
-    return timeline.story[index] if index < len(timeline.story) else {"schedule": None, "source": None, "cast": {}}
+    return timeline.story[index] if index < len(timeline.story) else {"schedule": None, "cast": {}}
 
 
 def _own(timeline, index):
@@ -91,44 +91,22 @@ def _moment(timeline, index, entity, ids, position, earlier_box):
 
 
 def _character_box(timeline, index, entity, start):
-    """The middle of the character's last shot in the first box of its look before `index` that schedules it, from
-    that box's source, else 5 frames before that box's end."""
-    for source in rules.track_indices(timeline,index):
-        if source==index or rules.box_start(timeline,source)>=rules.box_start(timeline,index) or (source<start if timeline.tracks is None else rules.box_start(timeline,source)<rules.box_start(timeline,start)): continue
-        saved = _saved(timeline, source)
-        if saved["schedule"] is not None and entity["id"] in saved["schedule"]["entities"]:
-            frame = _shot_middle(saved["source"], entity["id"])
-            return source, _near_end(timeline, source) if frame is None else min(max(frame, 0), _own(timeline, source) - 1)
+    """5 frames before the end of the first box of the character's look before `index` that schedules it."""
+    for source in rules.track_indices(timeline, index):
+        if source == index or rules.box_start(timeline, source) >= rules.box_start(timeline, index) or (source < start if timeline.tracks is None else rules.box_start(timeline, source) < rules.box_start(timeline, start)):
+            continue
+        schedule = _saved(timeline, source)["schedule"]
+        if schedule is not None and entity["id"] in schedule["entities"]:
+            return source, _near_end(timeline, source)
     return None
 
 
 def _place_box(timeline, index, entity, start):
     """5 frames before the end of the latest box of the place's look before `index` that is set there."""
-    for source in reversed(rules.track_indices(timeline,index)):
-        if source==index or rules.box_start(timeline,source)>=rules.box_start(timeline,index) or (source<start if timeline.tracks is None else rules.box_start(timeline,source)<rules.box_start(timeline,start)): continue
+    for source in reversed(rules.track_indices(timeline, index)):
+        if source == index or rules.box_start(timeline, source) >= rules.box_start(timeline, index) or (source < start if timeline.tracks is None else rules.box_start(timeline, source) < rules.box_start(timeline, start)):
+            continue
         schedule = _saved(timeline, source)["schedule"]
         if schedule is not None and schedule.get("place") == entity["id"]:
             return source, _near_end(timeline, source)
-    return None
-
-
-def _shot_middle(source, entity_id):
-    """The frame after the replay at the middle of the last shot of a box's saved source that lists the entity, or
-    None when the source can't give one. Shot times count the replay; the source's frame has the box's frames and
-    carried frames."""
-    frame = source.get("frame") if isinstance(source, dict) else None
-    reply = source.get("reply") if isinstance(source, dict) else None
-    shots = reply.get("shots") if isinstance(reply, dict) else None
-    if not isinstance(frame, dict) or not isinstance(shots, list):
-        return None
-    frames, carried = frame.get("frames"), frame.get("carried", 0)
-    starts = [shot.get("start_ms") if isinstance(shot, dict) else None for shot in shots]
-    if type(frames) is not int or type(carried) is not int or not all(type(value) is int for value in starts):
-        return None
-    for number in range(len(shots) - 1, -1, -1):
-        subjects = shots[number].get("subjects")
-        if isinstance(subjects, list) and entity_id in subjects:
-            start = max(starts[number], round(carried * 1000 / rules.FPS))
-            end = starts[number + 1] if number + 1 < len(shots) else round(frames * 1000 / rules.FPS)
-            return (start + end) * rules.FPS // 2000 - carried
     return None

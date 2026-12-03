@@ -67,3 +67,39 @@ test('Takes keep their rows while the status catches up, and Use then says to wa
   panel.show();
   assert.equal(panel.boxSection.noteEl.textContent, '');
 });
+
+test('CheckPanel runs natively without a linked H3C_Story node and respects storyBusy()', async () => {
+  const calls = [];
+  let busy = false;
+  const target = {
+    state: {boxes: [{id: 'b1'}], bible: null},
+    selected: 0,
+    stale: false,
+    queuing: false,
+    status: {ok: true, boxes: [{id: 'b1', status: 'done', video: output('b1.mp4')}]},
+    boxRenderButton: {disabled: false, title: 'Render'},
+    host: {
+      story: () => null,
+      storyBusy: () => busy,
+      runStoryCheck: async (boxes) => { calls.push(boxes); },
+    },
+    box() { return this.state.boxes[this.selected]; },
+    statusOf(box) { return this.status.boxes.find((item) => item.id === box?.id); },
+  };
+  const panel = new CheckPanel(target);
+  panel.render();
+  assert.equal(panel.blocked(), '');
+  assert.equal(panel.checkButton.disabled, false);
+
+  busy = true;
+  panel.render();
+  assert.match(panel.blocked(), /Wait for the current Story job/i);
+  assert.equal(panel.checkButton.disabled, true);
+
+  busy = false;
+  panel.render();
+  assert.equal(panel.checkButton.disabled, false);
+  panel.checkButton.click();
+  await Promise.resolve();
+  assert.deepEqual(calls, [['b1']]);
+});

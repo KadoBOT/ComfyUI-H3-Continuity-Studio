@@ -13,10 +13,15 @@ element.pause ??= () => {};
 element.load ??= () => {};
 element.play ??= () => Promise.resolve();
 element.closest ??= function (selector) {
-  if (selector === '.h3cs') {
+  const classes = String(selector || '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith('.'))
+    .map((part) => part.slice(1));
+  if (classes.length) {
     let cur = this;
     while (cur) {
-      if (cur.classList?.contains?.('h3cs')) return cur;
+      if (classes.some((name) => cur.classList?.contains?.(name))) return cur;
       cur = cur.parentNode;
     }
   }

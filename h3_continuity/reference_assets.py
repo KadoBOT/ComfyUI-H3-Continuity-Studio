@@ -539,11 +539,11 @@ def approve(document, asset_key, candidate_id, expected_revision, body=None):
         entity = next(e for e in bible['entities'] if e['id']==row['entity'])
         owner = next(look for look in entity['looks'] if look['from']==row['from']) if row.get('from') else entity
         owner['pictures'] = [s for s in owner.get('pictures',[]) if s!=stored.get('slot')]+[slot]
-        answer = story_bible.apply(result,bible)
+        answer = story_bible.apply(result, bible)
         result['bible'] = answer['bible']
-        for box in result.get('boxes',[]):
-            for field,mapping in (('prompt','prompts'),('cast','casts'),('source','sources')):
-                if box['id'] in answer[mapping]:box[field]=answer[mapping][box['id']]
+        for box in result.get('boxes', []):
+            if box['id'] in answer['casts']:
+                box['cast'] = answer['casts'][box['id']]
     stored.update(input_sources=copy.deepcopy(row['input_sources']),slot=slot,approved={'candidate_id':candidate_id,'revision':current+1})
     rules.parse(json.dumps(result))
     return result

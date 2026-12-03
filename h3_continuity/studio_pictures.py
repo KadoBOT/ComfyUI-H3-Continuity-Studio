@@ -43,6 +43,35 @@ def load(timeline, index, loaded):
     return {picture["slot"]: loaded[picture["slot"]] for picture in pictures}
 
 
+def load_slots(timeline, slots, loaded, *, label="patch"):
+    """{slot: IMAGE} for enabled, non-replaced Studio pictures whose slot is in `slots`."""
+    import nodes
+    wanted = set(slots)
+    pictures = sorted(
+        (
+            picture for picture in timeline.pictures
+            if picture["slot"] in wanted
+            and not rules.reference_disabled(picture["slot"], timeline.disabled_refs)
+            and picture["slot"] not in timeline.reference_replacements
+        ),
+        key=lambda picture: rules.slot_number(picture["slot"]),
+    )
+    for picture in pictures:
+        slot, file = picture["slot"], picture["file"]
+        if slot in loaded:
+            continue
+        if picture.get("scene_map"):
+            scene_maps.ensure(picture)
+        if path(file) is None:
+            raise ValueError(
+                f"H3 Timeline: {label} uses @{slot} ({file['filename']}), but the file is missing "
+                f"from ComfyUI's {file['type']} folder"
+            )
+        name = "/".join(part for part in (file.get("subfolder", ""), file["filename"]) if part)
+        loaded[slot] = nodes.LoadImage().load_image(f"{name} [{file['type']}]")[0]
+    return {picture["slot"]: loaded[picture["slot"]] for picture in pictures}
+
+
 def fingerprint(timeline):
     """(slot, path, mtime, size) of each enabled Studio picture for ComfyUI's cache key; a missing file has None."""
     stamps = []

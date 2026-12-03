@@ -12,11 +12,25 @@ test('every ?v= tag on an import of a web module is current', () => {
   assert.deepEqual(stamp(root), [], 'run node tools/module_versions.mjs --write');
 });
 
-test('the prompt form modules and their importers carry ?v= tags, so a form change reaches cached browsers', () => {
-  const unversioned = ['h3c_prompt_form.mjs', 'h3c_prompt_fields.mjs', 'h3c_prompt_shots.mjs', 'h3c_timeline_editor.mjs'].flatMap(name =>
-    [...fs.readFileSync(path.join(root, 'web', name), 'utf8').matchAll(/from '(\.\/h3c_[a-z_]+\.mjs)'/g)]
-      .map(match => `${name}: ${match[1]}`)
-      .filter(line => line.includes('h3c_prompt_')));
+test('Studio, editor, and prompt form modules carry ?v= tags on every local ./h3c_*.mjs import', () => {
+  const checked = [
+    'h3c_studio.mjs',
+    'h3c_timeline_editor.mjs',
+    'h3c_track_editor.mjs',
+    'h3c_prompt_form.mjs',
+    'h3c_field_assist.mjs',
+    'h3c_prompt_fields.mjs',
+    'h3c_prompt_shots.mjs',
+    'h3c_frame_images.mjs',
+    'h3c_takes.mjs',
+    'h3c_dialogue.mjs',
+    'h3c_timeline_face.mjs',
+    'h3c_patch_inspector.mjs',
+    'h3c_transport.mjs',
+  ];
+  const unversioned = checked.flatMap(name =>
+    [...fs.readFileSync(path.join(root, 'web', name), 'utf8').matchAll(/from\s*['"](\.\/h3c_[a-z_]+\.mjs)['"]/g)]
+      .map(match => `${name}: ${match[1]}`));
   assert.deepEqual(unversioned, []);
 });
 

@@ -124,8 +124,12 @@ class ParseTest(unittest.TestCase):
 
     def test_no_bridge_touches_a_stack(self):
         boxes = [box("a", 90, cut=True), stacked(), box("c", 73, cut=True)]
+        # Insertion bridges are allowed into and out of a stack; replacement bridges remain refused.
+        parsed_in = parse(boxes, bridges=[{"before": "b2", "frames": 29}])
+        self.assertEqual(len(parsed_in.bridges), 1)
         error = self.refused(boxes, "bridge 1 leads into box 2, which has several videos",
-                             bridges=[{"before": "b2", "frames": 29}])
+                             bridges=[{"before": "b2", "mode": "replace", "left": 14, "right": 15}],
+                             requires=FEATURE + ["replacement-bridges-1"])
         self.assertIsInstance(error, rules.BridgeError)
         self.refused(boxes, "bridge 1 leads out of box 2, which has several videos",
                      bridges=[{"before": "c", "mode": "replace", "left": 14, "right": 15}],

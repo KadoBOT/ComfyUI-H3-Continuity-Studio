@@ -5,6 +5,8 @@ import json
 import os
 import re
 import shutil
+import tempfile
+import time
 
 import numpy as np
 import torch
@@ -147,14 +149,36 @@ def _latent_path(folder, entry):
     return os.path.join(folder, entry["stem"] + ".safetensors")
 
 
+def _replace_with_retry(src, dst, retries=8):
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == retries - 1:
+                raise
+            time.sleep(0.015 * (attempt + 1))
+
+
 def save_segment(folder, entry, video, audio, waveform):
     tensors = {"video": video.contiguous().cpu(), "audio": audio.contiguous().cpu()}
     if waveform is not None:
         tensors["waveform"] = waveform.float().contiguous().cpu()
     # A crash mid-write must not leave a truncated file where a finished segment is expected.
     path = _latent_path(folder, entry)
-    save_file(tensors, path + ".tmp", metadata={"h3c": json.dumps(entry)})
-    os.replace(path + ".tmp", path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=f".{entry['stem']}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        save_file(tensors, tmp_path, metadata={"h3c": json.dumps(entry)})
+        _replace_with_retry(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 def _open_segment(folder, entry):
@@ -197,6 +221,12 @@ def video_tokens(folder, entry):
     """How many video latent frames saved segment `entry` holds."""
     with _open_segment(folder, entry) as f:
         return f.get_slice("video").get_shape()[2]
+
+
+def video_latent_shape(folder, entry):
+    """Shape `(B, C, T, H, W)` of saved segment `entry`'s video latent without loading tensor data."""
+    with _open_segment(folder, entry) as f:
+        return tuple(f.get_slice("video").get_shape())
 
 
 def latent_stamp(folder, entry):

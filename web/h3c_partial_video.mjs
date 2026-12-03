@@ -1,10 +1,11 @@
+import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
 // The video the Studio plays and downloads as the full video: the assembled full video; or, while a Timeline that
 // splits a video across clips still has clips to render, the partial video (rendered clips, the source for the rest);
 // or else the video so far (the clips rendered from the first one on, with the soundtrack), so timing can be checked
 // before every clip renders.
 export function exportedVideo(status) {
   if (status?.full_video) return {file: status.full_video, partial: null, preview: null, clock: status.full_video_clock ?? null};
-  if (status?.partial_video?.file) return {file: status.partial_video.file, partial: status.partial_video, preview: null, clock: null};
+  if (status?.partial_video?.file) return {file: status.partial_video.file, partial: status.partial_video, preview: null, clock: status.partial_video.clock ?? null};
   if (status?.preview_video?.file) return {file: status.preview_video.file, partial: null, preview: status.preview_video,
     clock: status.preview_video.clock ?? null};
   return null;
@@ -24,6 +25,32 @@ export const previewBadge = (preview) => `Video so far · ${clips(preview)} of $
 
 export const previewTitle = (preview) => `Play ${clips(preview)} of ${preview.total}, rendered so far, joined with the `
   + 'soundtrack: check timing before the rest render. It grows as more clips render.';
+
+// Build a [[videoStart, frames, timelineAt, moves]] clock directly from Timeline state using visibleFrames/visibleLength.
+export function videoClock(state, duration) {
+  if (!state?.boxes?.length) return [];
+  return tracks.outputSpans(state, duration).map((span) => [
+    span.outputStart,
+    span.outputEnd - span.outputStart,
+    span.start,
+    span.bridgeId ? 0 : 1,
+  ]);
+}
+
+// Map a clip take's video playback time to its Timeline frame, honoring visibleFrames and raw-take trim_in offset.
+export function takeTimelineFrame(startFrame, visibleCount, trimIn, seconds, { trimmed = false, fps = 24 } = {}) {
+  const offset = trimmed ? 0 : (Number.isInteger(trimIn) && trimIn > 0 ? trimIn : 0);
+  const local = Math.max(0, (Number(seconds) || 0) * fps - offset);
+  return startFrame + Math.min(local, Math.max(0, visibleCount));
+}
+
+// Map a Timeline frame inside a clip take back to the video's playback seconds, or null if outside [start, start + visible).
+export function takeVideoSeconds(startFrame, visibleCount, trimIn, frame, { trimmed = false, fps = 24 } = {}) {
+  const count = Math.max(0, visibleCount);
+  if (!Number.isFinite(frame) || frame < startFrame || frame >= startFrame + count) return null;
+  const offset = trimmed ? 0 : (Number.isInteger(trimIn) && trimIn > 0 ? trimIn : 0);
+  return (frame - startFrame + offset) / fps;
+}
 
 export const draftBadge = () => 'Draft preview · seams not blended';
 
@@ -54,14 +81,15 @@ export function videoExport(status) {
       error: status.preview_error || '',
     };
   }
+  const buildingPartial = !!status.partial_video_building;
   const buildingPreview = !!status.preview_video_building;
   const buildingFull = !!status.full_video_building;
-  const mode = buildingPreview || status.preview_error ? 'so_far' : buildingFull ? 'full' : 'none';
+  const mode = buildingPartial ? 'partial' : (buildingPreview || status.preview_error) ? 'so_far' : buildingFull ? 'full' : 'none';
   return {
     mode, can_build: false, boxes: 0, total: status.boxes?.length ?? 0,
     ready: false, quality: null, master_ready: false, needs_master: false,
-    building: buildingPreview || buildingFull,
-    building_quality: buildingFull ? 'master' : buildingPreview ? 'draft' : null,
+    building: buildingPartial || buildingPreview || buildingFull,
+    building_quality: buildingFull ? 'master' : (buildingPartial || buildingPreview) ? 'draft' : null,
     error: status.preview_error || status.export_error || '',
   };
 }

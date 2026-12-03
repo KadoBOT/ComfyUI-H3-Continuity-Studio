@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import * as castModule from '../../web/h3c_cast.mjs';
 import {CastPage} from '../../web/h3c_cast.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 
@@ -33,4 +34,26 @@ test('already linked Cast selection does not create another history entry',async
   const {page,editor}=fixture(async()=>({...answer,changed:false,prompts:{},casts:{},schedules:{}}));
   assert.equal(await page.change({action:'assign',box:'a',entity:'e1'}),true);
   assert.equal(editor.commits,0);assert.equal(editor.steps,0);
+});
+test('CastPage is a pure Entity Registry without build, recompile, or differs',async()=>{
+  assert.equal('BUILD_SENTENCE' in castModule,false);
+  assert.equal('proseOffer' in castModule,false);
+  assert.equal(typeof CastPage.prototype.build,'undefined');
+  assert.equal(typeof CastPage.prototype.recompile,'undefined');
+  assert.equal(typeof CastPage.prototype.updateProse,'undefined');
+  assert.equal(typeof CastPage.prototype.addEntity,'function');
+  const rows=castModule.castRows(
+    {entities:[{id:'e1',kind:'character',name:'Mara',pictures:['image17'],looks:[],description:'Mara'}]},
+    {subjects:[{box:'a',label:'<Subject 1>',entity:'e1',look:0,state:'linked'}]},
+    [{id:'a',frames:96,schedule:{entities:['e1'],place:null}}],
+  );
+  assert.equal(rows.length,1);
+  assert.equal('differs' in rows[0],false);
+  const cells=castModule.stripCells(
+    {id:'e1',kind:'character',name:'Mara',pictures:['image17'],looks:[],description:'Mara'},
+    {in_force:{e1:[0]},subjects:[{box:'a',label:'<Subject 1>',entity:'e1',look:0,state:'linked'}]},
+    [{id:'a',frames:96,schedule:{entities:['e1'],place:null}}],
+  );
+  assert.equal(cells.length,1);
+  assert.equal('differs' in cells[0],false);
 });

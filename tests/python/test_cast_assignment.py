@@ -81,3 +81,124 @@ class EntityIdTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'Entity 1 \("mara"\) needs an id like e1'):
             rules.parse(json.dumps(doc))
         rules.parse(json.dumps(cast_timeline()))
+
+
+class CastPureRegistryTest(unittest.TestCase):
+    def test_cast_apply_never_overwrites_manual_clip_prompt(self):
+        doc = cast_timeline()
+        original_prompt = (
+            'subject_definitions:\n'
+            '<Subject 1> is Mara in a blue coat in @image17.\n\n'
+            'detailed_description:\n'
+            '<Subject 1> walks down the pier.'
+        )
+        doc['boxes'][0]['prompt'] = original_prompt
+        doc['boxes'][0]['cast'] = {'<Subject 1>': 'e1'}
+        # Ensure no box.source is required; also verify arbitrary source metadata on another box is not validated/mutated.
+        doc['boxes'][1]['source'] = {'custom': 'metadata'}
+
+        updated_bible = copy.deepcopy(doc['bible'])
+        updated_bible['entities'][0]['description'] = 'Mara in a green trench coat'
+        updated_bible['style'] = {'look': '35mm film noir'}
+        before = copy.deepcopy(doc)
+
+        result = story_bible.apply(doc, updated_bible)
+        self.assertEqual(doc, before)
+        self.assertEqual(doc['boxes'][0]['prompt'], original_prompt)
+        self.assertEqual(result['bible']['entities'][0]['description'], 'Mara in a green trench coat')
+        self.assertEqual(result['bible']['style'], {'look': '35mm film noir'})
+        self.assertFalse(result.get('prompts'))
+        self.assertNotIn('sources', result)
+        self.assertNotIn('differs', result)
+        self.assertNotIn('reworded', result)
+
+        handled = story_bible.handle({'action': 'apply', 'timeline': doc, 'bible': updated_bible})
+        self.assertTrue(handled['ok'], handled)
+        self.assertFalse(handled.get('prompts'))
+        self.assertNotIn('sources', handled)
+        self.assertNotIn('differs', handled)
+        self.assertNotIn('reworded', handled)
+
+    def test_cast_memory_works_without_box_source(self):
+        import json
+        from h3_continuity import cast_memory, timeline as rules
+
+        doc = {
+            'version': 1,
+            'prompt': '',
+            'bible': {
+                'entities': [
+                    {
+                        'id': 'e1', 'kind': 'character', 'name': 'Mara',
+                        'pictures': [], 'description': 'Mara in a blue coat',
+                        'looks': [{'from': 'c', 'description': 'Mara in a red coat'}],
+                        'pins': [{'box': 'a', 'frame': 12}],
+                    },
+                    {
+                        'id': 'e2', 'kind': 'character', 'name': 'Jon',
+                        'pictures': [], 'description': 'Jon in a wool sweater',
+                        'looks': [],
+                    },
+                    {
+                        'id': 'e3', 'kind': 'place', 'name': 'Pier',
+                        'pictures': [], 'description': 'Foggy wooden pier',
+                        'looks': [],
+                    },
+                ],
+            },
+            'boxes': [
+                {
+                    'id': 'a', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'Pier opening.',
+                    'schedule': {'entities': ['e1', 'e2'], 'place': 'e3'},
+                },
+                {
+                    'id': 'b', 'frames': 60, 'exact': True, 'seed': 2, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Cut on the pier.',
+                    'cast': {'<Subject 1>': 'e1', '<Subject 2>': 'e2'},
+                    'schedule': {'entities': ['e1', 'e2'], 'place': 'e3'},
+                },
+                {
+                    'id': 'c', 'frames': 60, 'exact': True, 'seed': 3, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Later after look change.',
+                    'schedule': {'entities': ['e1'], 'place': 'e3'},
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(doc))
+        # Box b: e1 uses its pin (box a, frame 12); e2 uses _near_end of box a (48 - 5 = 43); place e3 uses _near_end (48 - 5 = 43, deduped with e2 if same (box, frame)!)
+        wins_b = cast_memory.windows(parsed, 1)
+        self.assertIn((0, 12, 'showing <Subject 1>'), wins_b)
+        self.assertIn((0, 43, 'showing <Subject 2>'), wins_b)
+        # Box c: e1's look changed at box c so its earlier pin from box a does not apply; place e3 uses latest box b _near_end (60 - 5 = 55).
+        wins_c = cast_memory.windows(parsed, 2)
+        self.assertEqual(wins_c, [(1, 55, 'showing Pier')])
+        self.assertFalse(hasattr(cast_memory, '_shot_middle'))
+
+    def test_removed_bible_compiler_actions_rejected(self):
+        doc = cast_timeline()
+        for action in ('recompile', 'build', 'link'):
+            result = story_bible.handle({'action': action, 'timeline': doc, 'boxes': ['a']})
+            self.assertFalse(result['ok'], f'{action} should be rejected: {result}')
+            self.assertIn(action, result['error'])
+            self.assertTrue(result['error'].strip())
+        self.assertFalse(hasattr(story_bible, 'build'))
+        self.assertFalse(hasattr(story_bible, 'link'))
+        self.assertFalse(hasattr(story_bible, 'recompile'))
+
+    def test_status_returns_pure_registry_without_sources_or_differs(self):
+        doc = cast_timeline()
+        doc['bible']['entities'][0]['pins'] = [{'box': 'a', 'frame': 10}]
+        doc['bible']['entities'][0]['voice_clip'] = 'audio4'
+        doc['boxes'][0]['prompt'] = 'subject_definitions:\n<Subject 1> is my completely hand-edited description.'
+        doc['boxes'][0]['cast'] = {'<Subject 1>': 'e1'}
+
+        result = story_bible.handle({'action': 'status', 'timeline': doc})
+        self.assertTrue(result['ok'], result)
+        self.assertNotIn('sources', result)
+        self.assertNotIn('unlinked_boxes', result)
+        self.assertEqual(result['entities'][0]['id'], 'e1')
+        self.assertEqual(result['in_force'], {'e1': [0, 1]})
+        self.assertEqual(result['pins'], {'e1': [{'box': 'a', 'frame': 10}]})
+        self.assertEqual(result['voice_clips'], {'e1': 'audio4'})
+        self.assertEqual(len(result['subjects']), 1)
+        self.assertNotEqual(result['subjects'][0]['state'], 'differs')

@@ -1,32 +1,87 @@
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs';
-import {TrackEditor} from './h3c_track_editor.mjs';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=007b8ed1efe6';
+import {TrackEditor} from './h3c_track_editor.mjs?v=b8878ccca0cd';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=e453e48952a9';
-import * as tracks from './h3c_tracks.mjs';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=c77d7c4ffb53';
+import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=7f9a8d7ac447';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=0c94f2c16f9b';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel} from './h3c_prompt_form.mjs?v=734ef3aba8a9';
-import * as model from './h3c_timeline_model.mjs?v=d7d80ca027c4';
-import * as videoLayers from './h3c_layers.mjs?v=d7d80ca027c4';
+import {PromptFormPanel} from './h3c_prompt_form.mjs?v=47a156d75e9e';
+import * as model from './h3c_timeline_model.mjs?v=afa1d9404313';
+import * as videoLayers from './h3c_layers.mjs?v=afa1d9404313';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=f673733c20a1';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=d7d80ca027c4';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=8f1627d88cce';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=749e1400e71a';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=5672919e3fcf';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=afa1d9404313';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=9b7fc1242b29';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=6e9145a0b86c';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=0127b5eb9232';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=4b5cb420e56a';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=60d6c287a37f';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=be8de7a53ceb';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=e094466f59ac';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=46e63dba73b2';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=b88ab2186f77';
+import { CastPage } from './h3c_cast.mjs?v=04ea2d4650ee';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=2fbe0569400f';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=60f0c1a2fb6f';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=6c7ec4bcd012';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
-import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=ac568d1e86b7';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=365bf5cf0113';
+import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=38b5746842b4';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=17526e9b2af6';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
+
+export { MAX_TAKES };
+
+// Pre-allocates `count` (clamped 1..MAX_TAKES) strictly unique seeds for a batch run.
+// Run 0 honors `savedSeed` when `seedMode !== 'randomize'` without mutating caller state; runs 1..count-1 always get distinct random seeds.
+export function allocateBatchSeeds(count, savedSeed, seedMode = 'fixed', nextSeed = model.newSeed) {
+  const total = Number.isFinite(Number(count))
+    ? Math.min(MAX_TAKES, Math.max(1, Math.round(Number(count))))
+    : 1;
+  const hasSaved = Number.isSafeInteger(savedSeed) && savedSeed >= 0;
+  const randomize = seedMode === 'randomize';
+  const used = new Set();
+  const seeds = [];
+  const rollUnique = (avoid = null) => {
+    let candidate;
+    do {
+      candidate = nextSeed();
+    } while (used.has(candidate) || (avoid !== null && candidate === avoid));
+    used.add(candidate);
+    return candidate;
+  };
+  if (!randomize && hasSaved) {
+    used.add(savedSeed);
+    seeds.push(savedSeed);
+  } else {
+    seeds.push(rollUnique(hasSaved ? savedSeed : null));
+  }
+  for (let run = 1; run < total; run += 1) {
+    seeds.push(rollUnique(randomize && hasSaved ? savedSeed : null));
+  }
+  return seeds;
+}
+
+// Transient per-run render keys merged into the submitted timeline JSON (all stripped by UNSAVED in nodes.py).
+export function buildRunRequest({
+  box = null,
+  bridge = null,
+  receipt = null,
+  layer = null,
+  patch = null,
+  flatten = null,
+  seedOverride = null,
+  deferFullVideo = false,
+} = {}) {
+  const request = {};
+  if (flatten != null) request.render_flatten = flatten;
+  else if (patch != null) request.render_patch = patch;
+  else if (layer != null) request.render_layer = layer;
+  else if (bridge != null) request.render_bridge = bridge;
+  else if (box != null) request.render_box = box;
+  if (receipt) request.rebuild_continuity = receipt;
+  if (seedOverride != null) request.render_seed = seedOverride;
+  if (deferFullVideo) request.defer_full_video = true;
+  return request;
+}
 
 const STYLE_ID = 'h3ct-style';
 const PANEL_HEIGHT = 470;
@@ -50,16 +105,34 @@ const CSS = `
 .h3ct-primary { border-color: #5b8fe8; }
 .h3ct-link { color: #8fbcff; white-space: nowrap; }
 .h3ct-link[hidden] { display: none; }
-.h3ct-lane { overflow-x: auto; flex-shrink: 0; background: #101218; border: 1px solid var(--border-color, #333); border-radius: 6px; }
+.h3ct-lane { position: relative; overflow-x: auto; flex-shrink: 0; background: #101218; border: 1px solid var(--border-color, #333); border-radius: 6px; --h3ct-playhead-offset: 0px; }
 .h3ct-lane > .h3ct-stills, .h3ct-lane > .h3ct-ruler, .h3ct-lane > .h3ct-track, .h3ct-lane > .h3ct-stack, .h3ct-lane > .h3ct-audio { width: calc(100% * var(--h3ct-zoom, 1)); }
-.h3ct-stack { position: relative; padding: 6px 0; border-top: 1px solid #262a33; }
+.h3ct-stack { position: relative; z-index: 6; padding: 6px 0; background: #161920; border-top: 1px solid #262a33; }
 .h3ct-stack[hidden] { display: none; }
+.h3ct-stack.h3ct-stack-tray { position: sticky; left: 0; margin-left: 0; width: 100%; box-sizing: border-box; padding: 8px 10px; background: #161920; border-top: 1px solid #2e3440; }
+.h3ct-stack-header { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+  margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #262b36; }
+.h3ct-stack.collapsed .h3ct-stack-header { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
+.h3ct-stack-header-info { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.h3ct-stack-header-info svg { width: 15px; height: 15px; flex: 0 0 15px; color: #8fbcff; }
+.h3ct-stack-heading-title { font-size: 12px; font-weight: 600; color: #e6ecf5; }
+.h3ct-stack-duration { font: 500 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
+  padding: 1px 6px; border-radius: 4px; background: #212631; color: #b8c2d1; }
+.h3ct-stack-scope { font-size: 11px; color: #8c95a4; }
+.h3ct-stack-header-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.h3ct-stack-header-actions .h3ct-button { min-height: 24px; padding: 2px 8px; font-size: 11px; }
+.h3ct-stack-collapse { min-width: 24px !important; padding: 2px 4px !important; }
 .h3ct-stack-title { position: absolute; left: 6px; top: 6px; font-size: 10px; letter-spacing: .04em; text-transform: uppercase;
   color: #aab1bd; pointer-events: none; }
 .h3ct-stack-rows { display: flex; flex-direction: column; gap: 6px; min-width: 150px; }
-.h3ct-stack-row { position: relative; border: 1px solid #465066; border-radius: 4px; background: #1a1f29; font-size: 11px; }
+.h3ct-stack.h3ct-stack-tray .h3ct-stack-rows { width: 100%; min-width: 0; gap: 5px; }
+.h3ct-stack-rows[hidden] { display: none; }
+.h3ct-stack-row { position: relative; border: 1px solid #3a4254; border-radius: 5px; background: #1b202a; font-size: 11px; }
 .h3ct-stack-row.main { min-height: 16px; padding: 1px 6px 3px; border-style: dashed; color: #aab1bd; white-space: nowrap; overflow: hidden; }
 .h3ct-stack-row.main b { color: #e6e6e6; }
+.h3ct-stack-row.main.base-take { min-height: 30px; padding: 4px 8px; border-style: solid; border-left: 3px solid #5b9cf0;
+  background: #1e2430; display: flex; align-items: center; gap: 6px; color: #b7c0ce; }
+.h3ct-stack-row.main.base-take b { color: #edf2fa; font-weight: 600; }
 .h3ct-stack-row.layer { height: 50px; }
 .h3ct-edge { top: 2px; width: 54px; height: 38px; }
 .h3ct-edge.first { left: 2px; } .h3ct-edge.last { right: 2px; }
@@ -73,9 +146,35 @@ const CSS = `
   background: #e6e6e6; border: 1px solid #101218; }
 .h3ct-swap-chip { position: absolute; left: 10px; top: 22px; padding: 0 4px; border: 1px solid #6b7488; border-radius: 3px;
   background: #101218; font-size: 10px; white-space: nowrap; }
-.h3ct-stack-add { display: flex; align-items: center; gap: 8px; font-size: 11px; color: #aab1bd; white-space: nowrap; }
+.h3ct-stack-add { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: #aab1bd; }
 .h3ct-stack-row { cursor: pointer; }
 .h3ct-stack-row.picked { border-color: #8fbcff; box-shadow: 0 0 0 1px #8fbcff; }
+.h3ct-stack-row.patch { min-height: 32px; padding: 3px 8px; display: flex; align-items: center; overflow: hidden; border-left-width: 3px; }
+.h3ct-stack-row.patch-ai_chunk { border-left-color: #5b9cf0; }
+.h3ct-stack-row.patch-take { border-left-color: #e0a94f; }
+.h3ct-stack-row.patch-audio_patch { border-left-color: #b07ce8; }
+.h3ct-stack-row.patch-keyframe_chunk { border-left-color: #5cc98f; }
+.h3ct-stack-row.patch.bypassed { opacity: .52; border-style: dashed; }
+.h3ct-stack-row.patch.stale { border-color: #d9a04a; }
+.h3ct-patch-bar { position: absolute; top: 2px; bottom: 2px; border-radius: 3px; background: rgba(78,161,243,.24); border: 1px solid rgba(78,161,243,.65); pointer-events: none; }
+.h3ct-stack-row.patch-take .h3ct-patch-bar { background: rgba(224,169,79,.24); border-color: rgba(224,169,79,.7); }
+.h3ct-stack-row.patch-audio_patch .h3ct-patch-bar { background: rgba(176,124,232,.24); border-color: rgba(176,124,232,.7); }
+.h3ct-stack-row.patch-keyframe_chunk .h3ct-patch-bar { background: rgba(92,201,143,.24); border-color: rgba(92,201,143,.7); }
+.h3ct-fade-handle { position: absolute; top: 0; bottom: 0; min-width: 10px; cursor: ew-resize; z-index: 4; pointer-events: auto; }
+.h3ct-fade-handle.in { left: 0; background: linear-gradient(90deg, rgba(255,255,255,.32), transparent); border-right: 1px dotted rgba(255,255,255,.45); }
+.h3ct-fade-handle.out { right: 0; background: linear-gradient(270deg, rgba(255,255,255,.32), transparent); border-left: 1px dotted rgba(255,255,255,.45); }
+.h3ct-patch-meta { position: relative; z-index: 3; display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; pointer-events: none; }
+.h3ct-patch-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #243652; color: #dbe9ff; white-space: nowrap; }
+.h3ct-patch-badge svg { width: 12px; height: 12px; flex: 0 0 12px; }
+.h3ct-stack-row.patch-take .h3ct-patch-badge { background: #4a391e; color: #f6e3bf; }
+.h3ct-stack-row.patch-audio_patch .h3ct-patch-badge { background: #3b2852; color: #ebd9ff; }
+.h3ct-stack-row.patch-keyframe_chunk .h3ct-patch-badge { background: #1e4231; color: #ccf2dd; }
+.h3ct-patch-range { font-variant-numeric: tabular-nums; font-size: 11px; color: #d5dce6; white-space: nowrap; }
+.h3ct-stale-badge { padding: 1px 5px; border-radius: 3px; font-size: 10px; font-weight: 600; background: #4a3216; border: 1px solid #d9a04a; color: #f6e3bf; white-space: nowrap; }
+.h3ct-patch-bypass { margin-left: auto; min-width: 24px !important; min-height: 24px !important; padding: 3px !important; font-size: 11px; pointer-events: auto; }
+.h3ct-patch-bypass svg { width: 14px; height: 14px; }
+.h3ct-patch-bypass[aria-pressed="true"] { border-color: #d9a04a !important; background: #3b2d18 !important; color: #f6e3bf !important; }
+.h3ct-stripe .on.bypassed { opacity: .35; }
 .h3ct-video-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
 .h3ct-video-picker[hidden] { display: none; }
 .h3ct-video-pick { border-left-width: 4px; }
@@ -114,12 +213,20 @@ const CSS = `
 .h3ct-advanced .h3ct-row { margin-top: 6px; }
 .h3ct-advanced .h3ct-field { min-width: 0; max-width: 100%; }
 .h3ct-advanced .h3ct-select { min-width: 0; flex: 1; }
-.h3ct-ruler { position: relative; height: 16px; overflow: hidden; background: #171a21; border-bottom: 1px solid #262a33; cursor: col-resize; touch-action: none; }
-.h3ct-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff6b6b; box-shadow: 0 0 3px #000a;
+.h3ct-ruler { position: relative; height: 24px; overflow: hidden; background: #171a21; border-bottom: 1px solid #2c313c; cursor: col-resize; touch-action: none; user-select: none; }
+.h3ct-playhead-overlay { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% * var(--h3ct-zoom, 1)); overflow: hidden; pointer-events: none; z-index: 5; }
+.h3ct-playhead-overlay[hidden] { display: none; }
+.h3ct-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff6b6b; box-shadow: 0 0 4px rgba(255,107,107,.35);
   pointer-events: none; z-index: 5; }
 .h3ct-playhead[hidden] { display: none; }
-.h3ct-tick { position: absolute; top: 0; height: 16px; padding-left: 3px; border-left: 1px solid #3a414d;
-  font-size: 11px; line-height: 16px; color: #aab1bd; pointer-events: none; }
+.h3ct-playhead-handle { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 12px; height: 15px;
+  background: #ff6b6b; border: 1px solid #101218; clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%);
+  pointer-events: auto; cursor: grab; touch-action: none; transition: background-color .12s; }
+.h3ct-playhead-handle:hover { background: #ff8585; }
+.h3ct-playhead-handle:active, .h3ct-playhead-handle.scrubbing { cursor: grabbing; background: #ff9898; }
+.h3ct-tick { position: absolute; top: 0; height: 24px; padding-left: 4px; border-left: 1px solid #3a414d;
+  font-size: 11px; line-height: 22px; font-variant-numeric: tabular-nums; color: #9ea7b5; pointer-events: none; }
+.h3ct-subtick { position: absolute; bottom: 0; height: 6px; border-left: 1px solid #2b313d; pointer-events: none; }
 .h3ct-track { position: relative; height: 54px; cursor: crosshair; touch-action: none; user-select: none; }
 .h3ct-audio { display: flex; flex-direction: column; gap: 4px; }
 .h3ct-audio-lanes { position: relative; }
@@ -150,11 +257,41 @@ const CSS = `
 .h3ct-box.problem { border-color: #e0605a; box-shadow: inset 0 0 0 1px #e0605a; }
 .h3ct-box.warning:not(.problem) { border-color: #d9a04a; }
 .h3ct-box.selected { z-index: 2; outline: 2px solid #7aa2f7; outline-offset: 1px; }
+.h3ct-box.multi-selected { z-index: 2; outline: 2px dashed #9dbef1; outline-offset: 1px; }
+.h3ct-box.trimmed-left { border-left: 2px dotted #9dbef1; }
+.h3ct-box.trimmed-right { border-right: 2px dotted #9dbef1; }
 .h3ct-box img { position: absolute; top: 0; right: 0; height: 100%; max-width: 50%; object-fit: cover; opacity: .7;
   pointer-events: none; }
 .h3ct-boxlabel { position: relative; display: block; padding: 3px 10px 0 6px; overflow: hidden; font-size: 11px;
   white-space: nowrap; text-overflow: ellipsis; text-shadow: 0 1px 2px #000; pointer-events: none; }
-.h3ct-handle { position: absolute; top: 0; right: 0; bottom: 0; width: 8px; cursor: ew-resize; background: rgba(255,255,255,.1); }
+.h3ct-handle { position: absolute; top: 0; right: 0; bottom: 0; width: 8px; cursor: ew-resize; background: rgba(255,255,255,.1); z-index: 2; }
+.h3ct-handle.left { left: 0; right: auto; }
+.h3ct-handle.right { right: 0; left: auto; }
+.h3ct-seam-handle { position: absolute; top: 4px; bottom: 4px; width: 10px; margin-left: -5px; cursor: ew-resize; z-index: 4; background: transparent; }
+.h3ct-seam-handle:hover { background: rgba(143,188,255,.28); }
+.h3ct-range-bracket { position: absolute; top: 2px; bottom: 2px; z-index: 3; pointer-events: none;
+  border: 1px solid #8fbcff; border-top-width: 2px; border-bottom-width: 2px; background: rgba(122,162,247,.22); border-radius: 3px; }
+.h3ct-range-bracket.seam { border-color: #f0c674; background: rgba(240,198,116,.22); }
+.h3ct-snapped-tick { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; z-index: 3; pointer-events: none;
+  background: rgba(173,214,255,.85); }
+.h3ct-snapped-tick::before, .h3ct-snapped-tick::after { content: ''; position: absolute; left: 0; width: 5px; height: 2px; background: rgba(173,214,255,.85); }
+.h3ct-snapped-tick.end::before, .h3ct-snapped-tick.end::after { left: auto; right: 0; }
+.h3ct-snapped-tick::before { top: 0; }
+.h3ct-snapped-tick::after { bottom: 0; }
+.h3ct-ruler-range { position: absolute; top: 0; bottom: 0; background: rgba(122,162,247,.28);
+  border-left: 2px solid #8fbcff; border-right: 2px solid #8fbcff; pointer-events: none; z-index: 2; }
+.h3ct-ruler-edge { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #8fbcff; pointer-events: none; z-index: 2; }
+.h3ct-marker { position: absolute; top: 2px; width: 11px; height: 11px; margin-left: -5.5px; padding: 0;
+  border: 1px solid #101218; border-radius: 2px; transform: rotate(45deg); cursor: pointer; z-index: 4; }
+.h3ct-marker:hover, .h3ct-marker:focus-visible { outline: 2px solid #fff; outline-offset: 1px; z-index: 5; }
+.h3ct-marquee { position: absolute; top: 2px; bottom: 2px; z-index: 6; pointer-events: none;
+  background: rgba(122,162,247,.18); border: 1px dashed #8fbcff; border-radius: 2px; }
+.h3ct-seam-banner { display: flex; flex-direction: column; gap: 6px; padding: 7px 10px; border: 1px solid #8a6d3b;
+  border-radius: 5px; background: #2c2519; color: #f6ddb0; font-size: 12px; }
+.h3ct-seam-banner[hidden] { display: none !important; }
+.h3ct-seam-banner-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.h3ct-seam-banner-text { flex: 1 1 240px; min-width: 0; }
+.h3ct-seam-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .h3ct-stack-badge { display: inline-block; margin-left: 5px; padding: 0 4px; border: 1px solid #8fbcff; border-radius: 3px;
   background: #0009; font-size: 10px; line-height: 13px; }
 .h3ct-stripes { position: absolute; left: 0; right: 0; bottom: 1px; z-index: 1; pointer-events: none; }
@@ -313,6 +450,12 @@ const CSS = `
 .h3ct-subject-thumbs img { height: 44px; }
 .h3ct-subject-card:has(.h3ct-subject-thumbs:empty) { grid-template-columns: minmax(0, 1fr); }
 .h3ct-subject-thumbs:empty { display: none; }
+.h3ct-revise-details { border: 1px solid #353b48; border-radius: 5px; background: rgba(0,0,0,.14); padding: 4px 8px; }
+.h3ct-revise-details > summary { cursor: pointer; font-size: 12px; color: #c7cdd8; user-select: none; }
+.h3ct-revise-body { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.h3ct-revise-input { width: 100%; padding: 5px 8px; background: #14171d; color: #e2e6ee; border: 1px solid #3a414d; border-radius: 4px; font: inherit; }
+.h3ct-revise-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.h3ct-revise-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #aab1bd; cursor: pointer; }
 .h3ct-refmod { margin-top: 6px; padding: 6px; border: 1px solid #465066; border-radius: 4px; }
 .h3ct-refmod img { max-width: 120px; max-height: 90px; object-fit: contain; }
 .h3ct-refmod-controls { display: grid; grid-template-columns: minmax(140px,1fr); gap: 6px; margin: 6px 0; }
@@ -376,6 +519,26 @@ function percent(fraction) {
   return `${(fraction * 100).toFixed(3)}%`;
 }
 
+export function playheadFraction(frame, span) {
+  if (!Number.isFinite(frame)) return null;
+  const total = Number.isFinite(span) && span > 0 ? span : 1;
+  return Math.max(0, Math.min(frame, total)) / total;
+}
+
+export function playheadLeftCss(frame, span) {
+  const ratio = playheadFraction(frame, span);
+  if (ratio === null) return null;
+  return `calc(var(--h3ct-playhead-offset, 0px) + ${ratio.toFixed(6)} * (100% - var(--h3ct-playhead-offset, 0px)))`;
+}
+
+export function playheadPixelX(frame, span, laneWidth, trackHeadPx = 0) {
+  const ratio = playheadFraction(frame, span);
+  if (ratio === null) return null;
+  const width = Number.isFinite(laneWidth) && laneWidth > 0 ? laneWidth : 0;
+  const offset = Number.isFinite(trackHeadPx) && trackHeadPx > 0 ? Math.min(trackHeadPx, width) : 0;
+  return offset + ratio * Math.max(0, width - offset);
+}
+
 function injectStyle() {
   if (document.getElementById(STYLE_ID)) return;
   const style = el('style');
@@ -394,12 +557,18 @@ export class TimelineEditor {
     this.state = model.parseState(host.read());
     this.replacements = new ReferenceReplacements(this);
     this.selected = 0;
+    this.selectionAnchor = 0;
+    this.selectedIds = new Set(this.state.boxes[0] ? [this.state.boxes[0].id] : []);
+    this.rangeIn = null;
+    this.rangeOut = null;
+    this.loopRange = false;
     this.selectedShot = 1;
     this.picked = null;
     this.instanceId = Math.random().toString(36).slice(2, 8);
     this.status = null;
     this.statusById = new Map();
     this.bridgeById = new Map();
+    this.pendingGpuFlattens = new Map();
     this.stale = true;
     this.queuing = false;
     this.followNote = '';
@@ -457,28 +626,38 @@ export class TimelineEditor {
     this.rulerEl.title = 'Click or drag to move the playhead: the video so far, or the full video, plays from there';
     this.rulerEl.addEventListener('pointerdown', (event) => this.scrubStart(event));
     this.trackEl = el('div', 'h3ct-track');
-    // The playhead: where the playing video is on the Timeline, drawn over the ruler, the clips and the audio lanes.
+    // Unified playhead overlay attached to laneEl, spanning ruler, track/trackEditor, stack, and audio lanes.
     this.playheadFrame = null;
-    this.playheads = [0, 1, 2].map(() => {
-      const line = el('div', 'h3ct-playhead');
-      line.hidden = true;
-      line.setAttribute('aria-hidden', 'true');
-      return line;
-    });
+    this.playheadOverlay = el('div', 'h3ct-playhead-overlay');
+    this.playheadOverlay.hidden = true;
+    this.playheadOverlay.setAttribute('aria-hidden', 'true');
+    this.playheadEl = el('div', 'h3ct-playhead');
+    this.playheadEl.hidden = true;
+    this.playheadEl.setAttribute('aria-hidden', 'true');
+    this.playheadHandleEl = el('div', 'h3ct-playhead-handle');
+    this.playheadHandleEl.title = 'Drag to scrub playhead';
+    this.playheadHandleEl.addEventListener('pointerdown', (event) => this.scrubStart(event));
+    this.playheadEl.append(this.playheadHandleEl);
+    this.playheadOverlay.append(this.playheadEl);
+    this.playheads = [this.playheadEl];
     this.trackEl.addEventListener('pointerdown', (event) => this.drawStart(event));
     this.stillsEl = el('div', 'h3ct-stills');
     // The selected clip's videos, one row each, when it has several.
     this.stackEl = el('div', 'h3ct-stack');
     this.stackEl.hidden = true;
+    this.stackCollapsed = false;
     this.audioLanes = new AudioLanes(this);
     this.trackEditor = new TrackEditor(this);
     this.dialogue = new DialoguePanel(this);
     this.chain = new ChainSettings(this);
     lane.append(this.stillsEl, this.rulerEl, this.trackEl, this.trackEditor.root, this.stackEl, this.audioLanes.root, this.audioLanes.settings,
-      this.dialogue.root);
+      this.dialogue.root, this.playheadOverlay);
     this.hintEl = el('p', 'h3ct-hint');
     this.readOnlyEl = el('p', 'h3ct-hint problem');
     this.readOnlyEl.hidden = true;
+    this.seamBannerEl = el('div', 'h3ct-seam-banner');
+    this.seamBannerEl.setAttribute('role', 'status');
+    this.seamBannerEl.hidden = true;
     this.touchPan = false;
 
     this.panelEl = el('div', 'h3ct-panel');
@@ -488,26 +667,31 @@ export class TimelineEditor {
     this.rightButton = button('▶', 'Move the clip later', () => this.move(1));
     this.duplicateButton = button('Duplicate', 'Copy the clip after itself, with a new seed', () => this.duplicate());
     this.deleteButton = button('Delete', 'Delete the clip', () => this.remove());
-    this.countInput = el('input', 'h3ct-number h3ctk-count');
-    this.countInput.type = 'number';
-    this.countInput.min = '1';
-    this.countInput.max = String(MAX_TAKES);
-    this.countInput.step = '1';
+    this.countInput = el('select', 'h3ct-select h3ctk-count');
+    for (let n = 1; n <= MAX_TAKES; n += 1) {
+      const choice = el('option', null, String(n));
+      choice.value = String(n);
+      this.countInput.append(choice);
+    }
     this.countInput.value = '1';
     this.countInput.setAttribute('aria-label', 'Takes to render');
-    this.countInput.title = 'How many takes to render using the clip’s seed mode';
-    this.countInput.addEventListener('input', () => {
-      setIconLabel(this.boxRenderButton,this.generateLabel());
-    });
+    this.countInput.title = `How many takes to render (1–${MAX_TAKES}); fixed seed stays on take 1 and extra takes get unique random seeds`;
+    const onCountChange = () => {
+      setIconLabel(this.boxRenderButton, this.generateLabel());
+    };
+    this.countInput.addEventListener('change', onCountChange);
+    this.countInput.addEventListener('input', onCountChange);
+    this.takesField = el('label', 'h3ct-field h3ctk-takes');
+    this.takesField.append(el('span', 'h3ct-label', 'Takes'), this.countInput);
     // Ctrl or ⌘ with Generate gives the clip a new ending, even when the next clip continues the one it has.
     this.boxRenderButton = button('Generate clip', '', async (event) => {
-      const outcome = await this.queueBox(1, {rebuild: !!(event.ctrlKey || event.metaKey)});
+      const outcome = await this.queueBox(this.takeCount(), {rebuild: !!(event.ctrlKey || event.metaKey)});
       if (outcome.queued === outcome.requested) this.countInput.value = '1';
       else if (outcome.queued > 0 && outcome.retryable) this.countInput.value = String(outcome.remaining);
       this.renderPanelInfo();
     }, 'h3ct-primary');
     const render = el('span', 'h3ctk-render');
-    render.append(this.boxRenderButton);
+    render.append(this.takesField, this.boxRenderButton);
     this.playJoinButton = button('Play join', 'Play across the join into this clip in the Studio viewer', () => {
       const region = this.joinPreviewRegion();
       if (!region) return;
@@ -778,10 +962,54 @@ export class TimelineEditor {
     this.sharedMarks = new MentionLayer(this.sharedEl, this.mentionHooks());
     shared.append(el('span', 'h3ct-label', 'Shared prompt'), this.sharedMarks.root);
 
+    this.reviseDetails = el('details', 'h3ct-revise-details');
+    this.reviseSummary = el('summary', null, 'Revise clip with AI');
+    this.reviseInput = el('input', 'h3ct-revise-input');
+    this.reviseInput.type = 'text';
+    this.reviseInput.placeholder = 'e.g. make her angry, switch to night rain';
+    this.reviseInput.setAttribute('aria-label', 'Revision instruction');
+    this.revisePremiseCheckbox = el('input');
+    this.revisePremiseCheckbox.type = 'checkbox';
+    const revisePremiseLabel = el('label', 'h3ct-revise-check');
+    revisePremiseLabel.append(this.revisePremiseCheckbox, el('span', null, 'Also update story premise'));
+    const applyRevision = () => {
+      const box = this.box();
+      if (!box || this.readOnly.length) return;
+      const instruction = this.reviseInput.value.trim();
+      if (!instruction) {
+        this.reviseInput.focus?.();
+        return;
+      }
+      this.panelEl.dispatchEvent(new CustomEvent('h3c-story-action', {
+        bubbles: true,
+        detail: {
+          action: 'revise',
+          boxId: box.id,
+          index: this.selected,
+          instruction,
+          updatePremise: !!this.revisePremiseCheckbox.checked,
+          onDone: () => { this.reviseInput.value = ''; },
+        },
+      }));
+    };
+    this.reviseInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        applyRevision();
+      }
+    });
+    this.reviseApplyBtn = button('Apply change', 'Rewrite this clip in place using your instruction (full Undo)', applyRevision, 'h3ct-primary');
+    const reviseRow = el('div', 'h3ct-revise-row');
+    reviseRow.append(revisePremiseLabel, this.reviseApplyBtn);
+    const reviseBody = el('div', 'h3ct-revise-body');
+    reviseBody.append(this.reviseInput, reviseRow);
+    this.reviseDetails.append(this.reviseSummary, reviseBody);
+
     this.clipShotsEl = el('div');
     this.clipShotsEl.append(this.previewsEl, this.platesDetails);
     this.tabPanels.still.append(this.layerShotsNote, this.clipShotsEl);
-    this.tabPanels.prompt.append(promptTabs, this.promptRefsEl, this.structureEl, this.promptMarks.root, shared);
+    this.tabPanels.prompt.append(promptTabs, this.promptRefsEl, this.structureEl, this.promptMarks.root, this.reviseDetails, shared);
     this.effectivePromptEl = el('details');
     this.promptReferencesDetails = disclosure('References mentioned in this clip', this.tabPanels.references);
     this.tabPanels.references.append(this.referenceOverviewEl, this.chipsEl,
@@ -815,8 +1043,9 @@ export class TimelineEditor {
       state: available ? '' : 'Render first'});
     this.clipTakesEl = el('div');
     this.takesEmpty = el('div', 'h3ct-empty-state');
-    this.takesEmpty.append(icon('takes'), el('strong', null, 'No takes yet'),
-      el('span', null, 'Generate this clip to make its first take. Every render is kept here so you can compare and switch.'));
+    this.takesEmptyTitle = el('strong', null, 'No takes yet');
+    this.takesEmptyBody = el('span', null, 'Generate this clip to make its first take. Every render is kept here so you can compare and switch.');
+    this.takesEmpty.append(icon('takes'), this.takesEmptyTitle, this.takesEmptyBody);
     this.clipTakesEl.append(this.takesEmpty, this.takes.root, this.takes.bridgeRoot, this.continuityDetails.root);
     this.clipTakesEl.addEventListener('h3c-takes-listed', () => this.syncTakesEmpty());
     this.tabPanels.takes.append(this.layerTakesNote, this.clipTakesEl);
@@ -830,7 +1059,7 @@ export class TimelineEditor {
     this.pictures = new PicturesPanel(this);
     this.cast = new CastPage(this);
     this.castEl = this.cast.root;
-    this.root.append(head, this.readOnlyEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, lane, this.trackEditor.footer, this.hintEl,
+    this.root.append(head, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, lane, this.trackEditor.footer, this.hintEl,
       this.panelEl);
     this.renderRefmods();
   }
@@ -852,7 +1081,18 @@ export class TimelineEditor {
   }
 
   syncTakesEmpty() {
-    if (this.takesEmpty) this.takesEmpty.hidden = !this.takes || !this.takes.root.hidden || !this.takes.bridgeRoot.hidden;
+    if (!this.takesEmpty) return;
+    const boxId = this.box()?.id ?? null;
+    const loading = Boolean(this.takes?.loadingBox && boxId && this.takes.loadingBox === boxId && this.takes.list?.box !== boxId);
+    if (loading) {
+      setText(this.takesEmptyTitle, 'Loading takes…');
+      setText(this.takesEmptyBody, 'Checking saved takes for this clip…');
+      this.takesEmpty.hidden = false;
+      return;
+    }
+    setText(this.takesEmptyTitle, 'No takes yet');
+    setText(this.takesEmptyBody, 'Generate this clip to make its first take. Every render is kept here so you can compare and switch.');
+    this.takesEmpty.hidden = !this.takes || !this.takes.root.hidden || !this.takes.bridgeRoot.hidden;
   }
 
   focusClipPrompt() {
@@ -869,6 +1109,7 @@ export class TimelineEditor {
   }
 
   inspect(target) {
+    this.inspectedPatchId = target?.kind === 'patch' ? target.patchId : null;
     // Track stays in the borrowed Timeline region; editor.root stays on the graph node.
     this.trackEl.dispatchEvent(new CustomEvent('h3c-inspect', {bubbles: true, detail: target}));
   }
@@ -948,7 +1189,7 @@ export class TimelineEditor {
     return {start: Math.max(0, Number((at - 1.75).toFixed(3))), end: Number((at + 1.75).toFixed(3))};
   }
 
-  pickedInfo(connected = this.connectedSets(), context = this.host.context(), renderIndex = null) {
+  pickedInfo(connected = this.connectedSets(), context = this.host.context?.() ?? 39, renderIndex = null) {
     const layer = this.pickedLayer();
     if (!layer) return model.describeBox(this.state, this.selected, connected, context, renderIndex);
     const info = model.describeBox(videoLayers.layerView(this.state, this.selected, layer.id), this.selected, connected,
@@ -965,7 +1206,8 @@ export class TimelineEditor {
   }
 
   destroy() {
-    this.promptForm?.destroy();
+    if (this.promptForm?.dispose) this.promptForm.dispose();
+    else this.promptForm?.destroy?.();
     clearTimeout(this.typingTimer);
     this.frameImages.destroy();
     this.replacements.destroy();
@@ -974,7 +1216,7 @@ export class TimelineEditor {
     this.cast.destroy();
   }
 
-  connectedSets(connected = this.host.connected()) {
+  connectedSets(connected = typeof this.host.connected === 'function' ? this.host.connected() : {images: [], audios: []}) {
     return {
       images: new Set(connected.images.filter(ref=>!ref.problem).map((ref) => ref.name)),
       audios: new Set(connected.audios.filter(ref=>!ref.problem).map((ref) => ref.name)),
@@ -1013,7 +1255,7 @@ export class TimelineEditor {
 
   defaultSpan() {
     const audioEnd = Math.max(0, ...model.resolvedAudio(this.state).map(window => (window.start + window.duration) * model.FPS));
-    return Math.max(20 * model.FPS, Math.ceil(Math.max(model.totalFrames(this.state), audioEnd) * 1.25));
+    return Math.max(20 * model.FPS, Math.ceil(Math.max(model.totalFrames(this.state), tracks.durationFrames(this.state), audioEnd) * 1.25));
   }
 
   height() {
@@ -1055,7 +1297,7 @@ export class TimelineEditor {
   regions() {
     return {summary: this.summaryEl, add: this.addButton, next: this.renderNextButton, all: this.renderButton,
       open: this.fullLink, download: this.fullDownloadLink, feedback: this.feedbackEl, references: this.referencesEl,
-      pictures: this.pictures.root, refmods: this.refmodsEl, lane: this.laneEl, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, panel: this.panelEl,
+      pictures: this.pictures.root, refmods: this.refmodsEl, lane: this.laneEl, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, seamBanner: this.seamBannerEl, panel: this.panelEl,
       cast: this.castEl, sharedPrompt: this.sharedRoot, clipTakes: this.takes.root, videoPicker: this.videoPickerEl,
       bridgeTakes: this.takes.bridgeRoot, continuity: this.checks.root, bridgeSettings: this.bridges.root,
       overlapSettings:this.trackEditor.overlap.root, audioSettings: this.audioLanes.settings, dialogueSettings: this.dialogue.root, timedTextSettings: this.audioLanes.textSettings,
@@ -1091,6 +1333,7 @@ export class TimelineEditor {
     // Endpoints adopted and Cast ids made e1-style are written back at once, before any status is read from the text.
     if (!this.readOnly.length && [this.adoptEndpoints(), model.renumberEntities(this.state)].some(Boolean)) this.save(model.serialize(this.state));
     this.selected = Math.min(this.selected, Math.max(0, this.state.boxes.length - 1));
+    this.syncSelectedIds();
     this.stale = true;
     this.render();
     this.cast.changed();
@@ -1146,6 +1389,33 @@ export class TimelineEditor {
     this.bridgeById = new Map((status?.ok ? status.bridges ?? [] : []).map((item) => [item.box, item]));
     if (status?.followed?.length) this.followNote = followNote(this.state, status.followed);
     this.stale = false;
+    let flattenedReconciled = false;
+    if (status?.ok && this.pendingGpuFlattens?.size) {
+      for (const [boxId, pending] of [...this.pendingGpuFlattens]) {
+        const idx = this.state.boxes.findIndex((b) => b.id === boxId);
+        if (idx < 0) {
+          this.pendingGpuFlattens.delete(boxId);
+          continue;
+        }
+        const boxStatus = this.statusById.get(boxId);
+        const fl = boxStatus?.flattened;
+        if (fl?.created && fl.created !== pending.preCreated && fl.created !== pending.preFlattenedCreated) {
+          this.pendingGpuFlattens.delete(boxId);
+          const frames = Number.isInteger(fl.played) && fl.played > 0
+            ? fl.played
+            : (Number.isInteger(boxStatus?.video?.frames) && boxStatus.video.frames > 0 ? boxStatus.video.frames : null);
+          this.clearFlattenedClipEdits(boxId, {
+            frames,
+            note: `Flattened Clip ${idx + 1} on GPU.`,
+          });
+          flattenedReconciled = true;
+        }
+      }
+    }
+    if (flattenedReconciled) {
+      this.host.refresh?.();
+      return;
+    }
     this.renderTrack();
     this.renderHead();
     this.renderPanelInfo();
@@ -1207,11 +1477,83 @@ export class TimelineEditor {
     if (this.typingTimer != null) this.commit(false);
   }
 
+  get hasPendingTyping() {
+    return this.typingTimer != null
+      || Boolean(this.promptForm?.hasDrafts?.())
+      || Boolean(this.cast?.drafts?.size > 0);
+  }
+
+  cancelPendingTyping() {
+    if (this.typingTimer != null) {
+      clearTimeout(this.typingTimer);
+      this.typingTimer = null;
+    }
+  }
+
   writeState(typing = false) {
     this.adoptEndpoints();
     model.normalize(this.state, this.host.context());
     syncTargets(this.state,this.host.context());
     return this.save(model.serialize(this.state), typing);
+  }
+
+  isClipRendered(index) {
+    const box = this.state?.boxes?.[index];
+    if (!box) return false;
+    return hasTake(this.statusOf(box)) || Boolean(box.source_take) || Boolean(box.freeze);
+  }
+
+  activeTakeCreatedFor(index) {
+    const box = this.state?.boxes?.[index];
+    if (!box) return null;
+    if (typeof box.source_take === 'string' && box.source_take.trim()) return box.source_take;
+    if (typeof box.freeze?.source_take === 'string' && box.freeze.source_take.trim()) return box.freeze.source_take;
+    const status = this.statusOf(box);
+    if (typeof status?.created === 'string' && status.created.trim()) return status.created;
+    if (typeof status?.video?.file?.v === 'string' && status.video.file.v.trim()) return status.video.file.v;
+    if (this.takes?.list?.box === box.id) {
+      const inUse = this.takes.list.found?.box?.in_use?.created;
+      if (typeof inUse === 'string' && inUse.trim()) return inUse;
+    }
+    return null;
+  }
+
+  patchCreatedMapFor(index) {
+    const box = this.state?.boxes?.[index];
+    if (!box) return null;
+    const status = this.statusOf(box);
+    const list = status?.patches ?? this.status?.patches;
+    if (!list) return null;
+    const map = {};
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        if (!item?.id) continue;
+        const created = item.created || item.video?.file?.v;
+        if (typeof created === 'string' && created.trim()) map[item.id] = created;
+      }
+    } else if (typeof list === 'object') {
+      for (const [id, entry] of Object.entries(list)) {
+        const created = typeof entry === 'string' ? entry : (entry?.created || entry?.video?.file?.v);
+        if (typeof created === 'string' && created.trim()) map[id] = created;
+      }
+    }
+    return Object.keys(map).length ? map : null;
+  }
+
+  syncSelectedIds() {
+    this.selectedIds ??= new Set();
+    const valid = new Set(this.state.boxes.map((box) => box.id));
+    for (const id of [...this.selectedIds]) {
+      if (!valid.has(id)) this.selectedIds.delete(id);
+    }
+    if (this.state.boxes.length) {
+      this.selected = Math.max(0, Math.min(this.selected, this.state.boxes.length - 1));
+      const cur = this.state.boxes[this.selected];
+      if (cur && !this.selectedIds.size) this.selectedIds.add(cur.id);
+    } else {
+      this.selected = 0;
+      this.selectedIds.clear();
+    }
   }
 
   select(index) {
@@ -1221,6 +1563,84 @@ export class TimelineEditor {
       this.picked = null;
     }
     this.selected = index;
+    this.selectionAnchor = index;
+    const box = this.state.boxes[index];
+    this.selectedIds = box ? new Set([box.id]) : new Set();
+    this.renderTrack();
+    this.renderPanel();
+    this.renderHead();
+    this.cast.render();
+    this.inspectClip();
+  }
+
+  selectClip(index, { shiftKey = false, ctrlKey = false, metaKey = false } = {}) {
+    const box = this.state.boxes[index];
+    if (!box) return;
+    if (!shiftKey && !ctrlKey && !metaKey) return this.select(index);
+    if (index !== this.selected && this.promptDraftsReady?.() === false) return;
+    this.syncSelectedIds();
+    if (shiftKey) {
+      const anchor = Math.max(0, Math.min(this.selectionAnchor ?? this.selected, this.state.boxes.length - 1));
+      let ordered;
+      if (tracks.enabled(this.state) && this.state.boxes[anchor]?.track === box.track) {
+        ordered = tracks.trackIndices(this.state, index);
+      } else {
+        ordered = this.state.boxes.map((_, i) => i);
+      }
+      const posA = ordered.indexOf(anchor);
+      const posB = ordered.indexOf(index);
+      const lo = Math.min(posA, posB);
+      const hi = Math.max(posA, posB);
+      const next = new Set(ctrlKey || metaKey ? this.selectedIds : []);
+      if (lo >= 0 && hi >= 0) {
+        for (let p = lo; p <= hi; p += 1) next.add(this.state.boxes[ordered[p]].id);
+      } else {
+        next.add(box.id);
+      }
+      this.selectedIds = next;
+      this.selected = index;
+      this.selectedShot = 1;
+      this.picked = null;
+    } else {
+      if (this.selectedIds.has(box.id)) {
+        if (this.selectedIds.size > 1) {
+          this.selectedIds.delete(box.id);
+          if (this.selected === index) {
+            const fallback = this.state.boxes.findIndex((b) => this.selectedIds.has(b.id));
+            if (fallback >= 0) this.selected = fallback;
+          }
+        }
+      } else {
+        this.selectedIds.add(box.id);
+        this.selected = index;
+        this.selectionAnchor = index;
+        this.selectedShot = 1;
+        this.picked = null;
+      }
+    }
+    this.renderTrack();
+    this.renderPanel();
+    this.renderHead();
+    this.cast.render();
+    this.inspectClip();
+  }
+
+  setSelectedIds(ids, primaryIndex = null) {
+    const valid = new Set(this.state.boxes.map((b) => b.id));
+    const filtered = [...ids].filter((id) => valid.has(id));
+    if (!filtered.length) return;
+    this.selectedIds = new Set(filtered);
+    const nextPrimary = primaryIndex != null && primaryIndex >= 0 && primaryIndex < this.state.boxes.length
+      ? primaryIndex
+      : this.state.boxes.findIndex((b) => this.selectedIds.has(b.id));
+    if (nextPrimary >= 0) {
+      if (this.selected !== nextPrimary) {
+        this.selectedShot = 1;
+        this.picked = null;
+      }
+      this.selected = nextPrimary;
+      this.selectionAnchor = nextPrimary;
+    }
     this.renderTrack();
     this.renderPanel();
     this.renderHead();
@@ -1232,20 +1652,44 @@ export class TimelineEditor {
     if(this.promptDraftsReady?.()===false)return;
     if(tracks.enabled(this.state))return this.trackEditor.addClip();
     this.selected = model.addBox(this.state, this.host.context());
+    this.selectionAnchor = this.selected;
+    this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
     this.commit();
     this.inspectClip();
   }
 
-  // Moves the selected clip. A Continue clip that lands after a clip with several videos must become a Cut, so that
+  // Moves the selected clip (or multi-selected group). A Continue clip that lands after a clip with several videos must become a Cut, so that
   // is asked first.
   move(delta) {
     if(this.promptDraftsReady?.()===false)return;
     if(tracks.enabled(this.state))return this.trackEditor.move(delta);
-    const context = this.host.context(), trial = model.parseState(model.serialize(this.state));
+    this.syncSelectedIds();
+    const context = this.host.context();
+    const indices = this.state.boxes.map((b, i) => (this.selectedIds.has(b.id) ? i : -1)).filter((i) => i >= 0);
+    if (indices.length > 1) {
+      const step = delta < 0 ? -1 : 1;
+      if ((step < 0 && indices[0] === 0) || (step > 0 && indices.at(-1) >= this.state.boxes.length - 1)) return;
+      const trial = model.parseState(model.serialize(this.state));
+      const order = step < 0 ? indices : [...indices].reverse();
+      for (const idx of order) model.moveBox(trial, idx, step, context);
+      const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
+      if (stacked >= 0 && !globalThis.confirm?.(videoLayers.continueAfterStack(trial, stacked))) return;
+      this.host.undoStep?.();
+      for (const idx of order) model.moveBox(this.state, idx, step, context);
+      if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
+      this.selected = Math.max(0, Math.min(this.state.boxes.length - 1, this.selected + step));
+      this.selectionAnchor = this.selected;
+      this.commit();
+      this.host.undoStep?.();
+      this.inspectClip();
+      return;
+    }
+    const trial = model.parseState(model.serialize(this.state));
     model.moveBox(trial, this.selected, delta, context);
     const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
     if (stacked >= 0 && !globalThis.confirm?.(videoLayers.continueAfterStack(trial, stacked))) return;
     this.selected = model.moveBox(this.state, this.selected, delta, context);
+    this.selectionAnchor = this.selected;
     if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
     this.commit();
     this.inspectClip();
@@ -1255,19 +1699,885 @@ export class TimelineEditor {
     if(this.promptDraftsReady?.()===false)return;
     if(tracks.enabled(this.state))return this.trackEditor.duplicate();
     this.selected = model.duplicateBox(this.state, this.selected, this.host.context());
+    this.selectionAnchor = this.selected;
+    this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
     this.commit();
     this.inspectClip();
   }
 
   remove() {
-    if(this.promptDraftsReady?.()===false)return;
-    const videos = 1 + (this.box()?.layers?.length ?? 0);
-    if (videos > 1 && !globalThis.confirm?.(`Delete clip ${this.selected + 1} and its ${videos} videos?`)) return;
-    if(tracks.enabled(this.state))return this.trackEditor.removeClip();
+    return this.deleteSelected({ lift: false });
+  }
+
+  deleteSelected({ lift = false } = {}) {
+    if (this.promptDraftsReady?.() === false) return false;
+    if (this.readOnly.length) return false;
+    this.syncSelectedIds();
+    const targetIds = this.selectedIds.size
+      ? [...this.selectedIds]
+      : (this.box() ? [this.box().id] : []);
+    if (!targetIds.length) return false;
+    const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
+    if (!targets.length) return false;
+    const multiVideo = targets.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
+    if (multiVideo.length) {
+      const msg = targets.length === 1
+        ? `Delete clip ${targets[0] + 1} and its ${1 + this.state.boxes[targets[0]].layers.length} videos?`
+        : `Delete ${targets.length} selected clips (including ${multiVideo.length} with multiple videos)?`;
+      if (!globalThis.confirm?.(msg)) return false;
+    }
+    if (tracks.enabled(this.state)) return this.trackEditor.deleteSelected({ lift, ids: targetIds });
     this.picked = null;
-    this.selected = Math.max(0, model.removeBox(this.state, this.selected, this.host.context()));
+    this.host.undoStep?.();
+    const descending = [...targets].sort((a, b) => b - a);
+    let nextSel = Math.min(...targets);
+    for (const idx of descending) {
+      nextSel = Math.max(0, model.removeBox(this.state, idx, this.host.context()));
+    }
+    this.selected = Math.max(0, Math.min(nextSel, this.state.boxes.length - 1));
+    this.selectionAnchor = this.selected;
+    this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
     this.commit();
+    this.host.undoStep?.();
     this.inspectClip();
+    return true;
+  }
+
+  // Range [In, Out], Snapped 17f Patch Window, Split / Branch / Freeze & Edit Chunk Routing
+
+  activeRange() {
+    if (!Number.isFinite(this.rangeIn) || !Number.isFinite(this.rangeOut)) return null;
+    const a = Math.max(0, Math.round(Math.min(this.rangeIn, this.rangeOut)));
+    const b = Math.max(0, Math.round(Math.max(this.rangeIn, this.rangeOut)));
+    return b > a ? { inFrame: a, outFrame: b } : null;
+  }
+
+  notifyRangeChanged() {
+    this.renderTrack();
+    const detail = { range: this.activeRange(), rangeIn: this.rangeIn, rangeOut: this.rangeOut, loop: this.loopRange };
+    (this.trackEl.isConnected ? this.trackEl : this.root).dispatchEvent(
+      new CustomEvent('h3c-range-changed', { bubbles: true, detail }));
+  }
+
+  setRangeIn(frame = this.playheadFrame ?? 0) {
+    const total = Math.max(0, model.totalFrames(this.state));
+    const f = Math.max(0, Math.min(total, Math.round(Number(frame) || 0)));
+    this.rangeIn = f;
+    if (Number.isFinite(this.rangeOut) && this.rangeOut <= f) this.rangeOut = null;
+    this.notifyRangeChanged();
+    return this.activeRange();
+  }
+
+  setRangeOut(frame = this.playheadFrame ?? 0) {
+    const total = Math.max(0, model.totalFrames(this.state));
+    const f = Math.max(0, Math.min(total, Math.round(Number(frame) || 0)));
+    this.rangeOut = f;
+    if (Number.isFinite(this.rangeIn) && this.rangeIn >= f) this.rangeIn = null;
+    this.notifyRangeChanged();
+    return this.activeRange();
+  }
+
+  setRange(inFrame, outFrame) {
+    const total = Math.max(0, model.totalFrames(this.state));
+    const a = Math.max(0, Math.min(total, Math.round(Number(inFrame) || 0)));
+    const b = Math.max(0, Math.min(total, Math.round(Number(outFrame) || 0)));
+    this.rangeIn = Math.min(a, b);
+    this.rangeOut = Math.max(a, b);
+    if (this.rangeOut <= this.rangeIn) this.rangeOut = null;
+    this.notifyRangeChanged();
+    return this.activeRange();
+  }
+
+  clearRange() {
+    this.rangeIn = null;
+    this.rangeOut = null;
+    this.notifyRangeChanged();
+  }
+
+  classifyActiveRange(range = this.activeRange(), { trackId: overrideTrackId = null } = {}) {
+    if (!range) return null;
+    const trackId = overrideTrackId ?? (tracks.enabled(this.state) ? this.trackEditor?.selectedTrack : null);
+    let res = model.classifyRangeSelection(this.state, range.inFrame, range.outFrame, { trackId });
+    if (trackId && res.kind === 'multi' && !res.indices.length) {
+      res = model.classifyRangeSelection(this.state, range.inFrame, range.outFrame);
+    }
+    return res;
+  }
+
+  snappedWindowForRange(classification) {
+    if (classification?.kind !== 'clip') return null;
+    const idx = classification.boxIndex;
+    const box = this.state.boxes[idx];
+    if (!box) return null;
+    const rendered = model.renderedFrames(this.state, idx);
+    const context = model.isFresh(this.state, idx) ? 0 : (this.host.context?.() ?? 39);
+    const carryBudget = Math.max(model.GRID_BASE, this.host.context?.() ?? 39);
+    try {
+      return model.computeSnappedPatchWindow(
+        rendered,
+        context,
+        classification.localIn,
+        classification.localOut,
+        'keep_ending',
+        carryBudget,
+        model.maxFrames(this.state),
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  locateClipAtFrame(globalFrame = this.playheadFrame, { preferSplitInterior = false } = {}) {
+    if (!this.state.boxes.length || !Number.isFinite(globalFrame)) return null;
+    const f = Math.round(globalFrame);
+    const duration = (item, i) => model.visibleFrames(this.state, i);
+    const spans = tracks.placements(this.state, duration).map((p, index) => ({ ...p, index }));
+    const inInterior = (p) => p.start < f && f < p.end;
+    const inClosed = (p) => p.start <= f && f <= p.end;
+    const selSpan = spans[this.selected];
+    let hit = null;
+    if (selSpan && (preferSplitInterior ? inInterior(selSpan) : inClosed(selSpan))) {
+      hit = selSpan;
+    }
+    if (!hit && tracks.enabled(this.state)) {
+      const visible = tracks.visibleSpans(this.state, duration);
+      const visHit = visible.find((s) => s.id && (preferSplitInterior ? (s.start < f && f < s.end) : (s.start <= f && f <= s.end)));
+      if (visHit) hit = spans.find((p) => p.id === visHit.id) ?? null;
+    }
+    if (!hit) {
+      hit = spans.find(preferSplitInterior ? inInterior : inClosed) ?? spans.find(inClosed) ?? null;
+    }
+    if (!hit) return null;
+    const box = this.state.boxes[hit.index];
+    const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const rendered = model.renderedFrames(this.state, hit.index);
+    const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    const localFrame = Math.max(tIn, Math.min(tOut, tIn + (f - hit.start)));
+    return { index: hit.index, box, start: hit.start, end: hit.end, localFrame };
+  }
+
+  splitAtPlayhead(globalFrame = this.playheadFrame) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return null;
+    const target = this.locateClipAtFrame(globalFrame, { preferSplitInterior: true });
+    if (!target) {
+      this.followNote = 'Move the playhead inside a clip to split it.';
+      this.renderHint();
+      return null;
+    }
+    try {
+      const activeTake = this.activeTakeCreatedFor(target.index);
+      const patchMap = this.patchCreatedMapFor(target.index);
+      this.host.undoStep?.();
+      const res = model.splitClipAt(this.state, target.index, target.localFrame, activeTake, patchMap);
+      this.selected = res.rightIndex;
+      this.selectionAnchor = res.rightIndex;
+      this.selectedIds = new Set([res.rightId]);
+      this.commit();
+      this.host.undoStep?.();
+      this.inspectClip();
+      return res;
+    } catch (error) {
+      this.followNote = error?.message ?? String(error);
+      this.renderHint();
+      return null;
+    }
+  }
+
+  branchAtPlayhead(globalFrame = this.playheadFrame, options = {}) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return null;
+    const target = this.locateClipAtFrame(globalFrame, { preferSplitInterior: false });
+    if (!target) {
+      this.followNote = 'Move the playhead inside a clip to branch from it.';
+      this.renderHint();
+      return null;
+    }
+    try {
+      const activeTake = this.activeTakeCreatedFor(target.index);
+      const patchMap = this.patchCreatedMapFor(target.index);
+      this.host.undoStep?.();
+      const res = model.branchFromFrame(this.state, target.index, target.localFrame, this.host.context?.() ?? 39, {
+        activeTakeCreated: activeTake,
+        patchCreatedById: patchMap,
+        ...options,
+      });
+      this.selected = res.branchIndex;
+      this.selectionAnchor = res.branchIndex;
+      this.selectedIds = new Set([res.branchId]);
+      this.commit();
+      this.host.undoStep?.();
+      this.inspectClip();
+      return res;
+    } catch (error) {
+      this.followNote = error?.message ?? String(error);
+      this.renderHint();
+      return null;
+    }
+  }
+
+  insertFreezeAtPlayhead(globalFrame = this.playheadFrame, frames = model.FPS) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return null;
+    const target = this.locateClipAtFrame(globalFrame, { preferSplitInterior: false });
+    if (!target) {
+      this.followNote = 'Move the playhead inside a rendered clip to insert a freeze frame.';
+      this.renderHint();
+      return null;
+    }
+    try {
+      const activeTake = this.activeTakeCreatedFor(target.index);
+      const patchMap = this.patchCreatedMapFor(target.index);
+      this.host.undoStep?.();
+      const res = model.insertFreezeFrame(this.state, target.index, target.localFrame, activeTake, frames, {
+        patchCreatedById: patchMap,
+      });
+      this.selected = res.freezeIndex;
+      this.selectionAnchor = res.freezeIndex;
+      this.selectedIds = new Set([res.freezeId]);
+      this.commit();
+      this.host.undoStep?.();
+      this.inspectClip();
+      return res;
+    } catch (error) {
+      this.followNote = error?.message ?? String(error);
+      this.renderHint();
+      return null;
+    }
+  }
+
+  // Opens Bridge settings on cross-cut [In, Out] seams, or creates/opens an ai_chunk patch on single-clip ranges.
+  // NEVER auto-queues GPU renders.
+  editChunkFromRange({ inFrame = null, outFrame = null, overlapChoice = 'bypass' } = {}) {
+    if (this.promptDraftsReady?.() === false) return { routed: 'none', reason: 'drafts' };
+    let range = (Number.isFinite(inFrame) && Number.isFinite(outFrame) && outFrame > inFrame)
+      ? { inFrame: Math.round(inFrame), outFrame: Math.round(outFrame) }
+      : this.activeRange();
+    let fallbackTrackId = null;
+    if (!range) {
+      const box = this.box();
+      if (!box) return { routed: 'none', reason: 'empty' };
+      const start = tracks.startFrame(this.state, box.id, (item, i) => model.visibleFrames(this.state, i));
+      const vis = model.visibleFrames(this.state, this.selected);
+      if (!(vis > 0)) return { routed: 'none', reason: 'empty' };
+      range = { inFrame: start, outFrame: start + vis };
+      fallbackTrackId = tracks.enabled(this.state) ? (box.track ?? null) : null;
+    }
+    const cls = this.classifyActiveRange(range, { trackId: fallbackTrackId });
+    if (!cls) return { routed: 'none', reason: 'invalid' };
+
+    if (cls.kind === 'seam') {
+      const afterBox = this.state.boxes[cls.afterIndex];
+      this.select(cls.afterIndex);
+      this.setTab('box');
+      if (afterBox?.cut) {
+        if (!this.readOnly.length && !model.bridgeOf(this.state, cls.afterIndex) && !model.bridgeProblem(this.state, cls.afterIndex)) {
+          this.host.undoStep?.();
+          model.insertBridge(this.state, cls.afterIndex);
+          this.commit();
+          this.host.undoStep?.();
+        }
+        this.bridgeDetails.open = true;
+      } else {
+        this.followNote = `Range crosses seam between Clip ${cls.beforeIndex + 1} and continuing Clip ${cls.afterIndex + 1}. Switch Join to Cut to insert a Bridge.`;
+        this.renderHint();
+      }
+      this.inspect({ kind: 'clip', box: afterBox?.id ?? null });
+      return { routed: 'bridge', beforeIndex: cls.beforeIndex, afterIndex: cls.afterIndex, seamFrame: cls.seamFrame };
+    }
+
+    if (cls.kind === 'clip') {
+      if (this.readOnly.length) return { routed: 'none', reason: 'readonly' };
+      const box = this.state.boxes[cls.boxIndex];
+      const existing = (box.patches ?? []).find((p) => !p.bypass && p.in_frame === cls.localIn && p.out_frame === cls.localOut);
+      if (existing) {
+        this.selected = cls.boxIndex;
+        this.selectionAnchor = cls.boxIndex;
+        this.selectedIds = new Set([box.id]);
+        this.renderTrack();
+        this.inspect({ kind: 'patch', boxId: box.id, patchId: existing.id });
+        return { routed: 'patch', boxIndex: cls.boxIndex, boxId: box.id, patchId: existing.id, existing: true };
+      }
+      const win = this.snappedWindowForRange(cls);
+      try {
+        this.host.undoStep?.();
+        const patchId = model.addPatch(this.state, cls.boxIndex, {
+          kind: 'ai_chunk',
+          in_frame: cls.localIn,
+          out_frame: cls.localOut,
+          snapped_start: win?.snapped_start ?? null,
+          snapped_end: win?.snapped_end ?? null,
+          exit_mode: 'keep_ending',
+          audio_mode: 'keep_original',
+        }, { bypassOverlapping: overlapChoice === 'bypass' });
+        this.selected = cls.boxIndex;
+        this.selectionAnchor = cls.boxIndex;
+        this.selectedIds = new Set([box.id]);
+        this.commit();
+        this.host.undoStep?.();
+        this.inspect({ kind: 'patch', boxId: box.id, patchId });
+        return { routed: 'patch', boxIndex: cls.boxIndex, boxId: box.id, patchId };
+      } catch (error) {
+        this.followNote = error?.message ?? String(error);
+        this.renderHint();
+        return { routed: 'none', reason: 'error', error: error?.message ?? String(error) };
+      }
+    }
+
+    this.followNote = 'Select an [In, Out] range inside one clip to edit a chunk, or across one cut seam to configure a Bridge.';
+    this.renderHint();
+    return { routed: 'none', reason: 'multi' };
+  }
+
+  // Quick-create an M2.1 audio_patch (Mute / Duck / AI Audio) on the active single-clip [In, Out] range.
+  // NEVER auto-queues GPU renders.
+  createAudioPatchFromRange({ inFrame = null, outFrame = null, audioMode = 'mute', gainDb = null, overlapChoice = 'bypass' } = {}) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return { routed: 'none', reason: 'readonly' };
+    const range = (Number.isFinite(inFrame) && Number.isFinite(outFrame) && outFrame > inFrame)
+      ? { inFrame: Math.round(inFrame), outFrame: Math.round(outFrame) }
+      : this.activeRange();
+    if (!range) {
+      this.followNote = 'Mark an [In, Out] range inside a rendered clip first to add an Audio Patch.';
+      this.renderHint();
+      return { routed: 'none', reason: 'empty' };
+    }
+    const cls = this.classifyActiveRange(range);
+    if (!cls || cls.kind !== 'clip') {
+      this.followNote = 'Select an [In, Out] range inside a single clip to create an Audio Patch.';
+      this.renderHint();
+      return { routed: 'none', reason: cls?.kind ?? 'invalid' };
+    }
+    if (!this.isClipRendered(cls.boxIndex)) {
+      this.followNote = 'Render this clip first before adding an Audio Patch.';
+      this.renderHint();
+      return { routed: 'none', reason: 'unrendered' };
+    }
+    const box = this.state.boxes[cls.boxIndex];
+    const existing = (box.patches ?? []).find(
+      (p) => !p.bypass && p.kind === 'audio_patch' && p.in_frame === cls.localIn && p.out_frame === cls.localOut,
+    );
+    if (existing) {
+      this.selected = cls.boxIndex;
+      this.selectionAnchor = cls.boxIndex;
+      this.selectedIds = new Set([box.id]);
+      this.renderTrack();
+      this.inspect({ kind: 'patch', boxId: box.id, patchId: existing.id });
+      return { routed: 'patch', boxIndex: cls.boxIndex, boxId: box.id, patchId: existing.id, existing: true };
+    }
+    try {
+      this.host.undoStep?.();
+      const patchId = model.addPatch(this.state, cls.boxIndex, {
+        kind: 'audio_patch',
+        in_frame: cls.localIn,
+        out_frame: cls.localOut,
+        audio_mode: audioMode,
+        fade_in: 0,
+        fade_out: 0,
+        ...(audioMode === 'duck' ? { gain_db: gainDb ?? -12 } : {}),
+      }, { bypassOverlapping: overlapChoice === 'bypass' });
+      this.selected = cls.boxIndex;
+      this.selectionAnchor = cls.boxIndex;
+      this.selectedIds = new Set([box.id]);
+      this.commit();
+      this.host.undoStep?.();
+      this.inspect({ kind: 'patch', boxId: box.id, patchId });
+      return { routed: 'patch', boxIndex: cls.boxIndex, boxId: box.id, patchId };
+    } catch (error) {
+      this.followNote = error?.message ?? String(error);
+      this.renderHint();
+      return { routed: 'none', reason: 'error', error: error?.message ?? String(error) };
+    }
+  }
+
+  // Quick-create an M2.2 keyframe_chunk patch anchored at the playhead frame inside [In, Out].
+  // NEVER auto-queues GPU renders.
+  createKeyframePatchFromRange({ inFrame = null, outFrame = null, playheadFrame = this.playheadFrame, overlapChoice = 'bypass' } = {}) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return { routed: 'none', reason: 'readonly' };
+    const range = (Number.isFinite(inFrame) && Number.isFinite(outFrame) && outFrame > inFrame)
+      ? { inFrame: Math.round(inFrame), outFrame: Math.round(outFrame) }
+      : this.activeRange();
+    if (!range) {
+      this.followNote = 'Mark an [In, Out] range inside a rendered clip first to add a Keyframe Fix.';
+      this.renderHint();
+      return { routed: 'none', reason: 'empty' };
+    }
+    const cls = this.classifyActiveRange(range);
+    if (!cls || cls.kind !== 'clip') {
+      this.followNote = 'Select an [In, Out] range inside a single clip to create a Keyframe Fix.';
+      this.renderHint();
+      return { routed: 'none', reason: cls?.kind ?? 'invalid' };
+    }
+    if (!this.isClipRendered(cls.boxIndex)) {
+      this.followNote = 'Render this clip first before adding a Keyframe Fix.';
+      this.renderHint();
+      return { routed: 'none', reason: 'unrendered' };
+    }
+    const box = this.state.boxes[cls.boxIndex];
+    const existing = (box.patches ?? []).find(
+      (p) => !p.bypass && p.kind === 'keyframe_chunk' && p.in_frame === cls.localIn && p.out_frame === cls.localOut,
+    );
+    if (existing) {
+      this.selected = cls.boxIndex;
+      this.selectionAnchor = cls.boxIndex;
+      this.selectedIds = new Set([box.id]);
+      this.renderTrack();
+      this.inspect({ kind: 'patch', boxId: box.id, patchId: existing.id });
+      return { routed: 'patch', boxIndex: cls.boxIndex, boxId: box.id, patchId: existing.id, existing: true };
+    }
+    const clipStart = tracks.startFrame(this.state, box.id, (item, i) => model.visibleFrames(this.state, i));
+    const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const localPlayhead = Number.isFinite(playheadFrame) ? tIn + Math.round(playheadFrame - clipStart) : cls.localIn;
+    const guideFrame = Math.max(cls.localIn, Math.min(cls.localOut - 1, localPlayhead));
+    const win = this.snappedWindowForRange(cls);
+    try {
+      this.host.undoStep?.();
+      const patchId = model.addPatch(this.state, cls.boxIndex, {
+        kind: 'keyframe_chunk',
+        in_frame: cls.localIn,
+        out_frame: cls.localOut,
+        guide_frame: guideFrame,
+        snapped_start: win?.snapped_start ?? null,
+        snapped_end: win?.snapped_end ?? null,
+        exit_mode: 'keep_ending',
+        audio_mode: 'keep_original',
+      }, { bypassOverlapping: overlapChoice === 'bypass' });
+      this.selected = cls.boxIndex;
+      this.selectionAnchor = cls.boxIndex;
+      this.selectedIds = new Set([box.id]);
+      this.commit();
+      this.host.undoStep?.();
+      this.inspect({ kind: 'patch', boxId: box.id, patchId });
+      return { routed: 'patch', boxIndex: cls.boxIndex, boxId: box.id, patchId };
+    } catch (error) {
+      this.followNote = error?.message ?? String(error);
+      this.renderHint();
+      return { routed: 'none', reason: 'error', error: error?.message ?? String(error) };
+    }
+  }
+
+  patchStatusOf(box, patchId) {
+    if (!box || !patchId) return null;
+    const status = this.statusOf(box);
+    const list = status?.patches ?? this.status?.patches;
+    if (!list) return null;
+    if (Array.isArray(list)) return list.find((item) => item?.id === patchId) ?? null;
+    if (typeof list === 'object') return list[patchId] ?? null;
+    return null;
+  }
+
+  isPatchStale(box, patch) {
+    if (!box || !patch) return false;
+    if (!model.isAiPatch(patch)) return false;
+    const pStatus = this.patchStatusOf(box, patch.id);
+    if (!pStatus) return false;
+    if (pStatus.stale === true || pStatus.status === 'stale') return true;
+    const boxIndex = this.state.boxes.findIndex((b) => b.id === box.id);
+    const activeBase = pStatus.active_base_take || (boxIndex >= 0 ? this.activeTakeCreatedFor(boxIndex) : null);
+    if (pStatus.base_take && activeBase && pStatus.base_take !== activeBase) return true;
+    return false;
+  }
+
+  updatePatch(boxId, patchId, updates, options = {}) {
+    if (this.readOnly.length || (!options.typing && this.promptDraftsReady?.() === false)) return null;
+    const idx = this.state.boxes.findIndex((b) => b.id === boxId);
+    if (idx < 0) return null;
+    if (!options.typing) this.host.undoStep?.();
+    const updated = model.updatePatch(this.state, idx, patchId, updates, options);
+    if (options.typing) this.typed();
+    else {
+      this.commit();
+      this.host.undoStep?.();
+    }
+    return updated;
+  }
+
+  togglePatchBypass(boxId, patchId, forceBypass) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return null;
+    const idx = this.state.boxes.findIndex((b) => b.id === boxId);
+    if (idx < 0) return null;
+    this.host.undoStep?.();
+    const result = model.togglePatchBypass(this.state, idx, patchId, forceBypass);
+    this.commit();
+    this.host.undoStep?.();
+    return result;
+  }
+
+  promotePatch(boxId, patchId) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return null;
+    const idx = this.state.boxes.findIndex((b) => b.id === boxId);
+    if (idx < 0) return null;
+    const box = this.state.boxes[idx];
+    const baseCreated = this.activeTakeCreatedFor(idx);
+    const patchMap = this.patchCreatedMapFor(idx);
+    const patchCreated = patchMap?.[patchId] ?? this.patchStatusOf(box, patchId)?.created ?? null;
+    this.host.undoStep?.();
+    const res = model.promotePatchToClip(this.state, idx, patchId, baseCreated, patchCreated, patchMap);
+    this.selected = res.promotedIndex;
+    this.selectionAnchor = res.promotedIndex;
+    this.selectedIds = new Set([res.promotedId]);
+    this.commit();
+    this.host.undoStep?.();
+    this.inspectClip();
+    return res;
+  }
+
+  removePatch(boxId, patchId) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+    const idx = this.state.boxes.findIndex((b) => b.id === boxId);
+    if (idx < 0) return false;
+    this.host.undoStep?.();
+    const ok = model.removePatch(this.state, idx, patchId);
+    if (ok) {
+      this.commit();
+      this.host.undoStep?.();
+      this.inspectClip();
+    }
+    return ok;
+  }
+
+  // Mirrors h3_continuity/patches.py:check_flatten_eligibility (preferring fresh backend status when present).
+  flattenEligibilityOf(index = this.selected) {
+    const box = this.state?.boxes?.[index];
+    if (!box) return { mode: 'gpu', reason: 'Select a clip first.', needs_audio_vae: true };
+    const status = this.stale ? null : this.statusOf(box);
+    if (status?.flatten && (status.flatten.mode === 'instant' || status.flatten.mode === 'gpu')) {
+      return status.flatten;
+    }
+    if (box.layers?.length) {
+      return { mode: 'gpu', reason: 'Clip has legacy video layers; requires GPU VAE flatten.', needs_audio_vae: true };
+    }
+    if (box.freeze) {
+      return { mode: 'gpu', reason: 'Freeze frame hold has no native H3 latents; requires GPU VAE flatten.', needs_audio_vae: true };
+    }
+    const rendered = model.renderedFrames(this.state, index);
+    const ctx = model.isFresh(this.state, index) ? 0 : (this.host.context?.() ?? 39);
+    const savedTotalL = ctx + rendered + model.droppedFrames(this.state, index);
+    const active = (box.patches ?? []).filter((p) => !p.bypass && !this.isPatchStale(box, p));
+    const unrendered = active.filter((p) => {
+      if (!model.isAiPatch(p)) return false;
+      const pStatus = this.patchStatusOf(box, p.id);
+      if (pStatus) return pStatus.status === 'pending';
+      return Boolean(status && !p.source_take);
+    });
+    if (unrendered.length) {
+      const ids = unrendered.map((p) => `'${p.id}'`).join(', ');
+      return {
+        mode: 'gpu',
+        blocked: true,
+        reason: `Active patch ${ids} is unrendered or missing its take; render, bypass, or delete it before flattening.`,
+        needs_audio_vae: true,
+      };
+    }
+    if (active.some((p) => model.isCpuAudioPatch(p) || p.gain_db != null)) {
+      return { mode: 'gpu', reason: 'Active audio mute/duck envelope requires GPU Audio VAE flatten.', needs_audio_vae: true };
+    }
+    const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    const hasTrim = trimIn > 0 || trimOut < rendered;
+    const clipStartL = trimIn > 0 ? (ctx + trimIn) : 0;
+    const clipEndL = ctx + trimOut;
+    if (hasTrim) {
+      const spanL = clipEndL - clipStartL;
+      if (clipStartL % model.GRID !== 0 || spanL < model.GRID_BASE || (spanL - model.GRID_BASE) % model.GRID !== 0) {
+        return { mode: 'gpu', reason: 'Off-grid trim boundaries require GPU VAE flatten.', needs_audio_vae: true };
+      }
+    }
+    if (active.some((p) => (p.fade_in ?? 0) > 0 || (p.fade_out ?? 0) > 0)) {
+      const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
+      return { mode: 'gpu', reason: 'Non-zero patch fade requires GPU VAE flatten.', needs_audio_vae: needsAudio };
+    }
+    if (!hasTrim && active.length === 1) {
+      const p0 = active[0];
+      if (model.isAiPatch(p0)) {
+        const pStatus = this.patchStatusOf(box, p0.id);
+        const winMeta = pStatus?.patch_window ?? pStatus?.window;
+        const fullClip = (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
+          ? Boolean(winMeta.is_full_clip)
+          : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
+          : savedTotalL <= model.MAX_FRAMES;
+        if (fullClip) {
+          return { mode: 'instant', reason: 'Single full-clip unfaded AI patch is eligible for instant CPU flatten.', needs_audio_vae: false };
+        }
+      }
+    }
+    const clipEndOnGrid = (clipEndL - clipStartL) >= model.GRID_BASE
+      && (clipEndL - clipStartL - model.GRID_BASE) % model.GRID === 0;
+    for (const p of active) {
+      const startL = ctx + p.in_frame;
+      const endL = ctx + p.out_frame;
+      const endOk = endL % model.GRID === 0 || endL === savedTotalL || (endL === clipEndL && clipEndOnGrid);
+      if (startL % model.GRID !== 0 || !endOk) {
+        const needsAudio = hasTrim || p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only';
+        return { mode: 'gpu', reason: `Patch '${p.id}' span is off the 17-frame latent grid; requires GPU VAE flatten.`, needs_audio_vae: needsAudio };
+      }
+    }
+    return { mode: 'instant', reason: 'All active spans are on-grid and unfaded; eligible for instant CPU flatten.', needs_audio_vae: false };
+  }
+
+  async queueFlatten(boxId) {
+    return this.submit(1, null, null, null, null, null, { flatten: boxId });
+  }
+
+  clearFlattenedClipEdits(boxId, { frames = null, note = '' } = {}) {
+    const index = this.state.boxes.findIndex((b) => b.id === boxId);
+    if (index < 0) return false;
+    const box = this.state.boxes[index];
+    this.host.undoStep?.();
+    delete box.patches;
+    delete box.trim_in;
+    delete box.trim_out;
+    delete box.source_take;
+    delete box.source_box;
+    delete box.freeze;
+    delete box.layers;
+    delete box.switch;
+    if (Number.isInteger(frames) && frames > 0) {
+      box.frames = frames;
+      const fresh = model.isFresh(this.state, index);
+      if (frames !== model.playedFrames(frames, false, fresh)) box.exact = true;
+      else delete box.exact;
+    }
+    if (index === this.selected) this.picked = null;
+    this.commit();
+    this.followNote = note || `Flattened Clip ${index + 1}.`;
+    this.renderHint();
+    this.host.undoStep?.();
+    if (index === this.selected) this.inspectClip();
+    return true;
+  }
+
+  async flattenClip(index = this.selected) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false || this.queuing) return null;
+    const box = this.state?.boxes?.[index];
+    if (!box) return null;
+    const boxId = box.id;
+    const boxStatusBefore = this.statusOf(box);
+    const preCreated = this.activeTakeCreatedFor(index);
+    const preFlattenedCreated = boxStatusBefore?.flattened?.created
+      ?? boxStatusBefore?.created
+      ?? boxStatusBefore?.video?.file?.v
+      ?? null;
+    try {
+      let res;
+      if (typeof this.host.flatten === 'function') {
+        res = await this.host.flatten({ box: boxId });
+      } else if (typeof globalThis.fetch === 'function') {
+        const resp = await globalThis.fetch('/h3c/timeline/flatten', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: this.host.sequenceName?.() ?? '', timeline: model.serialize(this.state), box: boxId }),
+        });
+        res = await resp.json();
+      } else {
+        throw new Error('Flatten endpoint is unavailable.');
+      }
+      if (!res?.ok) {
+        this.followNote = res?.error || 'Could not flatten clip.';
+        this.renderHint();
+        return res;
+      }
+      if (res.mode === 'instant') {
+        this.pendingGpuFlattens?.delete(boxId);
+        const liveIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+        this.clearFlattenedClipEdits(boxId, {
+          frames: res.frames,
+          note: `Flattened Clip ${(liveIdx >= 0 ? liveIdx : index) + 1} instantaneously on CPU.`,
+        });
+        this.host.refresh?.();
+        return res;
+      }
+      if (res.mode === 'gpu') {
+        // Keep edits intact in timeline JSON so ComfyUI H3C_Timeline.flatten can composite stack@<id>.mp4.
+        const queued = await this.queueFlatten(boxId);
+        if (queued) {
+          this.pendingGpuFlattens.set(boxId, { preCreated, preFlattenedCreated });
+          const liveIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+          this.followNote = `Queued GPU flatten for Clip ${(liveIdx >= 0 ? liveIdx : index) + 1} (re-encodes latents via VAE).`;
+          this.renderHint();
+        }
+        return res;
+      }
+      return res;
+    } catch (error) {
+      this.followNote = error?.message ?? String(error);
+      this.renderHint();
+      return { ok: false, error: error?.message ?? String(error) };
+    }
+  }
+
+  // Ruler Markers (M shortcut, click seek, drag move, snap target)
+
+  nearestMarker(frame, reach) {
+    let best = null;
+    for (const marker of this.state.markers ?? []) {
+      const dist = Math.abs(marker.frame - frame);
+      if (dist <= reach && (best == null || dist < Math.abs(best - frame))) best = marker.frame;
+    }
+    return best;
+  }
+
+  nearestSnapPoint(frame, reach) {
+    const candidates = [
+      this.audioLanes?.snapping ? this.nearestBeat(frame, reach) : null,
+      this.nearestMarker(frame, reach),
+    ].filter((v) => v != null);
+    if (!candidates.length) return null;
+    return candidates.reduce((best, item) => (Math.abs(item - frame) < Math.abs(best - frame) ? item : best));
+  }
+
+  addOrEditMarkerAt(frame = this.playheadFrame ?? 0, { label, color, promptFn } = {}) {
+    if (this.readOnly.length) return null;
+    const f = Math.max(0, Math.round(Number(frame) || 0));
+    const existing = (this.state.markers ?? []).find((m) => Math.abs(m.frame - f) <= 2);
+    if (existing) {
+      let nextLabel = label;
+      if (nextLabel === undefined && typeof (promptFn ?? globalThis.prompt) === 'function') {
+        const ask = promptFn ?? globalThis.prompt;
+        const answer = ask(`Marker at frame ${existing.frame} (leave empty to delete):`, existing.label || '');
+        if (answer == null) return existing;
+        nextLabel = answer;
+      }
+      if (nextLabel === '') {
+        this.host.undoStep?.();
+        model.removeMarker(this.state, existing.id);
+        this.commit();
+        this.host.undoStep?.();
+        return null;
+      }
+      if (nextLabel !== undefined) {
+        this.host.undoStep?.();
+        model.updateMarker(this.state, existing.id, { label: nextLabel, ...(color ? { color } : {}) });
+        this.commit();
+        this.host.undoStep?.();
+      }
+      return existing;
+    }
+    this.host.undoStep?.();
+    const created = model.addMarker(
+      this.state,
+      f,
+      label ?? `Marker ${(this.state.markers?.length ?? 0) + 1}`,
+      color ?? model.DEFAULT_MARKER_COLOR,
+    );
+    this.commit();
+    this.host.undoStep?.();
+    return created;
+  }
+
+  renameMarker(id, label) {
+    if (this.readOnly.length) return null;
+    this.host.undoStep?.();
+    const updated = model.updateMarker(this.state, id, { label });
+    if (updated) {
+      this.commit();
+      this.host.undoStep?.();
+    }
+    return updated;
+  }
+
+  removeMarkerById(id) {
+    if (this.readOnly.length) return false;
+    this.host.undoStep?.();
+    const ok = model.removeMarker(this.state, id);
+    if (ok) {
+      this.commit();
+      this.host.undoStep?.();
+    }
+    return ok;
+  }
+
+  // Reversible soft seam_warnings banner CTAs
+
+  keepSeamAsCut(clipIndex) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+    const box = this.state.boxes[clipIndex];
+    if (!box) return false;
+    this.host.undoStep?.();
+    model.setCut(this.state, clipIndex, true, this.host.context?.() ?? 39);
+    this.commit();
+    this.host.undoStep?.();
+    return true;
+  }
+
+  insertBridgeAtSeam(clipIndex) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+    const box = this.state.boxes[clipIndex];
+    if (!box) return false;
+    this.host.undoStep?.();
+    if (!box.cut) model.setCut(this.state, clipIndex, true, this.host.context?.() ?? 39);
+    if (!model.bridgeOf(this.state, clipIndex) && !model.bridgeProblem(this.state, clipIndex)) {
+      model.insertBridge(this.state, clipIndex);
+    }
+    this.selected = clipIndex;
+    this.selectionAnchor = clipIndex;
+    this.selectedIds = new Set([box.id]);
+    this.commit();
+    this.host.undoStep?.();
+    this.setTab('box');
+    this.bridgeDetails.open = true;
+    this.inspect({ kind: 'clip', box: box.id });
+    return true;
+  }
+
+  async rerenderFromClip(clipIndex) {
+    if (this.promptDraftsReady?.() === false) return null;
+    const box = this.state.boxes[clipIndex];
+    if (!box) return null;
+    this.select(clipIndex);
+    const following = tracks.followingIndex(this.state, clipIndex);
+    const rebuild = following != null && !model.isFresh(this.state, following)
+      && hasTake(this.statusOf(this.state.boxes[following]));
+    return this.queueBatchTarget({ count: 1, boxIndex: clipIndex, rebuild });
+  }
+
+  renderSeamBanner() {
+    if (!this.seamBannerEl) return;
+    const ok = this.status?.ok === true;
+    const warnings = [];
+    if (ok) {
+      const seen = new Set();
+      const accept = (idx, w) => {
+        if (idx < 0 || idx >= this.state.boxes.length) return;
+        if (!w.actions?.length && w.kind !== 'tail_changed' && w.kind !== 'stale_continuation') return;
+        // Hide immediately once the user explicitly flips the clip to a Cut / Bridge, without waiting for status.
+        if (model.isFresh(this.state, idx)) return;
+        const key = `${idx}:${w.kind}:${w.message}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        warnings.push({ idx, warning: w });
+      };
+      const topList = Array.isArray(this.status.seam_warnings) ? this.status.seam_warnings : [];
+      for (const w of topList) {
+        const idx = w.box
+          ? this.state.boxes.findIndex((b) => b.id === w.box)
+          : (Number.isInteger(w.index) ? w.index - 1 : -1);
+        accept(idx, w);
+      }
+      this.state.boxes.forEach((box, idx) => {
+        for (const w of this.statusOf(box)?.seam_warnings ?? []) accept(idx, w);
+      });
+    }
+    this.seamBannerEl.hidden = !warnings.length;
+    if (!warnings.length) {
+      if (this.seamBannerEl.firstChild) this.seamBannerEl.replaceChildren();
+      return;
+    }
+    const locked = this.readOnly.length > 0;
+    const rows = warnings.map(({ idx, warning }) => {
+      const clipNum = idx + 1;
+      const row = el('div', 'h3ct-seam-banner-row');
+      row.dataset.box = this.state.boxes[idx]?.id ?? '';
+      const text = el('span', 'h3ct-seam-banner-text',
+        `⚠ ${warning.message || `Clip ${clipNum} continuation seam changed.`}`);
+      const actions = el('span', 'h3ct-seam-banner-actions');
+      const keepBtn = button('Keep as Cut', `Flip clip ${clipNum} to a Cut (undoable)`, () => this.keepSeamAsCut(idx));
+      keepBtn.disabled = locked;
+      const bridgeBtn = button('Insert Bridge', `Convert seam before clip ${clipNum} to a Cut and draft an insertion Bridge`, () => this.insertBridgeAtSeam(idx));
+      bridgeBtn.disabled = locked;
+      const rerenderBtn = button(`Re-render from clip ${clipNum}`, `Re-render clip ${clipNum} carrying from the updated preceding tail`, () => this.rerenderFromClip(idx), 'h3ct-primary');
+      rerenderBtn.disabled = locked || this.queuing || this.host.hasVideo?.() === false;
+      actions.append(keepBtn, bridgeBtn, rerenderBtn);
+      row.append(text, actions);
+      return row;
+    });
+    this.seamBannerEl.replaceChildren(...rows);
   }
 
   async queue() {
@@ -1283,31 +2593,87 @@ export class TimelineEditor {
     if (this.remaining() > 0) await this.submit(1);
   }
 
-  // Queues takes using the selected clip's seed mode; stop if its identity or position changes.
-  async queueBox(count = 1, {rebuild = false} = {}) {
-    const outcome = {requested:count, queued:0, remaining:count, retryable:false};
-    if(this.promptDraftsReady?.()===false)return outcome;
-    if (!this.box() || this.readOnly.length || this.queuing || this.queueBatch || this.seedInput?.validity?.valid === false) return outcome;
-    const index = this.selected, id = this.box().id, layer = this.pickedLayer()?.id ?? null;
-    const same = () => this.state.boxes[index]?.id === id && this.box()?.id === id
-      && (this.pickedLayer()?.id ?? null) === layer;
+  // Unified 1..6 multi-take batching for box, layer, and patch targets:
+  // 1) Pre-allocates distinct seeds (preserving fixed seed on run 0 without mutating it; commits once before loop),
+  // 2) Unifies box / layer / patch targets cleanly,
+  // 3) Passes rebuild continuity approval.receipt ONLY on run === 0,
+  // 4) Sets deferFullVideo = (run < count - 1) so full_video rebuilds once after the final take.
+  async queueBatchTarget({ count = 1, boxIndex = this.selected, layerId = null, patchId = null, rebuild = false } = {}) {
+    const clamped = Number.isFinite(Number(count))
+      ? Math.min(MAX_TAKES, Math.max(1, Math.round(Number(count))))
+      : 1;
+    const outcome = { requested: clamped, queued: 0, remaining: clamped, retryable: false, seeds: [] };
+    if (this.promptDraftsReady?.() === false) return outcome;
+    const box = this.state?.boxes?.[boxIndex];
+    if (!box || (typeof this.host.hasVideo === 'function' && !this.host.hasVideo())
+        || this.readOnly?.length || this.queuing || this.queueBatch
+        || this.seedInput?.validity?.valid === false) {
+      return outcome;
+    }
+    const id = box.id;
+    let layerObj = null;
+    let patchObj = null;
+    if (layerId != null) {
+      layerObj = (box.layers ?? []).find((item) => item.id === layerId) ?? null;
+      if (!layerObj) return outcome;
+    } else if (patchId != null) {
+      patchObj = (box.patches ?? []).find((item) => item.id === patchId) ?? null;
+      if (!patchObj) return outcome;
+    }
+    const startedSelected = this.selected;
+    const isBoxTarget = layerId == null && patchId == null;
+    const same = () => {
+      const currentBox = this.state.boxes[boxIndex];
+      if (!currentBox || currentBox.id !== id) return false;
+      if (layerId != null) return (currentBox.layers ?? []).some((item) => item.id === layerId);
+      if (patchId != null) return (currentBox.patches ?? []).some((item) => item.id === patchId);
+      return boxIndex !== startedSelected
+        || (this.box?.()?.id === id && (this.pickedLayer?.()?.id ?? null) === null);
+    };
     this.queueBatch = true;
     if (this.boxRenderButton) this.boxRenderButton.disabled = true;
     try {
-      // A clip's other videos have no continuation to replace.
-      const approval = await this.host.preflight?.(index + 1, count, rebuild && !layer);
+      // Only whole-clip box renders can replace a continuation; layers always pass rebuild=false, and patches skip box preflight.
+      const approval = patchId == null
+        ? await this.host.preflight?.(boxIndex + 1, (rebuild && isBoxTarget) ? 1 : clamped, Boolean(rebuild && isBoxTarget))
+        : null;
       if (approval?.cancelled) return outcome;
-      for (let run = 0; run < count; run += 1) {
+      if (!same()) {
+        this.setStatus({ ok: false, error: `Queued 0 of ${clamped} takes. The selected clip changed; ${clamped} takes were not queued.` });
+        return outcome;
+      }
+      const seedTarget = patchObj ?? layerObj ?? box;
+      const savedSeed = seedTarget.seed ?? (patchObj ? box.seed : undefined);
+      const seedMode = seedTarget.seed_mode ?? box.seed_mode ?? 'fixed';
+      const seeds = allocateBatchSeeds(clamped, savedSeed, seedMode);
+      outcome.seeds = seeds;
+      // Commit ONCE before the loop; never overwrite a fixed saved seed.
+      if (seedMode === 'randomize' || (savedSeed == null && !patchObj)) {
+        seedTarget.seed = seeds[0];
+        this.commit();
+      }
+      for (let run = 0; run < clamped; run += 1) {
         if (!same()) {
-          this.setStatus({ok:false,error:`Queued ${outcome.queued} of ${count} takes. The selected clip changed; ${outcome.remaining} takes were not queued.`});
+          this.setStatus({ ok: false, error: `Queued ${outcome.queued} of ${clamped} takes. The selected clip changed; ${outcome.remaining} takes were not queued.` });
           return outcome;
         }
-        if (!await this.submit(1, layer ? null : index + 1, null, approval?.receipt, layer)) {
+        const singleDirect = clamped === 1 && patchId == null;
+        const runReceipt = run === 0
+          ? (isBoxTarget ? (approval?.receipt ?? (singleDirect ? undefined : null)) : (singleDirect ? approval?.receipt : null))
+          : null;
+        const deferFullVideo = run < clamped - 1;
+        const options = singleDirect ? null : { seedOverride: seeds[run], deferFullVideo };
+        if (!await this.submit(1, isBoxTarget ? boxIndex + 1 : null, null, runReceipt, layerId, patchId, options)) {
           outcome.retryable = same();
           const detail = this.status?.error ?? 'Could not queue this take.';
-          if (outcome.queued > 0) this.setStatus({ok:false,error:`Queued ${outcome.queued} of ${count} takes. ${outcome.retryable
-            ? `${outcome.remaining} takes remain; Generate retries the remaining takes.`
-            : `The selected clip changed; ${outcome.remaining} takes were not queued.`} ${detail}`});
+          if (outcome.queued > 0) {
+            this.setStatus({
+              ok: false,
+              error: `Queued ${outcome.queued} of ${clamped} takes. ${outcome.retryable
+                ? `${outcome.remaining} takes remain; Generate retries the remaining takes.`
+                : `The selected clip changed; ${outcome.remaining} takes were not queued.`} ${detail}`,
+            });
+          }
           return outcome;
         }
         outcome.queued += 1;
@@ -1315,9 +2681,23 @@ export class TimelineEditor {
       }
       return outcome;
     } catch (error) {
-      this.setStatus({ok:false,error:error?.message??String(error)});
+      this.setStatus({ ok: false, error: error?.message ?? String(error) });
       return outcome;
-    } finally { this.queueBatch = false; this.renderHead(); this.renderPanelInfo(); }
+    } finally {
+      this.queueBatch = false;
+      this.renderHead();
+      this.renderPanelInfo();
+    }
+  }
+
+  // Queues takes using the selected clip's seed mode; stop if its identity or position changes.
+  async queueBox(count = 1, { rebuild = false } = {}) {
+    const layerId = this.pickedLayer?.()?.id ?? null;
+    return this.queueBatchTarget({ count, boxIndex: this.selected, layerId, patchId: null, rebuild });
+  }
+
+  async queuePatch(patchId, count = 1, { boxIndex = this.selected } = {}) {
+    return this.queueBatchTarget({ count, boxIndex, layerId: null, patchId, rebuild: false });
   }
 
   generateLabel() {
@@ -1339,25 +2719,35 @@ export class TimelineEditor {
   }
 
   // Whether the run was queued: false while another is being queued, or when queueing failed.
-  // `layer` asks for one of a clip's other videos instead of a box or bridge; it keeps its own seed.
-  async submit(count, box, bridge, receipt, layer = null) {
-    if(this.promptDraftsReady?.()===false)return false;
-    if (this.readOnly.length || this.queuing || (bridge == null && this.seedInput?.validity?.valid === false)) return false;
+  // `layer` / `patch` target one of a clip's other videos or patches; `options` carries `{ seedOverride, deferFullVideo }`.
+  async submit(count, box, bridge, receipt, layer = null, patch = null, options = null) {
+    if (this.promptDraftsReady?.() === false) return false;
+    if (this.readOnly?.length || this.queuing || (bridge == null && this.seedInput?.validity?.valid === false)) return false;
     this.queuing = true;
     this.renderHead();
     this.renderPanelInfo();
     try {
-      const targets = bridge != null || layer != null ? [] : box != null ? [this.state.boxes[box - 1]]
-        : this.state.boxes.filter(item => !hasTake(this.statusOf(item))).slice(0, count);
-      let changed = false;
-      for (const target of targets) {
-        if (target.seed_mode !== 'randomize' && target.seed != null) continue;
-        const previous = target.seed;
-        do { target.seed = model.newSeed(); } while (target.seed === previous);
-        changed = true;
+      const hasPreallocated = options != null && options.seedOverride != null;
+      if (!hasPreallocated && !this.queueBatch) {
+        const targets = bridge != null || layer != null || patch != null || options?.flatten != null ? [] : box != null ? [this.state.boxes[box - 1]]
+          : this.state.boxes.filter(item => !hasTake(this.statusOf(item))).slice(0, count);
+        let changed = false;
+        for (const target of targets) {
+          if (target.seed_mode !== 'randomize' && target.seed != null) continue;
+          const previous = target.seed;
+          do { target.seed = model.newSeed(); } while (target.seed === previous);
+          changed = true;
+        }
+        if (changed) this.commit();
       }
-      if (changed) this.commit();
-      await this.host.queue(count, box, bridge, receipt, ...(layer != null ? [layer] : []));
+      const extra = options != null
+        ? [layer, patch, options]
+        : patch != null
+          ? [layer, patch]
+          : layer != null
+            ? [layer]
+            : [];
+      await this.host.queue(count, box, bridge, receipt, ...extra);
       return true;
     } catch (error) {
       this.setStatus({ ok: false, error: `Could not queue: ${error?.message ?? error}` });
@@ -1390,7 +2780,7 @@ export class TimelineEditor {
 
   // Dragging
 
-  capture(event, onMove, onEnd, track = this.trackEl) {
+  capture(event, onMove, onEnd, track = this.trackEl, onCancel = null) {
     const id = event.pointerId;
     try {
       track.setPointerCapture(id);
@@ -1400,21 +2790,30 @@ export class TimelineEditor {
     const move = (e) => {
       if (e.pointerId === id) onMove(e);
     };
-    const end = (e) => {
-      if (e.pointerId !== id) return;
+    const detach = () => {
       track.removeEventListener('pointermove', move);
       track.removeEventListener('pointerup', end);
-      track.removeEventListener('pointercancel', end);
+      track.removeEventListener('pointercancel', cancel);
+    };
+    const end = (e) => {
+      if (e.pointerId !== id) return;
+      detach();
       onEnd(e);
+    };
+    const cancel = (e) => {
+      if (e.pointerId !== id) return;
+      detach();
+      if (typeof onCancel === 'function') onCancel(e);
+      else onEnd(e);
     };
     track.addEventListener('pointermove', move);
     track.addEventListener('pointerup', end);
-    track.addEventListener('pointercancel', end);
+    track.addEventListener('pointercancel', cancel);
   }
 
   resizeStart(event, index) {
     if(this.promptDraftsReady?.()===false)return;
-    if (event.button !== 0) return;
+    if (event.button !== 0 || this.readOnly.length) return;
     event.preventDefault();
     event.stopPropagation();
     this.selected = index;
@@ -1429,12 +2828,12 @@ export class TimelineEditor {
     const perPixel = this.span / (this.trackEl.getBoundingClientRect().width || 1);
     this.renderTrack();
     const fit = box.exact ? model.fitExact : model.snapFrames;
-    const start = this.state.boxes.slice(0, index).reduce((sum, item) => sum + item.frames, 0);
+    const start = tracks.startFrame(this.state, box.id);
     this.capture(event, (move) => {
       let wanted = startFrames + (move.clientX - startX) * perPixel;
-      // Snap to beats: the edge lands on the nearest detected beat within 12 pixels (Shift drags freely).
-      const beat = this.audioLanes.snapping && !move.shiftKey ? this.nearestBeat(start + wanted, 12 * perPixel) : null;
-      if (beat != null) wanted = beat - start;
+      // Snap to beats and markers: the edge lands on the nearest snap target within 12 pixels (Shift drags freely).
+      const snap = !move.shiftKey ? this.nearestSnapPoint(start + wanted, 12 * perPixel) : null;
+      if (snap != null) wanted = snap - start;
       const frames = fit(wanted, fresh, context, model.maxFrames(this.state));
       if (frames === box.frames) return;
       box.frames = frames;
@@ -1444,6 +2843,265 @@ export class TimelineEditor {
     }, () => {
       this.span = null;
       this.commit();
+    }, this.trackEl, () => {
+      box.frames = startFrames;
+      this.span = null;
+      this.renderTrack();
+      this.renderPanelInfo();
+      this.renderHead();
+    });
+  }
+
+  // Non-destructive left/right trim drag on rendered clips in legacy mode (never mutates box.frames).
+  trimStart(event, index, edge = 'right') {
+    if (this.promptDraftsReady?.() === false) return;
+    if (event.button !== 0 || this.readOnly.length) return;
+    // Shift+Drag on an abutting edge slides the shared cut seam in lockstep.
+    if (event.shiftKey) {
+      const neighbor = edge === 'right' ? index + 1 : index - 1;
+      if (neighbor >= 0 && neighbor < this.state.boxes.length && this.isClipRendered(neighbor)) {
+        return this.slideStart(event, edge === 'right' ? index : neighbor, edge === 'right' ? neighbor : index);
+      }
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.selected = index;
+    this.selectionAnchor = index;
+    const box = this.state.boxes[index];
+    this.selectedIds = box ? new Set([box.id]) : new Set();
+    this.renderPanel();
+    this.inspectClip();
+    const rendered = model.renderedFrames(this.state, index);
+    const snapIn = box.trim_in;
+    const snapOut = box.trim_out;
+    const initIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const initOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    const initStart = tracks.startFrame(this.state, box.id);
+    const startX = event.clientX;
+    this.span = this.defaultSpan();
+    const perPixel = this.span / (this.trackEl.getBoundingClientRect().width || 1);
+    let changed = false;
+    this.host.undoStep?.();
+    this.capture(event, (move) => {
+      let delta = Math.round((move.clientX - startX) * perPixel);
+      if (!move.shiftKey) {
+        const edgeGlobal = edge === 'left' ? initStart + delta : initStart + (initOut - initIn) + delta;
+        const snap = this.nearestSnapPoint(edgeGlobal, 10 * perPixel);
+        if (snap != null) delta += Math.round(snap - edgeGlobal);
+      }
+      const beforeIn = box.trim_in ?? 0;
+      const beforeOut = box.trim_out ?? rendered;
+      if (edge === 'left') {
+        model.trimClip(this.state, index, { trim_in: initIn + delta });
+      } else {
+        model.trimClip(this.state, index, { trim_out: initOut + delta });
+      }
+      if ((box.trim_in ?? 0) !== beforeIn || (box.trim_out ?? rendered) !== beforeOut) {
+        changed = true;
+        this.renderTrack();
+        this.renderPanelInfo();
+        this.renderHead();
+      }
+    }, () => {
+      this.span = null;
+      if (changed) {
+        this.commit();
+        this.host.undoStep?.();
+      } else {
+        this.renderTrack();
+      }
+    }, this.trackEl, () => {
+      if (snapIn != null) box.trim_in = snapIn; else delete box.trim_in;
+      if (snapOut != null) box.trim_out = snapOut; else delete box.trim_out;
+      this.span = null;
+      this.renderTrack();
+      this.renderPanelInfo();
+      this.renderHead();
+    });
+  }
+
+  // Shift+Drag on a trimmed rendered clip body slips [trim_in, trim_out) without changing duration.
+  slipStart(event, index) {
+    if (this.promptDraftsReady?.() === false) return;
+    if (event.button !== 0 || this.readOnly.length) return;
+    const box = this.state.boxes[index];
+    if (!box) return;
+    const rendered = model.renderedFrames(this.state, index);
+    const snapIn = box.trim_in;
+    const snapOut = box.trim_out;
+    const initIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const initOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    if (initIn === 0 && initOut === rendered) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    this.span = this.defaultSpan();
+    const perPixel = this.span / (this.trackEl.getBoundingClientRect().width || 1);
+    let changed = false;
+    this.host.undoStep?.();
+    this.capture(event, (move) => {
+      const delta = Math.round((move.clientX - startX) * perPixel);
+      // Re-apply from initial snapshot so dragging back and forth never accumulates clamping drift.
+      if (initIn > 0) box.trim_in = initIn; else delete box.trim_in;
+      if (initOut < rendered) box.trim_out = initOut; else delete box.trim_out;
+      const res = model.slipClip(this.state, index, delta);
+      if (res.trim_in !== initIn || res.trim_out !== initOut) changed = true;
+      this.renderTrack();
+      this.renderPanelInfo();
+    }, () => {
+      this.span = null;
+      if (changed) {
+        this.commit();
+        this.host.undoStep?.();
+      } else {
+        this.renderTrack();
+      }
+    }, this.trackEl, () => {
+      if (snapIn != null) box.trim_in = snapIn; else delete box.trim_in;
+      if (snapOut != null) box.trim_out = snapOut; else delete box.trim_out;
+      this.span = null;
+      this.renderTrack();
+      this.renderPanelInfo();
+      this.renderHead();
+    });
+  }
+
+  // Shift+Drag on a shared seam slides left.trim_out & right.trim_in in lockstep without flipping cut.
+  slideStart(event, leftIndex, rightIndex) {
+    if (this.promptDraftsReady?.() === false) return;
+    if (event.button !== 0 || this.readOnly.length) return;
+    const left = this.state.boxes[leftIndex];
+    const right = this.state.boxes[rightIndex];
+    if (!left || !right) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const snapLeftIn = left.trim_in;
+    const snapLeftOut = left.trim_out;
+    const snapRightIn = right.trim_in;
+    const snapRightOut = right.trim_out;
+    const startX = event.clientX;
+    this.span = this.defaultSpan();
+    const perPixel = this.span / (this.trackEl.getBoundingClientRect().width || 1);
+    let changed = false;
+    this.host.undoStep?.();
+    this.capture(event, (move) => {
+      const delta = Math.round((move.clientX - startX) * perPixel);
+      if (snapLeftIn != null) left.trim_in = snapLeftIn; else delete left.trim_in;
+      if (snapLeftOut != null) left.trim_out = snapLeftOut; else delete left.trim_out;
+      if (snapRightIn != null) right.trim_in = snapRightIn; else delete right.trim_in;
+      if (snapRightOut != null) right.trim_out = snapRightOut; else delete right.trim_out;
+      try {
+        const res = model.slideSeam(this.state, leftIndex, rightIndex, delta);
+        if (res.delta !== 0) changed = true;
+        this.renderTrack();
+        this.renderPanelInfo();
+      } catch {
+        // restore on invalid boundary
+      }
+    }, () => {
+      this.span = null;
+      if (changed) {
+        this.commit();
+        this.host.undoStep?.();
+      } else {
+        this.renderTrack();
+      }
+    }, this.trackEl, () => {
+      if (snapLeftIn != null) left.trim_in = snapLeftIn; else delete left.trim_in;
+      if (snapLeftOut != null) left.trim_out = snapLeftOut; else delete left.trim_out;
+      if (snapRightIn != null) right.trim_in = snapRightIn; else delete right.trim_in;
+      if (snapRightOut != null) right.trim_out = snapRightOut; else delete right.trim_out;
+      this.span = null;
+      this.renderTrack();
+      this.renderPanelInfo();
+      this.renderHead();
+    });
+  }
+
+  markerDragStart(event, markerEl) {
+    if (event.button !== 0 || event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const markerId = markerEl.dataset.markerId;
+    const marker = (this.state.markers ?? []).find((m) => m.id === markerId);
+    if (!marker) return;
+    const startX = event.clientX;
+    const span = this.span ?? this.defaultSpan();
+    const ruler = this.rulerEl;
+    let dragged = false;
+    let pendingFrame = marker.frame;
+    const id = event.pointerId;
+    try { markerEl.setPointerCapture(id); } catch { /* synthetic */ }
+    const move = (e) => {
+      if (e.pointerId !== id || this.readOnly.length) return;
+      if (!dragged && Math.abs(e.clientX - startX) < 3) return;
+      dragged = true;
+      const rect = ruler.getBoundingClientRect();
+      pendingFrame = Math.max(0, Math.round((e.clientX - rect.left) / (rect.width || 1) * span));
+      markerEl.style.left = percent(pendingFrame / span);
+      markerEl.dataset.frame = String(pendingFrame);
+    };
+    const cleanup = () => {
+      markerEl.removeEventListener('pointermove', move);
+      markerEl.removeEventListener('pointerup', end);
+      markerEl.removeEventListener('pointercancel', cancel);
+    };
+    const cancel = (e) => {
+      if (e.pointerId !== id) return;
+      cleanup();
+      markerEl.style.left = percent(marker.frame / span);
+      markerEl.dataset.frame = String(marker.frame);
+    };
+    const end = (e) => {
+      if (e.pointerId !== id) return;
+      cleanup();
+      if (dragged) {
+        markerEl._suppressClick = true;
+        this.host.undoStep?.();
+        model.updateMarker(this.state, markerId, { frame: pendingFrame });
+        this.commit();
+        this.host.undoStep?.();
+      }
+    };
+    markerEl.addEventListener('pointermove', move);
+    markerEl.addEventListener('pointerup', end);
+    markerEl.addEventListener('pointercancel', cancel);
+  }
+
+  marqueeStart(event, container = this.trackEl, { trackId = null } = {}) {
+    if (event.button !== 0 || this.promptDraftsReady?.() === false) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = container.getBoundingClientRect();
+    const span = this.span ?? this.defaultSpan();
+    const perPixel = span / (rect.width || 1);
+    const startX = event.clientX;
+    const boxEl = el('div', 'h3ct-marquee');
+    boxEl.hidden = true;
+    container.append(boxEl);
+    let active = false;
+    let lastIds = [];
+    this.capture(event, (move) => {
+      if (!active && Math.abs(move.clientX - startX) < 4) return;
+      active = true;
+      const x1 = Math.max(0, Math.min(rect.width, Math.min(startX, move.clientX) - rect.left));
+      const x2 = Math.max(0, Math.min(rect.width, Math.max(startX, move.clientX) - rect.left));
+      boxEl.hidden = false;
+      boxEl.style.left = `${x1}px`;
+      boxEl.style.width = `${Math.max(1, x2 - x1)}px`;
+      const f1 = x1 * perPixel;
+      const f2 = x2 * perPixel;
+      const spans = tracks.placements(this.state);
+      lastIds = spans
+        .filter((p) => (!trackId || p.track === trackId) && p.start < f2 && f1 < p.end)
+        .map((p) => p.id);
+    }, () => {
+      boxEl.remove();
+      if (active && lastIds.length) {
+        this.setSelectedIds(lastIds);
+      }
+    }, container, () => {
+      boxEl.remove();
     });
   }
 
@@ -1453,38 +3111,99 @@ export class TimelineEditor {
     event.preventDefault();
     event.stopPropagation();
     const ruler = this.rulerEl;
+    const source = event.currentTarget && event.currentTarget !== ruler ? event.currentTarget : null;
+    this.playheadHandleEl?.classList?.add('scrubbing');
     const seek = (e) => {
       const rect = ruler.getBoundingClientRect();
-      const frame = Math.max(0, Math.round((e.clientX - rect.left) / (rect.width || 1) * (this.span ?? this.defaultSpan())));
+      const span = this.span ?? this.defaultSpan();
+      const frame = Math.max(0, Math.min(span, Math.round((e.clientX - rect.left) / (rect.width || 1) * span)));
+      this.setPlayhead(frame);
       ruler.dispatchEvent(new CustomEvent('h3c-seek', {bubbles: true, detail: {frame}}));
     };
     seek(event);
     const id = event.pointerId;
-    try { ruler.setPointerCapture(id); } catch { /* synthetic events have no active pointer */ }
+    try { (source ?? ruler).setPointerCapture(id); } catch { /* synthetic events have no active pointer */ }
     const move = (e) => { if (e.pointerId === id) seek(e); };
     const end = (e) => {
       if (e.pointerId !== id) return;
-      ruler.removeEventListener('pointermove', move);
-      ruler.removeEventListener('pointerup', end);
-      ruler.removeEventListener('pointercancel', end);
+      this.playheadHandleEl?.classList?.remove('scrubbing');
+      for (const target of source ? [ruler, source] : [ruler]) {
+        target.removeEventListener('pointermove', move);
+        target.removeEventListener('pointerup', end);
+        target.removeEventListener('pointercancel', end);
+      }
     };
-    ruler.addEventListener('pointermove', move);
-    ruler.addEventListener('pointerup', end);
-    ruler.addEventListener('pointercancel', end);
+    for (const target of source ? [ruler, source] : [ruler]) {
+      target.addEventListener('pointermove', move);
+      target.addEventListener('pointerup', end);
+      target.addEventListener('pointercancel', end);
+    }
   }
 
   // Shows the playhead at Timeline `frame` (24 fps), or hides it for null.
   setPlayhead(frame) {
+    const wasHidden = this.playheadFrame == null;
     this.playheadFrame = Number.isFinite(frame) ? frame : null;
-    this.placePlayhead();
+    this.placePlayhead(undefined, {syncBounds: wasHidden && this.playheadFrame != null});
+    this.onPlayheadChange?.(this.playheadFrame);
   }
 
-  placePlayhead(span = this.span ?? this.defaultSpan()) {
+  placePlayhead(span = this.span ?? this.defaultSpan(), {syncBounds = true} = {}) {
     const frame = this.playheadFrame;
-    for (const line of this.playheads) {
-      line.hidden = frame == null;
-      if (frame != null) line.style.left = percent(Math.min(frame, span) / span);
+    const independent = this.laneEl?.classList?.contains?.('h3ct-independent')
+      ?? Boolean(this.state && tracks.enabled(this.state));
+    const offsetVar = independent ? 'var(--h3ct-track-head, 68px)' : '0px';
+    if (this._playheadOffsetVar !== offsetVar) {
+      this._playheadOffsetVar = offsetVar;
+      if (typeof this.laneEl?.style?.setProperty === 'function') {
+        this.laneEl.style.setProperty('--h3ct-playhead-offset', offsetVar);
+      } else if (this.laneEl?.style) {
+        this.laneEl.style['--h3ct-playhead-offset'] = offsetVar;
+      }
     }
+    const left = playheadLeftCss(frame, span);
+    const hidden = left == null;
+    if (this.playheadOverlay) {
+      if (this.playheadOverlay.hidden !== hidden) this.playheadOverlay.hidden = hidden;
+      if (!hidden && syncBounds) this.syncPlayheadOverlayBounds();
+    }
+    for (const line of this.playheads) {
+      if (line.hidden !== hidden) line.hidden = hidden;
+      if (!hidden && line.style.left !== left) line.style.left = left;
+    }
+  }
+
+  syncPlayheadOverlayBounds() {
+    const lane = this.laneEl, overlay = this.playheadOverlay;
+    if (!lane || !overlay) return;
+    const verticalRange = (node) => {
+      if (!node || node.hidden || !(node.offsetHeight > 0)) return null;
+      let y = 0, cur = node;
+      while (cur && cur !== lane) {
+        y += cur.offsetTop || 0;
+        cur = cur.offsetParent;
+      }
+      return cur === lane ? {top: y, bottom: y + node.offsetHeight} : null;
+    };
+    const rulerBox = verticalRange(this.rulerEl);
+    if (!rulerBox) {
+      if (overlay.style.top) overlay.style.top = '';
+      if (overlay.style.height) overlay.style.height = '';
+      return;
+    }
+    const boxes = [
+      rulerBox,
+      verticalRange(this.trackEl),
+      verticalRange(this.trackEditor?.root),
+      verticalRange(this.stackEl),
+      verticalRange(this.audioLanes?.lanes),
+    ].filter(Boolean);
+    const top = rulerBox.top;
+    const bottom = Math.max(...boxes.map((box) => box.bottom));
+    const nextTop = `${top}px`;
+    const nextHeight = `${Math.max(0, bottom - top)}px`;
+    if (overlay.style.top !== nextTop) overlay.style.top = nextTop;
+    if (overlay.style.height !== nextHeight) overlay.style.height = nextHeight;
   }
 
   // The Timeline frame nearest `frame` on a detected beat of an audio clip, within `reach` frames, or null.
@@ -1502,7 +3221,10 @@ export class TimelineEditor {
     const span = this.defaultSpan();
     const perPixel = span / (rect.width || 1);
     const end = model.totalFrames(this.state);
-    if ((event.clientX - rect.left) * perPixel < end) return;
+    if ((event.clientX - rect.left) * perPixel < end || event.shiftKey) {
+      if (this.state.boxes.length) this.marqueeStart(event, this.trackEl);
+      return;
+    }
     event.preventDefault();
     const fresh = this.state.boxes.length === 0;
     const context = this.host.context();
@@ -1633,8 +3355,8 @@ export class TimelineEditor {
 
   renderHead() {
     this.frameImages.preparation.render();
-    this.feedbackEl.hidden = !this.host.story?.() || !this.state.boxes.some(box => box.prompt.trim());
-    this.feedbackButton.disabled = !!this.host.story?.()?.job || !this.box();
+    this.feedbackEl.hidden = !(this.host.hasTextGenerator?.() || this.host.story?.()) || !this.state.boxes.some(box => box.prompt.trim());
+    this.feedbackButton.disabled = !!this.host.story?.()?.job || !!this.host.storyBusy?.() || !this.box();
     const count = this.state.boxes.length;
     const ok = this.status?.ok === true;
     const remaining = this.remaining();
@@ -1652,6 +3374,7 @@ export class TimelineEditor {
     const seamCount = ok && !this.stale ? (this.status.seam_warnings?.length ?? 0) : 0;
     if (seamCount) summary += ` · ${seamCount} seam ${seamCount === 1 ? 'warning' : 'warnings'}`;
     if (ok && !this.stale && this.status.full_video_building) summary += ' · Building the full video in the background…';
+    else if (ok && !this.stale && this.status.partial_video_building) summary += ' · Building the partial video…';
     else if (ok && !this.stale && this.status.preview_video_building) summary += ' · Building the video so far…';
     else if (ok && !this.stale && this.status.preview_error && !this.status.preview_video) summary += ` · ${this.status.preview_error}`;
     setText(this.summaryEl, summary);
@@ -1684,6 +3407,7 @@ export class TimelineEditor {
       }
     }
     if (full) this.fullDownloadLink.download = full.filename;
+    this.renderSeamBanner();
     this.renderHint();
     this.checks.render();
     this.host.rendered?.();
@@ -1722,22 +3446,79 @@ export class TimelineEditor {
     this.renderRefmods();
   }
 
+  buildRangeOverlayNodes(span, { trackId = null } = {}) {
+    const range = this.activeRange();
+    if (!range || !(span > 0)) return [];
+    const cls = this.classifyActiveRange(range);
+    if (!cls) return [];
+    if (trackId && cls.kind === 'clip' && this.state.boxes[cls.boxIndex]?.track !== trackId) return [];
+    if (trackId && cls.kind === 'seam' && this.state.boxes[cls.beforeIndex]?.track !== trackId) return [];
+    const out = [];
+    const bracket = el('div', `h3ct-range-bracket${cls.kind === 'seam' ? ' seam' : ''}`);
+    bracket.dataset.rangeIn = String(range.inFrame);
+    bracket.dataset.rangeOut = String(range.outFrame);
+    bracket.setAttribute('aria-label', `Range ${range.inFrame}-${range.outFrame}`);
+    bracket.style.left = percent(range.inFrame / span);
+    bracket.style.width = percent((range.outFrame - range.inFrame) / span);
+    if (cls.kind === 'seam') {
+      bracket.title = `Cross-cut selection across seam (Clip ${cls.beforeIndex + 1} → Clip ${cls.afterIndex + 1}) · Edit Chunk opens Bridge settings`;
+    } else if (cls.kind === 'clip') {
+      bracket.title = `Clip ${cls.boxIndex + 1} chunk [f${cls.localIn}–f${cls.localOut}]`;
+    }
+    out.push(bracket);
+
+    if (cls.kind === 'clip') {
+      const win = this.snappedWindowForRange(cls);
+      const box = this.state.boxes[cls.boxIndex];
+      if (win && box) {
+        const clipStart = tracks.startFrame(this.state, box.id);
+        const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+        const rendered = model.renderedFrames(this.state, cls.boxIndex);
+        const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+        const snapGlobalStart = clipStart + Math.max(0, Math.min(tOut - tIn, win.snapped_start - tIn));
+        const snapGlobalEnd = clipStart + Math.max(0, Math.min(tOut - tIn, win.snapped_end - tIn));
+        const label = `Snapped H3 17f window: f${win.snapped_start}–f${win.snapped_end} (${win.snapped_end - win.snapped_start}f)`;
+        for (const [edge, globalPos, localPos] of [
+          ['start', snapGlobalStart, win.snapped_start],
+          ['end', snapGlobalEnd, win.snapped_end],
+        ]) {
+          const tick = el('div', `h3ct-snapped-tick ${edge}`);
+          tick.dataset.frame = String(localPos);
+          tick.setAttribute('aria-label', `Snapped ${edge} ${localPos}`);
+          tick.style.left = percent(globalPos / span);
+          tick.title = label;
+          out.push(tick);
+        }
+      }
+    }
+    return out;
+  }
+
   renderTrack() {
+    this.syncSelectedIds();
     const context = this.host.context();
     const renderIndex = model.buildAudioIndex(this.state);
     const trackIndex = renderIndex.trackIndex;
     const connectedObj = this.host.connected();
     const connected = this.connectedSets(connectedObj);
     const span = this.span ?? this.defaultSpan();
+    this.laneEl.classList.toggle('h3ct-independent', tracks.enabled(this.state));
     // Measured before drawing: a size read after the track is redrawn restyles the whole ComfyUI page once more.
     const stillsWidth = this.stillsWidth(), laneWidth = this.audioLanes.width();
     const nodes = [];
     let start = 0;
     const starts = [];
+    const ends = [];
     const described = new Array(this.state.boxes.length);
     this.state.boxes.forEach((box, index) => {
       start = trackIndex.startById.get(box.id) ?? 0;
+      const visible = tracks.visibleLength(box);
+      const renderedTotal = model.renderedFrames(this.state, index);
+      const isRendered = this.isClipRendered(index);
+      const isTrimmedLeft = Number.isInteger(box.trim_in) && box.trim_in > 0;
+      const isTrimmedRight = Number.isInteger(box.trim_out) && box.trim_out < renderedTotal;
       starts.push(start);
+      ends.push(start + visible);
       const info = described[index] = this.describe(index, connected, context, renderIndex);
       const status = this.statusOf(box);
       const seamWarnings = (this.stale ? null : status?.seam_warnings) ?? [];
@@ -1746,14 +3527,19 @@ export class TimelineEditor {
       item.tabIndex = 0;
       item.setAttribute('role', 'button');
       item.setAttribute('aria-label', `Clip ${index + 1}`);
+      item.dataset.rendered = isRendered ? '1' : '0';
       if (status) item.classList.add(status.status);
-      item.classList.toggle('selected', index === this.selected);
+      const inSelection = this.selectedIds.has(box.id);
+      item.classList.toggle('selected', index === this.selected || inSelection);
+      item.classList.toggle('multi-selected', this.selectedIds.size > 1 && inSelection);
+      item.classList.toggle('trimmed-left', isTrimmedLeft);
+      item.classList.toggle('trimmed-right', isTrimmedRight);
       item.classList.toggle('problem', info.problems.length > 0);
       item.classList.toggle('warning', info.warnings.length > 0 || seamWarnings.length > 0 || checkIssue);
       item.classList.toggle('cut', index > 0 && !!box.cut);
       item.classList.toggle('new-scene', index > 0 && !!box.cut && !!box.new_scene);
       item.style.left = percent(start / span);
-      item.style.width = percent(box.frames / span);
+      item.style.width = percent(visible / span);
       if (status?.thumb) {
         const image = el('img');
         image.dataset.src = this.host.viewUrl(status.thumb);
@@ -1764,36 +3550,80 @@ export class TimelineEditor {
       const mark = { done: ' ✓', next: ' ●', outdated: ' ⟳' }[status?.status] ?? '';
       const warn = !info.problems.length && (seamWarnings.length > 0 || checkIssue) ? ' ⚠' : '';
       const label = el('span', 'h3ct-boxlabel',
-        `${index > 0 && box.cut ? '✂ ' : ''}#${index + 1} · ${model.seconds(box.frames)} s${mark}${warn}`);
+        `${index > 0 && box.cut ? '✂ ' : ''}#${index + 1} · ${model.seconds(visible)} s${mark}${warn}`);
       item.append(label);
-      if (box.layers?.length) this.drawStack(item, label, index);
+      if (box.layers?.length || box.patches?.length) this.drawStack(item, label, index);
       item.title = [`Clip ${index + 1}: ${model.lengthLabel(this.state, index, context)}`, info.mode,
         status?.status === 'outdated' ? `Outdated take, still playing: ${status.reason ?? 'the box changed since it was rendered'} Regenerate it to update it.` : status?.reason,
         box.prompt.trim().slice(0, 160), ...info.problems, ...seamWarnings.map((w) => w.message),
         checkIssue ? 'Continuity check found issues (open Takes → Continuity check).' : '',
         ...info.warnings].filter(Boolean).join('\n');
-      const handle = el('div', 'h3ct-handle');
-      handle.title = 'Drag to change the length';
-      handle.addEventListener('pointerdown', (event) => this.resizeStart(event, index));
-      item.append(handle);
+      if (isRendered) {
+        const leftHandle = el('div', 'h3ct-handle left');
+        leftHandle.dataset.trimEdge = 'left';
+        leftHandle.title = 'Drag to trim In (non-destructive; Shift+Drag slides shared seam)';
+        leftHandle.addEventListener('pointerdown', (event) => this.trimStart(event, index, 'left'));
+        const rightHandle = el('div', 'h3ct-handle right');
+        rightHandle.dataset.trimEdge = 'right';
+        rightHandle.title = 'Drag to trim Out (non-destructive; Shift+Drag slides shared seam)';
+        rightHandle.addEventListener('pointerdown', (event) => this.trimStart(event, index, 'right'));
+        item.append(leftHandle, rightHandle);
+      } else {
+        const handle = el('div', 'h3ct-handle');
+        handle.title = 'Drag to change the length';
+        handle.addEventListener('pointerdown', (event) => this.resizeStart(event, index));
+        item.append(handle);
+      }
       item.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
         event.stopPropagation();
+        if (event.shiftKey && this.isClipRendered(index)) {
+          this.slipStart(event, index);
+        }
       });
       item.addEventListener('click', (event) => {
         if (event.button !== 0) return;
         event.stopPropagation();
-        this.select(index);
+        this.selectClip(index, event);
       });
       item.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
+        if (event.key !== 'Enter') return;
         event.preventDefault();
         event.stopPropagation();
-        this.select(index);
+        this.selectClip(index, event);
       });
       nodes.push(item);
-      start += box.frames;
+      start += visible;
     });
+    // Shared seam slide handles between adjacent rendered clips in legacy sequential mode.
+    for (let i = 0; i < this.state.boxes.length - 1; i += 1) {
+      if (!this.isClipRendered(i) || !this.isClipRendered(i + 1)) continue;
+      const seam = el('div', 'h3ct-seam-handle');
+      seam.dataset.seamLeft = String(i);
+      seam.dataset.seamRight = String(i + 1);
+      seam.setAttribute('aria-label', `Seam ${i + 1}-${i + 2}`);
+      seam.title = `Drag side to trim Clip ${i + 1} / Clip ${i + 2}; Shift+Drag to slide seam`;
+      seam.style.left = percent(ends[i] / span);
+      seam.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        if (event.shiftKey) {
+          this.slideStart(event, i, i + 1);
+          return;
+        }
+        const sRect = seam.getBoundingClientRect();
+        let center;
+        if (sRect.width > 0) {
+          center = sRect.left + sRect.width / 2;
+        } else {
+          const tRect = this.trackEl.getBoundingClientRect();
+          const seamFrame = tracks.endFrame(this.state, this.state.boxes[i]?.id, (item, idx) => model.visibleFrames(this.state, idx));
+          center = tRect.left + (seamFrame / (this.span ?? this.defaultSpan())) * tRect.width;
+        }
+        const onLeft = event.clientX < center;
+        this.trimStart(event, onLeft ? i : i + 1, onLeft ? 'right' : 'left');
+      });
+      nodes.push(seam);
+    }
     for (const bridge of model.keptBridges(this.state)) {
       const index = trackIndex.indexById.get(bridge.before) ?? -1;
       const status = this.bridgeStatusOf(bridge.before);
@@ -1828,6 +3658,7 @@ export class TimelineEditor {
       });
       nodes.push(mark);
     }
+    nodes.push(...this.buildRangeOverlayNodes(span));
     if (this.draft != null) {
       const ghost = el('div', 'h3ct-draft', `${model.seconds(this.draft)} s`);
       ghost.style.left = percent(start / span);
@@ -1836,8 +3667,13 @@ export class TimelineEditor {
     } else if (!this.state.boxes.length) {
       nodes.push(el('span', 'h3ct-empty', 'Start with + Clip or drag here. Use Story in Studio to write prompts.'));
     }
-    // Clips' and bridges' listeners use only their place, which their label names.
-    replaceChanged(this.trackEl, [...nodes, this.playheads[1]], (node) => node.getAttribute('aria-label'));
+    // Clips' and bridges' listeners use only their place and rendered state, which their key names.
+    replaceChanged(this.trackEl, nodes, (node) => [
+      node.getAttribute('aria-label') ?? '',
+      node.dataset?.rendered ?? '',
+      node.dataset?.seamLeft ?? '',
+      node.dataset?.seamRight ?? '',
+    ].join('|'));
     const cache = {connected: connectedObj, connectedSets: connected, renderIndex, described};
     this.renderStack(span, cache);
     this.renderRuler(span);
@@ -1846,33 +3682,95 @@ export class TimelineEditor {
     this.audioLanes.render(span, laneWidth);
     this.trackEditor.render(span, cache);
     this.trackEditor.decorateAudio();
-    if (this.audioLanes.lanes.lastChild !== this.playheads[2]) this.audioLanes.lanes.append(this.playheads[2]);
+    if (this.playheadOverlay.parentNode !== this.laneEl) this.laneEl.append(this.playheadOverlay);
     this.placePlayhead(span);
     this.dialogue.render();
     this.chain.render();
   }
 
-  // A clip with several videos: a badge with their count and one stripe per video, lit where it is on screen.
+  // A clip with several videos and/or non-destructive patches: count badge + colored stripes on both trackEl & TrackEditor.clip.
   drawStack(item, label, index) {
-    const box = this.state.boxes[index], videos = videoLayers.videosOf(this.state, index);
-    const badge = el('span', 'h3ct-stack-badge', `▤ ${videos.length}`);
-    badge.title = `Clip ${index + 1} holds ${videos.length} videos`;
+    const box = this.state.boxes[index];
+    const hasLayers = !!box?.layers?.length;
+    const patches = box?.patches ?? [];
+    const hasPatches = patches.length > 0;
+    if (!hasLayers && !hasPatches) return;
+
+    const videos = hasLayers ? videoLayers.videosOf(this.state, index) : [];
+    const totalCount = hasLayers && hasPatches
+      ? videos.length + patches.length
+      : hasLayers ? videos.length : patches.length;
+    const badge = el('span', 'h3ct-stack-badge', `▤ ${totalCount}`);
+    badge.title = hasLayers && hasPatches
+      ? `Clip ${index + 1} holds ${videos.length} videos and ${patches.length} ${patches.length === 1 ? 'patch' : 'patches'}`
+      : hasLayers
+        ? `Clip ${index + 1} holds ${videos.length} videos`
+        : `Clip ${index + 1} holds ${patches.length} ${patches.length === 1 ? 'patch' : 'patches'}`;
     label.append(badge);
-    const bars = videoLayers.onScreenBars(box, this.played(index));
+
     const stripes = el('div', 'h3ct-stripes');
-    videos.forEach((video, number) => {
-      const stripe = el('div', 'h3ct-stripe');
-      stripe.title = `${video.label}${bars.some((bar) => bar.id === video.id) ? '' : ' (not on screen)'}`;
-      for (const bar of bars.filter((bar) => bar.id === video.id)) {
-        const on = el('span', 'on');
-        on.style.left = percent(bar.start / box.frames);
-        on.style.width = percent((bar.end - bar.start) / box.frames);
-        on.style.background = `rgb(${VIDEO_COLORS[number]})`;
-        stripe.append(on);
+    if (hasLayers) {
+      const bars = videoLayers.onScreenBars(box, this.played(index));
+      videos.forEach((video, number) => {
+        const stripe = el('div', 'h3ct-stripe');
+        stripe.title = `${video.label}${bars.some((bar) => bar.id === video.id) ? '' : ' (not on screen)'}`;
+        for (const bar of bars.filter((bar) => bar.id === video.id)) {
+          const on = el('span', 'on');
+          on.style.left = percent(bar.start / box.frames);
+          on.style.width = percent((bar.end - bar.start) / box.frames);
+          on.style.background = `rgb(${VIDEO_COLORS[number]})`;
+          stripe.append(on);
+        }
+        stripes.append(stripe);
+      });
+    }
+    if (hasPatches) {
+      const rendered = model.renderedFrames(this.state, index);
+      const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+      const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+      const visible = Math.max(1, tOut - tIn);
+      const patchColor = {
+        ai_chunk: '#4ea1f3',
+        take: '#e0a94f',
+        audio_patch: '#b07ce8',
+        keyframe_chunk: '#5cc98f',
+      };
+      for (const patch of patches) {
+        const stripe = el('div', 'h3ct-stripe');
+        stripe.title = `${this.patchLaneLabel(patch)} f${patch.in_frame}–f${patch.out_frame}${patch.bypass ? ' (bypassed)' : ''}`;
+        const sIn = Math.max(tIn, patch.in_frame);
+        const sOut = Math.min(tOut, patch.out_frame);
+        if (sOut > sIn) {
+          const on = el('span', `on${patch.bypass ? ' bypassed' : ''}`);
+          on.style.left = percent((sIn - tIn) / visible);
+          on.style.width = percent((sOut - sIn) / visible);
+          on.style.background = patchColor[patch.kind] ?? '#4ea1f3';
+          stripe.append(on);
+        }
+        stripes.append(stripe);
       }
-      stripes.append(stripe);
-    });
+    }
     item.append(stripes);
+  }
+
+  patchIconName(patch) {
+    if (!patch) return 'sparkles';
+    if (patch.kind === 'take') return 'takes';
+    if (patch.kind === 'audio_patch') return 'sound';
+    if (patch.kind === 'keyframe_chunk') return 'image';
+    return 'sparkles';
+  }
+
+  patchLaneLabel(patch) {
+    if (!patch) return 'Visual AI';
+    if (patch.kind === 'take') return 'Alt take';
+    if (patch.kind === 'audio_patch') {
+      if (patch.audio_mode === 'mute') return 'Mute';
+      if (patch.audio_mode === 'duck') return `Duck ${model.formatGainDb(patch.gain_db)}`;
+      return 'AI Audio';
+    }
+    if (patch.kind === 'keyframe_chunk') return `Keyframe f${patch.guide_frame ?? patch.in_frame}`;
+    return 'Visual AI';
   }
 
   played(index) {
@@ -1880,61 +3778,292 @@ export class TimelineEditor {
     return model.playedFrames(box.frames, box.exact, model.isFresh(this.state, index));
   }
 
-  // The selected clip's videos, one row each inside the clip's own time: the main video's on-screen bars, then each
-  // other video's First and Last tiles, heading, bars, Shot guides and the swaps into it. Hidden for one video.
+  // The selected clip's comp lanes (Base Take, Legacy Layers, Promoted Takes & AI Patches).
+  // Expands whenever box.patches.length > 0 || box.layers.length > 0.
   renderStack(span, cache = null) {
     const index = this.selected, box = this.state.boxes[index];
-    const show = !!box?.layers?.length;
+    const hasLayers = !!box?.layers?.length;
+    const patches = box?.patches ?? [];
+    const hasPatches = patches.length > 0;
+    const show = hasLayers || hasPatches;
     if (this.stackEl.hidden !== !show) this.stackEl.hidden = !show;
     if (!show) {
+      this.stackEl.classList.remove('h3ct-stack-tray', 'collapsed');
       if (this.stackEl.firstChild) this.stackEl.replaceChildren();
       return;
     }
-    const start = this.state.boxes.slice(0, index).reduce((sum, item) => sum + item.frames, 0);
-    const bars = videoLayers.onScreenBars(box, this.played(index)), status = this.statusOf(box);
+    const start = cache?.renderIndex?.trackIndex?.startById?.get(box.id) ?? tracks.startFrame(this.state, box.id);
+    const rendered = model.renderedFrames(this.state, index);
+    const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    const visible = Math.max(1, tOut - tIn);
+    const widthFrames = (hasLayers && tIn === 0 && tOut === rendered) ? box.frames : visible;
+    const status = this.statusOf(box);
     const images = cache?.connected?.images ?? this.host.connected().images;
+    const isTray = hasPatches;
+    const collapsed = isTray && Boolean(this.stackCollapsed);
+    this.stackEl.classList.toggle('h3ct-stack-tray', isTray);
+    this.stackEl.classList.toggle('collapsed', collapsed);
+
     const rows = el('div', 'h3ct-stack-rows');
-    rows.style.marginLeft = percent(start / span);
-    rows.style.width = percent(box.frames / span);
-    videoLayers.videosOf(this.state, index).forEach((video, number) => {
-      const row = el('div', `h3ct-stack-row ${video.main ? 'main' : 'layer'}`);
-      row.dataset.video = video.id;
-      row.setAttribute('aria-label', video.main ? `Clip ${index + 1}, main video` : `Clip ${index + 1}, video ${video.label}`);
-      row.classList.toggle('picked', video.id === this.video().id);
-      row.addEventListener('click', () => this.pick(video.id));
-      if (video.main) row.append(el('b', null, video.label), ' First and Last: marker row ↑');
-      else {
-        const layer = box.layers[number - 1];
-        const take = status?.videos?.find((item) => item.id === video.id);
-        row.append(this.edgeTile(layer, video, 'first', images), this.edgeTile(layer, video, 'last', images), el('span',
-          'h3ct-stack-heading', hasTake(take) ? `${video.label} ✓ seed ${layer.seed}` : `${video.label} not rendered`));
-        for (const preview of layer.previews ?? []) {
-          if (preview.target?.kind !== 'shot' || !preview.guide || !Number.isFinite(preview.frame)) continue;
-          const tick = el('span', 'h3ct-shot-tick');
-          tick.style.left = percent(preview.frame / box.frames);
-          tick.title = `${video.label} Shot ${preview.target.shot} guide at frame ${preview.frame}`;
-          row.append(tick);
+    if (!isTray) {
+      rows.style.marginLeft = percent(start / span);
+      rows.style.width = percent(widthFrames / span);
+    }
+    rows.hidden = collapsed;
+    rows.dataset.stackKey = `${box.id}|T:${isTray ? 1 : 0}|L:${(box.layers ?? []).map((l) => l.id).join(',')}|P:${patches.map((p) => p.id).join(',')}`;
+
+    if (hasLayers) {
+      const bars = videoLayers.onScreenBars(box, this.played(index));
+      videoLayers.videosOf(this.state, index).forEach((video, number) => {
+        const row = el('div', `h3ct-stack-row ${video.main ? 'main' : 'layer'}`);
+        row.dataset.video = video.id;
+        row.setAttribute('aria-label', video.main ? `Clip ${index + 1}, main video` : `Clip ${index + 1}, video ${video.label}`);
+        row.classList.toggle('picked', !this.inspectedPatchId && video.id === this.video().id);
+        row.addEventListener('click', () => {
+          this.pick(row.dataset.video);
+          if (hasPatches) this.inspectClip();
+        });
+        if (video.main) row.append(el('b', null, video.label), hasPatches ? ' · Original clip · First and Last: marker row ↑' : ' First and Last: marker row ↑');
+        else {
+          const layer = box.layers[number - 1];
+          const take = status?.videos?.find((item) => item.id === video.id);
+          row.append(this.edgeTile(layer, video, 'first', images), this.edgeTile(layer, video, 'last', images), el('span',
+            'h3ct-stack-heading', hasTake(take) ? `${video.label} ✓ seed ${layer.seed}` : `${video.label} not rendered`));
+          for (const preview of layer.previews ?? []) {
+            if (preview.target?.kind !== 'shot' || !preview.guide || !Number.isFinite(preview.frame)) continue;
+            const tick = el('span', 'h3ct-shot-tick');
+            tick.style.left = percent(preview.frame / box.frames);
+            tick.title = `${video.label} Shot ${preview.target.shot} guide at frame ${preview.frame}`;
+            row.append(tick);
+          }
         }
+        for (const bar of bars.filter((item) => item.id === video.id)) {
+          const on = el('span', 'h3ct-onscreen');
+          on.style.left = percent(bar.start / box.frames);
+          on.style.width = percent((bar.end - bar.start) / box.frames);
+          on.style.background = `rgb(${VIDEO_COLORS[number]})`;
+          row.append(on);
+        }
+        box.switch.cuts.forEach((cut, n) => { if (cut.to === video.id) row.append(this.swapHandle(box, cut, n)); });
+        rows.append(row);
+      });
+    } else if (hasPatches) {
+      const baseRow = el('div', 'h3ct-stack-row main base-take');
+      baseRow.dataset.video = box.id;
+      baseRow.dataset.role = 'base';
+      baseRow.setAttribute('aria-label', `Clip ${index + 1}, Original clip`);
+      baseRow.title = `Base render of Clip ${index + 1} before layered edits are applied. Click to inspect Clip ${index + 1}.`;
+      baseRow.classList.toggle('picked', !this.inspectedPatchId);
+      baseRow.addEventListener('click', () => this.inspectClip());
+      const baseDetail = box.source_take ? ` · pinned ${box.source_take.slice(5, 16).replace('T', ' ')}` : ` · seed ${box.seed ?? 'auto'}`;
+      baseRow.append(el('b', null, 'Original clip'), `Clip ${index + 1}${baseDetail}`);
+      const baseBar = el('span', 'h3ct-onscreen');
+      baseBar.style.left = '0.000%';
+      baseBar.style.width = '100.000%';
+      baseBar.style.background = `rgb(${VIDEO_COLORS[0]})`;
+      baseRow.append(baseBar);
+      rows.append(baseRow);
+    }
+
+    if (hasPatches) {
+      for (const patch of patches) {
+        const pStatus = this.patchStatusOf(box, patch.id);
+        const isStale = this.isPatchStale(box, patch);
+        const row = el('div', `h3ct-stack-row patch patch-${patch.kind}`);
+        row.dataset.box = box.id;
+        row.dataset.patch = patch.id;
+        row.dataset.patchKind = patch.kind;
+        row.dataset.audioMode = patch.audio_mode ?? '';
+        row.setAttribute('aria-label', `Clip ${index + 1}, ${this.patchLaneLabel(patch)} f${patch.in_frame}–f${patch.out_frame}`);
+        row.classList.toggle('bypassed', !!patch.bypass);
+        row.classList.toggle('stale', isStale);
+        row.classList.toggle('picked', this.inspectedPatchId === patch.id);
+        row.addEventListener('click', () => {
+          this.inspect({ kind: 'patch', boxId: row.dataset.box, patchId: row.dataset.patch });
+        });
+
+        const sIn = Math.max(tIn, patch.in_frame);
+        const sOut = Math.min(tOut, patch.out_frame);
+        if (sOut > sIn) {
+          const spanFrames = sOut - sIn;
+          const bar = el('div', 'h3ct-patch-bar');
+          bar.style.left = percent((sIn - tIn) / visible);
+          bar.style.width = percent(spanFrames / visible);
+          if (patch.kind !== 'audio_patch') {
+            const fadeIn = patch.fade_in ?? 0;
+            const fadeOut = patch.fade_out ?? 0;
+            for (const [edge, value] of [['in', fadeIn], ['out', fadeOut]]) {
+              const handle = el('div', `h3ct-fade-handle ${edge}`);
+              handle.dataset.fadeEdge = edge;
+              handle.dataset.box = box.id;
+              handle.dataset.patch = patch.id;
+              handle.dataset.fadeFrames = String(value);
+              handle.setAttribute('aria-label', `Patch ${patch.id} fade ${edge}`);
+              handle.title = `Fade ${edge === 'in' ? 'In' : 'Out'}: ${value}f — drag to adjust (0–${model.MAX_PATCH_FADE}f)`;
+              if (value > 0) handle.style.width = percent(Math.min(0.45, value / spanFrames));
+              handle.addEventListener('click', (event) => event.stopPropagation());
+              handle.addEventListener('pointerdown', (event) => this.patchFadeStart(event, handle, bar));
+              bar.append(handle);
+            }
+          }
+          row.append(bar);
+        }
+
+        const meta = el('div', 'h3ct-patch-meta');
+        const badge = el('span', 'h3ct-patch-badge');
+        badge.append(icon(this.patchIconName(patch)), this.patchLaneLabel(patch));
+        const doneMark = pStatus?.status === 'done' ? ' ✓' : '';
+        const secStart = (patch.in_frame / model.FPS).toFixed(1);
+        const secEnd = (patch.out_frame / model.FPS).toFixed(1);
+        const rangeText = el('span', 'h3ct-patch-range', `${secStart}s–${secEnd}s · f${patch.in_frame}–f${patch.out_frame}${doneMark}`);
+        meta.append(badge, rangeText);
+        if (isStale) {
+          const staleBadge = el('span', 'h3ct-stale-badge', 'Stale');
+          staleBadge.title = 'Base take changed since this edit was rendered; auto-bypassed until re-rendered';
+          meta.append(staleBadge);
+        }
+        const bypassBtn = button(
+          '',
+          '',
+          () => this.togglePatchBypass(row.dataset.box, row.dataset.patch),
+          'h3ct-patch-bypass',
+        );
+        decorateIcon(bypassBtn, patch.bypass ? 'eyeOff' : 'eye', patch.bypass ? 'Re-enable edit' : 'Bypass edit');
+        bypassBtn.title = patch.bypass ? 'Re-enable edit (A/B compare)' : 'Bypass edit (A/B compare)';
+        bypassBtn.setAttribute('aria-label', `Bypass patch ${patch.id}`);
+        bypassBtn.setAttribute('aria-pressed', String(!!patch.bypass));
+        bypassBtn.disabled = this.readOnly.length > 0;
+        bypassBtn.addEventListener('click', (event) => event.stopPropagation());
+        meta.append(bypassBtn);
+        row.append(meta);
+        rows.append(row);
       }
-      for (const bar of bars.filter((item) => item.id === video.id)) {
-        const on = el('span', 'h3ct-onscreen');
-        on.style.left = percent(bar.start / box.frames);
-        on.style.width = percent((bar.end - bar.start) / box.frames);
-        on.style.background = `rgb(${VIDEO_COLORS[number]})`;
-        row.append(on);
+    }
+
+    const addTakeBtn = button(
+      '',
+      '',
+      () => {
+        this.setTab('takes');
+        this.inspectClip();
+      },
+      'h3ct-add-take',
+    );
+    decorateIcon(addTakeBtn, 'takes', '+ Layer take', { text: true });
+    addTakeBtn.title = 'Open Clip Takes to layer a saved take over this clip without re-rendering';
+    addTakeBtn.disabled = this.readOnly.length > 0;
+
+    const elig = this.flattenEligibilityOf(index);
+    const flattenLabel = elig.mode === 'instant' ? 'Bake edits (instant)' : 'Bake edits';
+    const flattenTitle = elig.blocked
+      ? elig.reason
+      : elig.mode === 'instant'
+        ? `Bake layered edits permanently into Clip ${index + 1} immediately (no GPU needed). ${elig.reason}`
+        : `Bake layered edits permanently into Clip ${index + 1} (re-encodes on GPU). ${elig.reason}`;
+    const flattenBtn = button(
+      flattenLabel,
+      flattenTitle,
+      () => this.flattenClip(this.selected),
+      'h3ct-flatten-btn',
+    );
+    flattenBtn.dataset.flattenMode = elig.mode;
+    if (elig.blocked) flattenBtn.dataset.flattenBlocked = 'true';
+    flattenBtn.disabled = this.readOnly.length > 0 || this.queuing || Boolean(elig.blocked);
+
+    if (isTray) {
+      if (hasLayers) {
+        const layerFoot = el('div', 'h3ct-stack-add');
+        const blocked = this.addVideoBlocked(index);
+        const add = button('+ Video', blocked || `Add a video to clip ${index + 1}`, () => this.addVideo(), 'h3ct-add-video');
+        add.disabled = !!blocked || this.readOnly.length > 0;
+        layerFoot.append(add, el('small', null, `copies clip ${index + 1}'s prompt and seed`));
+        rows.append(layerFoot);
       }
-      box.switch.cuts.forEach((cut, n) => { if (cut.to === video.id) row.append(this.swapHandle(box, cut, n)); });
-      rows.append(row);
-    });
-    const blocked = this.addVideoBlocked(index);
-    const add = button('+ Video', blocked || `Add a video to clip ${index + 1}`, () => this.addVideo(), 'h3ct-add-video');
-    add.disabled = !!blocked || this.readOnly.length > 0;
+      const header = el('div', 'h3ct-stack-header');
+      const info = el('div', 'h3ct-stack-header-info');
+      info.append(
+        icon('layers'),
+        el('strong', 'h3ct-stack-heading-title', `Edits on Clip ${index + 1}`),
+        el('span', 'h3ct-stack-duration', `${model.seconds(visible)} s · ${visible}f`),
+        el('span', 'h3ct-stack-scope', `Layered edits for Clip ${index + 1} only`),
+      );
+      const collapseBtn = button(
+        '',
+        '',
+        () => {
+          this.stackCollapsed = !this.stackCollapsed;
+          this.renderStack(this.span ?? this.defaultSpan());
+          this.placePlayhead();
+        },
+        'h3ct-stack-collapse',
+      );
+      decorateIcon(collapseBtn, collapsed ? 'expand' : 'collapse', collapsed ? 'Expand clip edits' : 'Collapse clip edits');
+      collapseBtn.setAttribute('aria-expanded', String(!collapsed));
+      const actions = el('div', 'h3ct-stack-header-actions');
+      actions.append(addTakeBtn, flattenBtn, collapseBtn);
+      header.append(info, actions);
+      replaceChanged(this.stackEl, [header, rows], (node) => node.dataset?.stackKey ?? node.className);
+      this.stackRows = this.stackEl.lastChild;
+      return;
+    }
+
     const foot = el('div', 'h3ct-stack-add');
-    foot.append(add, el('small', null, `copies clip ${index + 1}'s prompt and seed`));
+    if (hasLayers) {
+      const blocked = this.addVideoBlocked(index);
+      const add = button('+ Video', blocked || `Add a video to clip ${index + 1}`, () => this.addVideo(), 'h3ct-add-video');
+      add.disabled = !!blocked || this.readOnly.length > 0;
+      foot.append(add, el('small', null, `copies clip ${index + 1}'s prompt and seed`));
+    }
+    foot.append(addTakeBtn, flattenBtn);
     rows.append(foot);
-    replaceChanged(this.stackEl, [el('div', 'h3ct-stack-title', `Clip ${index + 1} videos`), rows],
-      (node) => node.className);
+
+    const title = `Clip ${index + 1} videos`;
+    replaceChanged(this.stackEl, [el('div', 'h3ct-stack-title', title), rows],
+      (node) => node.dataset?.stackKey ?? node.className);
     this.stackRows = this.stackEl.lastChild;
+  }
+
+  patchFadeStart(event, handle, bar) {
+    if (event.button !== 0 || this.readOnly.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const liveHandle = event.currentTarget || handle;
+    const liveBar = liveHandle?.parentElement || bar;
+    const boxId = liveHandle.dataset.box;
+    const patchId = liveHandle.dataset.patch;
+    const edge = liveHandle.dataset.fadeEdge;
+    const idx = this.state.boxes.findIndex((b) => b.id === boxId);
+    const box = idx >= 0 ? this.state.boxes[idx] : null;
+    const patch = box ? (box.patches ?? []).find((p) => p.id === patchId) : null;
+    if (!patch) return;
+    const rendered = model.renderedFrames(this.state, idx);
+    const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    const sIn = Math.max(tIn, patch.in_frame);
+    const sOut = Math.min(tOut, patch.out_frame);
+    const spanFrames = Math.max(1, sOut - sIn);
+    const initVal = edge === 'in' ? (patch.fade_in ?? 0) : (patch.fade_out ?? 0);
+    const rect = liveBar.getBoundingClientRect();
+    const pxPerFrame = (rect.width || 1) / spanFrames;
+    const originX = event.clientX;
+    let nextVal = initVal;
+    this.capture(event, (move) => {
+      const deltaPx = edge === 'in' ? (move.clientX - originX) : (originX - move.clientX);
+      const deltaFrames = Math.round(deltaPx / Math.max(0.01, pxPerFrame));
+      nextVal = Math.max(0, Math.min(model.MAX_PATCH_FADE, initVal + deltaFrames));
+      liveHandle.dataset.fadeFrames = String(nextVal);
+      if (nextVal > 0) liveHandle.style.width = percent(Math.min(0.45, nextVal / spanFrames));
+      else liveHandle.style.width = '';
+    }, () => {
+      if (nextVal !== initVal) {
+        this.updatePatch(boxId, patchId, edge === 'in' ? { fade_in: nextVal } : { fade_out: nextVal });
+      }
+    }, this.stackEl, () => {
+      liveHandle.dataset.fadeFrames = String(initVal);
+      if (initVal > 0) liveHandle.style.width = percent(Math.min(0.45, initVal / spanFrames));
+      else liveHandle.style.width = '';
+    });
   }
 
   edgeTile(layer, video, kind, images = this.host.connected().images) {
@@ -1962,7 +4091,7 @@ export class TimelineEditor {
     const index = this.selected, box = this.state.boxes[index];
     const rect = this.stackRows.getBoundingClientRect();
     const perPixel = box.frames / (rect.width || 1);
-    const start = this.state.boxes.slice(0, index).reduce((sum, item) => sum + item.frames, 0);
+    const start = tracks.startFrame(this.state, box.id);
     this.capture(event, (move) => {
       let frame = (move.clientX - rect.left) * perPixel;
       const beat = this.audioLanes.snapping && !move.shiftKey ? this.nearestBeat(start + frame, 12 * perPixel) : null;
@@ -2062,15 +4191,75 @@ export class TimelineEditor {
   }
 
   renderRuler(span) {
-    const ticks = [];
+    const items = [];
     const total = span / model.FPS;
     const step = [1, 2, 5, 10, 15, 30, 60, 120].find((s) => total / (this.zoom ?? 1) / s <= 10) ?? 300;
+    const subStep = step >= 2 ? step / 2 : 0.5;
     for (let t = 0; t < total; t += step) {
       const tick = el('span', 'h3ct-tick', `${t}s`);
       tick.style.left = percent((t * model.FPS) / span);
-      ticks.push(tick);
+      items.push(tick);
+      const mid = t + subStep;
+      if (mid < total) {
+        const sub = el('span', 'h3ct-subtick');
+        sub.style.left = percent((mid * model.FPS) / span);
+        items.push(sub);
+      }
     }
-    replaceChanged(this.rulerEl, [...ticks, this.playheads[0]], () => 'tick');
+    const range = this.activeRange();
+    if (range) {
+      const band = el('span', 'h3ct-ruler-range');
+      band.style.left = percent(range.inFrame / span);
+      band.style.width = percent((range.outFrame - range.inFrame) / span);
+      band.title = `Range f${range.inFrame}–f${range.outFrame}`;
+      items.push(band);
+    } else if (Number.isFinite(this.rangeIn)) {
+      const edge = el('span', 'h3ct-ruler-edge');
+      edge.style.left = percent(this.rangeIn / span);
+      edge.title = `In f${this.rangeIn}`;
+      items.push(edge);
+    } else if (Number.isFinite(this.rangeOut)) {
+      const edge = el('span', 'h3ct-ruler-edge');
+      edge.style.left = percent(this.rangeOut / span);
+      edge.title = `Out f${this.rangeOut}`;
+      items.push(edge);
+    }
+    for (const marker of this.state.markers ?? []) {
+      const pin = el('button', 'h3ct-marker');
+      pin.type = 'button';
+      pin.dataset.markerId = marker.id;
+      pin.dataset.frame = String(marker.frame);
+      pin.setAttribute('aria-label', `Marker ${marker.label || marker.id} at frame ${marker.frame}`);
+      pin.title = `${marker.label || 'Marker'} · f${marker.frame} (${model.seconds(marker.frame)} s) — click to seek, drag to move, double-click to rename, Alt+click to delete`;
+      pin.style.left = percent(marker.frame / span);
+      pin.style.background = marker.color || model.DEFAULT_MARKER_COLOR;
+      pin.addEventListener('pointerdown', (event) => this.markerDragStart(event, pin));
+      pin.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (pin._suppressClick) {
+          pin._suppressClick = false;
+          return;
+        }
+        const id = pin.dataset.markerId;
+        const current = (this.state.markers ?? []).find((m) => m.id === id);
+        if (!current) return;
+        if (event.altKey) {
+          this.removeMarkerById(id);
+          return;
+        }
+        this.rulerEl.dispatchEvent(new CustomEvent('h3c-seek', { bubbles: true, detail: { frame: current.frame } }));
+      });
+      pin.addEventListener('dblclick', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const id = pin.dataset.markerId;
+        const current = (this.state.markers ?? []).find((m) => m.id === id);
+        if (current) this.addOrEditMarkerAt(current.frame);
+      });
+      items.push(pin);
+    }
+    replaceChanged(this.rulerEl, items, (node) => (node.dataset?.markerId ? `marker:${node.dataset.markerId}` : node.className));
   }
 
   renderPanel() {
@@ -2144,8 +4333,14 @@ export class TimelineEditor {
     this.sceneMap.render();
     this.renderBridgeSwitch();
     this.renderFeedback();
-    this.leftButton.disabled = this.selected === 0;
-    this.rightButton.disabled = this.selected >= this.state.boxes.length - 1;
+    this.leftButton.disabled = locked || this.selected === 0;
+    this.rightButton.disabled = locked || this.selected >= this.state.boxes.length - 1;
+    this.duplicateButton.disabled = locked;
+    this.deleteButton.disabled = locked;
+    this.rollSeedButton.disabled = locked;
+    this.reviseInput.disabled = locked;
+    this.revisePremiseCheckbox.disabled = locked;
+    this.reviseApplyBtn.disabled = locked;
     this.renderChips(connected);
     this.renderVideoSettings();
     this.renderPanelInfo(cache);
@@ -2544,13 +4739,29 @@ export class TimelineEditor {
 
   async editStory(edit) {
     try {
-      if (!this.host.editStory) throw new Error('Connect an H3 Story node.');
-      this.editMessage.textContent = 'Starting revision…';
-      await this.host.editStory(edit);
-      this.editMessage.textContent = 'Revision is running. Progress and Undo are in H3 Story.';
+      if (!this.host.editStory) throw new Error('Connect a Generate Text or H3 Story node.');
+      const text = String(edit?.text ?? '').trim();
+      if (!text) {
+        this.editMessage.textContent = 'Type feedback describing how to revise this clip.';
+        return null;
+      }
       this.feedbackButton.disabled = true;
+      this.editMessage.textContent = 'Revising clip…';
+      const result = await this.host.editStory(
+        {...edit, text},
+        (view) => {
+          if (view?.progress) this.editMessage.textContent = view.progress;
+        },
+      );
+      this.feedbackInput.value = '';
+      this.renderFeedback();
+      this.editMessage.textContent = result?.note || 'Clip updated.';
+      return result;
     } catch (error) {
-      this.editMessage.textContent = error.message;
+      this.editMessage.textContent = error?.message ?? String(error);
+      return null;
+    } finally {
+      this.renderHead();
     }
   }
 
@@ -2558,12 +4769,6 @@ export class TimelineEditor {
     const box = this.box();
     const focused = this.castChipsEl.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     const chips = box ? this.cast.chips(box.id) : [];
-    const source = chips.find(chip => chip.dataset.key === 'recompile');
-    if (source) {
-      const details = el('details', 'h3ct-source');
-      details.append(el('summary', null, 'Compile source'), source);
-      chips.splice(chips.indexOf(source), 1, details);
-    }
     // The chips' listeners hold the clip and Cast view they were drawn from; while those are the same, equal markup keeps them.
     const from = [this.state, this.state.bible, this.cast.view, box];
     if (from.every((item, index) => item === this.castChipsFrom?.[index]) && drawsSame(this.castChipsEl, chips)) return;
@@ -2639,13 +4844,14 @@ export class TimelineEditor {
     const images = cache?.connected?.images ?? this.host.connected().images;
     const connectedSets = cache?.connectedSets ?? (cache?.connected ? this.connectedSets(cache.connected) : null);
     const described = cache?.described ?? null;
-    let start=0;
     const clips=this.state.boxes.map((box,index)=>{
-      const left=start/span*width+2,right=(start+box.frames)/span*width-2;
+      const clipStart=trackIndex.startById.get(box.id) ?? 0;
+      const visible=tracks.visibleLength(box);
+      const left=clipStart/span*width+2,right=(clipStart+visible)/span*width-2;
       const targets=frameTargets(this.state,index,context,trackIndex);
       const shots=targets.filter(item=>item.target.kind==='shot').sort((a,b)=>a.movieFrame-b.movieFrame);
       const flfMode = this.runsFlf(index, connectedSets, renderIndex, described?.[index]);
-      const clip={box,index,start,left,right,targets,shots,flfMode};start+=box.frames;return clip;
+      return {box,index,start:clipStart,visible,left,right,targets,shots,flfMode};
     });
     const gap=Math.min(4,...clips.filter(clip=>clip.shots.length>1).map(clip=>(clip.right-clip.left)/(2*clip.shots.length-1)));
     let shotWidth=Infinity;
@@ -2658,7 +4864,7 @@ export class TimelineEditor {
       }
     }
     shotWidth=Math.max(0,shotWidth);
-    for(const {box,index,start,left,right,targets,shots,flfMode} of clips) {
+    for(const {box,index,start,visible,left,right,targets,shots,flfMode} of clips) {
       const positions=new Map(),widths=new Map();let next=left;
       // Natural layout: each shot spans from its own start to the next shot (or clip end).
       const natural=new Map(),minNatural=24;
@@ -2694,8 +4900,8 @@ export class TimelineEditor {
           mark.classList.add('interior');mark.style.left=percent(positions.get(target.shot)/width);
           mark.style.top='76px';mark.style.width=`${widths.get(target.shot)}px`;mark.style.height='66px';
         } else {
-          mark.style.left=`calc(${percent((start+(target.kind==='last'?box.frames/2:0))/span)} + 2px)`;
-          mark.style.top='4px';mark.style.width=`calc(${percent(box.frames/2/span)} - 4px)`;mark.style.height='66px';
+          mark.style.left=`calc(${percent((start+(target.kind==='last'?visible/2:0))/span)} + 2px)`;
+          mark.style.top='4px';mark.style.width=`calc(${percent(visible/2/span)} - 4px)`;mark.style.height='66px';
         }
         mark.addEventListener('pointerdown',event=>event.stopPropagation());
         mark.addEventListener('click',event=>event.stopPropagation());
@@ -2901,7 +5107,7 @@ export class TimelineEditor {
     this.clipActions.setAttribute('aria-label',`Clip ${this.selected+1} actions`);
     const layer = this.pickedLayer(), label = this.pickedLabel();
     const info = this.pickedInfo(connectedSets, context, renderIndex);
-    const joinRegion = (this.clipActions.closest?.('.h3cx-studio') || this.clipActions.closest?.('.h3cs')) ? this.joinPreviewRegion() : null;
+    const joinRegion = this.clipActions.closest?.('.h3cx-studio, .h3cs') ? this.joinPreviewRegion() : null;
     this.playJoinButton.hidden = !joinRegion;
     if (joinRegion) {
       this.playJoinButton.title = `Play ${(joinRegion.end - joinRegion.start).toFixed(1)} s across the join into clip ${this.selected + 1}`;
@@ -2933,6 +5139,7 @@ export class TimelineEditor {
     this.clipShotsEl.hidden = this.clipTakesEl.hidden = !!layer;
     this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || this.queueBatch || blocking.length > 0
       || !this.seedInput.validity.valid || this.readOnly.length > 0;
+    if (this.countInput) this.countInput.disabled = this.boxRenderButton.disabled || !!this.queueBatch;
     const tags = info.tags.map((item) => `${item.tag} = ${item.name}`).join(', ');
     const guides = info.guides.map((item) => ` · ${item.name} guides the ${item.frame} frame`).join('');
     const problems = info.problems.length ? ` · ${info.problems.join(' ')}` : '';

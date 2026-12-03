@@ -1,0 +1,460 @@
+"""Two-tier Flatten Comp to Take (B4):
+- Tier 1 (`flatten_instant_cpu`): lossless H3 latent stitching on CPU when every active span is unfaded and on the
+  17-frame grid (single full-clip AI patch or on-grid unfaded patches/trims).
+- Tier 2 (`build_gpu_flatten_plan` + `H3C_Timeline.flatten`): ComfyUI Video VAE + Audio VAE re-encode of
+  `stack@<clip_id>.mp4` + composited waveform into real H3 `.safetensors` when fades, off-grid spans/trims, audio
+  envelopes, freeze holds, or legacy layers are present."""
+
+import copy
+import datetime
+import math
+import os
+import shutil
+import tempfile
+
+import torch
+
+from . import latents, media, nodes, patches, stacks, store, takes, timing
+from . import timeline as rules
+from .timing import FPS, GRID_STEP
+
+
+def _grid_frames_for(visible_frames: int) -> int:
+    """Smallest H3 `17k + 5` grid frame count >= `visible_frames` (at least 5)."""
+    if visible_frames <= patches.GRID_BASE:
+        return patches.GRID_BASE
+    return patches.GRID_BASE + GRID_STEP * math.ceil((visible_frames - patches.GRID_BASE) / GRID_STEP)
+
+
+def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
+    """Clear clip-edits and legacy layers on `timeline` box `index` and update its flattened length/exact flag."""
+    if index < len(getattr(timeline, "patches", [])):
+        timeline.patches[index] = []
+    if index < len(getattr(timeline, "trim_in", [])):
+        timeline.trim_in[index] = 0
+    if index < len(getattr(timeline, "trim_out", [])):
+        timeline.trim_out[index] = None
+    if index < len(getattr(timeline, "source_take", [])):
+        timeline.source_take[index] = None
+    if index < len(getattr(timeline, "source_box", [])):
+        timeline.source_box[index] = None
+    if index < len(getattr(timeline, "freeze", [])):
+        timeline.freeze[index] = None
+    box = timeline.boxes[index]
+    timeline.layers.pop(box.id, None)
+    timeline.switches.pop(box.id, None)
+    box.frames = int(out_played)
+    fresh = rules.is_fresh(timeline, index)
+    exact_flag = box.frames != rules.snap_frames(box.frames, fresh)
+    if len(timeline.exact) < len(timeline.boxes):
+        timeline.exact.extend([False] * (len(timeline.boxes) - len(timeline.exact)))
+    timeline.exact[index] = exact_flag
+
+
+def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int) -> dict:
+    """Return a JSON-serializable GPU Flatten plan for ComfyUI `H3C_Timeline` (`render_flatten`)."""
+    if not 0 <= index < len(timeline.boxes):
+        raise ValueError(f"H3 Timeline: box index {index} is out of range")
+    box = timeline.boxes[index]
+    eligibility = patches.check_flatten_eligibility(timeline, index, folder, manifest)
+    if eligibility.blocked:
+        raise ValueError(f"H3 Timeline: {eligibility.reason}")
+    visible = max(1, rules.visible_frames(timeline, index))
+    grid_frames = _grid_frames_for(visible)
+    return {
+        "box": box.id,
+        "index": index + 1,
+        "mode": "gpu",
+        "reason": eligibility.reason,
+        "needs_audio_vae": bool(eligibility.needs_audio_vae),
+        "visible_frames": visible,
+        "grid_frames": grid_frames,
+        "render_flatten": box.id,
+        "stack_stem": stacks.stem(box.id),
+    }
+
+
+def _build_flattened_waveform(
+    folder: str,
+    stack_dir: str,
+    stack_entry: dict,
+    base_dir: str,
+    base_entry: dict,
+    out_ctx: int,
+    out_played: int,
+):
+    """Build waveform matching `[0 .. out_ctx + out_played)` for a flattened segment."""
+    stack_sr = stack_entry.get("audio_sample_rate")
+    stack_wave = store.load_waveform(stack_dir, stack_entry) if stack_sr else None
+    if stack_wave is None or not stack_sr:
+        return None, None
+    sr = int(stack_sr)
+    stack_wave = stack_wave.float().cpu()
+    if stack_entry.get("stack"):
+        played_wave = stack_wave
+    else:
+        s_ctx = int(stack_entry.get("context_frames") or 0)
+        p0 = timing.sample_at_frame(s_ctx, sr)
+        p1 = timing.sample_at_frame(s_ctx + out_played, sr)
+        played_wave = stack_wave[:, p0:p1]
+    want_played = timing.sample_at_frame(out_played, sr)
+    if played_wave.shape[1] < want_played:
+        played_wave = torch.nn.functional.pad(played_wave, (0, want_played - played_wave.shape[1]))
+    elif played_wave.shape[1] > want_played:
+        played_wave = played_wave[:, :want_played]
+
+    if out_ctx <= 0:
+        return played_wave, sr
+
+    ctx_samples = timing.sample_at_frame(out_ctx, sr)
+    base_sr = base_entry.get("audio_sample_rate")
+    base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
+    if base_wave is not None and base_sr:
+        base_wave = base_wave.float().cpu()
+        if int(base_sr) != sr:
+            import comfy.audio
+            base_wave = comfy.audio.resample(base_wave, int(base_sr), sr)
+        channels = played_wave.shape[0]
+        base_wave = base_wave[:channels] if base_wave.shape[0] >= channels else base_wave.repeat(channels, 1)
+        lead = base_wave[:, :ctx_samples]
+        if lead.shape[1] < ctx_samples:
+            lead = torch.nn.functional.pad(lead, (0, ctx_samples - lead.shape[1]))
+    else:
+        lead = torch.zeros((played_wave.shape[0], ctx_samples), dtype=torch.float32)
+    return torch.cat([lead, played_wave], dim=1), sr
+
+
+def flatten_instant_cpu(
+    folder: str,
+    timeline,
+    manifest: dict,
+    index: int,
+    *,
+    crf: int = 16,
+    known: dict | None = None,
+    context: int | None = None,
+) -> dict:
+    """Losslessly stitch an on-grid, unfaded clip comp into a first-class native segment on CPU.
+
+    Writes real H3 video+audio `.safetensors` + `.mp4` + `_last.png`, archives the previous clip take (and flattened
+    patch takes) into `takes/`, updates `manifest.json`, and clears `timeline.patches[index]` / trims / `source_take`.
+    """
+    if not 0 <= index < len(timeline.boxes):
+        raise ValueError(f"H3 Timeline: box index {index} is out of range")
+    cleared_patch_ids = [p["id"] for p in stacks._box_patches(timeline, index)]
+    with nodes.sequence_lock(folder):
+        live_manifest = store.load_manifest(folder) if os.path.isfile(os.path.join(folder, store.MANIFEST)) else manifest
+        if live_manifest is not manifest:
+            store.align(live_manifest, [b.id for b in timeline.boxes])
+        eligibility = patches.check_flatten_eligibility(timeline, index, folder, live_manifest)
+        if eligibility.mode != "instant":
+            raise ValueError(f"H3 Timeline: clip {index + 1} cannot use instant CPU flatten: {eligibility.reason}")
+
+        resolved = stacks._resolve_base_entry(folder, timeline, live_manifest, index)
+        if resolved is None:
+            raise ValueError(f"H3 Timeline: clip {index + 1} has no saved base take to flatten")
+        base_dir, base_entry = resolved
+        if not store.has_segment_latents(base_dir, base_entry):
+            raise ValueError(f"H3 Timeline: clip {index + 1}'s base take is missing its latent file")
+
+        box = timeline.boxes[index]
+        base_video, base_audio = store.load_segment_latents(base_dir, base_entry)
+        base_ctx = int(base_entry.get("context_frames") or 0)
+        base_total_l = timing.frames_for_tokens(base_video.shape[2])
+        rendered = rules.played_frames(timeline, index)
+        trim_in, trim_end, _ = stacks._box_trim(timeline, index)
+        visible = max(1, trim_end - trim_in)
+        has_trim = trim_in > 0 or trim_end < rendered
+
+        active = stacks._active_patches(folder, timeline, live_manifest, index, base_entry)
+
+        # Compute stitched H3 video + audio latents.
+        single_full_ai = False
+        if not has_trim and len(active) == 1:
+            p0, p0_dir, p0_entry = active[0]
+            is_ai = p0.get("kind") in ("ai_chunk", "keyframe_chunk") or stacks.normalize_audio_mode(p0.get("audio_mode")) == "ai_audio_only"
+            if is_ai and p0_entry is not None and stacks._is_full_clip_patch(p0_entry, rendered):
+                single_full_ai = True
+
+        if single_full_ai:
+            patch, patch_dir, patch_entry = active[0]
+            p_video, p_audio = store.load_segment_latents(patch_dir or folder, patch_entry)
+            if p_video.shape[2] != base_video.shape[2] or p_video.shape[3:] != base_video.shape[3:]:
+                raise ValueError(
+                    f"H3 Timeline: patch {patch['id']!r} latent shape {tuple(p_video.shape)} "
+                    f"does not match base shape {tuple(base_video.shape)}"
+                )
+            out_video = base_video[:1].clone() if patch.get("kind") == "audio_patch" else p_video[:1].clone()
+            mode = stacks.normalize_audio_mode(patch.get("audio_mode"))
+            if mode == "keep_original":
+                out_audio = base_audio[:1].clone()
+            else:
+                out_audio = p_audio[:1].clone()
+            out_ctx = base_ctx
+            out_frames = base_total_l
+            out_played = rendered
+        else:
+            full_video = base_video[:1].clone()
+            full_audio = base_audio[:1].clone()
+            clip_start_l = (base_ctx + trim_in) if trim_in > 0 else 0
+            clip_end_l = base_ctx + trim_end
+            clip_end_on_grid = (
+                (clip_end_l - clip_start_l) >= patches.GRID_BASE
+                and (clip_end_l - clip_start_l - patches.GRID_BASE) % GRID_STEP == 0
+            )
+
+            for patch, patch_dir, patch_entry in active:
+                if patch_entry is None or not store.has_segment_latents(patch_dir or folder, patch_entry):
+                    raise ValueError(f"H3 Timeline: patch {patch['id']!r} is missing its latent file")
+                p_video, p_audio = store.load_segment_latents(patch_dir or folder, patch_entry)
+                if p_video.shape[3:] != full_video.shape[3:]:
+                    raise ValueError(f"H3 Timeline: patch {patch['id']!r} resolution does not match base clip")
+                start_l = base_ctx + int(patch["in_frame"])
+                end_l = base_ctx + int(patch["out_frame"])
+                if start_l % GRID_STEP != 0:
+                    raise ValueError(f"H3 Timeline: patch {patch['id']!r} start {start_l} is off the 17-frame grid")
+                t0 = (start_l // GRID_STEP) * 5
+                if end_l == base_total_l:
+                    t1 = full_video.shape[2]
+                elif end_l % GRID_STEP == 0:
+                    t1 = (end_l // GRID_STEP) * 5
+                elif end_l == clip_end_l and clip_end_on_grid:
+                    t1 = ((end_l - patches.GRID_BASE) // GRID_STEP) * 5 + 2
+                else:
+                    raise ValueError(f"H3 Timeline: patch {patch['id']!r} end {end_l} is off the 17-frame grid")
+
+                p_ctx = int(patch_entry.get("context_frames") or 0)
+                p_origin = stacks._patch_origin_frame(patch_entry, base_context_frames=base_ctx)
+                if patch_entry.get("latent_is_full_clip") or (p_origin > 0 and p_video.shape[2] == full_video.shape[2]):
+                    p_start_l = start_l
+                else:
+                    p_start_l = (int(patch["in_frame"]) - p_origin) + p_ctx
+                if p_start_l % GRID_STEP != 0:
+                    raise ValueError(f"H3 Timeline: patch {patch['id']!r} source offset {p_start_l} is off the 17-frame grid")
+                pt0 = (p_start_l // GRID_STEP) * 5
+                tok_count = t1 - t0
+                if pt0 < 0 or pt0 + tok_count > p_video.shape[2]:
+                    raise ValueError(f"H3 Timeline: patch {patch['id']!r} has too few video latent tokens")
+                if patch.get("kind") != "audio_patch":
+                    full_video[:, :, t0:t1] = p_video[:1, :, pt0:pt0 + tok_count].to(
+                        device=full_video.device, dtype=full_video.dtype
+                    )
+                if stacks.normalize_audio_mode(patch.get("audio_mode")) in ("regenerate", "ai_audio_only"):
+                    a0 = timing.ticks_for_frames(start_l)
+                    a1 = min(full_audio.shape[-1], timing.ticks_for_frames(end_l))
+                    pa0 = timing.ticks_for_frames(p_start_l)
+                    ac = min(max(0, a1 - a0), max(0, p_audio.shape[-1] - pa0))
+                    if ac > 0:
+                        full_audio[..., a0:a0 + ac] = p_audio[:1, ..., pa0:pa0 + ac].to(
+                            device=full_audio.device, dtype=full_audio.dtype
+                        )
+
+            if has_trim:
+                span_l = clip_end_l - clip_start_l
+                out_video, out_audio = latents.window(full_video, full_audio, clip_start_l, span_l)
+                out_ctx = 0 if trim_in > 0 else base_ctx
+                out_frames = span_l
+                out_played = visible
+            else:
+                out_video, out_audio = full_video, full_audio
+                out_ctx = base_ctx
+                out_frames = base_total_l
+                out_played = rendered
+
+        # Materialize composited video + audio via stacks so delivery codec/HDR/FPS/audio stay exact.
+        stack_entry = stacks.ensure_clip_stack(folder, timeline, live_manifest, index, crf=crf)
+        if stack_entry is None or not stack_entry.get("video"):
+            raise ValueError(f"H3 Timeline: clip {index + 1} has no video to flatten")
+        stack_dir = folder if stack_entry is not base_entry else base_dir
+        out_wave, out_sr = _build_flattened_waveform(
+            folder, stack_dir, stack_entry, base_dir, base_entry, out_ctx, out_played
+        )
+
+        now, created = nodes.unique_created(folder, live_manifest)
+
+        # Stage the copied .mp4 and extract its last frame BEFORE archiving box.id/patches, so when
+        # ensure_clip_stack returns base_entry (e.g., bypassed/unedited clip) archive_box never moves src_mp4 first.
+        src_mp4 = os.path.join(stack_dir, stack_entry["video"]["file"])
+        if not os.path.isfile(src_mp4):
+            raise ValueError(f"H3 Timeline: clip {index + 1}'s video {stack_entry['video']['file']!r} is missing")
+        fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
+        os.close(fd)
+        try:
+            shutil.copy2(src_mp4, staged_mp4)
+            video_frames = int(stack_entry["video"].get("frames") or out_played)
+            last_idx = max(0, video_frames - 1)
+            last_rgb = media.read_frames(staged_mp4, [last_idx])[last_idx]
+
+            store.align(live_manifest, [b.id for b in timeline.boxes])
+            store.archive_box(folder, live_manifest, box.id, now)
+            if cleared_patch_ids and live_manifest.get("patches"):
+                cleared_set = set(cleared_patch_ids)
+                kept_patches = []
+                for p_entry in live_manifest["patches"]:
+                    if p_entry.get("patch") in cleared_set:
+                        rel = store.move_take(folder, p_entry["stem"], now)
+                        live_manifest.setdefault("takes", []).append(
+                            {"patch": p_entry["patch"], "archived": created, "folder": rel}
+                        )
+                    else:
+                        kept_patches.append(p_entry)
+                live_manifest["patches"] = kept_patches
+
+            new_stem = store.free_stem(folder, live_manifest, index + 1)
+            dst_file = new_stem + ".mp4"
+            dst_mp4 = os.path.join(folder, dst_file)
+            os.replace(staged_mp4, dst_mp4)
+            staged_mp4 = None
+
+            width, height = latents.pixel_size(out_video)
+            base_tl = {k: v for k, v in (base_entry.get("timeline") or {}).items() if k not in nodes.UNSAVED}
+            base_settings = base_tl.get("settings") if isinstance(base_tl.get("settings"), dict) else {}
+            eff_known = {**base_settings, **{k: v for k, v in (known or {}).items() if v is not None}}
+            if context is not None:
+                eff_context = int(context)
+            elif eff_known.get("context_frames") not in (None, "", 0):
+                eff_context = int(eff_known["context_frames"])
+            elif base_ctx > 0:
+                eff_context = base_ctx
+            else:
+                eff_context = 39
+            parsed_after = copy.deepcopy(timeline)
+            _apply_flattened_box_state(parsed_after, index, out_played)
+            fresh_after = rules.is_fresh(parsed_after, index)
+            slots_after = rules.box_slots(parsed_after, index, eff_context)
+            flat_layout = rules.layout_key(parsed_after, index, eff_context)
+            carry_audio = eff_known.get("carry_audio")
+            if carry_audio is None:
+                carry_audio = bool(base_entry.get("carried_audio")) if not fresh_after else False
+            flat_settings = rules.box_settings(
+                fresh_after,
+                slots_after.mode,
+                eff_known.get("width") if eff_known.get("width") is not None else width,
+                eff_known.get("height") if eff_known.get("height") is not None else height,
+                eff_context,
+                carry_audio,
+                eff_known.get("ref_image_size"),
+                audio_context_frames=eff_known.get("audio_context_frames", 0),
+            )
+            entry = {
+                "index": index + 1,
+                "stem": new_stem,
+                "frames": out_frames,
+                "context_frames": out_ctx,
+                "carried_audio": bool(out_ctx > 0 and base_entry.get("carried_audio")),
+                "latent_width": width,
+                "latent_height": height,
+                "video": {
+                    "file": dst_file,
+                    "fps": stack_entry["video"].get("fps") or FPS,
+                    "width": stack_entry["video"].get("width") or width,
+                    "height": stack_entry["video"].get("height") or height,
+                    "frames": video_frames,
+                    "color_space": stack_entry["video"].get("color_space") or "sRGB",
+                    "codec": stack_entry["video"].get("codec") or "H.264",
+                },
+                "audio_sample_rate": out_sr,
+                "description": base_entry.get("description") or box.prompt or "",
+                "created": created,
+                "timeline": {
+                    **base_tl,
+                    "box": box.id,
+                    "layout": flat_layout,
+                    "mode": slots_after.mode,
+                    "settings": flat_settings,
+                    "seed": box.seed,
+                    "flattened": True,
+                },
+            }
+            if out_ctx > 0 and base_entry.get("carried_from"):
+                entry["carried_from"] = base_entry["carried_from"]
+            if out_frames > out_ctx + out_played:
+                entry["played"] = out_played
+
+            store.save_last_frame(folder, entry, torch.from_numpy(last_rgb.astype("float32") / 255.0))
+            store.save_segment(folder, entry, out_video, out_audio, out_wave)
+            for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                live_manifest.pop(key, None)
+            live_manifest["segments"].append(entry)
+            live_manifest["segments"].sort(key=lambda e: e["index"])
+            store.write_manifest(folder, live_manifest)
+            if live_manifest is not manifest:
+                manifest.clear()
+                manifest.update(live_manifest)
+        finally:
+            if staged_mp4 and os.path.exists(staged_mp4):
+                os.remove(staged_mp4)
+
+    # Clear non-destructive edits and update length/exact on the parsed timeline object so callers observe the flattened state.
+    _apply_flattened_box_state(timeline, index, out_played)
+
+    return {
+        "ok": True,
+        "mode": "instant",
+        "box": box.id,
+        "index": index + 1,
+        "entry": entry,
+        "cleared_patches": cleared_patch_ids,
+        "frames": out_played,
+    }
+
+
+def request(body: dict) -> dict:
+    """HTTP handler payload for `POST /h3c/timeline/flatten`."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "H3 Timeline: flatten requires a JSON object"}
+    from . import timeline_node
+    from .timeline_api.service import authorize_sequence
+
+    try:
+        authorize_sequence(body.get("name"), None, "save_segment")
+        parsed, folder, known, context = timeline_node.read_request(body)
+        with nodes.sequence_lock(folder):
+            if takes.busy(folder):
+                return {"ok": False, "error": takes.BUSY}
+            box_id = body.get("box")
+            if not isinstance(box_id, str) or not box_id:
+                return {"ok": False, "error": "H3 Timeline: flatten needs a box id"}
+            index = next((i for i, b in enumerate(parsed.boxes) if b.id == box_id), None)
+            if index is None:
+                return {"ok": False, "error": f"H3 Timeline: there is no box {box_id!r}"}
+            manifest = timeline_node.saved_manifest(folder, parsed)
+            eligibility = patches.check_flatten_eligibility(parsed, index, folder, manifest)
+            if eligibility.blocked:
+                if body.get("dry_run") is True:
+                    return {
+                        "ok": True,
+                        "mode": eligibility.mode,
+                        "blocked": True,
+                        "reason": eligibility.reason,
+                        "needs_audio_vae": bool(eligibility.needs_audio_vae),
+                        "box": box_id,
+                        "index": index + 1,
+                    }
+                return {"ok": False, "blocked": True, "error": f"H3 Timeline: {eligibility.reason}"}
+            if eligibility.mode == "instant":
+                if body.get("dry_run") is True:
+                    return {
+                        "ok": True,
+                        "mode": "instant",
+                        "reason": eligibility.reason,
+                        "needs_audio_vae": False,
+                        "box": box_id,
+                        "index": index + 1,
+                    }
+                crf = int(body.get("crf", timeline_node.FULL_VIDEO_CRF))
+                return flatten_instant_cpu(
+                    folder, parsed, manifest, index, crf=crf, known=known, context=context
+                )
+            plan = build_gpu_flatten_plan(folder, parsed, manifest, index)
+            return {
+                "ok": True,
+                "mode": "gpu",
+                "reason": eligibility.reason,
+                "needs_audio_vae": eligibility.needs_audio_vae,
+                "box": box_id,
+                "index": index + 1,
+                "plan": plan,
+            }
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+        return {"ok": False, "error": str(error)}

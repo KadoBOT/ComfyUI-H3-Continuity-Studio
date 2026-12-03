@@ -4,7 +4,14 @@ export const TYPES = ['video', 'audio', 'text'];
 export const enabled = state => Object.hasOwn(state, 'tracks');
 const fail = message => { throw new Error(`Timeline tracks: ${message}`); };
 const list = value => Array.isArray(value) ? value : fail('expected a list');
-const length = box => box.frames;
+export function visibleLength(box) {
+  if (!box) return 0;
+  const rendered = box.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : (Number(box.frames) || 0);
+  const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  return Math.max(0, trimOut - trimIn);
+}
+const length = (box) => visibleLength(box);
 
 export function placements(state, duration = length) {
   let cursor = 0;
@@ -21,6 +28,7 @@ export function buildIndex(state, duration = length) {
   const list = new Array(n);
   const placementById = new Map();
   const startById = new Map();
+  const endById = new Map();
   const indexById = new Map();
   const byTrack = new Map();
   const posInTrack = new Array(n);
@@ -43,6 +51,7 @@ export function buildIndex(state, duration = length) {
     list[i] = item;
     placementById.set(box.id, item);
     startById.set(box.id, start);
+    endById.set(box.id, end);
     indexById.set(box.id, i);
     const groupKey = isTracks ? box.track : 'legacy';
     let group = byTrack.get(groupKey);
@@ -69,8 +78,8 @@ export function buildIndex(state, duration = length) {
         const before = p > 0 ? group[p - 1] : null;
         const after = p + 1 < group.length ? group[p + 1] : null;
         prevAnyIndex[i] = before;
-        const adjBefore = before != null && boxes[before].start + boxes[before].frames === boxes[i].start ? before : null;
-        const adjAfter = after != null && boxes[i].start + boxes[i].frames === boxes[after].start ? after : null;
+        const adjBefore = before != null && list[before].end === list[i].start ? before : null;
+        const adjAfter = after != null && list[i].end === list[after].start ? after : null;
         prevIndex[i] = adjBefore;
         nextIndex[i] = adjAfter;
         prevById.set(boxes[i].id, adjBefore != null ? boxes[adjBefore].id : null);
@@ -78,32 +87,91 @@ export function buildIndex(state, duration = length) {
       }
     }
   }
-  return {placements: list, placementById, startById, indexById, byTrack, posInTrack, prevIndex, prevAnyIndex, nextIndex, prevById, nextById, durationFrames: maxEnd};
+  return {placements: list, placementById, startById, endById, indexById, byTrack, posInTrack, prevIndex, prevAnyIndex, nextIndex, prevById, nextById, durationFrames: maxEnd};
 }
 export function durationFrames(state, duration, trackIndex = null) {
+  if (duration && typeof duration === 'object' && 'durationFrames' in duration) return duration.durationFrames;
   if (!duration && trackIndex) return trackIndex.durationFrames;
   let maxEnd = 0;
-  for (const p of placements(state, duration)) if (p.end > maxEnd) maxEnd = p.end;
+  for (const p of placements(state, typeof duration === 'function' ? duration : length)) if (p.end > maxEnd) maxEnd = p.end;
   return maxEnd;
 }
-export function startFrame(state, id, trackIndex = null) {
-  if (trackIndex?.startById) return trackIndex.startById.get(id) ?? 0;
+export function startFrame(state, id, durationOrIndex = null) {
+  if (durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.startById) return durationOrIndex.startById.get(id) ?? 0;
+  const dur = typeof durationOrIndex === 'function' ? durationOrIndex : length;
   if (enabled(state)) return state.boxes.find(b => b.id === id)?.start ?? 0;
   let cursor = 0;
-  for (const box of state.boxes) {
+  for (let i = 0; i < state.boxes.length; i++) {
+    const box = state.boxes[i];
     if (box.id === id) return cursor;
-    cursor += box.frames;
+    cursor += dur(box, i);
   }
   return 0;
+}
+export function endFrame(state, id, durationOrIndex = null) {
+  if (durationOrIndex && typeof durationOrIndex === 'object') {
+    if (durationOrIndex.endById) return durationOrIndex.endById.get(id) ?? 0;
+    if (durationOrIndex.placementById) return durationOrIndex.placementById.get(id)?.end ?? 0;
+  }
+  const dur = typeof durationOrIndex === 'function' ? durationOrIndex : length;
+  if (enabled(state)) {
+    const i = state.boxes.findIndex(b => b.id === id);
+    return i < 0 ? 0 : state.boxes[i].start + dur(state.boxes[i], i);
+  }
+  let cursor = 0;
+  for (let i = 0; i < state.boxes.length; i++) {
+    const box = state.boxes[i];
+    cursor += dur(box, i);
+    if (box.id === id) return cursor;
+  }
+  return 0;
+}
+export function visibleSpans(state, durationOrIndex = null) {
+  const spans = durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placements
+    ? durationOrIndex.placements
+    : placements(state, typeof durationOrIndex === 'function' ? durationOrIndex : length);
+  const priority = new Map((state.tracks ?? [{id: 'legacy'}]).map((t, i) => [t.id, i]));
+  const result = [];
+  const boundaries = [...new Set([0, ...spans.flatMap(p => [p.start, p.end]), ...(state.overlap_switches ?? []).map(s => s.at)])].sort((a, b) => a - b);
+  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  const active = [];
+  let cursor = 0;
+  const switches = state.overlap_switches ?? [];
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const start = boundaries[i], end = boundaries[i + 1];
+    while (cursor < sorted.length && sorted[cursor].start <= start) {
+      if (sorted[cursor].end > start) active.push(sorted[cursor]);
+      cursor++;
+    }
+    let write = 0;
+    for (let k = 0; k < active.length; k++) if (active[k].end > start) active[write++] = active[k];
+    active.length = write;
+    if (active.length > 1) active.sort((a, b) => priority.get(a.track) - priority.get(b.track));
+    let top = active.at(-1);
+    if (top && switches.length) {
+      for (const sw of switches) {
+        if (top && [sw.from, sw.to].includes(top.id) && [sw.from, sw.to].every(id => active.some(p => p.id === id))) {
+          top = active.find(p => p.id === (start < sw.at ? sw.from : sw.to));
+        }
+      }
+    }
+    const id = top?.id ?? null, last = result.at(-1);
+    if (last && last.id === id) last.end = end;
+    else result.push({start, end, id});
+  }
+  return result;
 }
 export function trackIndices(state, index, trackIndex = null) {
   if (trackIndex?.byTrack) return trackIndex.byTrack.get(enabled(state) ? state.boxes[index]?.track : 'legacy') ?? [];
   if (!enabled(state)) return state.boxes.map((_,i)=>i);
   return state.boxes.map((_,i)=>i).filter(i=>state.boxes[i].track===state.boxes[index].track).sort((a,b)=>state.boxes[a].start-state.boxes[b].start);
 }
-export function previousIndex(state, index, adjacent = true, trackIndex = null) {
-  if (trackIndex) return (adjacent ? trackIndex.prevIndex[index] : trackIndex.prevAnyIndex[index]) ?? null;
+export function previousIndex(state, index, adjacent = true, durationOrIndex = null) {
+  if (durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.prevIndex) {
+    return (adjacent ? durationOrIndex.prevIndex[index] : durationOrIndex.prevAnyIndex[index]) ?? null;
+  }
   if (!enabled(state)) return index ? index-1 : null;
+  const dur = typeof durationOrIndex === 'function' ? durationOrIndex : length;
   const boxes = state.boxes, box = boxes[index];
   if (!box) return null;
   const track = box.track, targetStart = box.start;
@@ -117,11 +185,14 @@ export function previousIndex(state, index, adjacent = true, trackIndex = null) 
     }
   }
   if (before < 0) return null;
-  return !adjacent || boxes[before].start + boxes[before].frames === targetStart ? before : null;
+  return !adjacent || boxes[before].start + dur(boxes[before], before) === targetStart ? before : null;
 }
-export function followingIndex(state, index, trackIndex = null) {
-  if (trackIndex) return trackIndex.nextIndex[index] ?? null;
+export function followingIndex(state, index, durationOrIndex = null) {
+  if (durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.nextIndex) {
+    return durationOrIndex.nextIndex[index] ?? null;
+  }
   if (!enabled(state)) return index+1<state.boxes.length ? index+1 : null;
+  const dur = typeof durationOrIndex === 'function' ? durationOrIndex : length;
   const boxes = state.boxes, box = boxes[index];
   if (!box) return null;
   const track = box.track, targetStart = box.start;
@@ -135,10 +206,10 @@ export function followingIndex(state, index, trackIndex = null) {
     }
   }
   if (after < 0) return null;
-  return targetStart + box.frames === boxes[after].start ? after : null;
+  return targetStart + dur(box, index) === boxes[after].start ? after : null;
 }
-export function outputSpans(state, trackIndex = null) {
-  const idx = trackIndex ?? buildIndex(state);
+export function outputSpans(state, durationOrIndex = null) {
+  const idx = typeof durationOrIndex === 'function' ? buildIndex(state, durationOrIndex) : (durationOrIndex ?? buildIndex(state));
   const events=(state.bridges??[]).filter(b=>b.mode!=='replace').map(b=>({at:startFrame(state,b.before,idx),frames:b.frames,id:b.before})).sort((a,b)=>a.at-b.at);
   const result=[]; let frame=0, output=0;
   for (const event of events) {
@@ -150,14 +221,14 @@ export function outputSpans(state, trackIndex = null) {
   if (end>frame) result.push({start:frame,end,outputStart:output,outputEnd:output+end-frame,bridgeId:null});
   return result;
 }
-export function outputFrame(state, frame) {
-  return frame+outputSpans(state).filter(s=>s.bridgeId && s.start<=frame).reduce((n,s)=>n+s.outputEnd-s.outputStart,0);
+export function outputFrame(state, frame, duration = length) {
+  return frame+outputSpans(state, duration).filter(s=>s.bridgeId && s.start<=frame).reduce((n,s)=>n+s.outputEnd-s.outputStart,0);
 }
-export function timelineFrame(state, frame) {
-  const spans=outputSpans(state), span=spans.find(s=>frame>=s.outputStart&&frame<s.outputEnd);
-  return span ? {frame:span.start+(span.bridgeId?0:frame-span.outputStart),bridgeId:span.bridgeId} : {frame:durationFrames(state),bridgeId:null};
+export function timelineFrame(state, frame, duration = length) {
+  const spans=outputSpans(state, duration), span=spans.find(s=>frame>=s.outputStart&&frame<s.outputEnd);
+  return span ? {frame:span.start+(span.bridgeId?0:frame-span.outputStart),bridgeId:span.bridgeId} : {frame:durationFrames(state, duration),bridgeId:null};
 }
-export function predecessor(state, id, duration) {
+export function predecessor(state, id, duration = length) {
   const spans = placements(state, duration), at = spans.find(p => p.id === id);
   return at ? spans.find(p => p.id !== id && p.track === at.track && p.end === at.start)?.id ?? null : null;
 }

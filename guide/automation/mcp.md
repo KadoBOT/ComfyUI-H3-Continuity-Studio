@@ -1,6 +1,6 @@
 # MCP for Codex and Claude Code
 
-The standalone **h3c-mcp** adapter lets an agent use saved Studio projects, render tools and the seven existing H3 skills. Your agent launches it over stdio. The adapter calls the configured ComfyUI HTTP URL, on this computer or another host. Studio does not need an open browser.
+The standalone **h3c-mcp** adapter lets an agent use saved Studio projects, render tools and the eight H3 skills. Your agent launches it over stdio. The adapter calls the configured ComfyUI HTTP URL, on this computer or another host. Studio does not need an open browser.
 
 ## Install and check
 
@@ -111,7 +111,7 @@ Fixture checks on 2026-11-08: Codex CLI 0.166.0 discovered 21 tools and a resour
 python "C:\AI Tools\Continuity Studio\skills\install.py" --target "$env:USERPROFILE\.agents\skills" --target "$env:USERPROFILE\.claude\skills"
 ```
 
-It links all seven skills (Windows junctions), preserving ordinary existing folders. Remote host guidance takes precedence over an older local copy. Client verification results and the complete action reference are in [docs/MCP.md](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/docs/MCP.md).
+It links all eight skills (Windows junctions), preserving ordinary existing folders. Remote host guidance takes precedence over an older local copy. Client verification results and the complete action reference are in [docs/MCP.md](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/docs/MCP.md).
 
 ## Saved editing and recovery
 

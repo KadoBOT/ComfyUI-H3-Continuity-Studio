@@ -11,11 +11,18 @@
   - *Limits:* CPU instruction/routing checks only; no live LLM response or image-quality/GPU validation. Existing prepared prompts must be regenerated to receive the new instructions. Changes are uncommitted in the isolated branch.
   - *Next:* SP2 owns the user-authorized PR, merge, tagged release and local main fast-forward.
 
-- [ ] **SP2** (State: `deferred` | Verification: `full tests; strict docs build; merged PR; annotated release tag on merge commit; GitHub release Latest; local main fast-forward`)
+- [x] **SP2** (State: `passing` | Verification: `full tests; strict docs build; merged PR; annotated release tag on merge commit; GitHub release Latest; local main fast-forward`)
   - *Behavior:* Commit the verified change, open and merge its PR, publish the next patch release, and fast-forward the original main checkout with all prior edits preserved in a named Git stash if necessary.
   - *Scope:* User explicitly authorized PR, merge, tagged release and main fast-forward. Latest fetched main is efb6460 / v0.12.1, so target release is v0.12.2. No live installation or inference.
   - *Evidence:* Rebased onto origin/main efb6460; changelog retains v0.12.1 and adds v0.12.2. Fresh full suite passes 105 JS + 230 Python, no skips; strict MkDocs and diff checks pass. PR/merge/tag pending.
   - *Main reconciliation:* Original main has one local-only commit, 10ce055 (continuity planning). A literal fast-forward is impossible. Preserve it on a backup branch and preserve dirty tracked/untracked files in a named stash before aligning main with the released remote. Leave the nested .claude worktree untouched.
   - *Next:* Push and create PR; verify GitHub checks, merge, tag v0.12.2 and publish notes, then reconcile local main with backups retained.
 
-Historical checkpoint deferred in this worktree: user explicitly requested a new main-based investigation of incompatible render overlap. Release state was inherited from an older merged branch; do not replay release actions here. Return only on an explicit release request and fresh GitHub reconciliation.
+## Release receipt — complete, 2026-11-04
+
+- [PR #35](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/pull/35) merged at `b15bb9d11fc5cb151f0de946bc9637abdcfdb2b3`, from verified head `e55a4abd2fb1bed5a49404b5af6d651a3fa16c63`. PR Docs and GitGuardian passed; no reviews required. Main Docs build/deploy run `41929807150` succeeded.
+- Annotated `v0.12.2` (tag object `6b30646f75295632bb00d3f320d33c8093224add`) points exactly to that merge commit, locally and remotely. [GitHub release v0.12.2](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/releases/tag/v0.12.2) is Latest, published, not draft/prerelease, with the CHANGELOG section as notes.
+- Fresh post-sync full suite in the original main checkout passes 105 JS + 230 Python tests, no skips; pre-merge strict MkDocs and diff checks passed, and merged code tree equals the tested PR head.
+- Original main had the local-only planning commit `10ce055`, so a literal fast-forward was impossible. It is preserved as `backup/main-before-v0.12.2-20261104`. All 51 dirty tracked/untracked paths were saved in stash `e572aa9f378f959e9d0e6028f59aa6aeb62132ba`, named `pre-v0.12.2-main-sync-20261104` (`stash@{0}` at completion), also protected by `refs/backups/main-worktree-before-v0.12.2-20261104`. Its first parent equals the backup branch. The nested `.claude/worktrees` and ignored local artifacts were excluded from stashing and remain untouched.
+- After verifying those backups and an empty tracked/index diff, `git reset --keep origin/main` aligned original main safely. `main`, `origin/main`, `v0.12.2^{commit}` and the PR merge commit all equal `b15bb9d`. Main tracks origin/main. No old stash was applied over the released code. Completion-only roadmap notes remain local.
+- No live LLM/GPU inference, model download or live installation was performed. No release work remains.

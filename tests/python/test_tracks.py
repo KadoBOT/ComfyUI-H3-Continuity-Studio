@@ -58,4 +58,14 @@ class LegacyConversionTest(unittest.TestCase):
   self.assertEqual([rules.layout_key(before,i) for i in range(3)],[rules.layout_key(after,i) for i in range(3)])
   converted['boxes'][2]['start']=120
   moved=rules.parse(json.dumps(converted))
-  self.assertNotEqual(rules.layout_key(before,2),rules.layout_key(moved,2))
+  self.assertEqual(rules.layout_key(before,2),rules.layout_key(moved,2))
+  # Moving a clip overlapping a locked audio_clip DOES invalidate layout_key (B3)
+  with_audio=copy.deepcopy(converted)
+  with_audio['boxes'][2]['start']=78
+  with_audio['tracks'].append(dict(id='a1',type='audio',name='Audio 1'))
+  with_audio['audio_clips']=[dict(slot='audio1',track='a1',start=0,source_start=0,duration=10,
+                                  file=dict(type='input',filename='bed.wav',subfolder=''),locked=True)]
+  audio_before=rules.parse(json.dumps(with_audio))
+  with_audio['boxes'][2]['start']=120
+  audio_moved=rules.parse(json.dumps(with_audio))
+  self.assertNotEqual(rules.layout_key(audio_before,2),rules.layout_key(audio_moved,2))

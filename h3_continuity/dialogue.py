@@ -211,7 +211,7 @@ def _window(timeline, index, context):
     """(generation origin, delivered start, delivered end) of box `index` in sequence seconds."""
     from . import timeline as rules
     frames, carried = rules.box_length(timeline, index, context)
-    start = rules.box_start(timeline, index)
+    start = rules.base_start(timeline, index)
     return start - carried / FPS, start, start + frames / FPS
 
 
@@ -252,7 +252,7 @@ def speaks(timeline, index):
         return True
     if index < len(timeline.manual_dialogue) and timeline.manual_dialogue[index]:
         return False
-    start = round(rules.box_start(timeline, index) * 24)
+    start = round(rules.base_start(timeline, index) * 24)
     end = start + rules.played_frames(timeline, index)
     return any(portrayal != "voiceover" and first < end and last > start
                for item in projected(timeline) for first, last, portrayal in item["segments"])

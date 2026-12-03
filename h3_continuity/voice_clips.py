@@ -47,6 +47,32 @@ def load(timeline, index, loaded):
     return {clip["slot"]: loaded[clip["slot"]] for clip in clips}
 
 
+def load_slots(timeline, slots, loaded, *, label="patch"):
+    """{slot: AUDIO} for enabled, non-replaced voice clips whose slot is in `slots`."""
+    from . import audio_tracks
+    wanted = set(slots)
+    clips = sorted(
+        (
+            clip for clip in timeline.voice_clips
+            if clip["slot"] in wanted
+            and not rules.reference_disabled(clip["slot"], timeline.disabled_refs)
+            and clip["slot"] not in timeline.reference_replacements
+        ),
+        key=lambda clip: rules.slot_number(clip["slot"]),
+    )
+    for clip in clips:
+        slot, file = clip["slot"], clip["file"]
+        if slot in loaded:
+            continue
+        if path(file) is None:
+            raise ValueError(
+                f"H3 Timeline: {label} sends @{slot} ({file['filename']}), but the file is missing "
+                f"from ComfyUI's {file['type']} folder"
+            )
+        loaded[slot] = audio_tracks.read(file)
+    return {clip["slot"]: loaded[clip["slot"]] for clip in clips}
+
+
 def fingerprint(timeline):
     """(slot, path, mtime, size) of each voice clip that isn't switched off, for ComfyUI's cache key; a missing file
     has None."""

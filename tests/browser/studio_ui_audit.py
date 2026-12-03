@@ -50,25 +50,22 @@ STORY = {'title': 'The overpass', 'outline': [{'box': box_id, 'beat': BEATS[i]} 
          'notes': ['Clip 9 is a night scene; keep the fire as the only light.']}
 
 STORY_JS = r"""async ([state, story]) => {
- editor.host.write(JSON.stringify(state)); editor.load();
- const {StoryPanel} = await import('/web/h3c_story_panel.mjs');
- const idea = {name:'idea_images', label:'Idea images', kind:'images', advanced:false, value:[], read:()=>[], upload:async()=>{},
-   busy:()=>false, onChange(){}, viewUrl:()=>''};
- const panel = new StoryPanel({write(){}, rewrite(){}, checkAll(){}, cancel(){}, undo(){}, saveKey(){}, forgetKey(){},
-   exportStory(){}, importStory(){}, openStudio(){}, settings:()=>[idea], setInput(){},
-   listStories:async()=>({rows:[], names:{}}), autosaveEnabled:()=>true, setAutosave:async()=>{}});
- const inputs = () => [
-   {name:'idea', label:'Idea', kind:'text', advanced:false, value:'', linked:'Prompt'}, idea,
-   {name:'total_seconds', label:'Total length (seconds)', kind:'number', advanced:false, value:40, min:0, max:600},
-   {name:'scope', label:'Scope', kind:'combo', advanced:false, value:'Whole Timeline', options:['Whole Timeline','Selected clip']},
-   {name:'pictures', label:'Send pictures to the writer', kind:'boolean', advanced:false, value:true},
-   {name:'story_base_url', label:'Story API URL', kind:'string', advanced:true, value:''},
-   {name:'model', label:'Box writing model', kind:'string', advanced:true, value:''}];
- const node = {panel, inputs, setInput(){}};
- const ids = state.boxes.map(box => box.id);
- panel.showStory(story, id => ids.includes(id) ? ids.indexOf(id) + 1 : null);
- editor.host.story = () => node;
- studio.showStory(node);
+ const next = structuredClone(state);
+ next.story = {
+   title: story.title,
+   premise: story.sheet,
+   rules: story.notes.join(' '),
+   template: '',
+   idea_images: [],
+   continuity_notes: story.notes.join('\n'),
+ };
+ next.boxes.forEach((b, i) => { b.beat = story.outline[i]?.beat ?? ''; });
+ editor.host.storyClient = {
+   getTemplates: async () => ({folder: '/templates', templates: [], examples: []}),
+   loadSettings: async () => ({active_backend: 'comfy_node', settings: {preferred_backend: 'auto', base_url: '', model: ''}}),
+ };
+ editor.host.write(JSON.stringify(next)); editor.load();
+ studio.showStory(editor.host);
  editor.select(1); editor.inspectClip(); studio.refresh();
 }"""
 
@@ -148,7 +145,7 @@ with sync_playwright() as p:
         ('story-continuity', lambda: (page.get_by_role('tab', name='Story', exact=True).click(),
                                       page.locator('.h3cx-subtabs [role=tab]').filter(has_text='Continuity').click()), None),
         ('story-saved', lambda: (page.get_by_role('tab', name='Story', exact=True).click(),
-                                 page.locator('.h3cx-subtabs [role=tab]').filter(has_text='Saved').click()), None),
+                                 page.locator('.h3cx-subtabs [role=tab]').filter(has_text='Checkpoints').click()), None),
         ('cast', lambda: page.get_by_role('tab', name='Cast', exact=True).click(), None),
         ('cast-characters', lambda: (page.get_by_role('tab', name='Cast', exact=True).click(),
                                      page.locator('.h3cr-tabs [role=tab]').filter(has_text='Characters').click()), None),
@@ -164,14 +161,14 @@ with sync_playwright() as p:
             page.evaluate('studio.setPage("viewer");studio.backToViewer?.()')
     if not only:
         page.evaluate('studio.setPage("viewer");studio.backToViewer?.()')
-        rewrite = page.locator('.h3cx-inspector .h3ct-clip-actions').get_by_role('button', name='Rewrite selected clip', exact=True)
-        assert rewrite.is_visible(), 'Rewrite selected clip sits in the clip actions'
+        tab('Prompt')
+        revise = page.locator('.h3cx-inspector .h3ct-revise-details > summary')
+        assert revise.is_visible(), 'Revise clip with AI sits in the clip prompt tab'
         page.get_by_role('tab', name='Story', exact=True).click()
-        assert page.locator('.h3cx-story').get_by_role('button', name='Rewrite selected clip').count() == 0
+        assert page.locator('.h3cx-story').get_by_role('button', name='Expand selected clip', exact=True).is_visible()
         page.locator('.h3cx-subtabs [role=tab]').filter(has_text='Outline').click()
-        page.locator('.h3cs-beat[data-box="k4"]').click()
+        page.locator('#h3cx-story-pane-outline button').nth(3).click()
         assert page.evaluate('editor.box().id') == 'k4'
-        assert page.locator('.h3cs-beat[data-box="k4"]').get_attribute('aria-current') == 'true'
         assert page.locator('.h3cx-inspector-title').inner_text() == 'Clip 4'
         page.evaluate('studio.setPage("viewer");studio.backToViewer?.()')
     if not only or 'mobile' in only:

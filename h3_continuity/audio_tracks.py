@@ -69,7 +69,7 @@ def for_box(timeline, index, context, sources):
     timed = {clip["slot"] for clip in timeline.audio_clips}
     result = {slot: audio for slot, audio in sources.items() if slot not in timed}
     frames, carried = rules.box_length(timeline, index, context)
-    start = rules.box_start(timeline, index) - carried / FPS
+    start = rules.base_start(timeline, index) - carried / FPS
     end = start + (frames + carried) / FPS
     for clip in rules.active_audio_clips(timeline, index, context):
         if any(ref['slot'] == clip['slot'] and ref.get('strength', 1) > 0 for ref in timeline.refmods):

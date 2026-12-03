@@ -1,6 +1,6 @@
 // Minimal Projects-only Library Manager modal (<dialog class="h3cl-dialog">).
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
-import {icon} from './h3c_icons.mjs?v=e0e7e175ae16';
+import {icon} from './h3c_icons.mjs?v=007b8ed1efe6';
 
 const STYLE_ID = 'h3cl-style';
 const MOBILE_QUERY = '(max-width:600px)';
@@ -564,6 +564,14 @@ export class LibraryManager {
     this.moveOpenId = null;
     this.folderEditor = null;
     this.confirmState = null;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && typeof active.blur === 'function') {
+      let cur = active;
+      while (cur) {
+        if (cur === this.dialog) { active.blur(); break; }
+        cur = cur.parentNode;
+      }
+    }
     if (this.dialog.open) {
       if (typeof this.dialog.close === 'function') this.dialog.close();
       else this.dialog.open = false;
@@ -689,7 +697,7 @@ export class LibraryManager {
         } else {
           await this.post('/h3c/library/folders', {action: 'create', name});
           if (editor.moveProjectId) {
-            await this.post(`/h3c/library/projects/${encodeURIComponent(editor.moveProjectId)}/meta`, {folder: name});
+            await this.postMeta(editor.moveProjectId, {folder: name});
           }
         }
         this.folderEditor = null;
@@ -804,6 +812,12 @@ export class LibraryManager {
     const result = await this.adapter.request(path, body);
     if (result && result.ok === false) throw new Error(result.error || 'Library request failed.');
     return result ?? {ok: true};
+  }
+
+  async postMeta(id, fields) {
+    const clientId = String(this.adapter.clientId?.() ?? '').trim();
+    const body = clientId ? {...fields, client_id: clientId} : {...fields};
+    return this.post(`/h3c/library/projects/${encodeURIComponent(id)}/meta`, body);
   }
 
   async refresh() {
@@ -1135,7 +1149,7 @@ export class LibraryManager {
     project.pinned = nextPinned;
     this.renderList();
     try {
-      await this.post(`/h3c/library/projects/${encodeURIComponent(project.id)}/meta`, {pinned: nextPinned});
+      await this.postMeta(project.id, {pinned: nextPinned});
       this.adapter.onMutated?.();
       await this.refresh();
     } catch (error) {
@@ -1153,7 +1167,11 @@ export class LibraryManager {
       return;
     }
     try {
-      await this.post(`/h3c/library/projects/${encodeURIComponent(project.id)}/meta`, {title: trimmed});
+      const result = await this.postMeta(project.id, {title: trimmed});
+      const currentId = this.adapter.currentId?.() ?? null;
+      if (currentId && project.id === currentId) {
+        await this.adapter.onCurrentRenamed?.(trimmed, result?.project ?? result ?? null);
+      }
       this.adapter.onMutated?.();
       await this.refresh();
     } catch (error) {
@@ -1164,7 +1182,7 @@ export class LibraryManager {
 
   async moveProject(id, folder) {
     try {
-      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/meta`, {folder});
+      await this.postMeta(id, {folder});
       this.adapter.onMutated?.();
       await this.refresh();
     } catch (error) {
@@ -1175,7 +1193,7 @@ export class LibraryManager {
   async setArchived(id, archived) {
     this.menuOpenId = null;
     try {
-      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/meta`, {archived});
+      await this.postMeta(id, {archived});
       this.adapter.onMutated?.();
       await this.refresh();
     } catch (error) {

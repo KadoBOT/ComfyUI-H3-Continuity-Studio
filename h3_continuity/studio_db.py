@@ -137,7 +137,12 @@ PRAGMA user_version = 1;
 
 
 def db_path() -> str:
-    """Resolve studio.sqlite3 dynamically from folder_paths on every call."""
+    """Resolve studio.sqlite3 dynamically from folder_paths (or patched project_store.projects_root)."""
+    import sys
+
+    ps = sys.modules.get("h3_continuity.project_store")
+    if ps is not None:
+        return os.path.join(ps.projects_root(), DB_FILENAME)
     return os.path.join(folder_paths.get_system_user_directory("h3c_projects"), DB_FILENAME)
 
 
@@ -183,6 +188,16 @@ def _ensure_schema(target: str, real_path: str) -> None:
         _SCHEMA_READY.add(real_path)
 
 
+def _uses_folder_paths_root(target: str) -> bool:
+    try:
+        fp_root = folder_paths.get_system_user_directory("h3c_projects")
+    except Exception:
+        return False
+    target_dir = os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(target))))
+    fp_dir = os.path.normcase(os.path.realpath(os.path.abspath(fp_root)))
+    return target_dir == fp_dir
+
+
 def _ensure_initialized(target: str, real_path: str) -> None:
     _ensure_schema(target, real_path)
     if real_path in _MIGRATED_PATHS and os.path.isfile(real_path):
@@ -191,8 +206,12 @@ def _ensure_initialized(target: str, real_path: str) -> None:
         _ensure_schema(target, real_path)
         if real_path in _MIGRATED_PATHS and os.path.isfile(real_path):
             return
-        migrate_h3c_state_if_needed(target)
-        migrate_h3c_agent_if_needed(target)
+        if _uses_folder_paths_root(target):
+            migrate_h3c_state_if_needed(target)
+            migrate_h3c_agent_if_needed(target)
+        from . import project_store
+
+        project_store.migrate_h3c_projects_if_needed(target)
         _MIGRATED_PATHS.add(real_path)
 
 
@@ -865,8 +884,8 @@ def fts_search(query: str) -> list[str]:
 # Global Studio settings
 # ---------------------------------------------------------------------------
 
-def setting_get(key: str, default: Any = None) -> Any:
-    with connect() as db:
+def setting_get(key: str, default: Any = None, *, path: str | None = None) -> Any:
+    with connect(path) as db:
         row = db.execute(
             "SELECT value_json FROM studio_settings WHERE key = ?", (key,)
         ).fetchone()
@@ -875,10 +894,10 @@ def setting_get(key: str, default: Any = None) -> Any:
         return json.loads(row["value_json"])
 
 
-def setting_set(key: str, value: Any) -> None:
+def setting_set(key: str, value: Any, *, path: str | None = None) -> None:
     encoded = _encode_json(value)
     now = time.time()
-    with transaction() as db:
+    with transaction(path) as db:
         db.execute(
             """
             INSERT INTO studio_settings (key, value_json, updated)

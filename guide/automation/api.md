@@ -101,13 +101,27 @@ python timeline_api.py --base-url http://localhost:8188 export --project ID --mo
 
 `Client.wait` stops at its deadline; when the job waits behind a held job, the error names it and carries `code="blocked"`. CLI receipts store the request and key before the POST and accepted IDs before polling, so repeating the same command after a network error reuses the same job. Downloads accept same-origin relative URLs only, refuse redirects and replace the local file only after streamed hash and size checks.
 
+## Studio editing routes and `clip-edits-1`
+
+In addition to the managed `/h3c/api/v1/*` project API above, the Studio backend exposes dedicated HTTP routes for non-destructive clip editing (`clip-edits-1` feature flag, emitted in `timeline.requires[]` whenever any clip uses `trim_in`, `trim_out`, `source_take`, `freeze`, or `patches[]`, or when `timeline.markers[]` is present):
+
+| Route | Purpose |
+| --- | --- |
+| `POST /h3c/story/chunk-edit` | Multi-turn **AI Assist** for an `[In, Out]` patch (`ai_chunk`, `keyframe_chunk`, or `audio_patch`). Routes chunk video/audio/keyframes through `H3C_ChunkMediaSource` according to the active model family and returns a drafted prompt plus recommended exit/audio/`@chunk` settings without queuing GPU renders. |
+| `POST /h3c/story/bridge-draft` | **AI Draft Bridge**: inspects both adjacent clips' closing/opening frames and prompts to propose an insertion-bridge prompt (never auto-renders). |
+| `POST /h3c/patches/extract-frame` | Extracts a clip-local 24 fps frame (supporting 24/48/72 fps takes and archived `source_take` clips) as PNG via pure PyAV for **Download frame** and **Fix with AI**. |
+| `POST /h3c/timeline/flatten` | Two-tier **Bake edits** endpoint. Evaluates eligibility (`dry_run: true` supported), rejects active unrendered draft patches (`blocked: true`), executes lossless CPU **Instant Flatten** synchronously when eligible, or returns a **GPU Flatten** plan for ComfyUI execution. |
+
+See [Editing clips, patches, and audio](../build/video-editing.md) for the user-facing workflows behind these routes.
+
 ## For agents
 
-The repository's `skills/` folder is a pack of agent skills that work together. An agent that knows them knows every feature on these pages, and can choose the ones a shot needs:
+The repository's `skills/` folder is a pack of **eight** agent skills that work together. An agent that knows them knows every feature on these pages, and can choose the ones a shot needs:
 
 | Skill | Covers |
 | --- | --- |
 | `h3-continuity-video` | The entry: the Timeline in brief, every feature in one line, and which skill to read next. |
+| `h3-continuity-editing` | Non-destructive clip editing (`clip-edits-1`), surgical `[In, Out]` visual AI chunks, CPU Mute/Duck and Arm D AI audio patches, keyframe-first still fixes, trim/split/branch/freeze, take comping, multi-take batching, flatten, and standalone `Generate Text` chunk AI Assist. |
 | `h3-continuity-joins` | Continue, cut, new scene, transitions inside H3, visual memory, bridges, splitting a clip. |
 | `h3-continuity-timing` | The frame grid, exact lengths and long edits, clip starts, long clips and Context Windows. |
 | `h3-continuity-references` | Prompts, the three modes, mentions, pictures, first and last frames, Shot guides, stills, RefMods, plates. |

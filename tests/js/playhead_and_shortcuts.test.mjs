@@ -1,0 +1,1922 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { installDom, findAll } from '../web/fake_dom.mjs';
+
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const readWeb = (name) => readFileSync(path.join(root, 'web', name), 'utf8');
+
+function setupDom() {
+  installDom();
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.getBoundingClientRect = function () {
+    return this._rect ?? { left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100 };
+  };
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
+  proto.querySelectorAll = () => [];
+  proto.querySelector = () => null;
+  proto.setCustomValidity = () => {};
+  proto.pause = () => {};
+  proto.load = () => {};
+  proto.play = () => Promise.resolve();
+  proto.closest = function (selector) {
+    const classes = String(selector || '')
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part.startsWith('.'))
+      .map((part) => part.slice(1));
+    if (!classes.length) return null;
+    let cur = this;
+    while (cur) {
+      if (classes.some((name) => cur.classList?.contains?.(name))) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  };
+  Object.defineProperty(proto, 'isConnected', {
+    configurable: true,
+    get() { return Boolean(this.parentNode); },
+  });
+  globalThis.CustomEvent ??= class CustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+      this.detail = init.detail;
+    }
+  };
+  globalThis.getComputedStyle = (node) => ({
+    touchAction: '',
+    getPropertyValue: (prop) => String(node?.style?.[prop] ?? ''),
+  });
+}
+
+// --- Structural assertions (from Task 1 brief) ---
+
+test('013ebb5 gaps: feedbackEl uses hasTextGenerator, Play join supports .h3cx-studio, playhead is not trapped in hidden trackEl', () => {
+  const editorSrc = readWeb('h3c_timeline_editor.mjs');
+  const trackSrc = readWeb('h3c_track_editor.mjs');
+  assert.doesNotMatch(editorSrc, /feedbackEl\.hidden\s*=\s*!this\.host\.story\?\.\(\)/);
+  assert.match(editorSrc, /hasTextGenerator/);
+  assert.match(editorSrc, /closest\?\.\(['"]\.h3cx-studio,\s*\.h3cs['"]\)/);
+  assert.doesNotMatch(editorSrc, /replaceChanged\(this\.trackEl,\s*\[\.\.\.nodes,\s*this\.playheads\[1\]\]/);
+  assert.match(editorSrc, /h3ct-playhead-overlay[^}]*overflow:\s*hidden/);
+  assert.match(trackSrc, /\.h3ct-lane\.h3ct-independent>\.h3ct-stack/);
+  const timelineSrc = readWeb('h3c_timeline.js');
+  assert.match(timelineSrc, /hasTextGenerator\(\)[\s\S]*?if\s*\(input\?\.link\s*==\s*null\)\s*return\s+false;/);
+});
+
+test('013ebb5 gaps: AudioLanes measures track-head-adjusted lane width in independent tracks mode', () => {
+  const audioSrc = readWeb('h3c_audio_lanes.mjs');
+  assert.match(audioSrc, /laneTrackWidth|h3ct-track-head/);
+});
+
+// --- Behavioral unit tests for exported pure math helpers ---
+
+test('pure playhead helpers compute clamped ratios, CSS calc expressions, and exact pixel X in legacy and independent modes', async () => {
+  const editorMod = await import('../../web/h3c_timeline_editor.mjs');
+  assert.equal(typeof editorMod.playheadFraction, 'function', 'playheadFraction should be exported');
+  assert.equal(typeof editorMod.playheadLeftCss, 'function', 'playheadLeftCss should be exported');
+  assert.equal(typeof editorMod.playheadPixelX, 'function', 'playheadPixelX should be exported');
+
+  // Ratio clamping & null handling
+  assert.equal(editorMod.playheadFraction(null, 100), null);
+  assert.equal(editorMod.playheadFraction(Number.NaN, 100), null);
+  assert.equal(editorMod.playheadFraction(-10, 100), 0);
+  assert.equal(editorMod.playheadFraction(0, 100), 0);
+  assert.equal(editorMod.playheadFraction(25, 100), 0.25);
+  assert.equal(editorMod.playheadFraction(150, 100), 1);
+
+  // CSS calc expression uses --h3ct-playhead-offset
+  assert.equal(editorMod.playheadLeftCss(null, 100), null);
+  assert.equal(
+    editorMod.playheadLeftCss(50, 100),
+    'calc(var(--h3ct-playhead-offset, 0px) + 0.500000 * (100% - var(--h3ct-playhead-offset, 0px)))',
+  );
+  assert.equal(
+    editorMod.playheadLeftCss(0, 100),
+    'calc(var(--h3ct-playhead-offset, 0px) + 0.000000 * (100% - var(--h3ct-playhead-offset, 0px)))',
+  );
+
+  // Legacy mode (0px offset)
+  assert.equal(editorMod.playheadPixelX(0, 100, 1000, 0), 0);
+  assert.equal(editorMod.playheadPixelX(50, 100, 1000, 0), 500);
+  assert.equal(editorMod.playheadPixelX(100, 100, 1000, 0), 1000);
+
+  // Independent tracks mode desktop (68px track head)
+  assert.equal(editorMod.playheadPixelX(0, 100, 1000, 68), 68);
+  assert.equal(editorMod.playheadPixelX(50, 100, 1000, 68), 534);
+  assert.equal(editorMod.playheadPixelX(100, 100, 1000, 68), 1000);
+  // Zoomed 2x desktop independent tracks (2000px zoomed width, 68px track head -> 68 + 0.5 * 1932 = 1034)
+  assert.equal(editorMod.playheadPixelX(50, 100, 2000, 68), 1034);
+
+  // Independent tracks mode touch / coarse pointer (96px track head)
+  assert.equal(editorMod.playheadPixelX(0, 100, 1000, 96), 96);
+  assert.equal(editorMod.playheadPixelX(50, 100, 1000, 96), 548);
+  assert.equal(editorMod.playheadPixelX(100, 100, 1000, 96), 1000);
+});
+
+test('pure AudioLanes width helpers compute track-head-adjusted lane widths in legacy and independent modes', async () => {
+  const audioMod = await import('../../web/h3c_audio_lanes.mjs');
+  assert.equal(typeof audioMod.parseTrackHeadOffset, 'function', 'parseTrackHeadOffset should be exported');
+  assert.equal(typeof audioMod.computeLaneTrackWidth, 'function', 'computeLaneTrackWidth should be exported');
+
+  assert.equal(audioMod.parseTrackHeadOffset('68px'), 68);
+  assert.equal(audioMod.parseTrackHeadOffset(' 96px '), 96);
+  assert.equal(audioMod.parseTrackHeadOffset(0), 0);
+  assert.equal(audioMod.parseTrackHeadOffset('', 68), 68);
+  assert.equal(audioMod.parseTrackHeadOffset('auto', 96), 96);
+
+  // Legacy mode keeps full width without subtracting track head
+  assert.equal(
+    audioMod.computeLaneTrackWidth({ lanesWidth: 1000, laneWidth: 0, independent: false, trackHeadOffset: 68 }),
+    1000,
+  );
+  assert.equal(
+    audioMod.computeLaneTrackWidth({ lanesWidth: 1000, laneWidth: 1000, independent: false, trackHeadOffset: 96 }),
+    1000,
+  );
+
+  // Independent desktop (68px): subtracts offset when laneWidth is unmeasured or equals lanesWidth
+  assert.equal(
+    audioMod.computeLaneTrackWidth({ lanesWidth: 1000, laneWidth: 0, independent: true, trackHeadOffset: '68px' }),
+    932,
+  );
+  assert.equal(
+    audioMod.computeLaneTrackWidth({ lanesWidth: 1000, laneWidth: 1000, independent: true, trackHeadOffset: '68px' }),
+    932,
+  );
+  // Prefers real CSS-inset lane measurement when smaller than lanesWidth
+  assert.equal(
+    audioMod.computeLaneTrackWidth({ lanesWidth: 1000, laneWidth: 932, independent: true, trackHeadOffset: '68px' }),
+    932,
+  );
+
+  // Independent touch (96px) and zoomed width
+  assert.equal(
+    audioMod.computeLaneTrackWidth({ lanesWidth: 1000, laneWidth: 0, independent: true, trackHeadOffset: '96px' }),
+    904,
+  );
+  assert.equal(
+    audioMod.computeLaneTrackWidth({ lanesWidth: 2000, laneWidth: 1904, independent: true, trackHeadOffset: '96px' }),
+    1904,
+  );
+
+  // Clamps at 0 when container narrower than track head
+  assert.equal(
+    audioMod.computeLaneTrackWidth({ lanesWidth: 40, laneWidth: 0, independent: true, trackHeadOffset: 68 }),
+    0,
+  );
+});
+
+// --- Behavioral DOM tests for TimelineEditor & AudioLanes ---
+
+test('TimelineEditor feedbackEl gates on hasTextGenerator or story, Play join shows in .h3cx-studio, and unified playhead aligns across modes', async () => {
+  setupDom();
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const tracks = await import('../../web/h3c_tracks.mjs');
+
+  let hasGen = false;
+  let storyNode = null;
+  const makeHost = (doc) => ({
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+    hasTextGenerator: () => hasGen,
+    story: () => storyNode,
+  });
+
+  // 1) feedbackEl gating (standalone hasTextGenerator without H3C_Story)
+  const legacyDoc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 90, cut: true, prompt: 'First clip.' },
+      { id: 'b', frames: 68, cut: false, prompt: 'Second clip.' },
+    ],
+  };
+  const editor = new TimelineEditor(makeHost(legacyDoc));
+  assert.equal(editor.feedbackEl.hidden, true, 'hidden when neither hasTextGenerator nor story is connected');
+
+  hasGen = true;
+  editor.renderHead();
+  assert.equal(editor.feedbackEl.hidden, false, 'visible with standalone text_generator and zero H3C_Story node');
+
+  hasGen = false;
+  storyNode = {};
+  editor.renderHead();
+  assert.equal(editor.feedbackEl.hidden, false, 'still visible with legacy H3C_Story node');
+
+  editor.state.boxes.forEach((box) => { box.prompt = '   '; });
+  editor.renderHead();
+  assert.equal(editor.feedbackEl.hidden, true, 'hidden when no clip has a non-empty prompt');
+  editor.state.boxes[0].prompt = 'First clip.';
+  editor.state.boxes[1].prompt = 'Second clip.';
+
+  // 2) Play join visible in .h3cx-studio (and hidden outside Studio)
+  editor.setStatus({
+    ok: true,
+    message: 'done',
+    full_video: { file: { filename: 'seq_full.mp4' } },
+    full_video_clock: [[0, 158, 0, 1]],
+    boxes: [{ id: 'a', status: 'done' }, { id: 'b', status: 'done' }],
+  });
+  editor.select(1);
+  assert.equal(editor.playJoinButton.hidden, true, 'hidden outside .h3cx-studio / .h3cs');
+
+  const studioShell = document.createElement('div');
+  studioShell.className = 'h3cx-studio';
+  studioShell.append(editor.root);
+  const playedRegions = [];
+  studioShell.addEventListener('h3c-play-region', (event) => playedRegions.push(event.detail));
+  editor.renderPanelInfo();
+  assert.equal(editor.playJoinButton.hidden, false, 'visible inside .h3cx-studio');
+  editor.playJoinButton.click();
+  assert.deepEqual(playedRegions, [{ start: 2, end: 5.5 }]);
+
+  // 3) Unified playhead overlay in legacy mode (not trapped in trackEl / rulerEl / audioLanes.lanes)
+  assert.ok(editor.playheadOverlay, 'editor exposes unified playheadOverlay');
+  assert.equal(editor.playheadOverlay.parentNode, editor.laneEl);
+  assert.equal(findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-playhead')).length, 0);
+  assert.equal(findAll(editor.rulerEl, (n) => n.classList?.contains?.('h3ct-playhead')).length, 0);
+  assert.equal(findAll(editor.audioLanes.lanes, (n) => n.classList?.contains?.('h3ct-playhead')).length, 0);
+
+  editor.span = 100;
+  editor.setPlayhead(50);
+  assert.equal(editor.playheadOverlay.hidden, false);
+  assert.equal(editor.playheadEl.hidden, false);
+  assert.equal(editor.laneEl.style['--h3ct-playhead-offset'], '0px');
+  assert.equal(
+    editor.playheadEl.style.left,
+    'calc(var(--h3ct-playhead-offset, 0px) + 0.500000 * (100% - var(--h3ct-playhead-offset, 0px)))',
+  );
+
+  editor.setPlayhead(null);
+  assert.equal(editor.playheadOverlay.hidden, true);
+  assert.equal(editor.playheadEl.hidden, true);
+
+  // 4) Unified playhead overlay in .h3ct-independent tracks mode
+  const tracksDoc = {
+    version: 1,
+    requires: [tracks.FEATURE],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'a1', type: 'audio', name: 'Audio 1' },
+    ],
+    boxes: [{ id: 'a', track: 'v1', start: 0, frames: 96, cut: true, prompt: 'Tracked clip.' }],
+    audio_clips: [
+      { slot: 'audio1', track: 'a1', title: 'Track audio', start: 0, source_start: 0, duration: 4, source_duration: 10 },
+    ],
+  };
+  const trackEditorInstance = new TimelineEditor(makeHost(tracksDoc));
+  assert.equal(trackEditorInstance.laneEl.classList.contains('h3ct-independent'), true);
+  trackEditorInstance.span = 200;
+  trackEditorInstance.setPlayhead(50);
+  assert.equal(trackEditorInstance.playheadOverlay.parentNode, trackEditorInstance.laneEl);
+  assert.equal(trackEditorInstance.playheadOverlay.hidden, false);
+  assert.match(String(trackEditorInstance.laneEl.style['--h3ct-playhead-offset']), /var\(--h3ct-track-head/);
+  assert.equal(
+    trackEditorInstance.playheadEl.style.left,
+    'calc(var(--h3ct-playhead-offset, 0px) + 0.250000 * (100% - var(--h3ct-playhead-offset, 0px)))',
+  );
+
+  // 5) AudioLanes.laneTrackWidth() & drag alignment in legacy vs independent tracks mode
+  trackEditorInstance.audioLanes.lanes._rect = { left: 0, top: 0, width: 1000, height: 40 };
+  const audioLaneEl = findAll(
+    trackEditorInstance.audioLanes.lanes,
+    (n) => n.classList?.contains?.('h3ct-audio-lane') && !n.classList?.contains?.('h3ct-row'),
+  )[0];
+  assert.ok(audioLaneEl, 'tracks mode renders an .h3ct-audio-lane');
+  // Path A: fallback to computed --h3ct-track-head when lane rect matches container (no CSS layout engine)
+  audioLaneEl._rect = { left: 0, top: 0, width: 1000, height: 40 };
+  assert.equal(trackEditorInstance.audioLanes.laneTrackWidth(), 932, 'subtracts default 68px desktop track head');
+  // Touch 96px via --h3ct-track-head computed style
+  trackEditorInstance.laneEl.style['--h3ct-track-head'] = '96px';
+  assert.equal(trackEditorInstance.audioLanes.laneTrackWidth(), 904, 'subtracts 96px touch track head');
+  // Path B: prefers actual browser-measured inset .h3ct-audio-lane width when smaller than lanes container
+  audioLaneEl._rect = { left: 68, top: 0, width: 932, height: 40 };
+  assert.equal(trackEditorInstance.audioLanes.laneTrackWidth(), 932, 'uses measured inset .h3ct-audio-lane width');
+  audioLaneEl._rect = { left: 96, top: 0, width: 904, height: 40 };
+  assert.equal(trackEditorInstance.audioLanes.laneTrackWidth(), 904);
+  // Dragging 452px on a 904px active audio track with span=240f (10s) shifts start by exactly 5.0s
+  trackEditorInstance.audioLanes.span = 240;
+  const audioClip = trackEditorInstance.state.audio_clips[0];
+  trackEditorInstance.audioLanes.drag(
+    { button: 0, pointerType: 'mouse', pointerId: 7, clientX: 100, preventDefault() {}, stopPropagation() {} },
+    audioClip,
+    'move',
+  );
+  trackEditorInstance.audioLanes.root.dispatchEvent({ type: 'pointermove', pointerId: 7, clientX: 552 });
+  trackEditorInstance.audioLanes.root.dispatchEvent({ type: 'pointerup', pointerId: 7, clientX: 552 });
+  assert.equal(audioClip.start, 5);
+
+  // 6) Playhead overlay vertical bounds span Ruler + TrackEditor + Stack + AudioLanes (skipping Stills above)
+  Object.assign(trackEditorInstance.rulerEl, { offsetParent: trackEditorInstance.laneEl, offsetTop: 74, offsetHeight: 16 });
+  Object.assign(trackEditorInstance.trackEl, { offsetParent: trackEditorInstance.laneEl, offsetTop: 90, offsetHeight: 0 });
+  Object.assign(trackEditorInstance.trackEditor.root, { offsetParent: trackEditorInstance.laneEl, offsetTop: 90, offsetHeight: 144 });
+  Object.assign(trackEditorInstance.audioLanes.lanes, { offsetParent: trackEditorInstance.laneEl, offsetTop: 234, offsetHeight: 40 });
+  trackEditorInstance.placePlayhead(200);
+  assert.equal(trackEditorInstance.playheadOverlay.style.top, '74px');
+  assert.equal(trackEditorInstance.playheadOverlay.style.height, '200px');
+
+  // Legacy mode does NOT subtract track head
+  editor.audioLanes.lanes._rect = { left: 0, top: 0, width: 1000, height: 40 };
+  assert.equal(editor.audioLanes.laneTrackWidth(), 1000);
+
+  // Guard: AudioLanes.laneTrackWidth() handles null/undefined editor.state safely
+  const { AudioLanes } = await import('../../web/h3c_audio_lanes.mjs');
+  const bareLanes = new AudioLanes({ state: null, host: { connected: () => ({ audios: [] }) } });
+  bareLanes.lanes._rect = { left: 0, top: 0, width: 640, height: 40 };
+  assert.equal(bareLanes.laneTrackWidth(), 640);
+
+  editor.destroy();
+  trackEditorInstance.destroy();
+});
+
+test('steady-state 60Hz setPlayhead ticks skip layout reads and unchanged CSS var writes, and renderTrack calls placePlayhead once', async () => {
+  setupDom();
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const tracks = await import('../../web/h3c_tracks.mjs');
+
+  const doc = {
+    version: 1,
+    requires: [tracks.FEATURE],
+    tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+    boxes: [{ id: 'a', track: 'v1', start: 0, frames: 96, cut: true, prompt: 'Tracked clip.' }],
+  };
+  const editor = new TimelineEditor({
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+  });
+
+  // Instrument setProperty on laneEl.style and layout getters on rulerEl
+  let offsetWrites = 0;
+  editor.laneEl.style.setProperty = function (k, v) {
+    if (k === '--h3ct-playhead-offset') offsetWrites += 1;
+    this[k] = v;
+  };
+  let layoutReads = 0;
+  let rulerHeight = 16;
+  Object.defineProperty(editor.rulerEl, 'offsetParent', { configurable: true, get() { layoutReads += 1; return editor.laneEl; } });
+  Object.defineProperty(editor.rulerEl, 'offsetTop', { configurable: true, get() { layoutReads += 1; return 74; } });
+  Object.defineProperty(editor.rulerEl, 'offsetHeight', { configurable: true, get() { layoutReads += 1; return rulerHeight; } });
+  Object.assign(editor.trackEditor.root, { offsetParent: editor.laneEl, offsetTop: 90, offsetHeight: 48 });
+
+  editor.span = 200;
+  // Transition hidden -> visible syncs bounds once
+  editor.setPlayhead(50);
+  assert.ok(layoutReads > 0, 'hidden -> visible transition measures vertical bounds');
+  assert.equal(editor.playheadOverlay.style.top, '74px');
+  assert.equal(editor.playheadOverlay.style.height, '64px');
+
+  // Steady-state 60Hz ticks must perform ZERO layout reads and ZERO redundant --h3ct-playhead-offset writes
+  layoutReads = 0;
+  offsetWrites = 0;
+  editor.setPlayhead(51);
+  editor.setPlayhead(52);
+  editor.setPlayhead(100);
+  assert.equal(layoutReads, 0, 'steady-state 60Hz setPlayhead ticks must not read offsetTop/offsetHeight/offsetParent');
+  assert.equal(offsetWrites, 0, 'steady-state 60Hz setPlayhead ticks must not re-write unchanged --h3ct-playhead-offset');
+  assert.equal(
+    editor.playheadEl.style.left,
+    'calc(var(--h3ct-playhead-offset, 0px) + 0.500000 * (100% - var(--h3ct-playhead-offset, 0px)))',
+  );
+
+  // renderTrack() must call placePlayhead at most once (not twice via TrackEditor.render())
+  let placeCalls = 0;
+  const origPlace = editor.placePlayhead.bind(editor);
+  editor.placePlayhead = (...args) => { placeCalls += 1; return origPlace(...args); };
+  editor.renderTrack();
+  assert.equal(placeCalls, 1, 'renderTrack() must invoke placePlayhead exactly once');
+
+  // Expanding video lanes via TrackEditor's toggle button re-syncs playhead bounds
+  placeCalls = 0;
+  Object.assign(editor.trackEditor.root, { offsetParent: editor.laneEl, offsetTop: 90, offsetHeight: 144 });
+  const expandBtn = findAll(editor.trackEditor.rows, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-expanded') === 'false')[0];
+  assert.ok(expandBtn, 'TrackEditor renders an expand toggle button');
+  expandBtn.click();
+  assert.equal(placeCalls, 1, 'TrackEditor expand/collapse toggle re-syncs playhead bounds');
+  assert.equal(editor.playheadOverlay.style.height, '160px');
+
+  editor.destroy();
+});
+
+// --- Task 7: Multi-Take Batching (1..6) 4-Trap Fixes & Unblocked Insertion Bridges ---
+
+test('Task 7: allocateBatchSeeds yields 1..6 unique seeds, preserves fixed seed on run 0 without mutating it, and clamps MAX_TAKES = 6', async () => {
+  const takesMod = await import('../../web/h3c_takes.mjs');
+  const editorMod = await import('../../web/h3c_timeline_editor.mjs');
+  assert.equal(takesMod.MAX_TAKES, 6, 'MAX_TAKES must be clamped to 6');
+  assert.equal(typeof editorMod.allocateBatchSeeds, 'function', 'allocateBatchSeeds must be exported');
+  assert.equal(typeof editorMod.buildRunRequest, 'function', 'buildRunRequest must be exported');
+
+  // Fixed seed mode: preserves savedSeed on run 0, unique random seeds on runs 1..count-1
+  const fixedSeeds = editorMod.allocateBatchSeeds(6, 424242, 'fixed');
+  assert.equal(fixedSeeds.length, 6);
+  assert.equal(fixedSeeds[0], 424242);
+  assert.equal(new Set(fixedSeeds).size, 6, 'all 6 seeds must be unique');
+
+  // Clamping: > 6 clamps to 6, < 1 clamps to 1
+  assert.equal(editorMod.allocateBatchSeeds(12, 424242, 'fixed').length, 6);
+  assert.equal(editorMod.allocateBatchSeeds(0, 424242, 'fixed').length, 1);
+
+  // Randomize mode: never repeats savedSeed and all seeds unique
+  const randomSeeds = editorMod.allocateBatchSeeds(5, 424242, 'randomize');
+  assert.equal(randomSeeds.length, 5);
+  assert.equal(new Set(randomSeeds).size, 5);
+  assert.equal(randomSeeds.includes(424242), false);
+
+  // buildRunRequest covers box, layer, patch, bridge, receipt, seedOverride, deferFullVideo
+  assert.deepEqual(
+    editorMod.buildRunRequest({ box: 2, receipt: { box: 'b' }, seedOverride: 99, deferFullVideo: true }),
+    { render_box: 2, rebuild_continuity: { box: 'b' }, render_seed: 99, defer_full_video: true },
+  );
+  assert.deepEqual(
+    editorMod.buildRunRequest({ layer: 'b2v1', seedOverride: 101, deferFullVideo: true }),
+    { render_layer: 'b2v1', render_seed: 101, defer_full_video: true },
+  );
+  assert.deepEqual(
+    editorMod.buildRunRequest({ patch: 'p1', seedOverride: 202, deferFullVideo: false }),
+    { render_patch: 'p1', render_seed: 202 },
+  );
+});
+
+test('Task 7: queueBatchTarget passes receipt ONLY on run 0, sets deferFullVideo = (run < count - 1), preserves fixed seed, and works for box, layer, and patch', async () => {
+  setupDom();
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const receipt = { box: 'a', fingerprint: 'b'.repeat(64) };
+  const doc = {
+    version: 1,
+    requires: ['video-layers-1'],
+    boxes: [
+      {
+        id: 'a',
+        frames: 90,
+        cut: true,
+        seed: 777,
+        seed_mode: 'fixed',
+        prompt: 'Main clip.',
+        layers: [{ id: 'av2', seed: 888, prompt: 'Layer 2.', first: '', last: '', previews: [], memory: 'off', memories: [], dialogue: 'cues' }],
+        switch: { cuts: [{ at: 30, to: 'av2' }], fade: 6, sound: 'screen' },
+      },
+    ],
+  };
+
+  const calls = [];
+  let preflightCalls = [];
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+    preflight: async (box, count, rebuild) => {
+      preflightCalls.push({ box, count, rebuild });
+      return { cancelled: false, receipt };
+    },
+    queue: async (count, box, bridge, rcpt, layer, patch, options) => {
+      calls.push({ count, box, bridge, receipt: rcpt, layer, patch, options });
+    },
+  };
+  const editor = new TimelineEditor(host);
+  // Attach a patch on state box 0 for patch batching test (even before Task 8 model adds parseState patches)
+  editor.state.boxes[0].patches = [{ id: 'p1', kind: 'ai_chunk', in_frame: 10, out_frame: 40, seed: 999, prompt: 'Edit.' }];
+
+  // Compact Takes: [1..6] selector must be mounted beside boxRenderButton
+  assert.ok(editor.countInput.parentNode, 'countInput must be mounted in the panel DOM');
+  assert.equal(editor.countInput.options.length, 6, 'Takes selector must offer 1..6');
+
+  // 1) Box batch (count = 4, rebuild = true, fixed seed 777)
+  const boxOutcome = await editor.queueBatchTarget({ count: 4, boxIndex: 0, rebuild: true });
+  assert.equal(boxOutcome.queued, 4);
+  assert.equal(editor.state.boxes[0].seed, 777, 'fixed saved seed must NOT be mutated');
+  assert.equal(calls.length, 4);
+  assert.equal(calls[0].box, 1);
+  assert.equal(calls[0].receipt, receipt, 'receipt must be passed on run === 0');
+  assert.equal(calls[1].receipt, null, 'receipt must NOT be passed on run === 1');
+  assert.equal(calls[2].receipt, null, 'receipt must NOT be passed on run === 2');
+  assert.equal(calls[3].receipt, null, 'receipt must NOT be passed on run === 3');
+  assert.deepEqual(calls.map((c) => c.options.deferFullVideo), [true, true, true, false]);
+  const boxSeeds = calls.map((c) => c.options.seedOverride);
+  assert.equal(boxSeeds[0], 777);
+  assert.equal(new Set(boxSeeds).size, 4);
+  assert.equal(preflightCalls.length, 1);
+
+  // 2) Layer batch (count = 3)
+  calls.length = 0;
+  preflightCalls = [];
+  const layerOutcome = await editor.queueBatchTarget({ count: 3, boxIndex: 0, layerId: 'av2', rebuild: true });
+  assert.equal(layerOutcome.queued, 3);
+  assert.equal(editor.state.boxes[0].layers[0].seed, 888, 'layer fixed seed must NOT be mutated');
+  assert.equal(preflightCalls.length, 1);
+  assert.equal(preflightCalls[0].rebuild, false, 'layer batch never requests a box continuation rebuild');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map((c) => c.layer), ['av2', 'av2', 'av2']);
+  assert.deepEqual(calls.map((c) => c.box), [null, null, null]);
+  assert.deepEqual(calls.map((c) => c.receipt), [null, null, null]);
+  assert.deepEqual(calls.map((c) => c.options.deferFullVideo), [true, true, false]);
+  const layerSeeds = calls.map((c) => c.options.seedOverride);
+  assert.equal(layerSeeds[0], 888);
+  assert.equal(new Set(layerSeeds).size, 3);
+
+  // 3) Patch batch (count = 3)
+  calls.length = 0;
+  const patchOutcome = await editor.queueBatchTarget({ count: 3, boxIndex: 0, patchId: 'p1' });
+  assert.equal(patchOutcome.queued, 3);
+  assert.equal(editor.state.boxes[0].patches[0].seed, 999, 'patch fixed seed must NOT be mutated');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map((c) => c.patch), ['p1', 'p1', 'p1']);
+  assert.deepEqual(calls.map((c) => c.box), [null, null, null]);
+  assert.deepEqual(calls.map((c) => c.layer), [null, null, null]);
+  assert.deepEqual(calls.map((c) => c.receipt), [null, null, null]);
+  assert.deepEqual(calls.map((c) => c.options.deferFullVideo), [true, true, false]);
+  const patchSeeds = calls.map((c) => c.options.seedOverride);
+  assert.equal(patchSeeds[0], 999);
+  assert.equal(new Set(patchSeeds).size, 3);
+
+  // 4) boxRenderButton click uses countInput value (e.g. 3) and resets countInput back to '1'; randomize mode commits once
+  calls.length = 0;
+  let commitCount = 0;
+  const origCommit = editor.commit.bind(editor);
+  editor.commit = (...args) => { commitCount += 1; return origCommit(...args); };
+  editor.state.boxes[0].seed = 777;
+  editor.state.boxes[0].seed_mode = 'randomize';
+  editor.countInput.value = '3';
+  editor.boxRenderButton.click();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls.length, 3, 'clicking boxRenderButton with Takes=3 must queue 3 runs');
+  assert.equal(commitCount, 1, 'randomize batch commits ONCE before loop');
+  assert.notEqual(editor.state.boxes[0].seed, 777);
+  assert.equal(editor.countInput.value, '1', 'Takes resets to 1 after all takes queue');
+  assert.equal(new Set(calls.map((c) => c.options.seedOverride)).size, 3);
+  assert.equal(calls.map((c) => c.options.seedOverride).includes(777), false);
+
+  // 5) Structural verification on web/h3c_timeline.js unified queue/postRun & draftBridge wiring
+  const timelineJs = readWeb('h3c_timeline.js');
+  assert.match(timelineJs, /queue:\s*\(count,\s*box,\s*bridge,\s*receipt,\s*layer,\s*patch,\s*options\)/);
+  assert.match(timelineJs, /async\s+postRun\([^)]*seedOverride[^)]*deferFullVideo/);
+  assert.match(timelineJs, /draftBridge/);
+
+  editor.destroy();
+});
+
+test('Task 7: BridgePanel wires AI Draft Bridge to StoryClient.draftBridge and shows trimmed/patched and edge-stale badges', async () => {
+  setupDom();
+  const model = await import('../../web/h3c_timeline_model.mjs');
+  const { BridgePanel, bridgeBadges } = await import('../../web/h3c_bridges.mjs');
+  const { StoryClient } = await import('../../web/h3c_story_client.mjs');
+
+  const draftRequests = [];
+  const storyClient = new StoryClient({
+    fetchImpl: async (url, init) => {
+      draftRequests.push({ url, body: JSON.parse(init.body) });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          ok: true,
+          prompt: 'Camera glides smoothly through warm rain into the doorway.',
+          note: 'Drafted from closing and opening keyframes.',
+        }),
+      };
+    },
+  });
+
+  const value = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Noir street.',
+    boxes: [
+      { id: 'a', frames: 100, exact: true, prompt: 'One.', seed: 1, cut: true },
+      { id: 'b', frames: 90, prompt: 'Two.', seed: 2, cut: true },
+    ],
+    bridges: [{ before: 'b', frames: 29, seed: 7, prompt: 'Old prompt.' }],
+  }));
+  // Simulate trimmed & edge-stale status + outdated (`kept`) box
+  value.boxes[0].trim_out = 50;
+  assert.equal(model.bridgeProblem(value, 1), '', 'droppedFrames and trim_out >= 5 must NOT block insertion bridge');
+  value.boxes[0].trim_out = 4;
+  assert.match(model.bridgeProblem(value, 1), /at least 5/, 'visibleFrames < 5 must block insertion bridge');
+  value.boxes[0].trim_out = 50;
+
+  let commits = 0;
+  let queued = 0;
+  const mockEditor = {
+    state: value,
+    selected: 1,
+    stale: false,
+    queuing: false,
+    readOnly: [],
+    status: {
+      ok: true,
+      boxes: [{ id: 'a', status: 'outdated' }, { id: 'b', status: 'done' }],
+      bridges: [{ box: 'b', mode: 'insert', status: 'pending', note: "box 1's closing edge changed", edited_edges: true, edge_stale: true }],
+    },
+    host: { projectAttached: false, context: () => 39, storyClient },
+    box() { return this.state.boxes[this.selected]; },
+    statusOf(b) { return this.status.boxes.find((item) => item.id === b?.id); },
+    bridgeStatusOf(id) { return this.status.bridges.find((item) => item.box === id); },
+    commit() { commits += 1; },
+    queueBridge() { queued += 1; },
+  };
+
+  const panel = new BridgePanel(mockEditor);
+  assert.equal(panel.blocked('insert'), '', 'outdated (kept) box must NOT block Insert bridge');
+  panel.render();
+
+  // Badges for trimmed/patched footage AND edge-stale
+  const badges = bridgeBadges(value, 1, mockEditor.status.bridges[0]);
+  assert.ok(badges.some((b) => b.kind === 'edited'), 'must include edited footage badge');
+  assert.ok(badges.some((b) => b.kind === 'stale'), 'must include edge-stale badge');
+  assert.equal(panel.badgesEl.hidden, false);
+  assert.equal(panel.badgesEl.children.length, 2);
+
+  // AI Draft Bridge button calls StoryClient.draftBridge and fills prompt without queueing GPU
+  assert.ok(panel.draftButton, 'BridgePanel must expose draftButton');
+  assert.equal(panel.draftButton.textContent, 'AI Draft Bridge');
+  assert.equal(panel.draftButton.disabled, false);
+  await panel.draftWithAI();
+  assert.equal(draftRequests.length, 1);
+  assert.equal(draftRequests[0].url, '/h3c/story/bridge-draft');
+  assert.equal(draftRequests[0].body.before_box_id, 'a');
+  assert.equal(draftRequests[0].body.after_box_id, 'b');
+  assert.equal(value.bridges[0].prompt, 'Camera glides smoothly through warm rain into the doorway.');
+  assert.equal(panel.promptEl.value, 'Camera glides smoothly through warm rain into the doorway.');
+  assert.equal(commits, 1);
+  assert.equal(queued, 0, 'AI Draft Bridge must NEVER auto-queue GPU');
+
+  // Non-trimming trim_out === rendered frames must NOT trigger the edited-footage badge (Minor #6)
+  const untrimmedState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Scene',
+    boxes: [
+      { id: 'b1', frames: 56, trim_out: 56, prompt: 'One.', seed: 1, cut: true, first: '', last: '' },
+      { id: 'b2', frames: 56, prompt: 'Two.', seed: 2, cut: true, first: '', last: '' },
+    ],
+    bridges: [{ before: 'b2', frames: 29, seed: 3, prompt: 'Cut.' }],
+  }));
+  assert.deepEqual(bridgeBadges(untrimmedState, 1, { status: 'done', edited_edges: false, edge_stale: false }), []);
+
+  // Switching clip selection or bridge mode hides/clears stale draftNoteEl (Minor #5)
+  assert.equal(panel.draftNoteEl.hidden, false);
+  mockEditor.selected = 0;
+  panel.render();
+  assert.equal(panel.draftNoteEl.hidden, true);
+  assert.equal(panel.draftNoteEl.textContent, '');
+  mockEditor.selected = 1;
+  panel.render();
+  assert.equal(panel.draftNoteEl.hidden, true);
+  await panel.draftWithAI();
+  assert.equal(panel.draftNoteEl.hidden, false);
+  model.setBridgeMode(value, 1, 'replace');
+  panel.render();
+  assert.equal(panel.draftNoteEl.hidden, true);
+  assert.equal(panel.draftNoteEl.textContent, '');
+});
+
+// --- Task 9: Stage NLE Transport Bar, Guarded Shortcuts, Non-Destructive Gestures, Markers & Multi-Select ---
+
+function setupStudioDom() {
+  setupDom();
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.focus ??= function () { document.activeElement = this; };
+  proto.blur ??= function () { if (document.activeElement === this) document.activeElement = document.body; };
+  proto.getClientRects ??= () => [{ left: 0, top: 0, width: 100, height: 20 }];
+  proto.setPointerCapture ??= () => {};
+  const origDispatch = proto.dispatchEvent;
+  if (!proto._h3cTargetWrapped) {
+    proto._h3cTargetWrapped = true;
+    proto.dispatchEvent = function (event) {
+      if (event && event.target === undefined) event.target = this;
+      return origDispatch.call(this, event);
+    };
+  }
+  if (!('nextSibling' in proto)) {
+    Object.defineProperty(proto, 'nextSibling', {
+      configurable: true,
+      get() {
+        if (!this.parentNode) return null;
+        const list = this.parentNode.childNodes;
+        const idx = list.indexOf(this);
+        return idx >= 0 ? (list[idx + 1] ?? null) : null;
+      },
+    });
+  }
+  proto.insertBefore ??= function (node, ref) {
+    node.parentNode?.removeChild(node);
+    const idx = ref ? this.childNodes.indexOf(ref) : -1;
+    if (idx < 0) this.childNodes.push(node);
+    else this.childNodes.splice(idx, 0, node);
+    node.parentNode = this;
+    return node;
+  };
+  globalThis.MutationObserver ??= class MutationObserver {
+    observe() {}
+    disconnect() {}
+  };
+  proto.matches = function (selector) {
+    if (!selector) return false;
+    return String(selector).split(',').some((raw) => {
+      const s = raw.trim();
+      if (s === 'video:not(.h3cx-live)') return this.tagName === 'VIDEO' && !this.classList.contains('h3cx-live');
+      if (s === '[contenteditable]:not([contenteditable="false"])') {
+        const ce = this.getAttribute?.('contenteditable');
+        return Boolean(this.isContentEditable) || (ce != null && String(ce).toLowerCase() !== 'false');
+      }
+      if (s.startsWith('.')) return this.classList?.contains?.(s.slice(1));
+      return this.tagName?.toLowerCase() === s.toLowerCase();
+    });
+  };
+  proto.closest = function (selector) {
+    let cur = this;
+    while (cur && cur.nodeType === 1) {
+      if (cur.matches?.(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  };
+  proto.querySelectorAll = function (selector) {
+    return findAll(this, (node) => node !== this && node.nodeType === 1 && node.matches?.(selector));
+  };
+  proto.querySelector = function (selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  };
+  proto.style_setProperty ??= true;
+  const origCreate = document.createElement;
+  document.createElement = (tag) => {
+    const node = origCreate(tag);
+    node.style.setProperty ??= function (k, v) { this[k] = v; };
+    node.style.removeProperty ??= function (k) { delete this[k]; };
+    if (String(tag).toLowerCase() === 'video') {
+      node.currentTime = 0;
+      node.duration = 20;
+      node.playbackRate = 1;
+      node.paused = true;
+      node.readyState = 4;
+      node.pause = () => { node.paused = true; };
+      node.play = () => { node.paused = false; return Promise.resolve(); };
+    }
+    return node;
+  };
+  document.body ??= document.createElement('body');
+  document.documentElement ??= document.createElement('html');
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window ??= {};
+  globalThis.innerWidth = 1400;
+  globalThis.innerHeight = 900;
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+}
+
+function makeKeyEvent(key, target, opts = {}) {
+  let prevented = false;
+  let stopped = false;
+  return {
+    type: opts.type ?? 'keydown',
+    bubbles: opts.bubbles ?? true,
+    key,
+    code: opts.code ?? (key === ' ' ? 'Space' : ''),
+    shiftKey: Boolean(opts.shiftKey),
+    ctrlKey: Boolean(opts.ctrlKey),
+    metaKey: Boolean(opts.metaKey),
+    altKey: Boolean(opts.altKey),
+    target,
+    get defaultPrevented() { return prevented; },
+    get stopped() { return stopped; },
+    preventDefault() { prevented = true; opts.preventDefault?.(); },
+    stopPropagation() { stopped = true; opts.stopPropagation?.(); },
+  };
+}
+
+function makeStudioHarness(doc, { status = null, tracksMode = false } = {}) {
+  setupStudioDom();
+  return Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+    import('../../web/h3c_transport.mjs'),
+  ]).then(([{ Studio }, { TimelineEditor }, transportMod]) => {
+    const queued = [];
+    const host = {
+      text: JSON.stringify(doc),
+      read() { return this.text; },
+      write(value) { this.text = value; },
+      context: () => 39,
+      connected: () => ({ images: [], audios: [] }),
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      changed() {},
+      undoStep() {},
+      history: { canUndo: false, canRedo: false, entries: [], index: 0, endGroup() {} },
+      watch: () => ({ running: false, preview: null }),
+      runningBox: () => null,
+      title: () => 'Test Sequence',
+      titleOf: (id) => id,
+      savedBar: document.createElement('span'),
+      preflight: async () => ({ cancelled: false, receipt: null }),
+      queue: async (...args) => { queued.push(args); },
+    };
+    const editor = new TimelineEditor(host);
+    host.editor = editor;
+    if (status) editor.setStatus(status);
+    const studio = new Studio();
+    studio.host = host;
+    studio.root.hidden = false;
+    document.body.append(studio.root);
+    studio.borrow();
+    studio.refresh();
+    return { studio, editor, host, queued, transportMod };
+  });
+}
+
+test('NLE shortcuts ignore events when focus is inside text inputs/textareas/selects/contenteditable', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 124, cut: true, prompt: 'First.', seed: 1 },
+      { id: 'b', frames: 68, cut: true, prompt: 'Second.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      full_video: { file: { filename: 'full.mp4' } },
+      full_video_clock: [[0, 192, 0, 1]],
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' }, frames: 124, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: 'T2' }, frames: 68, fps: 24 } },
+      ],
+    },
+  });
+  const video = document.createElement('video');
+  video.dataset.view = 'full';
+  video.currentTime = 2.0;
+  video.paused = true;
+  studio.screen.replaceChildren(video);
+  editor.setPlayhead(48);
+
+  const editableNodes = [
+    Object.assign(document.createElement('input'), { type: 'text' }),
+    document.createElement('textarea'),
+    document.createElement('select'),
+    (() => { const d = document.createElement('div'); d.setAttribute('contenteditable', 'true'); d.isContentEditable = true; return d; })(),
+  ];
+
+  for (const node of editableNodes) {
+    document.activeElement = node;
+    for (const [key, opts] of [
+      [' ', {}],
+      ['j', {}],
+      ['k', {}],
+      ['l', {}],
+      ['ArrowLeft', {}],
+      ['ArrowRight', {}],
+      ['ArrowRight', { shiftKey: true }],
+      ['i', {}],
+      ['o', {}],
+      ['x', { altKey: true }],
+      ['s', {}],
+      ['m', {}],
+      ['Delete', {}],
+      ['Backspace', {}],
+      ['Delete', { shiftKey: true }],
+    ]) {
+      const ev = makeKeyEvent(key, node, opts);
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false, `${node.tagName} must ignore NLE key '${key}'`);
+    }
+  }
+  assert.equal(video.paused, true);
+  assert.equal(video.currentTime, 2.0);
+  assert.equal(editor.state.boxes.length, 2, 'Delete inside editable node must not delete clips');
+  assert.equal(editor.state.markers, undefined, 'M inside editable node must not add marker');
+  assert.equal(editor.activeRange(), null, 'I/O inside editable node must not set range');
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Step shortcuts step exact ±1/24s for arrows and ±17/24s for Shift+arrows, plus Space and J/K/L shuttle', async () => {
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 124, cut: true, prompt: 'Clip.', seed: 1 }],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      full_video: { file: { filename: 'full.mp4' } },
+      full_video_clock: [[0, 124, 0, 1]],
+      boxes: [{ id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' }, frames: 124, fps: 24 } }],
+    },
+  });
+  const video = document.createElement('video');
+  video.dataset.view = 'full';
+  video.duration = 124 / 24;
+  video.currentTime = 2.0; // frame 48
+  video.paused = false;
+  studio.screen.replaceChildren(video);
+  document.activeElement = studio.root;
+
+  // ArrowRight: exact +1/24s and pauses playing video
+  studio.key(makeKeyEvent('ArrowRight', studio.root));
+  assert.equal(video.paused, true);
+  assert.ok(Math.abs(video.currentTime - (2.0 + 1 / 24)) < 1e-9);
+
+  // ArrowLeft: exact -1/24s
+  studio.key(makeKeyEvent('ArrowLeft', studio.root));
+  assert.ok(Math.abs(video.currentTime - 2.0) < 1e-9);
+
+  // Shift+ArrowRight: exact +17/24s (H3 latent-grid stride)
+  studio.key(makeKeyEvent('ArrowRight', studio.root, { shiftKey: true }));
+  assert.ok(Math.abs(video.currentTime - (2.0 + 17 / 24)) < 1e-9);
+
+  // Shift+ArrowLeft: exact -17/24s
+  studio.key(makeKeyEvent('ArrowLeft', studio.root, { shiftKey: true }));
+  assert.ok(Math.abs(video.currentTime - 2.0) < 1e-9);
+
+  // Space toggles play/pause
+  studio.key(makeKeyEvent(' ', studio.root));
+  assert.equal(video.paused, false);
+  studio.key(makeKeyEvent(' ', studio.root));
+  assert.equal(video.paused, true);
+
+  // L -> 1x forward, L again -> 2x forward, K -> pause & reset rate, J -> reverse shuttle
+  studio.key(makeKeyEvent('l', studio.root));
+  assert.equal(video.paused, false);
+  assert.equal(video.playbackRate, 1);
+  studio.key(makeKeyEvent('l', studio.root));
+  assert.equal(video.playbackRate, 2);
+  studio.key(makeKeyEvent('k', studio.root));
+  assert.equal(video.paused, true);
+  assert.equal(video.playbackRate, 1);
+  assert.equal(studio.shuttleSpeed, 0);
+
+  const beforeReverse = video.currentTime;
+  studio.key(makeKeyEvent('j', studio.root));
+  assert.equal(studio.shuttleSpeed, -1);
+  assert.ok(video.currentTime < beforeReverse, 'J reverse shuttle must step backward');
+  studio.key(makeKeyEvent('j', studio.root));
+  assert.equal(studio.shuttleSpeed, -2);
+  studio.key(makeKeyEvent('k', studio.root));
+  assert.equal(studio.shuttleSpeed, 0);
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('StageTransport mounts beneath Stage, formats tabular timecode, emits transport events, supports M2 registerAction, and extends playRegion loop/take', async () => {
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 124, cut: true, prompt: 'Clip.', seed: 1 }],
+  };
+  const { studio, editor, transportMod } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      full_video: { file: { filename: 'full.mp4' } },
+      full_video_clock: [[0, 124, 0, 1]],
+      boxes: [{ id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' }, frames: 124, fps: 24 } }],
+    },
+  });
+
+  // Mounted inside Timeline footer (`studio.track`) right above the lane so controls stay visible across tabs
+  assert.ok(studio.transport, 'Studio must instantiate StageTransport');
+  assert.equal(studio.transport.root.parentNode, studio.track, 'StageTransport mounts inside Timeline footer');
+  assert.ok(!studio.player.children.includes(studio.transport.root), 'StageTransport is not mounted inside Viewer player');
+
+  // Timecode formatting: MM:SS.FF · fN
+  assert.equal(transportMod.formatTimecode(60, 24), '00:02.12 · f60');
+  assert.equal(transportMod.formatTimecode(0, 24), '00:00.00 · f0');
+
+  // Extensibility for Milestone 2 (Audio Patch, Fix Still Frame)
+  let customClicks = 0;
+  const customBtn = studio.transport.registerAction({
+    id: 'audio-patch',
+    label: 'Audio Patch',
+    title: 'Add audio patch',
+    onClick: () => { customClicks += 1; },
+  });
+  assert.ok(customBtn.parentNode, 'registerAction must mount custom action in transport bar');
+  customBtn.click();
+  assert.equal(customClicks, 1);
+
+  // Emitted events check
+  const seen = [];
+  for (const type of ['h3c-range-set', 'h3c-split', 'h3c-branch', 'h3c-freeze', 'h3c-edit-chunk', 'h3c-toggle-loop']) {
+    studio.transport.root.addEventListener(type, (e) => seen.push([type, e.detail]));
+  }
+  editor.setPlayhead(48);
+  studio.transport.update({ frame: 48, playing: false, range: null, loop: false });
+  assert.match(studio.transport.timecodeEl.textContent, /00:02\.00 · f48/);
+  studio.transport.inButton.click();
+  studio.transport.outButton.click();
+  studio.transport.loopButton.click();
+  studio.transport.splitButton.click();
+  studio.transport.branchButton.click();
+  studio.transport.freezeButton.click();
+  studio.transport.editChunkButton.click();
+  const emittedTypes = new Set(seen.map(([t]) => t));
+  for (const req of ['h3c-range-set', 'h3c-split', 'h3c-branch', 'h3c-freeze', 'h3c-edit-chunk', 'h3c-toggle-loop']) {
+    assert.ok(emittedTypes.has(req), `StageTransport must emit ${req}`);
+  }
+
+  // Extended Studio.playRegion({ start, end, view: 'take', loop: true })
+  const video = document.createElement('video');
+  video.dataset.view = 'take';
+  video.dataset.box = 'a';
+  video.readyState = 4;
+  studio.screen.replaceChildren(video);
+  studio.setView = (v) => { studio.view = v; };
+  studio.playRegion({ start: 1.0, end: 2.5, view: 'take', loop: true });
+  assert.equal(studio.view, 'take');
+  assert.equal(video.currentTime, 1.0);
+  assert.equal(video.paused, false);
+  // Reaching end while loop:true seeks back to start and keeps playing
+  video.currentTime = 2.6;
+  video.dispatchEvent({ type: 'timeupdate' });
+  assert.equal(video.currentTime, 1.0);
+  assert.equal(video.paused, false);
+
+  // loop:false pauses and cleans up
+  studio.playRegion({ start: 1.0, end: 2.5, view: 'full', loop: false });
+  assert.equal(studio.view, 'full');
+  video.currentTime = 2.6;
+  video.dispatchEvent({ type: 'timeupdate' });
+  assert.equal(video.paused, true);
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Cross-cut [In, Out] selection routes Edit Chunk action to Bridge inspector for seam (i, i+1), while single-clip renders 17f ticks and creates patch with zero GPU queue', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 124, cut: true, prompt: 'Clip A.', seed: 1 },
+      { id: 'b', frames: 68, cut: true, prompt: 'Clip B.', seed: 2 },
+    ],
+  };
+  const { studio, editor, queued } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' }, frames: 124, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: 'T2' }, frames: 68, fps: 24 } },
+      ],
+    },
+  });
+  document.activeElement = studio.root;
+
+  // 1) Single-clip [42, 82) via I / O renders bracket + snapped 17f ticks [39, 85)
+  editor.setPlayhead(42);
+  studio.key(makeKeyEvent('i', studio.root));
+  editor.setPlayhead(82);
+  studio.key(makeKeyEvent('o', studio.root));
+  assert.deepEqual(editor.activeRange(), { inFrame: 42, outFrame: 82 });
+
+  const brackets = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-range-bracket'));
+  assert.equal(brackets.length, 1, 'active [In, Out] bracket renders on clip');
+  const snappedTicks = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-snapped-tick'));
+  assert.equal(snappedTicks.length, 2, 'subtle 17m-5 snapped ticks render for single-clip range');
+  assert.equal(snappedTicks[0].dataset.frame, '39');
+  assert.equal(snappedTicks[1].dataset.frame, '85');
+
+  // Edit Chunk on single clip creates patch and inspects it, NEVER queueing GPU
+  const inspected = [];
+  studio.root.addEventListener('h3c-inspect', (e) => inspected.push(e.detail));
+  studio.transport.editChunkButton.click();
+  assert.equal(editor.state.boxes[0].patches.length, 1);
+  assert.equal(editor.state.boxes[0].patches[0].in_frame, 42);
+  assert.equal(editor.state.boxes[0].patches[0].out_frame, 82);
+  assert.equal(editor.state.boxes[0].patches[0].snapped_start, 39);
+  assert.equal(editor.state.boxes[0].patches[0].snapped_end, 85);
+  assert.equal(studio.inspectorTarget.kind, 'patch');
+  assert.equal(studio.inspectorTarget.boxId, 'a');
+  assert.equal(studio.inspectorTarget.patchId, editor.state.boxes[0].patches[0].id);
+  assert.equal(queued.length, 0, 'Edit Chunk must NEVER auto-queue GPU');
+
+  // Alt+X clears range
+  studio.key(makeKeyEvent('x', studio.root, { altKey: true }));
+  assert.equal(editor.activeRange(), null);
+
+  // 2) Cross-cut [100, 145) spans seam (0, 1) -> routes Edit Chunk to Bridge inspector for seam (0, 1)
+  editor.setRange(100, 145);
+  studio.transport.editChunkButton.click();
+  assert.equal(editor.selected, 1, 'cross-cut Edit Chunk selects clip i+1');
+  assert.equal(editor.activeTab, 'box', 'cross-cut Edit Chunk opens Settings tab containing Bridge panel');
+  assert.equal(studio.inspectorTarget.kind, 'clip');
+  assert.equal(editor.bridgeDetails.open, true, 'Bridge section is opened for seam (0, 1)');
+  assert.ok(editor.state.bridges?.some((b) => b.before === 'b'), 'draft bridge created for seam (0, 1) with zero GPU queue');
+  assert.equal(queued.length, 0, 'Bridge routing must NEVER auto-queue GPU');
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Rendered trim handles mutate trim_in/trim_out (not box.frames), Shift+Drag Slip/Slide works, and unrendered clips resize box.frames', async () => {
+  const tracks = await import('../../web/h3c_tracks.mjs');
+  const doc = {
+    version: 1,
+    requires: [tracks.FEATURE],
+    tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+    boxes: [
+      { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Rendered A.', seed: 1 },
+      { id: 'b', track: 'v1', start: 124, frames: 68, cut: false, prompt: 'Rendered B.', seed: 2 },
+      { id: 'c', track: 'v1', start: 192, frames: 56, cut: true, prompt: 'Unrendered C.', seed: 3 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' }, frames: 124, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: 'T2' }, frames: 68, fps: 24 } },
+        { id: 'c', status: 'next' },
+      ],
+    },
+  });
+
+  editor.trackEditor.expanded = true;
+  editor.span = 300;
+  editor.renderTrack();
+  const trackRow = findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')[0];
+  const body = findAll(trackRow, (n) => n.classList?.contains?.('h3ct-track-body'))[0];
+  body._rect = { left: 0, top: 0, width: 300, height: 48 }; // 1px = 1 frame
+
+  const clipA = findAll(body, (n) => n.getAttribute?.('aria-label') === 'Clip 1')[0];
+  const leftHandleA = findAll(clipA, (n) => n.classList?.contains?.('left'))[0];
+  const rightHandleA = findAll(clipA, (n) => n.classList?.contains?.('right'))[0];
+  assert.ok(leftHandleA, 'rendered clip must expose left trim handle');
+  assert.ok(rightHandleA, 'rendered clip must expose right trim handle');
+
+  // Drag left handle of A right by +20px -> trim_in = 20, start = 20, box.frames stays 124!
+  leftHandleA.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientX: 0, preventDefault() {}, stopPropagation() {} });
+  clipA.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 20 });
+  clipA.dispatchEvent({ type: 'pointerup', pointerId: 1, clientX: 20 });
+  assert.equal(editor.state.boxes[0].frames, 124, 'trim must NEVER mutate box.frames');
+  assert.equal(editor.state.boxes[0].trim_in, 20);
+  assert.equal(editor.state.boxes[0].start, 20, 'tracks-mode left-trim advances box.start by Δtrim_in');
+  assert.equal(editor.state.boxes[1].cut, false, 'B2: trim must NEVER flip following clip to cut');
+
+  // Drag right handle of A left by -14px -> trim_out = 110
+  const clipA2 = findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')
+    .flatMap((r) => findAll(r, (n) => n.getAttribute?.('aria-label') === 'Clip 1'))[0];
+  const body2 = clipA2.parentNode;
+  body2._rect = { left: 0, top: 0, width: 300, height: 48 };
+  const rightHandleA2 = findAll(clipA2, (n) => n.classList?.contains?.('right'))[0];
+  rightHandleA2.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 2, clientX: 124, preventDefault() {}, stopPropagation() {} });
+  clipA2.dispatchEvent({ type: 'pointermove', pointerId: 2, clientX: 110 });
+  clipA2.dispatchEvent({ type: 'pointerup', pointerId: 2, clientX: 110 });
+  assert.equal(editor.state.boxes[0].trim_out, 110);
+  assert.equal(editor.state.boxes[0].frames, 124);
+
+  // Shift+Drag on trimmed clip A body slips window by -10 -> [10, 100), start stays 20!
+  const clipA3 = findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')
+    .flatMap((r) => findAll(r, (n) => n.getAttribute?.('aria-label') === 'Clip 1'))[0];
+  clipA3.parentNode._rect = { left: 0, top: 0, width: 300, height: 48 };
+  clipA3.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 3, clientX: 60, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  clipA3.dispatchEvent({ type: 'pointermove', pointerId: 3, clientX: 50, shiftKey: true });
+  clipA3.dispatchEvent({ type: 'pointerup', pointerId: 3, clientX: 50, shiftKey: true });
+  assert.equal(editor.state.boxes[0].trim_in, 10);
+  assert.equal(editor.state.boxes[0].trim_out, 100);
+  assert.equal(editor.state.boxes[0].start, 20, 'Slip keeps box.start constant');
+
+  // Re-abut A and B ([10, 114) at start 20 -> ends at 124 where B starts) and Slide seam via Shift+Drag on seam
+  editor.state.boxes[0].trim_out = 114; // start 20 + visible 104 = 124
+  editor.state.boxes[1].trim_in = 10;
+  editor.state.boxes[1].start = 124;
+  editor.renderTrack();
+  const v1Row = findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')[0];
+  const v1Body = findAll(v1Row, (n) => n.classList?.contains?.('h3ct-track-body'))[0];
+  v1Body._rect = { left: 0, top: 0, width: 300, height: 48 };
+  const seamHandle = findAll(v1Body, (n) => n.classList?.contains?.('h3ct-seam-handle'))[0];
+  assert.ok(seamHandle, 'shared seam between adjacent rendered clips must render seam handle');
+  seamHandle.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 4, clientX: 124, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  seamHandle.dispatchEvent({ type: 'pointermove', pointerId: 4, clientX: 130, shiftKey: true });
+  seamHandle.dispatchEvent({ type: 'pointerup', pointerId: 4, clientX: 130, shiftKey: true });
+  assert.equal(editor.state.boxes[0].trim_out, 120);
+  assert.equal(editor.state.boxes[1].trim_in, 16);
+  assert.equal(editor.state.boxes[1].start, 130);
+  assert.equal(editor.state.boxes[1].cut, false, 'Slide must not flip cut');
+
+  // Unrendered clip C still resizes box.frames on right-handle drag
+  const clipC = findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')
+    .flatMap((r) => findAll(r, (n) => n.getAttribute?.('aria-label') === 'Clip 3'))[0];
+  clipC.parentNode._rect = { left: 0, top: 0, width: 300, height: 48 };
+  assert.equal(findAll(clipC, (n) => n.classList?.contains?.('left')).length, 0, 'unrendered clip has no left trim handle');
+  const handleC = findAll(clipC, (n) => n.classList?.contains?.('h3ct-handle'))[0];
+  handleC.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 5, clientX: 248, preventDefault() {}, stopPropagation() {} });
+  clipC.dispatchEvent({ type: 'pointermove', pointerId: 5, clientX: 265, shiftKey: true });
+  clipC.dispatchEvent({ type: 'pointerup', pointerId: 5, clientX: 265, shiftKey: true });
+  assert.equal(editor.state.boxes[2].frames, 73, 'unrendered clip right-drag still resizes box.frames on grid');
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Ruler Markers (M, click seek, drag, snap target), Multi-Select + Grouped Move + Ripple vs Lift (Shift+Delete) Delete, and Soft seam_warnings CTAs', async () => {
+  const tracks = await import('../../web/h3c_tracks.mjs');
+  const { snapPlacement } = await import('../../web/h3c_track_editor.mjs');
+  const doc = {
+    version: 1,
+    requires: [tracks.FEATURE],
+    tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+    boxes: [
+      { id: 'a', track: 'v1', start: 0, frames: 56, cut: true, prompt: 'A.', seed: 1 },
+      { id: 'b', track: 'v1', start: 56, frames: 51, cut: false, prompt: 'B.', seed: 2 },
+      { id: 'c', track: 'v1', start: 107, frames: 56, cut: true, prompt: 'C.', seed: 3 },
+      { id: 'd', track: 'v1', start: 163, frames: 56, cut: true, prompt: 'D.', seed: 4 },
+    ],
+  };
+  const { studio, editor, queued } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      seam_warnings: [{
+        box: 'b',
+        index: 2,
+        kind: 'tail_changed',
+        previous: 'a',
+        previous_index: 1,
+        reversible: true,
+        actions: ['keep_as_cut', 'insert_bridge', 'rerender_from_here'],
+        message: "Box 1's closing footage changed since box 2 continued it.",
+      }],
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' }, frames: 56, fps: 24 } },
+        {
+          id: 'b',
+          status: 'done',
+          video: { file: { filename: 'b.mp4', v: 'T2' }, frames: 51, fps: 24 },
+          seam_warnings: [{
+            kind: 'tail_changed',
+            previous: 'a',
+            previous_index: 1,
+            reversible: true,
+            actions: ['keep_as_cut', 'insert_bridge', 'rerender_from_here'],
+            message: "Box 1's closing footage changed since box 2 continued it.",
+          }],
+        },
+        { id: 'c', status: 'done', video: { file: { filename: 'c.mp4', v: 'T3' }, frames: 56, fps: 24 } },
+        { id: 'd', status: 'done', video: { file: { filename: 'd.mp4', v: 'T4' }, frames: 56, fps: 24 } },
+      ],
+    },
+  });
+  document.activeElement = studio.root;
+
+  // 1) Ruler Markers: M adds marker, renders on ruler, click seeks, marker is snap target
+  editor.setPlayhead(72);
+  studio.key(makeKeyEvent('m', studio.root));
+  assert.equal(editor.state.markers.length, 1);
+  assert.equal(editor.state.markers[0].frame, 72);
+  const markerNodes = findAll(editor.rulerEl, (n) => n.classList?.contains?.('h3ct-marker'));
+  assert.equal(markerNodes.length, 1);
+  const seeks = [];
+  studio.root.addEventListener('h3c-seek', (e) => seeks.push(e.detail.frame));
+  markerNodes[0].click();
+  assert.equal(seeks.at(-1), 72, 'clicking marker seeks to exact marker frame');
+  const snapped = snapPlacement(editor.state, { id: 'c', track: 'v1', start: 70, end: 126, tolerance: 4 });
+  assert.equal(snapped.start, 72, 'snapPlacement snaps to ruler markers');
+
+  // 2) Reversible soft seam_warnings banner with 3 one-click CTAs
+  assert.ok(editor.seamBannerEl && !editor.seamBannerEl.hidden, 'soft seam_warnings banner must be visible');
+  const bannerButtons = findAll(editor.seamBannerEl, (n) => n.tagName === 'BUTTON');
+  const keepCutBtn = bannerButtons.find((b) => /Keep as Cut/i.test(b.textContent));
+  const insertBridgeBtn = bannerButtons.find((b) => /Insert Bridge/i.test(b.textContent));
+  const rerenderBtn = bannerButtons.find((b) => /Re-render from clip 2/i.test(b.textContent));
+  assert.ok(keepCutBtn, 'banner must have Keep as Cut CTA');
+  assert.ok(insertBridgeBtn, 'banner must have Insert Bridge CTA');
+  assert.ok(rerenderBtn, 'banner must have Re-render from clip 2 CTA');
+
+  // Test Keep as Cut CTA
+  keepCutBtn.click();
+  assert.equal(editor.state.boxes[1].cut, true);
+  // Restore cut: false and test Insert Bridge CTA (zero GPU queue)
+  editor.state.boxes[1].cut = false;
+  editor.commit();
+  editor.setStatus(editor.lastGoodStatus);
+  const insertBtn2 = findAll(editor.seamBannerEl, (n) => n.tagName === 'BUTTON' && /Insert Bridge/i.test(n.textContent))[0];
+  insertBtn2.click();
+  assert.equal(editor.state.boxes[1].cut, true);
+  assert.ok(editor.state.bridges?.some((br) => br.before === 'b'));
+  assert.equal(queued.length, 0, 'Insert Bridge CTA must not auto-queue GPU');
+  // Restore and test Re-render from clip 2 CTA
+  editor.state.bridges = [];
+  editor.state.boxes[1].cut = false;
+  editor.commit();
+  editor.setStatus(editor.lastGoodStatus);
+  const rerenderBtn2 = findAll(editor.seamBannerEl, (n) => n.tagName === 'BUTTON' && /Re-render from clip 2/i.test(n.textContent))[0];
+  rerenderBtn2.click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(queued.length, 1, 'Re-render from clip 2 CTA queues clip 2');
+  assert.equal(queued[0][1], 2);
+
+  // 3) Multi-select: Ctrl+Click & Shift+Click, grouped Move, Lift Delete (Shift+Delete) vs Ripple Delete (Delete)
+  editor.select(0);
+  assert.deepEqual([...editor.selectedIds], ['a']);
+  editor.selectClip(2, { ctrlKey: true });
+  assert.deepEqual(new Set(editor.selectedIds), new Set(['a', 'c']));
+  editor.selectClip(0);
+  editor.selectClip(2, { shiftKey: true });
+  assert.deepEqual(new Set(editor.selectedIds), new Set(['a', 'b', 'c']));
+
+  // Lift Delete (Shift+Delete) on clip b leaves gap [56, 107) — clip c stays at start=107
+  editor.select(1);
+  studio.key(makeKeyEvent('Delete', studio.root, { shiftKey: true }));
+  assert.deepEqual(editor.state.boxes.map((x) => x.id), ['a', 'c', 'd']);
+  assert.equal(editor.state.boxes[1].start, 107, 'Shift+Delete Lift Delete must leave gap without shifting trailing clips');
+
+  // Ripple Delete (Delete) on clip c shifts clip d left by c's visible frames (56) -> 163 - 56 = 107
+  editor.select(1); // 'c'
+  studio.key(makeKeyEvent('Delete', studio.root));
+  assert.deepEqual(editor.state.boxes.map((x) => x.id), ['a', 'd']);
+  assert.equal(editor.state.boxes[1].start, 107, 'Plain Delete Ripple Delete must shift trailing clips left to close gap');
+
+  // Grouped multi-select move in tracks mode: select both 'a' (0) and 'd' (107), shift both by +10 -> 10 and 117
+  editor.select(0);
+  editor.selectClip(1, { ctrlKey: true });
+  assert.deepEqual(new Set(editor.selectedIds), new Set(['a', 'd']));
+  editor.trackEditor.moveGroup(10);
+  assert.equal(editor.state.boxes[0].start, 10);
+  assert.equal(editor.state.boxes[1].start, 117);
+
+  // Marquee drag on empty video track body selects intersected clips
+  editor.trackEditor.expanded = true;
+  editor.span = 300;
+  editor.renderTrack();
+  const v1Body2 = findAll(
+    findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')[0],
+    (n) => n.classList?.contains?.('h3ct-track-body'),
+  )[0];
+  v1Body2._rect = { left: 0, top: 0, width: 300, height: 48 };
+  editor.select(0);
+  assert.deepEqual([...editor.selectedIds], ['a']);
+  v1Body2.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 21, clientX: 5, target: v1Body2, preventDefault() {}, stopPropagation() {} });
+  v1Body2.dispatchEvent({ type: 'pointermove', pointerId: 21, clientX: 150 });
+  v1Body2.dispatchEvent({ type: 'pointerup', pointerId: 21, clientX: 150 });
+  assert.deepEqual(new Set(editor.selectedIds), new Set(['a', 'd']), 'marquee drag on empty lane selects intersected clips');
+
+  // Marker drag updates marker.frame and M renames / deletes cleanly
+  editor.rulerEl._rect = { left: 0, top: 0, width: 300, height: 16 };
+  const pin = findAll(editor.rulerEl, (n) => n.classList?.contains?.('h3ct-marker'))[0];
+  pin.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 22, clientX: 72, preventDefault() {}, stopPropagation() {} });
+  pin.dispatchEvent({ type: 'pointermove', pointerId: 22, clientX: 110 });
+  pin.dispatchEvent({ type: 'pointerup', pointerId: 22, clientX: 110 });
+  assert.equal(editor.state.markers[0].frame, 110, 'dragging marker updates marker.frame');
+  editor.addOrEditMarkerAt(110, { label: 'Beat 2' });
+  assert.equal(editor.state.markers[0].label, 'Beat 2');
+  editor.addOrEditMarkerAt(110, { label: '' });
+  assert.equal(editor.state.markers, undefined, 'empty rename removes marker');
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('S Razor Split, Branch, Freeze, Delete active patch, legacy trim/slip/slide, and Continue cross-cut non-mutation', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 124, cut: true, prompt: 'Scene A.', seed: 1 },
+      { id: 'b', frames: 68, cut: false, prompt: 'Continue B.', seed: 2 },
+    ],
+  };
+  const { studio, editor, queued } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'TAKE_A' }, frames: 124, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: 'TAKE_B' }, frames: 68, fps: 24 } },
+      ],
+    },
+  });
+  document.activeElement = studio.root;
+
+  // Cross-cut across a Continue seam must NEVER silently mutate clip 2 to cut: true (B2)
+  editor.setRange(100, 140);
+  const seamRoute = editor.editChunkFromRange();
+  assert.equal(seamRoute.routed, 'bridge');
+  assert.equal(editor.state.boxes[1].cut, false, 'B2: cross-cut Edit Chunk must NOT silently flip Continue clip to Cut');
+  assert.equal(queued.length, 0);
+  editor.clearRange();
+
+  // Delete key while inspecting a patch deletes ONLY the patch (not the clip)
+  editor.setRange(39, 85);
+  editor.editChunkFromRange();
+  assert.equal(studio.inspectorTarget.kind, 'patch');
+  assert.equal(editor.state.boxes[0].patches.length, 1);
+  studio.key(makeKeyEvent('Delete', studio.root));
+  assert.equal(editor.state.boxes[0].patches, undefined, 'Delete on patch inspector removes patch');
+  assert.equal(editor.state.boxes.length, 2, 'Delete on patch inspector preserves clips');
+  assert.equal(studio.inspectorTarget.kind, 'clip');
+  editor.clearRange();
+
+  // S key performs non-destructive Razor Split at playhead frame 50 -> right half pins source_take = TAKE_A
+  editor.setPlayhead(50);
+  studio.key(makeKeyEvent('s', studio.root));
+  assert.equal(editor.state.boxes.length, 3);
+  assert.equal(editor.state.boxes[0].trim_out, 50);
+  assert.equal(editor.state.boxes[1].trim_in, 50);
+  assert.equal(editor.state.boxes[1].source_take, 'TAKE_A');
+  assert.equal(editor.state.boxes[2].cut, false, 'B2: split must preserve downstream Continue');
+
+  // Freeze button inserts 24f CPU freeze hold clip
+  editor.setPlayhead(70);
+  studio.transport.freezeButton.click();
+  const freezeClip = editor.state.boxes.find((b) => b.freeze);
+  assert.ok(freezeClip, 'Freeze inserts a CPU freeze-frame hold clip');
+  assert.equal(freezeClip.freeze.source_take, 'TAKE_A');
+  assert.equal(freezeClip.freeze.frames, 24);
+
+  // Branch button trims to zero-VAE carry end and inserts a cut:false continuing clip
+  const beforeCount = editor.state.boxes.length;
+  editor.setPlayhead(30);
+  studio.transport.branchButton.click();
+  assert.equal(editor.state.boxes.length, beforeCount + 1);
+  assert.equal(editor.state.boxes[0].trim_out, 22, 'Branch snaps 30 down to 17*1+5 = 22');
+  assert.equal(editor.state.boxes[1].cut, false, 'Branch inserts continuing clip');
+
+  // Legacy trackEl rendered trim handles & sequential grouped move
+  editor.trackEl._rect = { left: 0, top: 0, width: 400, height: 54 };
+  editor.span = 400;
+  editor.renderTrack();
+  const leftHandles = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-handle') && n.classList?.contains?.('left'));
+  assert.ok(leftHandles.length >= 1, 'legacy trackEl renders left trim handles on rendered clips');
+
+  // Sequential multi-select grouped move
+  const idsBefore = editor.state.boxes.map((b) => b.id);
+  editor.select(0);
+  editor.selectClip(1, { ctrlKey: true });
+  editor.move(1);
+  assert.equal(editor.state.boxes[1].id, idsBefore[0]);
+  assert.equal(editor.state.boxes[2].id, idsBefore[1]);
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Fix Round 1 (#1, #2, #6, #8): seam handle non-Shift trims instead of marquee, live Shift+Slip after trim, pointercancel reverts, and beat snapping obeys audioLanes.snapping', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 73, cut: true, prompt: 'Clip A.', seed: 1 },
+      { id: 'b', frames: 73, cut: true, prompt: 'Clip B.', seed: 2 },
+    ],
+  };
+  const { studio, editor, host } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Ready',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' } } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: 'T2' } } },
+      ],
+    },
+  });
+  const saves = [];
+  const origWrite = host.write.bind(host);
+  host.write = (v) => { saves.push(v); origWrite(v); };
+
+  // Width matches defaultSpan() -> 1px = 1 frame
+  const legacySpan = editor.defaultSpan();
+  editor.trackEl._rect = { left: 0, top: 0, width: legacySpan, height: 54 };
+  editor.renderTrack();
+
+  // #1 Critical: non-Shift drag on .h3ct-seam-handle triggers trim (NOT marquee!)
+  const seam = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-seam-handle'))[0];
+  assert.ok(seam, 'legacy seam handle renders between adjacent rendered clips');
+  seam._rect = { left: 68, top: 4, width: 10, height: 46 }; // center = 73
+  // Left side of seam (clientX=70 < 73) trims left clip's trim_out
+  seam.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 30, clientX: 70, shiftKey: false, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 30, clientX: 60, shiftKey: false });
+  editor.trackEl.dispatchEvent({ type: 'pointerup', pointerId: 30, clientX: 60, shiftKey: false });
+  assert.equal(editor.state.boxes[0].trim_out, 63, '#1: non-Shift left-side drag on seam handle trims left clip trim_out');
+  assert.equal(editor.state.boxes[0].frames, 73, '#1: box.frames remains untouched');
+  assert.equal(findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-marquee')).length, 0, '#1: no marquee started');
+
+  // Right side of seam (clientX=65 >= 63 after trim) trims right clip's trim_in
+  const seam2 = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-seam-handle'))[0];
+  seam2._rect = { left: 58, top: 4, width: 10, height: 46 }; // center = 63
+  seam2.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 31, clientX: 65, shiftKey: false, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 31, clientX: 75, shiftKey: false });
+  editor.trackEl.dispatchEvent({ type: 'pointerup', pointerId: 31, clientX: 75, shiftKey: false });
+  assert.equal(editor.state.boxes[1].trim_in, 10, '#1: non-Shift right-side drag on seam handle trims right clip trim_in');
+
+  // #2 Important: Clip 0 started untrimmed, was trimmed in-place keeping the DOM node under replaceChanged.
+  // Shift+Drag Slip on Clip 0 body MUST now work (not closed over stale false||false)!
+  const clipAEl = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-box'))[0];
+  const prevTrimOut = editor.state.boxes[0].trim_out; // 63 (trim_in=0, visible=63)
+  clipAEl.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 32, clientX: 30, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 32, clientX: 35, shiftKey: true });
+  editor.trackEl.dispatchEvent({ type: 'pointerup', pointerId: 32, clientX: 35, shiftKey: true });
+  assert.equal(editor.state.boxes[0].trim_in, 5, '#2: live Shift+Drag slip works after clip transitions untrimmed -> trimmed');
+  assert.equal(editor.state.boxes[0].trim_out, prevTrimOut + 5, '#2: visible duration preserved on slip');
+
+  // #6 Important: pointercancel in legacy trimStart, slipStart, slideStart, marqueeStart reverts without committing
+  const savesBeforeCancel = saves.length;
+  const trimInSnap = editor.state.boxes[0].trim_in;
+  const trimOutSnap = editor.state.boxes[0].trim_out;
+  const clipBInSnap = editor.state.boxes[1].trim_in;
+  const leftHandleA = findAll(clipAEl, (n) => n.classList?.contains?.('h3ct-handle') && n.classList?.contains?.('left'))[0];
+  leftHandleA.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 33, clientX: 10, shiftKey: false, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 33, clientX: 22, shiftKey: false });
+  editor.trackEl.dispatchEvent({ type: 'pointercancel', pointerId: 33, clientX: 22, shiftKey: false });
+  assert.equal(editor.state.boxes[0].trim_in, trimInSnap, '#6: pointercancel on trimStart reverts trim_in');
+  assert.equal(saves.length, savesBeforeCancel, '#6: pointercancel on trimStart must not commit');
+
+  clipAEl.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 34, clientX: 30, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 34, clientX: 34, shiftKey: true });
+  editor.trackEl.dispatchEvent({ type: 'pointercancel', pointerId: 34, clientX: 34, shiftKey: true });
+  assert.equal(editor.state.boxes[0].trim_in, trimInSnap, '#6: pointercancel on slipStart reverts trim_in');
+  assert.equal(editor.state.boxes[0].trim_out, trimOutSnap, '#6: pointercancel on slipStart reverts trim_out');
+  assert.equal(saves.length, savesBeforeCancel, '#6: pointercancel on slipStart must not commit');
+
+  const seamCancel = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-seam-handle'))[0];
+  seamCancel.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 35, clientX: 63, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 35, clientX: 60, shiftKey: true });
+  editor.trackEl.dispatchEvent({ type: 'pointercancel', pointerId: 35, clientX: 60, shiftKey: true });
+  assert.equal(editor.state.boxes[0].trim_out, trimOutSnap, '#6: pointercancel on slideStart reverts left.trim_out');
+  assert.equal(editor.state.boxes[1].trim_in, clipBInSnap, '#6: pointercancel on slideStart reverts right.trim_in');
+  assert.equal(saves.length, savesBeforeCancel, '#6: pointercancel on slideStart must not commit');
+
+  editor.select(0);
+  editor.trackEl.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 36, clientX: 1, target: editor.trackEl, preventDefault() {}, stopPropagation() {} });
+  editor.trackEl.dispatchEvent({ type: 'pointermove', pointerId: 36, clientX: 120 });
+  editor.trackEl.dispatchEvent({ type: 'pointercancel', pointerId: 36, clientX: 120 });
+  assert.deepEqual([...editor.selectedIds], ['a'], '#6: pointercancel on marqueeStart does not alter selection');
+
+  // #8 Important: nearestSnapPoint obeys audioLanes.snapping for beats while keeping markers active
+  editor.audioLanes.beatFrames = () => [48];
+  editor.state.markers = [{ id: 'm1', frame: 80, label: 'M1', color: '#f0c674' }];
+  editor.audioLanes.snapInput.checked = false;
+  assert.equal(editor.audioLanes.snapping, false);
+  assert.equal(editor.nearestSnapPoint(46, 5), null, '#8: beats ignored when audioLanes.snapping is false');
+  assert.equal(editor.nearestSnapPoint(78, 5), 80, '#8: markers still snap when audioLanes.snapping is false');
+  editor.audioLanes.snapInput.checked = true;
+  assert.equal(editor.audioLanes.snapping, true);
+  assert.equal(editor.nearestSnapPoint(46, 5), 48, '#8: beats snap when audioLanes.snapping is true');
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Fix Round 1 (#1 tracks, #3, #4, #5): TrackEditor slideDrag preserves left clip left, zero-move pointerup keeps DOM attached for Shift/Ctrl+Click, and Space toggles playback on focused clip', async () => {
+  const doc = {
+    version: 1,
+    tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+    boxes: [
+      { id: 'a', track: 'v1', start: 0, frames: 73, trim_out: 60, cut: true, prompt: 'A.', seed: 1 },
+      { id: 'b', track: 'v1', start: 60, frames: 73, trim_in: 10, cut: true, prompt: 'B.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Ready',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' } } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: 'T2' } } },
+      ],
+    },
+  });
+  const stageVideo = studio.activeVideo();
+  assert.ok(stageVideo, 'stage video is mounted');
+
+  editor.trackEditor.expanded = true;
+  editor.span = 123;
+  editor.renderTrack();
+
+  const v1Row = findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')[0];
+  const v1Body = findAll(v1Row, (n) => n.classList?.contains?.('h3ct-track-body'))[0];
+  v1Body._rect = { left: 0, top: 0, width: 123, height: 48 };
+
+  const clipA = findAll(v1Body, (n) => n.dataset?.boxId === 'a')[0];
+  const clipB = findAll(v1Body, (n) => n.dataset?.boxId === 'b')[0];
+  assert.ok(clipA && clipB);
+
+  // #4 Important: zero-movement pointerdown + pointerup keeps v1Row & clipB attached so Shift+Click fires cleanly
+  clipB.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 40, clientX: 80, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  clipB.dispatchEvent({ type: 'pointerup', pointerId: 40, clientX: 80, shiftKey: true });
+  assert.ok(v1Row.parentNode === editor.trackEditor.rows, '#4: zero-move pointerup must NOT detach/re-render track rows before click');
+  assert.equal(clipB.isConnected, true, '#4: clipB stays connected in DOM for browser click dispatch');
+  clipB.dispatchEvent({ type: 'click', button: 0, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(new Set(editor.selectedIds), new Set(['a', 'b']), '#4: Shift+Click works on expanded track lanes');
+
+  // #5 Important: focused clip keydown must NOT swallow Space (bubbles to Studio.key -> play/pause), while Enter still selects
+  editor.renderTrack();
+  const v1BodyAfter = findAll(
+    findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')[0],
+    (n) => n.classList?.contains?.('h3ct-track-body'),
+  )[0];
+  const clipBAfter = findAll(v1BodyAfter, (n) => n.dataset?.boxId === 'b')[0];
+  document.activeElement = clipBAfter;
+  const activeVideo1 = studio.activeVideo();
+  activeVideo1.paused = true;
+  let reachedParent = false;
+  const onParentKey = () => { reachedParent = true; };
+  v1BodyAfter.addEventListener('keydown', onParentKey);
+  clipBAfter.dispatchEvent(makeKeyEvent(' ', clipBAfter));
+  v1BodyAfter.removeEventListener('keydown', onParentKey);
+  assert.equal(reachedParent, true, '#5: Space bubbles past focused TrackEditor clip without stopPropagation');
+  assert.equal(activeVideo1.paused, false, '#5: Space bubbles from focused clip to Studio.key and starts playback');
+
+  // Verify Enter on focused clip still selects it
+  editor.select(0);
+  const clipBForEnter = findAll(
+    findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')[0],
+    (n) => n.dataset?.boxId === 'b',
+  )[0];
+  clipBForEnter.dispatchEvent(makeKeyEvent('Enter', clipBForEnter));
+  assert.equal(editor.selected, 1, '#5: Enter still activates focused clip selection');
+
+  // Also verify legacy .h3ct-box does not swallow Space
+  const activeVideo2 = studio.activeVideo();
+  activeVideo2.paused = true;
+  const legacyBox = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3ct-box'))[0];
+  if (legacyBox) {
+    document.activeElement = legacyBox;
+    let reachedLegacyParent = false;
+    const onLegacyKey = () => { reachedLegacyParent = true; };
+    editor.trackEl.addEventListener('keydown', onLegacyKey);
+    legacyBox.dispatchEvent(makeKeyEvent(' ', legacyBox));
+    editor.trackEl.removeEventListener('keydown', onLegacyKey);
+    assert.equal(reachedLegacyParent, true, '#5: legacy .h3ct-box keydown must not stopPropagation on Space');
+    assert.equal(activeVideo2.paused, false, '#5: Space bubbles from focused legacy clip to Studio.key');
+  }
+
+  // #3 Important: Shift+Drag on left clip's right handle updates left width & right left/width without teleporting left clip left!
+  v1BodyAfter._rect = { left: 0, top: 0, width: 123, height: 48 };
+  const clipA2 = findAll(v1BodyAfter, (n) => n.dataset?.boxId === 'a')[0];
+  const clipB2 = findAll(v1BodyAfter, (n) => n.dataset?.boxId === 'b')[0];
+  const rightHandleA = findAll(clipA2, (n) => n.dataset?.trimEdge === 'right')[0];
+  const initialLeftA = clipA2.style.left;
+  rightHandleA.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 41, clientX: 60, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  clipA2.dispatchEvent({ type: 'pointermove', pointerId: 41, clientX: 65, shiftKey: true });
+  assert.equal(clipA2.style.left, initialLeftA, '#3: left clip style.left must NOT jump to right clip start during slideDrag');
+  assert.notEqual(clipB2.style.left, '0%', '#3: right clip style.left moves with seam');
+  clipA2.dispatchEvent({ type: 'pointerup', pointerId: 41, clientX: 65, shiftKey: true });
+  assert.equal(editor.state.boxes[0].trim_out, 65, '#3: slideDrag committed left trim_out');
+  assert.equal(editor.state.boxes[1].trim_in, 15, '#3: slideDrag committed right trim_in');
+  assert.equal(editor.state.boxes[1].start, 65, '#3: slideDrag committed right start');
+
+  // #1 Critical (tracks mode): non-Shift drag on tracks .h3ct-seam-handle delegates cleanly to trimDrag
+  const v1Body3 = findAll(
+    findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v1')[0],
+    (n) => n.classList?.contains?.('h3ct-track-body'),
+  )[0];
+  v1Body3._rect = { left: 0, top: 0, width: 123, height: 48 };
+  const seamTracks = findAll(v1Body3, (n) => n.classList?.contains?.('h3ct-seam-handle'))[0];
+  assert.ok(seamTracks);
+  seamTracks._rect = { left: 60, top: 4, width: 10, height: 40 }; // center = 65
+  const clipA3 = findAll(v1Body3, (n) => n.dataset?.boxId === 'a')[0];
+  seamTracks.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 42, clientX: 62, shiftKey: false, preventDefault() {}, stopPropagation() {} });
+  clipA3.dispatchEvent({ type: 'pointermove', pointerId: 42, clientX: 45, shiftKey: false });
+  clipA3.dispatchEvent({ type: 'pointerup', pointerId: 42, clientX: 45, shiftKey: false });
+  assert.equal(editor.state.boxes[0].trim_out, 48, '#1 tracks: non-Shift left-side drag on seam handle trims left clip trim_out');
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Fix Round 1 (#7 & Minors): playActiveRangeLoop selects range clip, range clear/edit stops/updates loop, Option+X, pause resets shuttle, single marker seek, locked-audio bridge mode, and transport CSS', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 73, cut: true, prompt: 'A.', seed: 1 },
+      { id: 'b', frames: 73, cut: true, prompt: 'B.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Ready',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' } } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: 'T2' } } },
+      ],
+    },
+  });
+  let stageVideo = studio.activeVideo();
+  assert.ok(stageVideo);
+
+  // #7: playActiveRangeLoop selects cls.boxIndex when preferTake is true and editor.selected !== cls.boxIndex
+  editor.select(0);
+  studio.view = 'take';
+  editor.fullLink.hidden = true;
+  editor.setRange(80, 110); // strictly inside clip 1 ('b', [73, 146))
+  studio.toggleLoop(true);
+  assert.equal(editor.selected, 1, '#7: playActiveRangeLoop must select range clip before playing take');
+  assert.ok(studio._clearRegionPlayback, '#7: active loop playback registered');
+
+  // #7: modifying [In, Out] while loop active updates active region playback; clearing (Alt+X / Option+X) stops it
+  const prevCleanup = studio._clearRegionPlayback;
+  editor.setRangeOut(120);
+  assert.notEqual(studio._clearRegionPlayback, prevCleanup, '#7: modifying range while loop is active re-syncs region loop');
+
+  // Minor: macOS Option+X (key='≈', code='KeyX', altKey=true) clears range AND stops active loop!
+  document.activeElement = studio.root;
+  studio.key(makeKeyEvent('≈', studio.root, { altKey: true, code: 'KeyX' }));
+  assert.equal(editor.activeRange(), null, 'Minor: macOS Option+X clears [In, Out] range');
+  assert.equal(studio._clearRegionPlayback, null, '#7: clearing range stops active loop playback');
+
+  // Minor: native <video> pause/ended resets positive shuttleSpeed to 0, and shuttle without video is a no-op
+  stageVideo = studio.activeVideo();
+  assert.ok(stageVideo);
+  studio.shuttle(1);
+  studio.shuttle(1);
+  assert.equal(studio.shuttleSpeed, 2);
+  stageVideo.paused = true;
+  stageVideo.dispatchEvent({ type: 'pause' });
+  assert.equal(studio.shuttleSpeed, 0, 'Minor: native video pause resets positive shuttleSpeed to 0');
+  studio.shuttle(1);
+  stageVideo.dispatchEvent({ type: 'ended' });
+  assert.equal(studio.shuttleSpeed, 0, 'Minor: native video ended resets shuttleSpeed to 0');
+
+  const origScreenChildren = [...studio.screen.children];
+  studio.screen.replaceChildren();
+  studio.shuttle(1);
+  assert.equal(studio.shuttleSpeed, 0, 'Minor: shuttle(1) without a video does not leave shuttleSpeed non-zero');
+  studio.screen.append(...origScreenChildren);
+
+  // Minor: non-drag marker pointerdown+pointerup+click emits h3c-seek ONCE; Alt+click deletes with ZERO h3c-seek
+  editor.addOrEditMarkerAt(50, { label: 'Cue' });
+  const pin = findAll(editor.rulerEl, (n) => n.classList?.contains?.('h3ct-marker'))[0];
+  const seeks = [];
+  studio.root.addEventListener('h3c-seek', (e) => seeks.push(e.detail.frame));
+  pin.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 50, clientX: 50, altKey: false, preventDefault() {}, stopPropagation() {} });
+  pin.dispatchEvent({ type: 'pointerup', pointerId: 50, clientX: 50, altKey: false });
+  pin.dispatchEvent({ type: 'click', button: 0, altKey: false, preventDefault() {}, stopPropagation() {} });
+  assert.equal(seeks.length, 1, 'Minor: non-drag marker click emits h3c-seek exactly once');
+  assert.equal(seeks[0], 50);
+
+  seeks.length = 0;
+  pin.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 51, clientX: 50, altKey: true, preventDefault() {}, stopPropagation() {} });
+  pin.dispatchEvent({ type: 'pointerup', pointerId: 51, clientX: 50, altKey: true });
+  pin.dispatchEvent({ type: 'click', button: 0, altKey: true, preventDefault() {}, stopPropagation() {} });
+  assert.equal(seeks.length, 0, 'Minor: Alt+click marker delete must emit zero h3c-seek');
+  assert.equal(editor.state.markers, undefined, 'Minor: Alt+click deletes marker');
+
+  // Minor: insertBridgeAtSeam respects locked audio clips (uses 'replace' instead of hardcoded 'insert')
+  editor.state.audio_clips = [{ slot: 'audio1', file: 'voice.wav', enabled: true, locked: true, start: 0, source_start: 0, duration: 10 }];
+  editor.state.boxes[1].cut = false;
+  editor.insertBridgeAtSeam(1);
+  const br = editor.state.bridges?.find((x) => x.before === 'b');
+  assert.ok(br, 'insertBridgeAtSeam creates bridge');
+  assert.equal(br.mode, 'replace', 'Minor: locked audio clip defaults bridge to replace mode');
+
+  // Minor: transport stylesheet defines explicit [aria-pressed="true"] visual highlight
+  const transportStyle = document.getElementById('h3c-transport-style');
+  assert.match(transportStyle?.textContent ?? '', /\[aria-pressed="?true"?\]/, 'Minor: StageTransport CSS includes aria-pressed highlight');
+
+  // Final Review M5: syncRangeLoopPlayback() must NOT cancel or hijack non-loop Play join playback
+  editor.setRange(10, 80);
+  editor.loopRange = true;
+  studio.playRegion({ start: 1.0, end: 3.0, view: 'take', loop: false });
+  assert.equal(studio._activeRangeLoopKey, null, 'M5: non-loop Play join must leave _activeRangeLoopKey null');
+  const joinCleanup = studio._clearRegionPlayback;
+  assert.ok(joinCleanup, 'M5: Play join installs a region playback cleanup');
+  editor.setRangeOut(100); // triggers syncRangeLoopPlayback()
+  assert.equal(studio._clearRegionPlayback, joinCleanup, 'M5: adjusting range during Play join must NOT cancel or hijack Play join');
+  assert.equal(studio._activeRangeLoopKey, null, 'M5: Play join must not be converted into a range loop');
+  joinCleanup();
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Final Review I6: TimelineHost.editStory wires standalone Generate Text expansion and TimelineEditor.editStory handles progress, success, empty, and error states', async () => {
+  setupDom();
+  const timelineJsSrc = readFileSync(new URL('../../web/h3c_timeline.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(
+    timelineJsSrc,
+    /Use Studio Story \(Outline \/ Expand \/ Update downstream\) to edit beats and clip prompts/,
+    'I6: Phase A editStory throwing stub must be replaced with real in-place revision handler',
+  );
+  assert.match(timelineJsSrc, /async editStory\(/, 'I6: TimelineHost must define editStory method');
+  assert.match(timelineJsSrc, /runStoryExpand\(/, 'I6: TimelineHost.editStory must delegate to runStoryExpand');
+
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'b1', frames: 90, cut: true, prompt: 'Original alley shot.' }],
+  };
+  const calls = [];
+  let impl;
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    hasTextGenerator: () => true,
+    story: () => null,
+    storyBusy: () => false,
+    editStory: async (edit, onProgress) => {
+      calls.push(edit);
+      return impl(edit, onProgress);
+    },
+  };
+
+  const editor = new TimelineEditor(host);
+  assert.equal(editor.feedbackEl.hidden, false);
+
+  // Empty feedback shows validation hint without calling host
+  editor.feedbackInput.value = '   ';
+  await editor.editStory({ kind: 'feedback', text: editor.feedbackInput.value, box: 'b1' });
+  assert.equal(calls.length, 0);
+  assert.match(editor.editMessage.textContent, /Type feedback/i);
+  assert.equal(editor.feedbackButton.disabled, false);
+
+  // Live revision with progress updates disables button mid-flight, clears input, and re-enables on done
+  let release;
+  let sawDisabledMidFlight = false;
+  impl = async (edit, onProgress) => {
+    sawDisabledMidFlight = editor.feedbackButton.disabled;
+    onProgress?.({ progress: 'Rewriting Clip 1…' });
+    await new Promise((r) => { release = r; });
+    return { note: 'Clip 1 updated with rain.' };
+  };
+  editor.feedbackInput.value = 'Add rain and neon reflection.';
+  const runPromise = editor.editStory({ kind: 'feedback', text: editor.feedbackInput.value, box: 'b1' });
+  await Promise.resolve();
+  assert.equal(sawDisabledMidFlight, true, 'feedbackButton must disable while revision is running');
+  assert.equal(editor.editMessage.textContent, 'Rewriting Clip 1…');
+  release();
+  await runPromise;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].box, 'b1');
+  assert.equal(calls[0].text, 'Add rain and neon reflection.');
+  assert.equal(editor.feedbackInput.value, '', 'Successful revision clears feedbackInput');
+  assert.equal(editor.editMessage.textContent, 'Clip 1 updated with rain.');
+  assert.equal(editor.feedbackButton.disabled, false, 'feedbackButton re-enables after completion');
+
+  // Error preserves feedbackInput and re-enables button
+  impl = async () => { throw new Error('Text generator offline.'); };
+  editor.feedbackInput.value = 'Keep my draft on error.';
+  await editor.editStory({ kind: 'feedback', text: editor.feedbackInput.value, box: 'b1' });
+  assert.equal(editor.feedbackInput.value, 'Keep my draft on error.');
+  assert.equal(editor.editMessage.textContent, 'Text generator offline.');
+  assert.equal(editor.feedbackButton.disabled, false);
+
+  editor.destroy();
+});
+
+test('Space play/pause is restricted to non-Focus Timeline views and passes through on Focus pages', async () => {
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 124, cut: true, prompt: 'Clip.', seed: 1 }],
+  };
+  const { studio } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      full_video: { file: { filename: 'full.mp4', subfolder: '', type: 'output' } },
+      full_video_clock: [[0, 124, 0, 1]],
+      boxes: [{ id: 'a', status: 'done' }],
+    },
+  });
+  const video = document.createElement('video');
+  video.dataset.view = 'full';
+  video.duration = 124 / 24;
+  video.currentTime = 1.0;
+  video.paused = true;
+  studio.screen.replaceChildren(video);
+  document.activeElement = studio.root;
+  assert.equal(studio.activeVideo(), video);
+
+  // On every Focus page (Story, Cast, Assets, Project settings), Space passes through without playing hidden video
+  for (const focus of ['story', 'cast', 'assets', 'settings']) {
+    video.paused = true;
+    studio.focusPage = focus;
+    const ev = makeKeyEvent(' ', studio.root);
+    studio.key(ev);
+    assert.equal(ev.defaultPrevented, false, `Space must pass through on Focus page '${focus}'`);
+    assert.equal(video.paused, true, `Hidden video must stay paused on Focus page '${focus}'`);
+  }
+
+  // Back on Timeline view (focusPage === null), Space still toggles playback
+  studio.focusPage = null;
+  const playEv = makeKeyEvent(' ', studio.root);
+  studio.key(playEv);
+  assert.equal(playEv.defaultPrevented, true, 'Space must be handled on Timeline view');
+  assert.equal(video.paused, false, 'Space starts playback on Timeline view');
+
+  const pauseEv = makeKeyEvent(' ', studio.root);
+  studio.key(pauseEv);
+  assert.equal(pauseEv.defaultPrevented, true);
+  assert.equal(video.paused, true, 'Space pauses playback on Timeline view');
+});

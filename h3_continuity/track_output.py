@@ -18,9 +18,22 @@ _LOCK = threading.RLock()
 _JOBS = {}
 
 
+def _trim_offset(parsed, entries, box_id):
+    """Base-clip trim_in offset for unstacked entries; 0 for stacks that already sliced `[trim_in : trim_out]`."""
+    entry = (entries or {}).get(box_id)
+    if entry is not None and 'stack' in entry:
+        return 0
+    ti_list = getattr(parsed, 'trim_in', None) or []
+    for idx, b in enumerate(parsed.boxes):
+        if b.id == box_id:
+            return int(ti_list[idx] or 0) if idx < len(ti_list) else 0
+    return 0
+
+
 def edit_list(parsed, manifest, available=None):
     data = tracks.document(parsed)
     placements = tracks.placements(data)
+    entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
     priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
     result = []
 
@@ -50,7 +63,7 @@ def edit_list(parsed, manifest, available=None):
             sources, sound = [], None
             if active:
                 top = active[-1]
-                sources = [dict(id=top['id'], first=frame-top['start'], weight=1)]
+                sources = [dict(id=top['id'], first=_trim_offset(parsed, entries, top['id'])+frame-top['start'], weight=1)]
                 sound = top['id']
                 for switch in parsed.overlap_switches:
                     a = next((p for p in active if p['id'] == switch['from']), None)
@@ -58,8 +71,8 @@ def edit_list(parsed, manifest, available=None):
                     if not a or not b or top['id'] not in (a['id'], b['id']):
                         continue
                     weight = rules.layers.weight(switch, dict(at=switch['at']), frame)
-                    sources = [dict(id=a['id'], first=frame-a['start'], weight=1-weight),
-                               dict(id=b['id'], first=frame-b['start'], weight=weight)]
+                    sources = [dict(id=a['id'], first=_trim_offset(parsed, entries, a['id'])+frame-a['start'], weight=1-weight),
+                               dict(id=b['id'], first=_trim_offset(parsed, entries, b['id'])+frame-b['start'], weight=weight)]
                     sources = [s for s in sources if s['weight'] > 0]
                     sound = switch['sound'] if switch['sound'] != 'screen' else (b['id'] if frame >= switch['at'] else a['id'])
                     break
@@ -76,7 +89,7 @@ def _entries(manifest):
 def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master'):
     stamps = []
     include_overlap = (quality != 'draft')
-    for entry in [*manifest['segments'], *manifest.get('layers', []), *manifest.get('bridges', [])]:
+    for entry in [*manifest['segments'], *manifest.get('layers', []), *manifest.get('patches', []), *manifest.get('bridges', [])]:
         video = entry.get('video') or {}
         files = [video.get('file')]
         if include_overlap:
@@ -100,6 +113,9 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master'):
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
     payload = dict(layout=tracks.document(parsed), layers=parsed.layers, switches=parsed.switches,
                    stamps=stamps, soundtrack=audio_tracks.soundtrack_sources(soundtrack), mode=mode, crf=crf)
+    if any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))):
+        payload['clip_edits'] = dict(trim_in=parsed.trim_in, trim_out=parsed.trim_out,
+                                     source_take=parsed.source_take, freeze=parsed.freeze, patches=parsed.patches)
     if quality != 'master':
         payload['quality'] = quality
     return rules._digest(payload)
@@ -109,7 +125,7 @@ def _missing(folder, parsed, row, entries):
     needs = [(s['id'], s['first']) for s in row['sources']]
     if row['sound'] and row['sound'] not in [n for n, _ in needs]:
         p = parsed.placements.get(row['sound'])
-        needs.append((row['sound'], row['start']-p['start'] if p else 0))
+        needs.append((row['sound'], _trim_offset(parsed, entries, row['sound'])+row['start']-p['start'] if p else 0))
     count = row['outputEnd']-row['outputStart']
     for identity, first in needs:
         entry = entries.get(identity)
@@ -151,7 +167,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
     """Write a CPU-composed movie, return its record and a user-facing note. Does not mutate the manifest."""
     key = fingerprint(folder, parsed, manifest, mode, crf, quality=quality)
     view = manifest
-    if parsed.layers:
+    if parsed.layers or any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))):
         view, waiting = stacks.substitute(folder, parsed, manifest, len(parsed.boxes), crf, partial=mode!='full')
         if waiting and mode == 'full': return None, ' '.join(waiting)
     entries = _entries(view)
@@ -210,7 +226,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
         entry = entries.get(row['sound'])
         wave = store.load_waveform(folder, entry) if entry and entry.get('audio_sample_rate') else None
         p = parsed.placements.get(row['sound'])
-        first = row['start']-p['start'] if p else 0
+        first = _trim_offset(parsed, entries, row['sound']) + row['start']-p['start'] if p else 0
         rate=entry.get('audio_sample_rate') if wave is not None else None
         is_source = row['sound']=='source' and source_sound
         if is_source:
@@ -226,7 +242,9 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
     if soundtrack:
         coverage = [dict(frames=row['outputEnd']-row['outputStart'], coverage=[] if row['bridgeId'] else
-                         [dict(box=s['id'], first=s['first'], frames=row['outputEnd']-row['outputStart']) for s in row['sources'][:1]]) for row in rows]
+                         [dict(box=s['id'], first=s['first'] + (int((entries.get(s['id']) or {}).get('trim_in') or 0)
+                                                                if 'stack' in (entries.get(s['id']) or {}) else 0),
+                               frames=row['outputEnd']-row['outputStart']) for s in row['sources'][:1]]) for row in rows]
         sound = audio_tracks.soundtrack_audio(soundtrack, coverage)
     filename = f'tracks@{key}.mp4'
     path = os.path.join(folder, filename)

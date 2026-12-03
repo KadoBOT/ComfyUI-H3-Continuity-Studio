@@ -221,13 +221,18 @@ def prepare(recipe, workflow, request, references):
         if qwen:
             label = '<image{index}>'
     if scene:
+        patch_source = next((ref for ref in unique if ref.get('slot') == 'patch_source'), None)
         has_same_scene_video = any(
             ref.get('video_memory')
             and (ref.get('continuity_source') or {}).get('kind') == 'video_frame'
             and (ref.get('continuity_source') or {}).get('scope', 'full') != 'subject_only'
             for ref in unique
         )
-        if has_same_scene_video:
+        if patch_source is not None:
+            environment = patch_source
+            priority = {'scene_layout': 0, 'location': 1, 'identity': 2, 'additional identity': 2, 'appearance': 3, 'prop': 4,
+                        'scene anchor': 5, 'current action state': 6, 'video continuity': 7}
+        elif has_same_scene_video:
             environment = next(
                 (
                     ref for ref in unique
@@ -263,7 +268,8 @@ def prepare(recipe, workflow, request, references):
                   for dimension in ('width','height')]
     # MiniMax H3 Image edits <Picture 1> and keeps its canvas, so a multi-view location sheet there becomes a grid.
     sheet = []
-    if minimax and clip_request and environment and environment.get('file') and 'pin' not in environment \
+    if minimax and clip_request and environment and environment.get('slot') != 'patch_source' \
+            and environment.get('file') and 'pin' not in environment \
             and not environment.get('video_memory') and _roles(environment) & {'location', 'scene_layout'}:
         from . import reference_panels, reference_replacements
         try:

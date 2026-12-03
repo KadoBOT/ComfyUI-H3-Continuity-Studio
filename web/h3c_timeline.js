@@ -1,32 +1,82 @@
-import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=4c7a1a5a3744';
-import {generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=ad49ec521517';
+import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=3836d0460ad7';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=96adbc29f06d';
-import { saveBeforeNewProject } from './h3c_story_library.mjs?v=b51335bef02b';
+import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=225e79b60beb';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=b5db1d8c3052';
 import { api } from '../../scripts/api.js';
-import { mountSavedState, autosaveEnabled, AUTOSAVE_IDLE_MS, AUTOSAVE_OFF, userBusy, releaseUser } from './h3c_saved_state.mjs?v=c6fddfb2f1aa';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=a246eccdc0a7';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=5d05bc1d5ff5';
+import { StoryClient } from './h3c_story_client.mjs?v=ba7aa014c548';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
+import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=9104a2d2cefc';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=30db9fb62a31';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=d85063d1692d';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d7d80ca027c4';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=c4f0794983b7';
-import { pictureRefs } from './h3c_pictures.mjs?v=be8de7a53ceb';
-import { voiceRefs } from './h3c_voices.mjs?v=b52d8d96876e';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=2d09128aae60';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=8f1627d88cce';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=9ea1bfd9b6b5';
-import { TakesClient } from './h3c_takes.mjs?v=365bf5cf0113';
+import { studio } from './h3c_studio.mjs?v=499e6a3a4ef6';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=9d555bb4d0bf';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=28c194e3c3a5';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=afa1d9404313';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=172c3d2a3c6c';
+import { pictureRefs } from './h3c_pictures.mjs?v=2fbe0569400f';
+import { voiceRefs } from './h3c_voices.mjs?v=1b6a191ce83b';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=b73a479d9ba3';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=9b7fc1242b29';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=35d93fd8c97d';
+import { TakesClient } from './h3c_takes.mjs?v=17526e9b2af6';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=e72e7507a277';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=7b463a843b43';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
-import {startGeneration,useGeneration} from './h3c_generations.mjs?v=2ed8014b9ec0';
+
+const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
+const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
+const AUTOSAVE_OFF = 'Autosave off';
+const AUTOSAVE_IDLE_MS = 1200;
+const EXTERNAL_POLL_MS = 4000;
+const SYNC_NOTE_MS = 8000;
+
+function autosaveEnabled(comfyApp) {
+  const settings = comfyApp?.ui?.settings;
+  const current = settings?.getSettingValue?.(AUTOSAVE_SETTING);
+  if (current !== undefined) return current !== false;
+  const legacy = settings?.getSettingValue?.(LEGACY_AUTOSAVE_SETTING);
+  if (legacy !== undefined) return legacy !== false;
+  return true;
+}
+
+function setAutosaveSetting(comfyApp, enabled) {
+  const next = Boolean(enabled);
+  const settings = comfyApp?.ui?.settings;
+  if (typeof settings?.setSettingValue === 'function') {
+    Promise.resolve(settings.setSettingValue(AUTOSAVE_SETTING, next)).catch(() => {});
+  }
+  return next;
+}
+
+function timelineControl(node, name) {
+  const local = node.widgets?.find(w => w.name === name);
+  const input = node.inputs?.find(i => (i.widget?.name ?? i.name) === name);
+  const label = `Timeline ${name}`;
+  let owner = node, port = input;
+  const seen = new Set();
+  while (port?.link != null) {
+    if (seen.has(owner.id)) throw Error(`${label} has a cyclic text connection.`);
+    seen.add(owner.id);
+    const links = owner.graph?.links, wire = links?.get?.(port.link) ?? links?.[port.link];
+    owner = owner.graph?.getNodeById(Array.isArray(wire) ? wire[1] : wire?.origin_id);
+    if (!owner || !['PrimitiveString', 'PrimitiveStringMultiline'].includes(owner.type)) {
+      throw Error(`${label} is computed by ${owner?.type ?? 'a missing node'}. Connect a Text or Text (Multiline) control to edit this field.`);
+    }
+    port = owner.inputs?.find(i => (i.widget?.name ?? i.name) === 'value');
+  }
+  const value = owner === node ? local : owner.widgets?.find(w => w.name === 'value');
+  if (!value) throw Error(`${label} has no editable text control.`);
+  return { local, value, label };
+}
+
+function setTimelineControl(control, value) {
+  control.value.value = value;
+  if (control.local) control.local.value = value;
+}
 
 const NODE_TYPE = 'H3C_Timeline';
 const STATUS_URL = '/h3c/timeline/status';
@@ -47,20 +97,26 @@ const QUEUE_AHEAD_SETTING = 'H3C.Timeline.QueueAhead';
 const RUN_ENDS = new Set(['execution_success', 'execution_error', 'execution_interrupted']);
 const mounted = new Set();
 const projectSessions = new Map();
+let cachedStillPromptInstructions = null;
+let stillPromptInstructionsPromise = null;
 
 // The Studio fills the page, so the graph canvas under it stops drawing while it is open: ComfyUI redraws the whole
 // workflow after each edit, behind the Studio, before the edit can show.
 let pausedBefore = null;
 function coverCanvas(covered) {
   const canvas = app.canvas;
-  if (!canvas) return;
-  if (covered) {
-    pausedBefore ??= !!canvas.pause_rendering;
-    canvas.pause_rendering = true;
-  } else if (pausedBefore != null) {
-    canvas.pause_rendering = pausedBefore;
-    pausedBefore = null;
-    canvas.setDirty?.(true, true);
+  if (canvas) {
+    if (covered) {
+      pausedBefore ??= !!canvas.pause_rendering;
+      canvas.pause_rendering = true;
+    } else if (pausedBefore != null) {
+      canvas.pause_rendering = pausedBefore;
+      pausedBefore = null;
+      canvas.setDirty?.(true, true);
+    }
+  }
+  if (!covered) {
+    for (const host of mounted) host.saved?.syncPolling?.();
   }
 }
 
@@ -158,12 +214,54 @@ export class TimelineHost {
     this.node = node;
     this.timer = null;
     this.request = 0;
-    this.unsavedDraft = false;
+    this.statusRetries = 0;
     this.widget = findWidget(node, 'timeline');
     hide(this.widget);
+    this.projectIdWidget = findWidget(node, 'project_id');
+    if (this.projectIdWidget) hide(this.projectIdWidget);
+    this.storyClient = new StoryClient({ fetchImpl: (url, init) => api.fetchApi(url, init) });
+    this.projectStore = new ProjectStoreClient({
+      fetchImpl: (url, init) => api.fetchApi(url, init),
+      onStatus: (status) => { this._projectStatus?.(status); },
+    });
+    const rawLoadProject = this.projectStore.loadProject.bind(this.projectStore);
+    const inFlightProjectLoads = new Map();
+    this.projectStore.loadProject = (id = this.projectStore.projectId, opts = {}) => {
+      const pid = id || this.projectStore.projectId;
+      if (!pid) return rawLoadProject(id, opts);
+      const existing = inFlightProjectLoads.get(pid);
+      if (existing) {
+        const gen = this.projectStore._bindGen;
+        return existing.then((data) => {
+          if (opts?.bind !== false && data?.project && this.projectStore._bindGen === gen
+            && (this.projectStore.projectId === pid || this.projectStore.projectId === null)) {
+            this.projectStore.projectId = pid;
+            if (typeof data.project.revision === 'number') this.projectStore.revision = data.project.revision;
+            if (typeof data.project.disk_sig === 'string' && data.project.disk_sig) this.projectStore.diskSig = data.project.disk_sig;
+            this.projectStore.lastLoaded = data.project;
+          }
+          return data;
+        });
+      }
+      const promise = rawLoadProject(pid, opts).finally(() => {
+        if (inFlightProjectLoads.get(pid) === promise) inFlightProjectLoads.delete(pid);
+      });
+      inFlightProjectLoads.set(pid, promise);
+      return promise;
+    };
+    this.storyJob = null;
+    this.checkJob = null;
+    this.storyAbort = null;
+    this.checkAbort = null;
+    this._checkReport = null;
+    this._statusInFlightKey = null;
+    this.storyProgress = '';
+    this.aiHttpReady = false;
+    this._aiSettingsChecked = false;
+    this._aiSettingsPromise = null;
     this.history = new TimelineHistory({
       read: () => this.historyState(),
-      identity: () => `${this.sequenceName()}/${this.node.properties?.h3c_project?.id ?? ''}`,
+      identity: () => `${this.sequenceName()}/${this.node.properties?.h3c_project?.id ?? this.node.properties?.h3c_project_id ?? ''}`,
       apply: value => this.restoreHistory(value),
       notify: () => { const shown = studio(); if (shown.host === this) shown.refreshHistory(); },
       group: () => {
@@ -205,6 +303,7 @@ export class TimelineHost {
       uploadAudio: (file) => this.uploadAudio(file),
       uploadPicture: (file) => this.uploadPicture(file),
       importGuide: file => this.importGuide(file),
+      extractPatchFrame: body => this.extractPatchFrame(body),
       pinGuide: async file => {const result=await this.stillRequest('/h3c/stills/pin',{file});if(!result.ok)throw Error(result.error??'Cannot verify guide.');return result;},
       referenceState:()=>this.referenceState(),referenceContext:()=>this.referenceContext(),
       referenceCatalog:()=>this.referenceCatalog(),referenceBusy:()=>this.referenceClient?.busy,
@@ -231,36 +330,36 @@ export class TimelineHost {
       uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
       audioInfo: (file) => this.audioInfo(file),
       confirmAudioUnlock: () => this.confirmAudioUnlock(),
-      queue: (count, box, bridge, receipt) => this.queue(count, box, bridge, receipt),
+      queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
       preflight: (box, count, rebuild) => this.prepareRegeneration(box, count, rebuild),
+      draftBridge: (payload) => this.draftBridge(payload),
+      chunkEdit: (payload) => this.chunkEdit(payload),
+      flatten: (body) => this.flatten(body),
+      storyClient: this.storyClient,
       refresh: () => this.refresh(),
       takes: (action, body, options) => this.takesClient.send(action, body, options),
       viewUrl,
       changed: () => this.changed(),
       loaded: () => this.history.capture(true),
       story: () => this.story(),
+      hasTextGenerator: () => this.hasTextGenerator(),
+      hasTextAi: () => this.hasTextAi(),
+      refreshTextAiStatus: () => this.refreshTextAiStatus(),
+      aiSettingsChecked: () => this._aiSettingsChecked,
+      assistPromptField: (payload, opts) => this.assistPromptField(payload, opts),
+      storyBusy: () => Boolean(this.storyJob || this.checkJob),
       bible: async (body, {signal} = {}) => (await api.fetchApi(BIBLE_URL, {method: 'POST',
         headers: {'Content-Type': 'application/json'}, signal, body: stringifyJSON(body)})).json(),
-      storyPlan: () => {
-        const state = this.story()?.state?.();
-        return state && String(state.timeline) === String(this.node.id) ? state.plan ?? null : null;
-      },
+      storyPlan: () => null,
       // ComfyUI's Undo history records the graph on clicks and keys, and a Cast edit lands after its click. Unless the
       // edit is recorded when it lands, an Undo right after it also undoes the change before, and Redo loses the edit.
       undoStep: recordStep,
-      editStory: async (edit) => {
-        const controller = this.story();
-        if (!controller) throw new Error('Connect an H3 Story node to revise this story.');
-        const started = await controller.write(false, false, edit);
-        if (!started) throw new Error(controller.panel.messageEl.textContent || 'Story could not start.');
-      },
-      check: async (boxes) => {
-        const controller = this.story();
-        if (!controller) throw new Error('Link an H3 Story node to check boxes.');
-        const started = await controller.checkBoxes(boxes);
-        if (!started) throw new Error(controller.panel.messageEl.textContent || 'The check could not start.');
-      },
+      editStory: (edit, onProgress) => this.editStory(edit, onProgress),
+      check: async (boxes) => this.runCheck(boxes),
+      runStoryCheck: async (boxes, onProgress) => this.runCheck(boxes, onProgress),
       rendered: () => this.showProgress(),
+      switchProject: (projectId) => this.switchProject(projectId),
+      createNewProject: (title) => this.createNewProject(title),
     });
     this.editor = editor;
     this.stillClient=new StillClient({context:()=>stringifyJSON([this.node.graph?.id,findWidget(this.node,'name')?.value,this.project?.project?.sequence,!!this.removed]),capture:request=>this.prepareStill(request),read:()=>this.readState(),
@@ -282,9 +381,7 @@ export class TimelineHost {
       renderNext: () => editor.queueNext(),
       renderAll: () => editor.queue(),
     });
-    this.saved = mountSavedState(node, face.root, { app, api, loaded: () => {
-      editor.load(); this.schedule(0);
-    }, skipAutoSave: () => this.unsavedDraft });
+    this.saved = this.mountProjectPersistence(face.root);
     this.configureProject();
     node.h3cTimeline = this;
     const dom = node.addDOMWidget('h3c_timeline_editor', 'custom', face.root, {
@@ -302,15 +399,26 @@ export class TimelineHost {
     this.hook('onConfigure', () => {
       this.configureProject();
       hide(this.widget);
+      this.projectIdWidget = findWidget(node, 'project_id');
+      if (this.projectIdWidget) hide(this.projectIdWidget);
+      if (!this.project) this.saved.sync?.();
+      Promise.resolve(this.saved?.ready).then(() => {
+        if (!this.removed) return this.migrateLegacyStoryOnce();
+      }).catch(() => {});
       editor.load();
       this.schedule(0);
       this.fit();
       setTimeout(() => showOwnElement(node, face.root, '.h3ct-face', app.canvas?.graph), 0);
     });
     this.hook('onConnectionsChange', () => {
+      this.controlsRead = null;
       this.connectedCache = null;
+      const shown = studio();
+      if (shown.host === this) shown.patchInspector?.invalidateStillProbe?.({rerender: false});
       editor.render();
-      this.changed();
+      this.editor.markStale();
+      this.schedule();
+      this.showProgress();
     });
     this.hook('onExecuted', (message) => {
       const status = message?.h3c_timeline?.[0];
@@ -335,6 +443,9 @@ export class TimelineHost {
       this.preflightAbort = null;
       this.referenceClient.stopAfterCurrent();
       this.removed = true;
+      this.storyAbort?.abort();
+      this.checkAbort?.abort();
+      this.projectStore.dispose();
       if (studio().host === this) this.handOver();
       this.saved.destroy();
       this.observer?.disconnect();
@@ -351,17 +462,49 @@ export class TimelineHost {
   // The Studio's view of this Timeline.
 
   sequenceName() {
-    return widgetValue(this.node, 'name');
+    return widgetValue(this.node, 'name') || this.project?.project?.sequence || this.projectStore?.lastLoaded?.sequence || null;
+  }
+
+  get projectId() {
+    return String(
+      this.projectStore?.projectId
+      || this.projectIdWidget?.value
+      || this.node.properties?.h3c_project_id
+      || '',
+    ).trim();
   }
 
   title() {
     if (this.project?.project) return this.project.project.name;
+    const storyObj = this.editor?.state?.story ?? this.readState()?.story;
+    const storyTitle = String(storyObj?.title || '').trim();
+    if (storyTitle) return storyTitle;
+    const loadedTitle = String(this.projectStore?.lastLoaded?.title || '').trim();
+    if (loadedTitle) return loadedTitle;
     const name = this.sequenceName();
     return name || this.node.title || 'Timeline';
   }
 
   get savedBar() {
     return this.saved.bar;
+  }
+
+  isAutosaveEnabled() {
+    return this._autosaveOverride !== undefined ? this._autosaveOverride : autosaveEnabled(app);
+  }
+
+  setAutosave(enabled) {
+    const next = setAutosaveSetting(app, enabled);
+    this._autosaveOverride = next;
+    this.onAutosaveChanged(next);
+    return next;
+  }
+
+  onAutosaveChanged(enabled) {
+    this._autosaveOverride = Boolean(enabled);
+    this.saved?.onAutosaveChanged?.(this._autosaveOverride);
+    const shown = studio();
+    if (shown.host === this) shown.syncSaveStatus?.();
   }
 
   watch() {
@@ -377,134 +520,1055 @@ export class TimelineHost {
     return (app.rootGraph ?? app.graph)?.getNodeById?.(id)?.title ?? '';
   }
 
+  existingProjectId() {
+    const widget = this.projectIdWidget ?? findWidget(this.node, 'project_id');
+    return String(widget?.value ?? this.node.properties?.h3c_project_id ?? '').trim();
+  }
+
+  ensureProjectId() {
+    const widget = this.projectIdWidget ?? findWidget(this.node, 'project_id');
+    let id = this.existingProjectId();
+    if (!id) {
+      id = generateProjectId();
+      if (widget) widget.value = id;
+      this.node.properties ??= {};
+      this.node.properties.h3c_project_id = id;
+    } else if (widget && widget.value !== id) {
+      widget.value = id;
+    }
+    return id;
+  }
+
+  projectPayload() {
+    const state = this.readState();
+    const title = String(state?.story?.title || '').trim()
+      || String(this.projectStore?.lastLoaded?.title || '').trim()
+      || String(this.sequenceName() || '').trim()
+      || String(this.node.title || '').trim()
+      || 'Untitled project';
+    const sequence = String(this.sequenceName() || 'timeline').trim() || 'timeline';
+    let timeline = {};
+    try { timeline = parseJSON(this.widget.value || '{}'); } catch { timeline = {}; }
+    return { title, sequence, timeline };
+  }
+
+  mountProjectPersistence(container) {
+    const bar = document.createElement('div');
+    bar.style.cssText = 'font-size:11px;padding:4px 0;display:flex;gap:6px;align-items:center;flex-wrap:wrap';
+    const label = document.createElement('span');
+    const choices = document.createElement('span');
+    choices.className = 'h3ct-conflict-actions';
+    choices.hidden = true;
+    bar.append(label, choices);
+    container.append(bar);
+    const updateLabel = (status) => {
+      setText(label, status);
+      const shown = studio();
+      if (shown.host === this) shown.syncSaveStatus?.(status);
+    };
+
+    let mismatchProject = null;
+    let conflictMode = 'workflow';
+    let loadToken = 0;
+    let dirty = false;
+    let pollTimer = null;
+    let syncInFlight = null;
+    let syncQueued = false;
+    let syncQueuedForce = false;
+    let syncQueuedTargetId = null;
+
+    const conflictCopy = (mode = conflictMode) => (mode === 'external'
+      ? {
+          message: 'Story changed externally',
+          keepLabel: 'Keep external changes',
+          loadLabel: 'Keep my local edits',
+        }
+      : {
+          message: 'Saved draft differs from workflow',
+          keepLabel: 'Keep saved draft',
+          loadLabel: 'Load from workflow',
+        });
+
+    const isMidSave = () => Boolean(
+      this.projectStore._pendingPayload
+      || this.projectStore._inFlightSave
+      || this.projectStore._queuedPayload,
+    );
+
+    const isLocallyDirty = () => Boolean(
+      dirty
+      || this.editor?.hasPendingTyping
+      || this.editor?.typingTimer != null
+      || this.editor?.cast?.drafts?.size > 0
+      || isMidSave(),
+    );
+
+    const hasPersistedProject = () => Boolean(
+      this.projectStore.lastLoaded
+      || (typeof this.projectStore.revision === 'number' && this.projectStore.revision > 0)
+      || this.projectStore.diskSig,
+    );
+
+    const showStudioSyncNotice = (detail) => {
+      const shown = studio();
+      if (shown.host === this && !shown.root.hidden && detail) {
+        shown.showSyncNotice?.(detail, {onDismiss: () => syncNotifier.dismiss()});
+      }
+    };
+
+    const hideStudioSyncNotice = () => {
+      const shown = studio();
+      if (shown.host === this) shown.hideSyncNotice?.();
+    };
+
+    const syncNotifier = createExternalSyncNotifier({
+      durationMs: SYNC_NOTE_MS,
+      onShow: (detail) => {
+        updateLabel('Synced external update');
+        showStudioSyncNotice(detail);
+      },
+      onToast: (payload) => {
+        app.extensionManager?.toast?.add?.(payload);
+      },
+      onExpire: () => {
+        hideStudioSyncNotice();
+        if (this.removed || mismatchProject || isLocallyDirty()) return;
+        if (label.textContent === 'Synced external update') {
+          updateLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
+        }
+      },
+      onClear: () => {
+        hideStudioSyncNotice();
+      },
+    });
+
+    const setStatusLabel = (status) => {
+      syncNotifier.clear();
+      updateLabel(status);
+    };
+    this._projectStatus = (status) => { setStatusLabel(status); };
+
+    const showSyncedNote = (project = null) => {
+      syncNotifier.notify(project);
+    };
+
+    const keepBtn = document.createElement('button');
+    keepBtn.type = 'button';
+    keepBtn.className = 'h3ct-button h3ct-primary';
+    keepBtn.textContent = 'Keep saved draft';
+    keepBtn.onclick = () => {
+      if (!mismatchProject) return;
+      const accepted = mismatchProject;
+      this.editor?.cancelPendingTyping?.();
+      this.projectStore.cancelPendingSaves?.();
+      mismatchProject = null;
+      dirty = false;
+      choices.hidden = true;
+      this.applyLoadedProject(accepted, {preserveSelection: true});
+      const shown = studio();
+      if (shown.host === this) shown.hideConflictBanner();
+      setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
+    };
+    const loadBtn = document.createElement('button');
+    loadBtn.type = 'button';
+    loadBtn.className = 'h3ct-button';
+    loadBtn.textContent = 'Load from workflow';
+    loadBtn.onclick = () => {
+      this.editor?.flushTyping?.();
+      mismatchProject = null;
+      choices.hidden = true;
+      const shown = studio();
+      if (shown.host === this) shown.hideConflictBanner();
+      this.projectStore.saveNow({ ...this.projectPayload(), force: true }).then((res) => {
+        if (typeof res?.revision === 'number') {
+          this.node.properties ??= {};
+          this.node.properties.h3c_project_revision = res.revision;
+        }
+        if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+      }).catch((err) => setStatusLabel(err.message));
+    };
+    choices.append(keepBtn, loadBtn);
+
+    const notifyStudioConflict = () => {
+      const shown = studio();
+      if (shown.host === this && !shown.root.hidden && mismatchProject) {
+        const copy = conflictCopy();
+        shown.showConflictBanner({
+          message: copy.message,
+          keepLabel: copy.keepLabel,
+          loadLabel: copy.loadLabel,
+          onKeepSaved: () => keepBtn.onclick(),
+          onLoadWorkflow: () => loadBtn.onclick(),
+        });
+      }
+    };
+
+    const showConflict = (project, mode = 'workflow') => {
+      mismatchProject = project;
+      conflictMode = mode;
+      const copy = conflictCopy(mode);
+      keepBtn.textContent = copy.keepLabel;
+      loadBtn.textContent = copy.loadLabel;
+      setStatusLabel(copy.message);
+      choices.hidden = false;
+      notifyStudioConflict();
+    };
+
+    let resolvingUnbound = false;
+
+    const applyInitialLoadedProject = (loaded, token) => {
+      if (this.removed || token !== loadToken) return;
+      const revNow = this.node.properties?.h3c_project_revision ?? null;
+      const check = this.projectStore.checkMismatch(this.widget.value, revNow, loaded?.project);
+      if (check.mismatch && loaded?.project) {
+        const diskStrictlyNewer = typeof revNow === 'number'
+          && typeof loaded.project.revision === 'number'
+          && loaded.project.revision > revNow;
+        if (diskStrictlyNewer && !isLocallyDirty()) {
+          this.applyLoadedProject(loaded.project, {preserveSelection: true, note: 'Synced external update'});
+          showSyncedNote(loaded.project);
+        } else {
+          showConflict(loaded.project, 'workflow');
+        }
+      } else {
+        if (typeof loaded?.project?.revision === 'number') {
+          this.node.properties ??= {};
+          this.node.properties.h3c_project_revision = loaded.project.revision;
+        }
+        setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
+      }
+    };
+
+    const loadCurrent = () => {
+      const token = ++loadToken;
+      const existingId = this.existingProjectId();
+      const canvasRev = this.node.properties?.h3c_project_revision ?? null;
+      mismatchProject = null;
+      conflictMode = 'workflow';
+      dirty = false;
+      choices.hidden = true;
+      if (!existingId) {
+        const seq = String(this.sequenceName() || '').trim();
+        if (isMatchableWorkflowSequence(seq)) {
+          resolvingUnbound = true;
+          return resolveUnboundWorkflowProject(this, seq, {
+            isCurrent: () => !this.removed && token === loadToken,
+            findWidget,
+            onResolved: (loaded) => applyInitialLoadedProject(loaded, token),
+            onUnmatched: (pid) => {
+              this.projectStore.bind(pid, typeof canvasRev === 'number' ? canvasRev : undefined);
+              setStatusLabel(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
+            },
+          }).finally(() => {
+            if (token === loadToken) resolvingUnbound = false;
+          });
+        }
+        const pid = this.ensureProjectId();
+        this.projectStore.bind(pid, typeof canvasRev === 'number' ? canvasRev : undefined);
+        // Freshly generated random project_id cannot exist on disk yet — skip the guaranteed 404 fetch.
+        setStatusLabel(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
+        return Promise.resolve();
+      }
+      const pid = this.ensureProjectId();
+      this.projectStore.bind(pid, typeof canvasRev === 'number' ? canvasRev : undefined);
+      return (async () => {
+        try {
+          const loaded = await this.projectStore.loadProject(pid);
+          applyInitialLoadedProject(loaded, token);
+        } catch {
+          if (this.removed || token !== loadToken) return;
+          // First time this project_id is opened: not yet persisted on disk.
+          setStatusLabel(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
+        }
+      })();
+    };
+
+    const runExternalSync = async ({forceLoad = false, targetProjectId = null} = {}) => {
+      if (this.removed || this.project || this.projectLoading || this.projectStore._inFlightSave) return {status: 'skipped'};
+      await ready;
+      if (this.removed || this.project || this.projectLoading || this.projectStore._inFlightSave) return {status: 'skipped'};
+      return syncExternalProjectUpdate(this, {
+        forceLoad,
+        targetProjectId,
+        isDirty: () => isLocallyDirty(),
+        hasConflict: () => Boolean(mismatchProject),
+        conflictProject: () => mismatchProject,
+        onApplied: (project) => {
+          dirty = false;
+          mismatchProject = null;
+          choices.hidden = true;
+          showSyncedNote(project);
+        },
+        onUnchanged: () => {
+          if (mismatchProject) {
+            mismatchProject = null;
+            choices.hidden = true;
+            const shown = studio();
+            if (shown.host === this) shown.hideConflictBanner();
+            setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
+          }
+        },
+        onConflict: (project) => {
+          showConflict(project, 'external');
+        },
+      });
+    };
+
+    const syncExternalUpdate = ({forceLoad = false, targetProjectId = null} = {}) => {
+      if (this.removed || this.project) return Promise.resolve({status: 'skipped'});
+      if (syncInFlight) {
+        syncQueued = true;
+        syncQueuedForce = syncQueuedForce || forceLoad;
+        if (targetProjectId) syncQueuedTargetId = targetProjectId;
+        return syncInFlight;
+      }
+      const run = (async () => {
+        try {
+          return await runExternalSync({forceLoad, targetProjectId});
+        } finally {
+          syncInFlight = null;
+          if (syncQueued && !this.removed && !this.project) {
+            const nextForce = syncQueuedForce;
+            const nextTargetId = syncQueuedTargetId;
+            syncQueued = false;
+            syncQueuedForce = false;
+            syncQueuedTargetId = null;
+            syncExternalUpdate({forceLoad: nextForce, targetProjectId: nextTargetId}).catch(() => {});
+          }
+        }
+      })();
+      syncInFlight = run;
+      return run;
+    };
+
+    const isStudioOpenForHost = () => {
+      const shown = studio();
+      return shown.host === this && !shown.root.hidden;
+    };
+
+    const clearPoll = () => {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const schedulePoll = () => {
+      clearPoll();
+      if (this.removed || this.project || document.hidden || !isStudioOpenForHost()) return;
+      pollTimer = setTimeout(async () => {
+        pollTimer = null;
+        if (this.removed || this.project || document.hidden || !isStudioOpenForHost()) return;
+        if (!isMidSave() && !this.projectLoading && hasPersistedProject()) {
+          await syncExternalUpdate({forceLoad: false}).catch(() => {});
+        }
+        schedulePoll();
+      }, EXTERNAL_POLL_MS);
+    };
+
+    let initialLoadTriggered = false;
+    let resolveInitialReady;
+    let ready = new Promise((resolve) => { resolveInitialReady = resolve; });
+    queueMicrotask(() => {
+      if (initialLoadTriggered || this.removed) {
+        resolveInitialReady?.();
+        return;
+      }
+      initialLoadTriggered = true;
+      loadCurrent().finally(() => resolveInitialReady?.());
+    });
+
+    const saveNow = async ({throwOnConflict = false} = {}) => {
+      if (this.removed) return;
+      if (mismatchProject) {
+        notifyStudioConflict();
+        if (throwOnConflict) throw new Error('Resolve the saved draft conflict before switching stories.');
+        return;
+      }
+      const pidNow = this.ensureProjectId();
+      if (this.projectStore.projectId !== pidNow) {
+        const revNow = this.node.properties?.h3c_project_revision ?? null;
+        this.projectStore.bind(pidNow, typeof revNow === 'number' ? revNow : undefined);
+      }
+      const res = await this.projectStore.saveNow(this.projectPayload());
+      if (res?.conflict && res.project) {
+        showConflict(res.project, 'external');
+        if (throwOnConflict) throw new Error('Resolve the saved draft conflict before switching stories.');
+      } else if (typeof res?.revision === 'number') {
+        this.node.properties ??= {};
+        this.node.properties.h3c_project_revision = res.revision;
+        if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+      }
+    };
+
+    const onBlur = () => {
+      if (!this.isAutosaveEnabled() || this.removed || mismatchProject) return;
+      if (this.projectStore._pendingPayload) saveNow().catch(() => {});
+    };
+    const onProjectUpdated = (event) => {
+      if (this.removed || this.project) return;
+      if (!shouldSyncProjectEvent(event?.detail, this.projectStore, this.sequenceName())) return;
+      syncExternalUpdate({
+        forceLoad: true,
+        targetProjectId: event?.detail?.project_id || null,
+      }).catch(() => {});
+    };
+    const onWindowFocus = () => {
+      if (this.removed || this.project || document.hidden) return;
+      syncNotifier.flushDeferred();
+      if (!this.projectStore._inFlightSave && hasPersistedProject()) {
+        syncExternalUpdate({forceLoad: false}).catch(() => {});
+      }
+      schedulePoll();
+    };
+    const onVisibilityChange = () => {
+      if (this.removed || this.project) return;
+      if (document.hidden) {
+        clearPoll();
+      } else {
+        syncNotifier.flushDeferred();
+        if (!this.projectStore._inFlightSave && hasPersistedProject()) {
+          syncExternalUpdate({forceLoad: false}).catch(() => {});
+        }
+        schedulePoll();
+      }
+    };
+    document.addEventListener('focusout', onBlur, true);
+    api.addEventListener('h3c-project-updated', onProjectUpdated);
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const handle = {
+      bar,
+      get ready() { return ready; },
+      get hasConflict() { return Boolean(mismatchProject); },
+      get isDirty() { return isLocallyDirty(); },
+      hasUnsavedChanges: () => isLocallyDirty(),
+      hasPersistedProject,
+      syncPolling: () => {
+        if (isStudioOpenForHost()) schedulePoll();
+        else clearPoll();
+      },
+      statusText: () => label.textContent,
+      syncConflictBanner: () => notifyStudioConflict(),
+      syncNoticeBanner: () => {
+        if (syncNotifier.activeMessage) showStudioSyncNotice(syncNotifier.activeMessage);
+      },
+      syncExternalUpdate: (opts) => syncExternalUpdate(opts),
+      onAutosaveChanged: (enabled) => {
+        if (mismatchProject) return;
+        if (!enabled) {
+          setStatusLabel(AUTOSAVE_OFF);
+        } else if (handle.isDirty) {
+          handle.changed();
+        } else {
+          setStatusLabel('Saved');
+        }
+      },
+      cancelPending: () => {
+        this.editor?.cancelPendingTyping?.();
+        this.projectStore.cancelPending?.();
+        mismatchProject = null;
+        dirty = false;
+        choices.hidden = true;
+        const shown = studio();
+        if (shown.host === this) shown.hideConflictBanner();
+      },
+      clearConflict: () => {
+        mismatchProject = null;
+        dirty = false;
+        choices.hidden = true;
+        setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
+        const shown = studio();
+        if (shown.host === this) shown.hideConflictBanner();
+      },
+      sync: () => {
+        initialLoadTriggered = true;
+        const next = loadCurrent();
+        ready = next;
+        next.finally(() => resolveInitialReady?.());
+        return next;
+      },
+      changed: () => {
+        if (this.removed) return;
+        if (resolvingUnbound) {
+          dirty = true;
+          ready.then(() => { if (!this.removed && dirty) handle.changed(); }).catch(() => {});
+          return;
+        }
+        const payload = this.projectPayload();
+        if (!hasPersistedProject() && isBlankProjectDraft(payload)) {
+          dirty = false;
+          setStatusLabel(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
+          return;
+        }
+        const pidNow = this.ensureProjectId();
+        const last = this.projectStore.lastLoaded;
+        if (
+          last
+          && !isMidSave()
+          && this.projectStore.projectId === pidNow
+          && String(last.title ?? '') === String(payload.title ?? '')
+          && String(last.sequence ?? '') === String(payload.sequence ?? '')
+          && canonicalJson(last.timeline ?? {}) === canonicalJson(payload.timeline ?? {})
+        ) {
+          return;
+        }
+        dirty = true;
+        if (!this.isAutosaveEnabled()) { setStatusLabel(AUTOSAVE_OFF); return; }
+        if (mismatchProject) return;
+        if (this.projectStore.projectId !== pidNow) {
+          const revNow = this.node.properties?.h3c_project_revision ?? null;
+          this.projectStore.bind(pidNow, typeof revNow === 'number' ? revNow : undefined);
+        }
+        this.projectStore.scheduleSave(payload).then((res) => {
+          if (res?.conflict && res.project) {
+            showConflict(res.project, 'external');
+          } else if (typeof res?.revision === 'number') {
+            this.node.properties ??= {};
+            this.node.properties.h3c_project_revision = res.revision;
+            if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+          }
+        }).catch(() => {});
+      },
+      flush: async ({ifDirty = false, throwOnConflict = true} = {}) => {
+        await ready;
+        if (this.removed) return;
+        if (mismatchProject) {
+          notifyStudioConflict();
+          if (throwOnConflict) throw new Error('Resolve the saved draft conflict before switching stories.');
+          return;
+        }
+        if (ifDirty && !isLocallyDirty()) {
+          return;
+        }
+        await saveNow({throwOnConflict});
+      },
+      destroy: () => {
+        loadToken += 1;
+        clearPoll();
+        syncNotifier.destroy();
+        hideStudioSyncNotice();
+        syncQueued = false;
+        syncQueuedForce = false;
+        syncQueuedTargetId = null;
+        document.removeEventListener('focusout', onBlur, true);
+        api.removeEventListener('h3c-project-updated', onProjectUpdated);
+        window.removeEventListener('focus', onWindowFocus);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        bar.remove();
+      },
+    };
+    return handle;
+  }
+
+  _projectSwitchOptions() {
+    return {
+      findWidget,
+      stringifyJSON,
+      parseJSON,
+      onSwitched: () => {
+        const shown = studio();
+        if (shown.host === this) shown.onProjectSwitched?.();
+      },
+    };
+  }
+
+  _bindProjectState(state) {
+    bindProjectState(this, state, this._projectSwitchOptions());
+  }
+
+  async libraryRequest(path, body) {
+    const init = body === undefined
+      ? {method: 'GET'}
+      : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: stringifyJSON(body)};
+    const response = await api.fetchApi(path, init);
+    const raw = typeof response.text === 'function' ? await response.text() : '';
+    let data = null;
+    if (raw) {
+      try { data = parseJSON(raw); } catch { data = null; }
+    } else if (typeof response.json === 'function') {
+      data = await response.json();
+    }
+    if (!response.ok) {
+      throw new Error(data?.error || raw || `HTTP ${response.status}`);
+    }
+    return data ?? {ok: true};
+  }
+
+  async handleCurrentProjectRemoved(ids, action) {
+    return handleCurrentProjectRemoved(this, ids, action, this._projectSwitchOptions());
+  }
+
+  async switchProject(projectId) {
+    return switchTimelineProject(this, projectId, this._projectSwitchOptions());
+  }
+
+  async createNewProject(title = '') {
+    return createTimelineProject(this, title, this._projectSwitchOptions());
+  }
+
+  applyLoadedProject(project, {preserveSelection = false, note = null, checkpoints = null} = {}) {
+    if (!project || typeof project !== 'object') return;
+    const prevSelectedId = preserveSelection ? (this.editor?.box?.()?.id ?? null) : null;
+    if (project.id) {
+      if (this.projectIdWidget) this.projectIdWidget.value = project.id;
+      this.node.properties ??= {};
+      this.node.properties.h3c_project_id = project.id;
+      this.projectStore.bind(project.id, project.revision, project.disk_sig);
+      this.projectStore.lastLoaded = project;
+    }
+    if (typeof project.revision === 'number') {
+      this.node.properties ??= {};
+      this.node.properties.h3c_project_revision = project.revision;
+    }
+    if (project.sequence && findWidget(this.node, 'name')) {
+      findWidget(this.node, 'name').value = project.sequence;
+    }
+    if (project.timeline && typeof project.timeline === 'object') {
+      this.writeTimeline(stringifyJSON(project.timeline), false, true);
+    }
+    if (this.editor?.takes) {
+      this.editor.takes.ticket = (this.editor.takes.ticket ?? 0) + 1;
+      this.editor.takes.list = null;
+      this.editor.takes.asked = null;
+    }
+    if (prevSelectedId && this.editor) {
+      const boxes = Array.isArray(project.timeline?.boxes) ? project.timeline.boxes : [];
+      const nextIdx = boxes.findIndex((b) => b?.id === prevSelectedId);
+      if (nextIdx >= 0) this.editor.selected = nextIdx;
+    }
+    this.editor.load();
+    this.schedule(0);
+    this.node.setDirtyCanvas?.(true, true);
+    const shown = studio();
+    if (shown.host === this) {
+      if (preserveSelection && typeof shown.onExternalProjectSynced === 'function') {
+        shown.onExternalProjectSynced(note, checkpoints);
+      } else {
+        shown.onProjectSwitched?.();
+      }
+    }
+  }
+
+  async migrateLegacyStoryOnce() {
+    if (this.removed) return false;
+    let readyPromise = this.saved?.ready;
+    while (readyPromise) {
+      try { await readyPromise; } catch { return false; }
+      if (this.removed) return false;
+      if (this.saved?.ready === readyPromise) break;
+      readyPromise = this.saved?.ready;
+    }
+    if (this.saved?.hasConflict) return false;
+    const legacy = this.story();
+    if (!legacy?.extractLegacy || legacy.node?.properties?.h3c_story_migrated) return false;
+    const hasStoryValues = (story) => Boolean(
+      story && typeof story === 'object' && (
+        ['title', 'premise', 'rules', 'template', 'continuity_notes'].some((k) => String(story[k] || '').trim())
+        || (Array.isArray(story.idea_images) && story.idea_images.length > 0)
+      ),
+    );
+    if (hasStoryValues(this.projectStore?.lastLoaded?.timeline?.story)) {
+      if (legacy.configured) {
+        legacy.node.properties ??= {};
+        legacy.node.properties.h3c_story_migrated = true;
+      }
+      return false;
+    }
+    const extracted = legacy.extractLegacy();
+    if (!extracted) return false;
+    let doc;
+    try { doc = parseJSON(this.widget.value || '{}'); } catch { return false; }
+    if (!doc || typeof doc !== 'object') return false;
+    let changed = false;
+    const srcStory = extracted.story || {};
+    const hasStoryContent = ['title', 'premise', 'rules', 'template', 'continuity_notes'].some((k) => srcStory[k])
+      || (srcStory.idea_images?.length > 0);
+    if (hasStoryContent) {
+      doc.story ??= {};
+      for (const key of ['title', 'premise', 'rules', 'template', 'continuity_notes']) {
+        if (srcStory[key] && !doc.story[key]) { doc.story[key] = srcStory[key]; changed = true; }
+      }
+      if (srcStory.idea_images?.length && !doc.story.idea_images?.length) {
+        doc.story.idea_images = structuredClone(srcStory.idea_images);
+        changed = true;
+      }
+    }
+    if (extracted.reference_descriptions && Object.keys(extracted.reference_descriptions).length) {
+      doc.reference_descriptions ??= {};
+      for (const [slot, entry] of Object.entries(extracted.reference_descriptions)) {
+        if (!doc.reference_descriptions[slot] && entry?.text) {
+          doc.reference_descriptions[slot] = structuredClone(entry);
+          changed = true;
+        }
+      }
+    }
+    if (extracted.beats && Array.isArray(doc.boxes)) {
+      for (const box of doc.boxes) {
+        if (box?.id && extracted.beats[box.id] && !box.beat) {
+          box.beat = extracted.beats[box.id];
+          changed = true;
+        }
+      }
+    }
+    const rawAi = extracted.ai_settings && typeof extracted.ai_settings === 'object' ? { ...extracted.ai_settings } : null;
+    if (rawAi && rawAi.base_url && !/^https?:\/\//i.test(String(rawAi.base_url).trim())) {
+      const invalidLabel = String(rawAi.base_url).trim();
+      delete rawAi.base_url;
+      if (!rawAi.model || String(rawAi.model).trim() === invalidLabel) {
+        delete rawAi.model;
+      }
+    }
+    const hasAi = Boolean(rawAi && (rawAi.base_url || rawAi.model));
+    const hasRefs = Boolean(extracted.reference_descriptions && Object.keys(extracted.reference_descriptions).length);
+    const hasBeats = Boolean(extracted.beats && Object.keys(extracted.beats).length);
+    if (changed || hasAi || legacy.configured) {
+      legacy.node.properties ??= {};
+      legacy.node.properties.h3c_story_migrated = true;
+    }
+    if (changed) {
+      this.writeTimeline(stringifyJSON(doc), false, true);
+      this.editor.load();
+      this.saved.changed();
+      this.schedule(0);
+    }
+    if (hasAi) {
+      this.storyClient.loadSettings().then((res) => {
+        const cur = res?.settings || {};
+        if (!cur.base_url && !cur.model) {
+          return this.storyClient.saveSettings(rawAi);
+        }
+      }).catch(() => {});
+    }
+    return changed || hasStoryContent || hasRefs || hasBeats || hasAi;
+  }
+
   newProjectBusy() {
     const graph = app.rootGraph ?? app.graph;
     const busy = this.project?.busy || this.project?.project?.active_job || this.project?.project?.active_operation
-      || watch.running || watch.turn || watch.remaining > 0
-      || (graph?._nodes ?? []).some(node => (node.h3cStory?.job || node.h3cStory?.starting || node.h3cStory?.uploading || node.h3cStory?.forkingLibrary) || node.h3cTimeline?.editor.queuing
+      || watch.running || watch.turn || watch.remaining > 0 || Boolean(this.storyJob) || Boolean(this.checkJob)
+      || (graph?._nodes ?? []).some(node => node.h3cTimeline?.storyJob || node.h3cTimeline?.checkJob || node.h3cTimeline?.editor.queuing
         || node.h3cTimeline?.editor.queueBatch || node.h3cTimeline?.submitting || node.h3cTimeline?.feed
         || node.h3cTimeline?.referenceClient?.busy || node.h3cTimeline?.stillClient?.active.size || node.h3cTimeline?.stillClient?.recovering || node.h3cTimeline?.editor.frameImages.generating
         || node.h3cTimeline?.editor.pictures.busy || node.h3cTimeline?.editor.cast.busy);
     return busy ? 'Finish or cancel Story writing/checking, or use Stop & clear queue, before creating a project.' : null;
   }
 
-  async newProject() {
+  async newProject(options = {}) {
     if (this.projectLoading) throw new Error('A project is already being reset.');
     const graph = app.rootGraph ?? app.graph;
     if (this.node.graph !== graph) throw new Error('Open a root H3 workflow to start a project.');
+    const cleanTitle = (typeof options === 'string' ? options : String(options?.title ?? '')).trim().slice(0, 120);
     const check = () => {
       const reason = this.newProjectBusy();
       if (reason) throw new Error(reason);
       if ((app.rootGraph ?? app.graph) !== graph || this.removed) throw new Error('The open workflow changed. Open its Studio and try again.');
     };
     check();
-    freshProject(this.widget.value); // Validate before flushing or changing this Timeline.
+    freshProject(this.widget.value, cleanTitle);
+    if (this.saved?.hasConflict) {
+      this.saved?.syncConflictBanner?.();
+      throw new Error('Resolve the saved draft conflict before creating a new project.');
+    }
     this.projectLoading = true;
     try {
-      const story = this.story();
-      await story?.graphDeleted?.();
-      if (!this.unsavedDraft && (!story || story.libraryDeleted !== story.graphId())) {
-        await saveBeforeNewProject(story, this.saved);
+      flushActiveEdits(this);
+      await this.saved.flush({ifDirty: true, throwOnConflict: true});
+      if (this.saved?.hasConflict) {
+        this.saved?.syncConflictBanner?.();
+        throw new Error('Resolve the saved draft conflict before creating a new project.');
       }
       check();
-      const fresh = freshProject(this.widget.value);
+      const fresh = freshProject(this.widget.value, cleanTitle);
       recordStep();
-      this.saved.cancelPending?.();
-      story?.saved?.cancelPending?.();
-      this.unsavedDraft = true;
-      // Keep the native workflow/tab in place, with an independent server autosave identity for each story.
-      graph.extra ??= {};
-      graph.extra.h3c_story_id = crypto.randomUUID();
-      if (story?.library) {
-        story.unsavedDraft = true;
-        story.libraryId = story.librarySignature = story.libraryDeleted = story.finishedJob = null;
-        story.libraryRevision = undefined;
-        if (story.node.properties) delete story.node.properties.h3c_library_revision;
-      }
-      // Only stored project content/identity may override this reset; source wiring remains connected.
-      for (const [node, names] of [[this.node, ['name','timeline']], [story?.node, ['state']]]) {
-        for (const [index, input] of (node?.inputs ?? []).entries()) {
-          if (names.includes(input.widget?.name ?? input.name) && input.link != null) node.disconnectInput(index);
-        }
+      for (const [index, input] of (this.node?.inputs ?? []).entries()) {
+        if (['name', 'timeline'].includes(input.widget?.name ?? input.name) && input.link != null) this.node.disconnectInput(index);
       }
       const properties = this.node.properties ??= {};
       if (this.project || properties.h3c_fork_sequence) properties.h3c_fork_sequence = fresh.name;
       delete properties.h3c_project;
       delete properties.h3c_asset_bindings;
+      this.saved?.cancelPending?.();
+      const newPid = generateProjectId();
+      if (this.projectIdWidget) this.projectIdWidget.value = newPid;
+      properties.h3c_project_id = newPid;
+      delete properties.h3c_project_revision;
+      this.projectStore.bind(newPid, 0);
       findWidget(this.node, 'name').value = fresh.name;
       this.widget.value = fresh.timeline;
-      if (story) {
-        story.widget.value = '';
-        story.showState();
-        story.panel.say('');
-      }
       this.configureProject();
-      this.editor.feedbackInput.value = '';
+      resetEditorForProject(this.editor);
       this.editor.load();
-      // Invalidate any status response from the previous sequence without eagerly saving an empty 0-clip draft.
+      this.history.reset(this.historyState());
       this.editor.markStale();
-      this.schedule();
+      this.schedule(0);
       this.showProgress();
       const shown = studio();
       shown.close();
       shown.remembered = null;
-      this.openStudio('box', {link:false});
+      this.openStudio('box', {link: false});
       this.node.setDirtyCanvas?.(true, true);
       recordStep();
+      if (cleanTitle) {
+        this.saved.changed();
+        try { await this.saved.flush({ifDirty: true}); }
+        catch (error) { throw new Error(`The Timeline was reset, but is not saved yet: ${error?.message ?? error}`); }
+      } else {
+        this._projectStatus?.(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
+      }
     } finally { this.projectLoading = false; }
   }
 
-  async startGeneration() {
-    const graph=app.rootGraph??app.graph;
-    if(this.node.graph!==graph) throw new Error('Open a root H3 workflow to start a new generation.');
-    const check=()=>{
-      const reason=this.newProjectBusy();
-      if(reason) throw new Error(reason);
-      if(this.removed||(app.rootGraph??app.graph)!==graph) throw new Error('The open workflow changed.');
-    };
-    return startGeneration({check,body:()=>this.generationBody(),
-      snapshot:()=>stringifyJSON({identity:graph.extra?.h3c_story_id,
-        nodes:(graph._nodes??[this.node]).map(node=>({id:node.id,type:node.type,
-          inputs:(node.inputs??[]).map(input=>[input.name,input.link]),
-          widgets:(node.widgets??[]).map(widget=>[widget.name,widget.value])}))}),
-      confirm:options=>app.extensionManager?.dialog?.confirm?.(options)??window.confirm(`${options.title}\n\n${options.message}`),
-      save:async()=>{
-        if(this.project)await this.project.save();
-        await saveBeforeNewProject(this.story(),this.saved);
-      },
-      request:(url,body)=>this.stillRequest(url,body),
-      apply:async result=>{
-        recordStep();
-        const story=this.story();
-        graph.extra??={};graph.extra.h3c_story_id=crypto.randomUUID();
-        if(story?.library){
-          story.libraryId=story.librarySignature=story.libraryDeleted=null;
-          story.libraryRevision=undefined;
-          if(story.node.properties)delete story.node.properties.h3c_library_revision;
-        }
-        useGeneration(this.node,result.name);
-        this.configureProject();
-        this.editor.load();this.changed();
-        const shown=studio();
-        if(shown.host===this){shown.chosen=shown.candidate=null;shown.remembered=null;shown.setView('full');shown.openFocus('project',{link:false});}
-        this.node.setDirtyCanvas?.(true,true);recordStep();
-        try {await this.saved.flush();}
-        catch(error){throw new Error(`The new generation is open but not saved yet: ${error.message}`);}
-        await this.refresh();
-      }});
+  async captureSnapshotForStory() {
+    const snapshot = await app.graphToPrompt();
+    const timelineId = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
+    return { snapshot: snapshot.output, workflowUi: snapshot.workflow, timelineId };
   }
 
-  async generationBody() {
-    const body=this.requestBody();
-    if(body.name==null){
-      const snapshot=await app.graphToPrompt();
-      body.workflow=snapshot.output;
-      body.timeline_node=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
+  async _runStoryJob(startPromise, onProgress) {
+    if (this.storyJob) throw new Error('A story job is already running.');
+    this.storyAbort = new AbortController();
+    this.storyJob = { id: null, starting: true };
+    this.editor?.renderHead?.();
+    try {
+      const started = await startPromise;
+      if (!started?.job) throw new Error(started?.error ?? 'Story request failed to start.');
+      this.storyJob = { id: started.job };
+      const view = await this.storyClient.pollJob(started.job, (progressView) => {
+        this.storyProgress = progressView?.progress ?? '';
+        onProgress?.(progressView);
+      }, { signal: this.storyAbort.signal });
+      if ((view?.state !== 'done' && view?.state !== 'partial') || !view.result) {
+        throw new Error(view?.error || view?.progress || 'Story job did not complete.');
+      }
+      if (view.result.timeline) {
+        this.replaceTimeline(stringifyJSON(view.result.timeline));
+      }
+      return view.result;
+    } finally {
+      this.storyJob = null;
+      this.storyAbort = null;
+      this.storyProgress = '';
+      this.editor?.renderHead?.();
     }
-    return body;
   }
 
-  async generationHistory() {return this.stillRequest('/h3c/generations/history',await this.generationBody());}
+  async editStory(edit = {}, onProgress) {
+    const text = String(edit?.text ?? '').trim();
+    if (!text) throw new Error('Type feedback describing how to revise this clip.');
+    const boxId = edit?.box || this.editor?.box?.()?.id;
+    if (!boxId) throw new Error('Select a clip to revise first.');
+    return this.runStoryExpand(boxId, {
+      force: true,
+      instruction: text,
+      onProgress,
+    });
+  }
+
+  async runStoryOutline({ totalSeconds = 0, onProgress } = {}) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    const timeline = parseJSON(this.widget.value || '{}');
+    return this._runStoryJob(
+      this.storyClient.outline({
+        timeline,
+        total_seconds: totalSeconds,
+        context_frames: this.editor.host.context(),
+        snapshot,
+        timeline_id: timelineId,
+        sequence: this.sequenceName(),
+        ...(this.projectId ? { project_id: this.projectId } : {}),
+      }),
+      onProgress,
+    );
+  }
+
+  async runStoryExpand(boxId, { force = false, instruction = '', updatePremise = false, onProgress } = {}) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    const timeline = parseJSON(this.widget.value || '{}');
+    const cleanInstruction = String(instruction || '').trim();
+    const body = {
+      timeline,
+      box_id: boxId,
+      force: Boolean(force || cleanInstruction),
+      context_frames: this.editor.host.context(),
+      snapshot,
+      timeline_id: timelineId,
+      sequence: this.sequenceName(),
+      ...(this.projectId ? { project_id: this.projectId } : {}),
+    };
+    if (cleanInstruction) body.instruction = cleanInstruction;
+    if (updatePremise) body.update_premise = true;
+    return this._runStoryJob(
+      this.storyClient.expandClip(body),
+      onProgress,
+    );
+  }
+
+  async runStoryRipple(fromBoxId, { includeProtected = false, allLater = false, onProgress } = {}) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    const timeline = parseJSON(this.widget.value || '{}');
+    return this._runStoryJob(
+      this.storyClient.rippleDownstream({
+        timeline,
+        from_box_id: fromBoxId,
+        include_protected: includeProtected,
+        all_later: allLater,
+        context_frames: this.editor.host.context(),
+        snapshot,
+        timeline_id: timelineId,
+        sequence: this.sequenceName(),
+        ...(this.projectId ? { project_id: this.projectId } : {}),
+      }),
+      onProgress,
+    );
+  }
+
+  async draftBridge({ beforeBoxId, afterBoxId, bridgeFrames, instruction = '' } = {}) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    const timeline = parseJSON(this.widget.value || '{}');
+    const cleanInstruction = String(instruction || '').trim();
+    return this.storyClient.draftBridge({
+      timeline,
+      sequence: this.sequenceName(),
+      before_box_id: beforeBoxId,
+      after_box_id: afterBoxId,
+      ...(Number.isInteger(bridgeFrames) && bridgeFrames > 0 ? { bridge_frames: bridgeFrames } : {}),
+      ...(cleanInstruction ? { instruction: cleanInstruction } : {}),
+      snapshot,
+      timeline_id: timelineId,
+      ...(this.projectId ? { project_id: this.projectId } : {}),
+    });
+  }
+
+  async chunkEdit(payload = {}) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    const timeline = parseJSON(this.widget.value || '{}');
+    return this.storyClient.chunkEdit({
+      timeline,
+      sequence: this.sequenceName(),
+      context_frames: this.editor.host.context(),
+      snapshot,
+      timeline_id: timelineId,
+      ...(this.projectId ? { project_id: this.projectId } : {}),
+      ...payload,
+    });
+  }
+
+  async assistPromptField(payload = {}, { signal } = {}) {
+    const abortErr = () => {
+      if (signal?.reason instanceof Error || signal?.reason?.name === 'AbortError') return signal.reason;
+      const err = new Error('Field assist request aborted.');
+      err.name = 'AbortError';
+      return err;
+    };
+    if (signal?.aborted) throw abortErr();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    if (signal?.aborted) throw abortErr();
+    return this.storyClient.assistPromptField({
+      ...payload,
+      snapshot,
+      timeline_id: timelineId,
+      ...(this.projectId ? { project_id: this.projectId } : {}),
+    }, { signal });
+  }
+
+  async flatten(body = {}) {
+    await this.saved.flush();
+    const response = await api.fetchApi('/h3c/timeline/flatten', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: stringifyJSON({ ...this.requestBody(), ...body }),
+    });
+    if (response.status === 404) throw new Error('Restart ComfyUI, then refresh this page.');
+    return response.json();
+  }
+
+  async cancelStoryJob() {
+    const ids = [this.storyJob?.id, this.checkJob?.id].filter(Boolean);
+    this.storyAbort?.abort();
+    this.checkAbort?.abort();
+    await Promise.all(ids.map((id) => this.storyClient.cancel(id).catch(() => {})));
+  }
+
+  onCheckJobUpdated(jobId) {
+    if (this.removed || !jobId || this.checkJob?.id !== jobId) return;
+    api.fetchApi(`/h3c/story/job?id=${encodeURIComponent(jobId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((view) => {
+        if (!view || this.removed || this.checkJob?.id !== jobId) return;
+        this._checkReport?.(view);
+        if (view.state === 'running') this.schedule(0);
+      })
+      .catch(() => {});
+  }
+
+  async runCheck(boxes = null, onProgress = null) {
+    if (this.checkJob) throw new Error('A continuity check is already running.');
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    snapshot[timelineId].inputs.timeline = serialize(parseState(this.widget.value));
+    const abort = new AbortController();
+    this.checkAbort = abort;
+    this.checkJob = { id: null, starting: true };
+    const onStop = () => this.cancelStoryJob();
+    const report = (view) => {
+      if (typeof onProgress === 'function') {
+        onProgress(view);
+      } else {
+        const shown = studio();
+        if (shown.host === this && !shown.root.hidden) {
+          shown.showActivity({text: view?.progress || 'Checking clip continuity…', onStop});
+        }
+      }
+    };
+    this._checkReport = report;
+    try {
+      let view;
+      try {
+        const started = await this.stillRequest('/h3c/story/check', {
+          prompt: snapshot,
+          timeline_id: timelineId,
+          boxes,
+          sequence: this.sequenceName(),
+          client: api.clientId,
+          ...(this.projectId ? { project_id: this.projectId } : {}),
+        }, { signal: abort.signal });
+        if (!started?.ok || !started.job) throw new Error(started?.error ?? 'Could not start continuity check.');
+        this.checkJob = { id: started.job };
+        report({ state: 'running', progress: 'Checking clip continuity…' });
+        view = await this.storyClient.pollJob(started.job, report, { signal: abort.signal });
+      } catch (err) {
+        if (abort.signal.aborted) {
+          await this.refresh().catch(() => {});
+          throw new Error('Continuity check cancelled.');
+        }
+        throw err;
+      }
+      await this.refresh();
+      if (view?.state !== 'done') throw new Error(view?.error || view?.progress || 'Continuity check failed.');
+      return view.result;
+    } finally {
+      if (typeof onProgress !== 'function') {
+        const shown = studio();
+        if (shown.host === this && !shown.root.hidden) shown.hideActivity();
+      }
+      this.checkJob = null;
+      this.checkAbort = null;
+      this._checkReport = null;
+      this.editor?.checks?.render();
+      this.showProgress();
+    }
+  }
+
+  runStoryCheck(boxes = null, onProgress = null) {
+    return this.runCheck(boxes, onProgress);
+  }
 
   // Clearing the queue first means the next pending run can't start between the two calls.
   async stop() {
@@ -519,80 +1583,29 @@ export class TimelineHost {
   }
 
   openStudio(page, options) {
+    this.migrateLegacyStoryOnce();
+    this.controlsRead = null;
     const shown = studio();
     shown.cover ??= coverCanvas;
     shown.open(this, page, options);
+    this.saved?.syncConflictBanner?.();
+    this.saved?.syncNoticeBanner?.();
+    this.saved?.syncPolling?.();
+    const ensureFreshStatus = () => {
+      if (this.removed) return;
+      if (!this.editor.status?.ok || this.editor.stale) {
+        if (!this._isStatusInFlightForCurrent() && !this.timer) this.schedule(0);
+      } else {
+        const current = studio();
+        if (current.host === this && !current.root.hidden) current.refresh();
+      }
+    };
+    if (!this.project && !this.projectStore._inFlightSave && this.saved?.hasPersistedProject?.()) {
+      this.saved?.syncExternalUpdate?.({forceLoad: false})?.then?.(ensureFreshStatus, ensureFreshStatus);
+    } else {
+      Promise.resolve(this.saved?.ready).then(ensureFreshStatus, ensureFreshStatus);
+    }
     this.editor.frameImages.refreshControls();
-  }
-
-  openLibrary() {
-    if (this.project) return;
-    const shown = studio();
-    if (shown.root.hidden || shown.host !== this) this.openStudio();
-    return shown.openLibrary();
-  }
-
-  async libraryRequest(path, body) {
-    const response = await api.fetchApi(path, body !== undefined
-      ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: stringifyJSON(body)}
-      : undefined);
-    if (response.status === 404) throw new Error('Project library routes require a ComfyUI backend restart.');
-    const result = parseJSON(await response.text());
-    if (!response.ok || result?.ok === false) {
-      throw new Error(result?.error ?? `Library request failed (HTTP ${response.status}).`);
-    }
-    const story = this.story();
-    if (story && !story.libraryId && Array.isArray(result?.projects)) {
-      const match = result.projects.find((p) => p.graph && p.graph === story.graphId() && !p.is_checkpoint);
-      if (match) story.libraryId = match.id;
-    }
-    return result;
-  }
-
-  currentLibraryId() {
-    return this.story()?.libraryId ?? null;
-  }
-
-  canOpenLibraryProject() {
-    return Boolean(this.story() && !this.project);
-  }
-
-  libraryOpenDisabledReason() {
-    return 'Open from a workflow with an H3C_Story node';
-  }
-
-  supportsDeleteMediaOption() {
-    return false;
-  }
-
-  async openLibraryProject(project) {
-    const story = this.story();
-    if (!story) throw new Error(this.libraryOpenDisabledReason());
-    await story.openSavedStory(project.id);
-    this.unsavedDraft = false;
-    studio().refresh();
-  }
-
-  async onCurrentLibraryRemoved(ids, action) {
-    this.saved?.cancelPending?.();
-    const story = this.story();
-    story?.saved?.cancelPending?.();
-    this.unsavedDraft = true;
-    const graph = app.rootGraph ?? app.graph;
-    if (graph && this.node.graph === graph) {
-      graph.extra ??= {};
-      graph.extra.h3c_story_id = crypto.randomUUID();
-    }
-    if (story) {
-      story.unsavedDraft = true;
-      story.detachRemovedLibrary?.(action);
-    }
-    studio().refresh();
-  }
-
-  onLibraryMutated() {
-    const story = this.story();
-    if (story?.panel?.libraryEl?.open) story.panel.refreshStories().catch(() => {});
   }
 
   // A Timeline from a newer Studio is kept as written, or undoing back to it would drop what this one doesn't know.
@@ -603,7 +1616,7 @@ export class TimelineHost {
   }
 
   restoreHistory(value) {
-    generationControl(this.node, 'timeline');
+    timelineControl(this.node, 'timeline');
     recordStep();
     const box = this.editor.box()?.id;
     for (const [name, setting] of Object.entries(value.settings)) {
@@ -686,6 +1699,48 @@ export class TimelineHost {
     const link = linkOf(this.node.graph, input?.link);
     if (!link || !delivers(this.node.graph, link)) return null;
     return this.node.graph?.getNodeById?.(link.origin_id)?.h3cStory ?? null;
+  }
+
+  hasTextGenerator() {
+    const input = this.node.inputs?.find(input => input.name === 'text_generator');
+    if (input?.link == null) return false;
+    const link = linkOf(this.node.graph, input.link);
+    return Boolean(link && delivers(this.node.graph, link));
+  }
+
+  hasTextAi() {
+    return Boolean(this.hasTextGenerator() || this.aiHttpReady);
+  }
+
+  setAiHttpReady(ready) {
+    const next = Boolean(ready);
+    this._aiSettingsChecked = true;
+    if (this.aiHttpReady === next) return;
+    this.aiHttpReady = next;
+    if (!this.removed) this.editor?.promptForm?.render?.();
+  }
+
+  refreshTextAiStatus() {
+    if (this._aiSettingsPromise) return this._aiSettingsPromise;
+    const promise = Promise.resolve()
+      .then(() => this.storyClient.loadSettings({
+        project_id: this.projectId || undefined,
+        timeline_id: this.node?.id != null ? String(this.node.id) : undefined,
+      }))
+      .then((res) => {
+        const s = res?.settings || {};
+        this.setAiHttpReady(Boolean(s.base_url?.trim() && s.model?.trim()));
+        return this.aiHttpReady;
+      })
+      .catch(() => {
+        this._aiSettingsChecked = true;
+        return this.aiHttpReady;
+      })
+      .finally(() => {
+        if (this._aiSettingsPromise === promise) this._aiSettingsPromise = null;
+      });
+    this._aiSettingsPromise = promise;
+    return promise;
   }
 
   connected() {
@@ -775,7 +1830,7 @@ export class TimelineHost {
   writeTimeline(text,typing=false,whole=false) {
     if(!whole&&text!==this.widget.value&&this.hasUnknownFeatures())return false;
     this.unsavedDraft=false;
-    setGenerationControl(generationControl(this.node,'timeline'),text);
+    setTimelineControl(timelineControl(this.node,'timeline'),text);
     this.widget.value=text;
     if(!whole) {
       this.unknownCheck={text,unknown:false};
@@ -860,16 +1915,23 @@ export class TimelineHost {
   }
 
   async stillPromptInstructions() {
-    const answer=await this.stillRequest('/h3c/still-prompts/instructions',{});
-    if(!answer.ok)throw Error(answer.error??'Could not read still prompt instructions.');
-    return answer.instructions;
+    if (cachedStillPromptInstructions !== null) return cachedStillPromptInstructions;
+    if (stillPromptInstructionsPromise) return stillPromptInstructionsPromise;
+    const pending = stillPromptInstructionsPromise = (async () => {
+      const answer = await this.stillRequest('/h3c/still-prompts/instructions', {});
+      if (!answer.ok) throw Error(answer.error ?? 'Could not read still prompt instructions.');
+      cachedStillPromptInstructions = answer.instructions;
+      return answer.instructions;
+    })().finally(() => {
+      if (stillPromptInstructionsPromise === pending) stillPromptInstructionsPromise = null;
+    });
+    return pending;
   }
 
   async prepareStillPrompts(instructions,onProgress) {
     if(this.stillPromptPolling||this.stillPromptJob?.starting)throw Error('Still prompt preparation is already running.');
     await this.saved.ready;await this.saved.flush();
     if(this.project?.conflict)throw Error('Resolve project edits before preparing prompts.');
-    const controller=this.story();if(!controller)throw Error('Connect a Story node to prepare still prompts.');
     const context=this.referenceContext(),line=this.widget.value;
     const frames=this.editor.host.context(),references=this.connected().images;
     const captured=stillPromptSource(parseState(line),instructions,frames,references);
@@ -879,27 +1941,19 @@ export class TimelineHost {
     };
     const snapshot=await app.graphToPrompt();check();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
-    const story=snapshot.output[id]?.inputs?.story?.[0];
-    if(!story||snapshot.output[story]?.class_type!=='H3C_Story')throw Error('Connect the Story writer to this Timeline.');
     snapshot.output[id].inputs.timeline=serialize(parseState(line));
     this.stillPromptPolling=true;let terminal=false;
     try {
-      const identity={graph:controller.graphId(),story};
-      if(!this.stillPromptJob?.id) {
-        const query=new URLSearchParams({...identity,client:controller.clientId()});
-        const current=await api.fetchApi('/h3c/story/current?'+query).then(response=>response.json());
-        if(current.kind==='still_prompts'&&current.job&&String(current.timeline)===String(id))this.stillPromptJob={id:current.job};
-      }
       if(!this.stillPromptJob?.id) {
         check();this.stillPromptJob={starting:true};
-        const started=await this.stillRequest('/h3c/still-prompts/prepare',{prompt:snapshot.output,story,
-          graph:controller.graphId(),client:controller.clientId(),instructions,context:frames,references,source:captured});
+        const started=await this.stillRequest('/h3c/still-prompts/prepare',{prompt:snapshot.output,timeline_id:id,
+          instructions,context_frames:frames,references,source:captured});
         if(!started.ok){this.stillPromptJob=null;throw Error(started.error??'Could not start still prompt preparation.');}
         this.stillPromptJob={id:started.job};
       }
       let missed=0;
       while(true) {
-        const query=new URLSearchParams({id:this.stillPromptJob.id,...identity});let view;
+        const query=new URLSearchParams({id:this.stillPromptJob.id});let view;
         try {
           const response=await api.fetchApi('/h3c/story/job?'+query);view=await response.json();missed=0;
         } catch(error) {
@@ -923,7 +1977,7 @@ export class TimelineHost {
       }
     } finally {
       const job=this.stillPromptJob?.id;this.stillPromptPolling=false;
-      if(terminal){this.stillPromptJob=null;if(job)await this.stillRequest('/h3c/story/taken',{job}).catch(()=>{});}
+      if(terminal){this.stillPromptJob=null;}
       else if(this.stillPromptJob?.starting)this.stillPromptJob=null;
     }
   }
@@ -1063,6 +2117,18 @@ export class TimelineHost {
     return {...result,request:body};
   }
 
+  async extractPatchFrame(body) {
+    const req = this.requestBody();
+    const result = await this.stillRequest('/h3c/patches/extract-frame', {
+      name: body?.name || req.name,
+      timeline: body?.timeline || req.timeline,
+      box: body?.box,
+      frame: body?.frame,
+    });
+    if (!result?.ok) throw new Error(result?.error ?? 'Could not extract clip frame.');
+    return result;
+  }
+
   async importGuide(file) {
     const body = new FormData();body.append('image',file);
     const response = await api.fetchApi('/h3c/stills/import',{method:'POST',body});
@@ -1164,10 +2230,10 @@ export class TimelineHost {
     if(action==='clear_all')body.images=this.editor.referenceOptions().filter(ref=>ref.name.startsWith('image'))
       .map(ref=>({slot:ref.name,...source(ref)}));
     if(['resolve','regenerate'].includes(action)) {
-      const controller=this.story();
-      if(controller) {
-        const {output}=await app.graphToPrompt();
-        body.prompt=output;body.story=String(controller.node.id);
+      const snapshot=await app.graphToPrompt().catch(()=>null);
+      if(snapshot?.output) {
+        const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
+        body.prompt=snapshot.output;body.timeline_id=String(id);
       }
     }
     const response=await api.fetchApi('/h3c/images/description',{method:'POST',
@@ -1243,13 +2309,13 @@ export class TimelineHost {
     const controller = this.preflightAbort = new AbortController();
     const run = (async () => {
       if(this.project) await this.project.save();
-      else if(this.saved.hasUnsavedChanges?.() !== false) await this.saved.flush();
+      else await this.saved.flush({ifDirty: true});
       controller.signal.throwIfAborted();
       const id=this.editor.state.boxes[box-1]?.id;
       const body=this.project?{name:this.project.project.sequence,
         timeline:stringifyJSON(this.project.project.inspection.timeline),settings:this.project.project.inspection.settings}:this.requestBody();
       if(!this.project) {
-        body.editor={graph:String(this.node.graph?.extra?.h3c_story_id??this.node.graph?.id??''),node:String(this.node.id)};
+        body.editor={project_id:this.ensureProjectId(),node:String(this.node.id)};
         if(Object.values(body.settings).some(value=>value==null)) {
           const snapshot=await app.graphToPrompt();
           controller.signal.throwIfAborted();
@@ -1269,22 +2335,28 @@ export class TimelineHost {
     }
   }
 
-  // `layer` renders one of a clip's other videos by its id instead of a box or bridge.
-  async queue(count, box, bridge, receipt, layer = null) {
+  // `layer` / `patch` render one of a clip's other videos or patches; `options` carries `{ flatten, seedOverride, deferFullVideo }`.
+  async queue(count, box, bridge, receipt, layer = null, patch = null, options = {}) {
     if(this.editor?.promptDraftsReady?.()===false)throw new Error('Finish or discard the unsaved prompt fields before generating.');
     if (this.feed) throw new Error('A Render is still queueing runs. Press Stop first, or wait for it to finish.');
-    if (this.project && layer != null) throw new Error("Managed jobs can't render a clip's other videos yet. "
+    const opts = options ?? {};
+    if (this.project && (layer != null || patch != null || opts.flatten != null)) throw new Error("Managed jobs can't render clip videos, patches, or GPU flattens yet. "
       + 'Render this Timeline from its node in ComfyUI.');
     this.submitting = true;
     this.requested = box ?? null;
     this.requestedBridge = bridge ?? null;
     this.feedMessage = null;
-    const one = layer != null ? 'one video' : bridge != null ? 'one bridge' : 'one box';
+    const one = opts.flatten != null ? 'one flattened clip' : patch != null ? 'one patch' : layer != null ? 'one video' : bridge != null ? 'one bridge' : 'one box';
     try {
       if (this.project) return await this.project.render({count: box == null && bridge == null ? 1 : count,
         boxId: box != null ? this.editor.state.boxes[box - 1]?.id : undefined, bridgeId: bridge, receipt});
       const definitions=await (await api.fetchApi('/object_info')).json();
-      const post = () => this.postRun(definitions, box, bridge, one, receipt, layer);
+      const post = () => this.postRun(definitions, box, bridge, one, receipt, layer, {
+        patch,
+        flatten: opts.flatten ?? null,
+        seedOverride: opts.seedOverride ?? null,
+        deferFullVideo: Boolean(opts.deferFullVideo),
+      });
       const ahead = queueAhead(app.ui?.settings?.getSettingValue?.(QUEUE_AHEAD_SETTING));
       if (!ahead || count <= ahead) {
         for (let run = 0; run < count; run++) await post();
@@ -1317,16 +2389,18 @@ export class TimelineHost {
   }
 
   // Posts one run of the Timeline's video outputs to ComfyUI and returns its prompt id.
-  async postRun(definitions, box, bridge, one, receipt, layer = null) {
+  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, seedOverride = null, deferFullVideo = false } = {}) {
     if(receipt?.editor) await this.saved.flush();
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
+    if(!this.project&&this.projectStore.projectId) {
+      this.projectStore.saveWorkflowSnapshot(snapshot.workflow,snapshot.output).catch(()=>{});
+    }
     const outputs=videoOutputs(snapshot,id,definitions),prompt=isolateVideoPrompt(snapshot,id,outputs);
     const target=prompt.output[id];
-    if(box!=null || bridge!=null || layer!=null) {
+    const request=buildRunRequest({box,bridge,receipt,layer,patch,flatten,seedOverride,deferFullVideo});
+    if(Object.keys(request).length) {
       if(typeof target.inputs.timeline!=='string') throw new Error(`The Timeline boxes must be editable here to render ${one}.`);
-      const request=layer!=null?{render_layer:layer}:bridge!=null?{render_bridge:bridge}:{render_box:box};
-      if(receipt) request.rebuild_continuity=receipt;
       target.inputs.timeline=stringifyJSON({...parseJSON(target.inputs.timeline),...request});
     }
     const promptId=crypto.randomUUID();
@@ -1352,14 +2426,14 @@ export class TimelineHost {
   }
 
   changed() {
-    this.unsavedDraft = false;
     this.editor.markStale();
     this.saved.changed();
     this.schedule();
     this.showProgress();
   }
 
-  schedule(delay = 300, {force = false} = {}) {
+  schedule(delay = 300, {retry = false, force = false} = {}) {
+    if (!retry) this.statusRetries = 0;
     ++this.request;
     clearTimeout(this.timer);
     if (force) this.pendingForceRefresh = true;
@@ -1376,8 +2450,21 @@ export class TimelineHost {
       settings: Object.fromEntries(SETTINGS.map((key) => [key, widgetValue(this.node, key)])) };
   }
 
+  _isStatusInFlightForCurrent() {
+    if (!this.statusInFlight || this.statusAbort?.signal.aborted) return false;
+    return this.statusInFlight.snapshot === stringifyJSON(this.requestBody());
+  }
+
   async refresh({force = false} = {}) {
-    await this.saved.ready;
+    clearTimeout(this.timer);
+    this.timer = null;
+    let readyPromise = this.saved?.ready;
+    while (readyPromise) {
+      await readyPromise;
+      if (this.removed) return;
+      if (this.saved?.ready === readyPromise) break;
+      readyPromise = this.saved?.ready;
+    }
     // Requests still waiting are checked by their own timers; an edit does not need to ask again.
     if(!this.stillTimer)this.recoverStills();
     if(!this.referenceTimer)this.recoverReferences();
@@ -1392,6 +2479,7 @@ export class TimelineHost {
     }
     const name = widgetValue(this.node, 'name');
     if (!name) {
+      this._statusInFlightKey = null;
       this.statusAbort?.abort();
       this.statusAbort = null;
       this.statusInFlight = null;
@@ -1416,13 +2504,16 @@ export class TimelineHost {
       const now = this.requestBody();
       return now.timeline === body.timeline && stringifyJSON([now.name, now.settings]) === stringifyJSON([body.name, body.settings]);
     };
-    // A status for a Timeline that changed while it was asked for leaves the drawn one, now stale, until the next.
+    // A status for a Timeline that changed while it was asked for leaves the drawn one, now stale, and schedules a fresh fetch.
     const show = (status) => {
       if (entry.request !== this.request || this.removed) return;
       if (unchanged()) {
         if (status?.ok && !status.unavailable) this.statusSnapshot = snapshot;
         this.editor.setStatus(status);
-      } else this.editor.markStale();
+      } else {
+        this.editor.markStale();
+        this.schedule(0);
+      }
     };
     const run = (async () => {
       try {
@@ -1433,13 +2524,19 @@ export class TimelineHost {
           body: payload,
         }).then((response) => response.json()));
         if (controller.signal.aborted) return status;
+        if (entry.request === this.request && !this.removed) this.statusRetries = 0;
         show(status);
         // While a requested video build runs in the background, check again now and then in case its event is missed.
-        if ((status?.video_export?.building || status?.full_video_building || status?.preview_video_building) && entry.request === this.request && !this.removed) this.schedule(15000, {force: true});
+        if ((status?.video_export?.building || status?.full_video_building || status?.partial_video_building || status?.preview_video_building) && entry.request === this.request && !this.removed) this.schedule(15000, {force: true});
         return status;
       } catch (error) {
         if (controller.signal.aborted || error?.name === 'AbortError') return null;
         show({ ok: false, error: `Status unavailable: ${error?.message ?? error}` });
+        const retryDelay = entry.request === this.request && !this.removed ? statusRetryDelay(this.statusRetries) : null;
+        if (retryDelay != null) {
+          this.statusRetries += 1;
+          this.schedule(retryDelay, {retry: true});
+        }
         return null;
       } finally {
         if (this.statusInFlight === entry) this.statusInFlight = null;
@@ -1509,18 +2606,48 @@ export class TimelineHost {
       if (!node.properties.h3c_fork_sequence) {
         node.properties.h3c_project = {mode: 'fork'}; forkProject(node);
       }
-      this.saved = mountSavedState(node, this.face.root, {app, api, loaded: () => {
-        this.editor.load(); this.schedule(0);
-      }, skipAutoSave: () => this.unsavedDraft});
+      this.saved = this.mountProjectPersistence(this.face.root);
       if (reopen) this.openStudio(page, {link: false});
       return;
     }
     this.saved?.destroy(); this.project?.destroy();
     const bar = document.createElement('div'), label = document.createElement('span'), choices = document.createElement('span');
     bar.style.cssText = 'font-size:11px;padding:4px 0;display:flex;gap:6px;align-items:center;flex-wrap:wrap';
+    choices.className = 'h3ct-conflict-actions';
     bar.append(label, choices); this.face.root.append(bar);
     const key = `${node.graph?.id ?? ''}/${node.id}/${metadata.id}`;
     if (!projectSessions.has(key)) projectSessions.set(key, {});
+    let hasConflict = false;
+    let conflictMsg = '';
+    const resolveManaged = (loadProjectEdits) => project.resolve(loadProjectEdits).catch((error) => {
+      updateManagedStatus(error.message, hasConflict);
+    });
+    const notifyManagedConflict = () => {
+      const shown = studio();
+      if (shown.host !== this || shown.root.hidden) return;
+      if (hasConflict) {
+        shown.showConflictBanner({
+          message: conflictMsg || 'Attached project changed on the server.',
+          keepLabel: 'Load project edits',
+          loadLabel: 'Keep my edits',
+          onKeepSaved: () => resolveManaged(true),
+          onLoadWorkflow: () => resolveManaged(false),
+        });
+      } else {
+        shown.hideConflictBanner();
+      }
+    };
+    const updateManagedStatus = (message, conflict = false) => {
+      hasConflict = Boolean(conflict);
+      conflictMsg = hasConflict ? (message || 'Attached project changed on the server.') : '';
+      setText(label, message);
+      choices.hidden = !hasConflict;
+      const shown = studio();
+      if (shown.host === this) {
+        shown.syncSaveStatus?.(message);
+        if (!shown.root.hidden) notifyManagedConflict();
+      }
+    };
     const project = this.project = new ProjectSession({metadata, session: projectSessions.get(key),
       read: () => ({timeline: this.widget.value, settings: this.requestBody().settings,
         assets: node.properties.h3c_asset_bindings ?? []}),
@@ -1532,7 +2659,7 @@ export class TimelineHost {
         node.properties.h3c_asset_bindings = cloneJSON(value.assets ?? []);
         this.editor.load(); node.setDirtyCanvas?.(true, true);
       },
-      status: (message, conflict = false) => {setText(label, message); choices.hidden = !conflict;},
+      status: (message, conflict = false) => { updateManagedStatus(message, conflict); },
       request: async (path, options = {}) => {
         if (options.method === 'PUT') await this.registerProjectFiles(options.body);
         const response = await api.fetchApi(path, {...options,
@@ -1545,36 +2672,49 @@ export class TimelineHost {
       }});
     this.editor.host.projectAttached = true;
     for (const [text, saved] of [['Load project edits', true], ['Keep my edits', false]]) {
-      const button = document.createElement('button'); button.textContent = text;
-      button.onclick = () => project.resolve(saved).catch(error => {label.textContent = error.message;}); choices.append(button);
+      const button = document.createElement('button'); button.type = 'button'; button.className = saved ? 'h3ct-button h3ct-primary' : 'h3ct-button'; button.textContent = text;
+      button.onclick = () => resolveManaged(saved); choices.append(button);
     }
     choices.hidden = true;
-    const ready = project.load({preserveLocal}); ready.catch(error => {label.textContent = error.message;});
-    let timer, editedAt = 0, dirty = false;
+    const ready = project.load({preserveLocal}); ready.catch(error => { updateManagedStatus(error.message, hasConflict); });
+    let timer, dirty = false;
     // Saves after a pause in editing, or when focus leaves the field the edit was made in.
     const save = () => {
+      if (!this.isAutosaveEnabled()) return;
       dirty = false;
-      if (autosaveEnabled(app)) project.save().catch(() => {});
+      project.save().catch(() => {});
     };
     const later = () => {
-      if (!autosaveEnabled(app)) return;
-      if (userBusy(editedAt)) {timer = setTimeout(later, AUTOSAVE_IDLE_MS); return;}
+      if (!this.isAutosaveEnabled()) return;
       save();
     };
     const leave = () => {
-      releaseUser();
-      if (!dirty) return;
+      if (!dirty || !this.isAutosaveEnabled()) return;
       clearTimeout(timer); save();
     };
     document.addEventListener('focusout', leave, true);
     this.saved = {bar, ready,
+      get hasConflict() { return hasConflict; },
+      get isDirty() { return dirty; },
+      statusText: () => label.textContent,
+      syncConflictBanner: () => notifyManagedConflict(),
+      onAutosaveChanged: (enabled) => {
+        if (hasConflict) return;
+        if (!enabled) {
+          clearTimeout(timer);
+          updateManagedStatus(AUTOSAVE_OFF, false);
+        } else if (dirty) {
+          save();
+        } else {
+          updateManagedStatus('Saved', false);
+        }
+      },
       flush: async () => {await ready; await project.save();},
       cancelPending: () => {clearTimeout(timer); dirty = false;},
       changed: () => {
-        editedAt = Date.now();
         clearTimeout(timer);
-        if(!autosaveEnabled(app)){setText(label,AUTOSAVE_OFF);return;}
         dirty = true;
+        if (!this.isAutosaveEnabled()) { updateManagedStatus(AUTOSAVE_OFF, false); return; }
         timer = setTimeout(later, AUTOSAVE_IDLE_MS);
       },
       destroy: () => {clearTimeout(timer); document.removeEventListener('focusout', leave, true); project.destroy(); bar.remove();}};
@@ -1667,6 +2807,16 @@ app.registerExtension({
     type: 'number',
     attrs: {min: 0, max: 100, step: 1},
     defaultValue: DEFAULT_AHEAD,
+  }, {
+    id: AUTOSAVE_SETTING,
+    category: ['H3 Continuity', 'Timeline', 'Autosave'],
+    name: 'Autosave Timeline edits',
+    tooltip: 'Automatically save Timeline edits to disk (or the attached Managed API project) after a short pause.',
+    type: 'boolean',
+    defaultValue: true,
+    onChange: (value) => {
+      for (const host of mounted) host.onAutosaveChanged?.(value !== false);
+    },
   }],
   setup() {
     const graphToPrompt = app.graphToPrompt;
@@ -1687,6 +2837,7 @@ app.registerExtension({
           if (RUN_ENDS.has(type)) {
             host.requested = host.requestedBridge = null;
             host.recoverImageResult(event.detail?.prompt_id);
+            host.schedule(0);
           }
           if (stream) host.scheduleProgress();
           else host.showProgress();
@@ -1700,9 +2851,16 @@ app.registerExtension({
         host.schedule(0, {force: !recent});
       }
     });
-    // A full video built in the background is ready (or failed): ask for status again.
+    // A saved manifest or background video is ready (or failed): ask for status again.
     api.addEventListener('h3c-full-video', (event) => {
       for (const host of mounted) if (host.requestBody().name === event.detail?.name) host.schedule(0, {force: true});
+    });
+    api.addEventListener('h3c-story', (event) => {
+      const jobId = event.detail?.job;
+      if (!jobId) return;
+      for (const host of mounted) {
+        if (host.checkJob?.id && host.checkJob.id === jobId) host.onCheckJobUpdated?.(jobId);
+      }
     });
   },
   beforeRegisterNodeDef(nodeType, nodeData) {

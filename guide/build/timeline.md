@@ -8,20 +8,24 @@ The Timeline contains **clips**, each with its own prompt, seed, length and join
 
 | To | Do this |
 | --- | --- |
-| Add a clip | The **Add clip** plus icon in the Timeline toolbar. In expanded track mode, select a video lane first; the clip starts at the playhead. Legacy single-track projects also let you drag after the last clip to draw one. |
-| Resize a clip | Drag its right edge. Lengths snap to H3's frame grid (see below), unless the clip uses [Exact length](exact-lengths.md). With [beats detected](../sound/audio.md#add-audio) and **Snap to beats** ticked, the edge also lands on the nearest beat. |
-| Find a moment | Click or drag the ruler: the playhead moves there and the [video so far or the full video](../output/full-video-and-projects.md#the-full-video) plays from that moment. |
-| Select a clip | Click it. The right-hand panel and the Viewer follow. |
-| Add another video of a clip's time | **+ Video** in the clip's **Settings**: a second angle that the clip swaps to. See [Videos in one clip](video-layers.md). |
-| Move, copy or delete | The arrow, duplicate and trash icons above the clip's tabs. Hover or focus an icon for its action name. The copy gets a new seed. |
-| Split a clip | A clip whose prompt has more than one `[Shot N]` offers **Split before Shot N** in its **Shots** tab. Later shots need increasing `At MM:SS.mmm,` timestamps. The split separates the shots into two clips, with the second starting as a **Cut**; each half keeps the references it uses and accepted guides move with their shots. A bridge before the clip stays with the first half. Frame guides do not offer a separate split action. |
+| Add a clip | Click the trailing **+ Clip** button at the end of the track (or **Add clip** in expanded track mode). |
+| Resize or trim a clip | Drag an **unrendered** clip's right edge to resize its `frames` (snapping to H3's frame grid unless [Exact length](exact-lengths.md) is on; with [beats detected](../sound/audio.md#add-audio) and **Snap to beats** ticked, it snaps to beats). Drag either edge of a **rendered** clip to trim it non-destructively without re-rendering (`Shift+Drag` to Slip or Slide). |
+| Find a moment | Click or drag the `24px` ruler or its playhead scrubber handle: the unified playhead moves across every lane and the [video so far or the full video](../output/full-video-and-projects.md#the-full-video) plays from that moment. |
+| Select a clip | Click it. The Right Inspector and the Stage follow. Use `Shift+Click`, `Ctrl/Cmd+Click`, or marquee drag to select multiple clips. |
+| Edit a join or bridge | Select the following clip and open **Settings → Join with previous clip / Bridge**, or click the bridge diamond on the join. |
+| Add another video of a clip's time | **+ Video** in the clip's **Settings** tab: a second angle that the clip swaps to. See [Videos in one clip](video-layers.md). |
+| Move, copy or delete | Use the clip header controls (`Play join`, reorder, copy, delete). The copy gets a new seed. |
+| Split a clip | Press **S** at the playhead for an instant non-destructive razor split (`source_take` on rendered clips, zero file duplication), or use **Split before Shot N** in the clip's **Shots** tab when a prompt has multiple `[Shot N]` stages. |
+
+!!! tip "Non-destructive editing, sub-clip patches, and take comping"
+    For the full Timeline transport bar, keyboard shortcuts (`Space`, `J`/`K`/`L`, `I`/`O`, `S`, `M`), non-destructive trim/branch/freeze, surgical `[In, Out]` **Visual AI**, **Audio** (`Mute` / `Duck` / Arm D AI audio), and **Fix frame** patches, the collapsible **Edits on Clip N** tray, take comping, and **Bake edits** (Instant vs GPU Flatten), see [Editing clips, patches, and audio](video-editing.md).
 
 !!! info "H3's frame grid"
     H3 generates at 24 fps, in lengths of `17k + 5` frames for a clip that starts fresh (at least 22) and `17k` new frames for a clip that continues the one before (at least 17). Without Exact length, every clip snaps to that grid. The default maximum is 362 frames; see [Long clips](long-clips.md) to raise it.
 
 ## Independent video, audio and text lanes
 
-The **Add lane** strip stays below the scrolling tracks. Its video, audio and text icons create a lane of that type. Video adds an empty lane above the others. Audio offers the existing upload flow; text imports Whisper JSON. Cancelling an import leaves an empty lane. Audio lanes still share H3's three standard audio-reference slots.
+Click **[+ Track ▾]** in the Timeline toolbar to add a **Video lane**, **Audio lane**, or **Timed text lane**. Video adds an empty lane above the others. Audio offers the upload flow; timed text imports Whisper JSON. Cancelling an import leaves an empty lane. Audio lanes still share H3's three standard audio-reference slots.
 
 Use **Expand video lanes** beside the combined Video row to see each independent lane. **Collapse video lanes** restores the compact output view without changing the project. The uppermost video lane is visible wherever it contains a clip; gaps reveal lower lanes, and a gap in every lane is black. The combined row shows that visible output.
 
@@ -39,47 +43,35 @@ Clip placement, audio and text use the Timeline clock. An insertion bridge pause
 
 With independent lanes, Continue uses the preceding adjacent clip on the **same video lane**. A gap needs Cut or New scene; a clip on another lane cannot provide its carry frames.
 
-Open a clip's **Settings** tab.
+Click the **Seam pill** between two clips (or the join chip in the clip header) to open the **Join & Bridge** inspector, or check the clip's **Continuity** tab.
 
-[![Settings tab](../assets/screens/clip-settings.png){ align=right width=280 }](../assets/screens/clip-settings.png)
+[![Continuity tab](../assets/screens/clip-settings.png){ align=right width=280 }](../assets/screens/clip-settings.png)
 
-- **Continue** (both **Cut** and **New scene** off): the clip carries the previous clip's last frames, `context_frames` of them, as native H3 context, so motion and sound continue.
+- **Continue**: the clip carries the previous clip's last frames, `context_frames` of them, as native H3 context, so motion and sound continue.
+- **Transition**: carries preceding frames while staging a motivated transition move (`Join cue` `ComboField`).
 - **Cut**: a new camera angle in the same place. No frames are carried, but with [visual memory](../continuity/visual-memory.md) the clip can still remember the scene.
 - **New scene**: a cut to a different place, time or look. It starts a new scene for visual memory.
-- On a Timeline with a [Story bible](../story/cast.md), a **Join** selector (Continue, Transition, Cut, New scene) replaces the two switches.
 
 A **bridge** is a generated move between two rendered clips; see [Joins and bridges](../continuity/joins-and-bridges.md).
 
-## The Settings tab, section by section
+## Inspector tabs, section by section
 
-**First & last frame**
-:   Pick a picture as the clip's first or last frame, or **Upload…** one. See [First and last frames](frame-guides.md).
+**Prompt tab (Clip prompt, Sections/Raw text & Story beat)**
+:   Edit the clip's **Prompt** in **Sections** or **Raw text** mode, insert `@imageN` / `@audioN` / `@videoN` mentions, and manage Story beat actions. See [Writing prompts](prompts.md).
 
-**Join with previous clip**
-:   The **Cut** and **New scene** switches described above.
+**Shots tab (First & last frame, Timed shots & Scene map)**
+:   Pick or upload [First and last frames](frame-guides.md), manage timed-shot guides and shot splits, **Scene maps** ([Scene maps](scene-maps.md)), and accepted appearance plates.
 
-**Length**
-:   The clip's length, with the **Exact length** switch for [frame-exact edits](exact-lengths.md).
+**Takes tab (Saved takes, Add to Comp & Continuity check)**
+:   Review, rate, and switch saved [takes](../continuity/takes.md), click **Add to Comp** to layer a saved take over `[In, Out]` with zero GPU render, and inspect [continuity check](../continuity/check.md) results.
 
-**Seed**
-:   The clip's seed, a button for a new random seed, and a **Seed mode**. The seed belongs to the clip, so changing it renders only that clip again.
-
-**Bridge**
-:   **Insert bridge** (extra frames outside Timeline time) or **Replace around the cut** (a reviewed region regenerated within it, unavailable for now), shown on a join that cuts. See [Joins and bridges](../continuity/joins-and-bridges.md#bridges).
-
-**FLF2VA + cached RefMods**
-:   An experimental per-clip switch that converts first, last and reference images into reusable RefMods. It is off by default. Use it only with the matching example workflow.
+**Settings tab (Length, Seed, Join, Bridge, Visual memory, FLF2VA & Layers)**
+:   Configure clip **Length** (with **Exact length** for [frame-exact edits](exact-lengths.md)), **Seed** & **Seed mode**, join type, **Bridge** controls (**Insert bridge** and **AI Draft Bridge**), [Visual memory](../continuity/visual-memory.md), **+ Video** layers ([Videos in one clip](video-layers.md)), and **FLF2VA + cached RefMods** (an experimental per-clip switch that converts first, last and reference images into reusable RefMods for the matching example workflow).
 
     A clip that runs as REF2VA shows **Convert to FLF2VA** under its mode line. The button turns this switch on: the clip's First and Last frames, and accepted guides at those frames, become its start and end frames, and the images it mentions become cached image RefMods. Audio it mentions (`@audio1`, or an audio clip in the audio lane under this clip) stays an audio reference, encoded by the H3 audio VAE exactly as REF2VA encodes it and numbered before any audio RefMods. The button is disabled, with the reason beside it, when the clip cannot convert:
 
-    - **Raw video** (`@video1`, `@video_audio1`): the Studio cannot convert a video to a RefMod. Create a video RefMod with RefForge's **Create H3 RefMod** node, assign it on the **RefMods** page, and mention that slot instead.
-    - **No First frame** on a fresh clip: choose one under **First & last frame** or accept a First guide.
-
-**Visual memory**
-:   Which earlier moments this clip is shown. See [Visual memory](../continuity/visual-memory.md).
-
-**Scene map**
-:   A top-down plan with the camera and characters for this clip, its preview, **Edit map** and **Send map picture to video**. See [Scene maps](scene-maps.md).
+    - **Raw video** (`@video1`, `@video_audio1`): the Studio cannot convert a video to a RefMod. Create a video RefMod with RefForge's **Create H3 RefMod** node, assign it on the **References** view, and mention that slot instead.
+    - **No First frame** on a fresh clip: choose one under **Shots** or accept a First guide.
 
 ## Rendering
 
@@ -87,7 +79,7 @@ A **bridge** is a generated move between two rendered clips; see [Joins and brid
 | --- | --- |
 | **Render next** | The next clip that is not current, or once every clip is current, the next [bridge](../continuity/joins-and-bridges.md#bridges). |
 | **▶ Render N remaining** | Every clip that has no saved take, in Timeline order, then every bridge that needs a render. [Outdated](#outdated-clips) clips keep their take; regenerate them one by one. |
-| **Generate clip N** | Only that clip. The number beside it sets how many [takes](../continuity/takes.md) to render (1 to 10), each with a new seed. |
+| **Render clip N** | Only that clip, using its saved neighbours as anchors. |
 
 ComfyUI's **Run** button also works: each queued run renders the next clip that needs it.
 
@@ -96,21 +88,23 @@ A long Render keeps only three runs in ComfyUI's queue. It adds one as each fini
 A clip is **current** when its saved render still matches its prompt, seed, length, join, pictures, memory and the node's settings. Change any of those and the clip needs a render again; the Timeline says why when you point at it. A clip that **continues** another also needs a render when the clip before it renders again.
 
 !!! tip "Re-rendering one clip"
-    **Generate clip N** renders only that clip, with its saved neighbours as anchors. Re-rendering can put later clips that continue it, or remember frames from it, out of date; the Timeline marks them and says why, and nothing renders again until you ask.
+    **Render clip N** renders only that clip, with its saved neighbours as anchors. Re-rendering can put later clips that continue it, or remember frames from it, out of date; the Timeline marks them and says why, and nothing renders again until you ask.
 
-If the next clip's saved starting frames cannot be reused (for example, it was rendered as a Cut or at another resolution), **Generate clip N** asks before queueing. The confirmation lists the dependent clips that will need rebuilding. Their existing videos and affected bridges move to **Takes** only after the new clip saves successfully; independent clips keep their renders. Cancelling or a failed save leaves the existing renders in place. Use **Render remaining** afterward to rebuild continuity and the complete video. Start this recovery with **1** take; once continuity is rebuilt, you can generate multiple takes again.
+If the next clip's saved starting frames cannot be reused (for example, it was rendered as a Cut or at another resolution), **Render clip N** asks before queueing. The confirmation lists the dependent clips that will need rebuilding. Their existing videos and affected bridges move to **Takes** only after the new clip saves successfully; independent clips keep their renders. Cancelling or a failed save leaves the existing renders in place. Use **Render remaining** afterward to rebuild continuity and the complete video.
 
 ## Where files go
 
-### Start another generation
+### Checkpoints and duplicating a project
 
-Open **Project settings → Start a new generation** to generate a new version using the same Timeline and prompts. After confirmation, every clip and bridge starts unrendered in a separate render folder. Prompts, clip lengths, seeds, guides, references and render settings stay as they are; nothing is queued automatically.
+Studio keeps your live draft in `user/__system/h3c_projects/<project_id>/` without duplicating media files.
 
-The old generation's videos, latents and Takes stay in their original folder. **Previous generations**, in Project settings, links to their joined videos and individual clips, even when a generation was only partly rendered. Wait for Story writing, uploads and rendering to finish before switching. Attached API projects remain intact; the new generation uses the current workflow as a fresh native render workspace.
+- **Saved · Checkpoints ▾** (in the 44px header): save or restore lightweight JSON **Checkpoints** recording the Timeline, Story brief, Cast registry and active take pointers. Any take referenced by a checkpoint is protected during Takes cleanup.
+- **Project settings → Duplicate project**: fork the current Timeline, prompts, Cast and settings into a new independent project with its own render folder (`output/h3_sequences/<new_name>/`) so you can explore an alternate cut without overwriting the original renders.
+- **Project settings → Export JSON / Import JSON**: share or archive lightweight project JSON without copying MP4 or latent files.
 
 ### Outdated clips
 
-A clip whose prompt, length, settings or references changed after it rendered, or whose remembered clip was rendered again, is **outdated**: it keeps its picture and video, is drawn with a dashed border and ⟳, and plays in the full video until you regenerate it. Its tooltip says what changed. **Render N remaining** does not re-render outdated clips; select one and press **Regenerate clip N** to update it.
+A clip whose prompt, length, settings or references changed after it rendered, or whose remembered clip was rendered again, is **outdated**: it keeps its picture and video, is drawn with a dashed border and ⟳, and plays in the full video until you regenerate it. Its tooltip says what changed. **Render N remaining** does not re-render outdated clips; select one and press **Render clip N** to update it.
 
 Saved takes stay with their clip, not its position: inserting, removing or moving a clip never hides the clips after it, and rendering a clip normally moves only that clip's earlier take to `takes/`. Confirmed continuity recovery also archives the dependent clips named in the warning. Takes of a clip you removed stay in the folder and come back with the clip (for example through Undo).
 

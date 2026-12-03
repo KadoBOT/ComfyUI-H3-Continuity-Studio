@@ -27,8 +27,8 @@ class StdioWorkflowTest(unittest.IsolatedAsyncioTestCase):
             project.update(body, revision=project['revision'] + 1)
             return 200, project
         host.routes[('PUT', '/h3c/api/v1/projects/p')] = save
-        host.routes[('POST', '/h3c/agent/projects/read')] = (200, dict(target=dict(kind='native', graph='old', timeline_node='2'),
-            revision=dict(state=1, workflow=1, execution=0), execution_ready=False, document_json='{"timeline":{"boxes":[]}}'))
+        host.routes[('POST', '/h3c/agent/projects/read')] = (200, dict(target=dict(kind='native', project_id='old', timeline_node='2'),
+            revision=dict(project=1, snapshot=0), execution_ready=False, document_json='{"timeline":{"boxes":[]}}'))
         host.routes[('POST', '/h3c/agent/projects/context')] = (409, {'error': {'code': 'execution_snapshot_required', 'message': 'Capture a snapshot'}})
         with tempfile.TemporaryDirectory(prefix='h3c stdio working path ') as directory:
             parameters = StdioServerParameters(command=sys.executable, args=['-m', 'h3c_mcp', '--studio-url', host.url,
@@ -51,7 +51,7 @@ class StdioWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 conflict = await client.call_tool('h3_save_project', arguments)
                 self.assertTrue(conflict.is_error)
                 self.assertEqual(conflict.structured_content['error']['code'], 'revision_conflict')
-                native = dict(kind='native', graph='old', timeline_node='2')
+                native = dict(kind='native', project_id='old', timeline_node='2')
                 old = (await client.call_tool('h3_get_project', {'target': native})).structured_content
                 self.assertFalse(old['execution_ready'])
                 plan = await client.call_tool('h3_plan_video', dict(target=native, expected_revision=old['revision']))

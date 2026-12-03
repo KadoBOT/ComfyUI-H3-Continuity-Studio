@@ -22,8 +22,8 @@ class NativeJobsTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.client = StudioClient(self.host.url, roots=[Path(self.temp.name)])
         self.addCleanup(self.client.close)
-        self.target = Target(kind='native', graph='g', timeline_node='2')
-        self.revision = dict(state=1, workflow=1, execution=1)
+        self.target = Target(kind='native', project_id='p1', timeline_node='2')
+        self.revision = dict(project=1, snapshot=1)
         self.line = dict(version=1, boxes=[dict(id='a', frames=22, seed=1, prompt='A')])
         self.api = {'2': dict(class_type='H3C_Timeline', inputs=dict(name='native-study', timeline=json.dumps(self.line))),
                     '9': dict(class_type='H3C_SaveSegment', inputs={'segment': ['2', 3]})}

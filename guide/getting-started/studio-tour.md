@@ -1,6 +1,6 @@
 # The Studio tour
 
-Press **Open Studio** on the Timeline (or Story) node. The Studio fills the window; the close icon at the top left returns to the graph. **Esc** also closes it. Compact action buttons use icons with names on hover or keyboard focus; navigation tabs retain icons and labels.
+Press **Open Studio** on the Timeline node. The Studio fills the window in a classic 3-column layout (References on the left, Viewer / Story / Cast / References in the centre, Contextual Inspector on the right) above a full-width Timeline dock. The close icon at the top left returns to the graph, and **Esc** leaves open popovers, fields, or focus views before closing the Studio.
 
 [![The Studio](../assets/screens/studio-overview.png)](../assets/screens/studio-overview.png)
 
@@ -9,55 +9,64 @@ Press **Open Studio** on the Timeline (or Story) node. The Studio fills the wind
 | Control | What it does |
 | --- | --- |
 | **✕** | Close the Studio. |
-| **References** | Show or hide the left-hand references column. |
-| *Project name and status* | The sequence name, the clip count and length, bridges and the render state ("All 6 boxes are rendered."). |
-| **Undo / Redo** | Step backward or forward through Timeline edits. |
-| **History** | Open the list of edits and jump directly to any retained state. |
-| **New project** | Start a fresh project in this workflow. See [Full video and projects](../output/full-video-and-projects.md). |
-| **Project settings** | Shared prompt, reusable **Still prompt conversion instructions**, settings for [long continuing chains](../continuity/long-chains.md#in-the-studio), and generation history. |
-| **Download video** | Save the full video (enabled once every clip is rendered). |
-| **Revise story** | Open the Story page at its feedback field to [patch a written story](../story/writer.md#editing-a-written-story). |
+| **References / Inspector toggles** | Show or hide the left References sidebar and right Contextual Inspector. |
+| *Project name, story switcher and status* | The sequence name, quick switcher for saved projects in `h3c_projects/`, clip count, length, render state, and active seam warning count. |
+| **Saved · Checkpoints ▾** | Shows debounced autosave status and opens the lightweight JSON [Checkpoints](../output/full-video-and-projects.md#checkpoints-and-autosave) controls. |
+| **Undo / Redo / History** | Step backward or forward through Timeline edits, or jump directly to any retained session state. |
+| **New project / Project settings / Download** | Start a fresh project, open Project Settings (shared prompt, [long continuing chain settings](../continuity/long-chains.md#in-the-studio), project export/import/duplicate, checkpoints, and still prompt conversion instructions), or download the full video. |
 
-## Left: References
+Conditional banners appear directly beneath the header only when active: a **Read-only** notice for Timelines requiring a newer version, a non-blocking **Saved draft differs from workflow** conflict banner (`Keep saved draft` / `Load from workflow`), a live **external update sync** notice, reversible **seam warnings** when a clip edit affects a following continuation, and an **Activity** strip while rendering or running Story tasks.
 
-Every picture the Timeline knows about, with its `@imageN` name, a thumbnail, an **Enabled** switch and **Replace**. Turn a picture off and H3 no longer sees it. Details in [References and pictures](../build/references.md).
+## Left: References sidebar
 
-## Centre: pages
-
-| Page | Use it to |
-| --- | --- |
-| **Viewer** | Play the **Full video** or a single clip's take. **Open in new tab** and **Download** are next to the switch. |
-| **Story** | [Write the story](../story/writer.md): idea, template, scope, advanced model settings and feedback. |
-| **Cast** | Build and edit the [Story bible](../story/cast.md): characters, places, props and looks. |
-| **References** | Upload [Pictures](../build/references.md#pictures-saved-in-the-timeline) and manage reusable **RefMods** in one page. Existing links to either section still open it. |
+Lists connected and uploaded [Pictures](../build/references.md), audio references, video references, and reusable **RefMods** so you can toggle, inspect, describe, or mention them (`@imageN`, `@audioN`, `@videoN`) while editing clips or patches.
 
 !!! note "RefMods"
-    RefMods are references stored as encoded H3 conditioning instead of pixels. The RefMods page lists them and needs the companion **ComfyUI-MiniMaxH3Mod** node pack (its numbered RefMod encoder); without it the page says to install it. They share the Timeline's reference slots, and a Timeline picture cannot take a RefMod's slot. This guide does not cover RefMods in depth.
+    RefMods are references stored as encoded H3 conditioning instead of pixels. The **References** view lists them and needs the companion **ComfyUI-MiniMaxH3Mod** node pack (its numbered RefMod encoder); without it the view says to install it. They share the Timeline's reference slots, and a Timeline picture cannot take a RefMod's slot. This guide does not cover RefMods in depth.
 
-## Right: the clip panel
+## Centre: Viewer, Story, Cast, and References
 
-The inspector follows the selected clip, audio lane, text lane or overlap. The clip header shows its number, length and frame count, with visible move, duplicate, delete and generate icons. **Generate clip N** requests one take; saved versions remain in Takes. The icon-and-label tabs support arrow keys, Home and End. Settings groups use full-width disclosure headings.
+Four top tabs switch the centre workspace while the Timeline dock and its transport bar remain visible along the bottom:
+
+| View | Use it to |
+| --- | --- |
+| **Viewer** | Watch the **Full video** (or **Video so far**), the selected **Clip take**, or **Compare with active take**, plus **Open in new tab**, **Download**, and **Pin moment for…**. |
+| **Story** | Author the living [Story brief, outline, continuity notes, and checkpoints](../story/writer.md) (`Brief | Outline | Continuity | Checkpoints`) and configure the AI backend (**ComfyUI Generate Text node** vs **OpenAI-compatible API endpoint**) and **Chunk AI media mode**. |
+| **Cast** | Build and edit the [Cast Entity Registry](../story/cast.md): characters, places, props, looks, voice clips, and reference image preparation. |
+| **References** | Manage Timeline **Pictures** and **RefMods** in a wider view. |
+
+## Right: Contextual Inspector
+
+The Right Inspector follows whatever you select on the Timeline — a **Clip**, a **Patch**, an **Audio** lane clip, a **Timed text** lane, or a multi-track **Overlap**:
 
 [![Prompt tab](../assets/screens/clip-prompt.png){ width=240 }](../assets/screens/clip-prompt.png)
 [![Settings tab](../assets/screens/clip-settings.png){ width=240 }](../assets/screens/clip-settings.png)
 
+When inspecting a **Clip**, four tabs organize its controls:
+
 | Tab | Contents |
 | --- | --- |
-| **Prompt** | The clip's prompt as **Sections** or **Raw text**, plus the references it mentions. See [Writing prompts](../build/prompts.md). |
-| **Shots** | The First, Last and timed-shot guide images. See [First and last frames](../build/frame-guides.md). |
-| **Takes** | The continuity check and saved takes. See [Takes](../continuity/takes.md) and [The continuity check](../continuity/check.md). |
-| **Settings** | First and last frame, join, length, seed, bridge and visual memory. See [Timeline and clips](../build/timeline.md). |
+| **Prompt** | Sections or raw-text [clip prompt](../build/prompts.md), Story beat / AI actions, shared reference chips, and **Takes (1–6)** + **Render clip N** in the clip header (plus **Play join** on continuing/cut joins). |
+| **Shots** | First, Last, and timed-shot [frame guides](../build/frame-guides.md), plus **Scene maps** ([Scene maps](../build/scene-maps.md)) and shot splitting. |
+| **Takes** | Saved [takes](../continuity/takes.md) with ratings, tags, **Add to Comp** (`kind: "take"`), take switching, delete protection, and the [continuity check](../continuity/check.md). |
+| **Settings** | Length, **Exact length**, Seed, Join with previous clip, **Bridge** controls (**Insert bridge** + **AI Draft Bridge**), [Visual memory](../continuity/visual-memory.md), **+ Video** layers, and FLF2VA + cached RefMods. |
 
-## Bottom: the Timeline
+When inspecting a **Patch** (after clicking **Edit range**, **Audio**, **Fix frame**, or a patch bar in the edit tray), the Right Inspector switches to the tabbed **Patch Inspector** (`Edit | Settings | Takes`) with header actions (**← Clip N**, **Bypass**, **Promote to Clip**, **Delete Patch**), patch mode switcher (**Visual AI | Audio | Fix frame**), multi-turn **AI Assist**, and a sticky **Render patch** footer. See [Editing clips, patches, and audio](../build/video-editing.md).
+
+## Bottom: Timeline dock, transport bar, and edit tray
 
 [![The Timeline strip](../assets/screens/timeline-strip.png)](../assets/screens/timeline-strip.png)
 
-From top to bottom: the icon toolbar (**Add clip**, **Render next**, **Render remaining**, **Prepare all still prompts**), frame markers, the time ruler, and your tracks. The persistent **Add lane** strip has video, audio and text icons. See [independent lanes](../build/timeline.md#independent-video-audio-and-text-lanes) for expand/collapse, snapping, overlaps and deletion.
+The bottom Timeline dock stays visible across every workspace tab and combines four stacked areas:
 
-- Each clip shows its number, length and render state (a ✓ once rendered, a thumbnail of its last frame).
-- A **✂** marks a clip that cuts. The green diamond on a join is a [bridge](../continuity/joins-and-bridges.md#bridges).
-- Drag a clip's right edge to resize it, or drag after the last clip to draw a new one. Click a clip to edit it.
-- The audio and text icons add [audio](../sound/audio.md) and [timed text](../sound/timed-text.md) lanes.
+- **Persistent SVG transport & editing bar:** Playback and shuttle (**Rewind**, **−1f**, **Play/Pause**, **+1f**, **Fast forward**), tabular 24 fps timecode readout, **Mark In / Out** + range badge + **Loop**, and one-click editing tools (**Split clip**, **Branch clip**, **Freeze frame**, **Edit range**, **Audio**, **Fix frame**).
+- **`24px` ruler with draggable playhead scrubber:** Click or drag anywhere on the ruler or playhead handle to scrub frame by frame across the unified playhead line; press **M** to place Timeline markers.
+- **Video, Audio, and Timed text tracks:** Drag rendered clip edges to trim non-destructively (`Shift+Drag` to Slip or Slide), drag unrendered clip edges to resize, click **Seam** badges or diamonds to edit joins and bridges, or expand independent video lanes.
+- **Collapsible `Edits on Clip N` tray:** Appears full-width below the Timeline whenever the selected clip has patches or comped takes, showing **Original clip**, colour-coded range bars with **SVG eye bypass toggles**, **+ Layer take**, and **Bake edits** / **Bake edits (instant)**. See [Editing clips, patches, and audio](../build/video-editing.md) for the full shortcut table and editing workflows.
+
+## Mobile layout
+
+On phones (`<= 600px`) and short landscape viewports, the workspace switches to a **5-tab bottom bar** (**Viewer | Clip | References | Timeline | More**) with **44px** minimum touch targets and zero horizontal overflow. **Story**, **Cast**, **References**, **Undo/Redo/History**, and **Project settings** remain reachable under **More**.
 
 ## Undo, redo and history
 
@@ -67,4 +76,4 @@ Press **Undo** to reverse the last Timeline edit, or **Redo** to restore it. Out
 
 The latest **100 edits** are kept for each Timeline during the current session. Closing and reopening Studio keeps them; loading a different project, reloading the workflow or refreshing the page starts a new history. On a phone, the controls are under **More**.
 
-History restores Timeline content (clips, prompts, guides, Cast, pictures, references, audio and text) and the Timeline's size/context settings through normal autosave. Writer results applied to the Timeline are included. Independent Story-node inputs and graph wiring keep their existing ComfyUI behavior. History does not cancel jobs, erase rendered files or recover permanently deleted files; live job receipts continue following the server.
+History restores Timeline content (clips, beats, prompts, guides, Cast, pictures, references, audio and text) and the Timeline's size/context settings through normal debounced autosave. Story drawer updates applied to the Timeline are included. History does not cancel jobs, erase rendered files or recover permanently deleted files; live job receipts continue following the server.

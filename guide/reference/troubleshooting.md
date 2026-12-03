@@ -32,7 +32,7 @@ After a clip that [drops frames](../build/exact-lengths.md#cuts-after-dropped-fr
 
 ## The check won't start
 
-It needs a linked H3 Story node and an empty ComfyUI queue. See [the continuity check](../continuity/check.md#the-queue-and-the-gpu).
+It needs an empty ComfyUI queue (and a configured AI backend in the **Story** tab or a wired `text_generator` node for Vision checks; without one it runs drift-only checks). See [the continuity check](../continuity/check.md#the-queue-and-the-gpu).
 
 ## Take actions are greyed out
 
@@ -41,6 +41,22 @@ It needs a linked H3 Story node and an empty ComfyUI queue. See [the continuity 
 ## Write is refused
 
 A missing or unreadable [template](../story/templates.md#a-missing-template), a running continuity check, or an unreachable endpoint. The Story panel names the cause.
+
+## `Bake edits` (Flatten) is blocked
+
+If any active (non-bypassed) AI chunk, AI audio, or `Fix frame` patch on the clip has not been rendered yet, **Bake edits** stays disabled and names the draft patch. Render the draft, click its eye icon to bypass it, or delete it before flattening. See [Two-tier Baking / Flattening](../build/video-editing.md#two-tier-baking-flattening-bake-edits).
+
+## An AI patch says it is stale or skips during playback
+
+Every rendered AI patch records the clip's active base take (`base_take`). Switching or re-rendering the base clip automatically bypasses patches rendered against the earlier take so old pixels cannot hide the new take. Open the patch and click **Re-render patch on new take** (CPU `Mute`/`Duck` patches and promoted `Add to Comp` takes are unaffected).
+
+## Arm D audio-only patch volume shifts slightly at the splice
+
+ComfyUI's `VAEDecodeAudio` node applies a global loudness limiter (`std * 5`) across the full decoded clip, which can nudge loudness on a patched span relative to the untouched waveform. Connect your H3 audio VAE directly to `H3C_Timeline.audio_vae` so `H3C_SaveSegment` decodes the patched audio latent raw with clean loudness parity at the 20 ms cosine crossfade.
+
+## `Fix with AI` in `Fix frame` is disabled
+
+**Fix with AI** extracts the guide frame as `<Picture 1>` and runs a connected **pixel** still generator (`H3C_MiniMaxH3ImageStill` on `still_recipe`, or a custom `still_image` workflow). Connect one to `H3C_Timeline` to enable in-Studio AI still repair, or use **Download frame**, retouch the PNG externally, and attach it with **Upload still**. See [Keyframe-first surgical still fix](../build/video-editing.md#keyframe-first-surgical-still-fix).
 
 ## Boxes appear as *clips*
 

@@ -140,6 +140,34 @@ def build_ending(latent, source_video, source_audio, context_frames, carry_audio
     return out, ending_video, ending_audio
 
 
+def build_audio_patch(source_video: torch.Tensor, source_audio: torch.Tensor, in_tick: int, out_tick: int) -> dict:
+    """Build an Arm D audio-only patch latent: freeze all video tokens (`0.0`) and unmask only `[in_tick:out_tick]`
+    in the 40 Hz audio latent (`1.0` inside, `0.0` outside; strictly binary)."""
+    if (not isinstance(source_video, torch.Tensor) or source_video.ndim != 5
+            or source_video.shape[0] < 1 or source_video.shape[1] != 24 or source_video.shape[2] < 1):
+        raise ValueError("H3 Timeline: build_audio_patch expects a 5D H3 video latent [B, 24, T, H, W]")
+    if (not isinstance(source_audio, torch.Tensor) or source_audio.ndim != 4
+            or source_audio.shape[0] < 1 or source_audio.shape[-1] < 1):
+        raise ValueError("H3 Timeline: build_audio_patch expects a 4D H3 audio latent [B, C, 2, T_a]")
+    if isinstance(in_tick, bool) or not isinstance(in_tick, int) or isinstance(out_tick, bool) or not isinstance(out_tick, int):
+        raise ValueError("H3 Timeline: build_audio_patch tick bounds must be integers")
+    total_ticks = int(source_audio.shape[-1])
+    if not 0 <= in_tick < out_tick <= total_ticks:
+        raise ValueError(
+            f"H3 Timeline: audio patch ticks [{in_tick}, {out_tick}) are outside [0, {total_ticks})"
+        )
+
+    video = source_video[:1].clone()
+    audio = source_audio[:1].clone()
+    video_mask = torch.zeros((1, 1) + tuple(video.shape[2:]), device=video.device)
+    audio_mask = torch.zeros((1, 1) + tuple(audio.shape[2:]), device=audio.device)
+    audio_mask[..., in_tick:out_tick] = 1.0
+    return {
+        "samples": comfy.nested_tensor.NestedTensor((video, audio)),
+        "noise_mask": comfy.nested_tensor.NestedTensor((video_mask, audio_mask)),
+    }
+
+
 def window(video, audio, start, frames, vae=None):
     """`frames` frames of a saved run from frame `start`, as a run of their own: (video latent, audio ticks).
 

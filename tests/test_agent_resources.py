@@ -19,8 +19,9 @@ class AgentResourcesTest(unittest.TestCase):
     def test_manifest_matches_original_skill_bytes(self):
         catalog = resources.catalog()
         self.assertEqual(catalog['agent_api_version'], 1)
-        self.assertEqual(len(catalog['skills']), 7)
+        self.assertEqual(len(catalog['skills']), 8)
         self.assertEqual(catalog['skills'][0]['frontmatter']['name'], 'h3-continuity-video')
+        self.assertIn('h3-continuity-editing', [s['frontmatter']['name'] for s in catalog['skills']])
         for skill in catalog['skills']:
             for entry in skill['resources']:
                 raw, mime = resources.read(entry['uri'], entry['digest'])
@@ -85,12 +86,14 @@ class AgentResourcesTest(unittest.TestCase):
 
     def test_coverage_classifies_all_nodes_and_skills(self):
         coverage = resources.catalog()['coverage']
-        self.assertEqual(len(coverage['nodes']), 21)
+        self.assertEqual(len(coverage['nodes']), 22)
         self.assertIn('H3C_ContinuityProtection', coverage['nodes'])
         self.assertIn('H3C_SceneMap', coverage['nodes'])
+        self.assertIn('H3C_ChunkMediaSource', coverage['nodes'])
         self.assertIn('H3C_MiniMaxH3ImageStill', coverage['nodes'])
         self.assertIn('H3C_MiniMaxPromptCaption', coverage['nodes'])
-        self.assertEqual(len(coverage['skills']), 7)
+        self.assertEqual(len(coverage['skills']), 8)
+        self.assertIn('h3-continuity-editing', coverage['skills'])
         self.assertEqual(coverage['features']['replacement_bridges']['exposure'], 'unavailable')
         self.assertEqual(coverage['features']['browser_history']['exposure'], 'browser')
         self.assertTrue(json.dumps(coverage))
