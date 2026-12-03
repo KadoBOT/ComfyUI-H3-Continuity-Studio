@@ -434,6 +434,166 @@ class SqliteBackedModulesTest(unittest.TestCase):
         listed = projects.list_projects()["projects"]
         self.assertEqual([p["target"]["project_id"] for p in listed], ["proj-agent"])
 
+    def test_direct_v17_auto_migration_runs_on_first_db_access(self):
+        from h3_continuity import image_descriptions, library_service, project_store
+        from h3_continuity.agent_api import projects
+
+        state_dir = self.root / "h3c_state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        agent_dir = self.root / "h3c_agent" / "projects"
+        agent_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1) Legacy v1.7 h3-library story + workflow overlay + story_names + image-descriptions cache
+        graph_lib = "v17-graph-1"
+        tl_orig = {"version": 1, "boxes": [{"id": "b1", "frames": 22, "seed": 1, "prompt": "Old shot"}]}
+        tl_overlaid = {"version": 1, "boxes": [{"id": "b1", "frames": 22, "seed": 1, "prompt": "Updated v17 shot"}]}
+        wf_ui = {
+            "id": graph_lib,
+            "nodes": [
+                {
+                    "id": 1,
+                    "type": "H3C_Story",
+                    "inputs": [
+                        {"name": "state", "widget": {"name": "state"}},
+                        {"name": "idea", "widget": {"name": "idea"}},
+                        {"name": "guide", "widget": {"name": "guide"}},
+                        {"name": "template", "widget": {"name": "template"}},
+                        {"name": "idea_images", "widget": {"name": "idea_images"}},
+                    ],
+                    "widgets_values": [
+                        json.dumps({
+                            "title": "Harbor  Rain",
+                            "timeline": "2",
+                            "sheet": "Wet cobblestones, amber streetlamps.",
+                            "outline": [{"box": "b1", "beat": "Establishing harbor shot"}],
+                        }),
+                        "A quiet detective waits in harbor fog.",
+                        "Keep 35mm grain.",
+                        "noir-short",
+                        json.dumps([{"filename": "ref1.png"}]),
+                    ],
+                },
+                {
+                    "id": 2,
+                    "type": "H3C_Timeline",
+                    "inputs": [
+                        {"name": "name", "widget": {"name": "name"}},
+                        {"name": "timeline", "widget": {"name": "timeline"}},
+                    ],
+                    "widgets_values": ["seq_v17_harbor", json.dumps(tl_orig)],
+                },
+            ],
+            "links": [],
+        }
+        wf_api = {
+            "2": {"class_type": "H3C_Timeline", "inputs": {"name": "seq_v17_harbor", "timeline": json.dumps(tl_orig)}},
+            "9": {"class_type": "H3C_SaveSegment", "inputs": {"segment": ["2", 3]}},
+        }
+
+        lib_hash = studio_db.key_hash("library", graph_lib, "library")
+        (state_dir / f"{lib_hash}.json").write_text(
+            json.dumps({
+                "revision": 3,
+                "value": {
+                    "format": "h3-library",
+                    "graph": graph_lib,
+                    "story": "1",
+                    "sequence": "seq_v17_harbor",
+                    "updated": 1730000000.0,
+                    "workflow": wf_ui,
+                },
+            }),
+            encoding="utf-8",
+        )
+        wf_hash = studio_db.key_hash("workflow", graph_lib, "workflow")
+        (state_dir / f"{wf_hash}.json").write_text(
+            json.dumps({"revision": 4, "value": {"2/H3C_Timeline/timeline": json.dumps(tl_overlaid)}}),
+            encoding="utf-8",
+        )
+        names_hash = studio_db.key_hash("names", "library", "names")
+        (state_dir / f"{names_hash}.json").write_text(
+            json.dumps({"revision": 2, "value": {"format": "h3-names", "names": {"harbor rain": "Harbor Nocturne"}}}),
+            encoding="utf-8",
+        )
+        desc_hash = studio_db.key_hash("workflow", "image-descriptions", "cache")
+        (state_dir / f"{desc_hash}.json").write_text(
+            json.dumps({
+                "revision": 5,
+                "value": {
+                    "sha256:v17img:identity-traits-v1": {
+                        "source": "sha256:v17img",
+                        "text": "Silver hair, trench coat.",
+                        "format": "identity-traits-v1",
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # Matching agent_projects snapshot for graph_lib + standalone MCP native project
+        agent_lib_hash = hashlib.sha256(graph_lib.encode()).hexdigest()
+        (agent_dir / f"{agent_lib_hash}.json").write_text(
+            json.dumps({
+                "target": {"kind": "native", "graph": graph_lib, "timeline_node": "2", "story_node": "1"},
+                "revision": 2,
+                "workflow_ui": wf_ui,
+                "workflow_api": wf_api,
+            }),
+            encoding="utf-8",
+        )
+        standalone_ui, standalone_api = self._workflow(project_id="mcp-standalone", sequence="Seq-MCP-V17")
+        standalone_hash = hashlib.sha256("mcp-standalone".encode()).hexdigest()
+        (agent_dir / f"{standalone_hash}.json").write_text(
+            json.dumps({
+                "target": {"kind": "native", "graph": "mcp-standalone", "timeline_node": "2"},
+                "revision": 1,
+                "workflow_ui": standalone_ui,
+                "workflow_api": standalone_api,
+            }),
+            encoding="utf-8",
+        )
+
+        # Trigger ZERO manual migrations — first normal Studio DB access must migrate everything automatically!
+        active = library_service.list_projects(view="active")["projects"]
+        by_id = {p["id"]: p for p in active}
+        self.assertIn(lib_hash, by_id)
+        self.assertIn(standalone_hash, by_id)
+
+        self.assertEqual(by_id[lib_hash]["display_title"], "Harbor Nocturne")
+        self.assertEqual(by_id[standalone_hash]["origin"], "agent")
+
+        loaded_lib = project_store.load_current(lib_hash)
+        self.assertEqual(loaded_lib["title"], "Harbor Nocturne")
+        self.assertEqual(loaded_lib["timeline"]["story"]["title"], "Harbor Nocturne")
+        self.assertEqual(loaded_lib["timeline"]["story"]["premise"], "A quiet detective waits in harbor fog.")
+        self.assertEqual(loaded_lib["timeline"]["story"]["rules"], "Keep 35mm grain.")
+        self.assertEqual(loaded_lib["timeline"]["story"]["template"], "noir-short")
+        self.assertEqual(loaded_lib["timeline"]["story"]["idea_images"], [{"filename": "ref1.png"}])
+        self.assertEqual(loaded_lib["timeline"]["story"]["continuity_notes"], "Wet cobblestones, amber streetlamps.")
+        self.assertEqual(loaded_lib["timeline"]["boxes"][0]["prompt"], "Updated v17 shot")
+        self.assertEqual(loaded_lib["timeline"]["boxes"][0]["beat"], "Establishing harbor shot")
+
+        # Image description cache migrated to studio_settings
+        desc = image_descriptions.lookup("sha256:v17img")
+        self.assertIsNotNone(desc)
+        self.assertEqual(desc["text"], "Silver hair, trench coat.")
+
+        # Both library+agent merged project and standalone agent project are execution_ready!
+        view_lib = projects.read({"kind": "native", "project_id": lib_hash, "timeline_node": "2"})
+        self.assertTrue(view_lib["execution_ready"])
+        ctx_lib = projects.context({"kind": "native", "project_id": lib_hash, "timeline_node": "2"}, view_lib["revision"], "video")
+        self.assertEqual(
+            json.loads(ctx_lib["workflow"]["api"]["2"]["inputs"]["timeline"])["boxes"][0]["prompt"],
+            "Updated v17 shot",
+        )
+
+        view_standalone = projects.read({"kind": "native", "project_id": standalone_hash, "timeline_node": "2"})
+        self.assertTrue(view_standalone["execution_ready"])
+
+        # Original v1.7 files remain untouched on disk
+        self.assertTrue((state_dir / f"{lib_hash}.json").is_file())
+        self.assertTrue((agent_dir / f"{standalone_hash}.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

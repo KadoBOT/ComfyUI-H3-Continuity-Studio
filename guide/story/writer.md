@@ -3,7 +3,7 @@
 Open the **Story** tab in Studio's centre workspace (`Brief | Outline | Continuity | Checkpoints`) while the Timeline dock and transport bar stay accessible below. Write a premise and generate **living per-clip beats** — then expand individual clips into structured MiniMax-H3 prompts, draft surgical chunk edits (**AI Assist**), or write transition prompts (**AI Draft Bridge**) using either a standalone native ComfyUI **Generate Text** node or an OpenAI-compatible HTTP endpoint.
 
 !!! info "No separate Story node required"
-    Story authoring now lives directly inside Studio (`timeline.story` and per-clip `beat`), persisted in unified `user/__system/h3c_projects/<project_id>/` storage with lightweight JSON checkpoints and live external update sync. Existing workflows that still contain a legacy `H3C_Story` node load cleanly as a deprecated migration shim, move their settings into Studio automatically once, and can be removed after saving.
+    Story authoring now lives directly inside Studio (`timeline.story` and per-clip `beat`), persisted in local SQLite (`user/__system/h3c_projects/studio.sqlite3`) with lightweight checkpoints, the Projects Library Manager (`Ctrl/Cmd+K`), and live external update sync. Existing workflows that still contain a legacy `H3C_Story` node load cleanly as a deprecated migration shim, move their settings into Studio automatically once, and can be removed after saving.
 
 ## Choose an AI source
 

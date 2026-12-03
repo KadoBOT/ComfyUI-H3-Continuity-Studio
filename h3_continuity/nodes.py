@@ -578,10 +578,8 @@ class H3C_SaveSegment(io.ComfyNode):
             return cls.save_flatten(segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate,
                                     description, notes, color_space, codec)
         if "patch" in (segment.timeline or {}):
-            with sequence_lock(sequence.folder):
-                manifest = store.load_manifest(sequence.folder)
-                return cls.save_patch(sequence.folder, manifest, segment, latent, images, audio, fps, crf=crf,
-                                      description=description, color_space=color_space, codec=codec, notes=notes)
+            return cls.save_patch(sequence.folder, None, segment, latent, images, audio, fps, crf=crf,
+                                  description=description, color_space=color_space, codec=codec, notes=notes)
         if "bridge" in (segment.timeline or {}):
             return cls.save_bridge(segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate,
                                    description, notes, color_space, codec)
@@ -657,7 +655,8 @@ class H3C_SaveSegment(io.ComfyNode):
                         os.remove(os.path.join(folder, file))
                 raise
             if not segment.regeneration:
-                manifest.pop("full_video", None)
+                for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                    manifest.pop(key, None)
                 manifest["segments"].append(entry)
                 manifest["segments"].sort(key=lambda e: e["index"])
             # The Timeline lists its bridges in `splice`; a Timeline record without it lists none.
@@ -674,14 +673,11 @@ class H3C_SaveSegment(io.ComfyNode):
                     f"Sequence: {count} {_plural(count, 'segment')}, {store.sequence_seconds(manifest, spliced):.1f} s.")
             if archived:
                 info += f" Moved {_plural(len(archived), 'segment')} {', '.join(map(str, archived))} to takes/."
-            if ((write_full_video and not segment.timeline) or segment.timeline_complete) and not segment.get("defer_full_video"):
+            if write_full_video and not segment.timeline:
                 joined = (manifest if segment.box_order is None
                           else {**manifest, "segments": store.placed(manifest, len(segment.box_order))})
-                info += " " + ((segment.timeline or {})['export_error'] if (segment.timeline or {}).get('export_error') else
-                               rebuild_full_video(folder, sequence.name, joined, crf, spliced,
-                                                 (segment.timeline or {}).get("soundtrack", ()), managed_owner=sequence_owner(cls),
-                                                 replaced=_replaced(folder, manifest, segment.timeline),
-                                                 background=segment.timeline is not None, restack=segment.restack))
+                info += " " + rebuild_full_video(folder, sequence.name, joined, crf, spliced,
+                                                 managed_owner=sequence_owner(cls), restack=segment.restack)
             if notes:
                 info += " " + " ".join(notes)
         _notify(sequence.name)
@@ -700,7 +696,8 @@ class H3C_SaveSegment(io.ComfyNode):
             folder = sequence.folder
             os.makedirs(folder, exist_ok=True)
             manifest = store.load_manifest(folder)
-            manifest.pop("full_video", None)
+            for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                manifest.pop(key, None)
             store.align(manifest, segment.box_order)
             earlier = bridges.saved(manifest, record["bridge"])
             if earlier is not None:
@@ -727,14 +724,6 @@ class H3C_SaveSegment(io.ComfyNode):
                     f"({timing.seconds(played):.2f} s).")
             if earlier is not None:
                 info += " Moved its earlier take to takes/."
-            if segment.timeline_complete and not segment.get("defer_full_video"):
-                info += " " + (record['export_error'] if record.get('export_error') else
-                               rebuild_full_video(folder, sequence.name, manifest if segment.box_order is None else
-                                                  {**manifest, "segments": store.placed(manifest, len(segment.box_order))},
-                                                  crf, _spliced_bridges(folder, manifest, segment, keys),
-                                                 record.get("soundtrack", ()), managed_owner=sequence_owner(cls),
-                                                 replaced=_replaced(folder, manifest, record), background=True,
-                                                 restack=segment.restack))
             if notes:
                 info += " " + " ".join(notes)
         _notify(sequence.name)
@@ -756,7 +745,8 @@ class H3C_SaveSegment(io.ComfyNode):
             folder = sequence.folder
             os.makedirs(folder, exist_ok=True)
             manifest = store.load_manifest(folder)
-            manifest.pop("full_video", None)
+            for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                manifest.pop(key, None)
             store.align(manifest, segment.box_order)
             earlier = layers.saved(manifest, record["layer"])
             if earlier is not None:
@@ -783,14 +773,6 @@ class H3C_SaveSegment(io.ComfyNode):
                     f"({timing.seconds(played):.2f} s).")
             if earlier is not None:
                 info += " Moved its earlier take to takes/."
-            if segment.timeline_complete and not segment.get("defer_full_video"):
-                info += " " + (record['export_error'] if record.get('export_error') else
-                               rebuild_full_video(folder, sequence.name, manifest if segment.box_order is None else
-                                                  {**manifest, "segments": store.placed(manifest, len(segment.box_order))},
-                                                  crf, _spliced_bridges(folder, manifest, segment, keys),
-                                                  record.get("soundtrack", ()), managed_owner=sequence_owner(cls),
-                                                  replaced=_replaced(folder, manifest, record), background=True,
-                                                  restack=segment.restack))
             if notes:
                 info += " " + " ".join(notes)
         _notify(sequence.name)
@@ -843,7 +825,8 @@ class H3C_SaveSegment(io.ComfyNode):
                     earlier,
                 )
             else:
-                manifest.pop("full_video", None)
+                for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                    manifest.pop(key, None)
                 if segment.box_order is not None:
                     store.align(manifest, segment.box_order)
                 if earlier is not None:
@@ -1160,7 +1143,8 @@ class H3C_SaveSegment(io.ComfyNode):
 
         # All validation, decoding, splicing, and stream-copy muxing succeeded; now archive prior take and persist.
         try:
-            manifest.pop("full_video", None)
+            for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                manifest.pop(key, None)
             if segment.box_order is not None:
                 store.align(manifest, segment.box_order)
             if earlier is not None:
@@ -1220,7 +1204,8 @@ class H3C_SaveSegment(io.ComfyNode):
             os.makedirs(folder, exist_ok=True)
             manifest = store.load_manifest(folder)
             now, created = unique_created(folder, manifest)
-            manifest.pop("full_video", None)
+            for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                manifest.pop(key, None)
             if segment.box_order is not None:
                 store.align(manifest, segment.box_order)
 
@@ -1631,7 +1616,7 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 
 
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
-                       background=False, kind="full", restack=None):
+                       background=False, kind="full", restack=None, blend_seams=None, preset=None):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it plays them instead of the
     segments' audio, on the Timeline's clock: only spliced bridges add time.
@@ -1640,9 +1625,14 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
     status requests never wait for an encode. With `background`, the encode runs on its own thread and this returns at
     once; `full_video_state(folder)` says whether it is still building. The result is recorded only when the saved
     segments are still the ones it joined.
-    `kind` "preview" joins the first boxes rendered so far (the caller passes only those) into the video so far, which
-    is saved and recorded apart from the full video and builds on its own thread.
+    `kind` "full" builds the seam-blended master (`_full.mp4`), "draft" builds a fast packet-copy/veryfast draft
+    (`_draft.mp4`, promoted directly to master when zero seams exist and packet-copy succeeds), and "preview" joins
+    the first boxes rendered so far (`_sofar.mp4`) without seam blending.
     `restack` (stacks.restacker) puts each stacked clip's stack in its segment's place, building it when missing."""
+    if blend_seams is None:
+        blend_seams = (kind == "full")
+    if preset is None:
+        preset = "medium" if kind == "full" else "veryfast"
     with sequence_lock(folder):
         from .timeline_api.service import authorize_sequence
         authorize_sequence(name, managed_owner, "full_video")
@@ -1650,13 +1640,26 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
             manifest = restack(folder, manifest, crf)
         if manifest.get('_track_timeline') is not None:
             from . import track_output
-            record,building,note=track_output.ensure(folder,name,manifest['_track_timeline'],manifest,crf,
-                                                     'full' if kind=='full' else 'so_far')
+            mode = 'full' if kind in ('full', 'draft') else 'so_far'
+            quality = 'master' if kind == 'full' else 'draft'
+            record, building, note = track_output.ensure(folder, name, manifest['_track_timeline'], manifest, crf,
+                                                         mode, quality=quality)
             return BUILDING if building else (f"Full video: {record['file']}" if record else note)
+        if kind == "draft":
+            try:
+                sources = audio_tracks.soundtrack_sources(soundtrack)
+            except ValueError:
+                sources = ()
+            existing_master = store.current_full_video(folder, manifest, [*spliced, *replaced], sources,
+                                                       key="full_video", blend_seams=True)
+            if existing_master is not None:
+                return f"Full video: {os.path.join(folder, existing_master['file'])}."
         if background:
-            plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, defer_audio=True)
+            plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
+                                          defer_audio=True, blend_seams=blend_seams, preset=preset)
         else:
-            plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced)
+            plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
+                                          blend_seams=blend_seams, preset=preset)
         if plan is not None:
             plan["kind"] = kind
             plan["restack"] = restack
@@ -1672,7 +1675,11 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
 _BUILDS = {}
 _BUILDS_LOCK = threading.Lock()
 BUILDING = "The full video is being built in the background."
-VIDEO_KINDS = {"full": ("full_video", "_full.mp4"), "preview": ("preview_video", "_sofar.mp4")}
+VIDEO_KINDS = {
+    "full": ("full_video", "_full.mp4"),
+    "draft": ("draft_video", "_draft.mp4"),
+    "preview": ("preview_video", "_sofar.mp4"),
+}
 
 
 def full_video_state(folder, kind="full"):
@@ -1693,8 +1700,8 @@ def wait_full_video(folder, timeout=None):
     while True:
         with _BUILDS_LOCK:
             threads = [(_BUILDS.get((norm, kind)) or {}).get("thread") for kind in VIDEO_KINDS]
-        with partial_video._BUILDS_LOCK:
-            threads.append((partial_video._BUILDS.get(norm) or {}).get("thread"))
+        with partial_video._LOCK:
+            threads.append((partial_video._JOBS.get(norm) or {}).get("thread"))
         with track_output._LOCK:
             threads.extend(job.get('thread') for key, job in track_output._JOBS.items() if key[0] == norm)
         alive = [thread for thread in threads if thread is not None and thread.is_alive()]
@@ -1744,7 +1751,8 @@ def _notify(name):
             pass
 
 
-def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, *, defer_audio=False):
+def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, *, defer_audio=False,
+                     blend_seams=True, preset="medium"):
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
     segments = manifest["segments"]
     if not segments:
@@ -1759,13 +1767,19 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
         sources = audio_tracks.soundtrack_sources(soundtrack)
     except ValueError as error:
         return None, _not_rebuilt(error)
-    fingerprint = store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources)
+    fingerprint = store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources,
+                                               blend_seams=blend_seams)
     if fingerprint is None:
         return None, "Full video not rebuilt: a segment video or audio source is missing."
+    master_fingerprint = (fingerprint if blend_seams
+                          else store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources,
+                                                            blend_seams=True))
     try:
         ordered = ordered_parts(manifest, spliced, replaced)
     except ValueError as error:
         return None, _not_rebuilt(error)
+    raw_seams = _video_seams(folder, ordered)
+    has_active_seams = any(item is not None for item in raw_seams)
     deferred_audio = None
     if defer_audio:
         audio = None
@@ -1773,21 +1787,39 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                           copy.deepcopy(ordered))
     elif soundtrack:
         try:
-            audio = audio_tracks.soundtrack_audio(soundtrack, audio_parts(manifest,ordered))
+            audio = audio_tracks.soundtrack_audio(soundtrack, audio_parts(manifest, ordered))
         except ValueError as error:
             return None, _not_rebuilt(error)
     else:
         audio = _generated_audio(folder, ordered)
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
-            "fingerprint": fingerprint, "windows": _video_windows(folder, ordered),
-            "seams": _video_seams(folder, ordered), "audio": audio, "_deferred_audio": deferred_audio,
+            "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
+            "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
+            "windows": _video_windows(folder, ordered),
+            "seams": raw_seams if blend_seams else None, "audio": audio, "_deferred_audio": deferred_audio,
             "crf": crf, "heard": audio_tracks.named(soundtrack) if soundtrack else ""}, ""
+
+
+def _prune_video_files(folder, name, suffix, keep_file=None):
+    """Remove superseded `{name}{suffix}` and dated `{name}{stem}_*.mp4` files except `keep_file`."""
+    stem = f"{name}{suffix.removesuffix('.mp4')}"
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return
+    for file in entries:
+        if file != keep_file and (file == f"{stem}.mp4" or (file.startswith(f"{stem}_") and file.endswith(".mp4"))):
+            try:
+                os.remove(os.path.join(folder, file))
+            except OSError:
+                pass
 
 
 def _finish_full_video(plan):
     folder, name = plan["folder"], plan["name"]
-    key, suffix = VIDEO_KINDS[plan.get("kind", "full")]
+    kind = plan.get("kind", "full")
+    key, suffix = VIDEO_KINDS[kind]
     audio = plan["audio"]
     deferred = plan.get("_deferred_audio")
     if audio is None and deferred is not None:
@@ -1801,36 +1833,63 @@ def _finish_full_video(plan):
             audio = _generated_audio(folder, ordered)
     temporary = os.path.join(folder, f"{name}{suffix.removesuffix('.mp4')}.{threading.get_ident()}.tmp.mp4")
     seams = plan.get("seams")
-    kwargs = {"temporary": temporary}
+    report = {}
+    kwargs = {"temporary": temporary, "preset": plan.get("preset", "medium"), "report": report}
     if seams and any(item is not None for item in seams):
         kwargs["seams"] = seams
     written, note = media.build_full_video(os.path.join(folder, f"{name}{suffix}"), plan["windows"], audio,
                                            plan["crf"], **kwargs)
     if written is None:
         return note
-    record = {"file": os.path.basename(written), "sources": plan["fingerprint"]}
-    if key == "preview_video":
-        record["boxes"] = len(plan["segments"])
+    promoted = (kind == "draft" and report.get("copy") is True and not plan.get("has_active_seams")
+                and plan.get("master_fingerprint") is not None)
+    expected_fp = plan["master_fingerprint"] if promoted else plan["fingerprint"]
+    verify_blend = True if promoted else plan.get("blend_seams", kind == "full")
+    target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
+    discarded_written = False
+    record = None
     with sequence_lock(folder):
         latest = store.load_manifest(folder)
         restack = plan.get("restack")
         view = restack(folder, latest, plan["crf"], make=False) if restack is not None else latest
         joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
         if (joined != plan["segments"] or store.full_video_fingerprint(
-                folder, {**view, "segments": joined}, plan["bridges"], plan["sources"]) != plan["fingerprint"]):
-            return "Full video not recorded: the saved boxes changed while it was built; it is built again from them."
-        latest[key] = record
-        store.write_manifest(folder, latest)
-        plan["manifest"][key] = record
-    if key == "preview_video":
-        # A video so far written beside a playing one (Windows keeps it open) gets a dated name; every earlier one is
-        # removed once nothing holds it, so only the recorded one is kept.
-        stem = f"{name}{suffix.removesuffix('.mp4')}"
-        for file in os.listdir(folder):
-            if file != record["file"] and (file == f"{stem}.mp4" or (file.startswith(f"{stem}_") and file.endswith(".mp4"))):
-                try:
-                    os.remove(os.path.join(folder, file))
-                except OSError:
-                    pass
+                folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
+                blend_seams=verify_blend) != expected_fp):
+            discarded_written = True
+        elif kind == "draft" and store.current_full_video(
+                folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
+                key="full_video", blend_seams=True) is not None:
+            discarded_written = True
+            existing = latest["full_video"]["file"]
+            try:
+                os.remove(written)
+            except OSError:
+                pass
+            return f"Full video: {os.path.join(folder, existing)}."
+        else:
+            if promoted:
+                written, replace_note = media._replace(written, os.path.join(folder, f"{name}{target_suffix}"))
+                if replace_note:
+                    note = (note + " " + replace_note).strip()
+            key, suffix = target_key, target_suffix
+            record = {"file": os.path.basename(written), "sources": expected_fp}
+            if key == "preview_video":
+                record["boxes"] = len(plan["segments"])
+            latest[key] = record
+            if key == "full_video":
+                latest.pop("draft_video", None)
+                plan["manifest"].pop("draft_video", None)
+            store.write_manifest(folder, latest)
+            plan["manifest"][key] = record
+    if discarded_written:
+        try:
+            os.remove(written)
+        except OSError:
+            pass
+        return "Full video not recorded: the saved boxes changed while it was built; it is built again from them."
+    _prune_video_files(folder, name, suffix, keep_file=record["file"])
+    if key == "full_video":
+        _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None)
     heard = f", with the soundtrack from {plan['heard']}" if plan["heard"] else ""
     return f"Full video: {written}{heard}." + (f" {note}" if note else "")

@@ -118,6 +118,60 @@ class StillWorkflowTest(unittest.TestCase):
         self.assertEqual(still_prompt_preparation.still_model_for({"1": prompt["1"], **workflow()["api"]}, "1"), "")
         self.assertEqual(still_prompt_preparation.renderer_for({"1": {"class_type": "H3C_Timeline", "inputs": {}}}, "1"), "video")
 
+    def test_story_follows_only_the_selected_still_image_switch_branch(self):
+        minimax = workflow("MiniMaxH3ImageConditioning")["api"]
+        krea = {
+            "10:3": {"class_type": "Encode", "inputs": {"text": "old"}},
+            "10:4": {"class_type": "Sample", "inputs": {"seed": 2, "positive": ["10:3", 0]}},
+            "10:5": {"class_type": "Decode", "inputs": {"samples": ["10:4", 0]}},
+        }
+        # CustomCombo -> easy anythingIndexSwitch
+        combo_prompt = {
+            "1": {"class_type": "H3C_Timeline", "inputs": {"still_image": ["20", 0]}},
+            "20": {"class_type": "easy anythingIndexSwitch", "inputs": {
+                "index": ["21", 1], "value0": ["9:5", 0], "value1": ["10:5", 0]}},
+            "21": {"class_type": "CustomCombo", "inputs": {
+                "choice": "MiniMax", "index": 0, "option1": "MiniMax", "option2": "Krea 2"}},
+            **minimax, **krea,
+        }
+        self.assertEqual(still_prompt_preparation.renderer_for(combo_prompt, "1"), "image")
+        self.assertEqual(still_prompt_preparation.still_model_for(combo_prompt, "1"), "MiniMax H3 Image")
+
+        combo_prompt["21"]["inputs"].update(choice="Krea 2", index=-1)
+        self.assertEqual(still_prompt_preparation.renderer_for(combo_prompt, "1"), "image")
+        self.assertEqual(still_prompt_preparation.still_model_for(combo_prompt, "1"), "")
+
+        # BranchNode
+        branch_prompt = {
+            "1": {"class_type": "H3C_Timeline", "inputs": {"still_image": ["30", 0]}},
+            "30": {"class_type": "BranchNode", "inputs": {
+                "branch": "MiniMax", "branch_names": ["Krea 2", "MiniMax"],
+                "autogrow.branch0": ["10:5", 0], "autogrow.branch1": ["9:5", 0]}},
+            **minimax, **krea,
+        }
+        self.assertEqual(still_prompt_preparation.still_model_for(branch_prompt, "1"), "MiniMax H3 Image")
+        branch_prompt["30"]["inputs"]["branch"] = "Krea 2"
+        self.assertEqual(still_prompt_preparation.still_model_for(branch_prompt, "1"), "")
+
+        # Post-processor after switch still inspects only the selected branch
+        post_prompt = {
+            **branch_prompt,
+            "1": {"class_type": "H3C_Timeline", "inputs": {"still_image": ["40", 0]}},
+            "40": {"class_type": "ImageScale", "inputs": {"image": ["30", 0]}},
+        }
+        self.assertEqual(still_prompt_preparation.still_model_for(post_prompt, "1"), "")
+        post_prompt["30"]["inputs"]["branch"] = "MiniMax"
+        self.assertEqual(still_prompt_preparation.still_model_for(post_prompt, "1"), "MiniMax H3 Image")
+
+        # Unconnected selected switch branch drops back to video renderer
+        empty_prompt = {
+            "1": {"class_type": "H3C_Timeline", "inputs": {"still_image": ["20", 0]}},
+            "20": {"class_type": "easy anythingIndexSwitch", "inputs": {"index": 2, "value0": ["9:5", 0]}},
+            **minimax,
+        }
+        self.assertEqual(still_prompt_preparation.renderer_for(empty_prompt, "1"), "video")
+        self.assertEqual(still_prompt_preparation.still_model_for(empty_prompt, "1"), "")
+
     def test_zero_reference_capacity_skips_pixel_continuity_and_applies_vl_summary(self):
         import json
         import tempfile

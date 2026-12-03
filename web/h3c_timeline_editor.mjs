@@ -1,31 +1,31 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=007b8ed1efe6';
-import {TrackEditor} from './h3c_track_editor.mjs?v=bc204506c1f0';
+import {TrackEditor} from './h3c_track_editor.mjs?v=b8878ccca0cd';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=3c12631c9bcf';
-import * as tracks from './h3c_tracks.mjs?v=62215a4c482e';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=c77d7c4ffb53';
+import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=ccdf91449548';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=0c94f2c16f9b';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel} from './h3c_prompt_form.mjs?v=dd7c23462a97';
-import * as model from './h3c_timeline_model.mjs?v=298d75ab8ff5';
-import * as videoLayers from './h3c_layers.mjs?v=298d75ab8ff5';
+import {PromptFormPanel} from './h3c_prompt_form.mjs?v=47a156d75e9e';
+import * as model from './h3c_timeline_model.mjs?v=afa1d9404313';
+import * as videoLayers from './h3c_layers.mjs?v=afa1d9404313';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=fa0c5c1cc626';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=298d75ab8ff5';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=a19472ec9b2a';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=384d9e8394f5';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=5672919e3fcf';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=afa1d9404313';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=9b7fc1242b29';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=6e9145a0b86c';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=a81cc4e3554d';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=4b5cb420e56a';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=a0db9c668c76';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=e0923c684c71';
+import { CastPage } from './h3c_cast.mjs?v=04ea2d4650ee';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=2fbe0569400f';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=a7d9ec9154b9';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=2e943f46ae57';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=60f0c1a2fb6f';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=6c7ec4bcd012';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
-import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=11ee1d31aee6';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=b2476d1e4844';
+import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=38b5746842b4';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=17526e9b2af6';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 
 export { MAX_TAKES };
@@ -1159,23 +1159,30 @@ export class TimelineEditor {
   }
 
   // The picked video as describeBox sees it: what it renders as and what stops Generate.
-  // Region (~3.5 s) around the start of clip `index` on the active full/preview/partial movie clock, or null.
+  // Region (~3.5 s) around the start of clip `index` on the active or buildable movie clock, or null.
   joinPreviewRegion(index = this.selected) {
     const box = this.state.boxes[index];
     if (!box || this.pickedLayer()) return null;
     if (tracks.enabled(this.state) ? tracks.previousIndex(this.state, index, false) === null : index <= 0) return null;
-    const shown = this.status?.ok === true && !this.queuing ? exportedVideo(this.status) : null;
-    if (!shown?.file) return null;
+    if (this.status?.ok !== true || this.queuing) return null;
+    const shown = exportedVideo(this.status);
+    const ve = this.status.video_export;
+    if (!shown?.file && !ve?.can_build) return null;
     const seamFrame = tracks.startFrame(this.state, box.id);
     if (!(seamFrame > 0)) return null;
     let at;
-    if (this.videoClock?.length) {
+    if (shown?.file && this.videoClock?.length) {
       const covered = this.videoClock.reduce((most, [, count, start, moves]) => Math.max(most, moves ? start + count : start), 0);
       if (seamFrame >= covered) return null;
       at = videoSeconds(this.videoClock, seamFrame);
-    } else {
+    } else if (shown?.file) {
       const limit = shown.preview?.frames ?? model.totalFrames(this.state);
       if (seamFrame >= limit) return null;
+      at = seamFrame / model.FPS;
+    } else {
+      if (ve.mode === 'so_far' && !(index < ve.boxes)) return null;
+      if (ve.mode === 'partial' && (this.status.boxes?.[index]?.status !== 'done' && this.status.boxes?.[index - 1]?.status !== 'done')) return null;
+      if (seamFrame >= model.totalFrames(this.state)) return null;
       at = seamFrame / model.FPS;
     }
     if (at == null) return null;
@@ -3387,7 +3394,8 @@ export class TimelineEditor {
     this.previewVideo = shown?.preview ?? null;
     this.videoClock = shown?.clock ?? null;
     const fullUrl = full ? this.host.viewUrl(full) : null;
-    const which = this.partialVideo ? 'partial video' : this.previewVideo ? 'video so far' : 'full video';
+    const isDraftFull = !this.partialVideo && !this.previewVideo && this.status?.video_export?.quality === 'draft';
+    const which = this.partialVideo ? 'partial video' : this.previewVideo ? 'video so far' : isDraftFull ? 'draft full video' : 'full video';
     this.fullLink.title = `Open the ${which} in a new tab`;
     this.fullDownloadLink.title = `Download the ${which}`;
     for (const link of [this.fullLink, this.fullDownloadLink]) {
@@ -5131,7 +5139,7 @@ export class TimelineEditor {
     this.clipShotsEl.hidden = this.clipTakesEl.hidden = !!layer;
     this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || this.queueBatch || blocking.length > 0
       || !this.seedInput.validity.valid || this.readOnly.length > 0;
-    this.countInput.disabled = this.boxRenderButton.disabled || !!this.queueBatch;
+    if (this.countInput) this.countInput.disabled = this.boxRenderButton.disabled || !!this.queueBatch;
     const tags = info.tags.map((item) => `${item.tag} = ${item.name}`).join(', ');
     const guides = info.guides.map((item) => ` · ${item.name} guides the ${item.frame} frame`).join('');
     const problems = info.problems.length ? ` · ${info.problems.join(' ')}` : '';

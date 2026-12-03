@@ -3,9 +3,9 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=007b8ed1efe6';
-import * as model from './h3c_timeline_model.mjs?v=298d75ab8ff5';
-import * as tracks from './h3c_tracks.mjs?v=62215a4c482e';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=b2476d1e4844';
+import * as model from './h3c_timeline_model.mjs?v=afa1d9404313';
+import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=17526e9b2af6';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
@@ -1427,13 +1427,23 @@ export class PatchInspector {
     takesField.append(el('span', 'h3cp-label', 'Takes'), this.takesSelect);
 
     this.seedInput = el('input', 'h3ct-number h3cp-seed');
-    Object.assign(this.seedInput, {type: 'number', min: '0', step: '1'});
+    Object.assign(this.seedInput, {type: 'text', inputMode: 'numeric', placeholder: 'auto'});
     this.seedInput.setAttribute('aria-label', 'Patch seed');
     this.seedInput.addEventListener('change', () => {
       const raw = String(this.seedInput.value ?? '').trim();
-      const val = raw === '' ? null : Math.max(0, Math.round(Number(raw)));
-      if (val != null && !Number.isSafeInteger(val)) return;
-      this._update({seed: val});
+      if (raw === '') {
+        this.seedInput.setCustomValidity?.('');
+        this._update({seed: null});
+        return;
+      }
+      const parsed = model.parseState(`{"boxes":[{"seed":${JSON.stringify(raw)}}]}`).boxes[0].seed;
+      if (parsed === undefined) {
+        this.seedInput.setCustomValidity?.('Use an unsigned 64-bit integer.');
+        if (this.seedInput.isConnected) this.seedInput.reportValidity?.();
+        return;
+      }
+      this.seedInput.setCustomValidity?.('');
+      this._update({seed: parsed});
     });
 
     this.rollSeedBtn = button('', 'Roll a new random seed for this patch', () => {

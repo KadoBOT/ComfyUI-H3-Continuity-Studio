@@ -209,7 +209,7 @@ def _current_source(segment, descriptor=None):
     manifest = store.load_manifest(folder)
     src_dir = folder
     current = next((e for e in manifest['segments'] if store.box_of(e) == store.box_of(expected)), None)
-    if (current is None or _identity(current) != _identity(expected)) and info.get('source_dir') and expected.get('created'):
+    if (current is None or _identity(current) != _identity(expected)) and expected.get('created'):
         from . import stacks
         found = stacks._find_take_by_created(folder, manifest, expected.get('created'))
         if found is not None and _identity(found[1]) == _identity(expected):

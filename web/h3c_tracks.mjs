@@ -28,6 +28,7 @@ export function buildIndex(state, duration = length) {
   const list = new Array(n);
   const placementById = new Map();
   const startById = new Map();
+  const endById = new Map();
   const indexById = new Map();
   const byTrack = new Map();
   const posInTrack = new Array(n);
@@ -50,6 +51,7 @@ export function buildIndex(state, duration = length) {
     list[i] = item;
     placementById.set(box.id, item);
     startById.set(box.id, start);
+    endById.set(box.id, end);
     indexById.set(box.id, i);
     const groupKey = isTracks ? box.track : 'legacy';
     let group = byTrack.get(groupKey);
@@ -85,7 +87,7 @@ export function buildIndex(state, duration = length) {
       }
     }
   }
-  return {placements: list, placementById, startById, indexById, byTrack, posInTrack, prevIndex, prevAnyIndex, nextIndex, prevById, nextById, durationFrames: maxEnd};
+  return {placements: list, placementById, startById, endById, indexById, byTrack, posInTrack, prevIndex, prevAnyIndex, nextIndex, prevById, nextById, durationFrames: maxEnd};
 }
 export function durationFrames(state, duration, trackIndex = null) {
   if (duration && typeof duration === 'object' && 'durationFrames' in duration) return duration.durationFrames;
@@ -107,23 +109,50 @@ export function startFrame(state, id, durationOrIndex = null) {
   return 0;
 }
 export function endFrame(state, id, durationOrIndex = null) {
-  if (durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placementById) return durationOrIndex.placementById.get(id)?.end ?? 0;
+  if (durationOrIndex && typeof durationOrIndex === 'object') {
+    if (durationOrIndex.endById) return durationOrIndex.endById.get(id) ?? 0;
+    if (durationOrIndex.placementById) return durationOrIndex.placementById.get(id)?.end ?? 0;
+  }
   const dur = typeof durationOrIndex === 'function' ? durationOrIndex : length;
-  return placements(state, dur).find(p => p.id === id)?.end ?? 0;
+  if (enabled(state)) {
+    const i = state.boxes.findIndex(b => b.id === id);
+    return i < 0 ? 0 : state.boxes[i].start + dur(state.boxes[i], i);
+  }
+  let cursor = 0;
+  for (let i = 0; i < state.boxes.length; i++) {
+    const box = state.boxes[i];
+    cursor += dur(box, i);
+    if (box.id === id) return cursor;
+  }
+  return 0;
 }
 export function visibleSpans(state, durationOrIndex = null) {
   const spans = durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placements
     ? durationOrIndex.placements
     : placements(state, typeof durationOrIndex === 'function' ? durationOrIndex : length);
-  const priority = new Map((state.tracks ?? [{id: 'legacy'}]).map((t, i) => [t.id, i])), result = [];
+  const priority = new Map((state.tracks ?? [{id: 'legacy'}]).map((t, i) => [t.id, i]));
+  const result = [];
   const boundaries = [...new Set([0, ...spans.flatMap(p => [p.start, p.end]), ...(state.overlap_switches ?? []).map(s => s.at)])].sort((a, b) => a - b);
+  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  const active = [];
+  let cursor = 0;
+  const switches = state.overlap_switches ?? [];
   for (let i = 0; i < boundaries.length - 1; i++) {
     const start = boundaries[i], end = boundaries[i + 1];
-    const active = spans.filter(p => p.start <= start && p.end > start).sort((a, b) => priority.get(a.track) - priority.get(b.track));
+    while (cursor < sorted.length && sorted[cursor].start <= start) {
+      if (sorted[cursor].end > start) active.push(sorted[cursor]);
+      cursor++;
+    }
+    let write = 0;
+    for (let k = 0; k < active.length; k++) if (active[k].end > start) active[write++] = active[k];
+    active.length = write;
+    if (active.length > 1) active.sort((a, b) => priority.get(a.track) - priority.get(b.track));
     let top = active.at(-1);
-    for (const sw of state.overlap_switches ?? []) {
-      if (top && [sw.from, sw.to].includes(top.id) && [sw.from, sw.to].every(id => active.some(p => p.id === id))) {
-        top = active.find(p => p.id === (start < sw.at ? sw.from : sw.to));
+    if (top && switches.length) {
+      for (const sw of switches) {
+        if (top && [sw.from, sw.to].includes(top.id) && [sw.from, sw.to].every(id => active.some(p => p.id === id))) {
+          top = active.find(p => p.id === (start < sw.at ? sw.from : sw.to));
+        }
       }
     }
     const id = top?.id ?? null, last = result.at(-1);

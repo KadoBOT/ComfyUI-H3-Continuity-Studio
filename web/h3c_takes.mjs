@@ -1,7 +1,7 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=298d75ab8ff5';
+import * as model from './h3c_timeline_model.mjs?v=afa1d9404313';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
 
@@ -376,13 +376,20 @@ export class TakesPanel {
     const editor = this.editor;
     this.patchTarget = boxId && patchId ? {boxId, patchId} : null;
     if (typeof editor.host.takes !== 'function' || !this.patchTarget) {
+      if (this.listAbort) {
+        this.listAbort.abort();
+        this.listAbort = null;
+        this.asked = null;
+      }
       this.patchSection.root.hidden = true;
       return;
     }
     const status = editor.stale ? null : editor.status;
-    if (status?.ok === true && !status.unavailable
-      && (this.asked?.status !== status || this.asked?.box !== boxId || this.asked?.patch !== patchId)) {
-      this.askPatch(boxId, patchId, status);
+    if (status?.ok === true && !status.unavailable) {
+      const key = this.statusKey(boxId, status);
+      if (this.asked?.box !== boxId || this.asked?.patch !== patchId || this.asked?.key !== key) {
+        this.askPatch(boxId, patchId, status, key);
+      }
     }
     this.showPatch();
   }
@@ -410,17 +417,20 @@ export class TakesPanel {
     this.root.dispatchEvent(new CustomEvent('h3c-takes-listed', {bubbles:true}));
   }
 
-  async askPatch(boxId, patchId, status = this.editor.status) {
+  async askPatch(boxId, patchId, status = this.editor.status, key = status?.ok && !status.unavailable ? this.statusKey(boxId, status) : null) {
+    this.listAbort?.abort();
+    const controller = this.listAbort = new AbortController();
     const ticket = ++this.ticket;
-    this.asked = {status, box: boxId, patch: patchId};
+    this.asked = {status, box: boxId, patch: patchId, key};
     this.loadingBox = `${boxId}:${patchId}`;
     let found;
     try {
-      found = await this.editor.host.takes('list', {box: boxId, patch: patchId});
+      found = await this.editor.host.takes('list', {box: boxId, patch: patchId}, {signal: controller.signal});
     } finally {
+      if (this.listAbort === controller) this.listAbort = null;
       if (ticket === this.ticket) this.loadingBox = null;
     }
-    if (ticket !== this.ticket) return;
+    if (ticket !== this.ticket || controller.signal.aborted || found?.aborted) return;
     this.list = {box: boxId, patch: patchId, found};
     this.showPatch();
     this.root.dispatchEvent(new CustomEvent('h3c-takes-listed', {bubbles: true}));

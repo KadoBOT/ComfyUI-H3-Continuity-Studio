@@ -3,6 +3,7 @@
 import asyncio
 import functools
 import hashlib
+import inspect
 import json
 import threading
 import weakref
@@ -38,7 +39,15 @@ from .timeline_api.contracts import APIError
 _SEQUENCE_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="h3c-seq")
 _FAST_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="h3c-fast")
 _INFLIGHT_BY_LOOP = weakref.WeakKeyDictionary()
-_STORY_DELETING = False
+
+
+def _accepts_kwarg(fn, name):
+    target = fn.side_effect if callable(getattr(fn, "side_effect", None)) else fn
+    try:
+        params = inspect.signature(target).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 def _run(executor, fn, *args, **kwargs):
@@ -126,6 +135,7 @@ async def _single_flight(kind, body, executor, fn):
         entry.waiters -= 1
 
 STATUS_ROUTE = "/h3c/timeline/status"
+VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 FLATTEN_ROUTE = "/h3c/timeline/flatten"
 TAKES_ROUTE = "/h3c/timeline/takes"
@@ -163,6 +173,16 @@ async def timeline_status(request):
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the status request is not JSON"})
     return web.json_response(await _single_flight("status", body, _SEQUENCE_EXECUTOR, takes.status))
+
+
+async def timeline_video_build(request):
+    from . import timeline_node
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the video build request is not JSON"}, status=400)
+    result = await _single_flight("video_build", body, _SEQUENCE_EXECUTOR, timeline_node.request_video_build)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
 async def timeline_regeneration(request):
@@ -403,7 +423,63 @@ async def story_ripple(request):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": "The ripple request is not a JSON object."}, status=400)
-    return web.json_response(story_writer.WRITER_JOBS.start_ripple(body))
+    jobs = story_writer.WRITER_JOBS
+    jobs.forget()
+    refused = jobs.busy()
+    if refused is not None:
+        return web.json_response(refused)
+
+    def _prepare_ripple():
+        try:
+            tl, sequence = story_writer._resolve_timeline_from_body(body)
+            from_box_id = str(body.get("from_box_id") or "").strip()
+            if not from_box_id:
+                raise ValueError("from_box_id is required.")
+            include_protected = bool(body.get("include_protected", False))
+            all_later = bool(body.get("all_later", False))
+            raw_rendered = body.get("rendered_ids")
+            rendered_ids = set(str(r) for r in raw_rendered) if isinstance(raw_rendered, (list, tuple, set)) else set()
+            rendered_ids |= story_writer._rendered_box_ids_from_sequence(sequence)
+            snapshot = story_writer._resolve_snapshot_from_body(body)
+        except (ValueError, TypeError) as err:
+            return None, {"ok": False, "error": str(err)}
+        return (tl, sequence, from_box_id, include_protected, all_later, rendered_ids, snapshot), None
+
+    prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_ripple)
+    if error_resp is not None:
+        return web.json_response(error_resp)
+    jobs.forget()
+    refused = jobs.busy()
+    if refused is not None:
+        return web.json_response(refused)
+    tl, sequence, from_box_id, include_protected, all_later, rendered_ids, snapshot = prepared
+    project_id = str(body.get("project_id") or "").strip()
+    base_ctx = {
+        "snapshot": snapshot,
+        "timeline_id": body.get("timeline_id"),
+        "settings": body.get("settings") if isinstance(body.get("settings"), dict) else None,
+        "comfy": jobs.comfy,
+        "sequence": sequence,
+        "connected_images": body.get("connected_images"),
+        "connected_audios": body.get("connected_audios"),
+        "connected_videos": body.get("connected_videos"),
+    }
+    return web.json_response(
+        jobs._launch(
+            "ripple",
+            project_id,
+            lambda job: story_writer.ripple_downstream(
+                tl,
+                from_box_id,
+                rendered_ids=rendered_ids,
+                include_protected=include_protected,
+                all_later=all_later,
+                backend_ctx={**base_ctx, "job": job},
+            ),
+            request_id=body.get("request_id"),
+            client=str(body.get("client") or ""),
+        )
+    )
 
 
 def _validate_optional_sequence(body: dict) -> None:
@@ -422,8 +498,8 @@ async def story_chunk_edit(request):
         return web.json_response({"ok": False, "error": "The chunk edit request is not a JSON object."}, status=400)
     try:
         _validate_optional_sequence(body)
-        tl, sequence = await asyncio.to_thread(story_writer._resolve_timeline_from_body, body)
-        snapshot = await asyncio.to_thread(story_writer._resolve_snapshot_from_body, body)
+        tl, sequence = await _run(_FAST_EXECUTOR, story_writer._resolve_timeline_from_body, body)
+        snapshot = await _run(_FAST_EXECUTOR, story_writer._resolve_snapshot_from_body, body)
         raw_ctx = body.get("context_frames")
         if raw_ctx is None:
             context_frames = 39
@@ -469,8 +545,8 @@ async def story_bridge_draft(request):
         return web.json_response({"ok": False, "error": "The bridge draft request is not a JSON object."}, status=400)
     try:
         _validate_optional_sequence(body)
-        tl, sequence = await asyncio.to_thread(story_writer._resolve_timeline_from_body, body)
-        snapshot = await asyncio.to_thread(story_writer._resolve_snapshot_from_body, body)
+        tl, sequence = await _run(_FAST_EXECUTOR, story_writer._resolve_timeline_from_body, body)
+        snapshot = await _run(_FAST_EXECUTOR, story_writer._resolve_snapshot_from_body, body)
         raw_frames = body.get("bridge_frames")
         if raw_frames is None:
             bridge_frames = None
@@ -517,17 +593,49 @@ async def prompt_field_assist(request):
 
 
 async def story_check_start(request):
-    if _STORY_DELETING:
-        return web.json_response({"ok": False, "error": "Wait for story deletion to finish before checking."})
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": "The check request is not a JSON object."})
-    return web.json_response(story_writer.WRITER_JOBS.start_check(body))
+    jobs = story_writer.WRITER_JOBS
+    jobs.forget()
+    refused = jobs.busy()
+    if refused is not None:
+        return web.json_response(refused)
+
+    def _prepare_check():
+        from . import story_check
+        if jobs.comfy.busy():
+            return None, {"ok": False, "error": story_check.RENDERING}
+        try:
+            ctx = story_check.read(
+                body.get("prompt"),
+                body.get("story"),
+                body.get("boxes"),
+                timeline_id=body.get("timeline_id") or body.get("timeline"),
+                settings=body.get("settings"),
+                sequence=body.get("sequence"),
+            )
+        except ValueError as err:
+            return None, {"ok": False, "error": str(err)}
+        return ctx, None
+
+    ctx, error_resp = await _run(_FAST_EXECUTOR, _prepare_check)
+    if error_resp is not None:
+        return web.json_response(error_resp)
+    jobs.forget()
+    refused = jobs.busy()
+    if refused is not None:
+        return web.json_response(refused)
+    from . import story_check
+    job = story_check.CheckJob(ctx, str(body.get("client") or ""), str(body.get("project_id") or body.get("graph") or ""))
+    job.agent_request_id = str(body.get("request_id") or "").strip() or None
+    job.updated = lambda item: jobs.updated(item)
+    jobs.jobs[job.id] = job
+    job.task = asyncio.get_running_loop().create_task(story_check.run(jobs, job))
+    return web.json_response({"ok": True, "job": job.id, "timeline": ctx.timeline_id, "kind": "check"})
 
 
 async def still_prompt_prepare(request):
-    if _STORY_DELETING:
-        return web.json_response({'ok': False, 'error': 'Wait for story deletion to finish.'})
     body = await _object(request)
     if body is None:
         return web.json_response({'ok': False, 'error': 'The still prompt request is not a JSON object.'})
@@ -608,15 +716,16 @@ def _story_settings_payload(settings, snapshot=None, timeline_id=None):
 
 async def story_settings_view(request):
     try:
-        settings = await asyncio.to_thread(story_backend.load_ai_settings)
+        settings = await _run(_FAST_EXECUTOR, story_backend.load_ai_settings)
         snapshot = None
         project_id = request.query.get("project_id")
         if project_id:
-            snap_record = await asyncio.to_thread(project_store.load_workflow_snapshot, project_id)
+            snap_record = await _run(_FAST_EXECUTOR, project_store.load_workflow_snapshot, project_id)
             if isinstance(snap_record, dict) and isinstance(snap_record.get("workflow_api"), dict):
                 snapshot = snap_record["workflow_api"]
         timeline_id = request.query.get("timeline_id")
-        return web.json_response(_story_settings_payload(settings, snapshot=snapshot, timeline_id=timeline_id))
+        payload = await _run(_FAST_EXECUTOR, _story_settings_payload, settings, snapshot=snapshot, timeline_id=timeline_id)
+        return web.json_response(payload)
     except (ValueError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -634,20 +743,21 @@ async def story_settings_save(request):
         else:
             updates = {key: body[key] for key in _STORY_SETTINGS_KEYS if key in body}
         if updates:
-            settings = await asyncio.to_thread(story_backend.save_ai_settings, updates)
+            settings = await _run(_FAST_EXECUTOR, story_backend.save_ai_settings, updates)
         else:
-            settings = await asyncio.to_thread(story_backend.load_ai_settings)
+            settings = await _run(_FAST_EXECUTOR, story_backend.load_ai_settings)
         snapshot = body.get("snapshot") if isinstance(body.get("snapshot"), dict) else body.get("prompt")
         if not isinstance(snapshot, dict):
             snapshot = None
         if snapshot is None:
             project_id = body.get("project_id") or request.query.get("project_id")
             if project_id:
-                snap_record = await asyncio.to_thread(project_store.load_workflow_snapshot, project_id)
+                snap_record = await _run(_FAST_EXECUTOR, project_store.load_workflow_snapshot, project_id)
                 if isinstance(snap_record, dict) and isinstance(snap_record.get("workflow_api"), dict):
                     snapshot = snap_record["workflow_api"]
         timeline_id = body.get("timeline_id") or request.query.get("timeline_id")
-        return web.json_response(_story_settings_payload(settings, snapshot=snapshot, timeline_id=timeline_id))
+        payload = await _run(_FAST_EXECUTOR, _story_settings_payload, settings, snapshot=snapshot, timeline_id=timeline_id)
+        return web.json_response(payload)
     except (ValueError, OSError, TypeError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -887,6 +997,9 @@ async def library_project_meta(request):
         for key in ("title", "folder", "pinned", "archived"):
             if key in body:
                 kwargs[key] = body[key]
+        client_id = str(body.get("client_id") or "")
+        if _accepts_kwarg(library_service.update_meta, "client_id"):
+            kwargs["client_id"] = client_id
         result = await _run(_FAST_EXECUTOR, library_service.update_meta, project_id, **kwargs)
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
@@ -983,6 +1096,7 @@ def register():
     routes = instance.routes
     story_writer.WRITER_JOBS.updated = lambda job: instance.send_sync("h3c-story", {"job": job.id}, getattr(job, "client", None) or None)
     routes.post(STATUS_ROUTE)(timeline_status)
+    routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(FLATTEN_ROUTE)(timeline_flatten)
     routes.post(TAKES_ROUTE)(timeline_takes)

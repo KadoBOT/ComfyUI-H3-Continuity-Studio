@@ -984,8 +984,11 @@ class FixRound1RegressionsTest(unittest.TestCase):
         rebuilt_layer_spliced = []
         with mock.patch.object(nodes, "rebuild_full_video", side_effect=lambda *a, **kw: (rebuilt_layer_spliced.append(a[4]), "rebuilt")[1]):
             self._save(seg_l, {"samples": comfy.nested_tensor.NestedTensor((vl, al))}, coded(seg_l.frames, 2, SIZE), 0.15)
-        self.assertEqual(len(rebuilt_layer_spliced), 1)
-        self.assertEqual(rebuilt_layer_spliced[0], [], "saving a new layer take must NOT splice the now-stale bridge")
+        self.assertEqual(rebuilt_layer_spliced, [], "v1.9.0 on-demand full video: save_layer must not auto-join full video")
+        post_layer_spliced = nodes._spliced_bridges(
+            self.folder, store.load_manifest(self.folder), seg_l, (seg_l.timeline or {}).get("splice", {})
+        )
+        self.assertEqual(post_layer_spliced, [], "saving a new layer take must invalidate the now-stale bridge")
 
         # Sub-case B: Pinned source_take in takes/ WHILE native manifest segment also exists + audio_context_frames=39
         take_dir = os.path.join(self.folder, "takes", "seg_001_pinned")
@@ -1013,8 +1016,11 @@ class FixRound1RegressionsTest(unittest.TestCase):
         rebuilt_br_spliced = []
         with mock.patch.object(nodes, "rebuild_full_video", side_effect=lambda *a, **kw: (rebuilt_br_spliced.append(a[4]), "rebuilt")[1]):
             self._save(seg_br, {"samples": comfy.nested_tensor.NestedTensor((vbr, abr))}, coded(seg_br.frames, 1, SIZE), 0.2)
-        self.assertEqual(len(rebuilt_br_spliced), 1)
-        self.assertEqual(len(rebuilt_br_spliced[0]), 1, "save_bridge must NOT drop valid bridge on pinned source_take clip")
+        self.assertEqual(rebuilt_br_spliced, [], "v1.9.0 on-demand full video: save_bridge must not auto-join full video")
+        post_br_spliced = nodes._spliced_bridges(
+            self.folder, store.load_manifest(self.folder), seg_br, (seg_br.timeline or {}).get("splice", {})
+        )
+        self.assertEqual(len(post_br_spliced), 1, "save_bridge must NOT drop valid bridge on pinned source_take clip")
         # Also verify direct bridges.spliced(folder, manifest, keys) with timeline=None preserves it!
         manifest_after_br = store.load_manifest(self.folder)
         tl_pin = rules.parse(json.dumps(doc_pin))

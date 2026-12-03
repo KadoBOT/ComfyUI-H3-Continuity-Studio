@@ -1,20 +1,20 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=007b8ed1efe6';
-import {LibraryManager} from './h3c_library_manager.mjs?v=e5deeb919cb8';
+import {LibraryManager} from './h3c_library_manager.mjs?v=a7a855524ab7';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=298d75ab8ff5';
-import * as tracks from './h3c_tracks.mjs?v=62215a4c482e';
+import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=afa1d9404313';
+import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
 
-import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11ee1d31aee6';
+import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=38b5746842b4';
 import {historyShortcut} from './h3c_history.mjs?v=7b463a843b43';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=44ec764c4004';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=8734f78c7d34';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=9cbb6888c0ea';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -596,7 +596,10 @@ export class Studio {
     this.notice = el('div', 'h3cx-notice');
 
     const views = el('div', 'h3cx-switch');
-    this.fullButton = button('Full video', 'Play the whole Timeline', () => this.setView('full'));
+    this.fullButton = button('Full video', 'Play the whole Timeline', () => this.openFullView());
+    this.exportMasterButton = button('Export master',
+      'Blend continuation seams and write the final full MP4 for download', () => this.requestExportMaster());
+    this.exportMasterButton.hidden = true;
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     this.switchButton = button('Compare with active take', '', () => this.switchTake());
     this.fullLinks = el('span', 'h3cx-links');
@@ -610,7 +613,7 @@ export class Studio {
     this.takeLinks.append(this.takeOpen, this.takeDownload, this.pinButton);
     this.pinMenu = el('span', 'h3cx-links h3cx-pin-menu');
     this.pinMenu.hidden = true;
-    views.append(this.fullButton, this.takeButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
+    views.append(this.fullButton, this.exportMasterButton, this.takeButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
     this.exportStatus = el('div', 'h3cx-export-status');
     this.exportStatus.setAttribute('role', 'status');
     this.exportProgress = el('progress');
@@ -1017,7 +1020,7 @@ export class Studio {
 
   hideConflictBanner() {
     this._conflictCallbacks = null;
-    this.conflictBanner.hidden = true;
+    if (this.conflictBanner) this.conflictBanner.hidden = true;
   }
 
   showSyncNotice(detail, {onDismiss = null} = {}) {
@@ -1045,8 +1048,8 @@ export class Studio {
 
   hideSyncNotice() {
     this._syncNoticeOnDismiss = null;
-    setText(this.syncNoticeText, '');
-    this.syncNoticeBanner.hidden = true;
+    if (this.syncNoticeText) setText(this.syncNoticeText, '');
+    if (this.syncNoticeBanner) this.syncNoticeBanner.hidden = true;
   }
 
   showActivity({text = '', onStop = null, actionLabel = '', onAction = null} = {}) {
@@ -1061,19 +1064,20 @@ export class Studio {
 
   hideActivity() {
     this._activityOverride = null;
-    setText(this.writerMessage, '');
-    this.activityStopBtn.hidden = true;
-    this.activityActionBtn.hidden = true;
-    this._syncActivityVisibility();
+    if (this.writerMessage) setText(this.writerMessage, '');
+    if (this.activityStopBtn) this.activityStopBtn.hidden = true;
+    if (this.activityActionBtn) this.activityActionBtn.hidden = true;
+    this._syncActivityVisibility?.();
   }
 
   _syncActivityVisibility() {
-    const empty = !this.progressEl.textContent
-      && !this.writerMessage.textContent
-      && this.stopButton.hidden
-      && this.activityStopBtn.hidden
-      && this.activityActionBtn.hidden
-      && !this.writerCancel.textContent;
+    if (!this.activity) return;
+    const empty = !this.progressEl?.textContent
+      && !this.writerMessage?.textContent
+      && (this.stopButton?.hidden ?? true)
+      && (this.activityStopBtn?.hidden ?? true)
+      && (this.activityActionBtn?.hidden ?? true)
+      && !this.writerCancel?.textContent;
     this.activity.classList.toggle('h3cx-empty', empty);
   }
 
@@ -1121,6 +1125,77 @@ export class Studio {
         openProject: async (proj) => { await this.host?.switchProject?.(proj.id); },
         createProject: async () => { this.libraryManager?.close(); this.openNewProject(); },
         onCurrentRemoved: async (ids, action) => { await this.host?.handleCurrentProjectRemoved?.(ids, action); },
+        clientId: () => this.host?.projectStore?.clientId ?? null,
+        onCurrentRenamed: async (title, updatedProject) => {
+          const host = this.host;
+          if (!host || host.removed || host.project) return;
+          const store = host.projectStore;
+          const cleanTitle = String(updatedProject?.display_title || updatedProject?.title || title || '').trim();
+          if (cleanTitle) {
+            try {
+              host.editor?.flushTyping?.();
+              const raw = host.widget?.value ?? host.editor?.host?.read?.() ?? '{}';
+              const doc = parseJSON(raw || '{}');
+              if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
+                doc.story = {...(doc.story && typeof doc.story === 'object' ? doc.story : {}), title: cleanTitle};
+                if (typeof host.writeTimeline === 'function') {
+                  host.writeTimeline(stringifyJSON(doc), false, true);
+                } else if (host.widget) {
+                  host.widget.value = stringifyJSON(doc);
+                }
+                host.editor?.load?.();
+                host.node?.setDirtyCanvas?.(true, true);
+              }
+            } catch {
+              // ignore unparseable timeline JSON
+            }
+          }
+          if (store) {
+            let nextRev = typeof updatedProject?.revision === 'number' ? updatedProject.revision : null;
+            let nextDiskSig = typeof updatedProject?.disk_sig === 'string' && updatedProject.disk_sig ? updatedProject.disk_sig : null;
+            if ((nextRev == null || !nextDiskSig) && store.projectId && typeof store.pollMeta === 'function') {
+              try {
+                const meta = await store.pollMeta(store.projectId);
+                if (typeof meta?.revision === 'number') nextRev = meta.revision;
+                if (typeof meta?.disk_sig === 'string' && meta.disk_sig) nextDiskSig = meta.disk_sig;
+              } catch {
+                // fall back to local revision increment below
+              }
+            }
+            if (nextRev == null && typeof store.revision === 'number') {
+              nextRev = store.revision + 1;
+            }
+            if (nextRev != null) {
+              store.revision = nextRev;
+              if (host.node) {
+                host.node.properties ??= {};
+                host.node.properties.h3c_project_revision = nextRev;
+              }
+            }
+            if (nextDiskSig) store.diskSig = nextDiskSig;
+            if (store.lastLoaded && typeof store.lastLoaded === 'object') {
+              const nextTimeline = store.lastLoaded.timeline && typeof store.lastLoaded.timeline === 'object'
+                ? {
+                    ...store.lastLoaded.timeline,
+                    story: {
+                      ...(store.lastLoaded.timeline.story && typeof store.lastLoaded.timeline.story === 'object'
+                        ? store.lastLoaded.timeline.story : {}),
+                      ...(cleanTitle ? {title: cleanTitle} : {}),
+                    },
+                  }
+                : store.lastLoaded.timeline;
+              store.lastLoaded = {
+                ...store.lastLoaded,
+                ...(cleanTitle ? {title: cleanTitle} : {}),
+                ...(nextRev != null ? {revision: nextRev} : {}),
+                ...(nextDiskSig ? {disk_sig: nextDiskSig} : {}),
+                timeline: nextTimeline,
+              };
+            }
+          }
+          this.refreshProjectTrigger();
+          this.refresh?.();
+        },
         onMutated: () => {
           this.refreshProjectTrigger();
           this.refresh?.();
@@ -1398,7 +1473,8 @@ export class Studio {
       this.focusPage = null;
       this.mobilePage = 'viewer';
       this.inspectorTarget = {kind:'clip', box:host.editor.box()?.id ?? null};
-      this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = null;
+      this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.pendingRegion = null;
+      this.pendingFullPlay = false;
       this.moving = false;
       this.pinMenu.hidden = true;
       this.pinNote.textContent = '';
@@ -1559,6 +1635,8 @@ export class Studio {
     this.scrollBefore = null;
     // The editor's panel goes back to its node, so the Studio won't hear when a take that is moving lands.
     this.moving = false;
+    this.pendingFullPlay = false;
+    this.pendingRegion = null;
     const before = this.before;
     this.before = null;
     if (before?.isConnected && before !== document.body) before.focus();
@@ -1741,9 +1819,38 @@ export class Studio {
   }
 
   setView(view) {
+    if (view !== 'full') {
+      this.pendingFullPlay = false;
+      this.pendingRegion = null;
+    }
     this.view = view;
     if (this.mobileMedia.matches) this.backToViewer();
     this.refresh();
+  }
+
+  openFullView() {
+    const editor = this.host?.editor;
+    if (!editor) return;
+    const exportState = videoExport(editor.status);
+    const fullUrl = editor.fullLink.hidden ? null : editor.fullLink.getAttribute('href');
+    const attached = editor.host?.projectAttached === true;
+    if (fullUrl && exportState?.ready !== false) {
+      this.setView('full');
+      return;
+    }
+    if (exportState?.can_build && !attached) {
+      this.pendingFullPlay = true;
+      this.setView('full');
+      this.host.buildVideo?.('draft');
+      return;
+    }
+    if (fullUrl) this.setView('full');
+  }
+
+  requestExportMaster() {
+    const editor = this.host?.editor;
+    if (!editor || editor.host?.projectAttached === true) return;
+    this.host.buildVideo?.('master');
   }
 
   refresh() {
@@ -1763,10 +1870,15 @@ export class Studio {
     const full = host.editor.fullLink.hidden ? null : host.editor.fullLink.getAttribute('href');
     const partial = full ? host.editor.partialVideo : null;
     const soFar = full ? host.editor.previewVideo : null;
+    const exportState = videoExport(host.editor.status);
+    const isDraftFull = !partial && !soFar && exportState?.quality === 'draft' && exportState?.needs_master;
     this.downloadVideo.disabled = !full;
     this.downloadVideo.title = partial ? `Download the partial video: ${partialTitle(partial)}`
       : soFar ? `Download the ${previewBadge(soFar).toLowerCase()}`
-      : full ? 'Download the existing assembled full video' : 'No assembled full video is available yet.';
+      : isDraftFull ? 'Download the fast draft full video (click Export master for blended seams)'
+      : full ? 'Download the assembled full video'
+      : exportState?.can_build ? 'Click Full video or Export master to build a downloadable video first.'
+      : 'No assembled full video is available yet.';
     this.downloadVideo.dataset.file = full ? host.editor.fullDownloadLink.download : '';
     this.refreshPlayer(watch);
   }
@@ -1826,6 +1938,7 @@ export class Studio {
     if (this.host.editor.playheadFrame == null && this.host.editor.state?.boxes?.length > 0) {
       this.host.editor.setPlayhead(0);
     }
+    this.host.editor.renderPanelInfo?.();
   }
 
   giveBack() {
@@ -1847,6 +1960,7 @@ export class Studio {
     if (editor) editor.touchPan = false;
     editor?.renderTrack();
     editor?.renderHint();
+    editor?.renderPanelInfo?.();
   }
 
   trackResized() {
@@ -2248,15 +2362,15 @@ export class Studio {
     }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
-      if (!event.ctrlKey && !event.metaKey && !event.altKey
-        && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
-        && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.togglePlayback();
-        return;
-      }
       if (!this.focusPage) {
+        if (!event.ctrlKey && !event.metaKey && !event.altKey
+          && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
+          && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.togglePlayback();
+          return;
+        }
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
         if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
           event.preventDefault();
@@ -2692,12 +2806,26 @@ export class Studio {
       [item.video, item.preview?.file, item.preview?.original].some(same));
   }
 
-  // Plays `[start, end]` seconds in `'full'` (default) or `'take'` view, optionally looping cleanly.
+  // Plays `[start, end]` seconds in `'full'` (default) or `'take'`/`'chosen'` view, building on demand if needed and optionally looping cleanly.
   playRegion({start, end, view = 'full', loop = false} = {}) {
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     const targetView = view === 'take' || view === 'chosen' ? view : 'full';
+    if (targetView === 'full') {
+      const editor = this.host?.editor;
+      const exportState = videoExport(editor?.status);
+      const fullUrl = editor && !editor.fullLink.hidden ? editor.fullLink.getAttribute('href') : null;
+      const attached = editor?.host?.projectAttached === true;
+      const existingVideo = this.screen.querySelector('video:not(.h3cx-live)');
+      if (exportState?.can_build && !attached && (exportState?.ready === false || (!fullUrl && !existingVideo))) {
+        this.pendingRegion = loop ? {start, end, view: targetView, loop} : {start, end};
+        this.pendingFullPlay = true;
+        this.setView('full');
+        this.host.buildVideo?.('draft');
+        return;
+      }
+    }
     if (this.view !== targetView) this.setView(targetView);
     const video = this.screen.querySelector('video:not(.h3cx-live)');
     if (!video) return;
@@ -2744,7 +2872,7 @@ export class Studio {
       video.play?.().catch?.(() => {});
     };
     this._clearRegionPlayback = cleanup;
-    if ((video.readyState ?? 0) >= 1) begin();
+    if ((video.readyState ?? 0) >= 1 || video.readyState === undefined) begin();
     else video.addEventListener('loadedmetadata', begin, {once: true});
   }
 
@@ -2780,37 +2908,48 @@ export class Studio {
     const partial = fullUrl ? editor.partialVideo : null;
     // The video so far plays once asked for; the take of the selected clip stays the default while clips render.
     const soFar = fullUrl ? editor.previewVideo : null;
-    const partialBuilding = !!editor.status?.partial_video_building;
-    const building = !!(editor.status?.preview_video_building || partialBuilding || editor.status?.full_video_building);
-    const exportError = editor.status?.preview_error || editor.status?.export_error || '';
-    const previewPending = !!(editor.status?.preview_video_building || editor.status?.preview_error);
-    const exportName = previewPending ? 'video so far' : (partialBuilding || partial) ? 'partial video' : 'full video';
-    setText(this.exportMessage, building ? `${fullUrl ? 'Updating' : 'Building'} the ${exportName}…`
+    const exportState = videoExport(editor.status);
+    const attached = editor.host?.projectAttached === true;
+    const building = !!(exportState?.building || editor.status?.preview_video_building || editor.status?.partial_video_building || editor.status?.full_video_building);
+    const exportError = exportState?.error || editor.status?.preview_error || editor.status?.export_error || '';
+    const previewPending = !!(editor.status?.preview_video_building || editor.status?.preview_error || exportState?.mode === 'so_far');
+    const buildingMaster = building && exportState?.building_quality === 'master';
+    const exportName = exportState?.mode === 'partial' ? 'partial video'
+      : previewPending ? 'video so far'
+      : buildingMaster ? 'master full video'
+      : exportState?.building_quality === 'draft' ? 'fast preview' : 'full video';
+    setText(this.exportMessage, building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
       : exportError);
     this.exportProgress.hidden = !building;
     this.exportStatus.hidden = !this.exportMessage.textContent;
-    const view = this.view ?? (fullUrl && !soFar ? 'full' : 'take');
+    const view = this.view ?? 'take';
     this.fullButton.setAttribute('aria-pressed', String(view === 'full'));
     this.takeButton.setAttribute('aria-pressed', String(view === 'take'));
     setText(this.takeButton, layer ? `Video ${editor.pickedLabel()} · take` : box?.layers?.length
       ? `Clip ${editor.selected + 1} · videos together` : box ? `Clip ${editor.selected + 1} · active take` : 'Clip take');
-    this.fullButton.disabled = !fullUrl;
-    this.fullButton.setAttribute('aria-busy', String(building));
-    setText(this.fullButton, soFar ? previewLabel(soFar) : previewPending
-      ? `Video so far · ${building ? 'building…' : 'unavailable'}`
-      : partialBuilding && !fullUrl ? 'Partial video · building…'
-      : 'Full video');
+    const canClickFull = !!(fullUrl || (exportState?.can_build && !attached));
+    this.fullButton.disabled = !canClickFull;
+    this.fullButton.setAttribute('aria-busy', String(building && !buildingMaster));
+    setText(this.fullButton, soFar ? previewLabel(soFar) : videoButtonLabel(editor.status));
     this.fullButton.title = partial ? `Play the partial video: ${partialTitle(partial)}`
       : soFar ? previewTitle(soFar)
       : fullUrl ? 'Play the whole Timeline'
+      : canClickFull ? 'Build a fast preview and play the Timeline'
       : this.exportMessage.textContent || 'No video yet: render the first clip to watch the video so far.';
+    if (this.exportMasterButton) {
+      const showMaster = !attached && exportState?.mode === 'full' && !!exportState?.needs_master;
+      this.exportMasterButton.hidden = !showMaster;
+      this.exportMasterButton.disabled = !showMaster || buildingMaster;
+      this.exportMasterButton.setAttribute('aria-busy', String(buildingMaster));
+      setText(this.exportMasterButton, buildingMaster ? 'Exporting master…' : 'Export master');
+    }
     this.takeButton.disabled = !box;
     const inUse = chosen?.bridge ? editor.bridgeStatusOf(chosen.box) : chosen ? editor.statusOf(box) : null;
     this.switchButton.hidden = !inUse?.video || !['chosen', chosen.bridge ? 'bridge' : 'take'].includes(view);
     setText(this.switchButton, view === 'chosen' ? 'Compare with active take' : 'Back to selected take');
     this.switchButton.title = view === 'chosen' ? 'Play the take in use from the same moment'
       : 'Play the chosen take from the same moment';
-    this.fullLinks.hidden = view !== 'full';
+    this.fullLinks.hidden = view !== 'full' || !fullUrl;
     this.takeLinks.hidden = view === 'full' || !takeUrl;
     for (const node of [this.takeOpen, this.takeDownload]) {
       if (takeUrl) node.href = takeUrl;
@@ -2848,16 +2987,35 @@ export class Studio {
         this.resumeAt = {time: playing.currentTime, playing: !playing.paused};
       }
       const stacked = view === 'take' && !layer && !!entry?.stack?.file;
-      if (src) this.showVideo(src, {view, box: view === 'bridge' ? this.bridgeBox : box?.id ?? '', stacked: stacked ? '1' : ''});
-      else this.showMessage(view === 'full' ? (this.exportMessage.textContent
-        || 'No video yet: render the first clip to watch the video so far.') : 'Not rendered yet');
+      if (view === 'full' && src && exportState?.ready !== false) {
+        const region = this.pendingRegion;
+        const autoPlay = this.pendingFullPlay;
+        this.pendingRegion = null;
+        this.pendingFullPlay = false;
+        if (autoPlay && !region) this.resumeAt = {time: this.resumeAt?.time ?? 0, playing: true};
+        this.showVideo(src, {view, box: box?.id ?? '', stacked: ''});
+        if (region) this.playRegion(region);
+      } else if (src) {
+        this.showVideo(src, {view, box: view === 'bridge' ? this.bridgeBox : box?.id ?? '', stacked: stacked ? '1' : ''});
+      } else {
+        if (!building && exportError) {
+          this.pendingFullPlay = false;
+          this.pendingRegion = null;
+        }
+        this.showMessage(view === 'full' ? (this.exportMessage.textContent
+          || (canClickFull ? 'Timeline changed — click Full video to build a fast preview.'
+            : 'No video yet: render the first clip to watch the video so far.')) : 'Not rendered yet');
+      }
+      const isDraftFull = view === 'full' && !partial && !soFar && !!src
+        && exportState?.quality === 'draft' && !!exportState?.needs_master;
       setText(this.badge, view === 'chosen' ? this.chosenLabel(chosen) : view === 'candidate' ? this.candidate.label
         : view === 'bridge'
         ? `Bridge before clip ${editor.selected + 1}${!entry || entry.status === 'done' ? '' : ' · older take'}`
         : view === 'take' && takeUrl && (layer ? layerEntry : entry)?.status !== 'done'
         ? (!layer && entry?.reason ? `Outdated take — ${entry.reason}` : OLDER_TAKE)
         : view === 'full' && partial ? partialBadge(partial)
-        : view === 'full' && soFar ? previewBadge(soFar) : '');
+        : view === 'full' && soFar ? previewBadge(soFar)
+        : isDraftFull ? draftBadge() : '');
     }
     this.badge.hidden = !this.badge.textContent;
     this.syncTransport?.();

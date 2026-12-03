@@ -122,12 +122,36 @@ def _clock(parsed, joined, bridges_played, replaced):
         return None
 
 
+def _manifest_needs_master(folder, parsed, joined, spliced, replaced, track_mode, has_draft):
+    """Manifest-only check (never opens videos with PyAV) for whether a complete timeline needs a master export."""
+    if has_draft or track_mode or replaced:
+        return True
+    try:
+        ordered = continuity.ordered_parts(joined, spliced, replaced)
+    except ValueError:
+        return True
+    if any(item is not None for item in continuity._video_seams(folder, ordered)):
+        return True
+    specs = set()
+    for entry in [*joined["segments"], *spliced]:
+        video = entry.get("video") or {}
+        specs.add((
+            video.get("width"),
+            video.get("height"),
+            float(video.get("fps") or 24.0),
+            video.get("color_space") or "sRGB",
+            video.get("codec") or "H.264",
+        ))
+    return len(specs) > 1
+
+
 def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, soundtrack, managed_owner=None,
-                 restack=None):
+                 restack=None, *, make=True):
     """The video so far: the boxes from the first up to the first one without a take, with their bridges and selected
     replacements, and the marked soundtrack (or their own audio), so timing can be checked before every box renders.
     A stacked clip plays the stack of the videos with takes; with every box rendered, it plays until the other
     videos are too. `manifest` holds the stacks in place (stacks.substitute) and `restack` rechecks them.
+    With `make=False`, only reads cached preview or active build state without starting an encode.
     Returns ({"record", "boxes", "clock"} or None, building, why it could not be built or "")."""
     count = next((i for i in range(len(parsed.boxes)) if i not in playable), len(parsed.boxes))
     waiting = " ".join(stacks.waiting(folder, parsed, manifest, count)) if parsed.layers else ""
@@ -143,9 +167,10 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
         sources = audio_tracks.soundtrack_sources(soundtrack)
     except ValueError:
         return None, False, ""
-    record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video")
-    note, building = "", False
-    if record is None:
+    record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video", blend_seams=False)
+    state = continuity.full_video_state(folder, "preview")
+    note, building = "", bool(state["building"])
+    if record is None and make:
         try:
             note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, inside, soundtrack,
                                                  managed_owner=managed_owner, replaced=kept, background=True,
@@ -153,12 +178,16 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
         except (OSError, ValueError) as error:
             note = f"Video so far could not be saved: {error}"
         building = continuity.full_video_state(folder, "preview")["building"]
-        record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video")
+        record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video", blend_seams=False)
         if building or note == continuity.BUILDING:
             note = ""
         else:
             note = note.replace("Full video", "Video so far", 1)
-    if record is None and (building or note == ""):
+    elif record is None and not make:
+        fp = store.full_video_fingerprint(folder, joined, [*inside, *kept], sources, blend_seams=False)
+        if not building and state.get("error") and state.get("fingerprint") == fp:
+            note = state["error"].replace("Full video", "Video so far", 1)
+    if record is None and (building or (make and note == "")):
         # While the next one builds, the last one keeps playing, so the Studio can swap it in at the same moment.
         earlier = manifest.get("preview_video") or {}
         file, shown = earlier.get("file"), min(int(earlier.get("boxes") or 0), count)
@@ -179,11 +208,13 @@ def _check_cancelled(cancelled):
 
 
 def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=False, known=None, managed_owner=None,
-            *, stale_cache=None, cancelled=None, _lock_held=False):
+            *, stale_cache=None, cancelled=None, _lock_held=False, materialize_video=None, include_cached_videos=True,
+            background_video=True):
     """`known` holds the node settings a bridge compares, None where they are unknown."""
     from contextlib import nullcontext
+    do_video = materialize if materialize_video is None else materialize_video
     lock_ctx = nullcontext() if _lock_held else (
-        continuity.sequence_lock(folder) if materialize else continuity.sequence_read_lock(folder))
+        continuity.sequence_lock(folder) if (materialize or do_video) else continuity.sequence_read_lock(folder))
     with lock_ctx:
         _check_cancelled(cancelled)
         segments = manifest["segments"]
@@ -230,7 +261,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
                                               make=materialize)
         complete = bool(count) and len(done | kept) == count and next_index is None
-        track_mode=parsed.tracks is not None
+        track_mode = parsed.tracks is not None
         current = complete and not waiting and not track_mode
         joined = {**view, "segments": store.placed(view, count)}
         full_video = None
@@ -245,56 +276,134 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             export_error = unchecked
         if complete and waiting and not export_error:
             export_error = " ".join(waiting)
-        if current and materialize and not unchecked:
-            from .timeline_api.service import authorize_sequence
-            authorize_sequence(name, managed_owner, "full_video")
 
-            def saved_full_video():
-                try:
-                    sources = audio_tracks.soundtrack_sources(soundtrack)
-                except ValueError:
-                    return None
-                return store.current_full_video(folder, joined, [*spliced, *replaced], sources)
-
-            record = saved_full_video() if soundtrack is not None else None
-            if record is None and soundtrack is not None:
-                # Built on its own thread: a status request never waits for an encode of every box.
-                try:
-                    note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
-                                                         managed_owner=managed_owner, replaced=replaced, background=True,
-                                                         restack=restack)
-                except (OSError, ValueError) as error:
-                    note = f"Full video could not be saved: {error}"
-                building = continuity.full_video_state(folder)["building"]
-                if not building and note != continuity.BUILDING:
-                    export_error = note
-                record = saved_full_video()
-            if record:
-                full_video = _view(name, record["file"], record["sources"])
-        partial, partial_building, partial_note = None, False, ""
-        if materialize and not track_mode and not current and parsed.video_slices and manifest.get("source") and soundtrack is not None:
-            from .timeline_api.service import authorize_sequence
-            authorize_sequence(name, managed_owner, "full_video")
-            try:
-                partial, partial_building, partial_note = partial_video.ensure(
-                    folder, name, parsed, view, done | kept, soundtrack, FULL_VIDEO_CRF
-                )
-            except (OSError, ValueError, RuntimeError) as error:
-                partial_note = f"Partial video could not be saved: {error}"
-            export_error = export_error or partial_note
+        video_export = None
+        partial = None
+        partial_building = False
         so_far, so_far_building, so_far_note = None, False, ""
-        if materialize and not track_mode and not current and not partial and not partial_building and not unchecked:
-            from .timeline_api.service import authorize_sequence
-            authorize_sequence(name, managed_owner, "full_video")
-            so_far, so_far_building, so_far_note = video_so_far(name, folder, parsed, view, done | kept, spliced,
-                                                                replaced, soundtrack, managed_owner, restack)
+
+        if include_cached_videos and not track_mode:
+            playable = done | kept
+            so_far_count = next((i for i in range(count) if i not in playable), count)
+            video_export = {
+                "mode": "none", "can_build": False, "boxes": 0, "total": count,
+                "ready": False, "quality": None, "master_ready": False, "needs_master": False,
+                "building": False, "building_quality": None, "error": export_error,
+            }
+            if current and not unchecked:
+                all_have_video = len(joined["segments"]) == count and all(entry.get("video") for entry in joined["segments"])
+                sources = None
+                if soundtrack is not None:
+                    try:
+                        sources = audio_tracks.soundtrack_sources(soundtrack)
+                    except ValueError as error:
+                        export_error = export_error or str(error)
+                can_build = bool(all_have_video and sources is not None)
+                saved_master = (store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                                         key="full_video", blend_seams=True)
+                                if can_build else None)
+                saved_draft = (None if saved_master is not None else
+                               (store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                                         key="draft_video", blend_seams=False)
+                                if can_build else None))
+                if do_video and saved_master is None and soundtrack is not None:
+                    from .timeline_api.service import authorize_sequence
+                    authorize_sequence(name, managed_owner, "full_video")
+                    try:
+                        note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
+                                                             managed_owner=managed_owner, replaced=replaced,
+                                                             background=background_video, kind="full", restack=restack)
+                    except (OSError, ValueError) as error:
+                        note = f"Full video could not be saved: {error}"
+                    if not continuity.full_video_state(folder, "full")["building"] and note != continuity.BUILDING:
+                        export_error = note
+                    saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                                            key="full_video", blend_seams=True)
+                master_state = continuity.full_video_state(folder, "full")
+                draft_state = continuity.full_video_state(folder, "draft")
+                master_building = bool(master_state["building"])
+                draft_building = bool(draft_state["building"])
+                record = saved_master or saved_draft
+                if record:
+                    full_video = _view(name, record["file"], record["sources"])
+                master_ready = saved_master is not None
+                quality = "master" if master_ready else ("draft" if saved_draft is not None else None)
+                building = master_building or (draft_building and not master_ready)
+                building_quality = "master" if master_building else ("draft" if draft_building and not master_ready else None)
+                if not export_error and can_build:
+                    if not master_building and master_state.get("error"):
+                        fp_m = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources, blend_seams=True)
+                        if master_state.get("fingerprint") == fp_m:
+                            export_error = master_state["error"]
+                    elif not draft_building and draft_state.get("error") and record is None:
+                        fp_d = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources, blend_seams=False)
+                        if draft_state.get("fingerprint") == fp_d:
+                            export_error = draft_state["error"]
+                needs_master = (can_build and not master_ready
+                                and _manifest_needs_master(folder, parsed, joined, spliced, replaced,
+                                                           False, saved_draft is not None))
+                video_export.update({
+                    "mode": "full", "can_build": can_build, "boxes": count, "total": count,
+                    "ready": record is not None, "quality": quality, "master_ready": master_ready,
+                    "needs_master": needs_master, "building": building, "building_quality": building_quality,
+                    "error": export_error if not building else "",
+                })
+            elif not current and parsed.video_slices and manifest.get("source") and soundtrack is not None:
+                _, _, rendered_count, prep_fp, prep_note = partial_video._prepare(
+                    folder, parsed, view, playable, soundtrack, blend_seams=False)
+                pstate = partial_video.state(folder)
+                partial_building = bool(pstate["building"])
+                partial = (partial_video.current(folder, parsed, view, playable, soundtrack, blend_seams=False)
+                           or partial_video.current(folder, parsed, view, playable, soundtrack, blend_seams=True))
+                if do_video and partial is None:
+                    from .timeline_api.service import authorize_sequence
+                    authorize_sequence(name, managed_owner, "full_video")
+                    try:
+                        partial, note = partial_video.build(folder, name, parsed, view, playable, soundtrack, FULL_VIDEO_CRF)
+                    except (OSError, ValueError, RuntimeError) as error:
+                        note = f"Partial video could not be saved: {error}"
+                    export_error = export_error or note
+                elif not export_error and not partial_building and pstate.get("error") and pstate.get("fingerprint") == prep_fp:
+                    export_error = pstate["error"]
+                elif prep_note and not export_error:
+                    export_error = prep_note
+                can_build = bool(prep_fp)
+                if can_build or partial is not None or partial_building:
+                    video_export.update({
+                        "mode": "partial", "can_build": can_build,
+                        "boxes": partial["rendered"] if partial else rendered_count, "total": count,
+                        "ready": partial is not None, "quality": "draft" if partial is not None else None,
+                        "master_ready": False, "needs_master": False,
+                        "building": partial_building, "building_quality": "draft" if partial_building else None,
+                        "error": export_error if not partial_building else "",
+                    })
+            if not current and not unchecked and soundtrack is not None and video_export["mode"] == "none":
+                so_far_placed = store.placed(view, so_far_count) if so_far_count >= 1 else []
+                can_build_sf = (so_far_count >= 1 and len(so_far_placed) == so_far_count
+                                and all(entry.get("video") for entry in so_far_placed))
+                if do_video and can_build_sf:
+                    from .timeline_api.service import authorize_sequence
+                    authorize_sequence(name, managed_owner, "full_video")
+                if can_build_sf:
+                    so_far, so_far_building, so_far_note = video_so_far(
+                        name, folder, parsed, view, playable, spliced, replaced, soundtrack,
+                        managed_owner, restack, make=do_video)
+                    video_export.update({
+                        "mode": "so_far", "can_build": True,
+                        "boxes": so_far_count, "total": count,
+                        "ready": so_far is not None and not so_far_building and so_far["boxes"] == so_far_count,
+                        "quality": "draft" if so_far is not None else None,
+                        "master_ready": False, "needs_master": False,
+                        "building": bool(so_far_building), "building_quality": "draft" if so_far_building else None,
+                        "error": so_far_note if not so_far_building else "",
+                    })
         status = rules.status_payload(name, parsed, segments, next_index, thumb, full_video,
                                       store.sequence_seconds(joined, spliced), done, kept)
-        if building and full_video is None:
+        if building and (full_video is None or (video_export and video_export.get("building_quality") == "master")):
             status["full_video_building"] = True
         if partial_building:
             status["partial_video_building"] = True
-        if export_error and full_video is None:
+        if export_error and full_video is None and partial is None:
             status["export_error"] = export_error
         if full_video is not None:
             clock = _clock(parsed, joined, spliced, replaced)
@@ -303,7 +412,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         if so_far:
             status["preview_video"] = {"file": _view(name, so_far["record"]["file"], so_far["record"]["sources"]),
                                        "boxes": so_far["boxes"], "total": count, "clock": so_far["clock"]}
-        if so_far_building:
+        if so_far_building or partial_building:
             status["preview_video_building"] = True
         if so_far_note:
             status["preview_error"] = so_far_note
@@ -313,22 +422,71 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             if parsed.all_bridges:
                 status["partial_video"]["note"] = "Bridges and replacements are left out."
         if track_mode:
-            if materialize:
-                from .timeline_api.service import authorize_sequence
-                authorize_sequence(name,managed_owner,'full_video')
-            mode='full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
-            record,building,note=track_output.ensure(folder,name,parsed,manifest,FULL_VIDEO_CRF,mode,materialize)
-            spans=tracks.output_spans(tracks.document(parsed))
-            status['seconds']=(spans[-1]['outputEnd'] if spans else 0)/24
-            if record:
-                if mode=='full':
-                    status['full_video']=_view(name,record['file'],record['sources']);status['full_video_clock']=record['clock']
-                elif mode=='partial':
-                    status['partial_video']=dict(file=_view(name,record['file'],record['sources']),rendered=len(done|kept),boxes=count,note=note,clock=record['clock'])
+            spans = tracks.output_spans(tracks.document(parsed))
+            status['seconds'] = (spans[-1]['outputEnd'] if spans else 0) / 24
+            if include_cached_videos:
+                mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
+                if do_video:
+                    from .timeline_api.service import authorize_sequence
+                    authorize_sequence(name, managed_owner, 'full_video')
+                if mode == 'full':
+                    master_rec, master_bld, master_note = track_output.ensure(
+                        folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=do_video, quality='master')
+                    draft_rec, draft_bld, draft_note = (
+                        (None, False, '') if master_rec is not None
+                        else track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full',
+                                                 make=False, quality='draft')
+                    )
+                    record = master_rec or draft_rec
+                    t_building = master_bld or (draft_bld and master_rec is None)
+                    t_quality = 'master' if master_rec is not None else ('draft' if draft_rec is not None else None)
+                    t_bld_q = 'master' if master_bld else ('draft' if draft_bld and master_rec is None else None)
+                    note = master_note or (draft_note if record is None else '')
+                    if record:
+                        status['full_video'] = _view(name, record['file'], record['sources'])
+                        status['full_video_clock'] = record['clock']
+                    if t_building:
+                        status['full_video_building'] = True
+                    if note:
+                        status['export_error'] = note
+                    video_export = {
+                        'mode': 'full', 'can_build': bool(complete and not waiting),
+                        'boxes': count, 'total': count, 'ready': record is not None,
+                        'quality': t_quality, 'master_ready': master_rec is not None,
+                        'needs_master': bool(complete and not waiting and master_rec is None),
+                        'building': t_building, 'building_quality': t_bld_q,
+                        'error': note if not t_building else '',
+                    }
                 else:
-                    status['preview_video']=dict(file=_view(name,record['file'],record['sources']),boxes=len(done|kept),total=count,clock=record['clock'])
-            if building: status['full_video_building' if mode=='full' else 'preview_video_building']=True
-            if note: status['export_error' if mode=='full' else 'preview_error']=note
+                    record, t_building, note = track_output.ensure(
+                        folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=do_video, quality='draft')
+                    if record is None and not t_building:
+                        m_rec, _, _ = track_output.ensure(
+                            folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=False, quality='master')
+                        if m_rec is not None:
+                            record = m_rec
+                    if record:
+                        if mode == 'partial':
+                            status['partial_video'] = dict(file=_view(name, record['file'], record['sources']),
+                                                           rendered=len(done | kept), boxes=count, note=note, clock=record['clock'])
+                        else:
+                            status['preview_video'] = dict(file=_view(name, record['file'], record['sources']),
+                                                           boxes=len(done | kept), total=count, clock=record['clock'])
+                    if t_building:
+                        status['preview_video_building'] = True
+                    if note:
+                        status['preview_error'] = note
+                    can_build_t = len(done | kept) >= 1 or (mode == 'partial' and bool(manifest.get('source')))
+                    video_export = {
+                        'mode': mode if can_build_t else 'none', 'can_build': can_build_t,
+                        'boxes': len(done | kept), 'total': count, 'ready': record is not None,
+                        'quality': 'draft' if record is not None else None,
+                        'master_ready': False, 'needs_master': False,
+                        'building': t_building, 'building_quality': 'draft' if t_building else None,
+                        'error': note if not t_building else '',
+                    }
+        if include_cached_videos and video_export is not None:
+            status["video_export"] = video_export
         if parsed.layers:
             found_layers = layers.states(folder, parsed, manifest, done | kept, known, known.get("context_frames"),
                                          next_index)
@@ -1188,12 +1346,16 @@ def status_test(parsed, folder, entries, known, context, *, stale_cache=None):
     return is_done, reasons
 
 
-def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known):
+def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known, *, materialize_video=True):
     """Check (read-only) whether a materializing status actually needs to write manifest.json or start a build."""
     if aligned and os.path.isdir(folder):
         return True
     count = len(parsed.boxes)
-    if parsed.layers or parsed.tracks is not None or any(stacks.has_clip_edits(parsed, i) for i in range(count)):
+    if parsed.layers or any(stacks.has_clip_edits(parsed, i) for i in range(count)):
+        return True
+    if not materialize_video:
+        return False
+    if parsed.tracks is not None:
         return True
     if not count:
         return False
@@ -1257,16 +1419,18 @@ def _finish_status_timed_text(status, parsed, context):
 
 
 def _request_status_prepared(body_name, parsed, folder, known, context, *, materialize=True, managed_owner=None,
-                             cancelled=None, preloaded=None):
+                             cancelled=None, preloaded=None, materialize_video=None, include_cached_videos=True,
+                             background_video=True):
     """Build status from already-parsed Timeline. Uses shared read lock unless manifest/video writes are needed."""
     _check_cancelled(cancelled)
-    if materialize:
+    do_video = materialize if materialize_video is None else materialize_video
+    if do_video:
         from .timeline_api.service import authorize_sequence
         authorize_sequence(body_name, managed_owner, "full_video")
     name = os.path.basename(folder)
     bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
                                     known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0))
-    if not materialize:
+    if not materialize and not do_video:
         with continuity.sequence_read_lock(folder):
             _check_cancelled(cancelled)
             use_preloaded = False
@@ -1281,7 +1445,8 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
                 is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
             status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
                              managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
-                             cancelled=cancelled, _lock_held=True)
+                             cancelled=cancelled, _lock_held=True, materialize_video=False,
+                             include_cached_videos=include_cached_videos, background_video=background_video)
         return _finish_status_timed_text(status, parsed, context)
 
     # Optimistic shared read-lock path for materializing status when nothing needs writing/building.
@@ -1298,11 +1463,13 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
             entries = {entry["index"]: entry for entry in manifest["segments"]}
             stale_cache = {}
             is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
-        need_write = _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known)
+        need_write = _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known,
+                                              materialize_video=do_video)
         if not need_write:
-            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=True,
+            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=materialize,
                              managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
-                             cancelled=cancelled, _lock_held=True)
+                             cancelled=cancelled, _lock_held=True, materialize_video=do_video,
+                             include_cached_videos=include_cached_videos, background_video=background_video)
             return _finish_status_timed_text(status, parsed, context)
 
     # Exclusive per-sequence write lock only when manifest persistence or video/stack materialization is required.
@@ -1314,22 +1481,137 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
         entries = {entry["index"]: entry for entry in manifest["segments"]}
         stale_cache = {}
         is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
-        status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=True,
+        status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=materialize,
                          managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
-                         cancelled=cancelled, _lock_held=True)
+                         cancelled=cancelled, _lock_held=True, materialize_video=do_video,
+                         include_cached_videos=include_cached_videos, background_video=background_video)
     return _finish_status_timed_text(status, parsed, context)
 
 
-def request_status(body, *, materialize=True, managed_owner=None, cancelled=None):
+def request_status(body, *, materialize=False, materialize_video=None, include_cached_videos=True,
+                   managed_owner=None, cancelled=None, background_video=True):
     """Status for the editor from {"name", "timeline", "settings"}. Settings it could not read are None
     and not compared; the references are never compared."""
     if not isinstance(body, dict):
-        return {"ok": False, "error": "H3 Timeline: the status request must be a JSON object"}
+        return {"ok": False, "error": "H3 Timeline: the status request is not JSON object"}
     try:
         _check_cancelled(cancelled)
         parsed, folder, known, context = read_request(body)
         return _request_status_prepared(body.get("name"), parsed, folder, known, context,
-                                        materialize=materialize, managed_owner=managed_owner, cancelled=cancelled)
+                                        materialize=materialize, managed_owner=managed_owner, cancelled=cancelled,
+                                        materialize_video=materialize_video, include_cached_videos=include_cached_videos,
+                                        background_video=background_video)
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
+def request_video_build(body, *, managed_owner=None, cancelled=None):
+    """Explicitly trigger an on-demand background build of the draft preview, video so far, partial video, or master."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "H3 Timeline: the video build request must be a JSON object"}
+    quality = body.get("quality", "draft")
+    if quality not in ("draft", "master"):
+        return {"ok": False, "error": "H3 Timeline: quality must be 'draft' or 'master'"}
+    try:
+        _check_cancelled(cancelled)
+        parsed, folder, known, context = read_request(body)
+        from .timeline_api.service import authorize_sequence
+        authorize_sequence(body.get("name"), managed_owner, "full_video")
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+    name = os.path.basename(folder)
+    bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
+                                    known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0))
+    try:
+        with continuity.sequence_lock(folder):
+            _check_cancelled(cancelled)
+            manifest = store.load_manifest(folder)
+            if store.align(manifest, [box.id for box in parsed.boxes]) and os.path.isdir(folder):
+                store.write_manifest(folder, manifest)
+            entries = {entry["index"]: entry for entry in manifest["segments"]}
+            stale_cache = {}
+            is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
+            count = len(parsed.boxes)
+            placed = store.placed(manifest, count)
+            done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
+            kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
+            for i in range(count):
+                if i in done or i in kept:
+                    continue
+                if stacks._box_source_take(parsed, i) is not None or stacks._box_freeze(parsed, i) is not None:
+                    resolved = stacks._resolve_base_entry(folder, parsed, manifest, i)
+                    if (resolved is not None and resolved[1].get("video")
+                            and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
+                        done.add(i)
+            next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept), None)
+            keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest)
+            spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+            current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
+            _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known, current_takes=current_takes)
+            view, restack, waiting = manifest, None, []
+            has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
+            if parsed.layers or has_edits:
+                restack = stacks.restacker(parsed, count, partial=True)
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True, make=True)
+            complete = bool(count) and len(done | kept) == count and next_index is None
+            track_mode = parsed.tracks is not None
+            soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
+            if unchecked:
+                return {"ok": False, "error": unchecked}
+            if quality == "master":
+                if not complete:
+                    return {"ok": False, "error": "Render every clip before exporting the master full video."}
+                if waiting:
+                    return {"ok": False, "error": " ".join(waiting)}
+
+            sync_error = ""
+            if track_mode:
+                mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
+                build_q = quality if mode == 'full' else 'draft'
+                if mode == 'full' and build_q == 'draft':
+                    m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=False, quality='master')
+                    if m_rec is None:
+                        rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=True, quality='draft')
+                        if rec is None and not bld and note:
+                            sync_error = note
+                else:
+                    rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=True, quality=build_q)
+                    if rec is None and not bld and note:
+                        sync_error = note
+            elif complete and not waiting:
+                joined = {**view, "segments": store.placed(view, count)}
+                sources = audio_tracks.soundtrack_sources(soundtrack)
+                saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                                        key="full_video", blend_seams=True)
+                if saved_master is None:
+                    kind = "full" if quality == "master" else "draft"
+                    saved_target = (None if kind == "full" else
+                                    store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                                             key="draft_video", blend_seams=False))
+                    if saved_target is None:
+                        note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
+                                                             managed_owner=managed_owner, replaced=replaced, background=True,
+                                                             kind=kind, restack=restack)
+                        if not continuity.full_video_state(folder, kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
+                            sync_error = note
+            elif parsed.video_slices and manifest.get("source"):
+                rec, bld, note = partial_video.start_build(folder, name, parsed, view, done | kept, soundtrack, FULL_VIDEO_CRF,
+                                                           blend_seams=False, preset="veryfast", restack=restack)
+                if rec is None and not bld and note:
+                    sync_error = note
+            else:
+                sf_rec, sf_bld, sf_note = video_so_far(name, folder, parsed, view, done | kept, spliced, replaced, soundtrack,
+                                                       managed_owner, restack, make=True)
+                if sf_rec is None and not sf_bld and sf_note:
+                    sync_error = sf_note
+
+            if sync_error:
+                return {"ok": False, "error": sync_error}
+            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
+                             managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
+                             cancelled=cancelled, _lock_held=True, materialize_video=False,
+                             include_cached_videos=True)
+        return _finish_status_timed_text(status, parsed, context)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
 
@@ -1663,9 +1945,6 @@ class H3C_Timeline(io.ComfyNode):
                     or (record.get("mode") != "ref2va" and box.slots.mode != "ref2va"))
 
         # Render renders the boxes without a saved take; an outdated box is rendered again only when selected.
-        next_index = (parsed.render_box - 1 if parsed.render_box is not None
-                      else rules.next_box(len(parsed.boxes), by_index,
-                                          lambda index, entry: store.has_segment_latents(folder, entry), order=rules.render_order(parsed)))
         known = bridges.settings(width, height, context, carry_audio, audio_context_frames=audio_context_frames)
         taken = {i for i in range(len(parsed.boxes)) if i + 1 in by_index and store.has_segment_latents(folder, by_index[i + 1])}
         for i in range(len(parsed.boxes)):
@@ -1674,6 +1953,8 @@ class H3C_Timeline(io.ComfyNode):
                 res = stacks._resolve_base_entry(folder, parsed, manifest, i)
                 if res is not None and res[1].get("video") and os.path.isfile(os.path.join(res[0], res[1]["video"]["file"])):
                     taken.add(i)
+        next_index = (parsed.render_box - 1 if parsed.render_box is not None
+                      else next((i for i in rules.render_order(parsed) if i not in taken), None))
         if render_patch is not None:
             if not isinstance(render_patch, str) or not render_patch.strip():
                 raise ValueError("H3 Timeline: render_patch must be a nonempty patch id")
@@ -2971,7 +3252,8 @@ class H3C_Timeline(io.ComfyNode):
             joined = {**manifest, "segments": store.placed(manifest, count)}
             info += f" ({store.sequence_seconds(joined, spliced):.1f} s). Nothing to generate."
             blocked = ExecutionBlocker(None)
-            status = _status(name, folder, parsed, manifest, is_done, materialize=True, known=known, managed_owner=sequence_owner(cls))
+            status = _status(name, folder, parsed, manifest, is_done, materialize=False, known=known,
+                             managed_owner=sequence_owner(cls), _lock_held=True)
             return io.NodeOutput(blocked, blocked, blocked, blocked, blocked, blocked, info, ui={"h3c_timeline": [status]})
 
 

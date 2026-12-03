@@ -163,7 +163,11 @@ class TimelineAPI:
         project = self.records.get_project(project_id)
         result = self._project_dto(project)
         if self.planner:
-            result["status"] = self.planner.native_status(_native_body(project))
+            st = dict(self.planner.native_status(_native_body(project)))
+            st["full_video"] = None
+            for key in ("preview_video", "partial_video", "video_export", "full_video_clock"):
+                st.pop(key, None)
+            result["status"] = st
             completed = self.records.latest_completed_job(project_id)
             if completed and completed["revision"] == project["revision"]:
                 full = next((artifact for artifact in completed["artifacts"] if artifact["kind"] == "full_video"),None)

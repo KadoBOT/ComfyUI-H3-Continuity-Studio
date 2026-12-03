@@ -1505,3 +1505,84 @@ test('UI polish regressions: render button CSS specificity & disabled contrast, 
     'Write what should change above (or ask AI Assist) to enable rendering',
   );
 });
+
+test('PatchInspector parses manually pasted 64-bit integer seeds > 2^53 - 1 via model.parseState without dropping them', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      prompt: 'Mara walks through the kitchen.',
+      seed: 101,
+      cut: true,
+      first: '',
+      last: '',
+      patches: [{
+        id: 'p1',
+        kind: 'ai_chunk',
+        in_frame: 20,
+        out_frame: 60,
+        snapped_start: 5,
+        snapped_end: 68,
+        exit_mode: 'keep_ending',
+        audio_mode: 'keep_original',
+        ref_mode: 'video_ref',
+        fade_in: 0,
+        fade_out: 4,
+        bypass: false,
+        seed: 777,
+        seed_mode: 'fixed',
+        prompt: 'In @chunk, warm light.',
+        ai_history: [],
+      }],
+    }],
+  };
+
+  const { studio, editor } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{ id: 'b1', status: 'done', video: { file: { filename: 'seg_0001.mp4' }, frames: 124, fps: 24 } }],
+    },
+  });
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p1' });
+  await tick();
+
+  const pi = studio.patchInspector;
+  assert.equal(pi.seedInput.type, 'text');
+  assert.equal(pi.seedInput.inputMode, 'numeric');
+
+  let lastValidity = '';
+  pi.seedInput.setCustomValidity = (msg) => { lastValidity = msg; };
+
+  // Pasting max uint64 seed (18446744073709551615 > Number.MAX_SAFE_INTEGER) persists exact BigInt
+  pi.seedInput.value = '18446744073709551615';
+  pi.seedInput.fire('change');
+  assert.equal(lastValidity, '');
+  assert.equal(editor.state.boxes[0].patches[0].seed, 18446744073709551615n);
+  assert.match(editor.host.text, /"seed":18446744073709551615\b/);
+
+  // Pasting 2^53 + 1 persists exact BigInt without float rounding
+  pi.seedInput.value = '9007199254740993';
+  pi.seedInput.fire('change');
+  assert.equal(lastValidity, '');
+  assert.equal(editor.state.boxes[0].patches[0].seed, 9007199254740993n);
+  assert.match(editor.host.text, /"seed":9007199254740993\b/);
+
+  // Invalid values (negative, overflow, garbage) set custom validity and preserve previous valid seed
+  for (const bad of ['-1', '18446744073709551616', 'not-a-seed']) {
+    lastValidity = '';
+    pi.seedInput.value = bad;
+    pi.seedInput.fire('change');
+    assert.match(lastValidity, /64-bit/i, `invalid seed '${bad}' should report custom validity`);
+    assert.equal(editor.state.boxes[0].patches[0].seed, 9007199254740993n);
+  }
+
+  // Empty string clears validity and delegates {seed: null} (model.updatePatch auto-rolls a fresh AI seed)
+  pi.seedInput.value = '';
+  pi.seedInput.fire('change');
+  assert.equal(lastValidity, '');
+  assert.notEqual(editor.state.boxes[0].patches[0].seed, 9007199254740993n);
+  assert.equal(typeof editor.state.boxes[0].patches[0].seed, 'number');
+});

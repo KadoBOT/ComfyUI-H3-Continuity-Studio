@@ -188,6 +188,16 @@ def _ensure_schema(target: str, real_path: str) -> None:
         _SCHEMA_READY.add(real_path)
 
 
+def _uses_folder_paths_root(target: str) -> bool:
+    try:
+        fp_root = folder_paths.get_system_user_directory("h3c_projects")
+    except Exception:
+        return False
+    target_dir = os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(target))))
+    fp_dir = os.path.normcase(os.path.realpath(os.path.abspath(fp_root)))
+    return target_dir == fp_dir
+
+
 def _ensure_initialized(target: str, real_path: str) -> None:
     _ensure_schema(target, real_path)
     if real_path in _MIGRATED_PATHS and os.path.isfile(real_path):
@@ -196,6 +206,9 @@ def _ensure_initialized(target: str, real_path: str) -> None:
         _ensure_schema(target, real_path)
         if real_path in _MIGRATED_PATHS and os.path.isfile(real_path):
             return
+        if _uses_folder_paths_root(target):
+            migrate_h3c_state_if_needed(target)
+            migrate_h3c_agent_if_needed(target)
         from . import project_store
 
         project_store.migrate_h3c_projects_if_needed(target)

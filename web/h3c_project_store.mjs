@@ -2,6 +2,7 @@
 // Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
 // cross-project generation guards, and non-blocking revision mismatch checks.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {canonicalJson} from './h3c_project_switch.mjs?v=5d05bc1d5ff5';
 
 export class ProjectStoreClient {
   constructor({
@@ -312,7 +313,7 @@ export class ProjectStoreClient {
     const revBehind = typeof canvasRevision === 'number' && canvasRevision < serverRevision;
     const timelineDiffers = canvasRevision == null
       && serverTimeline != null
-      && stringifyJSON(normalizedCanvas) !== stringifyJSON(serverTimeline);
+      && canonicalJson(normalizedCanvas) !== canonicalJson(serverTimeline);
 
     if (revBehind || timelineDiffers) {
       return {

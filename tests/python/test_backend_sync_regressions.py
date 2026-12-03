@@ -363,27 +363,27 @@ class BackendSyncRegressionsTest(unittest.TestCase):
             ],
         }
         substituted_view = {**manifest, "segments": [{**manifest["segments"][0], "stack": True}]}
-        seen_ensure = {}
+        seen_prepare = {}
         seen_so_far = {}
 
-        def fake_ensure(f, n, p, m, done_set, soundtrack, crf):
-            seen_ensure["manifest"] = m
-            seen_ensure["done"] = set(done_set)
-            return None, False, "Partial video skipped: video1 has 20 frames, but the Timeline needs 214."
+        def fake_prepare(f, p, m, done_set, soundtrack, *, blend_seams=True):
+            seen_prepare["manifest"] = m
+            seen_prepare["done"] = set(done_set)
+            return None, None, 0, None, "Partial video skipped: video1 has 20 frames, but the Timeline needs 214."
 
-        def fake_so_far(n, f, p, v, done_set, spliced, replaced, soundtrack, managed_owner, restack):
+        def fake_so_far(n, f, p, v, done_set, spliced, replaced, soundtrack, managed_owner, restack, *, make=True):
             seen_so_far["called"] = True
             return {"record": {"file": "so_far.mp4", "sources": "abc"}, "boxes": 1, "clock": [[0, 107, 0, 1]]}, False, ""
 
         with mock.patch.object(store, "has_segment_latents", return_value=True), \
              mock.patch.object(stacks, "substitute", return_value=(substituted_view, [])), \
-             mock.patch.object(partial_video, "ensure", side_effect=fake_ensure), \
+             mock.patch.object(partial_video, "_prepare", side_effect=fake_prepare), \
              mock.patch.object(timeline_node, "video_so_far", side_effect=fake_so_far):
             # is_done returns False so clip 0 is in `kept`, not `done`
             status = timeline_node._status(seq, folder, parsed, manifest, lambda i, e: False, materialize=True)
 
-        self.assertEqual(seen_ensure["done"], {0}, "partial_video.ensure must receive done | kept")
-        self.assertIs(seen_ensure["manifest"], substituted_view, "partial_video.ensure must receive stack-substituted view")
+        self.assertEqual(seen_prepare["done"], {0}, "partial_video._prepare must receive done | kept")
+        self.assertIs(seen_prepare["manifest"], substituted_view, "partial_video._prepare must receive stack-substituted view")
         self.assertTrue(seen_so_far.get("called"), "video_so_far fallback must run even when partial_video returns a note")
         self.assertIn("preview_video", status)
 

@@ -521,10 +521,12 @@ sets only the target Timeline JSON's one-based `render_box`, and serializes:
 4. Error/interrupted history wins over partial outputs, even with
    `completed:false`. Successful history requires `status_str:"success"`,
    `completed:true`, the matching submitted graph, and no error event.
-5. Read fresh Timeline status after success. Discover each `video.file` and
-   `full_video` descriptor there, then retrieve URL-encoded `/view` bytes and
-   SHA-256 them. SaveSegment's human output text and pre-save Timeline history
-   status are not output-discovery contracts.
+5. Read fresh Timeline status after success. Discover each box's `video.file`
+   there. After the final clip completes, trigger `POST /h3c/timeline/video/build`
+   with `{"name", "timeline", "settings", "quality": "master"}` and poll
+   `POST /h3c/timeline/status` until `full_video` is ready (`video_export.master_ready: true`),
+   then retrieve URL-encoded `/view` bytes and SHA-256 them. SaveSegment's human
+   output text and pre-save Timeline history status are not output-discovery contracts.
 
 Repeat the **same command** after a timeout or client disconnect. The receipt
 binds production, exact normalized host/port/base path, sequence, Timeline ID,
