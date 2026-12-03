@@ -9,7 +9,7 @@ from pathlib import Path
 
 import folder_paths
 
-from .. import nodes, saved_state, story_library, store, takes, timeline
+from .. import nodes, saved_state, story_library, store, studio_db, takes, timeline
 from ..timeline_api.contracts import APIError
 
 SETTINGS = ('width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames')
@@ -33,23 +33,11 @@ def _path(graph):
 
 
 def _stored(graph):
-    try:
-        return json.loads(_path(graph).read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        return {}
+    return studio_db.agent_read(graph)
 
 
 def _write(graph, value):
-    path = _path(graph)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=path.parent, suffix='.tmp')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            stream.write(_json(value)); stream.flush(); os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    studio_db.agent_write(graph, value)
 
 
 def _widgets(ui):
@@ -433,11 +421,10 @@ def list_projects(cursor=None, limit=50):
     if offset < 0:
         raise APIError('invalid_request', 'Invalid native project cursor.')
     targets, details = {}, {}
-    root = _path('catalog').parent
-    for path in root.glob('*.json'):
-        record = json.loads(path.read_text(encoding='utf-8'))
-        target = record['target']
-        targets[(target['graph'], target['timeline_node'])] = target
+    for record in studio_db.agent_list():
+        target = record.get('target')
+        if isinstance(target, dict) and target.get('graph') and target.get('timeline_node'):
+            targets[(target['graph'], target['timeline_node'])] = target
     for row in story_library.listing():
         library = story_library.load(row['id'])
         details[library['graph']] = {'library_id': row['id'], 'title': row.get('title') or '', 'sequence': row.get('sequence') or '',

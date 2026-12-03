@@ -203,6 +203,7 @@ def save(graph, story, workflow, sequence, name):
         value = saved_state.read('library', identity, 'library')['value']
         value.update(checkpoint_name=name, source_graph=graph)
         saved_state.write('library', identity, 'library', value)
+        story_library.sync_index(result['id'], value)
     return result
 
 
