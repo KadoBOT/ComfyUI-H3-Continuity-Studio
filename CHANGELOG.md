@@ -29,6 +29,13 @@ All notable changes to H3 Continuity Studio are recorded here. Versions follow [
 - **Unified PyAV clip compositor (`h3_continuity/stacks.py`) and lazy `H3C_SaveSegment` (#113).** Single-pass PyAV video/audio composition with packet stream-copy fast paths, lazy VAE decode skipping on audio-only/flatten runs, unified `timeline.base_start` across dialogue and audio lanes, and reversible soft `seam_warnings` when trimming or editing a continuing clip's tail.
 - **Pure-PyAV, zero-bundler architecture preserved.** Zero FFmpeg CLI subprocesses; `h3_continuity/layers.py`, `h3_continuity/timeline_api/`, and `h3_continuity/replacement.py` (`UNAVAILABLE = True`) remain untouched.
 
+## [1.7.1] - 2026-12-03
+
+### Fixed
+
+- **64-bit `BigInt` serialization crash in still generation and continuity receipts.** Switched raw `JSON.stringify` calls across `h3c_image_jobs.mjs`, `h3c_timeline.js`, `h3c_takes.mjs`, and `h3c_reference_replacements.mjs` to `stringifyJSON` so 64-bit seeds and nanosecond file stamps (`> 2^53`) serialize cleanly during still recovery, status polling, regeneration checks, and reference description updates without throwing `TypeError: Do not know how to serialize a BigInt`.
+- **Stripped execution-only continuity payloads from still provenance.** `image_recipe.prepare` now strips `body` and `pin` from `provenance['references']` (keeping them only in `H3C_StillImageSource` inputs), preventing still receipts from embedding recursive timelines or nanosecond `st_mtime_ns` stamps.
+
 ## [1.7.0] - 2026-12-02
 
 ### Added

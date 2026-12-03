@@ -352,6 +352,15 @@ class MiniMaxImageTest(unittest.TestCase):
             self.assertEqual(result['provenance']['continuity']['refs'][0]['label'], '<Picture 1>')
             self.assertIn('<Picture 1>', result['provenance']['effective_prompt'])
             self.assertIn('new camera angle', result['provenance']['effective_prompt'].lower())
+            # Execution-only pin (with st_mtime_ns timestamps) and body (with full timeline) stay in H3C_StillImageSource
+            # and are stripped from provenance['references'] so receipts never embed recursive timelines or >2^53 stamps.
+            source_payload = json.loads(result['prompt']['h3c_still_source_0']['inputs']['source'])
+            self.assertIn('pin', source_payload)
+            self.assertIn('body', source_payload)
+            for prov_ref in result['provenance']['references']:
+                self.assertNotIn('pin', prov_ref)
+                self.assertNotIn('body', prov_ref)
+                self.assertNotIn('continuity_source', prov_ref)
 
             # On a same-scene cut with rendered video, rendered video supersedes redundant pre-viz location sheets
             # and stays at <Picture 1> (never panel-cropped), while preserving character/identity sheets after it.

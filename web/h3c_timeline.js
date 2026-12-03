@@ -279,7 +279,7 @@ export class TimelineHost {
         return found;
       }
       const response = await api.fetchApi(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({...this.requestBody(), ...body})});
+        body: stringifyJSON({...this.requestBody(), ...body})});
       if (response.status === 404) throw new Error('Restart ComfyUI, then refresh this page.');
       return response.json();
     });
@@ -341,7 +341,7 @@ export class TimelineHost {
       hasTextGenerator: () => this.hasTextGenerator(),
       storyBusy: () => Boolean(this.storyJob || this.checkJob),
       bible: async (body) => (await api.fetchApi(BIBLE_URL, {method: 'POST',
-        headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).json(),
+        headers: {'Content-Type': 'application/json'}, body: stringifyJSON(body)})).json(),
       storyPlan: () => null,
       // ComfyUI's Undo history records the graph on clicks and keys, and a Cast edit lands after its click. Unless the
       // edit is recorded when it lands, an Undo right after it also undoes the change before, and Redo loses the edit.
@@ -1903,7 +1903,7 @@ export class TimelineHost {
 
   async readBoundary(boxId) {
     for (let attempt=0;attempt<3;attempt++) {
-      const body=this.requestBody(), snapshot=JSON.stringify(body), revision=this.project?.project?.revision;
+      const body=this.requestBody(), snapshot=stringifyJSON(body), revision=this.project?.project?.revision;
       const state=parseJSON(body.timeline), index=state.boxes?.findIndex(box=>box.id===boxId);
       if (index==null || index<0) throw new Error('The target clip was removed.');
       const ids=[state.boxes[index-1]?.id,boxId].filter(Boolean);
@@ -1914,12 +1914,12 @@ export class TimelineHost {
         status=current.status;
       } else {
         const response=await api.fetchApi(STATUS_URL,{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({...body,follow:false})});
+          body:stringifyJSON({...body,follow:false})});
         status=await response.json();
       }
       if (!status?.ok) throw new Error(status?.error ?? 'Could not read saved boundary takes.');
       const found=await Promise.all(ids.map(async id=>[id,await this.takesClient.send('list',{box:id})]));
-      if (snapshot!==JSON.stringify(this.requestBody()) || revision!==this.project?.project?.revision) continue;
+      if (snapshot!==stringifyJSON(this.requestBody()) || revision!==this.project?.project?.revision) continue;
       const failed=found.find(([,list])=>!list.ok);
       if (failed) throw new Error(failed[1].error ?? 'Could not read archived boundary takes.');
       return boundarySnapshot(state,boxId,status,Object.fromEntries(found.map(([id,list])=>[id,list.box])));
@@ -1975,7 +1975,7 @@ export class TimelineHost {
       }
     }
     const response=await api.fetchApi('/h3c/images/description',{method:'POST',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      headers:{'Content-Type':'application/json'},body:stringifyJSON(body)});
     if(response.status===404)throw new Error('Restart ComfyUI, then refresh this page to enable image descriptions.');
     const result=await response.json();
     if(!response.ok||!result.ok)throw new Error(result.error??'Could not update the image description.');
@@ -2055,7 +2055,7 @@ export class TimelineHost {
         body.timeline_node=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
       }
     }
-    return confirmRegeneration({body,box:id,count,rebuild,snapshot:()=>JSON.stringify([this.requestBody(),this.project?.project?.revision]),
+    return confirmRegeneration({body,box:id,count,rebuild,snapshot:()=>stringifyJSON([this.requestBody(),this.project?.project?.revision]),
       request:(url,body)=>this.stillRequest(url,body),
       confirm:options=>app.extensionManager?.dialog?.confirm?.(options)??window.confirm(`${options.title}\n\n${options.message}`)});
   }
@@ -2211,7 +2211,7 @@ export class TimelineHost {
     // The Timeline text is compared as it is; serializing it again copies the whole Timeline.
     const unchanged = () => {
       const now = this.requestBody();
-      return now.timeline === body.timeline && JSON.stringify([now.name, now.settings]) === JSON.stringify([body.name, body.settings]);
+      return now.timeline === body.timeline && stringifyJSON([now.name, now.settings]) === stringifyJSON([body.name, body.settings]);
     };
     // A status for a Timeline that changed while it was asked for leaves the drawn one, now stale, and schedules a fresh fetch.
     const show = (status) => {
