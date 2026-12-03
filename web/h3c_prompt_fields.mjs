@@ -15,13 +15,13 @@ const entryOf=(source,part,kind,value,shot=null)=>({kind,shot,range:range(source
 const descriptor=(key,prefix,rank,advanced=true,suggestions=[],repeatable=false)=>({key,prefix,rank,advanced,suggestions,repeatable});
 export const SHOT_FIELDS=[
   descriptor('style','Style',0,false,['Live-action','Modern digital','2D animation','3D CG','Claymation','Watercolor','Vintage film (stylized FX)']),
-  descriptor('composition','Composition',10,false,['Wide shot','Medium shot','Close-up','Extreme close-up']),
-  descriptor('initial_state','Initial state',20),descriptor('trigger','Trigger',30),descriptor('action','Action',40,false,[],true),
+  descriptor('composition','Composition',10,true,['Wide shot','Medium shot','Close-up','Extreme close-up']),
+  descriptor('initial_state','Initial state',20),descriptor('trigger','Trigger',30),descriptor('action','Action',40,true,[],true),
   descriptor('contact','Contact',50),descriptor('reaction','Reaction',60),descriptor('shot_size','Shot size',70,true,['Wide','Medium','Close-up','Extreme close-up']),
   descriptor('camera_position','Camera position',80),
-  descriptor('camera_movement','Camera movement',90,false,['Zoom In','Zoom Out','Push In','Pull Out','Pan Left','Pan Right','Truck Left','Truck Right','Tilt Up','Tilt Down','Pedestal Up','Pedestal Down','Arc Shot','Tracking Shot','Static Shot','Shake Slightly','Shake Strongly','POV','Roll Clockwise','Roll Counterclockwise','Orbit','Swoop','Whip-pan','Dive','Barrel roll','Handheld']),
-  descriptor('camera_direction','Camera direction',100),descriptor('camera_speed','Camera speed',110,false,['Slow','Normal','Fast']),
-  descriptor('camera_amplitude','Camera amplitude',120,false,['Small','Normal','Large']),descriptor('camera_subject','Camera subject',130),descriptor('focus','Focus',140),
+  descriptor('camera_movement','Camera movement',90,true,['Zoom In','Zoom Out','Push In','Pull Out','Pan Left','Pan Right','Truck Left','Truck Right','Tilt Up','Tilt Down','Pedestal Up','Pedestal Down','Arc Shot','Tracking Shot','Static Shot','Shake Slightly','Shake Strongly','POV','Roll Clockwise','Roll Counterclockwise','Orbit','Swoop','Whip-pan','Dive','Barrel roll','Handheld']),
+  descriptor('camera_direction','Camera direction',100),descriptor('camera_speed','Camera speed',110,true,['Slow','Normal','Fast']),
+  descriptor('camera_amplitude','Camera amplitude',120,true,['Small','Normal','Large']),descriptor('camera_subject','Camera subject',130),descriptor('focus','Focus',140),
   descriptor('effect_trigger','Effect N trigger',150),descriptor('effect','Effect N',160,true,['Sparks','Smoke','Dust','Debris','Water','Energy','Explosion','Lightning']),
   descriptor('effect_motion','Effect N motion',170),descriptor('effect_response','Effect N response',180),descriptor('physical_response','Physical response',180),
   descriptor('lighting','Lighting',190,true,['Natural daylight','Warm tungsten','Cool overcast','Side light','Backlight','Soft even key']),descriptor('light_direction','Light direction',200),

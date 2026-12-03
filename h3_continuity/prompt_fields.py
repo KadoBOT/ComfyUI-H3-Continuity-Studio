@@ -19,11 +19,11 @@ def _field(key, prefix, advanced=True, repeatable=False):
 
 
 SHOT_FIELDS = [
-    _field('style', 'Style', False), _field('composition', 'Composition', False), _field('initial_state', 'Initial state'),
-    _field('trigger', 'Trigger'), _field('action', 'Action', False, True), _field('contact', 'Contact'), _field('reaction', 'Reaction'),
-    _field('shot_size', 'Shot size'), _field('camera_position', 'Camera position'), _field('camera_movement', 'Camera movement', False),
-    _field('camera_direction', 'Camera direction'), _field('camera_speed', 'Camera speed', False),
-    _field('camera_amplitude', 'Camera amplitude', False), _field('camera_subject', 'Camera subject'), _field('focus', 'Focus'),
+    _field('style', 'Style', False), _field('composition', 'Composition'), _field('initial_state', 'Initial state'),
+    _field('trigger', 'Trigger'), _field('action', 'Action', True, True), _field('contact', 'Contact'), _field('reaction', 'Reaction'),
+    _field('shot_size', 'Shot size'), _field('camera_position', 'Camera position'), _field('camera_movement', 'Camera movement'),
+    _field('camera_direction', 'Camera direction'), _field('camera_speed', 'Camera speed'),
+    _field('camera_amplitude', 'Camera amplitude'), _field('camera_subject', 'Camera subject'), _field('focus', 'Focus'),
     _field('effect_trigger', 'Effect N trigger'), _field('effect', 'Effect N'), _field('effect_motion', 'Effect N motion'),
     _field('effect_response', 'Effect N response'), _field('physical_response', 'Physical response'), _field('lighting', 'Lighting'),
     _field('light_direction', 'Light direction'), _field('colour_contrast', 'Colour and contrast'), _field('reflections', 'Reflections'),

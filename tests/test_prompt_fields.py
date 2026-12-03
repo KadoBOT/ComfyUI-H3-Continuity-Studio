@@ -54,6 +54,6 @@ class PromptFieldsTest(unittest.TestCase):
         summary = prompt_fields.inspect(case['prompt'], case['tags'])['summary']
         # Unresolved <Picture 2>, the repeated Gaze pair, prose after Shot 2's dialogue and a malformed Dialogue 1;
         # alignment, scene style and soundscape are ordinary fields.
-        self.assertEqual(summary, {'shots': 3, 'cues': 6, 'advanced_cues': 2, 'dialogue': 3, 'unstructured_text': 5})
+        self.assertEqual(summary, {'shots': 3, 'cues': 6, 'advanced_cues': 5, 'dialogue': 3, 'unstructured_text': 5})
         unknown = prompt_fields.inspect('summary: One.\nsummary: Two.\ndetailed_description:\n[Shot 1] A room.')['summary']
         self.assertEqual(unknown['unstructured_text'], 2)
