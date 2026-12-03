@@ -278,6 +278,154 @@ def _template(value):
 
 PH3_IMAGE_CLASS = "H3C_PH3ImageStill"
 SELF_IMAGE_MODELS = {PH3_IMAGE_CLASS: 'P-H3-Image', 'H3C_MiniMaxH3ImageStill': 'MiniMax H3 Image'}
+_SWITCH_TYPES = {
+    "LazySwitchKJ", "ComfySwitchNode", "ComfySoftSwitchNode", "easy imageSwitch",
+    "BranchNode", "easy anythingIndexSwitch", "easy imageIndexSwitch",
+    "ImpactSwitch", "ImageMaskSwitch", "Any Switch (rgthree)",
+}
+_PRIMITIVE_CONTROL_TYPES = {
+    "PrimitiveBoolean", "PrimitiveInt", "PrimitiveFloat", "PrimitiveString",
+    "PrimitiveStringMultiline", "easy boolean", "easy int", "easy float", "easy string",
+}
+
+
+def _resolve_control(prompt, value, seen=frozenset()):
+    if not _link(value):
+        return True, value
+    node_id, slot = str(value[0]), value[1]
+    if node_id in seen:
+        return False, None
+    node = prompt.get(node_id)
+    if not isinstance(node, dict):
+        return False, None
+    next_seen = seen | {node_id}
+    ct, inputs = node.get("class_type"), node.get("inputs") or {}
+    if ct in _PRIMITIVE_CONTROL_TYPES and slot == 0:
+        return _resolve_control(prompt, inputs.get("value"), next_seen)
+    if ct == CUSTOM_COMBO:
+        if slot == 0:
+            return _resolve_control(prompt, inputs.get("choice"), next_seen)
+        if slot == 1:
+            ok, choice = _resolve_control(prompt, inputs.get("choice"), next_seen)
+            options = sorted(
+                (int(m.group(1)), k)
+                for k in inputs
+                if (m := re.fullmatch(r"option(\d+)", k))
+            )
+            if ok and isinstance(choice, str) and options:
+                for number, key in options:
+                    if inputs.get(key) == choice:
+                        return True, number - 1
+            ok_idx, idx = _resolve_control(prompt, inputs.get("index"), next_seen)
+            return (True, idx) if ok_idx and type(idx) is int and idx >= 0 else (False, None)
+        return False, None
+    if ct == "ComfyNotNode" and slot == 0:
+        ok, inner = _resolve_control(prompt, inputs.get("value"), next_seen)
+        return (True, not inner) if ok else (False, None)
+    if ct == "InvertBooleanNode" and slot == 0:
+        ok, inner = _resolve_control(prompt, inputs.get("boolean"), next_seen)
+        return (True, not inner) if ok else (False, None)
+    if ct in ("ComfyAndNode", "ComfyOrNode") and slot == 0:
+        entries = [val for key, val in inputs.items() if key.startswith("values.")]
+        if not entries:
+            return False, None
+        resolved = [_resolve_control(prompt, val, next_seen) for val in entries]
+        if not all(ok for ok, _ in resolved):
+            return False, None
+        values = [bool(val) for _, val in resolved]
+        return True, (all(values) if ct == "ComfyAndNode" else any(values))
+    if ct == "easy mathInt" and slot == 0:
+        ok_a, a = _resolve_control(prompt, inputs.get("a"), next_seen)
+        ok_b, b = _resolve_control(prompt, inputs.get("b"), next_seen)
+        ok_op, op = _resolve_control(prompt, inputs.get("operation"), next_seen)
+        if not (ok_a and ok_b and ok_op and type(a) is int and type(b) is int):
+            return False, None
+        ops = {
+            "add": lambda: a + b,
+            "subtract": lambda: a - b,
+            "multiply": lambda: a * b,
+            "divide": lambda: a // b if b != 0 else None,
+            "modulo": lambda: a % b if b != 0 else None,
+            "power": lambda: a ** b,
+        }
+        fn = ops.get(op)
+        result = fn() if fn else None
+        return (True, result) if type(result) is int else (False, None)
+    if ct in _SWITCH_TYPES and slot == 0:
+        ok, branch = _select_switch_input(prompt, node, next_seen)
+        return _resolve_control(prompt, branch, next_seen) if ok else (False, None)
+    return False, None
+
+
+def _select_switch_input(prompt, node, seen):
+    ct, inputs = node.get("class_type"), node.get("inputs") or {}
+    if ct in ("LazySwitchKJ", "ComfySwitchNode"):
+        ok, sel = _resolve_control(prompt, inputs.get("switch"), seen)
+        if not ok or type(sel) is not bool:
+            return False, None
+        return True, inputs.get("on_true" if sel else "on_false")
+    if ct == "ComfySoftSwitchNode":
+        if inputs.get("on_false") is None and inputs.get("on_true") is not None:
+            return True, inputs.get("on_true")
+        if inputs.get("on_true") is None and inputs.get("on_false") is not None:
+            return True, inputs.get("on_false")
+        ok, sel = _resolve_control(prompt, inputs.get("switch"), seen)
+        if not ok or type(sel) is not bool:
+            return False, None
+        return True, inputs.get("on_true" if sel else "on_false")
+    if ct == "easy imageSwitch":
+        ok, sel = _resolve_control(prompt, inputs.get("boolean"), seen)
+        if not ok or type(sel) is not bool:
+            return False, None
+        return True, inputs.get("image_a" if sel else "image_b")
+    if ct == "BranchNode":
+        ok, sel = _resolve_control(prompt, inputs.get("branch"), seen)
+        names = inputs.get("branch_names")
+        if not ok or not isinstance(sel, str) or not isinstance(names, list) or sel not in names:
+            return False, None
+        idx = names.index(sel)
+        return True, inputs.get(f"autogrow.branch{idx}", inputs.get(f"branch{idx}"))
+    if ct in ("easy anythingIndexSwitch", "easy imageIndexSwitch"):
+        ok, sel = _resolve_control(prompt, inputs.get("index"), seen)
+        if not ok or type(sel) is not int or sel < 0:
+            return False, None
+        prefix = "image" if ct == "easy imageIndexSwitch" else "value"
+        return True, inputs.get(f"{prefix}{sel}")
+    if ct in ("ImpactSwitch", "ImageMaskSwitch"):
+        ok, sel = _resolve_control(prompt, inputs.get("select"), seen)
+        if not ok or type(sel) is not int or sel < 1:
+            return False, None
+        prefix = "images" if ct == "ImageMaskSwitch" else "input"
+        return True, inputs.get(f"{prefix}{sel}")
+    if ct == "Any Switch (rgthree)":
+        keys = sorted(
+            (int(m.group(1)), k)
+            for k in inputs
+            if (m := re.fullmatch(r"any_(\d+)", k))
+        )
+        for _, key in keys:
+            val = inputs.get(key)
+            if _link(val) and isinstance(prompt.get(str(val[0])), dict):
+                return True, val
+        return True, None
+    return False, None
+
+
+def _resolve_switch_link(prompt, link):
+    switches = set()
+    while _link(link):
+        node_id = str(link[0])
+        node = prompt.get(node_id)
+        if not isinstance(node, dict) or node.get("class_type") not in _SWITCH_TYPES:
+            return link
+        if link[1] != 0 or node_id in switches:
+            return None
+        switches.add(node_id)
+        ok, next_link = _select_switch_input(prompt, node, frozenset(switches))
+        if not ok:
+            return None
+        link = next_link
+    return link
 
 
 def still_recipe_node(prompt, timeline_id):
@@ -286,34 +434,21 @@ def still_recipe_node(prompt, timeline_id):
     link = settings.get("still_recipe")
     if link is None and _link(settings.get("still_image")):
         # The user's own image workflow, connected by its IMAGE output.
-        return prompt.get(str(settings["still_image"][0])) or {}
+        resolved = _resolve_switch_link(prompt, settings["still_image"])
+        return (prompt.get(str(resolved[0])) or {}) if _link(resolved) else {}
+    if not _link(link):
+        return {}
+    link = _resolve_switch_link(prompt, link)
     if not _link(link):
         return {}
     node = prompt.get(str(link[0])) or {}
-    switches = set()
-    while node.get("class_type") == "LazySwitchKJ":
-        if link[1] != 0 or str(link[0]) in switches:
-            return {}
-        switches.add(str(link[0]))
-        inputs = node.get("inputs") or {}
-        selected, controls = inputs.get("switch"), set()
-        while _link(selected):
-            control = prompt.get(str(selected[0])) or {}
-            if selected[1] != 0 or control.get("class_type") != "PrimitiveBoolean" or str(selected[0]) in controls:
-                return {}
-            controls.add(str(selected[0]))
-            selected = (control.get("inputs") or {}).get("value")
-        if type(selected) is not bool:
-            return {}
-        link = inputs.get("on_true" if selected else "on_false")
-        node = (prompt.get(str(link[0])) or {}) if _link(link) else {}
-        if not _link(link) or link[1] != (1 if node.get("class_type") in SELF_IMAGE_MODELS else 0):
-            return {}
     if node.get("class_type") in SELF_IMAGE_MODELS:
         # The P-H3-Image node is its own pixel generator; its recipe output is slot 1.
         if link[1] != 1:
             return {}
     else:
+        if link[1] != 0:
+            return {}
         raw = (node.get("inputs") or {}).get("bindings")
         try:
             bindings = json.loads(raw) if isinstance(raw, str) else raw
@@ -330,11 +465,15 @@ NATIVE_IMAGE_MODELS = {'PH3ImageConditioning': 'P-H3-Image', 'MiniMaxH3ImageCond
 def still_model_for(prompt, timeline_id):
     node = still_recipe_node(prompt, timeline_id)
     model = SELF_IMAGE_MODELS.get(node.get('class_type'), '')
-    image = ((prompt.get(str(timeline_id)) or {}).get("inputs") or {}).get("still_image")
-    if model or not node or not _link(image):
+    settings = (prompt.get(str(timeline_id)) or {}).get("inputs") or {}
+    image = settings.get("still_image")
+    if model or not node or settings.get("still_recipe") is not None or not _link(image):
         return model
+    resolved = _resolve_switch_link(prompt, image)
+    if not _link(resolved):
+        return ''
     # A workflow of native nodes names its model by the conditioning node above its image output.
-    seen, pending = set(), [str(image[0])]
+    seen, pending = set(), [str(resolved[0])]
     while pending:
         key = pending.pop()
         if key in seen:
@@ -343,6 +482,11 @@ def still_model_for(prompt, timeline_id):
         current = prompt.get(key) or {}
         if current.get('class_type') in NATIVE_IMAGE_MODELS:
             return NATIVE_IMAGE_MODELS[current['class_type']]
+        if current.get('class_type') in _SWITCH_TYPES:
+            ok, branch = _select_switch_input(prompt, current, frozenset(seen))
+            if ok and _link(branch):
+                pending.append(str(branch[0]))
+            continue
         pending.extend(str(value[0]) for value in (current.get("inputs") or {}).values() if _link(value))
     return ''
 
