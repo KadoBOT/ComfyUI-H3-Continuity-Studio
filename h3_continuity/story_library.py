@@ -6,12 +6,124 @@ import os
 import re
 import shutil
 import time
+import unicodedata
 from pathlib import Path
 
 import folder_paths
 from PIL import Image
 
-from . import nodes, saved_state, stills, store
+from . import nodes, saved_state, stills, store, studio_db, timing
+
+
+_REVISION_TAG = re.compile(r'(?:\s*[·•]\s*r\d+)+$', re.IGNORECASE)
+
+
+def group_key(title):
+    text = ' '.join(unicodedata.normalize('NFKC', str(title or 'Untitled story')).split())
+    stripped = _REVISION_TAG.sub('', text).strip() or text
+    return stripped.lower()
+
+
+def _extract_details(value):
+    fields = _fields(value['workflow'])
+    state = fields.get((value['story'], 'state'), {})
+    if not isinstance(state, dict):
+        state = {}
+    view = value.get('job', {}).get('view', {}) if isinstance(value.get('job'), dict) else {}
+    result = view.get('result') or {}
+    if not isinstance(result, dict):
+        result = {}
+    line = fields.get((state.get('timeline'), 'timeline'), {})
+    if not isinstance(line, dict):
+        line = {}
+    boxes = line.get('boxes') or result.get('boxes') or result.get('outline') or []
+    if not isinstance(boxes, list):
+        boxes = []
+    title = state.get('title') or result.get('title') or 'Untitled story'
+    total_frames = sum(
+        int(b.get('frames') or 0) for b in boxes if isinstance(b, dict) and isinstance(b.get('frames'), (int, float))
+    )
+    duration_s = round(total_frames / timing.FPS, 2) if total_frames > 0 else 0.0
+    body_parts = []
+    idea = fields.get((value['story'], 'idea'))
+    if isinstance(idea, str) and idea.strip():
+        body_parts.append(idea.strip())
+    for key in ('premise', 'summary', 'style', 'cast'):
+        item = state.get(key)
+        if isinstance(item, str) and item.strip():
+            body_parts.append(item.strip())
+        elif isinstance(item, list):
+            for entry in item:
+                if isinstance(entry, str) and entry.strip():
+                    body_parts.append(entry.strip())
+                elif isinstance(entry, dict):
+                    for field in ('name', 'role', 'description'):
+                        val = entry.get(field)
+                        if isinstance(val, str) and val.strip():
+                            body_parts.append(val.strip())
+    for box in boxes:
+        if isinstance(box, dict):
+            prompt = box.get('prompt') or box.get('summary') or box.get('beat')
+            if isinstance(prompt, str) and prompt.strip():
+                body_parts.append(prompt.strip())
+    checkpoint_name = value.get('checkpoint_name') or ''
+    if checkpoint_name:
+        body_parts.append(checkpoint_name)
+    content_hash = studio_db.compute_content_hash(title, value.get('sequence', ''), boxes)
+    return {
+        'title': title,
+        'boxes': boxes,
+        'box_count': len(boxes),
+        'duration_s': duration_s,
+        'view': view,
+        'checkpoint_name': checkpoint_name,
+        'content_hash': content_hash,
+        'fts_body': '\n'.join(body_parts),
+    }
+
+
+def sync_index(identity, value=None, *, names=None):
+    """Keep library_meta and projects_fts synchronized for one saved story."""
+    if value is None:
+        value = load(identity, deleting=True)
+    details = _extract_details(value)
+    existing = studio_db.meta_get(identity)
+    origin = 'checkpoint' if details['checkpoint_name'] else (existing['origin'] if existing else 'studio')
+    updated = float(value.get('updated') or time.time())
+    created = existing['created'] if existing else updated
+    meta = studio_db.meta_upsert(
+        identity,
+        origin=origin,
+        content_hash=details['content_hash'],
+        created=created,
+        updated=updated,
+    )
+    if names is None:
+        from . import story_names
+        names = story_names.read()
+    alias = names.get(group_key(details['title']), '') if isinstance(names, dict) else ''
+    title_parts = []
+    for part in (meta.get('custom_title', ''), alias, details['title'], details['checkpoint_name']):
+        if part and part not in title_parts:
+            title_parts.append(part)
+    studio_db.fts_upsert(
+        identity,
+        title=' '.join(title_parts),
+        sequence=value.get('sequence', ''),
+        folder=meta.get('folder', ''),
+        body=details['fts_body'],
+    )
+    return meta
+
+
+def sync_all_fts(names=None):
+    """Refresh FTS entries for all saved stories (e.g. after story_names or folder updates)."""
+    for row in studio_db.kv_list_kind('library'):
+        try:
+            value = load(row['key_hash'], deleting=True)
+            sync_index(row['key_hash'], value, names=names)
+        except (ValueError, OSError, KeyError, TypeError):
+            continue
 
 
 class WorkflowWiringConflict(ValueError):
@@ -134,10 +246,12 @@ def save(graph, story, workflow, sequence, revision=None, library_revision=None,
             if node.get('type') == 'H3C_Story' and str(node['id']) == value['story']:
                 node.setdefault('properties', {})['h3c_library_revision'] = value['workflow_revision']
         saved_state.write('library', graph, 'library', value)
+        identity = studio_db.key_hash('library', graph, 'library')
+        sync_index(identity, value)
         if execution is not None:
             from .agent_api import projects
             projects.capture(graph, story, value['workflow'], execution)
-        return {'id': Path(saved_state.path('library', graph, 'library')).stem, 'revision': value['workflow_revision']}
+        return {'id': identity, 'revision': value['workflow_revision']}
 
 
 def checkpoint(graph, story, timeline, job, view):
@@ -149,6 +263,7 @@ def checkpoint(graph, story, timeline, job, view):
             return
         value.update(job={'job': job, 'timeline': timeline, 'view': copy.deepcopy(view)}, updated=time.time())
         saved_state.write('library', graph, 'library', value)
+        sync_index(studio_db.key_hash('library', graph, 'library'), value)
 
 
 def _load_value(identity, value, deleting=False):
@@ -165,8 +280,11 @@ def _load_value(identity, value, deleting=False):
 
 
 def load(identity, deleting=False):
+    if not isinstance(identity, str) or not re.fullmatch('[a-f0-9]{64}', identity):
+        raise ValueError('Choose a saved story.')
     with saved_state.LOCK:
-        value = _read_file(_entry_path(identity)).get('value')
+        row = studio_db.kv_read_by_hash(identity)
+        value = row['value'] if row is not None else None
         return _load_value(identity, value, deleting=deleting)
 
 
@@ -231,19 +349,17 @@ def listing():
     with saved_state.LOCK:
         _legacy()
         rows, counts = [], {}
-        for path in Path(folder_paths.get_system_user_directory('h3c_state')).glob('*.json'):
+        for entry in studio_db.kv_list_kind('library'):
             try:
-                raw = _read_file(path).get('value')
+                raw = entry.get('value')
                 if not isinstance(raw, dict) or raw.get('format') != 'h3-library':
                     continue
-                value = _load_value(path.stem, raw, deleting=True)
-                fields = _fields(value['workflow'])
-                state = fields.get((value['story'], 'state'), {})
-                view = value.get('job', {}).get('view', {})
-                result = view.get('result') or {}
-                line = fields.get((state.get('timeline'), 'timeline'), {})
-                rows.append({'id': path.stem, 'graph': value['graph'], 'title': state.get('title') or result.get('title') or 'Untitled story',
-                             'updated': value['updated'], 'boxes': len(line.get('boxes') or result.get('boxes') or result.get('outline') or []),
+                identity = entry['key_hash']
+                value = _load_value(identity, raw, deleting=True)
+                details = _extract_details(value)
+                view = details['view']
+                rows.append({'id': identity, 'graph': value['graph'], 'title': details['title'],
+                             'updated': value['updated'], 'boxes': details['box_count'],
                              'status': 'Deletion incomplete — retry' if saved_state.deleted(value['graph']) else view.get('state', 'saved'), 'sequence': value['sequence'], 'revision': value.get('workflow_revision', 0),
                              'rendered': _rendered(value['sequence'], counts),
                              **({'checkpoint_name': value['checkpoint_name']} if value.get('checkpoint_name') else {})})
@@ -374,7 +490,10 @@ def delete(identity):
             if os.path.isfile(path):
                 os.unlink(path)
         for kind, node in (('library', 'library'), ('workflow', 'workflow'), ('job', value['story'])):
+            saved_state.delete_entry(kind, value['graph'], node)
             path = saved_state.path(kind, value['graph'], node)
             if os.path.isfile(path):
                 os.unlink(path)
+        studio_db.meta_delete(identity)
+        studio_db.fts_delete(identity)
         return {'ok': True}

@@ -17,6 +17,7 @@ const paths={
  motion:'M4 12h12 M12 6l6 6-6 6 M4 6h4 M4 18h4',camera:'M3 7h12v10H3z M15 10l6-3v10l-6-3z',effects:'M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z M19 3v4 M17 5h4',
  light:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v2 M12 20v2 M2 12h2 M20 12h2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4',
  face:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M8 14a5 5 0 0 0 8 0 M9 9h.01 M15 9h.01',link:'M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1 M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1',snap:'M5 3v11a7 7 0 0 0 14 0V3 M5 7h5 M14 7h5 M10 3v11a2 2 0 0 0 4 0V3',
+ pin:'M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z',folder:'M3 6h6l2 2h10v11H3z',archive:'M3 5h18v4H3z M5 9v10h14V9 M10 13h4',chevron:'M6 9l6 6 6-6',restore:'M4 12a8 8 0 1 0 2.3-5.7L4 8.5 M4 4v4.5h4.5',
 };
 export function icon(name) {
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');

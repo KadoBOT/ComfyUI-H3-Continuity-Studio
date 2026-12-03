@@ -2,6 +2,13 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.8.0] - 2026-12-03
+
+### Added
+
+- **SQLite Studio store (`h3_continuity/studio_db.py`, `user/__system/h3c_projects/studio.sqlite3`).** Moves Studio structured persistence (`saved_state`, `story_library`, `story_names`, `story_checkpoints`, `agent_api/projects`, project organization metadata, single-level folders, and FTS5 full-text search) onto Python stdlib `sqlite3` in WAL mode with non-destructive automatic migration from existing `h3c_state/*.json` and `h3c_agent/projects/*.json` files. Sequence media folders (`output/h3_sequences/`), previews, API keys (`keys.json`), and Managed API records (`h3c_api/records.sqlite3`) remain separate.
+- **Minimal Projects Library Manager (`web/h3c_library_manager.mjs` + `/h3c/library/*`).** Replaces buried/flat project dropdowns with a compact header project trigger (`<title> ▾`, `Ctrl/Cmd+K`) and a keyboard-first `<dialog>` manager featuring instant search, sort (`Updated`, `Name`, `Clips`), pinning, flat single-level folders, Archive and Trash (soft-delete + restore), inline rename, duplicate, conditional **Duplicates** (with one-click **Select extras**) and **Empty** cleanup filters, multi-select bulk actions with partial-failure reporting, Timeline-only workflow guidance, and mobile `<= 600px` sheet support. Also prevents eager persistence of untouched 0-clip `Project-<hex>` drafts and cancels pending autosaves when trashing or deleting the active project.
+
 ## [1.7.3] - 2026-12-03
 
 ### Fixed
