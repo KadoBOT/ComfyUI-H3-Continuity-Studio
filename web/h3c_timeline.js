@@ -1,30 +1,30 @@
-import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=639cda4589ea';
+import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=3ffacaecc3d1';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=96adbc29f06d';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=0ef2052c5ed8';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=d90150255a42';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier } from './h3c_project_switch.mjs?v=713b51843cec';
-import { StoryClient } from './h3c_story_client.mjs?v=224255f02803';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=8dcead52277b';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier } from './h3c_project_switch.mjs?v=080c31ed54fa';
+import { StoryClient } from './h3c_story_client.mjs?v=02901c8c91d0';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=5c1722d5ae4d';
+import { studio } from './h3c_studio.mjs?v=27d86c78220a';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=066366db7546';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=2c0be47edbae';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=25cadf348046';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=3bd9b2a80895';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=635007e7c13f';
 import { pictureRefs } from './h3c_pictures.mjs?v=df13000e71fd';
 import { voiceRefs } from './h3c_voices.mjs?v=ae5cde6fa724';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=092ebc96a551';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=d014e10c6185';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=37080ccd3228';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=07ce00925a08';
-import { TakesClient } from './h3c_takes.mjs?v=855c16900410';
+import { TakesClient } from './h3c_takes.mjs?v=02ceb62e8f9a';
 import {ProjectSession, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=fa1d1be73187';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=24a7f571166b';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=943010b9fd43';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
@@ -1327,7 +1327,7 @@ export class TimelineHost {
     const response = await api.fetchApi('/h3c/timeline/flatten', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...this.requestBody(), ...body }),
+      body: stringifyJSON({ ...this.requestBody(), ...body }),
     });
     if (response.status === 404) throw new Error('Restart ComfyUI, then refresh this page.');
     return response.json();
@@ -2173,7 +2173,7 @@ export class TimelineHost {
   _isStatusInFlightForCurrent() {
     if (this._statusInFlightKey == null) return false;
     const now = this.requestBody();
-    return this._statusInFlightKey === JSON.stringify([now.name, now.timeline, now.settings]);
+    return this._statusInFlightKey === stringifyJSON([now.name, now.timeline, now.settings]);
   }
 
   async refresh() {
@@ -2206,7 +2206,7 @@ export class TimelineHost {
       return;
     }
     const body = this.requestBody();
-    const bodyKey = JSON.stringify([body.name, body.timeline, body.settings]);
+    const bodyKey = stringifyJSON([body.name, body.timeline, body.settings]);
     this._statusInFlightKey = bodyKey;
     // The Timeline text is compared as it is; serializing it again copies the whole Timeline.
     const unchanged = () => {

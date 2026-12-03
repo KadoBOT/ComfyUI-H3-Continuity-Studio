@@ -9,10 +9,11 @@ import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h
 import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
 
 import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';
-import {historyShortcut} from './h3c_history.mjs?v=fa1d1be73187';
+import {historyShortcut} from './h3c_history.mjs?v=24a7f571166b';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
 import {StageTransport} from './h3c_transport.mjs?v=427db9207a24';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b9bfb3cce997';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6099904ce763';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -1244,7 +1245,7 @@ export class Studio {
       try {
         await host.saved.flush();
         const archive = await host.projectStore.exportJson();
-        const blob = new Blob([JSON.stringify(archive, null, 2)], {type: 'application/json'});
+        const blob = new Blob([stringifyJSON(archive)], {type: 'application/json'});
         const url = URL.createObjectURL(blob);
         const link = Object.assign(document.createElement('a'), {href: url, download: `${host.sequenceName?.() || 'project'}.h3c-project.json`});
         document.body.append(link); link.click(); link.remove();

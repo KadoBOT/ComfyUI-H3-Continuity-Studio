@@ -1,6 +1,7 @@
 // Unified Studio project persistence client for /h3c/projects/*.
 // Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
 // cross-project generation guards, and non-blocking revision mismatch checks.
+import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
 
 export class ProjectStoreClient {
   constructor({
@@ -59,7 +60,7 @@ export class ProjectStoreClient {
     const init = {method, headers: {}};
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(body);
+      init.body = stringifyJSON(body);
     }
     const response = await this._fetch(`${this._baseUrl}${path}`, init);
     let data = null;
@@ -68,7 +69,7 @@ export class ProjectStoreClient {
       rawText = await response.text();
       if (rawText) {
         try {
-          data = JSON.parse(rawText);
+          data = parseJSON(rawText);
         } catch {
           data = null;
         }
@@ -284,7 +285,7 @@ export class ProjectStoreClient {
     let normalizedCanvas = canvasTimeline ?? null;
     if (typeof normalizedCanvas === 'string') {
       try {
-        normalizedCanvas = JSON.parse(normalizedCanvas);
+        normalizedCanvas = parseJSON(normalizedCanvas);
       } catch {
         // keep raw string if unparseable
       }
@@ -293,7 +294,7 @@ export class ProjectStoreClient {
     const revBehind = typeof canvasRevision === 'number' && canvasRevision < serverRevision;
     const timelineDiffers = canvasRevision == null
       && serverTimeline != null
-      && JSON.stringify(normalizedCanvas) !== JSON.stringify(serverTimeline);
+      && stringifyJSON(normalizedCanvas) !== stringifyJSON(serverTimeline);
 
     if (revBehind || timelineDiffers) {
       return {

@@ -16,16 +16,16 @@ import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGui
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=37080ccd3228';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=f55b8d58788c';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=1d1b5eba7179';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=c91d0afaef24';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=61482ebbf751';
+import { CastPage } from './h3c_cast.mjs?v=f88b768f58d3';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=df13000e71fd';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
 import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=776edf304a6a';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=e263f9983fb0';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=855c16900410';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=02ceb62e8f9a';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 
 export { MAX_TAKES };

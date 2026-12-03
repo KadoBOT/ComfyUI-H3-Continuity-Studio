@@ -1,5 +1,6 @@
 // Shared project-switching and creation logic for TimelineHost.
 // Pure DOM/store coordinator (zero ComfyUI imports) so unit tests exercise the real production path.
+import {stringifyJSON as defaultStringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
 
 export function generateProjectId() {
   return (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`).replace(/-/g, '').slice(0, 16);
@@ -49,7 +50,7 @@ export function resetEditorForProject(editor) {
 
 export function bindProjectState(host, {id, sequence, revision = 0, timeline, record = null}, {
   findWidget,
-  stringifyJSON = JSON.stringify,
+  stringifyJSON = defaultStringifyJSON,
   onSwitched = null,
 } = {}) {
   host.saved?.clearConflict?.();
@@ -184,6 +185,7 @@ export async function createTimelineProject(host, title = '', opts = {}) {
 }
 
 export function canonicalJson(value) {
+  if (typeof value === 'bigint') return value.toString();
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   const keys = Object.keys(value).sort();

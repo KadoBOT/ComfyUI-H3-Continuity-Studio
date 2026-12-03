@@ -1,5 +1,6 @@
 // Studio-native H3 Story Writer client for /h3c/story/{outline,expand,ripple,chunk-edit,bridge-draft,job,cancel,templates,settings}.
 // Vanilla ES Module (zero deps), supporting injectable fetchImpl and AbortSignal.
+import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
 
 const DEFAULT_BASE = '/h3c/story';
 const DEFAULT_POLL_MS = 250;
@@ -34,7 +35,7 @@ async function request(path, {
   if (signal) init.signal = signal;
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
-    init.body = JSON.stringify(body);
+    init.body = stringifyJSON(body);
   }
   const response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}${path}`, init);
   let data = null;
@@ -43,7 +44,7 @@ async function request(path, {
     rawText = await response.text();
     if (rawText) {
       try {
-        data = JSON.parse(rawText);
+        data = parseJSON(rawText);
       } catch {
         data = null;
       }

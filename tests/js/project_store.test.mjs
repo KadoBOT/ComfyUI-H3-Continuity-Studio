@@ -342,3 +342,47 @@ test('test_client_id_and_poll_meta_detect_revision_or_disk_sig_change', async ()
   assert.equal(client.revision, 4);
   assert.equal(client.diskSig, 'sig_v4');
 });
+
+test('test_project_store_and_canonical_json_handle_64bit_bigint_seeds_and_stamps', async () => {
+  const {canonicalJson} = await import('../../web/h3c_project_switch.mjs');
+  const bigSeed = 18446744073709551615n;
+  const bigMtimeNs = 1796275296123456789n;
+  const posted = [];
+  const fetchImpl = async (url, init = {}) => {
+    posted.push({url, body: init.body});
+    if (url.endsWith('/save')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `{"id":"proj-big","revision":2,"updated":200,"disk_sig":"sig_big"}`,
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => `{"project":{"id":"proj-big","revision":2,"sequence":"sbig","timeline":{"boxes":[{"id":"b001","seed":${bigSeed}}],"still_requests":[{"provenance":{"seed":${bigSeed},"source":{"pixel_stamp":[${bigMtimeNs},1234]}}}]}}}`,
+    };
+  };
+
+  const client = new ProjectStoreClient({fetchImpl});
+  client.bind('proj-big', 1);
+  const timeline = {
+    boxes: [{id: 'b001', seed: bigSeed}],
+    still_requests: [{provenance: {seed: bigSeed, source: {pixel_stamp: [bigMtimeNs, 1234]}}}],
+  };
+  await client.saveNow({title: 'BigInt Story', sequence: 'sbig', timeline});
+  assert.equal(posted.length, 1);
+  assert.match(posted[0].body, /18446744073709551615/);
+  assert.match(posted[0].body, /1796275296123456789/);
+
+  const loaded = await client.loadProject('proj-big');
+  assert.equal(loaded.project.timeline.boxes[0].seed, bigSeed);
+  assert.equal(loaded.project.timeline.still_requests[0].provenance.source.pixel_stamp[0], bigMtimeNs);
+
+  const same = client.checkMismatch(timeline, null, loaded.project);
+  assert.equal(same.mismatch, false);
+  assert.equal(
+    canonicalJson({b: bigSeed, a: [bigMtimeNs]}),
+    '{"a":[1796275296123456789],"b":18446744073709551615}',
+  );
+});
