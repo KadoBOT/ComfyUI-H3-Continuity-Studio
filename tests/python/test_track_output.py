@@ -219,3 +219,52 @@ class TrackOutputTest(unittest.TestCase):
    l42, l43, l44 = float(frames[42].mean()), float(frames[43].mean()), float(frames[44].mean())
    self.assertGreater(l43, l42 + 1.0)
    self.assertLess(l43, l44 - 1.0)
+
+ def test_draft_quality_skips_seam_blending_and_uses_veryfast_preset(self):
+  from unittest import mock
+  from h3_continuity import store, nodes
+  p = rules.parse(json.dumps(dict(
+   version=1,
+   requires=[tracks.FEATURE],
+   tracks=[dict(id='v1', type='video', name='Video 1')],
+   boxes=[
+    dict(id='A', track='v1', start=0, frames=22, exact=True, cut=True, prompt='Opening.'),
+    dict(id='B', track='v1', start=22, frames=17, exact=True, cut=False, prompt='Continuing.'),
+   ],
+  )))
+  with tempfile.TemporaryDirectory() as folder:
+   media.write_segment_video(os.path.join(folder, 'A.mp4'), torch.full((22, 32, 48, 3), 0.3), 24, 16)
+   media.write_segment_video(os.path.join(folder, 'B.mp4'), torch.full((17, 32, 48, 3), 0.5), 24, 16)
+   media.write_segment_video(os.path.join(folder, 'B_overlap.mp4'), torch.full((5, 32, 48, 3), 0.4), 24, 10)
+   entries = [
+    dict(index=1, stem='A', frames=22, context_frames=0, timeline=dict(box='A'), video=dict(file='A.mp4', fps=24, frames=22)),
+    dict(index=2, stem='B', frames=22, context_frames=5, timeline=dict(box='B'),
+         video=dict(file='B.mp4', fps=24, frames=17, overlap=dict(file='B_overlap.mp4', frames=5, fps=24, color_space='sRGB'))),
+   ]
+   store.write_manifest(folder, dict(segments=entries))
+   presets = []
+   orig_add = media._add_video_stream
+   def spy_add(*args, **kwargs):
+    presets.append(kwargs.get('preset', 'medium'))
+    return orig_add(*args, **kwargs)
+   with mock.patch.object(media, '_add_video_stream', side_effect=spy_add), \
+        mock.patch.object(media, '_blend_continuation_seam', wraps=media._blend_continuation_seam) as spy_blend:
+    record, building, note = track_output.ensure(folder, 'test', p, store.load_manifest(folder), 16, 'full', make=True, quality='draft')
+    self.assertTrue(building or record is not None, note)
+    nodes.wait_full_video(folder, 30)
+   self.assertEqual(presets, ['veryfast'])
+   spy_blend.assert_not_called()
+   saved = store.load_manifest(folder)
+   self.assertIn('track_draft', saved)
+   self.assertNotIn('track_full', saved)
+   self.assertFalse(track_output.state(folder, 'full', 'draft')['building'])
+
+   # Master quality runs seam blending with medium preset and records under track_full.
+   presets.clear()
+   with mock.patch.object(media, '_add_video_stream', side_effect=spy_add), \
+        mock.patch.object(media, '_blend_continuation_seam', wraps=media._blend_continuation_seam) as spy_blend:
+    track_output.ensure(folder, 'test', p, store.load_manifest(folder), 16, 'full', make=True, quality='master')
+    nodes.wait_full_video(folder, 30)
+   self.assertEqual(presets, ['medium'])
+   spy_blend.assert_called()
+   self.assertIn('track_full', store.load_manifest(folder))

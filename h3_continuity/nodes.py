@@ -1008,12 +1008,13 @@ def wait_full_video(folder, timeout=None):
     """Waits for the background builds of `folder`, if any (tests and shutdown)."""
     with _BUILDS_LOCK:
         threads = [(_BUILDS.get((os.path.normcase(folder), kind)) or {}).get("thread") for kind in VIDEO_KINDS]
-    from . import track_output
+    from . import partial_video, track_output
     with track_output._LOCK:
-        threads.extend(job.get('thread') for key,job in track_output._JOBS.items() if key[0]==os.path.normcase(folder))
+        threads.extend(job.get('thread') for key, job in track_output._JOBS.items() if key[0] == os.path.normcase(folder))
     for thread in threads:
         if thread is not None:
             thread.join(timeout)
+    partial_video.wait(folder, timeout)
 
 
 def _start_full_video(plan):
