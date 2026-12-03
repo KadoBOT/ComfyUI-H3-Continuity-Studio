@@ -8,7 +8,10 @@ export function renderStatus(job) {
   const held=job.blocked_by;
   return held?`${line}; waiting behind held job ${held.job_id} (${held.error_code??held.state}). Resume or abandon that job to continue.`:line;
 }
-const cloneJSON = value => value === undefined ? undefined : parseJSON(stringifyJSON(value));
+export const cloneJSON = value => {
+  const text = stringifyJSON(value);
+  return text === undefined ? undefined : parseJSON(text);
+};
 const token = () => crypto.randomUUID().replaceAll('-','');
 
 function editFields(original,base,edited) {

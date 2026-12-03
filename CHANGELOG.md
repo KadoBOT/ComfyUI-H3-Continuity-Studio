@@ -2,6 +2,12 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.7.2] - 2026-12-03
+
+### Fixed
+
+- **Vue `Proxy` `DataCloneError` when queueing clips on ComfyUI 0.47+ (#114).** Replaced `structuredClone()` calls on ComfyUI-owned objects (`app.graphToPrompt()` snapshots, `graph.serialize()`, and `node.properties`) with the `BigInt`-safe JSON cloner `cloneJSON` across `h3c_stills.mjs` (`isolateVideoPrompt`, `captureStillBody`), `h3c_story_library.mjs`, `h3c_story_archive.mjs`, `h3c_story.js`, and `h3c_timeline.js`. Workflows using object-valued reactive widgets (such as `rgthree-comfy`'s Power Lora Loader) or reactive subgraph/extra state now queue and capture without throwing `#<Object> could not be cloned` / `Proxy object could not be cloned`.
+
 ## [1.7.1] - 2026-12-03
 
 ### Fixed

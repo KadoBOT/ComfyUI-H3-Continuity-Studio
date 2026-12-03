@@ -1,6 +1,6 @@
-import {parseJSON,stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
-import {settledPreparation} from './h3c_reference_preparation.mjs?v=e979b3a1ad94';
-import {applyResult,parseStoryState,serializeStoryState} from './h3c_story_model.mjs?v=04c57f5f0ea0';
+import {cloneJSON,parseJSON,stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {settledPreparation} from './h3c_reference_preparation.mjs?v=419bfcd1b3d9';
+import {applyResult,parseStoryState,serializeStoryState} from './h3c_story_model.mjs?v=db04101d696d';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 
 const CONTENT_FIELDS=new Set(['name','timeline','idea','state','idea_images','template']);
@@ -28,7 +28,7 @@ function savedFields(workflow,node,textNodes=new Set()) {
 
 export function sameStoryWiring(a,b) {
   const wiring=workflow=>{
-    const graph=structuredClone(workflow);
+    const graph=cloneJSON(workflow);
     const graphs=[graph];
     while(graphs.length) {
       const current=graphs.pop();
@@ -83,8 +83,8 @@ export function savedStoryContent(value,current) {
   }
   return {story,timeline:before===stringifyJSON(timeline)?fields.timeline:stringifyJSON(timeline),
     sequence:value.sequence,renders:true,wiring,
-    project:target.properties?.h3c_project?.mode==='attached'?structuredClone(target.properties.h3c_project):undefined,
-    asset_bindings:structuredClone(target.properties?.h3c_asset_bindings)};
+    project:target.properties?.h3c_project?.mode==='attached'?cloneJSON(target.properties.h3c_project):undefined,
+    asset_bindings:cloneJSON(target.properties?.h3c_asset_bindings)};
 }
 
 const MANAGED_SEQUENCE=/^api_([a-f0-9]{8})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{12})$/;
@@ -120,7 +120,7 @@ export async function recoverSavedStoryContent(content,request) {
     ||typeof project.profile_sha256!=='string'||!project.profile_sha256)
     throw Error('The managed project does not match this saved story. Its local content was kept.');
   return {...content,project:{mode:'attached',id,revision:project.revision,profile_sha256:project.profile_sha256},
-    asset_bindings:structuredClone(content.asset_bindings??project.assets??[])};
+    asset_bindings:cloneJSON(content.asset_bindings??project.assets??[])};
 }
 
 // New project promises to preserve the current project before clearing it.
