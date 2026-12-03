@@ -25,7 +25,7 @@ In H3 Continuity Studio's Clip Prompt Form (**Sections** tab), users author stru
 - Covers every eligible text box in `PromptFormPanel` (Sections tab), with **field-specific H3 instructions** for all 44 eligible fields (including all 37 `SHOT_FIELDS` cues).
 - Supplies **full current clip + shot context** (target shot & field marked, clip/shot timing, Shared prompt, and Cast descriptions for entities assigned to this clip).
 - Uses an **inline direction bar** (Option A) directly under the active field rather than a modal dialog.
-- Supports a **refine-before-apply loop**: users can edit the proposal directly, click **Refine** with follow-up feedback to iterate on the current proposal, or click **Try again** with blank feedback to regenerate fresh from the original field value.
+- Supports a **refine-before-apply loop**: users can edit the proposal directly, click **Refine** with follow-up feedback to iterate on the current proposal, or click **Try again** to regenerate fresh from the original field value (preserving their initial steering direction).
 - Explicit **Accept** / **Discard**, atomic `Ctrl+Z` undo via `TimelineEditor.applyPrompt(..., {structural: true})`, clean `AbortController` cancellation, and stale-edit / clip-switch protection.
 
 ### Non-Goals
@@ -66,8 +66,8 @@ In H3 Continuity Studio's Clip Prompt Form (**Sections** tab), users author stru
 2. **Eligible control boundary**: includes all creative prose and suggestion-backed cue controls in `PromptFormPanel` (44 canonical keys); excludes structural selectors, numeric timestamps, checkboxes, speaker/language/role tokens, and unrecognized `Existing text` / `Frame alignment` fallback areas (full matrix in Section 5.1).
 3. **Context payload scope**: sends the full current clip prompt (with target shot & field annotated), clip/shot timing, Shared prompt (`state.prompt`), and Cast entity descriptions for entities assigned to this clip (`box.cast` / `box.schedule`). Deliberately omits adjacent clips to keep token budgets tight and respect H3's self-contained clip rule.
 4. **Editable proposal `<textarea>`**: the preview bar renders the proposal in an editable `<textarea>` so users can fix minor phrasing directly before clicking **Accept** or **Refine**.
-5. **`Refine` vs `Try again` semantics**: **Refine** (requires non-empty follow-up feedback) enhances the *current proposal text* in the preview textarea; **Try again** (blank feedback) re-runs from the *original untouched field value* with an incremented `attempt` counter (passed as `seed_offset` so local ComfyUI nodes generate a fresh variation).
-6. **Single active assist bar + leave guard**: only one assist bar can be open at a time in `PromptFormPanel`, integrated with `hasDrafts()`, `canLeave()`, and `discardDrafts()`.
+5. **`Refine` vs `Try again` semantics**: **Refine** (requires non-empty follow-up feedback) enhances the *current proposal text* in the preview textarea; **Try again** re-runs from the *original untouched field value* using the `initialMode` and `initialFeedback` snapshotted on initial submit (`""` if left blank) with an incremented `attempt` counter (passed as `seed_offset` so local ComfyUI nodes generate a fresh variation).
+6. **Single active assist bar, error preservation & leave guard**: only one assist bar can be open at a time in `PromptFormPanel`, integrated with `hasDrafts()`, `canLeave()`, and `discardDrafts()`. Standalone `error` state is entered only when an initial run fails (auto-closes on Field B click or clip/tab switch); if **Refine** or **Try again** fails after a proposal already exists, the bar returns to `preview` with an inline error banner so the user never loses their proposal.
 7. **Concurrency, cancellation & cleanup**: backend serializes requests with a module-level `asyncio.Lock` + `WRITER_JOBS.busy()` guard (returning HTTP `409`), cancels via browser `AbortController`, and strips `<think>` blocks, markdown fences, outer quotes, and accidental cue prefixes.
 
 ---
@@ -347,12 +347,13 @@ stateDiagram-v2
     compose --> idle : Cancel / Esc / Click same icon
     compose --> running : Click Generate or Enhance (or Enter)
     running --> preview : HTTP 200 ok
-    running --> error : HTTP 4xx/5xx or network error
+    running --> preview : HTTP 4xx/5xx during Refine/Try again (keeps prior proposal + inline error)
+    running --> error : HTTP 4xx/5xx on initial run
     running --> compose : Cancel / Esc (initial run)
-    running --> preview : Cancel / Esc (during Refine, restores prior proposal)
-    preview --> running : Refine (feedback non-empty) or Try again (blank feedback)
+    running --> preview : Cancel / Esc (during Refine/Try again, restores prior proposal)
+    preview --> running : Refine (feedback non-empty) or Try again (from original + initialFeedback)
     preview --> idle : Accept (applies + atomic undo) or Discard / Esc
-    error --> running : Retry
+    error --> running : Retry (initial request)
     error --> idle : Cancel / Esc
 ```
 
@@ -360,28 +361,31 @@ stateDiagram-v2
 Controller state (`this.session`) lives on `FieldAssistController` (owned by `PromptFormPanel`), so `PromptFormPanel.render()` re-mounts the active inline bar cleanly whenever the DOM rebuilds for the same clip/video:
 
 - **Single active bar rule**:
-  - Opening assist on Field B while Field A is in `compose` or `error` closes Field A cleanly and opens Field B in `compose`.
-  - Clicking Field B's icon while Field A is in `running` or `preview` does **not** discard Field A; it surfaces a brief status message in `PromptFormPanel.note` (`"Finish, discard, or cancel the active AI suggestion first."`) and keeps Field A intact.
+  - Opening assist on Field B while Field A is in `compose` or standalone `error` closes Field A cleanly and opens Field B in `compose`.
+  - Clicking Field B's icon while Field A is in `running` or `preview` (including `preview` showing an inline Refine/Try-again error banner) does **not** discard Field A; it surfaces a brief status message in `PromptFormPanel.note` (`"Finish, discard, or cancel the active AI suggestion first."`) and keeps Field A intact.
 - **`compose` state**:
   - Renders directly beneath the field: optional single-line steering feedback `<input type="text">` (`placeholder`: `"Optional direction (e.g. tense mood, handheld push-in)…"` for Generate, `"Optional direction (e.g. make tighter, more concrete)…"` for Enhance), primary action button (**Generate** or **Enhance**, `.h3ct-primary`), and **Cancel**.
-  - If the user types in the underlying field while `compose` is open, the button label and placeholder stay synced with live empty vs non-empty state; `originalValue` and `expectedSource` are snapshotted when the user submits.
+  - If the user types in the underlying field while `compose` is open, the button label and placeholder stay synced with live empty vs non-empty state; `originalValue`, `initialMode`, `initialFeedback`, and `expectedSource` are snapshotted when the user submits (`compose` → `running`).
   - Pressing `Enter` in feedback submits; `Esc` closes to `idle` and returns focus to the field control.
 - **`running` state**:
   - Trigger button and submit button disabled; `role="status"` live message (`Generating <label>…` / `Enhancing <label>…` / `Refining <label>…`); **Cancel** button calls `session.controller.abort()`.
   - Aborting an initial run returns to `compose` (preserving typed feedback). Aborting a **Refine** / **Try again** run returns to `preview` (preserving the prior `proposal` text).
+  - On HTTP 4xx/5xx or network error: if a prior `session.proposal` already exists (failed **Refine** or **Try again**), returns to **`preview`** (preserving `session.proposal` and any manual edits) with `session.error` shown as an inline error banner inside the preview bar (`blocksLeave()` remains `true`). If no prior `proposal` exists (failed initial run), enters standalone **`error`** state.
 - **`preview` state**:
   - Editable proposal `<textarea>` (`rows=2` for suggestion-backed fields, `rows=4` for narrative/prose fields) initialized with `session.proposal`. User edits update `session.proposal` live.
+  - Optional inline error banner (`role="status"`, `.h3pf-error`) displayed when `session.error` is non-empty (e.g. after a failed **Refine** or **Try again**), cleared on the next submit.
   - Follow-up feedback `<input type="text">` (`placeholder="Optional refinement (e.g. shorter, emphasize rain)…"`).
   - Action buttons:
     - **Accept** (`.h3ct-primary`): commits `session.proposal` to the field (see Undo & Stale Guard below), closes bar to `idle`, restores focus to the field.
-    - **Refine** (enabled when follow-up feedback `.trim() !== ''`; `Enter` in follow-up feedback triggers Refine): calls backend with `mode: "enhance"`, `current_value: session.proposal`, `feedback: followUpFeedback`, `attempt: 0`. Keeps `session.originalValue` untouched!
-    - **Try again**: re-runs from `session.originalValue` with `mode: session.originalValue.trim() ? "enhance" : "generate"`, `feedback: ""` (blank feedback), and `attempt: ++session.attempt` (bumping seed on local ComfyUI nodes).
+    - **Refine** (enabled when follow-up feedback `.trim() !== ''`; `Enter` in follow-up feedback triggers Refine): calls backend with `mode: "enhance"`, `current_value: session.proposal`, `feedback: followUpFeedback`, `attempt: 0`. Keeps `session.originalValue`, `session.initialMode`, and `session.initialFeedback` untouched.
+    - **Try again**: re-runs from `session.originalValue` with `mode: session.initialMode`, `feedback: session.initialFeedback`, and `attempt: ++session.attempt` (preserving the user's original steering direction—or `""` if left blank—while bumping seed on local ComfyUI nodes).
     - **Discard** (`Esc`): closes bar to `idle` without modifying the field, restores focus to the field.
-- **`error` state**:
-  - Shows scrubbed error message in `role="status"` (`.h3pf-error`), with **Retry** (re-runs the failed request) and **Cancel** (`Esc` returns to `compose` if no prior proposal, or `preview` if refining).
+- **`error` state** *(standalone; entered ONLY when an initial run fails and no prior `proposal` exists)*:
+  - Shows scrubbed error message in `role="status"` (`.h3pf-error`), with **Retry** (re-runs the initial request with `originalValue`, `initialMode`, and `initialFeedback`) and **Cancel** (`Esc`), which closes the bar to `idle` and returns focus to the field.
+  - Clicking another field's icon auto-closes standalone `error`, and `blocksLeave()` is `false`.
 
 #### Accept, Atomic Undo & Stale-Edit Protection
-- When starting a request (`compose` → `running`, or `preview` → `running`), the controller snapshots `boxId = editor.box().id`, `videoId = editor.video().id`, `expectedSource = editor.video().prompt`, `originalValue` (captured on initial run and preserved across Refine/Try again), and increments a monotonic `requestSeq`.
+- On initial submit (`compose` → `running`), the controller snapshots `boxId = editor.box().id`, `videoId = editor.video().id`, `expectedSource = editor.video().prompt`, `originalValue = input.value`, `initialMode = originalValue.trim() ? "enhance" : "generate"`, and `initialFeedback = feedbackInput.value.trim()`. Every request (`compose` → `running`, `preview` → `running`, or `error` → `running`) increments a monotonic `requestSeq`.
 - **Late response guard**:
   - If `requestSeq` is superseded or `editor.video()?.id !== videoId`, the response is silently dropped.
   - If `editor.video()?.prompt !== expectedSource` when a response arrives (the user edited the prompt while waiting), transition to `preview` with a visible stale warning (`"The clip prompt changed while generating. Copy this text or Discard and run again."`) and disable **Accept** so stale text can never overwrite newer edits while keeping the generated text copyable.
@@ -432,9 +436,9 @@ Controller state (`this.session`) lives on `FieldAssistController` (owned by `Pr
 ### JavaScript Unit Tests (`tests/js/field_assist.test.mjs`)
 1. **AI readiness & icon visibility**: icons hidden when `hasTextAi()` is false, when `editor.readOnly` is non-empty, or when dialogue is not `manual`; visible when either `hasTextGenerator()` or `aiHttpReady` is true; live refresh on `setAiHttpReady()` and `onConnectionsChange`.
 2. **Dynamic icon state**: `wand` when field empty, `sparkles` when non-empty; swaps live on `input` without full re-render.
-3. **Inline bar state machine**: `idle` → `compose` → `running` → `preview` → `Refine` (enhances current proposal, preserves `originalValue`) → `Try again` (re-runs from `originalValue` with blank feedback and incremented `attempt`) → `Accept` / `Discard` / `Cancel` / `Esc`.
+3. **Inline bar state machine**: `idle` → `compose` → `running` → `preview` → `Refine` (enhances current proposal, preserves `originalValue`/`initialMode`/`initialFeedback`) → `Try again` (re-runs from `originalValue` with `initialMode`, `initialFeedback`, and incremented `attempt`) → `Accept` / `Discard` / `Cancel` / `Esc`; initial-run failure enters standalone `error` (`Retry` / `Cancel`→`idle` / auto-closes on Field B), while `Refine`/`Try again` failure returns to `preview` preserving edited `session.proposal` with an inline error banner.
 4. **Atomic undo & stale protection**: **Accept** flushes typing and calls `applyPrompt(..., {structural: true})`; edits made during `running` disable Accept without clobbering user input; clip/layer switch aborts in-flight requests and resets state.
-5. **Leave-guard integration**: `hasDrafts()` / `canLeave()` / `discardDrafts()` allow leaving during `compose`/`error` and protect during `running`/`preview`.
+5. **Leave-guard integration**: `hasDrafts()` / `canLeave()` / `discardDrafts()` allow leaving during `compose` and standalone `error`, and protect during `running` and `preview` (including `preview` displaying an inline Refine/Try-again error banner).
 
 ### Final Verification Commands
 1. Update JS import cache-busting hashes:
