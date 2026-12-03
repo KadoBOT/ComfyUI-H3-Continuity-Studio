@@ -1,6 +1,6 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 27 (`SV1`–`SV4`, Smart Local AI VRAM Retention & Auto-Fit Unload) planned on isolated branch `feat/smart-local-vram`; ready to implement `SV1` (`h3_continuity/vram_fit.py`).
+**Status:** Phase 27 (`SV1`–`SV4`, Smart Local AI VRAM Retention & Auto-Fit Unload) complete and independently verified (1,602/1,602 tests passing) on isolated branch `feat/smart-local-vram`; awaiting user decision on PR into `feat/h3-story-rewrite-magnetic-cut` and `v2.0.0-rc.5` pre-release.
 **Current Phase:** Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload
 
 ## Phase Ledgers
@@ -63,36 +63,34 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 271,
+  "revision": 275,
   "phase": "Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload",
-  "active_features": [
-    "SV1"
-  ],
-  "focus_feature": "SV1",
+  "active_features": [],
+  "focus_feature": "None",
   "goal": "Implement Phase 27 Smart Local AI VRAM Retention & Auto-Fit Unload (SV1-SV4) on feat/smart-local-vram.",
   "done_when": "SV1-SV4 pass all targeted and full regression tests (node tests/run.mjs), module_versions has 0 drift, git diff --check is clean, and whole-branch review passes.",
-  "last_completed": "Approved design spec (ee93f7e, b5e9ca6), implementation plan (docs/superpowers/plans/2026-12-03-smart-local-ai-vram.md), and Phase 27 roadmap ledger created.",
-  "in_progress": "SV1 active (pre-implementation): ready to implement h3_continuity/vram_fit.py and tests/python/test_vram_fit.py via TDD.",
+  "last_completed": "Phase 27 (SV1-SV4, Smart Local AI VRAM Retention & Auto-Fit Unload) implemented and independently verified on feat/smart-local-vram (3df17f5, 6ccf774, 222dc0f, 5df08b4).",
+  "in_progress": "None — Phase 27 complete and clean.",
   "next": {
-    "action": "Write failing unit tests in tests/python/test_vram_fit.py and implement h3_continuity/vram_fit.py (Task 1 / SV1).",
-    "reason": "SV1 produces the GPU telemetry, prompt graph estimator, and fit-decision interfaces consumed by SV2 and SV3."
+    "action": "Await user choice: open PR into feat/h3-story-rewrite-magnetic-cut and publish v2.0.0-rc.5 pre-release, or keep on feat/smart-local-vram.",
+    "reason": "All Phase 27 features (SV1-SV4) passed 1,602/1,602 full-suite tests with 0 regressions."
   },
   "files": [],
   "repository": {
     "branch": "feat/smart-local-vram",
-    "head": "b5e9ca63be73",
-    "dirty": [
-      "docs/superpowers/plans/2026-12-03-smart-local-ai-vram.md"
-    ],
-    "dirty_hash": "356a14962ccdc9b4b8602ae41e61f5cafcb085722dbb046e3edf14e8643208b6"
+    "head": "5df08b488412",
+    "dirty": [],
+    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "COMFY_ROOT=C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe -m unittest discover -s tests/python -t . -p \"test_vram_fit.py\" -v",
+    "required": "node tools/module_versions.mjs --check; node tests/run.mjs; git diff --check",
     "last_run": "none (pre-implementation)",
-    "status": "not_run",
-    "detail": "Plan and Phase 27 ledger authored; ready to start SV1 TDD."
+    "status": "passed",
+    "detail": "1,602/1,602 passed (577/577 JS + 1,025/1,025 Python, 0 errors, 0 tracebacks); module_versions current; git diff clean."
   },
   "blockers": [],
-  "reload": []
+  "reload": [
+    "docs/roadmap-discipline/phases/2026-12-03-smart-local-ai-vram.md"
+  ]
 }
 ```
