@@ -52,6 +52,67 @@ export function takeVideoSeconds(startFrame, visibleCount, trimIn, frame, { trim
   return (frame - startFrame + offset) / fps;
 }
 
+export const draftBadge = () => 'Draft preview · seams not blended';
+
+export function videoExport(status) {
+  if (!status) return null;
+  if (status.video_export) return status.video_export;
+  if (status.full_video) {
+    return {
+      mode: 'full', can_build: true, boxes: status.boxes?.length ?? 0, total: status.boxes?.length ?? 0,
+      ready: true, quality: 'master', master_ready: true, needs_master: false,
+      building: !!status.full_video_building, building_quality: status.full_video_building ? 'master' : null,
+      error: status.export_error || '',
+    };
+  }
+  if (status.partial_video?.file) {
+    return {
+      mode: 'partial', can_build: true, boxes: status.partial_video.rendered ?? 0, total: status.partial_video.boxes ?? 0,
+      ready: true, quality: 'draft', master_ready: false, needs_master: false,
+      building: !!status.preview_video_building, building_quality: status.preview_video_building ? 'draft' : null,
+      error: status.export_error || '',
+    };
+  }
+  if (status.preview_video?.file) {
+    return {
+      mode: 'so_far', can_build: true, boxes: status.preview_video.boxes ?? 0, total: status.preview_video.total ?? 0,
+      ready: true, quality: 'draft', master_ready: false, needs_master: false,
+      building: !!status.preview_video_building, building_quality: status.preview_video_building ? 'draft' : null,
+      error: status.preview_error || '',
+    };
+  }
+  const buildingPartial = !!status.partial_video_building;
+  const buildingPreview = !!status.preview_video_building;
+  const buildingFull = !!status.full_video_building;
+  const mode = buildingPartial ? 'partial' : (buildingPreview || status.preview_error) ? 'so_far' : buildingFull ? 'full' : 'none';
+  return {
+    mode, can_build: false, boxes: 0, total: status.boxes?.length ?? 0,
+    ready: false, quality: null, master_ready: false, needs_master: false,
+    building: buildingPartial || buildingPreview || buildingFull,
+    building_quality: buildingFull ? 'master' : (buildingPartial || buildingPreview) ? 'draft' : null,
+    error: status.preview_error || status.export_error || '',
+  };
+}
+
+export function videoButtonLabel(status) {
+  const info = videoExport(status);
+  if (!info) return 'Full video';
+  if (info.mode === 'partial') {
+    if (info.building) return 'Partial video · building…';
+    return info.total ? `Partial video · ${info.boxes}/${info.total}` : 'Partial video';
+  }
+  if (info.mode === 'so_far') {
+    if (info.building) return 'Video so far · building…';
+    if (!info.can_build && !info.ready && info.error) return 'Video so far · unavailable';
+    return info.total ? `Video so far · ${info.boxes}/${info.total}` : 'Video so far';
+  }
+  if (info.mode === 'full') {
+    if (info.building && info.building_quality !== 'master') return 'Full video · building…';
+    return 'Full video';
+  }
+  return 'Full video';
+}
+
 // The Timeline frame (24 fps) shown at `seconds` into a video whose `clock` is [[first video frame, frames, first
 // Timeline frame, 1 when the Timeline advances with it or 0 while a bridge inserts time]], or the same frame without
 // one. Past the last part the Timeline holds at its end.

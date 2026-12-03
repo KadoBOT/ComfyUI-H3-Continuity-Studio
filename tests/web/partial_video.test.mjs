@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {exportedVideo, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoSeconds}
+import {draftBadge, exportedVideo, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoButtonLabel, videoExport, videoSeconds}
   from '../../web/h3c_partial_video.mjs';
 
 const view = (filename) => ({filename, subfolder: 'h3_sequences/seq', type: 'output', v: 'x'});
@@ -47,4 +47,29 @@ test('seeking finds the video moment of a Timeline frame, or null past the video
   assert.equal(videoSeconds(clock, 31), 60 / 24);
   assert.equal(videoSeconds(clock, 40), null);
   assert.equal(videoSeconds(null, 48), 2);
+});
+
+test('videoExport normalizes capability metadata and falls back for legacy statuses', () => {
+  const explicit = {
+    mode: 'full', can_build: true, boxes: 3, total: 3, ready: false,
+    quality: null, master_ready: false, needs_master: true, building: false, building_quality: null, error: '',
+  };
+  assert.deepEqual(videoExport({ok: true, video_export: explicit}), explicit);
+  const legacyFull = videoExport({ok: true, full_video: view('seq_full.mp4')});
+  assert.equal(legacyFull.mode, 'full');
+  assert.equal(legacyFull.ready, true);
+  assert.equal(legacyFull.master_ready, true);
+  assert.equal(legacyFull.needs_master, false);
+  const legacyNone = videoExport({ok: true});
+  assert.equal(legacyNone.can_build, false);
+  assert.equal(legacyNone.ready, false);
+});
+
+test('videoButtonLabel and draftBadge format unbuilt, building, so-far, partial, and draft states', () => {
+  assert.equal(videoButtonLabel({ok: true, video_export: {mode: 'full', can_build: true, boxes: 3, total: 3, building: false}}), 'Full video');
+  assert.equal(videoButtonLabel({ok: true, video_export: {mode: 'full', can_build: true, boxes: 3, total: 3, building: true, building_quality: 'draft'}}), 'Full video · building…');
+  assert.equal(videoButtonLabel({ok: true, video_export: {mode: 'so_far', can_build: true, boxes: 2, total: 5, building: false}}), 'Video so far · 2/5');
+  assert.equal(videoButtonLabel({ok: true, video_export: {mode: 'so_far', can_build: true, boxes: 2, total: 5, building: true}}), 'Video so far · building…');
+  assert.equal(videoButtonLabel({ok: true, video_export: {mode: 'partial', can_build: true, boxes: 2, total: 5, building: false}}), 'Partial video · 2/5');
+  assert.equal(draftBadge(), 'Draft preview · seams not blended');
 });

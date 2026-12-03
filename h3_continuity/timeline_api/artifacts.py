@@ -157,7 +157,7 @@ class Artifacts:
                 return artifacts
             owner = {"project_id":project["id"],"job_id":job["id"],"revision":job["revision"],
                      "profile_sha256":job["profile_sha256"],"owner_token":job["owner_token"]}
-            current = native.status(project,materialize=True,managed_owner=owner)
+            current = native.status(project, materialize=True, managed_owner=owner, background_video=False)
             descriptor = current.get("full_video")
             if not current.get("ok") or not descriptor:
                 raise APIError("full_video_unavailable", "Full video could not be materialized with every planned bridge.", status=409)

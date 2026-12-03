@@ -137,14 +137,14 @@ def video_codec(path):
         return CODEC_OF_STREAM.get(container.streams.video[0].codec_context.name, "H.264")
 
 
-def _add_video_stream(container, fps, width, height, crf, color_space="sRGB", codec="H.264"):
+def _add_video_stream(container, fps, width, height, crf, color_space="sRGB", codec="H.264", preset="medium"):
     if codec not in CODECS:
         raise ValueError(f"Unknown video codec {codec!r}; choose one of {', '.join(CODECS)}.")
     stream = container.add_stream(CODECS[codec], rate=Fraction(fps).limit_denominator(1001))
     stream.width, stream.height = width, height
     stream.pix_fmt = "yuv420p10le" if color_space in ("HDR", "HDR PQ") else "yuv420p"
     set_video_color_properties(stream.codec_context, color_space)
-    stream.options = {"crf": str(crf), "preset": "medium"}
+    stream.options = {"crf": str(crf), "preset": preset}
     if codec == "HEVC":
         stream.codec_tag = "hvc1"
         stream.options["x265-params"] = "log-level=error:bframes=0"
@@ -709,7 +709,7 @@ def _active_seams(windows, signatures, rate, seams):
     return result
 
 
-def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None):
+def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, preset="medium", report=None):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
     Videos may differ in frame rate, size, aspect ratio, colour space and codec: the join takes
@@ -750,7 +750,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                     video_stream.codec_tag = "hvc1"  # the mp4 muxer would otherwise write hev1, which Apple refuses
             else:
                 video_stream = _add_video_stream(container, rate, width, height, crf, space,
-                                                 CODEC_OF_STREAM.get(first[0], "H.264"))
+                                                 CODEC_OF_STREAM.get(first[0], "H.264"), preset=preset)
             audio_stream = _add_audio_stream(container, *audio) if audio is not None else None
             offset, encoded, clock = Fraction(0), 0, Fraction(0)
             incoming_gain = 1.0
@@ -853,6 +853,9 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             os.remove(temporary)
         raise
     written, note = _replace(temporary, path)
+    if isinstance(report, dict):
+        report["copy"] = bool(copy)
+        report["blended_seams"] = int(blended_seams)
     if not copy:
         details = []
         if len({signature[4] for signature in signatures}) > 1:

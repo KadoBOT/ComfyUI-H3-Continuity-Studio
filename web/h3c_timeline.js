@@ -12,18 +12,18 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=37d414aa720f';
+import { studio } from './h3c_studio.mjs?v=1f106bb09a38';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=e45e0db1d5df';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=1b398210d1b3';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=bfdddcb96fbb';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=4e995293c7b4';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=a906a227ac8e';
 import { pictureRefs } from './h3c_pictures.mjs?v=9210e1a7235a';
 import { voiceRefs } from './h3c_voices.mjs?v=3eefe61f01a7';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=fbd532779db0';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=b73a479d9ba3';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=ff9629e8d261';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=ff5c5f267f0d';
 import { TakesClient } from './h3c_takes.mjs?v=85586481a1ff';
-import {ProjectSession, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=db0391392ce2';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 
@@ -80,6 +80,7 @@ function setTimelineControl(control, value) {
 
 const NODE_TYPE = 'H3C_Timeline';
 const STATUS_URL = '/h3c/timeline/status';
+const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
 const BIBLE_URL = '/h3c/timeline/bible';
 const SETTINGS = ['width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames'];
 const MUTED = 2;
@@ -2424,8 +2425,8 @@ export class TimelineHost {
         if (controller.signal.aborted) return status;
         if (entry.request === this.request && !this.removed) this.statusRetries = 0;
         show(status);
-        // While the full video, partial video, or video so far builds in the background, check again now and then in case its event is missed.
-        if ((status?.full_video_building || status?.partial_video_building || status?.preview_video_building) && entry.request === this.request && !this.removed) this.schedule(15000, {force: true});
+        // While a requested video build runs in the background, check again now and then in case its event is missed.
+        if ((status?.video_export?.building || status?.full_video_building || status?.partial_video_building || status?.preview_video_building) && entry.request === this.request && !this.removed) this.schedule(15000, {force: true});
         return status;
       } catch (error) {
         if (controller.signal.aborted || error?.name === 'AbortError') return null;
@@ -2444,6 +2445,50 @@ export class TimelineHost {
     entry.promise = run;
     this.statusInFlight = entry;
     return run;
+  }
+
+  async buildVideo(quality = 'draft') {
+    if (this.projectAttached || this.project) return null;
+    const name = widgetValue(this.node, 'name');
+    if (!name) return null;
+    const body = this.requestBody();
+    const request = ++this.request;
+    const unchanged = () => {
+      const now = this.requestBody();
+      return now.timeline === body.timeline && stringifyJSON([now.name, now.settings]) === stringifyJSON([body.name, body.settings]);
+    };
+    try {
+      const response = await api.fetchApi(VIDEO_BUILD_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: stringifyJSON({...body, quality}),
+      });
+      const status = await response.json();
+      if (this.removed) return status;
+      if (status?.ok && request === this.request && unchanged()) {
+        this.editor.setStatus(status);
+        if (status.video_export?.building || status.full_video_building || status.preview_video_building) {
+          this.schedule(15000, {force: true});
+        }
+      } else if (status && status.ok === false && request === this.request && unchanged()) {
+        const current = this.editor.status;
+        if (current?.ok) {
+          const nextExport = current.video_export ? {...current.video_export, building: false, error: status.error} : undefined;
+          this.editor.setStatus({...current, export_error: status.error, ...(nextExport ? {video_export: nextExport} : {})});
+        }
+      }
+      return status;
+    } catch (error) {
+      const message = `Video build failed: ${error?.message ?? error}`;
+      if (!this.removed && request === this.request && unchanged()) {
+        const current = this.editor.status;
+        if (current?.ok) {
+          const nextExport = current.video_export ? {...current.video_export, building: false, error: message} : undefined;
+          this.editor.setStatus({...current, export_error: message, ...(nextExport ? {video_export: nextExport} : {})});
+        }
+      }
+      return {ok: false, error: message};
+    }
   }
 
   configureProject({preserveLocal=false}={}) {

@@ -78,8 +78,39 @@ def compose(clips, labels, output):
     subprocess.run(side_by_side.command([str(clip) for clip in clips], labels, str(output)), check=True)
 
 
+def build_master(server, project, scene, timeout=120):
+    """Explicitly trigger master full-video export via POST /h3c/timeline/video/build and poll until ready."""
+    import time
+    base = server.rstrip("/")
+    body = {"name": project, "timeline": json.dumps(scene["timeline"]), "settings": scene.get("settings") or {}}
+
+    def post(path, payload):
+        req = urllib.request.Request(f"{base}{path}", data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    res = post("/h3c/timeline/video/build", {**body, "quality": "master"})
+    if not res.get("ok"):
+        return None
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        ve = res.get("video_export") or {}
+        is_master = ve.get("master_ready", True) or ve.get("quality") == "master"
+        if res.get("full_video") and is_master and not res.get("full_video_building") and not ve.get("building"):
+            return res["full_video"]
+        if not res.get("full_video_building") and not ve.get("building"):
+            return res.get("full_video") if is_master else None
+        time.sleep(0.5)
+        res = post("/h3c/timeline/status", body)
+        if not res.get("ok"):
+            return None
+    ve = res.get("video_export") or {}
+    return res.get("full_video") if (ve.get("master_ready", True) or ve.get("quality") == "master") else None
+
+
 def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
-        render=render_scene.render, probe=probe, compose=compose):
+        render=render_scene.render, probe=probe, compose=compose, build_master=build_master):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     scene = load_scene(spec)
@@ -88,8 +119,10 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
         if arms and name not in arms:
             continue
         records, info = [], []
+        arm_sc = arm_scene(scene, arm)
+        project = f"ps-{scenario}-{name}"
         try:
-            for record in render(server, arm_graph(graph, arm), arm_scene(scene, arm), f"ps-{scenario}-{name}", cap):
+            for record in render(server, arm_graph(graph, arm), arm_sc, project, cap):
                 records.append(record)
                 info += record["info"]
         except SystemExit as stopped:  # render_scene stops a run that exceeds its cap
@@ -97,6 +130,15 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
         except urllib.error.HTTPError as rejected:  # ComfyUI refused the prompt, e.g. a missing node
             info.append(f"HTTP {rejected.code}: {rejected.read().decode('utf-8', 'replace')[:500]}")
         video = full_video(output_root, records)
+        if video is None and records and records[-1].get("status") == "success":
+            try:
+                view = build_master(server, project, arm_sc)
+            except (urllib.error.URLError, OSError, ValueError):
+                view = None
+            if view:
+                candidate = Path(output_root) / view.get("subfolder", "") / view["filename"]
+                if candidate.is_file():
+                    video = candidate
         copied = None
         if video is not None:
             copied = out / f"{name}.mp4"

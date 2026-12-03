@@ -234,10 +234,11 @@ class NativeQueue:
         # A reused PID belongs to a process with a different OS start time.
         return "alive" if abs(started - recorded["started"]) < 1 else "gone"
 
-    def status(self, project, *, materialize=False, managed_owner=None):
+    def status(self, project, *, materialize=False, managed_owner=None, background_video=True):
         prepared = project["prepared"]
         return timeline_node.request_status({"name": project["sequence"], "timeline": json.dumps(prepared["timeline"]),
-                                             "settings": prepared["settings"]}, materialize=materialize, managed_owner=managed_owner)
+                                             "settings": prepared["settings"]}, materialize=materialize,
+                                            managed_owner=managed_owner, background_video=background_video)
 
 # static-configuration-interop-v1
 

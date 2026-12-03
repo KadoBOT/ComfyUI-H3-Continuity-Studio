@@ -37,7 +37,7 @@ def splice_ranges(units):
 def native_status(body):
     """Native compatibility plus exact manifest/file evidence, under one read lock."""
     with nodes.SEQUENCE_LOCK:
-        status = timeline_node.request_status(body, materialize=False)
+        status = timeline_node.request_status(body, materialize=False, include_cached_videos=False)
         if not status.get("ok"):
             raise APIError("native_state_unavailable", "Native Timeline status could not be inspected.", status=409)
         folder = Path(store.sequence_dir(nodes.sequences_root(), body["name"])).resolve()

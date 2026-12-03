@@ -1,30 +1,24 @@
 """Partial video for `video_slices`: the boxes rendered so far at the Timeline's full length, with the split video's own
 frames and sound in place of the others. The source reaches H3 Timeline only as a frame batch while the graph runs, so
-the node saves it into the sequence folder at render size, and the status builds the partial video from it."""
+the node saves it into the sequence folder at render size, and explicit video builds produce the partial video from it."""
 
 import copy
 import hashlib
 import json
 import os
 import threading
-import time
-import uuid
 
 from safetensors import safe_open
 from safetensors.torch import save_file
 
 from . import audio_tracks, media, store, timing
 from . import timeline as rules
-from .nodes import SEQUENCE_LOCK
+from .nodes import _notify, _prune_video_files, sequence_lock
 
 SOURCE_CRF = 18
 NO_FRAMES = "Partial video skipped: a rendered clip's video or audio file is missing."
-BUILDING = "The partial video is being built in the background."
-
-# Background partial-video builds by normalized sequence folder: {"fingerprint", "thread", "error"}.
-# At most one partial-video build thread runs per sequence folder at a time.
-_BUILDS = {}
-_BUILDS_LOCK = threading.Lock()
+_LOCK = threading.RLock()
+_JOBS = {}
 
 
 def _sound_slot(slot):
@@ -39,7 +33,7 @@ def keep_source(folder, name, slot, images, audios, width, height, digest):
     heard = sound in audios
     fingerprint = hashlib.sha1(json.dumps([slot, digest(slot), digest(sound) if heard else None, width, height])
                                .encode("utf-8")).hexdigest()
-    with SEQUENCE_LOCK:
+    with sequence_lock(folder):
         record = store.load_manifest(folder).get("source") or {}
     if record.get("fingerprint") == fingerprint and os.path.isfile(os.path.join(folder, record.get("file", ""))):
         return False
@@ -53,7 +47,7 @@ def keep_source(folder, name, slot, images, audios, width, height, digest):
         waveform = audios[sound]["waveform"][0, :2].float().cpu().contiguous()
         save_file({"waveform": waveform}, os.path.join(folder, audio_file),
                   metadata={"sample_rate": str(int(audios[sound]["sample_rate"]))})
-    with SEQUENCE_LOCK:
+    with sequence_lock(folder):
         manifest = store.load_manifest(folder)
         manifest["source"] = {"file": os.path.basename(written), "audio": audio_file if heard else None, "slot": slot,
                               "frames": int(frames.shape[0]), "width": width, "height": height,
@@ -83,7 +77,7 @@ def parts(parsed, manifest, done):
     by_index = {entry["index"]: entry for entry in manifest["segments"]}
     found, position = [], 0
     for index in range(len(parsed.boxes)):
-        count = rules.played_frames(parsed, index)
+        count = rules.visible_frames(parsed, index)
         entry = by_index.get(index + 1)
         if index in done and entry is not None and entry.get("video"):
             found.append((entry, 0, store.played_frames(entry)))
@@ -93,51 +87,71 @@ def parts(parsed, manifest, done):
     return found
 
 
-def _inspect(folder, parsed, manifest, done, soundtrack):
-    """Validate inputs and compute the cache fingerprint without decoding or encoding media.
-    Returns (kind, payload, note): 'skip', 'cached', or 'build'."""
+def _prepare(folder, parsed, manifest, done, soundtrack, *, blend_seams=True):
+    """Returns `(found, source, rendered_count, fingerprint, error_note)` without encoding."""
     source = manifest.get("source")
     if not source or source.get("slot") not in parsed.video_slices:
-        return "skip", None, ""
+        return None, None, 0, None, ""
     found = parts(parsed, manifest, done)
     rendered = [entry for entry, _, _ in found if entry is not None]
     gaps = [first + count for entry, first, count in found if entry is None]
     if not rendered or not gaps:
-        return "skip", None, ""
+        return None, None, 0, None, ""
     needed = max(gaps)
     if source["frames"] < needed:
-        return "skip", None, (f"Partial video skipped: {source['slot']} has {source['frames']} frames, but the Timeline needs "
-                              f"{needed}.")
+        return None, None, 0, None, (f"Partial video skipped: {source['slot']} has {source['frames']} frames, but the Timeline needs "
+                                     f"{needed}.")
     sources = [_stamp(folder, source["file"]), _stamp(folder, source["audio"]) if source.get("audio") else []]
     if None in sources:
-        return "skip", None, ""
+        return None, None, 0, None, ""
     items = [["source", source, sources]]
     for entry, first, count in found:
         if entry is None:
             items.append([None, first, count])
             continue
         files = [entry["video"]["file"], *([entry["stem"] + ".safetensors"] if entry.get("audio_sample_rate") else [])]
-        overlap_file = ((entry.get("video") or {}).get("overlap") or {}).get("file") if store.has_overlap_video(folder, entry) else None
-        if overlap_file:
-            files.append(overlap_file)
+        if blend_seams:
+            overlap_file = ((entry.get("video") or {}).get("overlap") or {}).get("file") if store.has_overlap_video(folder, entry) else None
+            if overlap_file:
+                files.append(overlap_file)
         stamps = [_stamp(folder, filename) for filename in files]
         if None in stamps:
-            return "skip", None, NO_FRAMES
+            return None, None, 0, None, NO_FRAMES
         items.append([entry, stamps, first, count])
     if soundtrack:
         items.append(["soundtrack", audio_tracks.soundtrack_sources(soundtrack)])
-    fingerprint = hashlib.sha1(json.dumps(["smallest-clip-size-1", items], sort_keys=True).encode("utf-8")).hexdigest()
+    prefix = "smallest-clip-size-1" if blend_seams else "fast-draft-1"
+    fingerprint = hashlib.sha1(json.dumps([prefix, items], sort_keys=True).encode("utf-8")).hexdigest()
+    return found, source, len(rendered), fingerprint, ""
+
+
+def current(folder, parsed, manifest, done, soundtrack, *, blend_seams=False):
+    """Returns the current saved `partial_video` record if up to date on disk, else None."""
+    _, _, _, fingerprint, _ = _prepare(folder, parsed, manifest, done, soundtrack, blend_seams=blend_seams)
+    if not fingerprint:
+        return None
     record = manifest.get("partial_video")
     if (record and record.get("sources") == fingerprint and os.path.basename(record["file"]) == record["file"]
             and os.path.isfile(os.path.join(folder, record["file"]))):
-        return "cached", record, ""
-    return "build", {
-        "source": source,
-        "found": found,
-        "rendered": len(rendered),
-        "boxes": len(found),
-        "fingerprint": fingerprint,
-    }, ""
+        return record
+    return None
+
+
+def state(folder):
+    """{"building": bool, "fingerprint": str or None, "error": str or None} for `folder`'s partial video."""
+    with _LOCK:
+        job = _JOBS.get(os.path.normcase(folder)) or {}
+        thread = job.get("thread")
+        return {"building": bool(thread and thread.is_alive()), "fingerprint": job.get("fingerprint"),
+                "error": job.get("error")}
+
+
+def wait(folder, timeout=None):
+    """Waits for any active background partial-video build of `folder`."""
+    with _LOCK:
+        thread = (_JOBS.get(os.path.normcase(folder)) or {}).get("thread")
+    if thread is not None:
+        thread.join(timeout)
 
 
 def _build_audio(folder, parsed, source, found, soundtrack):
@@ -171,24 +185,26 @@ def _build_audio(folder, parsed, source, found, soundtrack):
     return media.assemble_entry_audio(pieces)
 
 
-def _build_windows_and_seams(folder, source, found):
-    """Build `(windows, seams)` for `media.build_full_video`, coalescing contiguous unrendered source windows."""
+def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerprint, soundtrack, crf,
+                    *, blend_seams=True, preset="medium", temporary=None):
+    audio = _build_audio(folder, parsed, source, found, soundtrack)
     seams = [None] * len(found)
-    for idx in range(1, len(found)):
-        prev_entry, prev_first, prev_count = found[idx - 1]
-        entry, first, _ = found[idx]
-        if prev_entry is None or entry is None or first != 0:
-            continue
-        if int(entry.get("context_frames") or 0) <= 0 or prev_first + prev_count != store.played_frames(prev_entry):
-            continue
-        if not store.has_overlap_video(folder, entry):
-            continue
-        overlap_meta = (entry.get("video") or {}).get("overlap") or {}
-        seams[idx] = {
-            "overlap": store.overlap_video_path(folder, entry),
-            "fps": overlap_meta.get("fps") or (entry.get("video") or {}).get("fps") or timing.FPS,
-            "color_space": overlap_meta.get("color_space") or (entry.get("video") or {}).get("color_space") or "sRGB",
-        }
+    if blend_seams:
+        for idx in range(1, len(found)):
+            prev_entry, prev_first, prev_count = found[idx - 1]
+            entry, first, _ = found[idx]
+            if prev_entry is None or entry is None or first != 0:
+                continue
+            if int(entry.get("context_frames") or 0) <= 0 or prev_first + prev_count != store.played_frames(prev_entry):
+                continue
+            if not store.has_overlap_video(folder, entry):
+                continue
+            overlap_meta = (entry.get("video") or {}).get("overlap") or {}
+            seams[idx] = {
+                "overlap": store.overlap_video_path(folder, entry),
+                "fps": overlap_meta.get("fps") or (entry.get("video") or {}).get("fps") or timing.FPS,
+                "color_space": overlap_meta.get("color_space") or (entry.get("video") or {}).get("color_space") or "sRGB",
+            }
     source_path = os.path.join(folder, source["file"])
     windows, merged_seams = [], []
     for (entry, first, count), seam in zip(found, seams):
@@ -206,219 +222,99 @@ def _build_windows_and_seams(folder, source, found):
             windows.append((os.path.join(folder, entry["video"]["file"]),
                             *media.window_at_fps(first, count, entry["video"].get("fps"))))
             merged_seams.append(seam)
-    return windows, merged_seams
-
-
-def _encode(folder, name, parsed, info, soundtrack, crf, *, output_path=None, temporary=None):
-    source, found = info["source"], info["found"]
-    audio = _build_audio(folder, parsed, source, found, soundtrack)
-    windows, seams = _build_windows_and_seams(folder, source, found)
-    kwargs = {"seams": seams} if any(item is not None for item in seams) else {}
+    kwargs = {}
     if temporary is not None:
         kwargs["temporary"] = temporary
-    target = output_path or os.path.join(folder, f"{name}_partial.mp4")
-    written, note = media.build_full_video(target, windows, audio, crf, **kwargs)
+    if preset != "medium":
+        kwargs["preset"] = preset
+    if blend_seams and any(item is not None for item in merged_seams):
+        kwargs["seams"] = merged_seams
+    written, note = media.build_full_video(os.path.join(folder, f"{name}_partial.mp4"), windows, audio, crf, **kwargs)
     if written is None:
         return None, f"Partial video skipped: {note.removeprefix('Full video skipped: ')}"
-    record = {"file": os.path.basename(written), "sources": info["fingerprint"],
-              "rendered": info["rendered"], "boxes": info["boxes"]}
-    return record, ""
+    return {"file": os.path.basename(written), "sources": fingerprint, "rendered": rendered_count, "boxes": len(found)}, ""
 
 
-def _cleanup_old_partial_files(folder, name, keep_file):
-    stem = f"{name}_partial"
-    try:
-        entries = os.listdir(folder)
-    except OSError:
-        return
-    for file in entries:
-        if file == keep_file or file.startswith(f"{stem}_stage_"):
-            continue
-        if file == f"{stem}.mp4" or (file.startswith(f"{stem}_") and file.endswith(".mp4")):
-            try:
-                os.remove(os.path.join(folder, file))
-            except OSError:
-                pass
-
-
-def _earlier_record(folder, manifest, boxes):
-    earlier = manifest.get("partial_video")
-    if not isinstance(earlier, dict):
-        return None
-    file = earlier.get("file")
-    if (file and os.path.basename(file) == file and earlier.get("boxes") == boxes
-            and os.path.isfile(os.path.join(folder, file))):
-        return earlier
-    return None
-
-
-def state(folder):
-    """{"building": bool, "fingerprint": str or None, "error": str or None} for sequence `folder`'s partial video."""
-    with _BUILDS_LOCK:
-        entry = _BUILDS.get(os.path.normcase(folder)) or {}
-        thread = entry.get("thread")
-        return {"building": bool(thread and thread.is_alive()), "fingerprint": entry.get("fingerprint"),
-                "error": entry.get("error")}
-
-
-def wait(folder, timeout=None):
-    """Waits for any background partial-video build (including chained rebuilds) of `folder`."""
-    deadline = None if timeout is None else time.monotonic() + timeout
-    key = os.path.normcase(folder)
-    while True:
-        with _BUILDS_LOCK:
-            thread = (_BUILDS.get(key) or {}).get("thread")
-        if thread is None or not thread.is_alive():
-            return
-        remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
-        thread.join(remaining)
-        if deadline is not None and time.monotonic() >= deadline:
-            return
-
-
-def build(folder, name, parsed, manifest, done, soundtrack, crf):
+def build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=True, preset="medium"):
     """`{name}_partial.mp4` from `parts`, with the marked `soundtrack` clips, or else each saved segment's audio and the
     source's soundtrack (silence without one). The saved file is reused while its sources are unchanged.
     Returns (manifest record or None, why it was not built or "")."""
-    kind, payload, note = _inspect(folder, parsed, manifest, done, soundtrack)
-    if kind == "skip":
+    found, source, rendered_count, fingerprint, note = _prepare(folder, parsed, manifest, done, soundtrack,
+                                                                blend_seams=blend_seams)
+    if not fingerprint:
         return None, note
-    if kind == "cached":
-        return payload, ""
-    record, note = _encode(folder, name, parsed, payload, soundtrack, crf)
+    record = manifest.get("partial_video")
+    if (record and record.get("sources") == fingerprint and os.path.basename(record["file"]) == record["file"]
+            and os.path.isfile(os.path.join(folder, record["file"]))):
+        return record, ""
+    record, note = _encode_partial(folder, name, parsed, source, found, rendered_count, fingerprint, soundtrack, crf,
+                                   blend_seams=blend_seams, preset=preset)
     if record is None:
         return None, note
     manifest["partial_video"] = record
     store.write_manifest(folder, manifest)
+    _prune_video_files(folder, name, "_partial.mp4", keep_file=record["file"])
     return record, ""
 
 
-def ensure(folder, name, parsed, manifest, done, soundtrack, crf):
-    """Non-blocking partial-video build for status requests.
-    Plans under the caller's lock, encodes off-lock into a staged file on a single background thread per folder,
-    publishes and commits under SEQUENCE_LOCK only if the inputs have not changed, chains any newer fingerprint that
-    arrived mid-encode, and emits `h3c-full-video` when finished.
-    Returns (manifest record or None, building: bool, error note or "")."""
-    kind, payload, note = _inspect(folder, parsed, manifest, done, soundtrack)
-    if kind == "skip":
+def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=False, preset="veryfast", restack=None):
+    """Non-blocking background partial-video build. Returns `(record_or_None, building, note)`."""
+    found, source, rendered_count, fingerprint, note = _prepare(folder, parsed, manifest, done, soundtrack,
+                                                                blend_seams=blend_seams)
+    if not fingerprint:
         return None, False, note
-    if kind == "cached":
-        return payload, False, ""
-
-    fingerprint = payload["fingerprint"]
-    earlier = _earlier_record(folder, manifest, payload["boxes"])
-    key = os.path.normcase(folder)
-
-    def make_job():
-        return {
-            "parsed": parsed,
-            "manifest": manifest,
-            "snap_info": copy.deepcopy(payload),
-            "snap_segments": copy.deepcopy(manifest.get("segments")),
-            "snap_source": copy.deepcopy(manifest.get("source")),
-            "snap_done": frozenset(done),
-            "snap_soundtrack": copy.deepcopy(soundtrack),
-            "crf": crf,
-            "fingerprint": fingerprint,
-        }
-
-    with _BUILDS_LOCK:
-        entry = _BUILDS.get(key) or {}
-        thread = entry.get("thread")
-        if thread is not None and thread.is_alive():
-            if entry.get("fingerprint") == fingerprint:
-                entry["pending"] = None
-            elif (entry.get("pending") or {}).get("fingerprint") != fingerprint:
-                entry["pending"] = make_job()
-            return earlier, True, ""
-        if entry.get("error") and entry.get("fingerprint") == fingerprint:
-            return earlier, False, entry["error"]
-
-        initial_job = make_job()
+    record = manifest.get("partial_video")
+    if (record and record.get("sources") == fingerprint and os.path.basename(record["file"]) == record["file"]
+            and os.path.isfile(os.path.join(folder, record["file"]))):
+        return record, False, ""
+    job_key = os.path.normcase(folder)
+    with _LOCK:
+        job = _JOBS.get(job_key) or {}
+        if job.get("thread") and job["thread"].is_alive():
+            return None, True, ""
+        if job.get("error") and job.get("fingerprint") == fingerprint:
+            return None, False, job["error"]
+        snap_source = copy.deepcopy(source)
+        snap_found = copy.deepcopy(found)
+        snap_done = set(done)
+        snap_soundtrack = list(soundtrack)
 
         def run():
-            from . import nodes as continuity
-            job = initial_job
+            error = None
             try:
-                while True:
-                    job_fp = job["fingerprint"]
-                    error = None
-                    staged = temporary = written_path = None
-                    committed = False
-                    try:
-                        token = f"{threading.get_ident()}_{uuid.uuid4().hex[:8]}"
-                        staged = os.path.join(folder, f"{name}_partial_stage_{token}.mp4")
-                        temporary = os.path.join(folder, f"{name}_partial_stage_{token}.tmp.mp4")
-                        record, encode_note = _encode(
-                            folder, name, job["parsed"], job["snap_info"], job["snap_soundtrack"], job["crf"],
-                            output_path=staged, temporary=temporary,
-                        )
-                        if record is not None:
-                            written_path = os.path.join(folder, record["file"])
-                            keep_file = None
-                            with SEQUENCE_LOCK:
-                                latest = store.load_manifest(folder)
-                                check_kind, check_payload, _ = _inspect(
-                                    folder, job["parsed"], latest, job["snap_done"], job["snap_soundtrack"],
-                                )
-                                check_fp = (check_payload["sources"] if check_kind == "cached"
-                                            else check_payload["fingerprint"] if check_kind == "build" else None)
-                                if (latest.get("segments") == job["snap_segments"]
-                                        and latest.get("source") == job["snap_source"]
-                                        and check_fp == job_fp):
-                                    published, _ = media._replace(written_path, os.path.join(folder, f"{name}_partial.mp4"))
-                                    record["file"] = os.path.basename(published)
-                                    latest["partial_video"] = record
-                                    store.write_manifest(folder, latest)
-                                    job["manifest"]["partial_video"] = record
-                                    committed = True
-                                    keep_file = record["file"]
-                            if committed:
-                                _cleanup_old_partial_files(folder, name, keep_file)
-                        elif encode_note:
-                            error = encode_note
-                    except Exception as failure:
-                        error = f"Partial video could not be saved: {failure}"
-                    finally:
-                        if not committed:
-                            for leftover in {written_path, staged, temporary}:
-                                if leftover and os.path.exists(leftover):
-                                    try:
-                                        os.remove(leftover)
-                                    except OSError:
-                                        pass
-
-                    next_job = None
-                    with _BUILDS_LOCK:
-                        current = _BUILDS.get(key) or {}
-                        pending = current.get("pending")
-                        if pending is not None:
-                            next_job = pending
-                            _BUILDS[key] = {
-                                "fingerprint": pending["fingerprint"],
-                                "thread": threading.current_thread(),
-                                "error": None,
-                                "pending": None,
-                            }
+                temporary = os.path.join(folder, f"{name}_partial.{threading.get_ident()}.tmp.mp4")
+                built, err = _encode_partial(folder, name, parsed, snap_source, snap_found, rendered_count,
+                                             fingerprint, snap_soundtrack, crf, blend_seams=blend_seams, preset=preset,
+                                             temporary=temporary)
+                if built is None:
+                    error = err or "Partial video could not be saved."
+                else:
+                    written_path = os.path.join(folder, built["file"])
+                    discard = False
+                    with sequence_lock(folder):
+                        latest = store.load_manifest(folder)
+                        check_manifest = restack(folder, latest) if callable(restack) else latest
+                        _, _, _, current_fp, _ = _prepare(folder, parsed, check_manifest, snap_done, snap_soundtrack,
+                                                          blend_seams=blend_seams)
+                        if current_fp == fingerprint:
+                            latest["partial_video"] = built
+                            store.write_manifest(folder, latest)
                         else:
-                            _BUILDS[key] = {
-                                "fingerprint": job_fp,
-                                "thread": None,
-                                "error": error,
-                                "pending": None,
-                            }
-                    continuity._notify(name)
-                    if next_job is None:
-                        return
-                    job = next_job
-            finally:
-                with _BUILDS_LOCK:
-                    current = _BUILDS.get(key)
-                    if current and current.get("thread") is threading.current_thread():
-                        current["thread"] = None
-                        current["pending"] = None
+                            discard = True
+                    if discard:
+                        try:
+                            os.remove(written_path)
+                        except OSError:
+                            pass
+                    else:
+                        _prune_video_files(folder, name, "_partial.mp4", keep_file=built["file"])
+            except Exception as failure:
+                error = f"Partial video could not be saved: {failure}"
+            with _LOCK:
+                _JOBS[job_key] = {"fingerprint": fingerprint, "thread": None, "error": error}
+            _notify(name)
 
         thread = threading.Thread(target=run, name=f"h3c-partial-video-{name}", daemon=True)
-        _BUILDS[key] = {"fingerprint": fingerprint, "thread": thread, "error": None, "pending": None}
+        _JOBS[job_key] = {"fingerprint": fingerprint, "thread": thread, "error": None}
         thread.start()
-    return earlier, True, ""
+    return None, True, ""

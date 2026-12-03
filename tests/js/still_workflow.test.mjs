@@ -134,3 +134,270 @@ test('the shipped Qwen example binds without a recipe node', () => {
   assert.deepEqual(recipe.bindings.prompt, {node: `${instance.id}:6`, input: 'value'});
   assert.ok(recipe.bindings.size.width.length && recipe.bindings.size.height.length);
 });
+
+test('renamed subgraph labels (like Krea-2 Turbo) bind prompt, seed, width and height', () => {
+  const krea = {
+    id: 'krea2', name: 'Text to Image (Krea-2 Turbo)', inputNode: {id: INPUT},
+    inputs: [
+      {name: 'value', label: 'prompt', type: 'STRING'},
+      {name: 'width_1', label: 'width', type: 'INT'},
+      {name: 'height_1', label: 'height', type: 'INT'},
+      {name: 'seed_1', label: 'seed', type: 'INT'},
+      {name: 'unet_name', type: 'COMBO'},
+    ],
+    nodes: [
+      {id: 19, type: 'PrimitiveStringMultiline', inputs: [{name: 'value', type: 'STRING'}]},
+      {id: 5, type: 'EmptyLatentImage', inputs: [{name: 'width', type: 'INT'}, {name: 'height', type: 'INT'}]},
+      {id: 3, type: 'KSampler', inputs: [{name: 'seed', type: 'INT'}]},
+      {id: 8, type: 'VAEDecode', inputs: []},
+    ],
+    links: [
+      {id: 45, origin_id: INPUT, origin_slot: 0, target_id: 19, target_slot: 0},
+      {id: 75, origin_id: INPUT, origin_slot: 1, target_id: 5, target_slot: 0},
+      {id: 76, origin_id: INPUT, origin_slot: 2, target_id: 5, target_slot: 1},
+      {id: 77, origin_id: INPUT, origin_slot: 3, target_id: 3, target_slot: 0},
+    ],
+  };
+  const workflow = {
+    nodes: [
+      {id: 1, type: 'H3C_Timeline', inputs: [{name: 'still_image', link: 20}]},
+      {id: 9889, type: 'krea2', inputs: [
+        {name: 'value', label: 'prompt', type: 'STRING'},
+        {name: 'width_1', label: 'width', type: 'INT'},
+        {name: 'height_1', label: 'height', type: 'INT'},
+        {name: 'seed_1', label: 'seed', type: 'INT'},
+      ]},
+    ],
+    links: [[20, 9889, 0, 1, 0, 'IMAGE']],
+    definitions: {subgraphs: [krea]},
+  };
+  const output = {
+    '1': {class_type: 'H3C_Timeline', inputs: {still_image: ['9889:8', 0]}},
+    '9889:19': {class_type: 'PrimitiveStringMultiline', inputs: {value: 'old'}},
+    '9889:5': {class_type: 'EmptyLatentImage', inputs: {width: ['9229', 2], height: ['9229', 3]}},
+    '9889:3': {class_type: 'KSampler', inputs: {seed: 77}},
+    '9889:8': {class_type: 'VAEDecode', inputs: {samples: ['9889:3', 0]}},
+  };
+  const recipe = captureRecipe({workflow, output}, '1');
+  assert.equal(recipe.label, 'Text to Image (Krea-2 Turbo)');
+  assert.deepEqual(recipe.output, ['9889:8', 0]);
+  assert.deepEqual(recipe.bindings.prompt, {node: '9889:19', input: 'value'});
+  assert.deepEqual(recipe.bindings.seed, {node: '9889:3', input: 'seed'});
+  assert.deepEqual(recipe.bindings.size, {
+    width: [{node: '9889:5', input: 'width'}],
+    height: [{node: '9889:5', input: 'height'}],
+  });
+  assert.deepEqual(recipe.bindings.references, []);
+  const controls = recipeControls({output}, recipe);
+  assert.equal(controls.seed, 77);
+  assert.equal(controls.width, undefined);
+  assert.equal(controls.height, undefined);
+});
+
+test('explicit slot label takes precedence over raw name, and internal reroutes/Set+Get/bypass are followed', () => {
+  const def = {
+    id: 'routed', name: 'Routed', inputNode: {id: INPUT},
+    inputs: [
+      {name: 'prompt', label: 'system_prompt', type: 'STRING'},
+      {name: 'text_in', label: 'prompt', type: 'STRING'},
+      {name: 'seed_in', label: 'seed', type: 'INT'},
+    ],
+    nodes: [
+      {id: 10, type: 'Reroute', inputs: [{name: '', type: '*'}], outputs: [{name: '', type: '*'}]},
+      {id: 11, type: 'SetNode', widgets_values: ['SEED_VAR'], inputs: [{name: 'INT', type: 'INT'}]},
+      {id: 12, type: 'GetNode', widgets_values: ['SEED_VAR'], outputs: [{name: 'INT', type: 'INT'}]},
+      {id: 13, type: 'StringTrim', mode: 4, inputs: [{name: 'text', type: 'STRING'}], outputs: [{name: 'STRING', type: 'STRING'}]},
+      {id: 2, type: 'Encode', inputs: [{name: 'text', type: 'STRING'}]},
+      {id: 3, type: 'Encode', inputs: [{name: 'text', type: 'STRING'}]},
+      {id: 4, type: 'Sample', inputs: [{name: 'seed', type: 'INT'}]},
+      {id: 5, type: 'Decode', inputs: []},
+    ],
+    links: [
+      {id: 1, origin_id: INPUT, origin_slot: 0, target_id: 2, target_slot: 0},
+      {id: 2, origin_id: INPUT, origin_slot: 1, target_id: 10, target_slot: 0},
+      {id: 3, origin_id: 10, origin_slot: 0, target_id: 13, target_slot: 0},
+      {id: 4, origin_id: 13, origin_slot: 0, target_id: 3, target_slot: 0},
+      {id: 5, origin_id: INPUT, origin_slot: 2, target_id: 11, target_slot: 0},
+      {id: 6, origin_id: 12, origin_slot: 0, target_id: 4, target_slot: 0},
+    ],
+  };
+  const workflow = {
+    nodes: [{id: 1, type: 'H3C_Timeline', inputs: [{name: 'still_image', link: 20}]}, {id: 9, type: 'routed'}],
+    links: [[20, 9, 0, 1, 0, 'IMAGE']],
+    definitions: {subgraphs: [def]},
+  };
+  const output = {
+    '1': {class_type: 'H3C_Timeline', inputs: {still_image: ['9:5', 0]}},
+    '9:2': {class_type: 'Encode', inputs: {text: 'sys'}},
+    '9:3': {class_type: 'Encode', inputs: {text: 'user'}},
+    '9:4': {class_type: 'Sample', inputs: {seed: 9}},
+    '9:5': {class_type: 'Decode', inputs: {samples: ['9:4', 0]}},
+  };
+  const recipe = captureRecipe({workflow, output}, '1');
+  assert.deepEqual(recipe.bindings.prompt, {node: '9:3', input: 'text'});
+  assert.deepEqual(recipe.bindings.seed, {node: '9:4', input: 'seed'});
+});
+
+test('reroutes and Get/Set nodes between generator and Timeline keep detection working', () => {
+  const workflow = {
+    nodes: [
+      {id: 1, type: 'H3C_Timeline', inputs: [{name: 'still_image', link: 30}]},
+      {id: 9, type: 'mine'},
+      {id: 10, type: 'Reroute', inputs: [{name: '', type: '*', link: 20}], outputs: [{name: '', type: '*'}]},
+      {id: 11, type: 'SetNode', widgets_values: ['STILL'], inputs: [{name: 'IMAGE', type: 'IMAGE', link: 21}]},
+      {id: 12, type: 'GetNode', widgets_values: ['STILL'], outputs: [{name: 'IMAGE', type: 'IMAGE'}]},
+    ],
+    links: [
+      [20, 9, 0, 10, 0, 'IMAGE'],
+      [21, 10, 0, 11, 0, 'IMAGE'],
+      [30, 12, 0, 1, 0, 'IMAGE'],
+    ],
+    definitions: {subgraphs: [full()]},
+  };
+  // ComfyUI compiles away Reroute and SetNode/GetNode so output links directly to 9:5.
+  const recipe = captureRecipe({workflow, output: compiled()}, '1');
+  assert.equal(recipe.label, 'Mine');
+  assert.deepEqual(recipe.output, ['9:5', 0]);
+  assert.deepEqual(recipe.bindings.prompt, {node: '9:3', input: 'text'});
+  assert.deepEqual(recipe.bindings.seed, {node: '9:4', input: 'seed'});
+});
+
+test('CustomCombo + easy anythingIndexSwitch selects the active image generator (even inside a selector subgraph)', () => {
+  const alt = {
+    id: 'alt', name: 'Krea 2', inputNode: {id: INPUT},
+    inputs: [{name: 'value', label: 'prompt', type: 'STRING'}, {name: 'seed_1', label: 'seed', type: 'INT'}],
+    nodes: [{id: 3, type: 'Encode', inputs: [{name: 'text'}]}, {id: 4, type: 'Sample', inputs: [{name: 'seed'}]}, {id: 5, type: 'Decode', inputs: []}],
+    links: [
+      {id: 1, origin_id: INPUT, origin_slot: 0, target_id: 3, target_slot: 0},
+      {id: 2, origin_id: INPUT, origin_slot: 1, target_id: 4, target_slot: 0},
+    ],
+  };
+  const selectorSg = {
+    id: 'selector', name: 'Still Selector', inputNode: {id: INPUT},
+    inputs: [{name: 'choice', type: 'COMBO'}, {name: 'a', type: 'IMAGE'}, {name: 'b', type: 'IMAGE'}],
+    nodes: [{id: 1, type: 'CustomCombo'}, {id: 2, type: 'easy anythingIndexSwitch'}],
+    links: [],
+  };
+  const workflow = {
+    nodes: [
+      {id: 1, type: 'H3C_Timeline', inputs: [{name: 'still_image', link: 99}]},
+      {id: 9, type: 'mine'},
+      {id: 10, type: 'alt'},
+      {id: 20, type: 'selector'},
+    ],
+    links: [[99, 20, 0, 1, 0, 'IMAGE']],
+    definitions: {subgraphs: [full(), alt, selectorSg]},
+  };
+  const makeOutput = (choice, index) => ({
+    '1': {class_type: 'H3C_Timeline', inputs: {still_image: ['20:2', 0]}},
+    '20:1': {class_type: 'CustomCombo', inputs: {choice, index, option1: 'MiniMax', option2: 'Krea 2', option3: ''}},
+    '20:2': {class_type: 'easy anythingIndexSwitch', inputs: {index: ['20:1', 1], value0: ['9:5', 0], value1: ['10:5', 0]}},
+    '9:3': {class_type: 'MiniMaxH3ImageConditioning', inputs: {text: 'old'}},
+    '9:4': {class_type: 'Sample', inputs: {seed: 11, width: 1024, height: 576}},
+    '9:5': {class_type: 'Decode', inputs: {samples: ['9:4', 0]}},
+    '9:6': {class_type: 'Encode', inputs: {text: ''}},
+    '10:3': {class_type: 'Encode', inputs: {text: 'krea'}},
+    '10:4': {class_type: 'Sample', inputs: {seed: 99}},
+    '10:5': {class_type: 'Decode', inputs: {samples: ['10:4', 0]}},
+  });
+
+  const first = captureRecipe({workflow, output: makeOutput('MiniMax', 0)}, '1');
+  assert.equal(first.label, 'Mine');
+  assert.equal(first.reference_label, '<Picture {index}>');
+  assert.deepEqual(first.output, ['9:5', 0]);
+  assert.deepEqual(first.bindings.prompt, {node: '9:3', input: 'text'});
+
+  // Works even if CustomCombo index widget is stale (-1), resolving from choice + option1..N.
+  const second = captureRecipe({workflow, output: makeOutput('Krea 2', -1)}, '1');
+  assert.equal(second.label, 'Krea 2');
+  assert.equal(second.reference_label, 'image {index}');
+  assert.deepEqual(second.output, ['10:5', 0]);
+  assert.deepEqual(second.bindings.prompt, {node: '10:3', input: 'text'});
+  assert.deepEqual(second.bindings.seed, {node: '10:4', input: 'seed'});
+  assert.equal(second.reference_limit, 0);
+});
+
+test('BranchNode, ComfySwitchNode, ImpactSwitch, and Any Switch (rgthree) all resolve to the active generator', () => {
+  const workflow = {
+    nodes: [
+      {id: 1, type: 'H3C_Timeline', inputs: [{name: 'still_image', link: 99}]},
+      {id: 9, type: 'mine'},
+      {id: 50, type: 'ApiImage', title: 'Cloud', inputs: [{name: 'prompt', type: 'STRING'}]},
+    ],
+    links: [],
+    definitions: {subgraphs: [full()]},
+  };
+  const base = {
+    '9:3': {class_type: 'Encode', inputs: {text: 'old'}},
+    '9:4': {class_type: 'Sample', inputs: {seed: 11, width: 1024, height: 576}},
+    '9:5': {class_type: 'Decode', inputs: {samples: ['9:4', 0]}},
+    '9:6': {class_type: 'Encode', inputs: {text: ''}},
+    '50': {class_type: 'ApiImage', inputs: {prompt: 'hi', seed: 5}},
+  };
+
+  // BranchNode
+  const branchOut = {
+    ...base,
+    '1': {class_type: 'H3C_Timeline', inputs: {still_image: ['30', 0]}},
+    '30': {class_type: 'BranchNode', inputs: {branch: 'Cloud', branch_names: ['Mine', 'Cloud'], 'autogrow.branch0': ['9:5', 0], 'autogrow.branch1': ['50', 0]}},
+  };
+  assert.equal(captureRecipe({workflow, output: branchOut}, '1').label, 'Cloud');
+
+  // ComfySwitchNode with ComfyNotNode + PrimitiveBoolean
+  const boolOut = {
+    ...base,
+    '1': {class_type: 'H3C_Timeline', inputs: {still_image: ['31', 0]}},
+    '31': {class_type: 'ComfySwitchNode', inputs: {switch: ['32', 0], on_false: ['9:5', 0], on_true: ['50', 0]}},
+    '32': {class_type: 'ComfyNotNode', inputs: {value: ['33', 0]}},
+    '33': {class_type: 'PrimitiveBoolean', inputs: {value: false}},
+  };
+  assert.equal(captureRecipe({workflow, output: boolOut}, '1').label, 'Cloud');
+
+  // ImpactSwitch (1-based) driven by CustomCombo + easy mathInt (+1)
+  const impactOut = {
+    ...base,
+    '1': {class_type: 'H3C_Timeline', inputs: {still_image: ['34', 0]}},
+    '34': {class_type: 'ImpactSwitch', inputs: {select: ['35', 0], input1: ['9:5', 0], input2: ['50', 0]}},
+    '35': {class_type: 'easy mathInt', inputs: {a: ['36', 1], b: 1, operation: 'add'}},
+    '36': {class_type: 'CustomCombo', inputs: {choice: 'Cloud', index: 1, option1: 'Mine', option2: 'Cloud'}},
+  };
+  assert.equal(captureRecipe({workflow, output: impactOut}, '1').label, 'Cloud');
+
+  // Any Switch (rgthree) skips missing/muted first slot and picks live second slot
+  const rgthreeOut = {
+    ...base,
+    '1': {class_type: 'H3C_Timeline', inputs: {still_image: ['37', 0]}},
+    '37': {class_type: 'Any Switch (rgthree)', inputs: {any_01: ['999', 0], any_02: ['50', 0]}},
+  };
+  assert.equal(captureRecipe({workflow, output: rgthreeOut}, '1').label, 'Cloud');
+
+  // Unconnected selected switch branch reports a clear error
+  const emptyBranch = {
+    ...base,
+    '1': {class_type: 'H3C_Timeline', inputs: {still_image: ['38', 0]}},
+    '38': {class_type: 'easy anythingIndexSwitch', inputs: {index: 2, value0: ['9:5', 0]}},
+  };
+  assert.throws(() => captureRecipe({workflow, output: emptyBranch}, '1'), /selected switch branch is not connected or muted/);
+});
+
+test('a post-processing node between generator and Timeline keeps its output while binding the upstream generator', () => {
+  const workflow = {
+    nodes: [
+      {id: 1, type: 'H3C_Timeline', inputs: [{name: 'still_image', link: 21}]},
+      {id: 9, type: 'mine'},
+      {id: 40, type: 'ImageScale', inputs: [{name: 'image', type: 'IMAGE', link: 20}]},
+    ],
+    links: [[20, 9, 0, 40, 0, 'IMAGE'], [21, 40, 0, 1, 0, 'IMAGE']],
+    definitions: {subgraphs: [full()]},
+  };
+  const output = {
+    ...compiled(),
+    '1': {class_type: 'H3C_Timeline', inputs: {still_image: ['40', 0]}},
+    '40': {class_type: 'ImageScale', inputs: {image: ['9:5', 0], width: 1280, height: 720}},
+  };
+  const recipe = captureRecipe({workflow, output}, '1');
+  assert.equal(recipe.label, 'Mine');
+  assert.deepEqual(recipe.output, ['40', 0]);
+  assert.deepEqual(recipe.bindings.prompt, {node: '9:3', input: 'text'});
+  assert.deepEqual(recipe.bindings.seed, {node: '9:4', input: 'seed'});
+});

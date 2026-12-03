@@ -21,10 +21,10 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=c0a3adc17ac3';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=9210e1a7235a';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=8385192c4d74';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=cd0d687d9b9b';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=f72464f5202e';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
-import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=11ee1d31aee6';
+import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=c9af25a6f165';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=85586481a1ff';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 
@@ -1159,23 +1159,30 @@ export class TimelineEditor {
   }
 
   // The picked video as describeBox sees it: what it renders as and what stops Generate.
-  // Region (~3.5 s) around the start of clip `index` on the active full/preview/partial movie clock, or null.
+  // Region (~3.5 s) around the start of clip `index` on the active or buildable movie clock, or null.
   joinPreviewRegion(index = this.selected) {
     const box = this.state.boxes[index];
     if (!box || this.pickedLayer()) return null;
     if (tracks.enabled(this.state) ? tracks.previousIndex(this.state, index, false) === null : index <= 0) return null;
-    const shown = this.status?.ok === true && !this.queuing ? exportedVideo(this.status) : null;
-    if (!shown?.file) return null;
+    if (this.status?.ok !== true || this.queuing) return null;
+    const shown = exportedVideo(this.status);
+    const ve = this.status.video_export;
+    if (!shown?.file && !ve?.can_build) return null;
     const seamFrame = tracks.startFrame(this.state, box.id);
     if (!(seamFrame > 0)) return null;
     let at;
-    if (this.videoClock?.length) {
+    if (shown?.file && this.videoClock?.length) {
       const covered = this.videoClock.reduce((most, [, count, start, moves]) => Math.max(most, moves ? start + count : start), 0);
       if (seamFrame >= covered) return null;
       at = videoSeconds(this.videoClock, seamFrame);
-    } else {
+    } else if (shown?.file) {
       const limit = shown.preview?.frames ?? model.totalFrames(this.state);
       if (seamFrame >= limit) return null;
+      at = seamFrame / model.FPS;
+    } else {
+      if (ve.mode === 'so_far' && !(index < ve.boxes)) return null;
+      if (ve.mode === 'partial' && (this.status.boxes?.[index]?.status !== 'done' && this.status.boxes?.[index - 1]?.status !== 'done')) return null;
+      if (seamFrame >= model.totalFrames(this.state)) return null;
       at = seamFrame / model.FPS;
     }
     if (at == null) return null;
@@ -3386,7 +3393,8 @@ export class TimelineEditor {
     this.previewVideo = shown?.preview ?? null;
     this.videoClock = shown?.clock ?? null;
     const fullUrl = full ? this.host.viewUrl(full) : null;
-    const which = this.partialVideo ? 'partial video' : this.previewVideo ? 'video so far' : 'full video';
+    const isDraftFull = !this.partialVideo && !this.previewVideo && this.status?.video_export?.quality === 'draft';
+    const which = this.partialVideo ? 'partial video' : this.previewVideo ? 'video so far' : isDraftFull ? 'draft full video' : 'full video';
     this.fullLink.title = `Open the ${which} in a new tab`;
     this.fullDownloadLink.title = `Download the ${which}`;
     for (const link of [this.fullLink, this.fullDownloadLink]) {
@@ -5130,7 +5138,7 @@ export class TimelineEditor {
     this.clipShotsEl.hidden = this.clipTakesEl.hidden = !!layer;
     this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || this.queueBatch || blocking.length > 0
       || !this.seedInput.validity.valid || this.readOnly.length > 0;
-    this.countInput.disabled = this.boxRenderButton.disabled || !!this.queueBatch;
+    if (this.countInput) this.countInput.disabled = this.boxRenderButton.disabled || !!this.queueBatch;
     const tags = info.tags.map((item) => `${item.tag} = ${item.name}`).join(', ');
     const guides = info.guides.map((item) => ` · ${item.name} guides the ${item.frame} frame`).join('');
     const problems = info.problems.length ? ` · ${info.problems.join(' ')}` : '';

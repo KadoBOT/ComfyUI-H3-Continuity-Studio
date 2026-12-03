@@ -528,9 +528,12 @@ export class BridgePanel {
     }));
     if (ends.some((box) => box.id === chosen)) this.protectBox.value = chosen;
     this.protectForm.hidden = !item?.takes;
-    this.previewButton.disabled = !item?.region || !editor.status?.full_video;
-    this.previewButton.title = !editor.status?.full_video ? 'Render every clip first; the region plays in the full video'
-      : 'Play the region, with a second either side, in the full video with its recordings';
+    const fullReady = !!editor.status?.full_video;
+    const fullBuildable = fullReady || (editor.status?.video_export?.mode === 'full' && editor.status?.video_export?.can_build);
+    this.previewButton.disabled = !item?.region || !fullBuildable;
+    this.previewButton.title = !fullBuildable ? 'Render every clip first; the region plays in the full video'
+      : fullReady ? 'Play the region, with a second either side, in the full video with its recordings'
+      : 'Build a fast preview and play the region, with a second either side, in the full video';
     const confirmable = item?.status === 'review' && !!item.region_key && !problem;
     this.confirmButton.disabled = !confirmable;
     this.confirmButton.textContent = item?.reviewed ? 'Region confirmed ✓' : 'Confirm region';
