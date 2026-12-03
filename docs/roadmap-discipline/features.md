@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 23 closed (DP2 reconciled to passing via merged PR #94 `e6ba305` and DP5 `10bca59`). Approved design spec for H3-Story rewrite, unified `h3c_projects/` persistence, and `Magnetic Cut` Timeline UI (`docs/superpowers/specs/2026-11-29-h3-story-rewrite-and-magnetic-cut-design.md`); Phase 24 (`HS1`) active awaiting user plan review and execution-mode selection.
-**Current Phase:** Phase 25: Magnetic Cut Timeline UI & ComboField Presets
+**Status:** Phase 25 complete on `feat/h3-story-rewrite-magnetic-cut`; Phase 26 (`FA1`–`FA4`, Prompt Field AI Assist) planned on isolated branch `feat/prompt-field-assist` with approved spec (`docs/superpowers/specs/2026-12-03-prompt-field-ai-assist-design.md`) and implementation plan (`docs/superpowers/plans/2026-12-03-prompt-field-ai-assist.md`).
+**Current Phase:** Phase 26: Prompt Field AI Assist
 
 ## Phase Ledgers
+
+- [Prompt Field AI Assist](phases/2026-12-03-prompt-field-ai-assist.md)
 
 - [Magnetic Cut Timeline UI & ComboField Presets](phases/2026-11-29-magnetic-cut-timeline-ui.md)
 
@@ -59,35 +61,36 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 265,
-  "phase": "Phase 25: Magnetic Cut Timeline UI & ComboField Presets",
-  "active_features": [],
-  "focus_feature": "None",
-  "goal": "Phases 24 (HS1-HS6) and 25 (MU1-MU4) complete and verified READY TO MERGE.",
-  "done_when": "User chooses integration option (merge locally, PR, or keep branch).",
-  "last_completed": "Final whole-branch review + single fix wave (6efd2ac) approved READY TO MERGE; all 1,289 unit tests + 9 Playwright browser suites + mkdocs --strict passing.",
-  "in_progress": "None — awaiting user branch integration choice.",
+  "revision": 266,
+  "phase": "Phase 26: Prompt Field AI Assist",
+  "active_features": [
+    "FA1"
+  ],
+  "focus_feature": "FA1",
+  "goal": "Implement Prompt Field AI Assist (Phase 26, FA1-FA4) on feat/prompt-field-assist.",
+  "done_when": "FA1-FA4 pass all unit tests, module_versions has 0 drift, full node tests/run.mjs passes, and branch review is clean.",
+  "last_completed": "Approved design spec (2026-12-03-prompt-field-ai-assist-design.md), implementation plan (2026-12-03-prompt-field-ai-assist.md), and Phase 26 roadmap ledger committed.",
+  "in_progress": "Plan and Phase 26 ledger ready; awaiting Task 1 (FA1) and Task 2 (FA2) implementation kickoff.",
   "next": {
-    "action": "Execute user choice from finishing-a-development-branch (merge to main, open PR, or keep branch).",
-    "reason": "All Phase 24 and Phase 25 features are passing and final whole-branch review is clean."
+    "action": "Begin TDD implementation of FA1 (h3_continuity/field_assist.py + routes.py) and FA2 (icons, story client, readiness & host bridge) in parallel.",
+    "reason": "FA1 and FA2 have disjoint file ownership and unlock FA3 (FieldAssistController + PromptFormPanel integration)."
   },
   "files": [],
   "repository": {
-    "branch": "feat/h3-story-rewrite-magnetic-cut",
-    "head": "6efd2acda54d",
-    "dirty": [],
-    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
+    "branch": "feat/prompt-field-assist",
+    "head": "0e14049b1fb5",
+    "dirty": [
+      "docs/superpowers/plans/2026-12-03-prompt-field-ai-assist.md"
+    ],
+    "dirty_hash": "b64024c80b455b894cb95ec906c1bb7b7f7cb766e8f4cd67a93dcd3073be9727"
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --write; node tests/run.mjs; uv run --with playwright python tests/browser/prompt_forms.py; uv run --with playwright python tests/browser/magnetic_cut_smoke.py; uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/phase-b-docs; git diff --check",
-    "last_run": "roadmap.mjs check && roadmap.mjs resume",
-    "status": "passed",
-    "detail": "JS 449/449 + Py 749/749 + MCP 91/91 + 9 Playwright browser scripts + module_versions 0 drift + mkdocs --strict 0 errors"
+    "required": "python -m unittest tests.python.test_field_assist -v",
+    "last_run": "none (pre-implementation)",
+    "status": "not_run",
+    "detail": "Plan and Phase 26 ledger created; FA1 tests not yet implemented."
   },
   "blockers": [],
-  "reload": [
-    "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-11-29-magnetic-cut-timeline-ui.md"
-  ]
+  "reload": []
 }
 ```
