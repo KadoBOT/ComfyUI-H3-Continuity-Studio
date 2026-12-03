@@ -1,8 +1,8 @@
-import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=8b6747bf4e6e';
+import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=36a7aea36f1c';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {MentionLayer} from './h3c_mentions.mjs?v=7f9a8d7ac447';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=f80c7668ebe3';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=3a278f8a3b61';
 import {decorateIcon} from './h3c_icons.mjs?v=e0e7e175ae16';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
@@ -244,9 +244,13 @@ export class PromptFormPanel {
           const matched=cues.filter(e=>e.value.key===field.key),actionKey=`${slot}:${field.key}`;
           const extra=this.actionSlots.get(actionKey)??0,nums=matched.map(e=>e.value.index).filter(n=>n!=null);
           const hasSingleton=matched.some(e=>e.value.index===null),max=Math.max(extra,...nums);
-          const indices=nums.length||extra>1?(hasSingleton?[null,...Array.from({length:Math.max(max,2)-1},(_,i)=>i+2)]:Array.from({length:Math.max(max,1)},(_,i)=>i+1)):[null];
+          const indices=nums.length||extra>1?(hasSingleton?[null,...Array.from({length:Math.max(max,nums.includes(1)?1:2)},(_,i)=>i+1).filter(n=>n>1||nums.includes(1))]:Array.from({length:Math.max(max,1)},(_,i)=>i+1)):[null];
           for(const n of indices)this.cueField(row,section,shot,field,cues,texts,entries,{index:n,pinAdvanced:true});
           const seenDup=new Set();
+          if(!indices.includes(null)&&texts.some(text=>text.startsWith(field.prefix+':'))){
+            seenDup.add(field.prefix);
+            row.append(el('p','h3ct-hint',`${field.prefix} is written more than once in Shot ${shot}; edit it as Existing text on the Shots tab.`));
+          }
           for(const text of texts) {
             const m=new RegExp(`^(${field.prefix} \\d+):`).exec(text);
             if(m&&!indices.includes(Number(m[1].slice(field.prefix.length+1)))&&!seenDup.has(m[1])) {

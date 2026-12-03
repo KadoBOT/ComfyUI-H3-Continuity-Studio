@@ -204,7 +204,7 @@ export function writePromptField(source,edit,{tags=[]}={}) {
     if(!entries.length)throw new Error('Add a shot before adding details.');
     const cues=entries.filter(e=>e.kind==='cue'||e.kind==='dialogue'),singleton=cues.find(e=>e.value.key===value.key&&e.value.index===null);
     const patches=[];
-    if(field.repeatable&&value.index&&singleton)patches.push({...singleton.range,text:singleton.range.before.replace(new RegExp('^'+escape(field.prefix)+':[ \\t]*'),field.prefix+' 1: ')});
+    if(field.repeatable&&value.index&&singleton&&!cues.some(e=>e.value.key===value.key&&e.value.index===1))patches.push({...singleton.range,text:singleton.range.before.replace(new RegExp('^'+escape(field.prefix)+':[ \\t]*'),field.prefix+' 1: ')});
     const next=cues.find(e=>cueRank(e.value)>cueRank(value));
     const at=next?.range.start??Math.max(...entries.map(e=>e.range.end));
     patches.push({start:at,end:at,before:'',text:(source[at-1]==='\n'?'':'\n')+text+(next?'\n':'')});

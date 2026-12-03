@@ -265,3 +265,18 @@ test('on a read-only Timeline Style and Scene sound stay visible with Advanced o
   assert.equal(field('Shot 1 Scene sound').value,'Distant traffic');
   assert.equal(h.stored().boxes[0].prompt,prompt);
 });
+test('Action tab keeps duplicate singleton hints alongside numbered actions and never hides or collides with mixed Action + Action 1',()=>{
+  const dup='integrated_multimodal_description:\n[Shot 1] A room.\nAction: One\nAction: Two\nAction 2: Three';
+  const h1=formHarness({prompt:dup});
+  openTab(h1,'Action');
+  assert.match(h1.panel.root.textContent,/Action is written more than once in Shot 1/);
+  assert.equal(formField(h1,'Shot 1 Action 2').value,'Three');
+  const mixed='integrated_multimodal_description:\n[Shot 1] A room.\nAction: First\nAction 1: Numbered';
+  const h2=formHarness({prompt:mixed});
+  openTab(h2,'Action');
+  assert.equal(formField(h2,'Shot 1 Action').value,'First');
+  assert.equal(formField(h2,'Shot 1 Action 1').value,'Numbered');
+  buttonNamed(h2.panel.root,'Add Shot 1 action').click();
+  h2.input('Shot 1 Action 2','Second');
+  assert.equal(h2.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nAction: First\nAction 1: Numbered\nAction 2: Second');
+});
