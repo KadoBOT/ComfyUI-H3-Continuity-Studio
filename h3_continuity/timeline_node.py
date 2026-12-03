@@ -287,7 +287,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                                (store.current_full_video(folder, joined, [*spliced, *replaced], sources,
                                                          key="draft_video", blend_seams=False)
                                 if can_build else None))
-                if do_video and can_build and saved_master is None:
+                if do_video and saved_master is None and soundtrack is not None:
                     from .timeline_api.service import authorize_sequence
                     authorize_sequence(name, managed_owner, "full_video")
                     try:

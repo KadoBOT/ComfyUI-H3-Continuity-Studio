@@ -21,10 +21,10 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=60d6c287a37f';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=be8de7a53ceb';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=e094466f59ac';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=a3073a835e2d';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=46e63dba73b2';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=b88ab2186f77';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
-import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=201bf0f48645';
+import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=ac568d1e86b7';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=365bf5cf0113';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 
