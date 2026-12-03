@@ -27,6 +27,7 @@ from . import (
     story_bible,
     story_keys,
     story_templates,
+    story_vram,
     story_writer,
     takes,
     timeline_prepare as preparation,
@@ -1050,6 +1051,7 @@ def register():
     api = project_routes.runtime(instance)
     project_routes.register(instance, api)
     instance.h3c_timeline_api = api
+    story_vram.register_prompt_hook(instance)
     from .agent_api import routes as agent_routes
     agent_routes.register(instance)
     return True

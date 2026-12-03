@@ -8,7 +8,7 @@ import socket
 import time
 import uuid
 
-from .. import timeline_node
+from .. import story_vram, timeline_node
 from .contracts import APIError, digest
 from .service import authorize_sequence, sequence_identity
 
@@ -159,6 +159,13 @@ class NativeQueue:
                 authorize_sequence(node["inputs"]["name"], validated["metadata"], "conditioning")
         number = self.instance.number
         self.instance.number += 1
+        story_vram.enqueue_release_gate_if_needed(
+            self.instance,
+            validated["prompt_id"],
+            validated["graph"],
+            outputs_to_execute=validated.get("outputs_to_execute"),
+            assigned_number=number,
+        )
         extra = copy.deepcopy(validated["extra_data"])
         extra["create_time"] = int(time.time() * 1000)
         self.instance.prompt_queue.put((number, validated["prompt_id"], copy.deepcopy(validated["graph"]), extra,

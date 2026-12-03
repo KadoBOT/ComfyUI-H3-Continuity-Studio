@@ -449,3 +449,22 @@ class H3C_StoryTurn(io.ComfyNode):
     async def execute(cls, write) -> io.NodeOutput:
         await story_vram.hold(write)
         return io.NodeOutput()
+
+
+class H3C_ReleaseLocalAI(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id=story_vram.RELEASE,
+            display_name="H3 Release local AI",
+            category=continuity.CATEGORY,
+            description="Frees VRAM held by a local AI server before an upcoming GPU job when headroom is tight.",
+            inputs=[io.String.Input("release_id")],
+            is_output_node=True,
+            is_dev_only=True,
+        )
+
+    @classmethod
+    async def execute(cls, release_id) -> io.NodeOutput:
+        await story_vram.release_for_gate(release_id)
+        return io.NodeOutput()

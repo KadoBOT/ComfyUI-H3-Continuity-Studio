@@ -17,18 +17,32 @@ from tests.continuity_support import enable_comfy_cpu
 enable_comfy_cpu()
 
 import folder_paths  # noqa: E402
-from h3_continuity import llm, project_store, routes, still_nodes, stills, story_backend, story_inputs, story_keys, story_vram, timeline_node  # noqa: E402
+from h3_continuity import llm, project_store, routes, still_nodes, stills, story_backend, story_inputs, story_keys, story_vram, timeline_node, vram_fit  # noqa: E402
+
+
+def _reset_story_vram():
+    with story_vram._STATE_LOCK:
+        story_vram._RESIDENT = None
+        story_vram._ACTIVE_AI_CALLS = 0
+        story_vram._AI_IDLE.set()
+        story_vram._RELEASE_DONE = None
+        story_vram.RELEASES.clear()
+    story_vram.TURNS.clear()
 
 
 class _FakeComfy:
     """In-memory ComfyUI queue stub matching story_vram.Comfy's interface."""
 
-    def __init__(self, reply_text="Generated from ComfyUI"):
+    def __init__(self, reply_text="Generated from ComfyUI", *, busy=False):
         self.reply_text = reply_text
+        self._busy = busy
         self.queued = []
         self.forgotten = []
         self.cancelled = []
         self._history = {}
+
+    def busy(self):
+        return self._busy
 
     async def queue(self, prompt, outputs=None, front=False):
         prompt_id = f"p_{len(self.queued) + 1}"
@@ -106,6 +120,8 @@ class StoryBackendTest(unittest.TestCase):
         for d in (self.system_dir, self.input_dir, self.output_dir, self.temp_dir):
             d.mkdir(parents=True, exist_ok=True)
 
+        self.addCleanup(_reset_story_vram)
+        _reset_story_vram()
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(
             folder_paths,
@@ -467,7 +483,228 @@ class StoryBackendTest(unittest.TestCase):
                 story_backend.generate_text("sys", "usr", settings=local_settings, comfy=_FakeComfy())
             )
         self.assertEqual(out, "Local reply")
-        self.assertEqual([e[0] for e in events], ["take_turn", "complete", "unload", "end_turn"])
+        self.assertEqual([e[0] for e in events], ["take_turn", "complete", "end_turn"])
+        resident = story_vram.get_resident()
+        self.assertIsNotNone(resident)
+        self.assertEqual(resident.model, "qwen3")
+        self.assertEqual(resident.host, "127.0.0.1:11434")
+        self.assertFalse(story_vram.has_active_local_ai())
+
+    def test_http_backend_consecutive_local_call_fast_path_skips_take_turn(self):
+        events = []
+        story_vram.mark_resident("http://127.0.0.1:11434/v1", "qwen3")
+
+        async def fake_take_turn(*args, **kwargs):
+            events.append("take_turn")
+            return object()
+
+        async def fake_complete(*args, **kwargs):
+            events.append("complete")
+            return "Fast reply"
+
+        local_settings = {
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen3",
+            "pictures": False,
+            "thinking": "off",
+            "preferred_backend": "http",
+        }
+        with mock.patch.object(story_vram, "take_turn", side_effect=fake_take_turn), \
+             mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)), \
+             mock.patch.object(vram_fit, "raw_free_vram", return_value=4 * vram_fit.GIB), \
+             mock.patch.object(vram_fit, "comfy_has_loaded_models", return_value=False), \
+             mock.patch.object(llm, "complete", side_effect=fake_complete):
+            out = asyncio.run(
+                story_backend.generate_text("sys", "usr", settings=local_settings, comfy=_FakeComfy())
+            )
+        self.assertEqual(out, "Fast reply")
+        self.assertEqual(events, ["complete"])
+        self.assertFalse(story_vram.has_active_local_ai())
+
+    def test_http_backend_falls_back_to_take_turn_when_driver_free_below_2gib_even_without_comfy_models(self):
+        events = []
+        story_vram.mark_resident("http://127.0.0.1:11434/v1", "qwen3")
+
+        async def fake_take_turn(*args, **kwargs):
+            events.append("take_turn")
+            return object()
+
+        async def fake_complete(*args, **kwargs):
+            events.append("complete")
+            return "Fallback reply"
+
+        def fake_end_turn(*args, **kwargs):
+            events.append("end_turn")
+
+        local_settings = {
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen3",
+            "pictures": False,
+            "thinking": "off",
+            "preferred_backend": "http",
+        }
+        with mock.patch.object(story_vram, "take_turn", side_effect=fake_take_turn), \
+             mock.patch.object(story_vram, "end_turn", side_effect=fake_end_turn), \
+             mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)), \
+             mock.patch.object(vram_fit, "raw_free_vram", return_value=1 * vram_fit.GIB), \
+             mock.patch.object(vram_fit, "comfy_has_loaded_models", return_value=False), \
+             mock.patch.object(llm, "complete", side_effect=fake_complete):
+            out = asyncio.run(
+                story_backend.generate_text("sys", "usr", settings=local_settings, comfy=_FakeComfy())
+            )
+        self.assertEqual(out, "Fallback reply")
+        self.assertEqual(events, ["take_turn", "complete", "end_turn"])
+
+    def test_http_backend_falls_back_to_take_turn_on_toctou_fast_claim_rejection(self):
+        events = []
+        story_vram.mark_resident("http://127.0.0.1:11434/v1", "qwen3")
+
+        async def fake_take_turn(*args, **kwargs):
+            events.append("take_turn")
+            return object()
+
+        async def fake_complete(*args, **kwargs):
+            events.append("complete")
+            return "TOCTOU reply"
+
+        def fake_end_turn(*args, **kwargs):
+            events.append("end_turn")
+
+        local_settings = {
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen3",
+            "pictures": False,
+            "thinking": "off",
+            "preferred_backend": "http",
+        }
+        with mock.patch.object(story_vram, "take_turn", side_effect=fake_take_turn), \
+             mock.patch.object(story_vram, "end_turn", side_effect=fake_end_turn), \
+             mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)), \
+             mock.patch.object(vram_fit, "raw_free_vram", return_value=8 * vram_fit.GIB), \
+             mock.patch.object(vram_fit, "comfy_has_loaded_models", return_value=False), \
+             mock.patch.object(story_vram, "try_enter_fast_local_ai", return_value=False), \
+             mock.patch.object(llm, "complete", side_effect=fake_complete):
+            out = asyncio.run(
+                story_backend.generate_text("sys", "usr", settings=local_settings, comfy=_FakeComfy())
+            )
+        self.assertEqual(out, "TOCTOU reply")
+        self.assertEqual(events, ["take_turn", "complete", "end_turn"])
+
+    def test_http_backend_switches_local_model_with_forced_release_first(self):
+        events = []
+        story_vram.mark_resident("http://127.0.0.1:11434/v1", "old-model")
+
+        async def fake_release(*args, **kwargs):
+            events.append(("release", kwargs.get("force")))
+            story_vram.clear_resident()
+            return True
+
+        async def fake_take_turn(*args, **kwargs):
+            events.append(("take_turn",))
+            return object()
+
+        async def fake_complete(*args, **kwargs):
+            events.append(("complete",))
+            return "New model reply"
+
+        def fake_end_turn(*args, **kwargs):
+            events.append(("end_turn",))
+
+        local_settings = {
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "new-model",
+            "pictures": False,
+            "thinking": "off",
+            "preferred_backend": "http",
+        }
+        with mock.patch.object(story_vram, "release_if_needed", side_effect=fake_release), \
+             mock.patch.object(story_vram, "take_turn", side_effect=fake_take_turn), \
+             mock.patch.object(story_vram, "end_turn", side_effect=fake_end_turn), \
+             mock.patch.object(llm, "complete", side_effect=fake_complete):
+            out = asyncio.run(
+                story_backend.generate_text("sys", "usr", settings=local_settings, comfy=_FakeComfy())
+            )
+        self.assertEqual(out, "New model reply")
+        self.assertEqual(events, [("release", True), ("take_turn",), ("complete",), ("end_turn",)])
+        self.assertEqual(story_vram.get_resident().model, "new-model")
+
+    def test_http_backend_reach_semantics_and_cancelled_error_mark_resident(self):
+        local_settings = {
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen3",
+            "pictures": False,
+            "thinking": "off",
+            "preferred_backend": "http",
+        }
+        # 1. Error with reached=False leaves _RESIDENT is None
+        with mock.patch.object(story_vram, "take_turn", mock.AsyncMock(return_value=object())), \
+             mock.patch.object(story_vram, "end_turn"), \
+             mock.patch.object(llm, "complete", mock.AsyncMock(side_effect=llm.ChatError("refused", reached=False))):
+            with self.assertRaises(llm.ChatError):
+                asyncio.run(story_backend.generate_text("sys", "usr", settings=local_settings, comfy=_FakeComfy()))
+        self.assertIsNone(story_vram.get_resident())
+        self.assertFalse(story_vram.has_active_local_ai())
+
+        # 2. ChatError(reached=True) marks resident and exits active_local_ai
+        with mock.patch.object(story_vram, "take_turn", mock.AsyncMock(return_value=object())), \
+             mock.patch.object(story_vram, "end_turn"), \
+             mock.patch.object(llm, "complete", mock.AsyncMock(side_effect=llm.ChatError("bad reply", reached=True))):
+            with self.assertRaises(llm.ChatError):
+                asyncio.run(story_backend.generate_text("sys", "usr", settings=local_settings, comfy=_FakeComfy()))
+        self.assertEqual(story_vram.get_resident().model, "qwen3")
+        self.assertFalse(story_vram.has_active_local_ai())
+
+        # 3. CancelledError after entering llm.complete (reached=True) marks resident and exits active_local_ai
+        _reset_story_vram()
+        with mock.patch.object(story_vram, "take_turn", mock.AsyncMock(return_value=object())), \
+             mock.patch.object(story_vram, "end_turn"), \
+             mock.patch.object(llm, "complete", mock.AsyncMock(side_effect=asyncio.CancelledError())):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(story_backend.generate_text("sys", "usr", settings=local_settings, comfy=_FakeComfy()))
+        self.assertEqual(story_vram.get_resident().model, "qwen3")
+        self.assertFalse(story_vram.has_active_local_ai())
+
+    def test_http_backend_already_has_turn_still_marks_resident_without_nested_turn(self):
+        # Review Focus #2: job.turn present on localhost skips take_turn/end_turn,
+        # still unloads conflicting resident, enters/exits active_local_ai, and calls mark_resident.
+        events = []
+        story_vram.mark_resident("http://127.0.0.1:11434/v1", "old-model")
+
+        async def fake_release(*args, **kwargs):
+            events.append(("release", kwargs.get("force")))
+            story_vram.clear_resident()
+            return True
+
+        async def fake_complete(*args, **kwargs):
+            events.append(("complete", story_vram.has_active_local_ai()))
+            return "Held turn reply"
+
+        job = mock.Mock()
+        job.id = "job-1"
+        job.turn = object()
+        job.report = lambda _msg: None
+        job.notes = []
+
+        local_settings = {
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "new-model",
+            "pictures": False,
+            "thinking": "off",
+            "preferred_backend": "http",
+        }
+        with mock.patch.object(story_vram, "release_if_needed", side_effect=fake_release), \
+             mock.patch.object(story_vram, "take_turn", mock.AsyncMock()) as take_mock, \
+             mock.patch.object(story_vram, "end_turn") as end_mock, \
+             mock.patch.object(llm, "complete", side_effect=fake_complete):
+            out = asyncio.run(
+                story_backend.generate_text("sys", "usr", settings=local_settings, comfy=_FakeComfy(), job=job)
+            )
+        self.assertEqual(out, "Held turn reply")
+        take_mock.assert_not_awaited()
+        end_mock.assert_not_called()
+        self.assertEqual(events, [("release", True), ("complete", True)])
+        self.assertEqual(story_vram.get_resident().model, "new-model")
+        self.assertFalse(story_vram.has_active_local_ai())
 
     def test_backend_selection_prefers_wired_node_unless_explicitly_toggled_http(self):
         snapshot = _text_generate_v2_snapshot()

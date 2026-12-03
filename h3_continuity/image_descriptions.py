@@ -660,6 +660,9 @@ def _run_local_textgen_vl(model_name, png_list, system_prompt, user_prompt):
         try:
             comfy.model_management.unload_all_models()
             comfy.model_management.soft_empty_cache()
+            cleanup_ephemeral = getattr(comfy.model_management, 'cleanup_ephemeral_models', None)
+            if callable(cleanup_ephemeral):
+                cleanup_ephemeral()
         except Exception:
             pass
 
@@ -781,6 +784,16 @@ async def describe_continuity(
                 ]
                 async with gpu_turn(candidates, free_vram) as local:
                     for url, model, key, thinking in candidates:
+                        is_local_candidate = bool(local and story_vram.on_this_pc(url))
+                        if is_local_candidate:
+                            host = story_keys.host_of(url).lower()
+                            resident = story_vram.get_resident()
+                            if resident is not None and (resident.host != host or resident.model != model):
+                                await story_vram.release_if_needed(
+                                    force=True,
+                                    reason="switching local vision model",
+                                )
+                            story_vram.enter_active_local_ai()
                         reply, reached = '', True
                         try:
                             reply = await llm.complete(
@@ -801,11 +814,10 @@ async def describe_continuity(
                             if isinstance(error, llm.ChatError) and (error.refuses_pictures or not error.reached):
                                 reached = False
                         finally:
-                            if local and reached and story_vram.on_this_pc(url):
-                                try:
-                                    await story_vram.unload(url, model, key)
-                                except (ValueError, OSError, aiohttp.ClientError, asyncio.TimeoutError):
-                                    pass
+                            if is_local_candidate:
+                                if reached:
+                                    story_vram.mark_resident(url, model, key)
+                                story_vram.exit_active_local_ai()
                         parsed = _parse_continuity_reply(reply, scope=scope)
                         if parsed['facts'] or parsed['conflicting_phrases']:
                             encoded = _cache_result(parsed)
@@ -819,6 +831,16 @@ async def describe_continuity(
             # 2. Local ComfyUI TextGenerateV2 fallback with installed qwen3.5_* VL model
             local_models = local_vision_models()
             if local_models:
+                await story_vram.release_if_needed({
+                    'vl_clip': {
+                        'class_type': 'CLIPLoader',
+                        'inputs': {'clip_name': local_models[0], 'type': 'minimax', 'device': 'default'},
+                    },
+                    'vl_gen': {
+                        'class_type': 'TextGenerateV2',
+                        'inputs': {'clip': ['vl_clip', 0]},
+                    },
+                })
                 try:
                     raw_reply = await asyncio.to_thread(
                         _run_local_textgen_vl,
