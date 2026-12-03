@@ -1,4 +1,5 @@
-import {decorateIcon} from './h3c_icons.mjs';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=e0e7e175ae16';
+import {LibraryManager} from './h3c_library_manager.mjs?v=f03a966eb0b2';
 import {SwitchSection, rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -132,6 +133,16 @@ const CSS = `
 .h3cx-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px;
   background: #1d2027; border-bottom: 1px solid #2c313c; }
 .h3cx-name { font-weight: 600; white-space: nowrap; }
+.h3cx-project-trigger { display: inline-flex; align-items: center; gap: 4px; max-width: 240px; min-height: 28px;
+  padding: 3px 8px; border: 1px solid transparent; border-radius: 5px; background: transparent;
+  color: var(--h3b-text, #dfe3ea); font-weight: 600; cursor: pointer; text-align: left; }
+.h3cx-project-trigger:hover:not(:disabled) { background: #252a33; border-color: #2c313c; }
+.h3cx-project-trigger:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cx-project-trigger.h3cx-name-plain, .h3cx-project-trigger:disabled { cursor: default; opacity: 1;
+  padding: 3px 2px; background: transparent; border-color: transparent; }
+.h3cx-name-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.h3cx-name-chevron { flex: 0 0 auto; display: inline-flex; align-items: center; color: #aab1bd; }
+.h3cx-name-chevron svg { width: 14px; height: 14px; }
 .h3cx-slot { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .h3cx-grow { flex: 1 1 auto; }
 .h3cx-progress { color: #aab1bd; white-space: nowrap; }
@@ -182,7 +193,7 @@ const CSS = `
 .h3cx-bar { flex: 0 0 auto; min-height: 50px; flex-wrap: wrap; }
 .h3cx-bar > * { min-width:0; max-width:100%; }
 .h3cx-bar .h3cx-slot { flex-wrap:wrap; }
-.h3cx-name { white-space: normal; overflow-wrap: anywhere; }
+.h3cx-name { white-space: nowrap; overflow: hidden; }
 .h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:4px 10px; border-bottom:1px solid #2c313c; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
@@ -248,7 +259,7 @@ const CSS = `
  .h3cx-studio { height:var(--h3cx-viewport-height,100dvh); top:var(--h3cx-viewport-top,0px); bottom:auto; padding-top:env(safe-area-inset-top); }
  .h3cx-bar { min-height:56px; flex-wrap:nowrap; padding:6px 12px; }
  .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-inspector-toggle { display:none; }
- .h3cx-bar .h3cx-name { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+ .h3cx-bar .h3cx-name { flex:1; max-width:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
  .h3cx-bar .h3cx-grow { display:none; }
  .h3cx-activity { min-height:0; max-height:20dvh; overflow:auto; padding:4px 12px; gap:4px; font-size:12px; }
  .h3cx-activity.h3cx-empty { display:none; }
@@ -424,7 +435,16 @@ export class Studio {
 
     const close = button('✕', 'Close the Studio (Esc)', () => this.close(), 'h3cx-close');
     close.setAttribute('aria-label', 'Close the Studio');
-    this.nameEl = el('span', 'h3cx-name');
+    this.nameEl = el('button', 'h3cx-name h3cx-project-trigger');
+    this.nameEl.type = 'button';
+    this.nameLabel = el('span', 'h3cx-name-label');
+    this.nameChevron = el('span', 'h3cx-name-chevron');
+    this.nameChevron.append(icon('chevron'));
+    this.nameEl.append(this.nameLabel, this.nameChevron);
+    this.nameEl.addEventListener('click', (event) => {
+      event.preventDefault();
+      if (!this.nameEl.disabled) this.openLibrary();
+    });
     this.summarySlot = el('span', 'h3cx-slot');
     this.savedSlot = el('span', 'h3cx-slot');
     this.progressEl = el('span', 'h3cx-progress');
@@ -1038,8 +1058,31 @@ export class Studio {
     if (focused) this.historyList.querySelector('[aria-current="step"]')?.focus();
   }
 
+  openLibrary() {
+    if (!this.host || this.host.project) return;
+    if (!this.libraryManager) {
+      this.libraryManager = new LibraryManager({
+        mount: this.root,
+        request: (path, body) => this.host?.libraryRequest?.(path, body),
+        currentId: () => this.host?.currentLibraryId?.() ?? null,
+        canOpen: () => this.host?.canOpenLibraryProject?.() ?? false,
+        openDisabledReason: () => this.host?.libraryOpenDisabledReason?.() ?? 'Open from a workflow with an H3C_Story node',
+        supportsDeleteMediaOption: () => this.host?.supportsDeleteMediaOption?.() ?? false,
+        openProject: (project) => this.host?.openLibraryProject?.(project),
+        createProject: async () => { this.openNewProject(); },
+        onCurrentRemoved: (ids, action) => this.host?.onCurrentLibraryRemoved?.(ids, action),
+        onMutated: () => {
+          this.host?.onLibraryMutated?.();
+          this.refresh();
+        },
+      });
+    }
+    return this.libraryManager.open();
+  }
+
   close() {
     if (this.root.hidden) return;
+    this.libraryManager?.close();
     this.historyDialog.close();
     this.host?.history.endGroup();
     this.trimmingPointer = null;
@@ -1257,8 +1300,18 @@ export class Studio {
       this.inspectorTarget = {kind: 'clip', box: host.editor.box()?.id ?? null};
     const watch = host.watch();
     this.showStory(host.story?.() ?? null);
-    setText(this.nameEl, host.title());
-    this.nameEl.title = host.sequenceName?.() ?? '';
+    const attached = Boolean(host.project);
+    setText(this.nameLabel ?? this.nameEl, host.title());
+    this.nameEl.disabled = attached;
+    this.nameEl.classList.toggle('h3cx-name-plain', attached);
+    if (this.nameChevron) this.nameChevron.hidden = attached;
+    if (attached) {
+      this.nameEl.removeAttribute('aria-haspopup');
+      this.nameEl.title = host.sequenceName?.() ?? '';
+    } else {
+      this.nameEl.setAttribute('aria-haspopup', 'dialog');
+      this.nameEl.title = 'Open project library (Ctrl/Cmd+K)';
+    }
     setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
     this.stopButton.hidden = host.editor.host.projectAttached === true || !(watch.running && !watch.turn);
     this.renderNavigation();
@@ -1545,10 +1598,24 @@ export class Studio {
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
   // so ComfyUI's canvas shortcuts (Delete, Backspace and the rest) do not act on the graph behind it.
   key(event) {
+    if (this.libraryManager?.isOpen) {
+      event.stopPropagation();
+      return;
+    }
     if (this.newProjectDialog?.open) {
       event.stopPropagation();
       if (event.key === 'Escape') { event.preventDefault(); this.newProjectDialog.close(); }
       return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.repeat && !event.isComposing
+      && String(event.key).toLowerCase() === 'k' && !this.host?.project) {
+      const field = event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+      if (!field) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openLibrary();
+        return;
+      }
     }
     if (event.key === 'Escape') {
       event.preventDefault();

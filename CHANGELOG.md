@@ -2,6 +2,29 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.9.0] - 2026-12-03
+
+### Added
+
+- **On-demand full video joining, fast packet-copy draft previews, and explicit Master export.**
+  - **Zero automatic joins during renders & edits:** `/h3c/timeline/status`, Timeline `H3C_SaveSegment` saves, and `H3C_Timeline.finish()` no longer automatically re-encode `_full.mp4`, `_sofar.mp4`, `_partial.mp4`, or `track_output` videos after every clip render or Timeline edit. Legacy non-Timeline `H3 Sequence` / `H3 Continue` chains still honor `write_full_video`.
+  - **Two-tier movie joining (`POST /h3c/timeline/video/build`):**
+    - **`draft` preview (`quality: "draft"`):** Clicking **Full video** (or **Video so far** / **Partial video**) builds on demand without continuation seam blending, allowing compatible H.264/HEVC clips to mux via fast PyAV packet copy (`_draft.mp4`, `_sofar.mp4`, `_partial.mp4`) with a `veryfast` fallback when formats differ. Complete zero-seam timelines that packet-copy cleanly promote directly to master `{name}_full.mp4` under `sequence_lock(folder)`.
+    - **`master` export (`quality: "master"`):** Dedicated **Export master** button runs full continuation seam blending, exposure smoothing, and `medium` encoding into `{name}_full.mp4`, supersedes any draft, and is never downgraded by subsequent draft requests.
+  - **Non-blocking partial & track builds:** Moved `partial_video` off the synchronous status lock onto background threads (`partial_video.start_build`), added `draft` / `master` tiers to `track_output.py` under per-sequence `sequence_lock(folder)`, kept `/status` strictly manifest-only (`video_export` capability metadata with zero `av.open()` calls), isolated Managed Timeline API v1 project status from native drafts while keeping synchronous master artifact finalization, and updated `examples/external_timeline.py`, `tools/smoke.py`, and docs (`TIMELINE-FULL-VIDEO.md`, `EXTERNAL-TIMELINE.md`).
+  - **Studio player UX:** Enables **Full video** whenever rendered clips are buildable, keeps default view on the active clip take, shows **Export master** and a `Draft preview · seams not blended` badge when seams await master export, and wires both Bridges **Play region** and Clip **Play join** to build and seek on demand while cancelling pending play/seek if the user leaves `'full'` view or closes Studio.
+
+### Fixed
+
+- **Still workflow detection with renamed subgraph labels, switches, combos, and reroutes (#120).** Improved still-workflow discovery across renamed subgraph nodes and routed/switched widget graphs.
+
+## [1.8.0] - 2026-12-03
+
+### Added
+
+- **SQLite Studio store (`h3_continuity/studio_db.py`, `user/__system/h3c_projects/studio.sqlite3`).** Moves Studio structured persistence (`saved_state`, `story_library`, `story_names`, `story_checkpoints`, `agent_api/projects`, project organization metadata, single-level folders, and FTS5 full-text search) onto Python stdlib `sqlite3` in WAL mode with non-destructive automatic migration from existing `h3c_state/*.json` and `h3c_agent/projects/*.json` files. Sequence media folders (`output/h3_sequences/`), previews, API keys (`keys.json`), and Managed API records (`h3c_api/records.sqlite3`) remain separate.
+- **Minimal Projects Library Manager (`web/h3c_library_manager.mjs` + `/h3c/library/*`).** Replaces buried/flat project dropdowns with a compact header project trigger (`<title> ▾`, `Ctrl/Cmd+K`) and a keyboard-first `<dialog>` manager featuring instant search, sort (`Updated`, `Name`, `Clips`), pinning, flat single-level folders, Archive and Trash (soft-delete + restore), inline rename, duplicate, conditional **Duplicates** (with one-click **Select extras**) and **Empty** cleanup filters, multi-select bulk actions with partial-failure reporting, Timeline-only workflow guidance, and mobile `<= 600px` sheet support. Also prevents eager persistence of untouched 0-clip `Project-<hex>` drafts and cancels pending autosaves when trashing or deleting the active project.
+
 ## [1.7.3] - 2026-12-03
 
 ### Fixed

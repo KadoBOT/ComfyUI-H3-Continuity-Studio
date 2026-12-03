@@ -1,0 +1,915 @@
+"""Shared local SQLite persistence engine (studio.sqlite3) for H3 Continuity Studio.
+
+Stdlib sqlite3 only (WAL mode, FTS5 search, PRAGMA user_version=1). Resolves the DB path
+dynamically from folder_paths.get_system_user_directory("h3c_projects") on every call and uses
+short-lived connections closed immediately after each operation for Windows temp-dir safety.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import threading
+import time
+from typing import Any
+
+import folder_paths
+
+DB_FILENAME = "studio.sqlite3"
+SCHEMA_VERSION = 1
+VALID_KV_KINDS = ("workflow", "job", "library", "deleted", "names")
+MAX_FOLDER_NAME = 80
+_HEX64_RE = re.compile(r"^[a-f0-9]{64}$")
+_FTS_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_UNSET = object()
+
+_LOCKS_GUARD = threading.Lock()
+_DB_LOCKS: dict[str, threading.RLock] = {}
+_SCHEMA_READY: set[str] = set()
+_MIGRATED_PATHS: set[str] = set()
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS studio_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kv_state (
+    key_hash TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    graph TEXT NOT NULL,
+    node TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    value_json TEXT NOT NULL,
+    updated REAL NOT NULL,
+    UNIQUE(kind, graph, node)
+);
+CREATE INDEX IF NOT EXISTS idx_kv_state_kind_updated ON kv_state(kind, updated DESC);
+
+CREATE TABLE IF NOT EXISTS agent_projects (
+    graph_hash TEXT PRIMARY KEY,
+    graph TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    updated REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS library_meta (
+    project_key TEXT PRIMARY KEY,
+    folder TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0,
+    trashed_at REAL,
+    custom_title TEXT NOT NULL DEFAULT '',
+    origin TEXT NOT NULL DEFAULT 'studio',
+    content_hash TEXT NOT NULL DEFAULT '',
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_library_meta_view ON library_meta(trashed_at, archived, pinned DESC, updated DESC);
+CREATE INDEX IF NOT EXISTS idx_library_meta_folder ON library_meta(folder);
+CREATE INDEX IF NOT EXISTS idx_library_meta_hash ON library_meta(content_hash);
+
+CREATE TABLE IF NOT EXISTS library_folders (
+    name TEXT PRIMARY KEY,
+    created REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    sequence TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    disk_sig TEXT NOT NULL DEFAULT '',
+    box_count INTEGER NOT NULL DEFAULT 0,
+    duration_s REAL NOT NULL DEFAULT 0.0,
+    timeline_json TEXT NOT NULL DEFAULT '{}',
+    story_settings_json TEXT NOT NULL DEFAULT '{}',
+    workflow_snapshot_json TEXT,
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_projects_sequence ON projects(sequence);
+CREATE INDEX IF NOT EXISTS idx_projects_updated ON projects(updated DESC);
+
+CREATE TABLE IF NOT EXISTS project_checkpoints (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    sequence TEXT NOT NULL,
+    timeline_json TEXT NOT NULL,
+    active_takes_json TEXT NOT NULL DEFAULT '{}',
+    created REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_checkpoints_project ON project_checkpoints(project_id, created DESC);
+
+CREATE TABLE IF NOT EXISTS project_take_refs (
+    sequence TEXT NOT NULL,
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    take_key TEXT NOT NULL,
+    entry_created TEXT NOT NULL,
+    PRIMARY KEY (sequence, owner_kind, owner_id, take_key, entry_created)
+);
+CREATE INDEX IF NOT EXISTS idx_take_refs_sequence ON project_take_refs(sequence);
+
+CREATE TABLE IF NOT EXISTS studio_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated REAL NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS projects_fts USING fts5(
+    project_key UNINDEXED,
+    title,
+    sequence,
+    folder,
+    body,
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+PRAGMA user_version = 1;
+"""
+
+
+def db_path() -> str:
+    """Resolve studio.sqlite3 dynamically from folder_paths on every call."""
+    return os.path.join(folder_paths.get_system_user_directory("h3c_projects"), DB_FILENAME)
+
+
+def _canonical_path(target: str) -> str:
+    parent = os.path.dirname(os.path.abspath(target))
+    os.makedirs(parent, exist_ok=True)
+    return os.path.normcase(os.path.join(os.path.realpath(parent), os.path.basename(target)))
+
+
+def _lock_for(real_path: str) -> threading.RLock:
+    with _LOCKS_GUARD:
+        lock = _DB_LOCKS.get(real_path)
+        if lock is None:
+            lock = threading.RLock()
+            _DB_LOCKS[real_path] = lock
+        return lock
+
+
+def _open_raw(target: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(target, timeout=5.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA synchronous=FULL")
+    return conn
+
+
+def _ensure_schema(target: str, real_path: str) -> None:
+    if real_path in _SCHEMA_READY and os.path.isfile(real_path):
+        return
+    with _lock_for(real_path):
+        if real_path in _SCHEMA_READY and os.path.isfile(real_path):
+            return
+        os.makedirs(os.path.dirname(real_path), exist_ok=True)
+        conn = _open_raw(target)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(_SCHEMA_SQL)
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA synchronous=FULL")
+        finally:
+            conn.close()
+        _SCHEMA_READY.add(real_path)
+
+
+def _ensure_initialized(target: str, real_path: str) -> None:
+    _ensure_schema(target, real_path)
+    if real_path in _MIGRATED_PATHS and os.path.isfile(real_path):
+        return
+    with _lock_for(real_path):
+        _ensure_schema(target, real_path)
+        if real_path in _MIGRATED_PATHS and os.path.isfile(real_path):
+            return
+        migrate_h3c_state_if_needed(target)
+        migrate_h3c_agent_if_needed(target)
+        _MIGRATED_PATHS.add(real_path)
+
+
+@contextmanager
+def connect(path: str | None = None):
+    """Short-lived read/write SQLite connection, closed immediately on exit."""
+    target = path or db_path()
+    real_path = _canonical_path(target)
+    _ensure_initialized(target, real_path)
+    with _lock_for(real_path):
+        conn = _open_raw(target)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+
+@contextmanager
+def transaction(path: str | None = None):
+    """Short-lived BEGIN IMMEDIATE write transaction, committed or rolled back and closed on exit."""
+    target = path or db_path()
+    real_path = _canonical_path(target)
+    _ensure_initialized(target, real_path)
+    with _lock_for(real_path):
+        conn = _open_raw(target)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+
+
+@contextmanager
+def _schema_transaction(target: str, real_path: str):
+    """Transaction that initializes schema only (used by migration entrypoints)."""
+    _ensure_schema(target, real_path)
+    with _lock_for(real_path):
+        conn = _open_raw(target)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+
+
+def _encode_json(value: Any, *, compact: bool = False) -> str:
+    if compact:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+# ---------------------------------------------------------------------------
+# Non-destructive legacy migrations
+# ---------------------------------------------------------------------------
+
+def migrate_h3c_state_if_needed(path: str | None = None) -> int:
+    """Import legacy h3c_state/*.json into kv_state once per DB without modifying source files."""
+    target = path or db_path()
+    real_path = _canonical_path(target)
+    with _lock_for(real_path):
+        with _schema_transaction(target, real_path) as db:
+            row = db.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_state_migrated_v1'"
+            ).fetchone()
+            if row is not None and row["value"] == "1":
+                return 0
+
+            imported = 0
+            try:
+                state_root = Path(folder_paths.get_system_user_directory("h3c_state"))
+            except Exception:
+                state_root = None
+
+            if state_root is not None and state_root.is_dir():
+                names_digest = key_hash("names", "library", "names")
+                for entry in sorted(state_root.glob("*.json")):
+                    stem = entry.stem
+                    if not _HEX64_RE.fullmatch(stem):
+                        continue
+                    try:
+                        with open(entry, encoding="utf-8") as stream:
+                            record = json.load(stream)
+                    except (OSError, ValueError, TypeError):
+                        continue
+                    if (
+                        not isinstance(record, dict)
+                        or type(record.get("revision")) is not int
+                        or "value" not in record
+                    ):
+                        continue
+                    val = record["value"]
+                    try:
+                        encoded = _encode_json(val)
+                    except (ValueError, TypeError):
+                        continue
+
+                    if (
+                        isinstance(val, dict)
+                        and val.get("format") == "h3-library"
+                        and isinstance(val.get("graph"), str)
+                        and 0 < len(val["graph"]) <= 256
+                        and key_hash("library", val["graph"], "library") == stem
+                    ):
+                        kind, graph, node = "library", val["graph"], "library"
+                    elif (
+                        isinstance(val, dict)
+                        and val.get("format") == "h3-names"
+                        and stem == names_digest
+                    ):
+                        kind, graph, node = "names", "library", "names"
+                    else:
+                        kind, graph, node = "legacy", stem, stem
+
+                    try:
+                        updated = (
+                            float(val["updated"])
+                            if isinstance(val, dict) and isinstance(val.get("updated"), (int, float))
+                            else entry.stat().st_mtime
+                        )
+                    except OSError:
+                        updated = time.time()
+
+                    cur = db.execute(
+                        """
+                        INSERT OR IGNORE INTO kv_state
+                            (key_hash, kind, graph, node, revision, value_json, updated)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (stem, kind, graph, node, record["revision"], encoded, updated),
+                    )
+                    if cur.rowcount > 0:
+                        imported += 1
+
+            db.execute(
+                "INSERT OR REPLACE INTO studio_meta (key, value) VALUES ('h3c_state_migrated_v1', '1')"
+            )
+            return imported
+
+
+def migrate_h3c_agent_if_needed(path: str | None = None) -> int:
+    """Import legacy h3c_agent/projects/*.json into agent_projects once per DB without modifying source files."""
+    target = path or db_path()
+    real_path = _canonical_path(target)
+    with _lock_for(real_path):
+        with _schema_transaction(target, real_path) as db:
+            row = db.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_agent_migrated_v1'"
+            ).fetchone()
+            if row is not None and row["value"] == "1":
+                return 0
+
+            imported = 0
+            try:
+                agent_root = Path(folder_paths.get_system_user_directory("h3c_agent")) / "projects"
+            except Exception:
+                agent_root = None
+
+            if agent_root is not None and agent_root.is_dir():
+                for entry in sorted(agent_root.glob("*.json")):
+                    stem = entry.stem
+                    if not _HEX64_RE.fullmatch(stem):
+                        continue
+                    try:
+                        with open(entry, encoding="utf-8") as stream:
+                            data = json.load(stream)
+                    except (OSError, ValueError, TypeError):
+                        continue
+                    if not isinstance(data, dict):
+                        continue
+                    try:
+                        encoded = _encode_json(data, compact=True)
+                    except (ValueError, TypeError):
+                        continue
+
+                    target_info = data.get("target")
+                    graph = (
+                        target_info.get("graph")
+                        if isinstance(target_info, dict) and isinstance(target_info.get("graph"), str) and target_info.get("graph")
+                        else stem
+                    )
+                    try:
+                        updated = entry.stat().st_mtime
+                    except OSError:
+                        updated = time.time()
+
+                    cur = db.execute(
+                        """
+                        INSERT OR IGNORE INTO agent_projects
+                            (graph_hash, graph, value_json, updated)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (stem, graph, encoded, updated),
+                    )
+                    if cur.rowcount > 0:
+                        imported += 1
+
+            db.execute(
+                "INSERT OR REPLACE INTO studio_meta (key, value) VALUES ('h3c_agent_migrated_v1', '1')"
+            )
+            return imported
+
+
+# ---------------------------------------------------------------------------
+# KV state (backs main's saved_state / story_library / story_names)
+# ---------------------------------------------------------------------------
+
+def key_hash(kind: str, graph: str, node: str) -> str:
+    if kind not in VALID_KV_KINDS or not all(
+        isinstance(value, str) and 0 < len(value) <= 256 for value in (graph, node)
+    ):
+        raise ValueError("A saved H3 state needs a workflow and node identity.")
+    return hashlib.sha256(json.dumps([kind, graph, node]).encode()).hexdigest()
+
+
+def kv_deleted(graph: str) -> bool:
+    if not isinstance(graph, str) or not (0 < len(graph) <= 256):
+        return False
+    digest = key_hash("deleted", graph, "library")
+    with connect() as db:
+        row = db.execute("SELECT 1 FROM kv_state WHERE key_hash = ?", (digest,)).fetchone()
+        return row is not None
+
+
+def kv_read(kind: str, graph: str, node: str) -> dict[str, Any]:
+    digest = key_hash(kind, graph, node)
+    with connect() as db:
+        if kind in ("workflow", "job"):
+            del_digest = key_hash("deleted", graph, "library")
+            if db.execute("SELECT 1 FROM kv_state WHERE key_hash = ?", (del_digest,)).fetchone() is not None:
+                return {"revision": 0, "value": None}
+        row = db.execute(
+            "SELECT revision, value_json FROM kv_state WHERE key_hash = ?", (digest,)
+        ).fetchone()
+        if row is None:
+            return {"revision": 0, "value": None}
+        return {"revision": int(row["revision"]), "value": json.loads(row["value_json"])}
+
+
+def kv_read_by_hash(digest: str) -> dict[str, Any] | None:
+    if not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
+        return None
+    with connect() as db:
+        row = db.execute(
+            """
+            SELECT key_hash, kind, graph, node, revision, value_json, updated
+            FROM kv_state WHERE key_hash = ?
+            """,
+            (digest,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "key_hash": row["key_hash"],
+            "kind": row["kind"],
+            "graph": row["graph"],
+            "node": row["node"],
+            "revision": int(row["revision"]),
+            "value": json.loads(row["value_json"]),
+            "updated": float(row["updated"]),
+        }
+
+
+def kv_write(
+    kind: str,
+    graph: str,
+    node: str,
+    value: Any,
+    revision: int | None = None,
+    *,
+    check_deleted: bool = True,
+) -> dict[str, Any]:
+    digest = key_hash(kind, graph, node)
+    encoded = _encode_json(value)
+    now = time.time()
+    with transaction() as db:
+        if check_deleted and kind != "deleted":
+            del_digest = key_hash("deleted", graph, "library")
+            if db.execute("SELECT 1 FROM kv_state WHERE key_hash = ?", (del_digest,)).fetchone() is not None:
+                raise ValueError("This story was permanently deleted. Start a new project to save new work.")
+        row = db.execute(
+            "SELECT revision, value_json FROM kv_state WHERE key_hash = ?", (digest,)
+        ).fetchone()
+        current_rev = int(row["revision"]) if row is not None else 0
+        current_val = json.loads(row["value_json"]) if row is not None else None
+        if revision is not None and current_rev != revision:
+            return {"revision": current_rev, "value": current_val, "conflict": True}
+        new_rev = current_rev + 1
+        db.execute(
+            """
+            INSERT INTO kv_state (key_hash, kind, graph, node, revision, value_json, updated)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(key_hash) DO UPDATE SET
+                kind = excluded.kind,
+                graph = excluded.graph,
+                node = excluded.node,
+                revision = excluded.revision,
+                value_json = excluded.value_json,
+                updated = excluded.updated
+            """,
+            (digest, kind, graph, node, new_rev, encoded, now),
+        )
+        return {"revision": new_rev, "value": value}
+
+
+def kv_delete(kind: str, graph: str, node: str) -> bool:
+    digest = key_hash(kind, graph, node)
+    with transaction() as db:
+        cur = db.execute("DELETE FROM kv_state WHERE key_hash = ?", (digest,))
+        return cur.rowcount > 0
+
+
+def kv_list_kind(kind: str) -> list[dict[str, Any]]:
+    with connect() as db:
+        rows = db.execute(
+            """
+            SELECT key_hash, kind, graph, node, revision, value_json, updated
+            FROM kv_state
+            WHERE kind = ?
+            ORDER BY updated DESC
+            """,
+            (kind,),
+        ).fetchall()
+        return [
+            {
+                "key_hash": row["key_hash"],
+                "kind": row["kind"],
+                "graph": row["graph"],
+                "node": row["node"],
+                "revision": int(row["revision"]),
+                "value": json.loads(row["value_json"]),
+                "updated": float(row["updated"]),
+            }
+            for row in rows
+        ]
+
+
+# ---------------------------------------------------------------------------
+# Agent project snapshots (backs main's agent_api/projects.py)
+# ---------------------------------------------------------------------------
+
+def agent_read(graph: str) -> dict[str, Any]:
+    digest = hashlib.sha256(graph.encode()).hexdigest()
+    with connect() as db:
+        row = db.execute(
+            "SELECT value_json FROM agent_projects WHERE graph_hash = ?", (digest,)
+        ).fetchone()
+        if row is None:
+            return {}
+        return json.loads(row["value_json"])
+
+
+def agent_write(graph: str, value: dict[str, Any]) -> None:
+    digest = hashlib.sha256(graph.encode()).hexdigest()
+    encoded = _encode_json(value, compact=True)
+    now = time.time()
+    with transaction() as db:
+        db.execute(
+            """
+            INSERT INTO agent_projects (graph_hash, graph, value_json, updated)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(graph_hash) DO UPDATE SET
+                graph = excluded.graph,
+                value_json = excluded.value_json,
+                updated = excluded.updated
+            """,
+            (digest, graph, encoded, now),
+        )
+
+
+def agent_list() -> list[dict[str, Any]]:
+    with connect() as db:
+        rows = db.execute("SELECT value_json FROM agent_projects").fetchall()
+        return [json.loads(row["value_json"]) for row in rows]
+
+
+# ---------------------------------------------------------------------------
+# Library metadata & single-level folders
+# ---------------------------------------------------------------------------
+
+def _meta_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "project_key": row["project_key"],
+        "folder": row["folder"],
+        "pinned": bool(row["pinned"]),
+        "archived": bool(row["archived"]),
+        "trashed_at": float(row["trashed_at"]) if row["trashed_at"] is not None else None,
+        "custom_title": row["custom_title"],
+        "origin": row["origin"],
+        "content_hash": row["content_hash"],
+        "created": float(row["created"]),
+        "updated": float(row["updated"]),
+    }
+
+
+def _normalize_folder_name(name: str, *, allow_empty: bool = False) -> str:
+    if not isinstance(name, str):
+        raise ValueError("Folder name must be text.")
+    cleaned = " ".join(name.split())
+    if not cleaned:
+        if allow_empty:
+            return ""
+        raise ValueError("Give the folder a name.")
+    if len(cleaned) > MAX_FOLDER_NAME:
+        raise ValueError(f"A folder name can have at most {MAX_FOLDER_NAME} characters.")
+    return cleaned
+
+
+def meta_get(project_key: str) -> dict[str, Any] | None:
+    with connect() as db:
+        row = db.execute(
+            "SELECT * FROM library_meta WHERE project_key = ?", (project_key,)
+        ).fetchone()
+        return _meta_row_to_dict(row) if row is not None else None
+
+
+def meta_get_many(project_keys: list[str] | None = None) -> dict[str, dict[str, Any]]:
+    with connect() as db:
+        if project_keys is None:
+            rows = db.execute("SELECT * FROM library_meta").fetchall()
+            return {row["project_key"]: _meta_row_to_dict(row) for row in rows}
+        if not project_keys:
+            return {}
+        result: dict[str, dict[str, Any]] = {}
+        chunk_size = 400
+        for idx in range(0, len(project_keys), chunk_size):
+            chunk = project_keys[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = db.execute(
+                f"SELECT * FROM library_meta WHERE project_key IN ({placeholders})", chunk
+            ).fetchall()
+            for row in rows:
+                result[row["project_key"]] = _meta_row_to_dict(row)
+        return result
+
+
+def meta_upsert(
+    project_key: str,
+    *,
+    folder: str | None = None,
+    pinned: bool | None = None,
+    archived: bool | None = None,
+    trashed_at: Any = _UNSET,
+    custom_title: str | None = None,
+    origin: str | None = None,
+    content_hash: str | None = None,
+    created: float | None = None,
+    updated: float | None = None,
+) -> dict[str, Any]:
+    if not isinstance(project_key, str) or not project_key:
+        raise ValueError("project_key is required.")
+    norm_folder = _normalize_folder_name(folder, allow_empty=True) if folder is not None else None
+    now = time.time()
+    with transaction() as db:
+        existing = db.execute(
+            "SELECT * FROM library_meta WHERE project_key = ?", (project_key,)
+        ).fetchone()
+        if existing is not None:
+            final_folder = norm_folder if norm_folder is not None else existing["folder"]
+            final_pinned = int(bool(pinned)) if pinned is not None else int(existing["pinned"])
+            final_archived = int(bool(archived)) if archived is not None else int(existing["archived"])
+            final_trashed = (
+                existing["trashed_at"]
+                if trashed_at is _UNSET
+                else (float(trashed_at) if trashed_at is not None else None)
+            )
+            final_title = custom_title if custom_title is not None else existing["custom_title"]
+            final_origin = origin if origin is not None else existing["origin"]
+            final_hash = content_hash if content_hash is not None else existing["content_hash"]
+            final_created = float(created) if created is not None else float(existing["created"])
+            final_updated = float(updated) if updated is not None else now
+        else:
+            final_folder = norm_folder if norm_folder is not None else ""
+            final_pinned = int(bool(pinned)) if pinned is not None else 0
+            final_archived = int(bool(archived)) if archived is not None else 0
+            final_trashed = (
+                None
+                if trashed_at is _UNSET or trashed_at is None
+                else float(trashed_at)
+            )
+            final_title = custom_title if custom_title is not None else ""
+            final_origin = origin if origin is not None else "studio"
+            final_hash = content_hash if content_hash is not None else ""
+            final_created = float(created) if created is not None else now
+            final_updated = float(updated) if updated is not None else now
+
+        if final_folder:
+            db.execute(
+                "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
+                (final_folder, now),
+            )
+
+        db.execute(
+            """
+            INSERT INTO library_meta
+                (project_key, folder, pinned, archived, trashed_at, custom_title,
+                 origin, content_hash, created, updated)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(project_key) DO UPDATE SET
+                folder = excluded.folder,
+                pinned = excluded.pinned,
+                archived = excluded.archived,
+                trashed_at = excluded.trashed_at,
+                custom_title = excluded.custom_title,
+                origin = excluded.origin,
+                content_hash = excluded.content_hash,
+                created = excluded.created,
+                updated = excluded.updated
+            """,
+            (
+                project_key,
+                final_folder,
+                final_pinned,
+                final_archived,
+                final_trashed,
+                final_title,
+                final_origin,
+                final_hash,
+                final_created,
+                final_updated,
+            ),
+        )
+        row = db.execute(
+            "SELECT * FROM library_meta WHERE project_key = ?", (project_key,)
+        ).fetchone()
+        return _meta_row_to_dict(row)
+
+
+def meta_delete(project_key: str) -> None:
+    with transaction() as db:
+        db.execute("DELETE FROM library_meta WHERE project_key = ?", (project_key,))
+
+
+def folders_list() -> list[str]:
+    with connect() as db:
+        rows = db.execute(
+            """
+            SELECT name FROM library_folders
+            UNION
+            SELECT DISTINCT folder AS name FROM library_meta WHERE folder != ''
+            """
+        ).fetchall()
+        names = [row["name"] for row in rows if row["name"]]
+        return sorted(names, key=lambda item: (item.lower(), item))
+
+
+def folder_create(name: str) -> str:
+    cleaned = _normalize_folder_name(name)
+    now = time.time()
+    with transaction() as db:
+        db.execute(
+            "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
+            (cleaned, now),
+        )
+    return cleaned
+
+
+def folder_rename(old_name: str, new_name: str) -> str:
+    old_clean = _normalize_folder_name(old_name)
+    new_clean = _normalize_folder_name(new_name)
+    if old_clean == new_clean:
+        return new_clean
+    now = time.time()
+    with transaction() as db:
+        exists_folder = db.execute(
+            "SELECT 1 FROM library_folders WHERE name = ?", (old_clean,)
+        ).fetchone()
+        exists_meta = db.execute(
+            "SELECT 1 FROM library_meta WHERE folder = ? LIMIT 1", (old_clean,)
+        ).fetchone()
+        if exists_folder is None and exists_meta is None:
+            raise ValueError(f"Folder '{old_clean}' does not exist.")
+        db.execute(
+            "UPDATE library_meta SET folder = ?, updated = ? WHERE folder = ?",
+            (new_clean, now, old_clean),
+        )
+        db.execute("DELETE FROM library_folders WHERE name = ?", (old_clean,))
+        db.execute(
+            "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
+            (new_clean, now),
+        )
+    return new_clean
+
+
+def folder_delete(name: str) -> None:
+    cleaned = _normalize_folder_name(name)
+    now = time.time()
+    with transaction() as db:
+        db.execute(
+            "UPDATE library_meta SET folder = '', updated = ? WHERE folder = ?",
+            (now, cleaned),
+        )
+        db.execute("DELETE FROM library_folders WHERE name = ?", (cleaned,))
+
+
+# ---------------------------------------------------------------------------
+# Full-text search (FTS5)
+# ---------------------------------------------------------------------------
+
+def sanitize_fts_query(query: str) -> str:
+    """Convert arbitrary user input into a safe FTS5 MATCH expression."""
+    if not isinstance(query, str):
+        return ""
+    tokens = _FTS_TOKEN_RE.findall(query)
+    if not tokens:
+        return ""
+    return " ".join(f'"{tok}"*' for tok in tokens)
+
+
+def fts_upsert(
+    project_key: str,
+    *,
+    title: str,
+    sequence: str = "",
+    folder: str = "",
+    body: str = "",
+) -> None:
+    with transaction() as db:
+        db.execute("DELETE FROM projects_fts WHERE project_key = ?", (project_key,))
+        db.execute(
+            """
+            INSERT INTO projects_fts (project_key, title, sequence, folder, body)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (project_key, title or "", sequence or "", folder or "", body or ""),
+        )
+
+
+def fts_delete(project_key: str) -> None:
+    with transaction() as db:
+        db.execute("DELETE FROM projects_fts WHERE project_key = ?", (project_key,))
+
+
+def fts_search(query: str) -> list[str]:
+    match_expr = sanitize_fts_query(query)
+    if not match_expr:
+        return []
+    with connect() as db:
+        try:
+            rows = db.execute(
+                """
+                SELECT project_key
+                FROM projects_fts
+                WHERE projects_fts MATCH ?
+                ORDER BY bm25(projects_fts)
+                """,
+                (match_expr,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        return [row["project_key"] for row in rows]
+
+
+# ---------------------------------------------------------------------------
+# Global Studio settings
+# ---------------------------------------------------------------------------
+
+def setting_get(key: str, default: Any = None) -> Any:
+    with connect() as db:
+        row = db.execute(
+            "SELECT value_json FROM studio_settings WHERE key = ?", (key,)
+        ).fetchone()
+        if row is None:
+            return default
+        return json.loads(row["value_json"])
+
+
+def setting_set(key: str, value: Any) -> None:
+    encoded = _encode_json(value)
+    now = time.time()
+    with transaction() as db:
+        db.execute(
+            """
+            INSERT INTO studio_settings (key, value_json, updated)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated = excluded.updated
+            """,
+            (key, encoded, now),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Shared duplicate content_hash helper
+# ---------------------------------------------------------------------------
+
+def compute_content_hash(title: str, sequence: str, boxes: list[dict[str, Any]] | None) -> str:
+    norm_title = " ".join(str(title or "").strip().lower().split())
+    box_sig = []
+    for box in boxes or []:
+        if isinstance(box, dict):
+            box_sig.append(
+                [
+                    str(box.get("id", "")),
+                    str(box.get("prompt", "")).strip(),
+                    int(box.get("frames", 0) or 0),
+                ]
+            )
+    payload = json.dumps(
+        [norm_title, str(sequence or ""), len(box_sig), box_sig],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()

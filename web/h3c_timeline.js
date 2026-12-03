@@ -7,19 +7,19 @@ import { saveBeforeNewProject } from './h3c_story_library.mjs?v=b51335bef02b';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=225e79b60beb';
 import { api } from '../../scripts/api.js';
-import { mountSavedState, autosaveEnabled, AUTOSAVE_IDLE_MS, AUTOSAVE_OFF, userBusy, releaseUser } from './h3c_saved_state.mjs?v=a24a66e114a4';
+import { mountSavedState, autosaveEnabled, AUTOSAVE_IDLE_MS, AUTOSAVE_OFF, userBusy, releaseUser } from './h3c_saved_state.mjs?v=c6fddfb2f1aa';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=6e9339f0eb6d';
+import { studio } from './h3c_studio.mjs?v=9104a2d2cefc';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=30db9fb62a31';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=9b6a8462032c';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=d85063d1692d';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d7d80ca027c4';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=c4f0794983b7';
 import { pictureRefs } from './h3c_pictures.mjs?v=be8de7a53ceb';
 import { voiceRefs } from './h3c_voices.mjs?v=b52d8d96876e';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=64181f98697a';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=2d09128aae60';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=8f1627d88cce';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=9ea1bfd9b6b5';
 import { TakesClient } from './h3c_takes.mjs?v=365bf5cf0113';
@@ -158,6 +158,7 @@ export class TimelineHost {
     this.node = node;
     this.timer = null;
     this.request = 0;
+    this.unsavedDraft = false;
     this.widget = findWidget(node, 'timeline');
     hide(this.widget);
     this.history = new TimelineHistory({
@@ -283,7 +284,7 @@ export class TimelineHost {
     });
     this.saved = mountSavedState(node, face.root, { app, api, loaded: () => {
       editor.load(); this.schedule(0);
-    } });
+    }, skipAutoSave: () => this.unsavedDraft });
     this.configureProject();
     node.h3cTimeline = this;
     const dom = node.addDOMWidget('h3c_timeline_editor', 'custom', face.root, {
@@ -402,18 +403,23 @@ export class TimelineHost {
     try {
       const story = this.story();
       await story?.graphDeleted?.();
-      if(!story||story.libraryDeleted!==story.graphId()) {
-        await saveBeforeNewProject(story,this.saved);
+      if (!this.unsavedDraft && (!story || story.libraryDeleted !== story.graphId())) {
+        await saveBeforeNewProject(story, this.saved);
       }
       check();
       const fresh = freshProject(this.widget.value);
       recordStep();
+      this.saved.cancelPending?.();
+      story?.saved?.cancelPending?.();
+      this.unsavedDraft = true;
       // Keep the native workflow/tab in place, with an independent server autosave identity for each story.
-      if(story?.library) {
-        graph.extra??={};graph.extra.h3c_story_id=crypto.randomUUID();
-        story.libraryId=story.librarySignature=story.libraryDeleted=story.finishedJob=null;
-        story.libraryRevision=undefined;
-        if(story.node.properties)delete story.node.properties.h3c_library_revision;
+      graph.extra ??= {};
+      graph.extra.h3c_story_id = crypto.randomUUID();
+      if (story?.library) {
+        story.unsavedDraft = true;
+        story.libraryId = story.librarySignature = story.libraryDeleted = story.finishedJob = null;
+        story.libraryRevision = undefined;
+        if (story.node.properties) delete story.node.properties.h3c_library_revision;
       }
       // Only stored project content/identity may override this reset; source wiring remains connected.
       for (const [node, names] of [[this.node, ['name','timeline']], [story?.node, ['state']]]) {
@@ -431,20 +437,20 @@ export class TimelineHost {
         story.widget.value = '';
         story.showState();
         story.panel.say('');
-        story.saved.changed();
       }
       this.configureProject();
       this.editor.feedbackInput.value = '';
       this.editor.load();
-      this.changed(); // Invalidates any status response from the previous sequence.
+      // Invalidate any status response from the previous sequence without eagerly saving an empty 0-clip draft.
+      this.editor.markStale();
+      this.schedule();
+      this.showProgress();
       const shown = studio();
       shown.close();
       shown.remembered = null;
       this.openStudio('box', {link:false});
       this.node.setDirtyCanvas?.(true, true);
       recordStep();
-      try { await this.saved.flush(); }
-      catch (error) { throw new Error(`The Timeline was reset, but is not saved yet: ${error?.message ?? error}`); }
     } finally { this.projectLoading = false; }
   }
 
@@ -517,6 +523,76 @@ export class TimelineHost {
     shown.cover ??= coverCanvas;
     shown.open(this, page, options);
     this.editor.frameImages.refreshControls();
+  }
+
+  openLibrary() {
+    if (this.project) return;
+    const shown = studio();
+    if (shown.root.hidden || shown.host !== this) this.openStudio();
+    return shown.openLibrary();
+  }
+
+  async libraryRequest(path, body) {
+    const response = await api.fetchApi(path, body !== undefined
+      ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: stringifyJSON(body)}
+      : undefined);
+    if (response.status === 404) throw new Error('Project library routes require a ComfyUI backend restart.');
+    const result = parseJSON(await response.text());
+    if (!response.ok || result?.ok === false) {
+      throw new Error(result?.error ?? `Library request failed (HTTP ${response.status}).`);
+    }
+    const story = this.story();
+    if (story && !story.libraryId && Array.isArray(result?.projects)) {
+      const match = result.projects.find((p) => p.graph && p.graph === story.graphId() && !p.is_checkpoint);
+      if (match) story.libraryId = match.id;
+    }
+    return result;
+  }
+
+  currentLibraryId() {
+    return this.story()?.libraryId ?? null;
+  }
+
+  canOpenLibraryProject() {
+    return Boolean(this.story() && !this.project);
+  }
+
+  libraryOpenDisabledReason() {
+    return 'Open from a workflow with an H3C_Story node';
+  }
+
+  supportsDeleteMediaOption() {
+    return false;
+  }
+
+  async openLibraryProject(project) {
+    const story = this.story();
+    if (!story) throw new Error(this.libraryOpenDisabledReason());
+    await story.openSavedStory(project.id);
+    this.unsavedDraft = false;
+    studio().refresh();
+  }
+
+  async onCurrentLibraryRemoved(ids, action) {
+    this.saved?.cancelPending?.();
+    const story = this.story();
+    story?.saved?.cancelPending?.();
+    this.unsavedDraft = true;
+    const graph = app.rootGraph ?? app.graph;
+    if (graph && this.node.graph === graph) {
+      graph.extra ??= {};
+      graph.extra.h3c_story_id = crypto.randomUUID();
+    }
+    if (story) {
+      story.unsavedDraft = true;
+      story.detachRemovedLibrary?.(action);
+    }
+    studio().refresh();
+  }
+
+  onLibraryMutated() {
+    const story = this.story();
+    if (story?.panel?.libraryEl?.open) story.panel.refreshStories().catch(() => {});
   }
 
   // A Timeline from a newer Studio is kept as written, or undoing back to it would drop what this one doesn't know.
@@ -698,6 +774,7 @@ export class TimelineHost {
   // parseState, which drops what this Studio doesn't know. Whether the text was written.
   writeTimeline(text,typing=false,whole=false) {
     if(!whole&&text!==this.widget.value&&this.hasUnknownFeatures())return false;
+    this.unsavedDraft=false;
     setGenerationControl(generationControl(this.node,'timeline'),text);
     this.widget.value=text;
     if(!whole) {
@@ -1275,6 +1352,7 @@ export class TimelineHost {
   }
 
   changed() {
+    this.unsavedDraft = false;
     this.editor.markStale();
     this.saved.changed();
     this.schedule();
@@ -1433,7 +1511,7 @@ export class TimelineHost {
       }
       this.saved = mountSavedState(node, this.face.root, {app, api, loaded: () => {
         this.editor.load(); this.schedule(0);
-      }});
+      }, skipAutoSave: () => this.unsavedDraft});
       if (reopen) this.openStudio(page, {link: false});
       return;
     }
@@ -1491,6 +1569,7 @@ export class TimelineHost {
     document.addEventListener('focusout', leave, true);
     this.saved = {bar, ready,
       flush: async () => {await ready; await project.save();},
+      cancelPending: () => {clearTimeout(timer); dirty = false;},
       changed: () => {
         editedAt = Date.now();
         clearTimeout(timer);

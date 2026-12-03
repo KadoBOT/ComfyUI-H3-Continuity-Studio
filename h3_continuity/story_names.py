@@ -31,4 +31,6 @@ def rename(key, name):
         else:
             names.pop(key, None)
         saved_state.write('names', _GRAPH, _NODE, {'format': 'h3-names', 'names': names})
+        from . import story_library
+        story_library.sync_all_fts(names=names)
         return names

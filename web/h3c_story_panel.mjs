@@ -3,7 +3,7 @@
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import {groupLabel,groupStories,initialSelection,versionLabel} from './h3c_story_groups.mjs?v=734f66b40a7e';
 import {ideaImagesRow} from './h3c_idea_images.mjs?v=990e7177d821';
-import {decorateIcon} from './h3c_icons.mjs';
+import {decorateIcon} from './h3c_icons.mjs?v=e0e7e175ae16';
 
 const STYLE_ID = 'h3cs-style';
 const MIN_HEIGHT = 140;
@@ -222,8 +222,9 @@ export class StoryPanel {
       row.append(this.libraryOpen,this.libraryDelete,button('Refresh','Refresh stories saved on this server.',()=>this.refreshStories(),'','history'));
       storyRow.append(this.libraryRename,this.libraryDeleteStory);
       const saveRow=el('div','h3cs-row');
+      this.manageLibraryButton=button('Manage library…','Open the project library to search, organize and clean up projects (Ctrl/Cmd+K)',()=>host.openLibrary?.(),'','folder');
       this.checkpointButton=button('Save checkpoint…','Save a named snapshot of this workflow, Timeline and rendered videos. Later edits keep this checkpoint intact.',()=>host.saveCheckpoint?.(),'','save');
-      saveRow.append(this.checkpointButton);
+      saveRow.append(this.manageLibraryButton,this.checkpointButton);
       if(host.autosaveEnabled) {
         const label=el('label','h3cs-row');
         this.autosaveInput=el('input');this.autosaveInput.type='checkbox';
