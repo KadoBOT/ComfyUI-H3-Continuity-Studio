@@ -1,6 +1,6 @@
 // Shared project-switching and creation logic for TimelineHost.
 // Pure DOM/store coordinator (zero ComfyUI imports) so unit tests exercise the real production path.
-import {stringifyJSON as defaultStringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {parseJSON as defaultParseJSON, stringifyJSON as defaultStringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 
 export function generateProjectId() {
   return (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`).replace(/-/g, '').slice(0, 16);
@@ -14,7 +14,54 @@ export function makeSequenceSlug(title, projectId) {
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 40);
-  return clean ? `${clean}_${shortId}` : `story_${shortId}`;
+  return clean ? `${clean}_${shortId}` : `Project-${shortId}`;
+}
+
+export function isMatchableWorkflowSequence(sequence) {
+  const seq = String(sequence ?? '').trim();
+  return Boolean(seq && seq.toLowerCase() !== 'timeline');
+}
+
+export function isBlankProjectDraft(payload) {
+  if (!payload || typeof payload !== 'object') return true;
+  const timeline = payload.timeline && typeof payload.timeline === 'object' ? payload.timeline : {};
+  if (Array.isArray(timeline.boxes) && timeline.boxes.length > 0) return false;
+  if (String(timeline.prompt ?? '').trim()) return false;
+  const story = timeline.story && typeof timeline.story === 'object' ? timeline.story : {};
+  if (
+    String(story.title ?? '').trim()
+    || String(story.premise ?? '').trim()
+    || String(story.rules ?? '').trim()
+    || String(story.template ?? '').trim()
+    || String(story.continuity_notes ?? '').trim()
+    || (Array.isArray(story.idea_images) && story.idea_images.length > 0)
+  ) {
+    return false;
+  }
+  if (
+    (Array.isArray(timeline.cast) && timeline.cast.length > 0)
+    || (Array.isArray(timeline.audio_clips) && timeline.audio_clips.length > 0)
+    || (Array.isArray(timeline.voice_clips) && timeline.voice_clips.length > 0)
+    || Boolean(timeline.timed_text)
+    || (Array.isArray(timeline.plates) && timeline.plates.length > 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function preservedSourcesFrom(rawTimeline, parseJSON = defaultParseJSON) {
+  const preserved = {};
+  if (!rawTimeline) return preserved;
+  let old = rawTimeline;
+  if (typeof rawTimeline === 'string') {
+    try { old = parseJSON(rawTimeline); } catch { return preserved; }
+  }
+  if (!old || typeof old !== 'object' || Array.isArray(old)) return preserved;
+  for (const key of ['pictures', 'refmods', 'qwen']) {
+    if (old[key] != null) preserved[key] = old[key];
+  }
+  return preserved;
 }
 
 export function flushActiveEdits(host) {
@@ -48,7 +95,7 @@ export function resetEditorForProject(editor) {
   editor.setStatus(null);
 }
 
-export function bindProjectState(host, {id, sequence, revision = 0, timeline, record = null}, {
+export function bindProjectState(host, {id, sequence, revision = 0, timeline, record = null, status = 'Saved'}, {
   findWidget,
   stringifyJSON = defaultStringifyJSON,
   onSwitched = null,
@@ -58,7 +105,8 @@ export function bindProjectState(host, {id, sequence, revision = 0, timeline, re
   if (pidWidget) pidWidget.value = id;
   host.node.properties ??= {};
   host.node.properties.h3c_project_id = id;
-  host.node.properties.h3c_project_revision = revision;
+  if (record || revision > 0) host.node.properties.h3c_project_revision = revision;
+  else delete host.node.properties.h3c_project_revision;
   const nameWidget = findWidget?.(host.node, 'name');
   if (sequence && nameWidget) nameWidget.value = sequence;
   host.projectStore.bind(id, revision, record?.disk_sig);
@@ -72,8 +120,56 @@ export function bindProjectState(host, {id, sequence, revision = 0, timeline, re
   host.history?.reset?.(host.historyState());
   host.node.setDirtyCanvas?.(true, true);
   host.schedule?.(0);
-  host._projectStatus?.('Saved');
+  host._projectStatus?.(status);
   onSwitched?.();
+}
+
+export function resetToBlankDraft(host, {
+  title = '',
+  findWidget,
+  stringifyJSON = defaultStringifyJSON,
+  parseJSON = defaultParseJSON,
+  onSwitched = null,
+} = {}) {
+  host.editor?.cancelPendingTyping?.();
+  host.saved?.cancelPending?.();
+  host.projectStore?.cancelPending?.();
+  const cleanTitle = String(title ?? '').trim().slice(0, 120);
+  const newPid = generateProjectId();
+  const sequence = makeSequenceSlug(cleanTitle, newPid);
+  const preserved = preservedSourcesFrom(host.widget?.value, parseJSON);
+  const timeline = {
+    version: 1,
+    prompt: '',
+    boxes: [],
+    ...preserved,
+    ...(cleanTitle ? {
+      story: {
+        title: cleanTitle,
+        premise: '',
+        rules: '',
+        template: '',
+        idea_images: [],
+        continuity_notes: '',
+      },
+    } : {}),
+  };
+  bindProjectState(host, {
+    id: newPid,
+    sequence,
+    revision: 0,
+    timeline,
+    record: null,
+    status: '',
+  }, {findWidget, stringifyJSON, onSwitched});
+  return {
+    id: newPid,
+    title: cleanTitle || sequence,
+    sequence,
+    revision: 0,
+    timeline,
+    unsaved: true,
+  };
 }
 
 export async function switchTimelineProject(host, projectId, opts = {}) {
@@ -83,18 +179,20 @@ export async function switchTimelineProject(host, projectId, opts = {}) {
   if (reason) throw new Error(reason);
   const targetId = String(projectId ?? '').trim();
   if (!targetId) throw new Error('Choose a story to open.');
-  if (host.saved?.hasConflict) {
+  if (!opts.skipFlush && host.saved?.hasConflict) {
     host.saved?.syncConflictBanner?.();
     throw new Error('Resolve the saved draft conflict before switching stories.');
   }
   host.projectLoading = true;
   try {
-    flushActiveEdits(host);
-    await host.saved?.flush?.({ifDirty: true, throwOnConflict: true});
-    if (host.removed) return null;
-    if (host.saved?.hasConflict) {
-      host.saved?.syncConflictBanner?.();
-      throw new Error('Resolve the saved draft conflict before switching stories.');
+    if (!opts.skipFlush) {
+      flushActiveEdits(host);
+      await host.saved?.flush?.({ifDirty: true, throwOnConflict: true});
+      if (host.removed) return null;
+      if (host.saved?.hasConflict) {
+        host.saved?.syncConflictBanner?.();
+        throw new Error('Resolve the saved draft conflict before switching stories.');
+      }
     }
     const data = await host.projectStore.loadProject(targetId);
     if (host.removed) return null;
@@ -132,12 +230,17 @@ export async function createTimelineProject(host, title = '', opts = {}) {
       throw new Error('Resolve the saved draft conflict before creating a new story.');
     }
     const cleanTitle = String(title ?? '').trim().slice(0, 120);
+    if (!cleanTitle) {
+      return resetToBlankDraft(host, opts);
+    }
     const newPid = generateProjectId();
     const sequence = makeSequenceSlug(cleanTitle, newPid);
-    const projectTitle = cleanTitle || 'Untitled story';
+    const projectTitle = cleanTitle;
+    const preserved = preservedSourcesFrom(host.widget?.value, opts.parseJSON ?? defaultParseJSON);
     const timeline = {
       version: 1,
       prompt: '',
+      ...preserved,
       story: {
         title: cleanTitle,
         premise: '',
@@ -182,6 +285,80 @@ export async function createTimelineProject(host, title = '', opts = {}) {
   } finally {
     host.projectLoading = false;
   }
+}
+
+export async function handleCurrentProjectRemoved(host, ids = [], action = 'trash', opts = {}) {
+  if (!host || host.removed || host.project) return {action: 'skipped'};
+  // Cancel pending typing and debounced save timers FIRST so autosave never resurrects the removed project.
+  host.editor?.cancelPendingTyping?.();
+  host.saved?.cancelPending?.();
+  host.projectStore?.cancelPending?.();
+  host.projectStore?.bind?.(null, null);
+
+  const removedSet = new Set((Array.isArray(ids) ? ids : [ids]).filter(Boolean).map(String));
+  let activeProjects = [];
+  try {
+    const res = opts.listActiveProjects
+      ? await opts.listActiveProjects()
+      : await host.libraryRequest?.('/h3c/library/projects?view=active');
+    if (host.removed) return {action: 'removed'};
+    activeProjects = Array.isArray(res?.projects) ? res.projects : [];
+  } catch {
+    activeProjects = [];
+  }
+
+  const next = activeProjects.find((proj) => proj?.id && !removedSet.has(String(proj.id)));
+  if (next) {
+    try {
+      await switchTimelineProject(host, next.id, {...opts, skipFlush: true});
+      return {action: 'switched', projectId: next.id, reason: action};
+    } catch {
+      // Fall through to blank draft if the next project could not be loaded.
+    }
+  }
+  const draft = resetToBlankDraft(host, opts);
+  return {action: 'blank_draft', projectId: draft.id, reason: action};
+}
+
+export async function resolveUnboundWorkflowProject(host, sequence, {
+  isCurrent = () => !host.removed,
+  findWidget,
+  onResolved = null,
+  onUnmatched = null,
+} = {}) {
+  const seq = String(sequence ?? '').trim();
+  let matchedId = null;
+  if (isMatchableWorkflowSequence(seq) && typeof host.projectStore?.findProjectBySequence === 'function') {
+    try {
+      matchedId = await host.projectStore.findProjectBySequence(seq);
+    } catch {
+      matchedId = null;
+    }
+  }
+  if (!isCurrent()) return null;
+
+  if (matchedId) {
+    const pidWidget = host.projectIdWidget ?? findWidget?.(host.node, 'project_id');
+    if (pidWidget) pidWidget.value = matchedId;
+    host.node.properties ??= {};
+    host.node.properties.h3c_project_id = matchedId;
+    const canvasRev = host.node.properties?.h3c_project_revision ?? null;
+    host.projectStore.bind(matchedId, typeof canvasRev === 'number' ? canvasRev : undefined);
+    try {
+      const loaded = await host.projectStore.loadProject(matchedId);
+      if (!isCurrent()) return null;
+      onResolved?.(loaded, matchedId);
+      return {matched: true, projectId: matchedId, loaded};
+    } catch {
+      if (!isCurrent()) return null;
+      onUnmatched?.(matchedId);
+      return {matched: true, projectId: matchedId, loaded: null};
+    }
+  }
+
+  const pid = host.ensureProjectId();
+  onUnmatched?.(pid);
+  return {matched: false, projectId: pid, loaded: null};
 }
 
 export function canonicalJson(value) {
@@ -327,7 +504,7 @@ export function sameExternalProjectState(host, project) {
   let curTimeline = null;
   try {
     const raw = host.widget?.value ?? host.editor?.host?.read?.() ?? '{}';
-    curTimeline = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw;
+    curTimeline = typeof raw === 'string' ? defaultParseJSON(raw || '{}') : raw;
   } catch {
     return false;
   }

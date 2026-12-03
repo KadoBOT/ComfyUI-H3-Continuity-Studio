@@ -24,6 +24,8 @@ import math
 import os
 import re
 import struct
+import threading
+from collections import OrderedDict
 from dataclasses import fields, is_dataclass
 
 import torch
@@ -317,14 +319,44 @@ def has(namespace, key):
     return os.path.isfile(entry_paths(namespace, key)[0])
 
 
+_SIDECAR_CACHE = OrderedDict()
+_SIDECAR_CACHE_LOCK = threading.Lock()
+_SIDECAR_CACHE_MAX = 4096
+
+
+def _read_sidecar(path, st):
+    key = (os.path.normcase(os.path.abspath(path)), st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
+    with _SIDECAR_CACHE_LOCK:
+        cached = _SIDECAR_CACHE.get(key)
+        if cached is not None:
+            _SIDECAR_CACHE.move_to_end(key)
+            return cached
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    with _SIDECAR_CACHE_LOCK:
+        _SIDECAR_CACHE[key] = data
+        _SIDECAR_CACHE.move_to_end(key)
+        if len(_SIDECAR_CACHE) > _SIDECAR_CACHE_MAX:
+            _SIDECAR_CACHE.popitem(last=False)
+    return data
+
+
 def records(namespace):
     root = os.path.join(cache_root(), namespace)
-    for folder, _, names in os.walk(root):
-        for name in names:
-            if name.endswith(".json"):
+    stack = [root]
+    while stack:
+        folder = stack.pop()
+        try:
+            it = os.scandir(folder)
+        except OSError:
+            continue
+        with it:
+            for entry in it:
                 try:
-                    with open(os.path.join(folder, name), encoding="utf-8") as f:
-                        yield json.load(f)
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+                    elif entry.name.endswith(".json") and entry.is_file(follow_symlinks=True):
+                        yield _read_sidecar(entry.path, entry.stat(follow_symlinks=True))
                 except (OSError, ValueError):
                     continue
 

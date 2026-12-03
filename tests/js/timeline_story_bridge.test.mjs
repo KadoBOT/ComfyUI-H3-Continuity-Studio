@@ -107,7 +107,7 @@ test('timeline refreshes on all RUN_ENDS and uses bounded retry backoff on trans
 
   assert.match(timelineSrc, /const RUN_ENDS = new Set\(\['execution_success', 'execution_error', 'execution_interrupted'\]\)/);
   assert.match(timelineSrc, /if \(RUN_ENDS\.has\(type\)\) \{[\s\S]*?host\.schedule\(0\);[\s\S]*?\}/);
-  assert.match(timelineSrc, /schedule\(delay = 300, \{retry = false\} = \{\}\) \{[\s\S]*?if \(!retry\) this\.statusRetries = 0;/);
+  assert.match(timelineSrc, /schedule\(delay = 300, \{retry = false(?:, force = false)?\} = \{\}\) \{[\s\S]*?if \(!retry\) this\.statusRetries = 0;/);
   assert.match(timelineSrc, /catch \(error\) \{[\s\S]*?statusRetryDelay\(this\.statusRetries\)[\s\S]*?this\.schedule\(retryDelay, \{retry: true\}\)/);
 });
 

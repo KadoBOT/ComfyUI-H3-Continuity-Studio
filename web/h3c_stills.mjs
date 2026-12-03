@@ -1,4 +1,4 @@
-import {ImageJobClient} from './h3c_image_jobs.mjs?v=054f14025736';
+import {ImageJobClient} from './h3c_image_jobs.mjs?v=5396f1ba2aca';
 import {cloneJSON} from './h3c_project.mjs?v=e208a8947e2d';
 // h3_continuity/ph3_image_nodes.py describes the same recipe; keep the two in step.
 export const SELF_RECIPE_CLASS = 'H3C_PH3ImageStill';

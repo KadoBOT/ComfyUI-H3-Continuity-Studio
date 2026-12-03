@@ -1,5 +1,6 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { isFresh, globalFrame, lookAt, assemblePrompt, referenceEnabled } from './h3c_timeline_model.mjs?v=3c49847ba416';
+import { isFresh, globalFrame, lookAt, assemblePrompt, referenceEnabled } from './h3c_timeline_model.mjs?v=298d75ab8ff5';
+import * as tracks from './h3c_tracks.mjs?v=62215a4c482e';
 
 import {framePrompt} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=35d93fd8c97d';
@@ -23,9 +24,10 @@ function promptShotTimes(prompt) {
   return times;
 }
 
-export function shotFrames(state, index, context) {
+export function shotFrames(state, index, context, trackIndex = null) {
   const box = state.boxes[index];
-  const carry = isFresh(state, index) ? 0 : context;
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const carry = isFresh(state, index, ti) ? 0 : context;
   const last = box.frames - (carry ? 0 : 1);
   return promptShotTimes(box.prompt).map(({ number, generated }) => {
     const frame = number === 1 ? 0 : generated != null ? Math.max(0, generated - (carry ? carry - 1 : 0)) : null;
@@ -33,25 +35,37 @@ export function shotFrames(state, index, context) {
   });
 }
 
-function targetFrames(state, index, context) {
+function targetFrames(state, index, context, trackIndex = null) {
   const box = state.boxes[index];
-  const last = box.frames - (isFresh(state, index) ? 1 : 0);
-  const shots = shotFrames(state, index, context);
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const last = box.frames - (isFresh(state, index, ti) ? 1 : 0);
+  const shots = shotFrames(state, index, context, ti);
+  const counts = new Map();
+  for (const s of shots) counts.set(s.shot, (counts.get(s.shot) ?? 0) + 1);
   return [{target:{kind:'first'}, frame:0},
-    ...shots.filter(s => s.shot !== 1 && s.frame != null && shots.filter(p => p.shot === s.shot).length === 1)
+    ...shots.filter(s => s.shot !== 1 && s.frame != null && counts.get(s.shot) === 1)
       .map(s => ({target:{kind:'shot',shot:s.shot},frame:s.frame})),
     {target:{kind:'last'},frame:last}];
 }
 
-export function frameTargets(state, index, context) {
-  return targetFrames(state, index, context).filter(p => p.target.kind !== 'last' || p.frame !== 0)
-    .map(p => ({...p,movieFrame:globalFrame(state,index,p.frame)}));
+export function frameTargets(state, index, context, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const box = state.boxes[index];
+  const fresh = isFresh(state, index, ti);
+  const boxStart = box ? tracks.startFrame(state, box.id, ti) : 0;
+  const maxFrame = box ? box.frames - (fresh ? 1 : 0) : -1;
+  const offset = fresh ? 0 : 1;
+  return targetFrames(state, index, context, ti).filter(p => p.target.kind !== 'last' || p.frame !== 0)
+    .map(p => ({...p, movieFrame: box && Number.isInteger(p.frame) && p.frame >= 0 && p.frame <= maxFrame
+      ? boxStart + p.frame - offset : null}));
 }
 
 // Match the server: explicit targets follow current timing; legacy guides retain their saved frame.
-export function acceptedGuideFrames(state, index, context) {
-  const targets = targetFrames(state, index, context);
-  return (state.boxes[index].previews ?? []).filter(p => p.guide).map(p => {
+export function acceptedGuideFrames(state, index, context, trackIndex = null) {
+  const previews = state.boxes[index]?.previews;
+  if (!previews?.some(p => p.guide)) return [];
+  const targets = targetFrames(state, index, context, trackIndex);
+  return previews.filter(p => p.guide).map(p => {
     if (!p.target) return p.frame;
     const target = p.target.kind === 'shot' && p.target.shot === 1 ? {kind:'first'} : p.target;
     return targets.find(item => item.target.kind === target.kind && item.target.shot === target.shot)?.frame;
@@ -60,11 +74,12 @@ export function acceptedGuideFrames(state, index, context) {
 
 // The accepted guide that sits on a clip's First or Last frame, whether it is saved against that marker or as a free
 // "Frame guide" at the same frame (the renderer reads both the same way). Returns {preview, guide} or null.
-export function endpointGuide(state, index, context, kind) {
-  const targets = targetFrames(state, index, context);
+export function endpointGuide(state, index, context, kind, trackIndex = null) {
+  const owned = (state.boxes[index]?.previews ?? []).filter(p => p.guide);
+  if (!owned.length) return null;
+  const targets = targetFrames(state, index, context, trackIndex);
   const frame = (kind === 'last' ? targets.at(-1) : targets[0])?.frame;
   if (frame == null) return null;
-  const owned = (state.boxes[index].previews ?? []).filter(p => p.guide);
   const resolved = p => {
     if (!p.target) return p.frame;
     const target = p.target.kind === 'shot' && p.target.shot === 1 ? {kind: 'first'} : p.target;
@@ -76,8 +91,9 @@ export function endpointGuide(state, index, context, kind) {
 }
 
 // Settings endpoints are reference slots, separate from generated/uploaded still guides.
-export function endpointReference(state, index, kind, images) {
-  if (!['first','last'].includes(kind) || (kind === 'first' && !isFresh(state,index))) return null;
+export function endpointReference(state, index, kind, images, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  if (!['first','last'].includes(kind) || (kind === 'first' && !isFresh(state,index,ti))) return null;
   const slot = state.boxes[index]?.[kind];
   if (!slot || !referenceEnabled(state,slot)) return null;
   return images.find(ref => ref.name === slot && !ref.refmod && !ref.problem && (ref.preview || ref.mediaFile)) ?? null;
@@ -85,9 +101,9 @@ export function endpointReference(state, index, kind, images) {
 
 // Free "Frame guide" stills on a clip's first or last frame become its First and Last stills, so converting to FLF2VA
 // leaves one image per endpoint instead of the same picture twice. An endpoint that already owns a guide is left alone.
-export function adoptEndpointGuides(state, index, context) {
+export function adoptEndpointGuides(state, index, context, trackIndex = null) {
   const box = state.boxes[index];
-  const targets = targetFrames(state, index, context);
+  const targets = targetFrames(state, index, context, trackIndex);
   const ends = [['first', targets[0].frame], ['last', targets.at(-1).frame]].filter(([kind, frame]) => kind === 'first' || frame !== 0);
   let changed = false;
   for (const [kind, frame] of ends) {
@@ -108,10 +124,12 @@ export function adoptEndpointGuides(state, index, context) {
   return changed;
 }
 
-export function syncTargets(state, context) {
+export function syncTargets(state, context, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state) : null);
   state.boxes.forEach((box,index) => {
-    const targets = targetFrames(state,index,context);
-    for (const item of box.previews ?? []) {
+    if (!box.previews?.some(item => item.target)) return;
+    const targets = targetFrames(state,index,context,ti);
+    for (const item of box.previews) {
       if (!item.target) continue;
       if (item.target.kind === 'shot' && item.target.shot === 1) item.target = {kind:'first'};
       const resolved = targets.find(p => p.target.kind === item.target.kind && p.target.shot === item.target.shot);

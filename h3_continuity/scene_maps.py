@@ -144,7 +144,11 @@ def resolve(timeline, index, _memo=None):
     """{"picture", "width", "height", "opening", "end", "source", "owners"} for box `index`, or None when its map is
     off. "opening" and "end" are layouts scene_map.normalize reads; "owners" maps each marker id to the box index whose
     marker list defines it."""
-    memo = {} if _memo is None else _memo
+    if _memo is None:
+        from . import timeline as rules
+        memo = rules._cache(timeline).setdefault("scene_map_resolved", {})
+    else:
+        memo = _memo
     if index in memo:
         return memo[index]
     scene = _map(timeline, index)
@@ -222,13 +226,13 @@ def _quiet(reason, slot=''):
     return {'blocking': '', 'definition': '', 'retention': '', 'slot': slot, 'reason': reason}
 
 
-def _gate(timeline, index, resolved):
+def _gate(timeline, index, resolved, *, probe=None):
     """(reason box `index` gets no map text or '', its slots without the map or None)."""
     from . import timeline as rules
     if not rules.is_fresh(timeline, index):
         return 'This clip continues the previous one.', None
     try:
-        slots = base_slots(timeline, index)
+        slots = rules.box_slots(probe if probe is not None else _without(timeline, index), index)
     except ValueError as error:
         return f'This clip cannot be checked yet: {error}', None
     if slots.first:
@@ -253,29 +257,41 @@ def video_parts(timeline, index):
     """What box `index`'s map adds to its video prompt: {"blocking", "definition", "retention", "slot", "reason"}, or
     None when its map is off. "reason" says why a box with a map gets no text or no picture."""
     from . import timeline as rules
+    cache = rules._cache(timeline)
+    cache_key = ("scene_map_video_parts", index)
+    if cache_key in cache:
+        return cache[cache_key]
     resolved = resolve(timeline, index)
     if resolved is None:
+        cache[cache_key] = None
         return None
-    reason, slots = _gate(timeline, index, resolved)
+    probe = _without(timeline, index)
+    reason, slots = _gate(timeline, index, resolved, probe=probe)
     if reason:
-        return _quiet(reason)
+        result = _quiet(reason)
+        cache[cache_key] = result
+        return result
     from . import scene_map
-    labels = names(timeline, index, resolved, rules.assemble_prompt(_without(timeline, index), index))
+    labels = names(timeline, index, resolved, rules.assemble_prompt(probe, index))
     width, height = resolved['width'], resolved['height']
     blocking = ' '.join(part for part in (scene_map.frame_text(resolved['opening'], width, height, labels),
                                           scene_map.motion_text(resolved['opening'], resolved['end'], width, height,
                                                                 labels)) if part)
     slot = timeline.scene_map_slots.get(index, '')
     if not slot:
-        return {'blocking': blocking, 'definition': '', 'retention': '', 'slot': '',
-                'reason': 'This clip already sends 9 pictures, so the map goes in as text only.'
-                if _full(timeline, index, slots) else ''}
-    return {'blocking': blocking, 'slot': slot, 'reason': '',
-            'definition': f'@{slot} is a storyboard reference for [Shot 1]: a top-down plan of this place defining the '
-                          'camera viewpoint and where each subject starts.',
-            'retention': f'@{slot} ([Shot 1] storyboard): weak_reference - only the camera viewpoint and where each '
-                         "subject starts are followed; the plan's view, symbols, arrow, labels and legend are not "
-                         'reproduced.'}
+        result = {'blocking': blocking, 'definition': '', 'retention': '', 'slot': '',
+                  'reason': 'This clip already sends 9 pictures, so the map goes in as text only.'
+                  if _full(timeline, index, slots) else ''}
+        cache[cache_key] = result
+        return result
+    result = {'blocking': blocking, 'slot': slot, 'reason': '',
+              'definition': f'@{slot} is a storyboard reference for [Shot 1]: a top-down plan of this place defining the '
+                            'camera viewpoint and where each subject starts.',
+              'retention': f'@{slot} ([Shot 1] storyboard): weak_reference - only the camera viewpoint and where each '
+                           "subject starts are followed; the plan's view, symbols, arrow, labels and legend are not "
+                           'reproduced.'}
+    cache[cache_key] = result
+    return result
 
 
 # --- map picture -------------------------------------------------------------------------------------------------------
@@ -295,11 +311,11 @@ def attach(timeline):
     import hashlib
     import json
     timeline.scene_map_slots = {}
-    taken = None
+    taken, memo = None, {}
     for index, scene in enumerate(timeline.scene_maps):
         if not scene or not scene['on'] or not scene['video_picture']:
             continue
-        resolved = resolve(timeline, index)
+        resolved = resolve(timeline, index, memo)
         reason, slots = _gate(timeline, index, resolved)
         if reason or slots.mode != 'ref2va' or _full(timeline, index, slots):
             continue
@@ -314,6 +330,8 @@ def attach(timeline):
                                   'scene_map': {'box': timeline.boxes[index].id, 'number': index + 1,
                                                 'layout': resolved['opening'], 'picture': resolved['picture']}})
         timeline.scene_map_slots[index] = slot
+    if hasattr(timeline, 'clear_cache'):
+        timeline.clear_cache()
 
 
 def digest(timeline, index):

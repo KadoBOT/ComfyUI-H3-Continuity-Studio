@@ -22,8 +22,122 @@ from . import audio_tracks, bridges, latents, media, store, timing
 CATEGORY = "H3 Continuity"
 SequenceType = io.Custom("H3C_SEQUENCE")
 SegmentType = io.Custom("H3C_SEGMENT")
-# ponytail: serialize local saves/exports; use per-sequence locks if concurrent exports become common.
+# Legacy global lock kept exported for backward compatibility; internal callers use per-sequence RW locks.
 SEQUENCE_LOCK = threading.RLock()
+
+
+class _SequenceRWLock:
+    """Reentrant per-sequence reader-writer lock with writer preference and reentrant-reader safety."""
+
+    def __init__(self):
+        self._cond = threading.Condition(threading.Lock())
+        self._readers = {}  # thread_id -> count
+        self._writer = None
+        self._writer_depth = 0
+        self._writers_waiting = 0
+
+    def acquire_read(self):
+        tid = threading.get_ident()
+        with self._cond:
+            if self._writer == tid:
+                self._readers[tid] = self._readers.get(tid, 0) + 1
+                return
+            if self._readers.get(tid, 0) > 0:
+                self._readers[tid] += 1
+                return
+            while self._writer is not None or self._writers_waiting > 0:
+                self._cond.wait()
+            self._readers[tid] = self._readers.get(tid, 0) + 1
+
+    def release_read(self):
+        tid = threading.get_ident()
+        with self._cond:
+            count = self._readers.get(tid, 0) - 1
+            if count <= 0:
+                self._readers.pop(tid, None)
+            else:
+                self._readers[tid] = count
+            if not self._readers:
+                self._cond.notify_all()
+
+    def acquire_write(self):
+        tid = threading.get_ident()
+        with self._cond:
+            if self._writer == tid:
+                self._writer_depth += 1
+                return
+            self._writers_waiting += 1
+            try:
+                while self._writer is not None or any(t != tid for t in self._readers):
+                    self._cond.wait()
+                self._writer = tid
+                self._writer_depth = 1
+            finally:
+                self._writers_waiting -= 1
+
+    def release_write(self):
+        tid = threading.get_ident()
+        with self._cond:
+            if self._writer != tid:
+                raise RuntimeError("release_write called by non-owner thread")
+            self._writer_depth -= 1
+            if self._writer_depth == 0:
+                self._writer = None
+                self._cond.notify_all()
+
+    def __enter__(self):
+        self.acquire_write()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.release_write()
+        return False
+
+    def read_context(self):
+        return _ReadLockContext(self)
+
+
+class _ReadLockContext:
+    __slots__ = ("_rw",)
+
+    def __init__(self, rw):
+        self._rw = rw
+
+    def __enter__(self):
+        self._rw.acquire_read()
+        return self._rw
+
+    def __exit__(self, exc_type, exc, tb):
+        self._rw.release_read()
+        return False
+
+
+_SEQUENCE_LOCKS = {}
+_SEQUENCE_LOCKS_GUARD = threading.Lock()
+
+
+def _rw_lock(folder):
+    key = os.path.normcase(os.path.abspath(os.fspath(folder)))
+    with _SEQUENCE_LOCKS_GUARD:
+        lock = _SEQUENCE_LOCKS.get(key)
+        if lock is None:
+            lock = _SequenceRWLock()
+            _SEQUENCE_LOCKS[key] = lock
+        return lock
+
+
+def sequence_lock(folder):
+    """Per-sequence exclusive reentrant lock keyed by normalized folder path."""
+    if not folder:
+        return SEQUENCE_LOCK
+    return _rw_lock(folder)
+
+
+def sequence_read_lock(folder):
+    """Per-sequence shared reader lock allowing concurrent read-only status/takes/regeneration calls."""
+    if not folder:
+        return SEQUENCE_LOCK
+    return _rw_lock(folder).read_context()
 # The Timeline hands H3 Save these record keys for this save only; saved entries never hold them.
 UNSAVED = (
     "splice",
@@ -464,7 +578,7 @@ class H3C_SaveSegment(io.ComfyNode):
             return cls.save_flatten(segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate,
                                     description, notes, color_space, codec)
         if "patch" in (segment.timeline or {}):
-            with SEQUENCE_LOCK:
+            with sequence_lock(sequence.folder):
                 manifest = store.load_manifest(sequence.folder)
                 return cls.save_patch(sequence.folder, manifest, segment, latent, images, audio, fps, crf=crf,
                                       description=description, color_space=color_space, codec=codec, notes=notes)
@@ -478,7 +592,7 @@ class H3C_SaveSegment(io.ComfyNode):
             return cls.save_layer(segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate,
                                   description, notes, color_space, codec)
 
-        with SEQUENCE_LOCK:
+        with sequence_lock(sequence.folder):
             authorize_sequence(sequence.name, sequence_owner(cls), "save_segment")
             now = datetime.datetime.now()
             folder = sequence.folder
@@ -580,7 +694,7 @@ class H3C_SaveSegment(io.ComfyNode):
         sequence, record = segment.sequence, segment.timeline
         from .timeline_api.service import authorize_sequence, sequence_owner
         keys = record.get("splice", {})
-        with SEQUENCE_LOCK:
+        with sequence_lock(sequence.folder):
             authorize_sequence(sequence.name, sequence_owner(cls), "save_segment")
             now = datetime.datetime.now()
             folder = sequence.folder
@@ -636,7 +750,7 @@ class H3C_SaveSegment(io.ComfyNode):
         sequence, record = segment.sequence, segment.timeline
         from .timeline_api.service import authorize_sequence, sequence_owner
         keys = record.get("splice", {})
-        with SEQUENCE_LOCK:
+        with sequence_lock(sequence.folder):
             authorize_sequence(sequence.name, sequence_owner(cls), "save_segment")
             now = datetime.datetime.now()
             folder = sequence.folder
@@ -705,7 +819,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 sample_rate = int(audio[1])
         patch_id = record["patch"]
         keys = record.get("splice", {})
-        with SEQUENCE_LOCK:
+        with sequence_lock(folder):
             authorize_sequence(sequence.name, sequence_owner(cls), "save_segment")
             os.makedirs(folder, exist_ok=True)
             if manifest is None:
@@ -1100,7 +1214,7 @@ class H3C_SaveSegment(io.ComfyNode):
         from .timeline_api.service import authorize_sequence, sequence_owner
         box_id = record.get("flatten") or record.get("box")
         keys = record.get("splice", {})
-        with SEQUENCE_LOCK:
+        with sequence_lock(sequence.folder):
             authorize_sequence(sequence.name, sequence_owner(cls), "save_segment")
             folder = sequence.folder
             os.makedirs(folder, exist_ok=True)
@@ -1227,7 +1341,7 @@ class H3C_SaveSegment(io.ComfyNode):
         from . import replacement_candidates
         sequence, record = segment.sequence, segment.timeline
         from .timeline_api.service import authorize_sequence, sequence_owner
-        with SEQUENCE_LOCK:
+        with sequence_lock(sequence.folder):
             authorize_sequence(sequence.name, sequence_owner(cls), "save_segment")
             now = datetime.datetime.now()
             folder = sequence.folder
@@ -1529,7 +1643,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
     `kind` "preview" joins the first boxes rendered so far (the caller passes only those) into the video so far, which
     is saved and recorded apart from the full video and builds on its own thread.
     `restack` (stacks.restacker) puts each stacked clip's stack in its segment's place, building it when missing."""
-    with SEQUENCE_LOCK:
+    with sequence_lock(folder):
         from .timeline_api.service import authorize_sequence
         authorize_sequence(name, managed_owner, "full_video")
         if restack is not None:
@@ -1539,7 +1653,10 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
             record,building,note=track_output.ensure(folder,name,manifest['_track_timeline'],manifest,crf,
                                                      'full' if kind=='full' else 'so_far')
             return BUILDING if building else (f"Full video: {record['file']}" if record else note)
-        plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced)
+        if background:
+            plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, defer_audio=True)
+        else:
+            plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced)
         if plan is not None:
             plan["kind"] = kind
             plan["restack"] = restack
@@ -1627,7 +1744,7 @@ def _notify(name):
             pass
 
 
-def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced):
+def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, *, defer_audio=False):
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
     segments = manifest["segments"]
     if not segments:
@@ -1649,7 +1766,12 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced)
         ordered = ordered_parts(manifest, spliced, replaced)
     except ValueError as error:
         return None, _not_rebuilt(error)
-    if soundtrack:
+    deferred_audio = None
+    if defer_audio:
+        audio = None
+        deferred_audio = (list(soundtrack), audio_parts(manifest, ordered) if soundtrack else None,
+                          copy.deepcopy(ordered))
+    elif soundtrack:
         try:
             audio = audio_tracks.soundtrack_audio(soundtrack, audio_parts(manifest,ordered))
         except ValueError as error:
@@ -1659,26 +1781,37 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced)
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "windows": _video_windows(folder, ordered),
-            "seams": _video_seams(folder, ordered), "audio": audio, "crf": crf,
-            "heard": audio_tracks.named(soundtrack) if soundtrack else ""}, ""
+            "seams": _video_seams(folder, ordered), "audio": audio, "_deferred_audio": deferred_audio,
+            "crf": crf, "heard": audio_tracks.named(soundtrack) if soundtrack else ""}, ""
 
 
 def _finish_full_video(plan):
     folder, name = plan["folder"], plan["name"]
     key, suffix = VIDEO_KINDS[plan.get("kind", "full")]
+    audio = plan["audio"]
+    deferred = plan.get("_deferred_audio")
+    if audio is None and deferred is not None:
+        soundtrack, parts_for_soundtrack, ordered = deferred
+        if soundtrack:
+            try:
+                audio = audio_tracks.soundtrack_audio(soundtrack, parts_for_soundtrack)
+            except ValueError as error:
+                return _not_rebuilt(error)
+        else:
+            audio = _generated_audio(folder, ordered)
     temporary = os.path.join(folder, f"{name}{suffix.removesuffix('.mp4')}.{threading.get_ident()}.tmp.mp4")
     seams = plan.get("seams")
     kwargs = {"temporary": temporary}
     if seams and any(item is not None for item in seams):
         kwargs["seams"] = seams
-    written, note = media.build_full_video(os.path.join(folder, f"{name}{suffix}"), plan["windows"], plan["audio"],
+    written, note = media.build_full_video(os.path.join(folder, f"{name}{suffix}"), plan["windows"], audio,
                                            plan["crf"], **kwargs)
     if written is None:
         return note
     record = {"file": os.path.basename(written), "sources": plan["fingerprint"]}
     if key == "preview_video":
         record["boxes"] = len(plan["segments"])
-    with SEQUENCE_LOCK:
+    with sequence_lock(folder):
         latest = store.load_manifest(folder)
         restack = plan.get("restack")
         view = restack(folder, latest, plan["crf"], make=False) if restack is not None else latest

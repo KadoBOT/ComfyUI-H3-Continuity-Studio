@@ -1,0 +1,629 @@
+"""Unit, equivalence, and cache-invalidation tests for backend core algorithm & caching optimizations."""
+
+import copy
+import dataclasses
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+if os.environ.get("COMFY_ROOT"):
+    from tests.continuity_support import enable_comfy_cpu
+    enable_comfy_cpu()
+
+from PIL import Image
+
+from h3_continuity import (
+    image_descriptions,
+    reference_assets,
+    refmods,
+    scene_maps,
+    still_continuity,
+    stills,
+    store,
+    story_bible,
+    takes,
+    timeline as rules,
+)
+
+
+def _write_png(path, color=(120, 40, 200), size=(16, 16)):
+    img = Image.new("RGB", size, color)
+    img.save(path, format="PNG")
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _sample_bible_and_prep(pic1, pic2):
+    bible = {
+        "entities": [
+            {
+                "id": "e1",
+                "kind": "character",
+                "name": "Elena",
+                "pictures": ["image1"],
+                "description": "a woman in a navy coat",
+                "looks": [{"from": "b2", "description": "a woman in a red dress", "pictures": ["image2"]}],
+            },
+            {
+                "id": "e2",
+                "kind": "place",
+                "name": "Hallway",
+                "pictures": [],
+                "description": "a warm wood-paneled hallway",
+                "looks": [],
+            },
+            {
+                "id": "e3",
+                "kind": "prop",
+                "name": "Lantern",
+                "pictures": [],
+                "description": "a brass lantern",
+                "looks": [],
+            },
+        ],
+        "next": 4,
+    }
+    h1, h2, h3, h4, h5, h6 = ("1" * 64, "2" * 64, "3" * 64, "4" * 64, "5" * 64, "6" * 64)
+    prep = {
+        "version": 1,
+        "generate": {"cast": True, "locations": True, "props": True},
+        "assets": [
+            {
+                "key": "entity:e1",
+                "category": "cast",
+                "role": "identity",
+                "slot": "image17",
+                "approved": {"candidate_id": "c1", "revision": 1},
+                "candidates": [{"id": "c1", "sha256": h1, "input_fingerprint": h1, "file": pic1}],
+            },
+            {
+                "key": "entity:e1:look:b2",
+                "category": "cast",
+                "role": "appearance",
+                "slot": "image18",
+                "approved": {"candidate_id": "c2", "revision": 1},
+                "candidates": [{"id": "c2", "sha256": h2, "input_fingerprint": h2, "file": pic2}],
+            },
+            {
+                "key": "entity:e2",
+                "category": "locations",
+                "role": "location",
+                "slot": "image19",
+                "approved": {"candidate_id": "c3", "revision": 1},
+                "candidates": [{"id": "c3", "sha256": h3, "input_fingerprint": h3, "file": pic1}],
+            },
+            {
+                "key": "entity:e3",
+                "category": "props",
+                "role": "prop",
+                "slot": "image20",
+                "approved": {"candidate_id": "c4", "revision": 1},
+                "candidates": [{"id": "c4", "sha256": h4, "input_fingerprint": h4, "file": pic2}],
+            },
+            {
+                "key": "scene:b1",
+                "category": "locations",
+                "role": "scene_layout",
+                "slot": "image21",
+                "approved": {"candidate_id": "c5", "revision": 1},
+                "candidates": [{"id": "c5", "sha256": h5, "input_fingerprint": h5, "file": pic1}],
+            },
+            {
+                "key": "entity:e999",
+                "category": "cast",
+                "role": "identity",
+                "slot": "image22",
+                "approved": {"candidate_id": "c6", "revision": 1},
+                "candidates": [{"id": "c6", "sha256": h6, "input_fingerprint": h6, "file": pic1}],
+            },
+        ],
+    }
+    raw = {
+        "version": 1,
+        "prompt": "",
+        "bible": bible,
+        "reference_preparation": prep,
+        "disabled_refs": ["image20"],
+        "pictures": [
+            {"slot": "image17", "file": pic1},
+            {"slot": "image18", "file": pic2},
+            {"slot": "image19", "file": pic1},
+            {"slot": "image20", "file": pic2},
+            {"slot": "image21", "file": pic1},
+        ],
+        "boxes": [
+            {
+                "id": "b1",
+                "frames": 56,
+                "prompt": "subject_definitions:\n<Subject 1> is a woman in a navy coat, as shown in @image1.\n\ndetailed_description:\n[Shot 1] <Subject 1> walks.",
+                "seed": 11,
+                "cut": True,
+                "cast": {"<Subject 1>": "e1"},
+                "schedule": {"entities": ["e1", "e3"], "place": "e2"},
+            },
+            {
+                "id": "b2",
+                "frames": 51,
+                "prompt": "subject_definitions:\n<Subject 1> is a woman in a red dress, as shown in @image2.\n\ndetailed_description:\n[Shot 1] <Subject 1> turns.",
+                "seed": 22,
+                "cut": False,
+                "cast": {"<Subject 1>": "e1"},
+                "schedule": {"entities": ["e1", "e3"], "place": "e2"},
+            },
+            {
+                "id": "b3",
+                "frames": 56,
+                "prompt": "subject_definitions:\n<Subject 1> is a woman in a red dress, as shown in @image2.\n\ndetailed_description:\n[Shot 1] <Subject 1> pauses.",
+                "seed": 33,
+                "cut": True,
+                "new_scene": True,
+                "cast": {"<Subject 1>": "e1"},
+                "schedule": {"entities": ["e1"], "place": None},
+            },
+        ],
+    }
+    return raw
+
+
+class NativePromptAndCatalogTests(unittest.TestCase):
+    def test_native_prompt_matches_catalog_exactly_without_disk_io(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            previews = os.path.join(tmp, "h3_previews")
+            os.makedirs(previews, exist_ok=True)
+            p1 = os.path.join(previews, "a.png")
+            p2 = os.path.join(previews, "b.png")
+            _write_png(p1, (10, 20, 30))
+            _write_png(p2, (200, 100, 50))
+            pic1 = {"filename": "a.png", "subfolder": "h3_previews", "type": "output"}
+            pic2 = {"filename": "b.png", "subfolder": "h3_previews", "type": "output"}
+            raw = _sample_bible_and_prep(pic1, pic2)
+            parsed = rules.parse(json.dumps(raw))
+
+            def expected_from_catalog(index):
+                doc = {
+                    "bible": parsed.bible,
+                    "reference_preparation": parsed.reference_preparation,
+                    "pictures": parsed.pictures,
+                    "reference_replacements": parsed.reference_replacements,
+                    "disabled_refs": parsed.disabled_refs,
+                    "boxes": [
+                        {"id": box.id, "new_scene": box.new_scene, **parsed.story[i]}
+                        for i, box in enumerate(parsed.boxes)
+                    ],
+                }
+                labels = []
+                for row in reference_assets.catalog(doc):
+                    if (
+                        reference_assets._candidate(row)
+                        and parsed.boxes[index].id in row["clips"]
+                        and row.get("slot") not in parsed.disabled_refs
+                    ):
+                        role = "scene layout" if row["role"] == "scene_layout" else row["role"]
+                        labels.append(f"@{row['slot']} is the approved {role} reference for {row['name']}.")
+                return "\n".join(labels)
+
+            with mock.patch("folder_paths.get_directory_by_type", return_value=tmp):
+                expected = [expected_from_catalog(i) for i in range(len(parsed.boxes))]
+
+            with mock.patch.object(stills, "pin_image", side_effect=AssertionError("must not touch disk")), \
+                 mock.patch.object(reference_assets, "catalog", side_effect=AssertionError("must not call catalog")):
+                actual = [reference_assets.native_prompt(parsed, i) for i in range(len(parsed.boxes))]
+                self.assertEqual(actual, expected)
+                # Ensure assemble_prompt & layout_key also stay 100% disk-free
+                for i in range(len(parsed.boxes)):
+                    rules.layout_key(parsed, i, 39)
+                # Disabled slot image20 must be excluded
+                self.assertTrue(all("@image20" not in text for text in actual))
+                # Approved slots image17, image19, image21 must appear in b1
+                self.assertIn("@image17", actual[0])
+                self.assertIn("@image19", actual[0])
+                self.assertIn("@image21", actual[0])
+                # Look b2 slot image18 appears in b2 & b3, not b1
+                self.assertNotIn("@image18", actual[0])
+                self.assertIn("@image18", actual[1])
+                self.assertIn("@image18", actual[2])
+
+    def test_require_ready_calls_catalog_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = os.path.join(tmp, "a.png")
+            _write_png(p1, (10, 20, 30))
+            pic1 = {"filename": "a.png", "subfolder": "", "type": "input"}
+            raw = _sample_bible_and_prep(pic1, pic1)
+            raw["reference_preparation"]["assets"] = []
+            raw["pictures"] = []
+            raw["bible"]["entities"][0]["pictures"] = []
+            raw["bible"]["entities"][0]["looks"] = []
+            with mock.patch("folder_paths.get_directory_by_type", return_value=tmp):
+                orig = reference_assets.catalog
+                with mock.patch.object(reference_assets, "catalog", wraps=orig) as spy:
+                    with self.assertRaises(ValueError):
+                        reference_assets.require_ready(raw, "b1")
+                    self.assertEqual(spy.call_count, 1)
+
+
+class PinImageCacheTests(unittest.TestCase):
+    def setUp(self):
+        with stills._pin_cache_lock:
+            stills._pin_cache.clear()
+
+    def test_pin_image_caches_and_invalidates_on_overwrite_and_corruption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ref.png")
+            digest1 = _write_png(path, (10, 20, 30))
+            descriptor = {"filename": "ref.png", "subfolder": "", "type": "input"}
+            with mock.patch("folder_paths.get_directory_by_type", return_value=tmp):
+                first = stills.pin_image(descriptor)
+                self.assertEqual(first["sha256"], digest1)
+
+                with mock.patch.object(Image, "open", side_effect=AssertionError("should hit cache")):
+                    second = stills.pin_image(descriptor)
+                    self.assertEqual(second["sha256"], digest1)
+
+                # Overwrite with different PNG and ensure mtime advances
+                st_before = os.stat(path)
+                digest2 = _write_png(path, (240, 10, 10), size=(20, 20))
+                os.utime(path, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 1_000_000))
+                self.assertNotEqual(digest1, digest2)
+                third = stills.pin_image(descriptor)
+                self.assertEqual(third["sha256"], digest2)
+
+                # Corrupt file must not return stale digest
+                st_mid = os.stat(path)
+                Path(path).write_bytes(b"not-a-valid-png-file-at-all")
+                os.utime(path, ns=(st_mid.st_atime_ns, st_mid.st_mtime_ns + 2_000_000))
+                with self.assertRaises(Exception):
+                    stills.pin_image(descriptor)
+
+                # Deleted file must raise ValueError
+                os.unlink(path)
+                with self.assertRaises(ValueError):
+                    stills.pin_image(descriptor)
+
+
+class TimelineCacheTests(unittest.TestCase):
+    def test_asdict_excludes_cache_and_with_box_isolates_cache(self):
+        raw = {
+            "version": 1,
+            "prompt": "Shared style.",
+            "boxes": [
+                {"id": "b1", "frames": 56, "prompt": "Box one @image1.", "seed": 100, "cut": True},
+                {"id": "b2", "frames": 51, "prompt": "Box two @image1.", "seed": 200, "cut": False},
+            ],
+        }
+        parsed = rules.parse(json.dumps(raw))
+        key0_before = rules.layout_key(parsed, 0, 39)
+        key1_before = rules.layout_key(parsed, 1, 39)
+
+        # dataclasses.asdict must never include _cache or _ready
+        dumped = dataclasses.asdict(parsed)
+        self.assertNotIn("_cache", dumped)
+        for box_dict in dumped["boxes"]:
+            self.assertNotIn("_ready", box_dict)
+
+        # with_box must isolate cache and match deepcopy + seed change
+        variant = rules.with_box(parsed, 1, dataclasses.replace(parsed.boxes[1], seed=999))
+        deep = copy.deepcopy(parsed)
+        deep.boxes[1].seed = 999
+        self.assertEqual(rules.layout_key(variant, 1, 39), rules.layout_key(deep, 1, 39))
+        self.assertNotEqual(rules.layout_key(variant, 1, 39), key1_before)
+        # Original parsed must be unchanged
+        self.assertEqual(rules.layout_key(parsed, 0, 39), key0_before)
+        self.assertEqual(rules.layout_key(parsed, 1, 39), key1_before)
+
+    def test_in_place_box_mutation_invalidates_cache(self):
+        raw = {
+            "version": 1,
+            "prompt": "",
+            "boxes": [
+                {"id": "b1", "frames": 56, "prompt": "Box one.", "seed": 1, "cut": True},
+                {"id": "b2", "frames": 51, "prompt": "Box two.", "seed": 2, "cut": False},
+            ],
+        }
+        parsed = rules.parse(json.dumps(raw))
+        key_cont = rules.layout_key(parsed, 1, 39)
+        self.assertFalse(rules.is_fresh(parsed, 1))
+        # Mutate Box in place (as some existing tests do)
+        parsed.boxes[1].cut = True
+        self.assertTrue(rules.is_fresh(parsed, 1))
+        key_cut = rules.layout_key(parsed, 1, 39)
+        self.assertNotEqual(key_cont, key_cut)
+
+    def test_scene_maps_video_parts_calls_assemble_prompt_once_per_probe(self):
+        raw = {
+            "version": 1,
+            "requires": [scene_maps.FEATURE],
+            "prompt": "",
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 56,
+                    "prompt": "[Shot 1] Wide room.",
+                    "seed": 1,
+                    "cut": True,
+                    "scene_map": {
+                        "on": True,
+                        "picture": {"filename": "map.png", "subfolder": "", "type": "input"},
+                        "width": 512,
+                        "height": 512,
+                        "markers": [{"id": "m1", "label": "Hero"}],
+                        "opening": {"camera": {"x": 0.5, "y": 0.8, "tx": 0.5, "ty": 0.2}, "markers": {"m1": [0.5, 0.3]}},
+                        "end": {"camera": None, "markers": {}},
+                    },
+                }
+            ],
+        }
+        parsed = rules.parse(json.dumps(raw))
+        orig_assemble = rules.assemble_prompt
+        with mock.patch.object(rules, "assemble_prompt", wraps=orig_assemble) as spy:
+            parts = scene_maps.video_parts(parsed, 0)
+            self.assertIsNotNone(parts)
+            self.assertTrue(parts["blocking"])
+            # Probe assemble_prompt runs once (inside _gate -> box_slots), second call hits probe._cache
+            # Note: wraps counts every call, so check probe._cache hit via native_prompt/without_disabled_refs
+            self.assertEqual(spy.call_count, 2)
+            # Calling video_parts again hits parsed._cache immediately (0 additional assemble_prompt calls)
+            parts2 = scene_maps.video_parts(parsed, 0)
+            self.assertEqual(parts, parts2)
+            self.assertEqual(spy.call_count, 2)
+
+
+class StillsSourcesAndVisionCacheTests(unittest.TestCase):
+    def test_stills_sources_reuses_single_manifest_and_saved_takes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = os.path.join(tmp, "seq1")
+            os.makedirs(seq_dir, exist_ok=True)
+            manifest = {
+                "version": 1,
+                "name": "seq1",
+                "segments": [],
+                "takes": [],
+            }
+            store.write_manifest(seq_dir, manifest)
+            raw = {
+                "version": 1,
+                "prompt": "",
+                "boxes": [
+                    {"id": "b1", "frames": 56, "prompt": "[Shot 1] One.", "seed": 1, "cut": True},
+                    {"id": "b2", "frames": 51, "prompt": "[Shot 1] Two.", "seed": 2, "cut": False},
+                ],
+            }
+            body = {
+                "name": "seq1",
+                "timeline": json.dumps(raw),
+                "box": "b2",
+                "target": {"kind": "first"},
+                "source": {"box": "b1", "created": "2026-01-01T00:00:00", "layout": "x", "take": "y", "moment": 0},
+            }
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=tmp), \
+                 mock.patch.object(image_descriptions, "has_continuity_vision", return_value=False), \
+                 mock.patch.object(store, "load_manifest", wraps=store.load_manifest) as m_spy, \
+                 mock.patch.object(takes, "saved_takes", wraps=takes.saved_takes) as t_spy:
+                res = stills.sources(body)
+                self.assertTrue(res["ok"])
+                self.assertEqual(m_spy.call_count, 1)
+                self.assertEqual(t_spy.call_count, 1)
+
+    def test_stills_sources_avoids_per_take_realpath_and_blocks_escapes(self):
+        import torch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = os.path.join(tmp, "seq1")
+            outside_dir = os.path.join(tmp, "outside")
+            os.makedirs(os.path.join(seq_dir, "takes"), exist_ok=True)
+            os.makedirs(outside_dir, exist_ok=True)
+            store.write_manifest(seq_dir, {"version": 1, "name": "seq1", "segments": [], "takes": []})
+
+            # Populate 25 archived takes
+            for i in range(25):
+                tdir = os.path.join(seq_dir, "takes", f"seg_0001_20260101-0000{i:02d}")
+                os.makedirs(tdir, exist_ok=True)
+                entry = {
+                    "index": 1,
+                    "stem": "seg_0001",
+                    "frames": 56,
+                    "context_frames": 0,
+                    "created": f"2026-01-01T00:00:{i:02d}",
+                    "timeline": {"box": "b1", "layout": "abc", "seed": i},
+                }
+                store.save_segment(tdir, entry, torch.zeros(1, 1, 1, 1, 1), torch.zeros(1, 1, 1, 1), None)
+
+            raw = {
+                "version": 1,
+                "prompt": "",
+                "boxes": [{"id": "b1", "frames": 56, "prompt": "[Shot 1] One.", "seed": 1, "cut": True}],
+            }
+            body = {"name": "seq1", "timeline": json.dumps(raw), "box": "b1", "target": {"kind": "first"}}
+
+            orig_realpath = os.path.realpath
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=tmp), \
+                 mock.patch.object(image_descriptions, "has_continuity_vision", return_value=False), \
+                 mock.patch("os.path.realpath", wraps=orig_realpath) as rp_spy:
+                res = stills.sources(body)
+                self.assertTrue(res["ok"])
+                self.assertEqual(len(res["choices"]), 25)
+                # O(1) realpath calls (not O(N) per take!)
+                self.assertLessEqual(rp_spy.call_count, 8)
+
+            # Path traversal in take folder or stem/video filename must be rejected
+            with self.assertRaises(ValueError):
+                list(stills._entries(seq_dir, manifest={"segments": []}, saved=[{"folder": "../outside", "entry": {"stem": "x"}}]))
+            with self.assertRaises(ValueError):
+                list(stills._entries(seq_dir, manifest={"segments": []}, saved=[{"folder": "takes/../../outside", "entry": {"stem": "x"}}]))
+            with self.assertRaises(ValueError):
+                stills._stamp_verified(os.path.realpath(seq_dir), {"stem": "../outside"})
+            with self.assertRaises(ValueError):
+                stills._stamp_verified(os.path.realpath(seq_dir), {"video": {"file": "..\\outside.mp4"}}, pixels=True)
+
+            # Symlink / reparse escape inside takes/ must fall back to realpath and raise ValueError
+            outside_file = os.path.join(outside_dir, "seg_0001.safetensors")
+            Path(outside_file).write_bytes(b"outside")
+            real_seq = os.path.realpath(seq_dir)
+            tdir0 = os.path.join(real_seq, "takes", "seg_0001_20260101-000000")
+            # Simulate reparse/link detection redirecting to outside_dir via realpath
+            with mock.patch.object(stills, "_is_reparse_or_link", return_value=True), \
+                 mock.patch("os.path.realpath", side_effect=lambda p: outside_file if p.endswith("seg_0001.safetensors") else orig_realpath(p)):
+                with self.assertRaises(ValueError):
+                    stills._stamp_verified(tdir0, {"stem": "seg_0001"})
+
+            # Also test real OS symlink if host permits creating symlinks
+            link_dir = os.path.join(seq_dir, "takes", "escaped_link")
+            try:
+                os.symlink(outside_dir, link_dir, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                link_dir = None
+            if link_dir is not None:
+                try:
+                    with self.assertRaises(ValueError):
+                        list(stills._entries(
+                            seq_dir,
+                            manifest={"segments": []},
+                            saved=[{"folder": "takes/escaped_link", "entry": {"stem": "seg_0001"}}],
+                        ))
+                finally:
+                    os.unlink(link_dir)
+
+    def test_local_vision_models_caches_by_dir_mtime_and_respects_mocks(self):
+        import folder_paths
+
+        with tempfile.TemporaryDirectory() as tmp:
+            call_count = 0
+
+            def fake_list(kind):
+                nonlocal call_count
+                call_count += 1
+                return sorted(os.listdir(tmp))
+
+            fake_list.__module__ = "folder_paths"
+            with mock.patch.object(folder_paths, "get_filename_list", fake_list), \
+                 mock.patch.object(folder_paths, "get_folder_paths", return_value=[tmp]):
+                with image_descriptions._LOCAL_VL_CACHE_LOCK:
+                    image_descriptions._LOCAL_VL_CACHE = (None, None)
+                self.assertEqual(image_descriptions.local_vision_models(), [])
+                self.assertEqual(call_count, 1)
+                # Second call hits cache
+                self.assertEqual(image_descriptions.local_vision_models(), [])
+                self.assertEqual(call_count, 1)
+
+                # Adding a file changes directory mtime -> cache invalidates
+                st_before = os.stat(tmp)
+                new_file = os.path.join(tmp, "qwen3.5_9b_w4a8_gptq.safetensors")
+                Path(new_file).write_bytes(b"stub")
+                os.utime(tmp, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 1_000_000))
+                self.assertEqual(image_descriptions.local_vision_models(), ["qwen3.5_9b_w4a8_gptq.safetensors"])
+                self.assertEqual(call_count, 2)
+
+            # Standard mock.patch (non-folder_paths module) must bypass cache cleanly
+            with mock.patch("folder_paths.get_filename_list", return_value=["qwen3.5_a.safetensors"]):
+                self.assertEqual(image_descriptions.local_vision_models(), ["qwen3.5_a.safetensors"])
+            with mock.patch("folder_paths.get_filename_list", return_value=[]):
+                self.assertEqual(image_descriptions.local_vision_models(), [])
+
+
+class StoryBibleStatusTests(unittest.TestCase):
+    def test_status_matches_look_transitions_and_wording(self):
+        doc = {
+            "version": 1,
+            "bible": {
+                "entities": [
+                    {
+                        "id": "e1",
+                        "kind": "character",
+                        "name": "Elena",
+                        "pictures": ["image1"],
+                        "description": "a woman in blue",
+                        "looks": [
+                            {"from": "b2", "description": "a woman in red", "pictures": ["image2"]},
+                            {"from": "b4", "description": "a woman in green", "pictures": []},
+                        ],
+                    }
+                ],
+                "next": 2,
+            },
+            "boxes": [
+                {"id": "b1", "prompt": "subject_definitions:\n" + story_bible.line("<Subject 1>", "a woman in blue", ["image1"]), "cast": {"<Subject 1>": "e1"}},
+                {"id": "b2", "prompt": "subject_definitions:\n" + story_bible.line("<Subject 1>", "a woman in red", ["image2"]), "cast": {"<Subject 1>": "e1"}},
+                {"id": "b3", "prompt": "subject_definitions:\n<Subject 1> is a woman in yellow.\n<Subject 2> is a bystander.", "cast": {"<Subject 1>": "e1"}},
+                {"id": "b4", "prompt": "subject_definitions:\n" + story_bible.line("<Subject 1>", "a woman in green", ["image2"]), "cast": {"<Subject 1>": "e1"}},
+            ],
+        }
+        with mock.patch.object(story_bible, "look_at", wraps=story_bible.look_at) as spy:
+            result = story_bible.status(doc)
+        self.assertEqual(spy.call_count, 4)
+        self.assertEqual(result["in_force"], {"e1": [0, 1, 1, 2]})
+        states = {(item["box"], item["label"], item["look"]): item["state"] for item in result["subjects"]}
+        self.assertEqual(states[("b1", "<Subject 1>", 0)], "linked")
+        self.assertEqual(states[("b2", "<Subject 1>", 1)], "linked")
+        self.assertEqual(states[("b3", "<Subject 1>", 1)], "linked")
+        self.assertEqual(states[("b3", "<Subject 2>", None)], "unlinked")
+        self.assertEqual(states[("b4", "<Subject 1>", 2)], "linked")
+
+
+class RefmodsCacheTests(unittest.TestCase):
+    def setUp(self):
+        with refmods._META_CACHE_LOCK:
+            refmods._META_CACHE.clear()
+
+    def test_resolve_caches_metadata_and_invalidates_on_disk_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = os.path.join(tmp, "hero")
+            Path(prefix + ".safetensors").write_bytes(b"weights-v1")
+            json_path = prefix + ".json"
+            Path(json_path).write_text(json.dumps({"kind": "image", "name": "Hero v1", "description": "first"}), encoding="utf-8")
+
+            calls = 0
+
+            class FakePack:
+                def _find_mod_path(self, name):
+                    return prefix
+
+                def read_refmod_meta(self, path):
+                    nonlocal calls
+                    calls += 1
+                    return json.loads(Path(path + ".json").read_text(encoding="utf-8"))
+
+                def _file_stamp(self, path):
+                    st = os.stat(path + ".safetensors")
+                    return [st.st_mtime_ns, st.st_size]
+
+            pack = FakePack()
+            raw = {
+                "version": 1,
+                "prompt": "",
+                "refmods": [{"slot": "image1", "name": "hero", "kind": "image", "strength": 1.0}],
+                "boxes": [{"id": "b1", "frames": 56, "prompt": "@image1 stands.", "seed": 1, "cut": True}],
+            }
+            with mock.patch.object(refmods, "backend", return_value=(pack, None)):
+                parsed1 = rules.parse(json.dumps(raw))
+                refmods.resolve(parsed1)
+                self.assertEqual(parsed1.refmods[0]["title"], "Hero v1")
+                self.assertEqual(calls, 1)
+
+                # Second resolve hits cache
+                parsed2 = rules.parse(json.dumps(raw))
+                refmods.resolve(parsed2)
+                self.assertEqual(parsed2.refmods[0]["title"], "Hero v1")
+                self.assertEqual(calls, 1)
+
+                # Update metadata JSON on disk -> cache must invalidate and Timeline cache must clear
+                st_before = os.stat(json_path)
+                Path(json_path).write_text(json.dumps({"kind": "image", "name": "Hero v2", "description": "updated"}), encoding="utf-8")
+                os.utime(json_path, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 1_000_000))
+
+                # Prime parsed2 cache before resolving again
+                rules.assemble_prompt(parsed2, 0)
+                refmods.resolve(parsed2)
+                self.assertEqual(parsed2.refmods[0]["title"], "Hero v2")
+                self.assertEqual(calls, 2)
+                self.assertEqual(parsed2._cache, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -63,6 +63,16 @@ def manifest_fingerprint(folder):
         return hashlib.sha1(f.read()).hexdigest()
 
 
+def manifest_stamp(folder):
+    """Cheap stat stamp for `manifest.json` (or None when missing) used to detect concurrent replacement."""
+    path = os.path.join(folder, MANIFEST)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
+
+
 def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=()):
     """Version the ordered delivered videos and their saved audio sources, then those of the spliced `bridges`, then
     the `soundtrack_sources` of the clips the full video plays instead of their audio."""
@@ -164,6 +174,17 @@ def load_video_window(folder, entry, start, tokens):
     """`tokens` video latent frames from `start`, read without loading the whole segment."""
     with _open_segment(folder, entry) as f:
         return f.get_slice("video")[:1, :, start:start + tokens].clone()
+
+
+def load_video_edge(folder, entry, tokens, first=True, *, return_total=False):
+    """Read the first or last `tokens` video latent frames in a single safe_open call.
+    Clones so no tensor keeps the file mapped on Windows."""
+    with _open_segment(folder, entry) as f:
+        sl = f.get_slice("video")
+        total = sl.get_shape()[2]
+        start = 0 if first else max(0, total - tokens)
+        tensor = sl[:1, :, start:start + tokens].clone()
+    return (total, tensor) if return_total else tensor
 
 
 def video_tokens(folder, entry):

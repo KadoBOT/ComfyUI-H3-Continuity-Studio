@@ -118,9 +118,11 @@ class ProjectStoreTest(unittest.TestCase):
             self.assertEqual(res["revision"], expected_rev)
             self.assertNotIn("conflict", res)
 
+        # Stored in studio.sqlite3 without per-project JSON file growth on disk.
+        from h3_continuity import studio_db
+        self.assertTrue(os.path.isfile(studio_db.db_path()))
         proj_dir = Path(project_store.projects_root()) / "proj-alpha"
-        files = [p.name for p in proj_dir.iterdir() if p.is_file()]
-        self.assertEqual(files, ["current.json"])
+        self.assertFalse(proj_dir.exists())
 
         loaded = project_store.load_current("proj-alpha")
         self.assertEqual(loaded["revision"], 10)
@@ -139,10 +141,11 @@ class ProjectStoreTest(unittest.TestCase):
         self.assertEqual(conflict["revision"], 10)
         self.assertEqual(project_store.load_current("proj-alpha")["title"], "Alpha Film")
 
-        # Workflow snapshot is written only on explicit save_workflow_snapshot.
+        # Workflow snapshot is stored only on explicit save_workflow_snapshot.
+        self.assertIsNone(project_store.load_workflow_snapshot("proj-alpha"))
         snap_res = project_store.save_workflow_snapshot("proj-alpha", {"id": "g1", "nodes": []}, {"1": {}})
         self.assertTrue(snap_res["ok"])
-        self.assertTrue((proj_dir / "workflow_snapshot.json").is_file())
+        self.assertEqual(project_store.load_workflow_snapshot("proj-alpha")["workflow_ui"], {"id": "g1", "nodes": []})
 
     def test_checkpoint_save_zero_moves_and_repeatable_shared_restore(self):
         folder = self._seq_folder("seq_cp")
@@ -802,11 +805,16 @@ class ProjectStoreTest(unittest.TestCase):
         self.assertNotIn("timeline", meta1)
         self.assertEqual(meta1["disk_sig"], saved["disk_sig"])
 
-        # Simulate external direct edit to current.json on disk WITHOUT bumping revision!
-        current_file = Path(project_store.projects_root()) / "proj-disk" / "current.json"
-        raw = json.loads(current_file.read_text(encoding="utf-8"))
-        raw["timeline"]["boxes"][0]["prompt"] = "Edited directly!"
-        current_file.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+        # Simulate external direct edit in SQLite WITHOUT bumping revision!
+        from h3_continuity import studio_db
+        with studio_db.transaction() as db:
+            row = db.execute("SELECT timeline_json FROM projects WHERE id = ?", ("proj-disk",)).fetchone()
+            edited_tl = json.loads(row["timeline_json"])
+            edited_tl["boxes"][0]["prompt"] = "Edited directly!"
+            db.execute(
+                "UPDATE projects SET timeline_json = ? WHERE id = ?",
+                (json.dumps(edited_tl), "proj-disk"),
+            )
 
         meta_resp2 = asyncio.run(routes.project_load(FakeRequest(
             match_info={"id": "proj-disk"},
@@ -815,12 +823,438 @@ class ProjectStoreTest(unittest.TestCase):
         self.assertEqual(meta_resp2.status, 200)
         meta2 = json.loads(meta_resp2.text)
         self.assertEqual(meta2["revision"], 1, "revision was not bumped by external editor")
-        self.assertNotEqual(meta2["disk_sig"], meta1["disk_sig"], "disk_sig must change on direct disk edit")
+        self.assertNotEqual(meta2["disk_sig"], meta1["disk_sig"], "disk_sig must change on direct edit")
 
         # load_current also returns the updated disk_sig
         loaded = project_store.load_current("proj-disk")
         self.assertEqual(loaded["disk_sig"], meta2["disk_sig"])
         self.assertEqual(loaded["timeline"]["boxes"][0]["prompt"], "Edited directly!")
+
+    def test_auto_migration_from_disk_projects_and_settings_is_non_destructive(self):
+        from h3_continuity import image_descriptions, story_backend, studio_db
+
+        root = Path(project_store.projects_root())
+        root.mkdir(parents=True, exist_ok=True)
+
+        # Seed legacy disk _ai_settings.json & _image_descriptions.json
+        ai_file = root / "_ai_settings.json"
+        ai_file.write_text(json.dumps({"model": "disk-qwen", "thinking": "medium"}), encoding="utf-8")
+        desc_file = root / "_image_descriptions.json"
+        desc_file.write_text(
+            json.dumps({
+                "version": 1,
+                "revision": 2,
+                "items": {"sha256:123:identity-traits-v1": {"source": "sha256:123", "text": "Red scarf", "format": "identity-traits-v1"}},
+            }),
+            encoding="utf-8",
+        )
+
+        # Seed healthy disk project + snapshot + checkpoint + corrupt checkpoint
+        pdir = root / "disk-proj-1"
+        (pdir / "checkpoints").mkdir(parents=True, exist_ok=True)
+        tl = document([box("a", 22, prompt="Harbor fog", source_take="2026-11-01T00:00:01")])
+        cur_file = pdir / "current.json"
+        cur_file.write_text(
+            json.dumps({
+                "version": 1,
+                "id": "disk-proj-1",
+                "title": "Disk Project",
+                "sequence": "seq_disk_mig",
+                "updated": 1733000000.0,
+                "revision": 4,
+                "timeline": tl,
+                "story_settings": {"premise": "Foggy harbor"},
+            }),
+            encoding="utf-8",
+        )
+        snap_file = pdir / "workflow_snapshot.json"
+        snap_file.write_text(
+            json.dumps({"version": 1, "id": "disk-proj-1", "revision": 2, "updated": 1733000000.0, "workflow_ui": {"nodes": []}, "workflow_api": {"1": {}}}),
+            encoding="utf-8",
+        )
+        cp_file = pdir / "checkpoints" / "cp_disk_1.json"
+        cp_file.write_text(
+            json.dumps({
+                "version": 1,
+                "id": "cp_disk_1",
+                "project_id": "disk-proj-1",
+                "name": "Disk Cut",
+                "created": "2026-11-01T00:05:00+00:00",
+                "sequence": "seq_disk_mig",
+                "timeline": tl,
+                "active_takes": {"a": "2026-11-01T00:00:02"},
+            }),
+            encoding="utf-8",
+        )
+        (pdir / "checkpoints" / "cp_corrupt.json").write_text("{broken!!!", encoding="utf-8")
+
+        # Seed corrupt project directory that must be skipped gracefully
+        bad_dir = root / "disk-corrupt"
+        bad_dir.mkdir(parents=True, exist_ok=True)
+        (bad_dir / "current.json").write_text("not-json", encoding="utf-8")
+
+        # First DB access triggers h3c_projects_migrated_v1 automatically
+        listed = project_store.list_projects()
+        self.assertEqual([p["id"] for p in listed], ["disk-proj-1"])
+        self.assertEqual(listed[0]["checkpoints"], 1)
+
+        loaded = project_store.load_current("disk-proj-1")
+        self.assertEqual(loaded["title"], "Disk Project")
+        self.assertEqual(loaded["revision"], 4)
+        self.assertEqual(project_store.load_workflow_snapshot("disk-proj-1")["workflow_api"], {"1": {}})
+        self.assertEqual(
+            project_store.referenced_takes("seq_disk_mig"),
+            {"2026-11-01T00:00:01", "2026-11-01T00:00:02"},
+        )
+        self.assertIn("disk-proj-1", studio_db.fts_search("Harbor fog"))
+        self.assertEqual(story_backend.load_ai_settings()["model"], "disk-qwen")
+        self.assertEqual(image_descriptions.lookup("sha256:123")["text"], "Red scarf")
+
+        # Original disk files remain completely untouched!
+        self.assertTrue(cur_file.is_file())
+        self.assertTrue(snap_file.is_file())
+        self.assertTrue(cp_file.is_file())
+        self.assertTrue(ai_file.is_file())
+        self.assertTrue(desc_file.is_file())
+
+    def test_auto_migration_from_phase1_kv_state_preserves_64hex_library_meta_and_checkpoints(self):
+        import sqlite3
+        from h3_continuity import library_service, studio_db
+
+        db_file = studio_db.db_path()
+        os.makedirs(os.path.dirname(db_file), exist_ok=True)
+        conn = sqlite3.connect(db_file)
+        conn.executescript(studio_db._SCHEMA_SQL)
+
+        def make_wf(graph, title, seq, prompt):
+            tl = document([box("a", 22, prompt=prompt, seed=1)])
+            return {
+                "id": graph,
+                "nodes": [
+                    {
+                        "id": 1,
+                        "type": "H3C_Story",
+                        "inputs": [{"name": "state", "widget": {"name": "state"}}],
+                        "widgets_values": [json.dumps({"title": title, "timeline": "2"})],
+                    },
+                    {
+                        "id": 2,
+                        "type": "H3C_Timeline",
+                        "inputs": [
+                            {"name": "name", "widget": {"name": "name"}},
+                            {"name": "timeline", "widget": {"name": "timeline"}},
+                        ],
+                        "widgets_values": [seq, json.dumps(tl)],
+                    },
+                ],
+                "links": [],
+            }
+
+        # 1) Active Phase-1 story with workflow overlay + rich library_meta (pinned, folder, custom_title)
+        h_active = studio_db.key_hash("library", "p1-graph-active", "library")
+        h_wf_ov = studio_db.key_hash("workflow", "p1-graph-active", "workflow")
+        ov_tl = document([box("a", 22, prompt="Overlaid neon prompt", seed=2)])
+        conn.execute(
+            "INSERT INTO kv_state (key_hash, kind, graph, node, revision, value_json, updated) VALUES (?, 'library', ?, 'library', 3, ?, 1733100000.0)",
+            (
+                h_active,
+                "p1-graph-active",
+                json.dumps({
+                    "format": "h3-library",
+                    "graph": "p1-graph-active",
+                    "story": "1",
+                    "sequence": "seq_p1_active",
+                    "updated": 1733100000.0,
+                    "workflow": make_wf("p1-graph-active", "Phase 1 Film", "seq_p1_active", "Old prompt"),
+                }),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO kv_state (key_hash, kind, graph, node, revision, value_json, updated) VALUES (?, 'workflow', ?, 'workflow', 2, ?, 1733100005.0)",
+            (h_wf_ov, "p1-graph-active", json.dumps({"2/H3C_Timeline/timeline": json.dumps(ov_tl)})),
+        )
+        conn.execute(
+            "INSERT INTO library_folders (name, created) VALUES ('Album', 1733100000.0)"
+        )
+        conn.execute(
+            """
+            INSERT INTO library_meta (project_key, folder, pinned, archived, trashed_at, custom_title, origin, content_hash, created, updated)
+            VALUES (?, 'Album', 1, 0, NULL, 'Custom Phase1 Title', 'studio', 'oldhash', 1733099000.0, 1733100000.0)
+            """,
+            (h_active,),
+        )
+
+        # 2) Deleted Phase-1 story (must be skipped!)
+        h_deleted = studio_db.key_hash("library", "p1-graph-del", "library")
+        h_del_tomb = studio_db.key_hash("deleted", "p1-graph-del", "library")
+        conn.execute(
+            "INSERT INTO kv_state (key_hash, kind, graph, node, revision, value_json, updated) VALUES (?, 'library', ?, 'library', 1, ?, 1733100000.0)",
+            (
+                h_deleted,
+                "p1-graph-del",
+                json.dumps({
+                    "format": "h3-library",
+                    "graph": "p1-graph-del",
+                    "story": "1",
+                    "sequence": "seq_p1_del",
+                    "workflow": make_wf("p1-graph-del", "Deleted Film", "seq_p1_del", "Gone"),
+                }),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO kv_state (key_hash, kind, graph, node, revision, value_json, updated) VALUES (?, 'deleted', ?, 'library', 1, ?, 1733100001.0)",
+            (h_del_tomb, "p1-graph-del", json.dumps({"deleted": 1733100001.0})),
+        )
+
+        # 3) Phase-1 checkpoint matching parent sequence -> becomes project_checkpoints on h_active
+        h_cp_child = studio_db.key_hash("library", "p1-graph-cp-child", "library")
+        conn.execute(
+            "INSERT INTO kv_state (key_hash, kind, graph, node, revision, value_json, updated) VALUES (?, 'library', ?, 'library', 1, ?, 1733099500.0)",
+            (
+                h_cp_child,
+                "p1-graph-cp-child",
+                json.dumps({
+                    "format": "h3-library",
+                    "graph": "p1-graph-cp-child",
+                    "story": "1",
+                    "sequence": "seq_p1_active",
+                    "checkpoint_name": "Before Color Grade",
+                    "workflow": make_wf("p1-graph-cp-child", "Phase 1 Film", "seq_p1_active", "Checkpoint prompt"),
+                }),
+            ),
+        )
+
+        # 4) Orphan Phase-1 checkpoint (no parent project) -> tagged origin='legacy', archived=1
+        h_cp_orphan = studio_db.key_hash("library", "p1-graph-cp-orphan", "library")
+        conn.execute(
+            "INSERT INTO kv_state (key_hash, kind, graph, node, revision, value_json, updated) VALUES (?, 'library', ?, 'library', 1, ?, 1733099000.0)",
+            (
+                h_cp_orphan,
+                "p1-graph-cp-orphan",
+                json.dumps({
+                    "format": "h3-library",
+                    "graph": "p1-graph-cp-orphan",
+                    "story": "1",
+                    "sequence": "seq_orphan",
+                    "checkpoint_name": "Orphan Snap",
+                    "workflow": make_wf("p1-graph-cp-orphan", "Orphan Story", "seq_orphan", "Orphan prompt"),
+                }),
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        # First RC access migrates everything seamlessly!
+        active_list = library_service.list_projects(view="active")["projects"]
+        self.assertEqual([p["id"] for p in active_list], [h_active])
+        self.assertTrue(active_list[0]["pinned"])
+        self.assertEqual(active_list[0]["folder"], "Album")
+        self.assertEqual(active_list[0]["display_title"], "Custom Phase1 Title")
+
+        loaded = project_store.load_current(h_active)
+        self.assertEqual(loaded["timeline"]["boxes"][0]["prompt"], "Overlaid neon prompt")
+        self.assertIsNone(project_store.load_current(h_deleted))
+
+        cps = project_store.list_checkpoints(h_active)
+        self.assertEqual(len(cps), 1)
+        self.assertEqual(cps[0]["name"], "Before Color Grade")
+
+        archived_list = library_service.list_projects(view="archived")["projects"]
+        self.assertEqual([p["id"] for p in archived_list], [h_cp_orphan])
+        self.assertEqual(archived_list[0]["origin"], "legacy")
+        self.assertTrue(archived_list[0]["archived"])
+
+    def test_delete_project_media_opt_in_and_cross_project_and_native_workflow_guards(self):
+        # 1) delete_media=False (default) keeps sequence folder
+        f1 = self._seq_folder("seq_keep")
+        (Path(f1) / "seg_0001.mp4").write_bytes(b"video")
+        project_store.save_current("p-keep", title="Keep", sequence="seq_keep", timeline=document([box("a", 22)]))
+        res1 = project_store.delete_project("p-keep")
+        self.assertTrue(res1["ok"])
+        self.assertFalse(res1["media_deleted"])
+        self.assertTrue(os.path.isdir(f1))
+
+        # 2) delete_media=True deletes unreferenced sequence folder
+        f2 = self._seq_folder("seq_del")
+        (Path(f2) / "seg_0001.mp4").write_bytes(b"video")
+        project_store.save_current("p-del", title="Del", sequence="seq_del", timeline=document([box("a", 22)]))
+        res2 = project_store.delete_project("p-del", delete_media=True)
+        self.assertTrue(res2["ok"])
+        self.assertTrue(res2["media_deleted"])
+        self.assertFalse(os.path.exists(f2))
+
+        # 3) delete_media=True keeps sequence folder if another project shares it
+        f3 = self._seq_folder("seq_shared")
+        (Path(f3) / "seg_0001.mp4").write_bytes(b"video")
+        project_store.save_current("p-sh1", title="S1", sequence="seq_shared", timeline=document([box("a", 22)]))
+        project_store.save_current("p-sh2", title="S2", sequence="seq_shared", timeline=document([box("a", 22)]))
+        res3 = project_store.delete_project("p-sh1", delete_media=True)
+        self.assertTrue(res3["ok"])
+        self.assertFalse(res3["media_deleted"])
+        self.assertEqual(res3["media_kept_reason"], "referenced_by_other_project")
+        self.assertTrue(os.path.isdir(f3))
+
+        # 4) delete_media=True keeps sequence folder if a saved native workflow references it
+        f4 = self._seq_folder("seq_native")
+        (Path(f4) / "seg_0001.mp4").write_bytes(b"video")
+        wf_dir = self.user_dir / "default" / "workflows"
+        wf_dir.mkdir(parents=True, exist_ok=True)
+        (wf_dir / "saved_film.json").write_text(
+            json.dumps({
+                "nodes": [
+                    {
+                        "id": 7,
+                        "type": "H3C_Timeline",
+                        "inputs": [{"name": "name", "widget": {"name": "name"}}],
+                        "widgets_values": ["seq_native"],
+                    }
+                ]
+            }),
+            encoding="utf-8",
+        )
+        project_store.save_current("p-nat", title="Native", sequence="seq_native", timeline=document([box("a", 22)]))
+        res4 = project_store.delete_project("p-nat", delete_media=True)
+        self.assertTrue(res4["ok"])
+        self.assertFalse(res4["media_deleted"])
+        self.assertEqual(res4["media_kept_reason"], "referenced_by_native_workflow")
+        self.assertTrue(os.path.isdir(f4))
+
+    def test_import_legacy_deduplicates_identical_copies_and_handles_checkpoints(self):
+        from h3_continuity import library_service
+
+        legacy_dir = self.system_dir / "h3c_state"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        tl = document([box("a", 22, prompt="Stellar Jett shot", seed=7)])
+
+        # Write 5 identical legacy copies + 1 checkpoint for the same sequence + 1 orphan checkpoint
+        for idx in range(5):
+            graph = f"graph-dup-{idx}"
+            wf = {
+                "id": graph,
+                "nodes": [
+                    {
+                        "id": 1,
+                        "type": "H3C_Story",
+                        "inputs": [{"name": "state", "widget": {"name": "state"}}],
+                        "widgets_values": [json.dumps({"title": "Stellar Jett", "timeline": "2"})],
+                    },
+                    {
+                        "id": 2,
+                        "type": "H3C_Timeline",
+                        "inputs": [
+                            {"name": "name", "widget": {"name": "name"}},
+                            {"name": "timeline", "widget": {"name": "timeline"}},
+                        ],
+                        "widgets_values": ["seq_jett", json.dumps(tl)],
+                    },
+                ],
+                "links": [],
+            }
+            key = hashlib.sha256(json.dumps(["library", graph, "library"]).encode()).hexdigest()
+            (legacy_dir / f"{key}.json").write_text(
+                json.dumps({
+                    "revision": 1,
+                    "value": {
+                        "format": "h3-library",
+                        "graph": graph,
+                        "story": "1",
+                        "sequence": "seq_jett",
+                        "updated": 1732800000.0 + idx,
+                        "workflow": wf,
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+        cp_key = hashlib.sha256(json.dumps(["library", "graph-cp-1", "library"]).encode()).hexdigest()
+        (legacy_dir / f"{cp_key}.json").write_text(
+            json.dumps({
+                "revision": 1,
+                "value": {
+                    "format": "h3-library",
+                    "graph": "graph-cp-1",
+                    "story": "1",
+                    "sequence": "seq_jett",
+                    "checkpoint_name": "Draft 1",
+                    "updated": 1732800010.0,
+                    "workflow": {
+                        "id": "graph-cp-1",
+                        "nodes": [
+                            {"id": 1, "type": "H3C_Story", "inputs": [{"name": "state", "widget": {"name": "state"}}], "widgets_values": [json.dumps({"title": "Stellar Jett", "timeline": "2"})]},
+                            {"id": 2, "type": "H3C_Timeline", "inputs": [{"name": "name", "widget": {"name": "name"}}, {"name": "timeline", "widget": {"name": "timeline"}}], "widgets_values": ["seq_jett", json.dumps(tl)]},
+                        ],
+                    },
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        orphan_key = hashlib.sha256(json.dumps(["library", "graph-orphan-cp", "library"]).encode()).hexdigest()
+        (legacy_dir / f"{orphan_key}.json").write_text(
+            json.dumps({
+                "revision": 1,
+                "value": {
+                    "format": "h3-library",
+                    "graph": "graph-orphan-cp",
+                    "story": "1",
+                    "sequence": "seq_orphan_legacy",
+                    "checkpoint_name": "Old Backup",
+                    "updated": 1732800011.0,
+                    "workflow": {
+                        "id": "graph-orphan-cp",
+                        "nodes": [
+                            {"id": 1, "type": "H3C_Story", "inputs": [{"name": "state", "widget": {"name": "state"}}], "widgets_values": [json.dumps({"title": "Lost Story", "timeline": "2"})]},
+                            {"id": 2, "type": "H3C_Timeline", "inputs": [{"name": "name", "widget": {"name": "name"}}, {"name": "timeline", "widget": {"name": "timeline"}}], "widgets_values": ["seq_orphan_legacy", json.dumps(tl)]},
+                        ],
+                    },
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        imported = project_store.import_legacy_h3c_state()
+        # Only 1 active project for the 5 identical copies + 1 archived orphan checkpoint!
+        active = library_service.list_projects(view="active")["projects"]
+        archived = library_service.list_projects(view="archived")["projects"]
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["title"], "Stellar Jett")
+        self.assertEqual(len(project_store.list_checkpoints(active[0]["id"])), 1)
+        self.assertEqual(len(archived), 1)
+        self.assertEqual(archived[0]["origin"], "legacy")
+        self.assertEqual(len(imported), 2)
+        # Re-running is idempotent
+        self.assertEqual(project_store.import_legacy_h3c_state(), [])
+
+    def test_find_project_by_sequence_and_routes(self):
+        from h3_continuity import library_service
+
+        class FakeRequest:
+            def __init__(self, match_info=None, query=None):
+                self.match_info = match_info or {}
+                self.query = query or {}
+
+        project_store.save_current("p-seq1", title="One", sequence="seq_match", timeline=document([box("a", 22)]))
+        self.assertEqual(project_store.find_project_by_sequence("seq_match"), "p-seq1")
+        self.assertIsNone(project_store.find_project_by_sequence("nonexistent"))
+
+        async def check_routes():
+            r1 = await routes.projects_list(FakeRequest(query={"sequence": "seq_match"}))
+            self.assertEqual(r1.status, 200)
+            self.assertEqual(json.loads(r1.text)["project_id"], "p-seq1")
+
+            r2 = await routes.project_by_sequence(FakeRequest(match_info={"sequence": "seq_match"}))
+            self.assertEqual(r2.status, 200)
+            self.assertEqual(json.loads(r2.text)["project_id"], "p-seq1")
+
+        asyncio.run(check_routes())
+
+        # Trashed project must NOT be returned for sequence reuse (neither project_id nor projects)!
+        library_service.trash_project("p-seq1")
+        self.assertIsNone(project_store.find_project_by_sequence("seq_match"))
+        trashed_resp = asyncio.run(routes.projects_list(FakeRequest(query={"sequence": "seq_match"})))
+        trashed_data = json.loads(trashed_resp.text)
+        self.assertIsNone(trashed_data["project_id"])
+        self.assertEqual(trashed_data["projects"], [])
 
 
 if __name__ == "__main__":

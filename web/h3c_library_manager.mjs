@@ -564,6 +564,14 @@ export class LibraryManager {
     this.moveOpenId = null;
     this.folderEditor = null;
     this.confirmState = null;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && typeof active.blur === 'function') {
+      let cur = active;
+      while (cur) {
+        if (cur === this.dialog) { active.blur(); break; }
+        cur = cur.parentNode;
+      }
+    }
     if (this.dialog.open) {
       if (typeof this.dialog.close === 'function') this.dialog.close();
       else this.dialog.open = false;

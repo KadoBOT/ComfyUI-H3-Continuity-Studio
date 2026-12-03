@@ -386,3 +386,263 @@ test('test_project_store_and_canonical_json_handle_64bit_bigint_seeds_and_stamps
     '{"a":[1796275296123456789],"b":18446744073709551615}',
   );
 });
+
+test('test_new_project_resets_to_unsaved_blank_draft_without_eagerly_posting_0_clip_row', async () => {
+  const {
+    createTimelineProject,
+    resetToBlankDraft,
+    isBlankProjectDraft,
+  } = await import('../../web/h3c_project_switch.mjs');
+  const {freshProject} = await import('../../web/h3c_new_project.mjs');
+
+  const {fetchImpl, calls} = mockFetch(() => ({status: 200, data: {ok: true, revision: 1}}));
+  const store = new ProjectStoreClient({fetchImpl, debounceMs: 10});
+  store.bind('old-proj', 3, 'sig-3');
+  store.lastLoaded = {id: 'old-proj', revision: 3, sequence: 'old_seq', timeline: {version: 1, boxes: [{id: 'b1'}]}};
+
+  const nameWidget = {name: 'name', value: 'old_seq'};
+  const pidWidget = {name: 'project_id', value: 'old-proj'};
+  const timelineWidget = {
+    name: 'timeline',
+    value: JSON.stringify({
+      version: 1,
+      prompt: 'Shared prompt',
+      pictures: [{slot: 'image1', file: {filename: 'hero.png'}}],
+      refmods: [{slot: 'image2', name: 'style_a'}],
+      qwen: {enabled: true},
+      boxes: [{id: 'b1', prompt: 'Old clip'}],
+    }),
+  };
+  let switchedCount = 0;
+  let editorLoaded = 0;
+  const host = {
+    project: null,
+    projectLoading: false,
+    removed: false,
+    node: {properties: {h3c_project_id: 'old-proj', h3c_project_revision: 3}, widgets: [nameWidget, pidWidget, timelineWidget]},
+    projectIdWidget: pidWidget,
+    widget: timelineWidget,
+    projectStore: store,
+    editor: {
+      setStatus() {},
+      load() { editorLoaded += 1; },
+      cancelPendingTyping() {},
+    },
+    saved: {
+      hasConflict: false,
+      flush: async () => {},
+      clearConflict() {},
+      cancelPending() {},
+    },
+    writeTimeline(text) { timelineWidget.value = text; },
+    historyState: () => ({}),
+    history: {reset() {}},
+    schedule() {},
+    _projectStatus() {},
+  };
+  const findWidget = (node, name) => node.widgets.find((w) => w.name === name);
+
+  // Creating a blank project (empty title) resets in-memory WITHOUT posting to SQLite
+  const draft = await createTimelineProject(host, '', {findWidget, onSwitched: () => { switchedCount += 1; }});
+  assert.equal(draft.unsaved, true);
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 0, 'blank New project must NOT eagerly POST a 0-clip row');
+  assert.equal(store.revision, 0);
+  assert.equal(store.lastLoaded, null);
+  assert.equal(host.node.properties.h3c_project_revision, undefined);
+  assert.equal(switchedCount, 1);
+  assert.equal(editorLoaded, 1);
+
+  const parsed = JSON.parse(timelineWidget.value);
+  assert.deepEqual(parsed.boxes, []);
+  assert.equal(parsed.pictures.length, 1, 'preserves uploaded pictures');
+  assert.equal(parsed.refmods.length, 1, 'preserves refmods');
+  assert.deepEqual(parsed.qwen, {enabled: true}, 'preserves qwen config');
+  assert.equal(isBlankProjectDraft({timeline: parsed}), true);
+
+  // Adding a clip or writing story title/premise makes it non-blank (ready for normal autosave)
+  assert.equal(isBlankProjectDraft({timeline: {...parsed, boxes: [{id: 'c1'}]}}), false);
+  assert.equal(isBlankProjectDraft({timeline: {...parsed, story: {title: 'Named'}}}), false);
+  assert.equal(isBlankProjectDraft({timeline: {...parsed, prompt: 'Noir rain'}}), false);
+
+  // freshProject with optional title preserves sources + BigInt values and sets story.title
+  const namedFresh = freshProject('{"version":1,"pictures":[{"seed":18446744073709551615}],"boxes":[{"id":"b1"}]}', 'Moonshot');
+  assert.match(namedFresh.name, /^moonshot_/);
+  assert.match(namedFresh.timeline, /18446744073709551615/);
+  assert.match(namedFresh.timeline, /"title":"Moonshot"/);
+
+  // Direct resetToBlankDraft also makes zero network calls
+  resetToBlankDraft(host, {findWidget});
+  assert.equal(calls.length, 0);
+});
+
+test('test_handleCurrentProjectRemoved_cancels_pending_autosave_and_switches_or_resets_to_blank_draft', async () => {
+  const {handleCurrentProjectRemoved} = await import('../../web/h3c_project_switch.mjs');
+
+  const {fetchImpl, calls} = mockFetch(({url, method}) => {
+    if (method === 'GET' && url === '/h3c/projects/proj-B') {
+      return {
+        status: 200,
+        data: {
+          project: {
+            id: 'proj-B',
+            title: 'Second Project',
+            sequence: 'second_seq',
+            revision: 4,
+            disk_sig: 'sig-b4',
+            timeline: {version: 1, prompt: '', boxes: [{id: 'b2', prompt: 'Hello B'}]},
+          },
+          checkpoints: [],
+        },
+      };
+    }
+    return {status: 200, data: {ok: true, revision: 99}};
+  });
+
+  const store = new ProjectStoreClient({fetchImpl, debounceMs: 25});
+  store.bind('proj-A', 2, 'sig-a2');
+  store.lastLoaded = {id: 'proj-A', revision: 2, sequence: 'seq_a', timeline: {version: 1, boxes: [{id: 'b1'}]}};
+
+  const nameWidget = {name: 'name', value: 'seq_a'};
+  const pidWidget = {name: 'project_id', value: 'proj-A'};
+  const timelineWidget = {name: 'timeline', value: '{"version":1,"pictures":[{"slot":"image1"}],"boxes":[{"id":"b1"}]}'};
+  let cancelPendingCalls = 0;
+  let flushCalls = 0;
+  let activeQueue = [{id: 'proj-A', title: 'Trashed'}, {id: 'proj-B', title: 'Second Project'}];
+
+  const host = {
+    project: null,
+    projectLoading: false,
+    removed: false,
+    node: {properties: {h3c_project_id: 'proj-A', h3c_project_revision: 2}, widgets: [nameWidget, pidWidget, timelineWidget]},
+    projectIdWidget: pidWidget,
+    widget: timelineWidget,
+    projectStore: store,
+    editor: {setStatus() {}, load() {}, cancelPendingTyping() {}},
+    saved: {
+      hasConflict: false,
+      cancelPending() {
+        cancelPendingCalls += 1;
+        store.cancelPending();
+      },
+      clearConflict() {},
+      flush: async () => { flushCalls += 1; },
+    },
+    libraryRequest: async (path) => {
+      calls.push({url: path, method: 'GET'});
+      return {ok: true, projects: activeQueue};
+    },
+    writeTimeline(text) { timelineWidget.value = text; },
+    historyState: () => ({}),
+    history: {reset() {}},
+    schedule() {},
+    _projectStatus() {},
+  };
+  const findWidget = (node, name) => node.widgets.find((w) => w.name === name);
+
+  // Schedule a debounced save for proj-A right before trashing it
+  const pendingSave = store.scheduleSave({title: 'Stale A', sequence: 'seq_a', timeline: {boxes: [{id: 'b1'}]}});
+  const r1 = await handleCurrentProjectRemoved(host, ['proj-A'], 'trash', {findWidget});
+  const saveResult = await pendingSave;
+  // Wait well past debounceMs to ensure timer never fires and resurrects proj-A
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.equal(saveResult.cancelled, true, 'debounced save timer must be cancelled');
+  assert.equal(cancelPendingCalls, 1);
+  assert.equal(flushCalls, 0, 'switching away from removed project must NOT flush removed project');
+  assert.equal(calls.filter((c) => c.url.includes('/proj-A/save')).length, 0, 'must never POST to removed project');
+  assert.equal(r1.action, 'switched');
+  assert.equal(r1.projectId, 'proj-B');
+  assert.equal(store.projectId, 'proj-B');
+  assert.equal(pidWidget.value, 'proj-B');
+  assert.equal(nameWidget.value, 'second_seq');
+
+  // Now delete the last remaining project (proj-B) -> resets to unsaved blank draft with zero POSTs
+  activeQueue = [];
+  const pendingSaveB = store.scheduleSave({title: 'Stale B', sequence: 'second_seq', timeline: {boxes: [{id: 'b2'}]}});
+  const r2 = await handleCurrentProjectRemoved(host, ['proj-B'], 'delete', {findWidget});
+  const saveResultB = await pendingSaveB;
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.equal(saveResultB.cancelled, true);
+  assert.equal(r2.action, 'blank_draft');
+  assert.equal(store.revision, 0);
+  assert.equal(store.lastLoaded, null);
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 0, 'blank draft fallback must not POST');
+  assert.deepEqual(JSON.parse(timelineWidget.value).boxes, []);
+});
+
+test('test_unbound_workflow_deduplication_reuses_existing_non_trashed_project_by_sequence', async () => {
+  const {resolveUnboundWorkflowProject, isMatchableWorkflowSequence} = await import('../../web/h3c_project_switch.mjs');
+
+  assert.equal(isMatchableWorkflowSequence(''), false);
+  assert.equal(isMatchableWorkflowSequence('timeline'), false);
+  assert.equal(isMatchableWorkflowSequence('Timeline'), false);
+  assert.equal(isMatchableWorkflowSequence('stellar_jett_v3'), true);
+
+  const {fetchImpl, calls} = mockFetch(({url, method}) => {
+    if (method === 'GET' && url === '/h3c/projects?sequence=stellar_jett_v3') {
+      return {
+        status: 200,
+        data: {
+          projects: [
+            {id: 'trashed-old', sequence: 'stellar_jett_v3', trashed_at: 1700000000},
+            {id: 'existing-active-id', sequence: 'stellar_jett_v3', trashed_at: null},
+          ],
+        },
+      };
+    }
+    if (method === 'GET' && url === '/h3c/projects/existing-active-id') {
+      return {
+        status: 200,
+        data: {
+          project: {id: 'existing-active-id', sequence: 'stellar_jett_v3', revision: 7, timeline: {boxes: [{id: 'b1'}]}},
+          checkpoints: [],
+        },
+      };
+    }
+    if (method === 'GET' && url === '/h3c/projects?sequence=brand_new_seq') {
+      return {status: 200, data: {projects: []}};
+    }
+    return {status: 404, data: {error: 'not found'}};
+  });
+
+  const store = new ProjectStoreClient({fetchImpl});
+  const pidWidget = {name: 'project_id', value: ''};
+  let minted = 0;
+  const host = {
+    removed: false,
+    node: {properties: {}, widgets: [pidWidget]},
+    projectIdWidget: pidWidget,
+    projectStore: store,
+    ensureProjectId() {
+      minted += 1;
+      pidWidget.value = `minted-${minted}`;
+      this.node.properties.h3c_project_id = pidWidget.value;
+      return pidWidget.value;
+    },
+  };
+
+  let resolvedId = null;
+  const res = await resolveUnboundWorkflowProject(host, 'stellar_jett_v3', {
+    onResolved: (_loaded, pid) => { resolvedId = pid; },
+  });
+  assert.equal(res.matched, true);
+  assert.equal(res.projectId, 'existing-active-id');
+  assert.equal(resolvedId, 'existing-active-id');
+  assert.equal(pidWidget.value, 'existing-active-id');
+  assert.equal(host.node.properties.h3c_project_id, 'existing-active-id');
+  assert.equal(minted, 0, 'must reuse existing non-trashed project ID instead of minting duplicate');
+  assert.ok(calls.some((c) => c.url === '/h3c/projects?sequence=stellar_jett_v3'));
+
+  // When no existing project matches the sequence, mints a fresh project_id
+  pidWidget.value = '';
+  delete host.node.properties.h3c_project_id;
+  let unmatchedId = null;
+  const res2 = await resolveUnboundWorkflowProject(host, 'brand_new_seq', {
+    onUnmatched: (pid) => { unmatchedId = pid; },
+  });
+  assert.equal(res2.matched, false);
+  assert.equal(res2.projectId, 'minted-1');
+  assert.equal(unmatchedId, 'minted-1');
+  assert.equal(minted, 1);
+});

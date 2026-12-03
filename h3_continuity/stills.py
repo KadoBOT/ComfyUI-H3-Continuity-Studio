@@ -1,12 +1,14 @@
 """Immutable local PNG imports for accepted frame guides."""
 
 import copy
+import dataclasses
 import hashlib
 import json
 import re
 import uuid
 import io
 import os
+import stat as stat_mod
 from pathlib import Path
 from collections import OrderedDict
 from threading import Lock
@@ -107,6 +109,71 @@ def _contained(root, *parts):
     return path
 
 
+def _is_reparse_or_link(st):
+    return stat_mod.S_ISLNK(st.st_mode) or getattr(st, 'st_reparse_tag', 0) != 0
+
+
+def _verified_child_dir(real_parent, name):
+    if not isinstance(name, str) or not name or '/' in name or '\\' in name or name in ('.', '..'):
+        return _contained(real_parent, name)
+    candidate = os.path.join(real_parent, name)
+    try:
+        st = os.lstat(candidate)
+    except OSError:
+        return _contained(real_parent, name)
+    if _is_reparse_or_link(st) or not stat_mod.S_ISDIR(st.st_mode):
+        return _contained(real_parent, name)
+    return candidate
+
+
+def _safe_take_dirs(real_folder, saved):
+    if not saved:
+        takes_path = os.path.join(real_folder, 'takes')
+        try:
+            st = os.lstat(takes_path)
+        except OSError:
+            st = None
+        if st is not None and _is_reparse_or_link(st):
+            _contained(real_folder, 'takes')
+        return {}
+    real_takes = _verified_child_dir(real_folder, 'takes')
+    safe_dirs = {}
+    try:
+        with os.scandir(real_takes) as it:
+            for de in it:
+                try:
+                    st = de.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not _is_reparse_or_link(st) and stat_mod.S_ISDIR(st.st_mode):
+                    safe_dirs[de.name] = de.path
+    except OSError:
+        pass
+    return safe_dirs
+
+
+def _stamp_verified(real_dir, entry, pixels=False):
+    """Single-lstat stamp inside an already-verified canonical directory, with realpath fallback on links/reparse."""
+    name = (entry.get('video') or {}).get('file') if pixels else str(entry.get('stem', '')) + '.safetensors'
+    if (not isinstance(name, str) or not name or os.path.basename(name) != name
+            or '/' in name or '\\' in name or name in ('.', '..')):
+        raise ValueError('H3 still source has an invalid saved filename')
+    candidate = os.path.join(real_dir, name)
+    try:
+        st = os.lstat(candidate)
+    except OSError:
+        raise ValueError('H3 still source file is missing') from None
+    if _is_reparse_or_link(st):
+        real_path = _contained(real_dir, name)
+        try:
+            st = os.stat(real_path)
+        except OSError:
+            raise ValueError('H3 still source file is missing') from None
+    if not stat_mod.S_ISREG(st.st_mode):
+        raise ValueError('H3 still source file is missing')
+    return [st.st_mtime_ns, st.st_size]
+
+
 def _sequence(body):
     if not isinstance(body, dict):
         raise ValueError('H3 still request must be a JSON object')
@@ -159,32 +226,61 @@ def _stamp(folder, entry, pixels=False):
     return [stat.st_mtime_ns, stat.st_size]
 
 
-def _entries(folder):
-    _contained(folder, store.MANIFEST)
-    for entry in store.load_manifest(folder).get('segments', []):
-        yield folder, entry
-    take_root = _contained(folder, 'takes')
-    if os.path.isdir(take_root):
-        for name in os.listdir(take_root):
-            directory = _contained(folder, 'takes', name)
-            if os.path.isdir(directory):
-                for filename in os.listdir(directory):
-                    _contained(directory, filename)
-    for saved in takes.saved_takes(folder):
-        directory = _contained(folder, saved['folder'])
-        if saved['entry']:
-            yield directory, saved['entry']
+def _entries(folder, *, manifest=None, saved=None):
+    real_folder = os.path.realpath(folder)
+    manifest_path = os.path.join(real_folder, store.MANIFEST)
+    try:
+        st = os.lstat(manifest_path)
+    except OSError:
+        st = None
+    if st is not None and _is_reparse_or_link(st):
+        _contained(real_folder, store.MANIFEST)
+    if manifest is None:
+        manifest = store.load_manifest(real_folder)
+    for entry in manifest.get('segments', []):
+        yield real_folder, entry
+    if saved is None:
+        saved = takes.saved_takes(real_folder)
+    safe_dirs = _safe_take_dirs(real_folder, saved)
+    for item in saved:
+        rel = item['folder']
+        if isinstance(rel, str) and rel.startswith('takes/'):
+            directory = safe_dirs.get(rel[6:])
+            if directory is None:
+                directory = _contained(real_folder, rel)
+        else:
+            directory = _contained(real_folder, rel)
+        if item['entry']:
+            yield directory, item['entry']
 
 
-def _layer_entries(folder):
-    _contained(folder, store.MANIFEST)
-    for entry in store.load_manifest(folder).get('layers', []):
+def _layer_entries(folder, *, manifest=None, saved=None):
+    real_folder = os.path.realpath(folder)
+    manifest_path = os.path.join(real_folder, store.MANIFEST)
+    try:
+        st = os.lstat(manifest_path)
+    except OSError:
+        st = None
+    if st is not None and _is_reparse_or_link(st):
+        _contained(real_folder, store.MANIFEST)
+    if manifest is None:
+        manifest = store.load_manifest(real_folder)
+    for entry in manifest.get('layers', []):
         if isinstance(entry, dict) and entry.get('layer'):
-            yield folder, entry
-    for saved in takes.saved_takes(folder):
-        directory = _contained(folder, saved['folder'])
-        if saved['entry'] and saved['entry'].get('layer'):
-            yield directory, saved['entry']
+            yield real_folder, entry
+    if saved is None:
+        saved = takes.saved_takes(real_folder)
+    safe_dirs = _safe_take_dirs(real_folder, saved)
+    for item in saved:
+        rel = item['folder']
+        if isinstance(rel, str) and rel.startswith('takes/'):
+            directory = safe_dirs.get(rel[6:])
+            if directory is None:
+                directory = _contained(real_folder, rel)
+        else:
+            directory = _contained(real_folder, rel)
+        if item['entry'] and item['entry'].get('layer'):
+            yield directory, item['entry']
 
 
 def _take(entry):
@@ -201,22 +297,26 @@ def sources(body):
         if index is None:
             raise ValueError('H3 still target box is missing')
         target = body.get('target') or {'kind': 'first'}
-        frame = _target_frame(parsed, index, target, int((body.get('settings') or {}).get('context_frames') or 39))
+        context = int((body.get('settings') or {}).get('context_frames') or 39)
+        frame = _target_frame(parsed, index, target, context)
         preferred = [body['box']]
         if index and not rules.is_fresh(parsed, index):
             preferred.insert(0 if target.get('kind') == 'first' else 1, parsed.boxes[rules.previous_index(parsed,index)].id)
+        manifest = store.load_manifest(folder)
+        saved = takes.saved_takes(folder)
+        box_ids = {item.id for item in parsed.boxes}
         choices = []
-        for directory, entry in _entries(folder):
+        for directory, entry in _entries(folder, manifest=manifest, saved=saved):
             box = (entry.get('timeline') or {}).get('box')
-            if box not in {item.id for item in parsed.boxes}:
+            if box not in box_ids:
                 continue
             moment = frame - int(bool(entry.get('context_frames'))) if box == body['box'] else store.played_frames(entry) - 1
             moment = min(max(0, moment), store.played_frames(entry) - 1)
             try:
-                stamp, pixel_stamp = _stamp(directory, entry), None
+                stamp, pixel_stamp = _stamp_verified(directory, entry), None
             except ValueError:
                 try:
-                    stamp, pixel_stamp = None, _stamp(directory, entry, True)
+                    stamp, pixel_stamp = None, _stamp_verified(directory, entry, True)
                 except ValueError:
                     continue
             pin = dict(sequence=name, box=box, take=_take(entry), created=entry.get('created'),
@@ -226,14 +326,13 @@ def sources(body):
             choices.append(pin)
         suggested = next((pin for box in preferred for pin in choices if pin['box'] == box), None)
         from . import still_continuity
-        context = int((body.get('settings') or {}).get('context_frames') or 39)
-        manifest = store.load_manifest(folder)
         plan = still_continuity.resolve(
             parsed, index, target, manifest=manifest, folder=folder,
             continuity=body.get('continuity') or 'auto',
             box_previews=parsed.boxes[index].previews,
             explicit_source=body.get('source'),
             context_frames=context,
+            saved_takes=saved,
         )
         workflow = body.get('workflow') or body.get('prompt')
         if hasattr(image_descriptions, 'has_continuity_vision'):
@@ -346,7 +445,7 @@ def extract_clip_frame(body: dict) -> dict:
         played = rules.played_frames(parsed, index)
         if not 0 <= frame < played:
             raise ValueError(f'H3 patch frame {frame} is outside [0, {played})')
-        with continuity.SEQUENCE_LOCK:
+        with continuity.sequence_read_lock(folder):
             directory, entry = _active_clip_entry(folder, parsed, index)
             path = _file(directory, entry, pixels=True)
             fps = (entry.get('video') or {}).get('fps')
@@ -370,8 +469,7 @@ def _target_frame(parsed, index, target, context):
         if not 0 <= raw_frame < played:
             raise ValueError(f'H3 still patch_frame target frame {raw_frame} is outside [0, {played})')
         return raw_frame
-    probe = copy.deepcopy(parsed)
-    probe.boxes[index].previews = [{'target': target, 'frame': 0}]
+    probe = rules.with_box(parsed, index, dataclasses.replace(parsed.boxes[index], previews=[{'target': target, 'frame': 0}]))
     resolved = rules.resolved_previews(probe, index, context)
     if not resolved:
         raise ValueError('H3 still target no longer resolves')
@@ -806,12 +904,31 @@ def result(body):
         return {'ok': False, 'error': str(error)}
 
 
+_pin_cache = OrderedDict()
+_pin_cache_lock = Lock()
+_PIN_CACHE_MAX = 512
+
+
 def pin_image(file):
     """Freeze a local image's bytes, using the existing contained file descriptor resolver."""
     path = reference_replacements.file_path(file, 'image')
-    with Image.open(path) as picture:
+    real = os.path.realpath(path)
+    stat = os.stat(real)
+    key = (real, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_ino)
+    with _pin_cache_lock:
+        cached = _pin_cache.get(key)
+        if cached is not None:
+            _pin_cache.move_to_end(key)
+            return {'file': copy.deepcopy(file), 'sha256': cached}
+    with Image.open(real) as picture:
         picture.verify()
-    return {'file': copy.deepcopy(file), 'sha256': hashlib.sha256(Path(path).read_bytes()).hexdigest()}
+    digest = hashlib.sha256(Path(real).read_bytes()).hexdigest()
+    with _pin_cache_lock:
+        _pin_cache[key] = digest
+        _pin_cache.move_to_end(key)
+        while len(_pin_cache) > _PIN_CACHE_MAX:
+            _pin_cache.popitem(last=False)
+    return {'file': copy.deepcopy(file), 'sha256': digest}
 
 
 def load_pixel_source(source):
