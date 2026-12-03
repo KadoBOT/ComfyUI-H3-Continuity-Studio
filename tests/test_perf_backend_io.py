@@ -1,0 +1,503 @@
+"""Regression and correctness tests for backend I/O, caching, RW locking, cancellation, and coalescing."""
+
+import asyncio
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+import torch
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from tests.continuity_support import enable_comfy_cpu
+
+enable_comfy_cpu()
+
+from h3_continuity import box_checks, disk_cache, nodes, regeneration, routes, store, takes, timeline_node, timing  # noqa: E402
+from h3_continuity import timeline as rules  # noqa: E402
+
+
+def _doc(boxes):
+    return {"version": 1, "prompt": "", "boxes": boxes}
+
+
+def _box(box_id, frames=107, prompt="A calm room.", seed=1, cut=False):
+    return {"id": box_id, "frames": frames, "prompt": prompt, "seed": seed, "cut": cut,
+            "first": "", "last": "", "previews": [], "memory": "off", "memories": [], "dialogue": "cues"}
+
+
+KNOWN = {"width": 64, "height": 64, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"}
+
+
+class StoreEdgeAndCacheTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="h3c-perf-io-")
+        self.folder = os.path.join(self.root, "seq")
+        os.makedirs(self.folder)
+        box_checks.clear_overlap_cache()
+        takes.clear_takes_cache()
+
+    def tearDown(self):
+        nodes.wait_full_video(self.folder, 30)
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _save_seg(self, folder, stem, frames, value, entry):
+        toks = timing.tokens_for_frames(frames)
+        video = torch.full((1, 24, toks, 4, 4), float(value))
+        audio = torch.zeros(1, 32, 2, timing.ticks_for_frames(frames))
+        store.save_segment(folder, {**entry, "stem": stem}, video, audio, None)
+
+    def test_load_video_edge_matches_window_and_closes_handle_on_windows(self):
+        entry = {"index": 1, "stem": "seg_0001", "frames": 107, "context_frames": 0}
+        toks = timing.tokens_for_frames(107)
+        video = torch.arange(1 * 24 * toks * 4 * 4, dtype=torch.float32).reshape(1, 24, toks, 4, 4)
+        audio = torch.zeros(1, 32, 2, 10)
+        store.save_segment(self.folder, entry, video, audio, None)
+
+        ctx_tok = timing.tokens_for_frames(39)
+        total_first, head = store.load_video_edge(self.folder, entry, ctx_tok, first=True, return_total=True)
+        total_last, tail = store.load_video_edge(self.folder, entry, ctx_tok, first=False, return_total=True)
+        self.assertEqual((total_first, total_last), (toks, toks))
+        self.assertTrue(torch.equal(head, store.load_video_window(self.folder, entry, 0, ctx_tok)))
+        self.assertTrue(torch.equal(tail, store.load_video_window(self.folder, entry, toks - ctx_tok, ctx_tok)))
+
+        # Verify mmap handle is closed immediately so moving on Windows succeeds
+        src = os.path.join(self.folder, "seg_0001.safetensors")
+        dst = os.path.join(self.folder, "seg_0001_moved.safetensors")
+        os.replace(src, dst)
+        self.assertTrue(os.path.isfile(dst))
+
+    def test_overlap_cache_hits_and_invalidates_on_external_edit(self):
+        boxes = [_box("a", 107, cut=True), _box("b", 102, cut=False)]
+        parsed = rules.parse(json.dumps(_doc(boxes)))
+        e1 = {"index": 1, "stem": "seg_0001", "frames": 107, "context_frames": 0, "created": "2026-11-06T10:00:00",
+              "latent_width": 64, "latent_height": 64, "timeline": {"box": "a"}}
+        e2 = {"index": 2, "stem": "seg_0002", "frames": 141, "context_frames": 39, "created": "2026-11-06T10:01:00",
+              "latent_width": 64, "latent_height": 64, "timeline": {"box": "b"}}
+        self._save_seg(self.folder, "seg_0001", 107, 1.0, e1)
+        self._save_seg(self.folder, "seg_0002", 141, 1.0, e2)
+        entries = {1: e1, 2: e2}
+
+        # Cold call computes and caches clean match
+        self.assertIsNone(box_checks.stale_continuation_problem(self.folder, parsed, 1, e2, entries))
+
+        # Warm call must hit cache without calling store.load_video_edge
+        with mock.patch.object(store, "load_video_edge", side_effect=AssertionError("should hit overlap cache")):
+            self.assertIsNone(box_checks.stale_continuation_problem(self.folder, parsed, 1, e2, entries))
+
+        # External edit changes seg_0002 latent values (and mtime_ns) -> immediate invalidation!
+        time.sleep(0.02)
+        self._save_seg(self.folder, "seg_0002", 141, 5.0, e2)
+        path2 = os.path.join(self.folder, "seg_0002.safetensors")
+        st = os.stat(path2)
+        os.utime(path2, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        problem = box_checks.stale_continuation_problem(self.folder, parsed, 1, e2, entries)
+        self.assertIsNotNone(problem)
+        self.assertEqual(problem["kind"], "stale_continuation")
+
+    def test_status_runs_stale_continuation_at_most_once_per_box(self):
+        boxes = [_box("a", 107, cut=True), _box("b", 102, cut=False)]
+        parsed = rules.parse(json.dumps(_doc(boxes)))
+        e1 = {"index": 1, "stem": "seg_0001", "frames": 107, "context_frames": 0, "created": "2026-11-06T10:00:00",
+              "latent_width": 64, "latent_height": 64,
+              "timeline": {"box": "a", "layout": rules.layout_key(parsed, 0, 39),
+                           "settings": rules.box_settings(True, "t2va", 64, 64, 39, True, "match")}}
+        e2 = {"index": 2, "stem": "seg_0002", "frames": 141, "context_frames": 39, "created": "2026-11-06T10:01:00",
+              "latent_width": 64, "latent_height": 64,
+              "timeline": {"box": "b", "layout": rules.layout_key(parsed, 1, 39),
+                           "settings": rules.box_settings(False, "t2va", 64, 64, 39, True, "match")}}
+        self._save_seg(self.folder, "seg_0001", 107, 1.0, e1)
+        self._save_seg(self.folder, "seg_0002", 141, 1.0, e2)
+        store.write_manifest(self.folder, {"version": 1, "name": "seq", "segments": [e1, e2], "takes": []})
+
+        calls = []
+        real = box_checks.stale_continuation_problem
+
+        def spy(*args, **kwargs):
+            calls.append(args[2])
+            return real(*args, **kwargs)
+
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root), \
+                mock.patch("h3_continuity.timeline_api.service.authorize_sequence", lambda *a, **k: None), \
+                mock.patch.object(box_checks, "stale_continuation_problem", spy):
+            res = timeline_node.request_status(
+                {"name": "seq", "timeline": json.dumps(_doc(boxes)), "settings": KNOWN}, materialize=False)
+        self.assertTrue(res["ok"])
+        self.assertEqual(calls.count(1), 1, "box 1 stale_continuation_problem must not run twice per status")
+
+    def test_saved_takes_cache_hits_and_invalidates_on_external_edit(self):
+        take_dir = os.path.join(self.folder, "takes", "seg_0001_20261106-100000")
+        os.makedirs(take_dir)
+        entry1 = {"index": 1, "stem": "seg_0001", "frames": 22, "context_frames": 0,
+                  "created": "2026-11-06T10:00:00", "timeline": {"box": "a", "seed": 11}}
+        self._save_seg(take_dir, "seg_0001", 22, 0.0, entry1)
+
+        first = takes.saved_takes(self.folder)
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["entry"]["timeline"]["seed"], 11)
+
+        with mock.patch.object(takes, "safe_open", side_effect=AssertionError("should hit takes entry cache")):
+            second = takes.saved_takes(self.folder)
+        self.assertEqual(second[0]["entry"]["timeline"]["seed"], 11)
+
+        # External edit updates metadata & file mtime -> cache invalidates immediately
+        entry2 = {**entry1, "timeline": {"box": "a", "seed": 99}}
+        self._save_seg(take_dir, "seg_0001", 22, 0.0, entry2)
+        p = os.path.join(take_dir, "seg_0001.safetensors")
+        st = os.stat(p)
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000))
+        third = takes.saved_takes(self.folder)
+        self.assertEqual(third[0]["entry"]["timeline"]["seed"], 99)
+
+    def test_joins_short_circuits_parent_before_loading_latents(self):
+        boxes = [_box("a", 107, cut=True), _box("b", 102, cut=False)]
+        e1 = {"index": 1, "stem": "seg_0001", "frames": 107, "context_frames": 0, "created": "2026-11-06T10:00:00",
+              "latent_width": 64, "latent_height": 64, "timeline": {"box": "a"}}
+        e2 = {"index": 2, "stem": "seg_0002", "frames": 141, "context_frames": 39, "created": "2026-11-06T10:01:00",
+              "carried_from": "2026-11-06T10:00:00", "latent_width": 64, "latent_height": 64, "timeline": {"box": "b"}}
+        self._save_seg(self.folder, "seg_0001", 107, 1.0, e1)
+        take_dir = os.path.join(self.folder, "takes", "seg_0002_20261106-100100")
+        os.makedirs(take_dir)
+        self._save_seg(take_dir, "seg_0002", 141, 9.0, e2)  # mismatched latent, but carried_from matches!
+        store.write_manifest(self.folder, {"version": 1, "name": "seq", "segments": [e1], "takes": []})
+
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root):
+            seq = takes._Sequence({"name": "seq", "timeline": json.dumps(_doc(boxes)), "settings": KNOWN})
+            with mock.patch.object(store, "load_video_edge", side_effect=AssertionError("must short-circuit via _parent")):
+                self.assertEqual(takes.joins(seq, 1, take_dir, e2), "")
+
+    def test_joins_memoizes_neighbor_window_across_multiple_takes(self):
+        boxes = [_box("a", 107, cut=True), _box("b", 102, cut=False)]
+        e1 = {"index": 1, "stem": "seg_0001", "frames": 107, "context_frames": 0, "created": "2026-11-06T10:00:00",
+              "latent_width": 64, "latent_height": 64, "timeline": {"box": "a"}}
+        self._save_seg(self.folder, "seg_0001", 107, 1.0, e1)
+        store.write_manifest(self.folder, {"version": 1, "name": "seq", "segments": [e1], "takes": []})
+        take_dirs = []
+        for idx in range(3):
+            td = os.path.join(self.folder, "takes", f"seg_0002_20261106-100{idx}00")
+            os.makedirs(td)
+            entry = {"index": 2, "stem": "seg_0002", "frames": 141, "context_frames": 39,
+                     "created": f"2026-11-06T10:0{idx}:00", "timeline": {"box": "b", "seed": idx + 1}}
+            self._save_seg(td, "seg_0002", 141, 1.0, entry)
+            take_dirs.append((td, entry))
+
+        neighbor_loads = 0
+        real_edge = store.load_video_edge
+
+        def spy_edge(folder, entry, tokens, first=True, **kw):
+            nonlocal neighbor_loads
+            if os.path.normcase(folder) == os.path.normcase(self.folder):
+                neighbor_loads += 1
+            return real_edge(folder, entry, tokens, first=first, **kw)
+
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root), \
+                mock.patch.object(store, "load_video_edge", spy_edge):
+            seq = takes._Sequence({"name": "seq", "timeline": json.dumps(_doc(boxes)), "settings": KNOWN})
+            for td, entry in take_dirs:
+                self.assertEqual(takes.joins(seq, 1, td, entry), "")
+        self.assertEqual(neighbor_loads, 1, "neighbor edge window should be loaded once across all takes")
+
+    def test_materialize_false_never_writes_manifest(self):
+        boxes = [_box("a", 107, cut=True), _box("b", 107, cut=True)]
+        e1 = {"index": 1, "stem": "seg_0001", "frames": 107, "context_frames": 0, "created": "2026-11-06T10:00:00",
+              "latent_width": 64, "latent_height": 64, "timeline": {"box": "a"}}
+        e2 = {"index": 2, "stem": "seg_0002", "frames": 107, "context_frames": 0, "created": "2026-11-06T10:01:00",
+              "latent_width": 64, "latent_height": 64, "timeline": {"box": "b"}}
+        self._save_seg(self.folder, "seg_0001", 107, 1.0, e1)
+        self._save_seg(self.folder, "seg_0002", 107, 1.0, e2)
+        store.write_manifest(self.folder, {"version": 1, "name": "seq", "segments": [e1, e2], "takes": []})
+        manifest_path = os.path.join(self.folder, store.MANIFEST)
+        with open(manifest_path, "rb") as handle:
+            before_bytes = handle.read()
+
+        # Reorder boxes so store.align would mutate indices if persisted
+        reordered = [boxes[1], boxes[0]]
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root), \
+                mock.patch.object(store, "write_manifest", side_effect=AssertionError("must not write manifest")):
+            res = timeline_node.request_status(
+                {"name": "seq", "timeline": json.dumps(_doc(reordered)), "settings": KNOWN}, materialize=False)
+        self.assertTrue(res["ok"])
+        with open(manifest_path, "rb") as handle:
+            self.assertEqual(handle.read(), before_bytes)
+
+    def test_cancellation_short_circuits_status_takes_and_regeneration(self):
+        body = {"name": "seq", "timeline": json.dumps(_doc([_box("a", 107, cut=True)])), "settings": KNOWN, "box": "a"}
+        cancel = threading.Event()
+        cancel.set()
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root):
+            with self.assertRaises(takes.RequestCancelled):
+                takes.status({**body, "follow": True}, cancelled=cancel)
+            with self.assertRaises(takes.RequestCancelled):
+                takes.listing(body, cancelled=cancel)
+            with self.assertRaises(takes.RequestCancelled):
+                regeneration.request(body, cancelled=cancel)
+
+    def test_disk_cache_records_cache_and_invalidation(self):
+        with mock.patch.object(disk_cache, "cache_root", lambda: self.root):
+            ns = "test_ns"
+            key = "a" * 64
+            _, sidecar = disk_cache.entry_paths(ns, key)
+            os.makedirs(os.path.dirname(sidecar), exist_ok=True)
+            with open(sidecar, "w", encoding="utf-8") as f:
+                json.dump({"version": disk_cache.VERSION, "graph": "g1", "keys": {}}, f)
+            recs1 = list(disk_cache.records(ns))
+            self.assertEqual(recs1[0]["graph"], "g1")
+
+            with mock.patch("builtins.open", side_effect=AssertionError("should hit sidecar cache")):
+                recs2 = list(disk_cache.records(ns))
+            self.assertEqual(recs2[0]["graph"], "g1")
+
+            with open(sidecar, "w", encoding="utf-8") as f:
+                json.dump({"version": disk_cache.VERSION, "graph": "g2_updated", "keys": {}}, f)
+            st = os.stat(sidecar)
+            os.utime(sidecar, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000))
+            recs3 = list(disk_cache.records(ns))
+            self.assertEqual(recs3[0]["graph"], "g2_updated")
+
+    def test_preloaded_status_reloads_when_manifest_changes_in_gap(self):
+        boxes = [_box("a", 107, cut=True)]
+        parsed_init = rules.parse(json.dumps(_doc(boxes)))
+        e1 = {"index": 1, "stem": "seg_0001", "frames": 107, "context_frames": 0, "created": "2026-11-06T10:00:00",
+              "latent_width": 64, "latent_height": 64,
+              "timeline": {"box": "a", "prompt": rules.assemble_prompt(parsed_init, 0), "seed": 1,
+                           "layout": rules.layout_key(parsed_init, 0, 39),
+                           "settings": rules.box_settings(True, "t2va", 64, 64, 39, True, "match")}}
+        self._save_seg(self.folder, "seg_0001", 107, 1.0, e1)
+        store.write_manifest(self.folder, {"version": 1, "name": "seq", "segments": [e1], "takes": []})
+        body = {"name": "seq", "timeline": json.dumps(_doc(boxes)), "settings": KNOWN}
+
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root):
+            parsed, folder, known, context = timeline_node.read_request(body)
+            manifest = store.load_manifest(folder)
+            aligned = store.align(manifest, [b.id for b in parsed.boxes])
+            entries = {e["index"]: e for e in manifest["segments"]}
+            stale_cache = {}
+            is_done, reasons = timeline_node.status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
+            stamp = store.manifest_stamp(folder)
+            preloaded = (manifest, is_done, reasons, stale_cache, aligned, stamp)
+
+            # Unchanged manifest: preloaded is reused without calling store.load_manifest again
+            with mock.patch.object(store, "load_manifest", side_effect=AssertionError("should reuse preloaded")):
+                res_hit = timeline_node._request_status_prepared(
+                    "seq", parsed, folder, known, context, materialize=False, preloaded=preloaded)
+            self.assertEqual(res_hit["boxes"][0]["status"], "done")
+
+            # Simulate concurrent writer replacing manifest.json (clearing rendered segment) in the gap
+            store.write_manifest(folder, {"version": 1, "name": "seq", "segments": [], "takes": []})
+            res_fresh_ro = timeline_node._request_status_prepared(
+                "seq", parsed, folder, known, context, materialize=False, preloaded=preloaded)
+            self.assertEqual(res_fresh_ro["boxes"][0]["status"], "next")
+
+            res_fresh_mat = timeline_node._request_status_prepared(
+                "seq", parsed, folder, known, context, materialize=True, preloaded=preloaded)
+            self.assertEqual(res_fresh_mat["boxes"][0]["status"], "next")
+
+
+class SequenceRWLockTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="h3c-rwlock-")
+        self.seq_a = os.path.join(self.root, "seq_a")
+        self.seq_b = os.path.join(self.root, "seq_b")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_concurrent_readers_on_same_sequence_do_not_serialize(self):
+        barrier = threading.Barrier(2, timeout=5)
+        errors = []
+
+        def reader():
+            try:
+                with nodes.sequence_read_lock(self.seq_a):
+                    barrier.wait()
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=reader)
+        t2 = threading.Thread(target=reader)
+        t1.start(); t2.start()
+        t1.join(5); t2.join(5)
+        self.assertEqual(errors, [])
+
+    def test_writers_on_different_sequences_do_not_serialize(self):
+        barrier = threading.Barrier(2, timeout=5)
+        errors = []
+
+        def writer(folder):
+            try:
+                with nodes.sequence_lock(folder):
+                    barrier.wait()
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=writer, args=(self.seq_a,))
+        t2 = threading.Thread(target=writer, args=(self.seq_b,))
+        t1.start(); t2.start()
+        t1.join(5); t2.join(5)
+        self.assertEqual(errors, [])
+
+    def test_write_lock_excludes_readers_and_reenters_safely(self):
+        writer_holding = threading.Event()
+        release_writer = threading.Event()
+        reader_entered = threading.Event()
+
+        def writer():
+            with nodes.sequence_lock(self.seq_a):
+                with nodes.sequence_lock(self.seq_a):  # reentrant write
+                    with nodes.sequence_read_lock(self.seq_a):  # writer -> read reentrancy
+                        writer_holding.set()
+                        release_writer.wait(5)
+
+        def reader():
+            writer_holding.wait(5)
+            with nodes.sequence_read_lock(self.seq_a):
+                reader_entered.set()
+
+        tw = threading.Thread(target=writer)
+        tr = threading.Thread(target=reader)
+        tw.start(); tr.start()
+        self.assertTrue(writer_holding.wait(5))
+        self.assertFalse(reader_entered.wait(0.08), "reader must block while writer holds sequence_lock")
+        release_writer.set()
+        self.assertTrue(reader_entered.wait(5))
+        tw.join(5); tr.join(5)
+
+    def test_regeneration_releases_sequence_lock_before_editor_fingerprint(self):
+        os.makedirs(self.seq_a)
+        boxes = [_box("a", 107, cut=True), _box("b", 102, cut=False)]
+        e1 = {"index": 1, "stem": "seg_0001", "frames": 107, "context_frames": 0, "created": "2026-11-06T10:00:00",
+              "latent_width": 64, "latent_height": 64, "timeline": {"box": "a"}}
+        e2 = {"index": 2, "stem": "seg_0002", "frames": 141, "context_frames": 0, "created": "2026-11-06T10:01:00",
+              "latent_width": 64, "latent_height": 64, "timeline": {"box": "b"}}
+        store.write_manifest(self.seq_a, {"version": 1, "name": "seq_a", "segments": [e1, e2], "takes": []})
+
+        lock_was_free = []
+
+        def check_editor_fp(editor, box_id):
+            # If sequence_read_lock were still held on this thread, a background writer could not acquire write lock.
+            acquired = threading.Event()
+
+            def try_write():
+                with nodes.sequence_lock(self.seq_a):
+                    acquired.set()
+
+            t = threading.Thread(target=try_write)
+            t.start()
+            t.join(2)
+            lock_was_free.append(acquired.is_set())
+            return "fp_ok"
+
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root), \
+                mock.patch.object(regeneration, "_editor_fingerprint", check_editor_fp):
+            res = regeneration.request({
+                "name": "seq_a", "timeline": json.dumps(_doc(boxes)),
+                "settings": KNOWN, "box": "a", "rebuild": True, "editor": {"graph": "g", "node": "1"},
+            })
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(lock_was_free, [True])
+
+
+class RoutesSingleFlightAndCancelTest(unittest.IsolatedAsyncioTestCase):
+    async def test_single_flight_coalesces_concurrent_identical_status_and_does_not_cache_after(self):
+        started = threading.Event()
+        release = threading.Event()
+        calls = 0
+        lock = threading.Lock()
+
+        def fake_status(body, *, cancelled=None):
+            nonlocal calls
+            with lock:
+                calls += 1
+                num = calls
+            started.set()
+            release.wait(5)
+            return {"ok": True, "call": num}
+
+        app = web.Application()
+        app.router.add_post(routes.STATUS_ROUTE, routes.timeline_status)
+        body = {"name": "seq", "timeline": "{}", "settings": {}}
+        with mock.patch.object(takes, "status", fake_status):
+            async with TestServer(app) as server:
+                async with TestClient(server) as client:
+                    t1 = asyncio.create_task(client.post(routes.STATUS_ROUTE, json=body))
+                    await asyncio.to_thread(started.wait, 5)
+                    t2 = asyncio.create_task(client.post(routes.STATUS_ROUTE, json=body))
+                    await asyncio.sleep(0.05)
+                    release.set()
+                    r1, r2 = await asyncio.gather(t1, t2)
+                    d1, d2 = await r1.json(), await r2.json()
+                    self.assertEqual(calls, 1, "concurrent identical status requests should coalesce")
+                    self.assertEqual(d1, {"ok": True, "call": 1})
+                    self.assertEqual(d2, {"ok": True, "call": 1})
+
+                    # Sequential call after completion must NOT return stale cached result
+                    r3 = await client.post(routes.STATUS_ROUTE, json=body)
+                    d3 = await r3.json()
+                    self.assertEqual(calls, 2)
+                    self.assertEqual(d3, {"ok": True, "call": 2})
+
+    async def test_single_flight_refcounted_cancellation_signals_worker(self):
+        started = threading.Event()
+        saw_cancel = threading.Event()
+
+        def fake_listing(body, *, cancelled=None):
+            started.set()
+            if cancelled.wait(5):
+                saw_cancel.set()
+                raise takes.RequestCancelled()
+            return {"ok": True}
+
+        body = {"name": "seq", "timeline": "{}", "box": "a"}
+        with mock.patch.object(takes, "listing", fake_listing):
+            task = asyncio.create_task(routes._single_flight("takes", body, routes._SEQUENCE_EXECUTOR, takes.listing))
+            await asyncio.to_thread(started.wait, 5)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(await asyncio.to_thread(saw_cancel.wait, 5), "cancelling last waiter must set cancelled event")
+
+    async def test_fast_executor_not_starved_by_sequence_executor(self):
+        # Saturate all _SEQUENCE_EXECUTOR workers, verify bible on _FAST_EXECUTOR still finishes fast.
+        workers = routes._SEQUENCE_EXECUTOR._max_workers
+        release = threading.Event()
+        entered = threading.Barrier(workers, timeout=5)
+
+        def block_seq(body, *, cancelled=None):
+            try:
+                entered.wait()
+            except threading.BrokenBarrierError:
+                pass
+            release.wait(5)
+            return {"ok": True}
+
+        app = web.Application()
+        app.router.add_post(routes.STATUS_ROUTE, routes.timeline_status)
+        app.router.add_post(routes.BIBLE_ROUTE, routes.timeline_bible)
+        try:
+            with mock.patch.object(takes, "status", block_seq):
+                async with TestServer(app) as server:
+                    async with TestClient(server) as client:
+                        blockers = [
+                            asyncio.create_task(client.post(routes.STATUS_ROUTE, json={"name": f"s{i}", "timeline": "{}"}))
+                            for i in range(workers)
+                        ]
+                        await asyncio.sleep(0.1)
+                        t0 = time.perf_counter()
+                        resp = await client.post(routes.BIBLE_ROUTE, json={"action": "status", "timeline": _doc([])})
+                        elapsed = time.perf_counter() - t0
+                        data = await resp.json()
+                        self.assertTrue(data["ok"])
+                        self.assertLess(elapsed, 1.0, "bible route should not starve behind saturated sequence executor")
+                        release.set()
+                        await asyncio.gather(*blockers)
+        finally:
+            release.set()
+
+
+if __name__ == "__main__":
+    unittest.main()

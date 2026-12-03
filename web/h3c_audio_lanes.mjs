@@ -1,6 +1,6 @@
-import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
-import * as model from './h3c_timeline_model.mjs?v=4adb5e6443dd';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=900c1b6380e4';
+import * as tracks from './h3c_tracks.mjs?v=62215a4c482e';
+import * as model from './h3c_timeline_model.mjs?v=4e995293c7b4';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=259a66b3d564';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cdefbd77b246';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';

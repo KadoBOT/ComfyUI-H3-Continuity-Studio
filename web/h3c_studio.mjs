@@ -6,15 +6,15 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=4adb5e6443dd';
-import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
+import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=4e995293c7b4';
+import * as tracks from './h3c_tracks.mjs?v=62215a4c482e';
 
-import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';
-import {historyShortcut} from './h3c_history.mjs?v=f1243a27d9f5';
+import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11ee1d31aee6';
+import {historyShortcut} from './h3c_history.mjs?v=db0391392ce2';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=790129382a11';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3c3d3c2d7f17';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=aec1507046d4';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -1408,11 +1408,13 @@ export class Studio {
       this.hideSyncNotice();
       this.hideActivity();
       this.borrow();
-      if (remembered) this.restoreSnapshot(remembered, {link:false});
+      if (remembered) this.restoreSnapshot(remembered, {link:false, refreshCast: page == null});
     }
     if (page != null || !remembered) this.setPage(page ?? 'box', {link});
     if (opening && !remembered) this.setInspectorVisible(innerWidth >= 900);
-    if (!['box', 'cast'].includes(this.page)) this.host.editor.cast?.refresh({link:page == null && remembered ? false : link});
+    if (!['box', 'cast'].includes(this.page) && (page != null || !remembered)) {
+      this.host.editor.cast?.refresh({link:page == null && remembered ? false : link});
+    }
     this.syncSaveStatus();
     this.refreshProjectTrigger();
     this.patchInspector?.invalidateStillProbe?.({rerender: false});
@@ -1436,7 +1438,7 @@ export class Studio {
     };
   }
 
-  restoreSnapshot(snapshot, {link = false} = {}) {
+  restoreSnapshot(snapshot, {link = false, refreshCast = true} = {}) {
     if (!this.host || !snapshot) return;
     const editor = this.host.editor, boxes = editor.state.boxes;
     const byId = boxes.findIndex(box => box.id === snapshot.selectedBoxId);
@@ -1459,10 +1461,10 @@ export class Studio {
       editor.audioLanes.selectText();
       this.inspectorTarget = {kind:'text'};
     } else this.inspectorTarget = fallback;
-    this.setLibrary(snapshot.libraryPage ?? 'references', {link});
+    this.setLibrary(snapshot.libraryPage ?? 'references', {link, refreshCast: false});
     let focus = snapshot.focusPage ?? (FOCUS.includes(snapshot.page) ? snapshot.page : null);
     if(focus==='pictures'||focus==='refmods')focus='assets';
-    if (FOCUS.includes(focus)) this.openFocus(focus, {link});
+    if (FOCUS.includes(focus)) this.openFocus(focus, {link, refreshCast: false});
     else this.backToViewer();
     this.setReferencesVisible(snapshot.referencesVisible ?? true);
     this.setInspectorVisible(snapshot.inspectorVisible ?? innerWidth >= 900);
@@ -1482,7 +1484,7 @@ export class Studio {
       : box?.id === snapshot.selectedBoxId && !!editor.statusOf(box)?.video);
     this.resumeAt = mediaValid && Number.isFinite(snapshot.resumeAt) && snapshot.resumeAt >= 0
       ? {time:snapshot.resumeAt,playing:false} : null;
-    editor.cast?.refresh({link});
+    if (refreshCast) editor.cast?.refresh({link});
     this.refresh();
   }
 
@@ -1562,9 +1564,9 @@ export class Studio {
     if (before?.isConnected && before !== document.body) before.focus();
   }
 
-  setLibrary(page, {link = true} = {}) {
+  setLibrary(page, {link = true, refreshCast = true} = {}) {
     this.libraryPage = LIBRARY.includes(page) ? page : 'references';
-    if (this.libraryPage !== 'references') this.openFocus(this.libraryPage, {link});
+    if (this.libraryPage !== 'references') this.openFocus(this.libraryPage, {link, refreshCast});
     else this.setReferencesVisible(true);
   }
 
@@ -1642,7 +1644,7 @@ export class Studio {
     if (this.root.contains(field) && field.matches('input, textarea, select')) field.scrollIntoView({block:'nearest'});
   }
 
-  openFocus(page, {link = true} = {}) {
+  openFocus(page, {link = true, refreshCast = true} = {}) {
     const referenceSection=page==='pictures'||page==='refmods'?page:null;
     if(referenceSection)page='assets';
     if (!FOCUS.includes(page)) return;
@@ -1655,7 +1657,7 @@ export class Studio {
       : page[0].toUpperCase() + page.slice(1);
     if(page==='assets'&&this.host){this.host.editor.pictures.root.open=true;this.host.editor.refmodsEl.open=true;}
     if(referenceSection)this.pages[referenceSection].scrollIntoView?.({block:'nearest'});
-    if(page==='cast'){const preparation=this.host?.editor.cast?.preparation;if(preparation){if(!preparation.root.open)preparation.root.open=true;else preparation.refresh();}this.host?.editor.cast?.refresh({link});}
+    if(page==='cast'){const preparation=this.host?.editor.cast?.preparation;if(preparation){if(!preparation.root.open)preparation.root.open=true;else preparation.refresh();}if(refreshCast)this.host?.editor.cast?.refresh({link});}
     if (this.mobileMedia.matches) this.setMobilePage('focus');
     // Below 900 px the Inspector and References float over the centre, where this page opens.
     else if (this.narrowMedia.matches) { this.setInspectorVisible(false); this.setReferencesVisible(false); }

@@ -151,10 +151,13 @@ def saved_join(kind, note):
     return {"kind": kind, "note": text} if kind == "transition" or text else None
 
 
-def look_at(entity, ids, index):
+def look_at(entity, ids, index, *, position=None):
     """0 for the entity's description, or k for looks[k-1]: its latest look starting at or before box `index` of the
     box ids `ids`. A look whose box is missing has no effect."""
-    position = {box: number for number, box in enumerate(ids)}
+    if not entity["looks"]:
+        return 0
+    if position is None:
+        position = {box: number for number, box in enumerate(ids)}
     chosen, start = 0, -1
     for number, look in enumerate(entity["looks"], 1):
         at = position.get(look["from"])
@@ -163,16 +166,19 @@ def look_at(entity, ids, index):
     return chosen
 
 
-def wording(entity, ids, index):
+def wording(entity, ids, index, *, position=None):
     """The entity's wording at box `index` of the box ids `ids`."""
-    look = look_at(entity, ids, index)
+    look = look_at(entity, ids, index, position=position)
     return entity["looks"][look - 1]["description"] if look else entity["description"]
 
 
-def pictures_at(entity, ids, index):
+def pictures_at(entity, ids, index, *, position=None):
     """The entity's pictures at box `index` of the box ids `ids`: those of its latest look starting at or before the
     box that has pictures, else its own. A look whose box is missing has no effect."""
-    position = {box: number for number, box in enumerate(ids)}
+    if not entity["looks"]:
+        return list(entity["pictures"])
+    if position is None:
+        position = {box: number for number, box in enumerate(ids)}
     chosen, start = entity["pictures"], -1
     for look in entity["looks"]:
         at = position.get(look["from"])
@@ -246,6 +252,9 @@ def status(timeline):
     known_list = entities(timeline["bible"]) if timeline.get("bible") is not None else []
     known = {item["id"]: item for item in known_list}
     ids = [box["id"] for box in items]
+    position = {box: number for number, box in enumerate(ids)}
+    in_force = {name: [look_at(entity, ids, index, position=position) for index in range(len(items))]
+                for name, entity in known.items()}
     subjects = []
     for index, box in enumerate(items):
         found = subject_lines(box["prompt"])
@@ -257,9 +266,8 @@ def status(timeline):
             item = {"box": box["id"], "label": label, "entity": None, "look": None, "state": "unlinked",
                     "line": current, "text": text}
             if entity is not None:
-                item.update(entity=entity["id"], look=look_at(entity, ids, index), state="linked")
+                item.update(entity=entity["id"], look=in_force[entity["id"]][index], state="linked")
             subjects.append(item)
-    in_force = {name: [look_at(entity, ids, index) for index in range(len(items))] for name, entity in known.items()}
     pins = {name: copy.deepcopy(entity.get("pins", [])) for name, entity in known.items()}
     voice_clips = {name: entity["voice_clip"] for name, entity in known.items() if entity.get("voice_clip")}
     return {

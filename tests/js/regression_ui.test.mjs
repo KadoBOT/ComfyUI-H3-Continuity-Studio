@@ -384,7 +384,7 @@ test('Classic Studio & TimelineEditor non-UI fixes, story.format roundtrip, and 
   assert.match(editorSrc, /this\.rollSeedButton\.disabled = locked/);
 
   // TimelineHost refresh & check abort hygiene
-  assert.match(timelineSrc, /async refresh\(\)\s*\{\s*clearTimeout\(this\.timer\);\s*this\.timer = null;/);
+  assert.match(timelineSrc, /async refresh\([^)]*\)\s*\{\s*clearTimeout\(this\.timer\);\s*this\.timer = null;/);
   assert.match(timelineSrc, /let view;\s*try\s*\{\s*const started = await this\.stillRequest\('\/h3c\/story\/check'/);
 
   // Zero web/h3c_*.mjs files have local ./h3c_*.mjs imports missing ?v=

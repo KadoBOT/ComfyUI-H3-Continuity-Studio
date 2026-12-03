@@ -1,7 +1,10 @@
 // Read-only preflight. The returned consent belongs only to the queued replacement, never the saved Timeline.
-export async function confirmRegeneration({body,box,count=1,rebuild=false,request,confirm,snapshot}) {
+export async function confirmRegeneration({body,box,count=1,rebuild=false,request,confirm,snapshot,signal}) {
+  signal?.throwIfAborted();
   const before=snapshot();
-  const check=await request('/h3c/timeline/regeneration',{...body,box,...(rebuild ? {rebuild} : {})});
+  const payload={...body,box,...(rebuild ? {rebuild} : {})};
+  const check=await (signal ? request('/h3c/timeline/regeneration',payload,{signal}) : request('/h3c/timeline/regeneration',payload));
+  signal?.throwIfAborted();
   const unchanged=()=>{if(snapshot()!==before) throw new Error('The Timeline changed; generate this clip again to review its affected clips.');};
   unchanged();
   if(!check?.ok) throw new Error(check?.error??'Could not check saved continuity. Try again.');
@@ -16,6 +19,7 @@ export async function confirmRegeneration({body,box,count=1,rebuild=false,reques
   if(check.bridges?.length) message+='\n\nAffected bridges will also be kept in Takes and need a new render.';
   if(check.replacements?.length) message+='\n\nAffected replacement regions will need review and a new candidate; existing candidates are kept.';
   const accepted=await confirm({title:`Regenerate clip ${check.number} and rebuild continuity?`,message,denyLabel:'Cancel'});
+  signal?.throwIfAborted();
   if(!accepted) return {cancelled:true,receipt:null};
   unchanged();
   return {cancelled:false,receipt:check.receipt};
