@@ -765,3 +765,112 @@ test('test_canonicalJson_json_undefined_semantics_and_checkMismatch_ignores_key_
   };
   assert.equal(client.checkMismatch(changedCanvas, null, serverProject).mismatch, true);
 });
+
+test('test_executeSave_absorbs_identical_409_conflict_and_drains_queued_save', async () => {
+  const statuses = [];
+  const calls = [];
+  const sharedTimeline = {
+    version: 1,
+    boxes: [{id: 'b1', prompt: 'Shot 1'}],
+    reference_preparation: {
+      version: 1,
+      generate: {cast: true, locations: false, props: false},
+      assets: [{key: 'entity:e24', name: 'Raincoat'}],
+      requests: [{request_id: 'r1', prompt_id: 'p1', state: 'complete'}],
+    },
+  };
+  let callIndex = 0;
+  const resolvers = [];
+  const fetchImpl = async (url, init = {}) => {
+    const body = JSON.parse(init.body);
+    calls.push({url, body});
+    const idx = callIndex++;
+    if (idx === 0) {
+      return new Promise(resolve => {
+        resolvers.push(() => resolve({
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({
+            id: 'p-sync',
+            revision: 247,
+            disk_sig: 'sig-247',
+            conflict: true,
+            project: {
+              id: 'p-sync',
+              title: 'Two Seconds Behind',
+              sequence: 'seq_two',
+              revision: 247,
+              disk_sig: 'sig-247',
+              updated: 999,
+              timeline: {
+                reference_preparation: {
+                  requests: [{state: 'complete', prompt_id: 'p1', request_id: 'r1'}],
+                  assets: [{name: 'Raincoat', key: 'entity:e24'}],
+                  generate: {props: false, locations: false, cast: true},
+                  version: 1,
+                },
+                boxes: [{prompt: 'Shot 1', id: 'b1'}],
+                version: 1,
+              },
+            },
+          }),
+        }));
+      });
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({id: 'p-sync', revision: 248, disk_sig: 'sig-248', updated: 1000}),
+    };
+  };
+
+  const client = new ProjectStoreClient({fetchImpl, onStatus: s => statuses.push(s)});
+  client.bind('p-sync', 246, 'sig-246');
+
+  const first = client.saveNow({title: 'Two Seconds Behind', sequence: 'seq_two', timeline: sharedTimeline});
+  const queued = client.saveNow({
+    title: 'Two Seconds Behind',
+    sequence: 'seq_two',
+    timeline: {...sharedTimeline, boxes: [{id: 'b1', prompt: 'Next'}]},
+  });
+
+  resolvers.shift()();
+  const res1 = await first;
+  const res2 = await queued;
+
+  assert.equal(res1.conflict, false, 'identical 409 payload must be absorbed without conflict');
+  assert.equal(res1.deduped, true);
+  assert.equal(res1.revision, 247);
+  assert.equal(calls.length, 2, 'queued save drains after absorbed 409');
+  assert.equal(calls[1].body.expected_revision, 247, 'queued save uses absorbed server revision');
+  assert.equal(res2.revision, 248);
+  assert.equal(client.revision, 248);
+  assert.ok(!statuses.includes('Conflict'));
+
+  // Genuine differing 409 still reports conflict.
+  const conflictClient = new ProjectStoreClient({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({
+        id: 'p-sync',
+        revision: 249,
+        conflict: true,
+        project: {
+          id: 'p-sync',
+          title: 'Two Seconds Behind',
+          sequence: 'seq_two',
+          revision: 249,
+          timeline: {version: 1, boxes: [{id: 'b1', prompt: 'Different'}]},
+        },
+      }),
+    }),
+  });
+  conflictClient.bind('p-sync', 248);
+  const realConflict = await conflictClient.saveNow({
+    title: 'Two Seconds Behind',
+    sequence: 'seq_two',
+    timeline: {version: 1, boxes: [{id: 'b1', prompt: 'Local edit'}]},
+  });
+  assert.equal(realConflict.conflict, true);
+});
