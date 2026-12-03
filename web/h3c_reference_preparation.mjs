@@ -53,9 +53,15 @@ export class ReferenceClient {
     const index=preparation.requests.findIndex(r=>r.request_id===receipt.request_id&&r.prompt_id===receipt.prompt_id);
     if(index<0)preparation.requests.push(structuredClone(receipt));
     else preparation.requests[index]={...preparation.requests[index],...structuredClone(receipt)};
-    const asset=preparation.assets.find(a=>a.key===receipt.asset_key);
+    let asset=preparation.assets.find(a=>a.key===receipt.asset_key);
     // A finished image is kept even when the reference was edited while it rendered; it shows as out of date and cannot be approved.
-    if(receipt.state==='complete' && asset && row?.status!=='orphan') {
+    if(receipt.state==='complete' && row && row.status!=='orphan') {
+      if(!asset) {
+        const {prompt_parts,...plain}=structuredClone(row);
+        plain.candidates??=[];
+        preparation.assets.push(asset=plain);
+      }
+      asset.candidates??=[];
       for(const image of receipt.images??[]) {
         const id=image.prompt_id+':'+image.batch_index;
         if(!asset.candidates.some(c=>c.id===id))asset.candidates.push({id,file:structuredClone(image.file),sha256:image.sha256,
@@ -68,6 +74,7 @@ export class ReferenceClient {
     this.host.referenceChanged();return receipt;
   }
   async generateAsset(key) {
+    if(this.host.referenceReady)await this.host.referenceReady();
     const context=this.host.referenceContext(),before=this.host.referenceState();
     const rows=await this.host.referenceCatalog();
     if(context!==this.host.referenceContext()||stringifyJSON(before)!==stringifyJSON(this.host.referenceState()))throw Error('The references changed before preparation.');
@@ -86,10 +93,27 @@ export class ReferenceClient {
   // The panel is told when a request changed, or the check failed, not after every check.
   // A finished image whose candidate was never saved (the reference was edited while it rendered, before this was kept).
   async adoptFinished() {
-    const context=this.host.referenceContext(),state=structuredClone(this.host.referenceState()),preparation=preparationOf(state);
+    const context=this.host.referenceContext(),before=this.host.referenceState();
+    const needsCatalog=preparationOf(before).requests.some(r=>r.state==='complete'&&(r.images?.length??0)>0
+      &&!preparationOf(before).assets.some(a=>a.key===r.asset_key));
+    let rows=null;
+    if(needsCatalog&&this.host.referenceCatalog) {
+      rows=await this.host.referenceCatalog();
+      if(context!==this.host.referenceContext()||stringifyJSON(before)!==stringifyJSON(this.host.referenceState()))return 0;
+    }
+    const state=structuredClone(this.host.referenceState()),preparation=state.reference_preparation??=preparationOf(state);
     let added=0;
     for(const receipt of preparation.requests) {
-      const asset=receipt.state==='complete'?preparation.assets.find(a=>a.key===receipt.asset_key):null;
+      if(receipt.state!=='complete'||!(receipt.images?.length))continue;
+      let asset=preparation.assets.find(a=>a.key===receipt.asset_key);
+      if(!asset&&rows) {
+        const row=rows.find(r=>r.key===receipt.asset_key&&r.status!=='orphan');
+        if(row) {
+          const {prompt_parts,...plain}=structuredClone(row);
+          plain.candidates??=[];
+          preparation.assets.push(asset=plain);
+        }
+      }
       for(const image of asset?receipt.images??[]:[]) {
         const id=image.prompt_id+':'+image.batch_index;
         if(asset.candidates?.some(c=>c.id===id))continue;
@@ -99,7 +123,7 @@ export class ReferenceClient {
       }
     }
     if(!added||context!==this.host.referenceContext())return 0;
-    await this.host.writeReferenceState(state);
+    await this.host.writeReferenceState(state,{recovered:true});
     return added;
   }
   async recover() {
@@ -110,6 +134,7 @@ export class ReferenceClient {
   stopAfterCurrent() {if(this.batch&&!this.batch.stop){this.batch.stop=true;this.host.referenceChanged();}}
   async generateSelected(keys) {
     if(this.batch)throw Error('Reference preparation is already running.');
+    if(this.host.referenceReady)await this.host.referenceReady();
     const context=this.host.referenceContext();
     this.batch={keys:[...keys],completed:0,current:null,stop:false};this.host.referenceChanged();
     try {

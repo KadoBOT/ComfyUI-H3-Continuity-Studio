@@ -37,3 +37,44 @@ test('adopting leaves unfinished requests and requests without a reference alone
   assert.equal(await references.adoptFinished(),0);
   assert.equal(saved(state).length,0);
 });
+
+test('save and adoptFinished recover completed images even when the asset row is missing from assets',async()=>{
+  const state={boxes:[],reference_preparation:{version:1,generate:{cast:true,locations:false,props:false},
+    requests:[receipt('complete',{asset_key:'e23',images:[image]})],assets:[]}};
+  const host={referenceContext:()=> 'ctx',referenceState:()=>state,referenceChanged(){},request:async()=>({ok:true}),
+    referenceCatalog:async()=>[{key:'e23',category:'cast',role:'identity',name:'Woman in Trench',status:'missing',input_fingerprint:'old',candidates:[]}],
+    writeReferenceState:async next=>{Object.assign(state,structuredClone(next));}};
+  const references=new ReferenceClient(host);
+  assert.equal(await references.adoptFinished(),1);
+  assert.equal(state.reference_preparation.assets.length,1);
+  assert.equal(state.reference_preparation.assets[0].key,'e23');
+  assert.deepEqual(state.reference_preparation.assets[0].candidates.map(c=>c.id),['p1:0']);
+  assert.equal(await references.adoptFinished(),0);
+
+  // Also works directly via save(complete) when assets array lacks the row.
+  state.reference_preparation.assets=[];
+  await references.save(receipt('complete',{asset_key:'e23',images:[image]}),'ctx');
+  assert.equal(state.reference_preparation.assets.length,1);
+  assert.deepEqual(state.reference_preparation.assets[0].candidates.map(c=>c.id),['p1:0']);
+});
+
+test('generateSelected and generateAsset stop cleanly before mutating state when referenceReady rejects (unresolved conflict)',async()=>{
+  let writes=0,prompts=0;
+  const state={boxes:[],reference_preparation:{version:1,generate:{cast:true,locations:false,props:false},requests:[],assets:[]}};
+  const host={
+    referenceContext:()=> 'ctx',
+    referenceState:()=>state,
+    referenceChanged(){},
+    referenceReady:async()=>{throw new Error('Resolve the story conflict before preparing references.');},
+    referenceCatalog:async()=>[{key:'e23',category:'cast',role:'identity',name:'Woman',status:'missing',input_fingerprint:'fp1',prompt:'p',candidates:[]}],
+    prepareReference:async()=>{prompts++;return {request:{request_id:'r1',asset_key:'e23',input_fingerprint:'fp1',workflow:{ui:{}}},prompt_id:'p1',prompt:{},outputs:[],provenance:{}};},
+    request:async()=>({ok:true}),
+    writeReferenceState:async()=>{writes++;},
+  };
+  const references=new ReferenceClient(host);
+  await assert.rejects(()=>references.generateSelected(['e23']),/Resolve the story conflict/);
+  await assert.rejects(()=>references.generateAsset('e23'),/Resolve the story conflict/);
+  assert.equal(writes,0,'must not mutate state while conflict is unresolved');
+  assert.equal(prompts,0,'must not prepare or queue generation while conflict is unresolved');
+  assert.equal(references.batch,null);
+});

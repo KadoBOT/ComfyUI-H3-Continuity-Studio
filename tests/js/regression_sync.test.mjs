@@ -355,3 +355,85 @@ test('TimelineHost, Studio, and theme wire sequence-matched sync, visible banner
   assert.match(studioSrc, /hideSyncNotice\(/);
   assert.match(studioSrc, /\.h3cx-sync-notice\b/);
 });
+
+test('syncExternalProjectUpdate never raises a false conflict against own revision or concurrent local save', async () => {
+  const localTimeline = {version: 1, prompt: '', boxes: [{id: 'b1', prompt: 'New local edit'}]};
+  const serverTimeline = {version: 1, prompt: '', boxes: [{id: 'b1', prompt: 'Saved rev 10'}]};
+  let resolveMeta;
+  const store = new ProjectStoreClient({
+    clientId: 'tab-local',
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('?meta=1')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => new Promise(resolve => {
+            resolveMeta = () => resolve(JSON.stringify({revision: 10, disk_sig: 'sig10'}));
+          }),
+        };
+      }
+      if (url.endsWith('/save')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({id: 'p1', revision: 11, disk_sig: 'sig11', updated: 2}),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          project: {id: 'p1', title: 'Demo', sequence: 'seq1', revision: 11, disk_sig: 'sig11', timeline: serverTimeline, story_settings: {}},
+          checkpoints: [],
+        }),
+      };
+    },
+  });
+  store.bind('p1', 10, 'sig10');
+  let conflicts = 0;
+  const host = {
+    removed: false,
+    project: null,
+    projectLoading: false,
+    storyJob: null,
+    node: {properties: {h3c_project_id: 'p1', h3c_project_revision: 10}},
+    widget: {value: JSON.stringify(localTimeline)},
+    projectStore: store,
+    sequenceName: () => 'seq1',
+    applyLoadedProject() {},
+  };
+
+  // 1. Poll starts while rev=10, local save advances rev->11 before poll finishes: poll is stale, no conflict.
+  const pollPromise = syncExternalProjectUpdate(host, {
+    forceLoad: false,
+    isDirty: () => true,
+    onConflict: () => { conflicts += 1; },
+  });
+  await Promise.resolve();
+  await store.saveNow({title: 'Demo', sequence: 'seq1', timeline: localTimeline});
+  resolveMeta();
+  const res1 = await pollPromise;
+  assert.equal(res1.status, 'stale');
+  assert.equal(conflicts, 0);
+
+  // 2. Forced load returning rev 11 (same rev & disk_sig as store) while local edits are dirty: NOT a conflict.
+  const res2 = await syncExternalProjectUpdate(host, {
+    forceLoad: true,
+    isDirty: () => true,
+    onConflict: () => { conflicts += 1; },
+  });
+  assert.equal(res2.status, 'current');
+  assert.equal(conflicts, 0);
+
+  // 3. Pending debounced save skips non-forced background poll.
+  const pendingSave = store.scheduleSave({title: 'Demo', sequence: 'seq1', timeline: localTimeline});
+  const res3 = await syncExternalProjectUpdate(host, {
+    forceLoad: false,
+    isDirty: () => true,
+    onConflict: () => { conflicts += 1; },
+  });
+  assert.equal(res3.status, 'skipped');
+  assert.equal(conflicts, 0);
+  store.cancelPendingSaves();
+  await pendingSave;
+});
