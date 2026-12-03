@@ -252,6 +252,24 @@ def poll(http, attempt, interval, submitted):
         raise ClientError(f"ambiguous delivery: acknowledged prompt {pid} absent from history/queue/history; never resubmit automatically")
 
 
+def ensure_master_video(http, status_body, interval=0.5, deadline=None):
+    """Explicitly trigger master full-video export via POST /h3c/timeline/video/build and poll until ready."""
+    result = http.request("/h3c/timeline/video/build", {**status_body, "quality": "master"})
+    require(result.get("ok") is True, "master full-video build rejected: " + json.dumps(result))
+    while True:
+        ve = result.get("video_export") or {}
+        if result.get("full_video") and (ve.get("master_ready", True) or ve.get("quality") == "master") and not result.get("full_video_building"):
+            return result
+        if not result.get("full_video_building") and not ve.get("building"):
+            require(bool(result.get("full_video")), "master full video did not finish: " + json.dumps(result))
+            return result
+        if deadline is not None and time.monotonic() > deadline:
+            raise ClientError("timed out waiting for master full video build")
+        time.sleep(interval)
+        result = http.request("/h3c/timeline/status", status_body)
+        require(result.get("ok") is True, "status failed while waiting for master full video: " + json.dumps(result))
+
+
 def run(prepared, base, production, receipt, *, timeout=30, deadline=3600, poll_interval=1, output_directory=None):
     """Return a verified receipt, or stop with the durable attempt available for resume."""
     try:
@@ -373,6 +391,11 @@ def _run(prepared, base, production, receipt, timeout, deadline, interval, outpu
         require(current["done"] == count and current["segments"] == count and current["trailing"] == 0
                 and current["next"] is None and all(b["status"] == "done" for b in current["boxes"])
                 and abs(current["seconds"] - total / 24) <= .011, "sequence segments/duration are not complete")
+        ve = current.get("video_export") or {}
+        if not current.get("full_video") or ve.get("master_ready") is False:
+            status_body = {"name": prepared["sequence"], "timeline": json.dumps(prepared["timeline"]),
+                           "settings": prepared["settings"]}
+            current = ensure_master_video(http, status_body, interval=interval, deadline=time.monotonic() + deadline)
         record["final"] = artifact(current.get("full_video"), total, record.get("final"))
         save()
         return record

@@ -200,7 +200,8 @@ def _check_cancelled(cancelled):
 
 
 def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=False, known=None, managed_owner=None,
-            *, stale_cache=None, cancelled=None, _lock_held=False, materialize_video=None, include_cached_videos=True):
+            *, stale_cache=None, cancelled=None, _lock_held=False, materialize_video=None, include_cached_videos=True,
+            background_video=True):
     """`known` holds the node settings a bridge compares, None where they are unknown."""
     from contextlib import nullcontext
     do_video = materialize if materialize_video is None else materialize_video
@@ -291,8 +292,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     authorize_sequence(name, managed_owner, "full_video")
                     try:
                         note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
-                                                             managed_owner=managed_owner, replaced=replaced, background=True,
-                                                             kind="full", restack=restack)
+                                                             managed_owner=managed_owner, replaced=replaced,
+                                                             background=background_video, kind="full", restack=restack)
                     except (OSError, ValueError) as error:
                         note = f"Full video could not be saved: {error}"
                     if not continuity.full_video_state(folder, "full")["building"] and note != continuity.BUILDING:
@@ -762,7 +763,8 @@ def _finish_status_timed_text(status, parsed, context):
 
 
 def _request_status_prepared(body_name, parsed, folder, known, context, *, materialize=True, managed_owner=None,
-                             cancelled=None, preloaded=None, materialize_video=None, include_cached_videos=True):
+                             cancelled=None, preloaded=None, materialize_video=None, include_cached_videos=True,
+                             background_video=True):
     """Build status from already-parsed Timeline. Uses shared read lock unless manifest/video writes are needed."""
     _check_cancelled(cancelled)
     do_video = materialize if materialize_video is None else materialize_video
@@ -788,7 +790,7 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
             status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
                              managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
                              cancelled=cancelled, _lock_held=True, materialize_video=False,
-                             include_cached_videos=include_cached_videos)
+                             include_cached_videos=include_cached_videos, background_video=background_video)
         return _finish_status_timed_text(status, parsed, context)
 
     # Optimistic shared read-lock path for materializing status when nothing needs writing/building.
@@ -811,7 +813,7 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
             status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=materialize,
                              managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
                              cancelled=cancelled, _lock_held=True, materialize_video=do_video,
-                             include_cached_videos=include_cached_videos)
+                             include_cached_videos=include_cached_videos, background_video=background_video)
             return _finish_status_timed_text(status, parsed, context)
 
     # Exclusive per-sequence write lock only when manifest persistence or video/stack materialization is required.
@@ -826,12 +828,12 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
         status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=materialize,
                          managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
                          cancelled=cancelled, _lock_held=True, materialize_video=do_video,
-                         include_cached_videos=include_cached_videos)
+                         include_cached_videos=include_cached_videos, background_video=background_video)
     return _finish_status_timed_text(status, parsed, context)
 
 
 def request_status(body, *, materialize=False, materialize_video=None, include_cached_videos=True,
-                   managed_owner=None, cancelled=None):
+                   managed_owner=None, cancelled=None, background_video=True):
     """Status for the editor from {"name", "timeline", "settings"}. Settings it could not read are None
     and not compared; the references are never compared."""
     if not isinstance(body, dict):
@@ -841,7 +843,8 @@ def request_status(body, *, materialize=False, materialize_video=None, include_c
         parsed, folder, known, context = read_request(body)
         return _request_status_prepared(body.get("name"), parsed, folder, known, context,
                                         materialize=materialize, managed_owner=managed_owner, cancelled=cancelled,
-                                        materialize_video=materialize_video, include_cached_videos=include_cached_videos)
+                                        materialize_video=materialize_video, include_cached_videos=include_cached_videos,
+                                        background_video=background_video)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
 
