@@ -126,7 +126,7 @@ export class SavedState {
   }
 }
 
-export function mountSavedState(node, root, { app, api, loaded }) {
+export function mountSavedState(node, root, { app, api, loaded, skipAutoSave }) {
   restorers.set(node, loaded);
   const bar = document.createElement('div');
   bar.style.cssText = 'font-size:11px;padding:4px 0;display:flex;gap:6px;align-items:center;flex-wrap:wrap';
@@ -182,9 +182,10 @@ export function mountSavedState(node, root, { app, api, loaded }) {
   });
   let editedAt = 0, dirty = false;
   // `gated`: the poll and the idle timer leave an edit that is still going on; a flush, focus change or Save does not wait.
-  const tick = (gated = true) => {
+  const tick = (gated = true, force = false) => {
     if (node.properties?.h3c_project?.mode === 'attached') return Promise.resolve();
     if (!node.graph?.id || node.graph !== (app.rootGraph ?? app.graph)) return Promise.resolve();
+    if (!force && skipAutoSave?.()) return Promise.resolve();
     if (gated && sync.enabled() && userBusy(editedAt)) return Promise.resolve();
     dirty = false;
     const key = String(node.graph.extra?.h3c_story_id ?? node.graph.id);
@@ -219,7 +220,12 @@ export function mountSavedState(node, root, { app, api, loaded }) {
       sync.session=sessions.get(key);
       return sync.suspend();
     },
-    async flush() { await ready; await tick(false); await sync.flush(); },
+    async flush() { await ready; await tick(false, true); await sync.flush(); },
+    cancelPending() {
+      clearTimeout(editTimer);
+      editTimer = null;
+      dirty = false;
+    },
     changed() {
       editedAt = Date.now();
       clearTimeout(editTimer);

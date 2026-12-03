@@ -9,11 +9,11 @@
 // ?v= tags come from node tools/module_versions.mjs --write, so cached .mjs files cannot mix frontend versions.
 import { app } from '../../scripts/app.js';
 import { api } from '../../scripts/api.js';
-import { mountSavedState, AUTOSAVE_SETTING, autosaveEnabled, userBusy } from './h3c_saved_state.mjs?v=633682c759bb';
+import { mountSavedState, AUTOSAVE_SETTING, autosaveEnabled, userBusy } from './h3c_saved_state.mjs?v=3a1fcaf36f07';
 import { migrateStoryDescriptionInputs, migrateSerializedStoryDescriptionInputs } from './h3c_story_inputs.mjs?v=46d6a455ab9a';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import * as story from './h3c_story_model.mjs?v=db04101d696d';
-import { StoryPanel } from './h3c_story_panel.mjs?v=790aad382bc2';
+import { StoryPanel } from './h3c_story_panel.mjs?v=bfe5872a5cd6';
 import { StoryLibrary, isWiringConflict, saveBeforeNewProject, savedStoryContent, recoverSavedStoryContent, independentStoryContent } from './h3c_story_library.mjs?v=6b1e4d1feed4';
 import { exportStory, importStory, downloadStory } from './h3c_story_archive.mjs?v=c1d537c81ebe';
 import { parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=e97147f82a79';
@@ -106,6 +106,7 @@ export class StoryHost {
     this.timer = null;
     this.missed = 0;
     this.gone = false;
+    this.unsavedDraft = false;
     this.widget = findWidget(node, 'state');
     hide(this.widget);
     hide(findWidget(node, 'template'));
@@ -127,6 +128,7 @@ export class StoryHost {
       importGeneration: file => this.importGeneration(file),
       forkGeneration: () => this.forkGeneration(),
       openStudio: () => this.openStudio(),
+      openLibrary: () => this.openLibrary(),
       settings: () => this.inputs().filter(input => input.name === 'idea_images'),
       setInput: (name, value) => this.setInput(name, value),
       listStories: async () => {
@@ -156,7 +158,7 @@ export class StoryHost {
     node.h3cStory = this;
     this.saved = mountSavedState(node, panel.root, { app, api, loaded: () => {
       this.showState(); this.showTarget();
-    } });
+    }, skipAutoSave: () => Boolean(this.unsavedDraft || this.timelines().some(n => n.h3cTimeline?.unsavedDraft)) });
     this.library = new StoryLibrary({
       busy: () => this.libraryBusy(),
       save: () => saveBeforeNewProject(this,this.generationDestination().host.saved),
@@ -299,7 +301,7 @@ export class StoryHost {
   }
 
   async saveLibrary(force=false,attempt=0) {
-    if(!force&&!autosaveEnabled(app))return;
+    if(!force&&(!autosaveEnabled(app)||this.unsavedDraft))return;
     if(this.gone||this.node.graph!==(app.rootGraph??app.graph)||this.libraryDeleted===this.graphId())return;
     if(this.library?.pending&&!force)return;
     if(this.forkingLibrary&&!force)return;
@@ -502,6 +504,8 @@ export class StoryHost {
     // Keep autosaves with this story while retaining every node, link and generator control.
     graph.extra??={};graph.extra.h3c_story_id=graphId;this.libraryRevision=revision;
     this.libraryId=libraryId??null;
+    this.unsavedDraft=false;
+    host.unsavedDraft=false;
     this.librarySignature=this.libraryDeleted=this.finishedJob=this.libraryConflict=this.pendingLibraryFork=null;
     this.panel.showLibraryConflict?.(false);
     node.properties??={};
@@ -582,6 +586,7 @@ export class StoryHost {
   }
 
   setState(state) {
+    this.unsavedDraft = false;
     this.widget.value = story.serializeStoryState(state);
     this.saved.changed();
     this.showState();
@@ -638,6 +643,31 @@ export class StoryHost {
   openStudio() {
     const timelines = this.timelines();
     if (timelines.length === 1) timelines[0].h3cTimeline?.openStudio('story');
+  }
+
+  openLibrary() {
+    const timelines = this.timelines();
+    if (timelines.length === 1 && timelines[0].h3cTimeline) {
+      timelines[0].h3cTimeline.openLibrary();
+      return;
+    }
+    this.panel.say(timelines.length ? SEVERAL_TIMELINES : NO_TIMELINE, true);
+  }
+
+  async openSavedStory(id) {
+    await this.library.open(id);
+  }
+
+  detachRemovedLibrary(action) {
+    this.saved?.cancelPending?.();
+    this.unsavedDraft = true;
+    this.libraryId = this.librarySignature = this.libraryDeleted = this.finishedJob = this.libraryConflict = this.pendingLibraryFork = null;
+    this.libraryRevision = undefined;
+    if (this.node.properties) delete this.node.properties.h3c_library_revision;
+    this.panel.showLibraryConflict?.(false);
+    this.panel.say(action === 'delete'
+      ? 'Current project permanently deleted. Detached as an unsaved draft.'
+      : 'Current project moved to Trash. Detached as an unsaved draft.');
   }
 
   // The inputs the Studio's Story page edits. linked is the title of the node a linked input comes from, or null;
@@ -794,6 +824,8 @@ export class StoryHost {
     if(this.libraryDeleted===this.graphId()){this.panel.say('This story was permanently deleted. Start a new project to write again.',true);return false;}
     if (this.uploading) { this.panel.say('Wait for the idea images to finish uploading.'); return; }
     if (this.job || this.starting) return;
+    this.unsavedDraft = false;
+    for (const node of this.timelines()) if (node.h3cTimeline) node.h3cTimeline.unsavedDraft = false;
     this.starting = true;
     try {
       this.panel.busy('Starting...');

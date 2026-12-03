@@ -3,7 +3,7 @@ import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_secti
 import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {MentionLayer} from './h3c_mentions.mjs?v=183017440a4d';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=17f3053ccba3';
-import {decorateIcon} from './h3c_icons.mjs?v=cded590ffdc9';
+import {decorateIcon} from './h3c_icons.mjs?v=e0e7e175ae16';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',integrated_multimodal_description:'shots',
