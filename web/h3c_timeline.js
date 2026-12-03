@@ -1,20 +1,20 @@
-import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=3836d0460ad7';
+import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=26f016d1c5e4';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=b5db1d8c3052';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=a246eccdc0a7';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=5d05bc1d5ff5';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=c42b885b6b92';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
 import { StoryClient } from './h3c_story_client.mjs?v=ba7aa014c548';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=499e6a3a4ef6';
+import { studio } from './h3c_studio.mjs?v=443ea0bee7b4';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=9d555bb4d0bf';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=28c194e3c3a5';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=efaa65e80ec0';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=afa1d9404313';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=172c3d2a3c6c';
 import { pictureRefs } from './h3c_pictures.mjs?v=2fbe0569400f';
@@ -24,7 +24,7 @@ import {boundarySnapshot} from './h3c_frame_images.mjs?v=9b7fc1242b29';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=35d93fd8c97d';
 import { TakesClient } from './h3c_takes.mjs?v=17526e9b2af6';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=7b463a843b43';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=bc0340b46167';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
@@ -290,7 +290,7 @@ export class TimelineHost {
     const editor = new TimelineEditor({
       read: () => this.widget.value,
       write: (text, typing = false) => {
-        this.writeTimeline(text, typing);
+        this.writeTimeline(text, typing, false, this.editor?.state);
         if (!typing) node.setDirtyCanvas?.(true, true);
       },
       context: () => Number.parseInt(widgetValue(node, 'context_frames') ?? '39', 10) || 39,
@@ -368,7 +368,13 @@ export class TimelineHost {
       writeReferenceState:(state,options)=>this.writeStillState(state,options),referenceCatalog:()=>this.referenceCatalog(),
       prepareReference:request=>this.prepareReference(request),request:async(url,body)=>this.stillRequest(url,url==='/h3c/reference-assets/approve'?{...await this.referenceSnapshot(body.timeline),...body}:body),
       referenceChanged:()=>this.editor.cast.preparation?.refresh(),undoStep:recordStep,
-      referenceReady:async()=>{await this.saved.ready;if(this.project?.conflict)throw Error('Resolve project edits before approving a reference.');}};
+      referenceReady:async()=>{
+        await this.saved.ready;
+        if(this.project?.conflict||this.saved?.hasConflict){
+          this.saved?.syncConflictBanner?.();
+          throw Error('Resolve the story conflict before preparing references.');
+        }
+      }};
     this.referenceClient=new ReferenceClient(this.referenceHost);
     const loadRefmods = () => this.loadRefmods().catch(error => { editor.refmodMessage.textContent = error.message; });
     editor.refmodsEl.addEventListener('toggle', () => {
@@ -916,7 +922,7 @@ export class TimelineHost {
     const onWindowFocus = () => {
       if (this.removed || this.project || document.hidden) return;
       syncNotifier.flushDeferred();
-      if (!this.projectStore._inFlightSave && hasPersistedProject()) {
+      if (!isMidSave() && !this.projectLoading && hasPersistedProject()) {
         syncExternalUpdate({forceLoad: false}).catch(() => {});
       }
       schedulePoll();
@@ -927,7 +933,7 @@ export class TimelineHost {
         clearPoll();
       } else {
         syncNotifier.flushDeferred();
-        if (!this.projectStore._inFlightSave && hasPersistedProject()) {
+        if (!isMidSave() && !this.projectLoading && hasPersistedProject()) {
           syncExternalUpdate({forceLoad: false}).catch(() => {});
         }
         schedulePoll();
@@ -1827,16 +1833,17 @@ export class TimelineHost {
 
   // A Timeline from a newer Studio is replaced only whole, by undo and redo: every other write is made from
   // parseState, which drops what this Studio doesn't know. Whether the text was written.
-  writeTimeline(text,typing=false,whole=false) {
+  writeTimeline(text,typing=false,whole=false,parsedState=null) {
     if(!whole&&text!==this.widget.value&&this.hasUnknownFeatures())return false;
     this.unsavedDraft=false;
     setTimelineControl(timelineControl(this.node,'timeline'),text);
     this.widget.value=text;
     if(!whole) {
       this.unknownCheck={text,unknown:false};
-      if(this.editor?.state)this.parsed={text,state:this.editor.state};
+      this.parsed=parsedState?{text,state:parsedState}:null;
     } else {
       this.unknownCheck=null;
+      this.parsed=null;
     }
     if(!typing)this.history.capture();
     return true;
@@ -1845,6 +1852,10 @@ export class TimelineHost {
   // A request's result read back from the server (`recovered`) is saved as every other edit is, by Autosave; one the user
   // asked for is saved now.
   async writeStillState(state,{recovered=false}={}) {
+    if(!recovered&&(this.project?.conflict||this.saved?.hasConflict)) {
+      this.saved?.syncConflictBanner?.();
+      throw Error('Resolve the story conflict before saving.');
+    }
     if(!this.writeTimeline(serialize(state)))throw Error(readOnlyNote(unknownFeatures(this.readState())));
     this.node.setDirtyCanvas?.(true,true);
     this.editor.load();this.saved.changed();

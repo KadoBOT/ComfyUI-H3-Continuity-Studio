@@ -2,7 +2,7 @@
 // Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
 // cross-project generation guards, and non-blocking revision mismatch checks.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {canonicalJson} from './h3c_project_switch.mjs?v=5d05bc1d5ff5';
+import {canonicalJson} from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
 
 export class ProjectStoreClient {
   constructor({
@@ -23,6 +23,7 @@ export class ProjectStoreClient {
     this.diskSig = null;
     this.lastLoaded = null;
     this._bindGen = 0;
+    this._saveGen = 0;
     this._timer = null;
     this._pendingPayload = null;
     this._pendingResolvers = [];
@@ -156,12 +157,22 @@ export class ProjectStoreClient {
     const pid = id || this.projectId;
     if (!pid) return {changed: false, missing: true, meta: null};
     const gen = this._bindGen;
+    const saveGen = this._saveGen;
     const meta = await this.pollMeta(pid);
-    if (!this._isCurrentBinding(pid, gen)) {
+    if (!this._isCurrentBinding(pid, gen) || this._saveGen !== saveGen || this._inFlightSave) {
       return {changed: false, stale: true, meta};
     }
-    const revChanged = typeof meta?.revision === 'number' && meta.revision !== this.revision;
-    const sigChanged = Boolean(meta?.disk_sig && this.diskSig !== null && meta.disk_sig !== this.diskSig);
+    const revChanged = typeof meta?.revision === 'number'
+      && (this.revision === null || meta.revision > this.revision);
+    const sameOrNewerRev = typeof meta?.revision !== 'number'
+      || this.revision === null
+      || meta.revision >= this.revision;
+    const sigChanged = Boolean(
+      sameOrNewerRev
+      && meta?.disk_sig
+      && this.diskSig !== null
+      && meta.disk_sig !== this.diskSig,
+    );
     if (!revChanged && !sigChanged && this.diskSig === null && typeof meta?.disk_sig === 'string' && meta.disk_sig) {
       this.diskSig = meta.disk_sig;
     }
@@ -215,6 +226,7 @@ export class ProjectStoreClient {
 
   async _executeSave(pid, gen, payload, extraWaiters = []) {
     this._inFlightSave = true;
+    this._saveGen += 1;
     const body = {...(payload || {})};
     if (body.expected_revision === undefined && typeof this.revision === 'number' && !body.force) {
       body.expected_revision = this.revision;
@@ -234,6 +246,13 @@ export class ProjectStoreClient {
       if (this._isCurrentBinding(pid, gen)) {
         if (result?.conflict) {
           this._onStatus('Conflict');
+          const queuedWaiters = this._queuedResolvers;
+          this._queuedPayload = null;
+          this._queuedResolvers = [];
+          this._inFlightSave = false;
+          extraWaiters.forEach(w => w.resolve(result));
+          queuedWaiters.forEach(w => w.resolve(result));
+          return result;
         } else {
           if (typeof result?.revision === 'number') this.revision = result.revision;
           if (typeof result?.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;

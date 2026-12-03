@@ -531,6 +531,19 @@ test('TimelineHost.writeTimeline avoids keystroke re-parse and connected() cache
   assert.equal(host.writeTimeline(next2, true), true);
   assert.equal(reads, 0, 'subsequent keystroke does not re-parse Timeline');
 
+  // writeStillState must not poison this.parsed with stale editor.state before editor.load().
+  const fresh = makeHostStub({version: 1, prompt: '', boxes: [{id: 'a', frames: 48, prompt: 'Hi'}], reference_preparation: {version: 1, generate: {cast: true, locations: false, props: false}, assets: [], requests: []}});
+  fresh.host.editor.load = () => { fresh.host.editor.state = JSON.parse(fresh.widget.value); };
+  fresh.host.saved = {changed() {}, flush: async () => {}, hasConflict: false};
+  const updated = structuredClone(fresh.host.readState());
+  updated.reference_preparation.assets.push({key: 'entity:e23', category: 'cast', role: 'identity', candidates: []});
+  await fresh.host.writeStillState(updated);
+  assert.deepEqual(
+    fresh.host.readState().reference_preparation.assets.map(a => a.key),
+    ['entity:e23'],
+    'readState() immediately after writeStillState must see newly added reference asset',
+  );
+
   // connected() caches within a synchronous tick and clears on microtask.
   let sourceWalks = 0;
   host.referenceSources = () => { sourceWalks += 1; return {images: [], audios: [], videos: [], video_audios: []}; };

@@ -564,8 +564,17 @@ export async function syncExternalProjectUpdate(host, {
   if (!pid) return {status: 'skipped'};
   const rebinding = Boolean(cleanTargetId && cleanTargetId !== initialPid);
   const shouldForceLoad = forceLoad || rebinding;
+  if (!shouldForceLoad && (store._pendingPayload || store._queuedPayload)) {
+    return {status: 'skipped'};
+  }
   const gen = store._bindGen;
-  const stillBound = () => !host.removed && !host.project && store.projectId === initialPid && store._bindGen === gen && !store._inFlightSave;
+  const saveGen = store._saveGen ?? 0;
+  const stillBound = () => !host.removed
+    && !host.project
+    && store.projectId === initialPid
+    && store._bindGen === gen
+    && (store._saveGen ?? 0) === saveGen
+    && !store._inFlightSave;
 
   if (!shouldForceLoad) {
     let check;
@@ -596,6 +605,16 @@ export async function syncExternalProjectUpdate(host, {
   if (!stillBound()) return {status: 'stale'};
   const project = loaded?.project ?? null;
   if (!project || typeof project !== 'object') return {status: 'missing'};
+
+  if (
+    !rebinding
+    && typeof project.revision === 'number'
+    && typeof store.revision === 'number'
+    && project.revision <= store.revision
+    && (project.revision < store.revision || !project.disk_sig || !store.diskSig || project.disk_sig === store.diskSig)
+  ) {
+    return {status: 'current', project};
+  }
 
   if (sameExternalProjectState(host, project)) {
     const appliedId = project.id || pid;

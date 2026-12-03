@@ -10,7 +10,7 @@ import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h
 import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
 
 import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=38b5746842b4';
-import {historyShortcut} from './h3c_history.mjs?v=7b463a843b43';
+import {historyShortcut} from './h3c_history.mjs?v=bc0340b46167';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=44ec764c4004';
