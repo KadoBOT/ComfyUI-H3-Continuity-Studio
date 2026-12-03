@@ -1197,7 +1197,8 @@ export class TimelineEditor {
   }
 
   destroy() {
-    this.promptForm?.destroy();
+    if (this.promptForm?.dispose) this.promptForm.dispose();
+    else this.promptForm?.destroy?.();
     clearTimeout(this.typingTimer);
     this.frameImages.destroy();
     this.replacements.destroy();
