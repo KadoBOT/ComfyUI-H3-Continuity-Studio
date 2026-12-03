@@ -19,7 +19,7 @@ import { referenceFile, referenceSource, referencePools, referenceType, effectiv
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=c4f0794983b7';
 import { pictureRefs } from './h3c_pictures.mjs?v=be8de7a53ceb';
 import { voiceRefs } from './h3c_voices.mjs?v=b52d8d96876e';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=64181f98697a';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=2d09128aae60';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=8f1627d88cce';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=9ea1bfd9b6b5';
 import { TakesClient } from './h3c_takes.mjs?v=365bf5cf0113';

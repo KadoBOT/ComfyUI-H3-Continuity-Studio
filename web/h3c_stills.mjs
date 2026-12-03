@@ -5,26 +5,152 @@ export const SELF_RECIPE_CLASS = 'H3C_PH3ImageStill';
 const SELF_RECIPE = {version:2, adapter:'pixels', label:'P-H3-Image', reference_limit:8, reference_label:'<Picture {index}>'};
 const SELF_RECIPES = {[SELF_RECIPE_CLASS]:SELF_RECIPE,
   H3C_MiniMaxH3ImageStill:{...SELF_RECIPE,label:'MiniMax H3 Image'}};
+const isLink = value => Array.isArray(value) && value.length===2 && typeof value[0]==='string' && Number.isInteger(value[1]) && value[1]>=0;
+const isRerouteType = type => type==='Reroute' || type==='Reroute (rgthree)';
+const SWITCH_TYPES = new Set(['LazySwitchKJ','ComfySwitchNode','ComfySoftSwitchNode','easy imageSwitch','BranchNode',
+  'easy anythingIndexSwitch','easy imageIndexSwitch','ImpactSwitch','ImageMaskSwitch','Any Switch (rgthree)']);
+const PRIMITIVE_CONTROL_TYPES = new Set(['PrimitiveBoolean','PrimitiveInt','PrimitiveFloat','PrimitiveString','PrimitiveStringMultiline',
+  'easy boolean','easy int','easy float','easy string']);
+
+function resolveControl(output, value, seen = new Set()) {
+  if (!isLink(value)) return {ok:true, value};
+  const [id, slot] = value;
+  if (seen.has(id)) return {ok:false};
+  const node = output[id];
+  if (!node) return {ok:false};
+  const nextSeen = new Set(seen); nextSeen.add(id);
+  const ct = node.class_type, inputs = node.inputs ?? {};
+  if (PRIMITIVE_CONTROL_TYPES.has(ct) && slot===0) return resolveControl(output, inputs.value, nextSeen);
+  if (ct==='CustomCombo') {
+    if (slot===0) return resolveControl(output, inputs.choice, nextSeen);
+    if (slot===1) {
+      const choice = resolveControl(output, inputs.choice, nextSeen);
+      const options = Object.keys(inputs)
+        .map(key => { const match = /^option(\d+)$/.exec(key); return match ? [Number(match[1]), key] : null; })
+        .filter(Boolean).sort((a,b) => a[0]-b[0]);
+      if (choice.ok && typeof choice.value==='string' && options.length) {
+        const hit = options.find(([,key]) => inputs[key]===choice.value);
+        if (hit) return {ok:true, value:hit[0]-1};
+      }
+      const idx = resolveControl(output, inputs.index, nextSeen);
+      return idx.ok && Number.isInteger(idx.value) && idx.value>=0 ? idx : {ok:false};
+    }
+    return {ok:false};
+  }
+  if (ct==='ComfyNotNode' && slot===0) {
+    const inner = resolveControl(output, inputs.value, nextSeen);
+    return inner.ok ? {ok:true, value:!inner.value} : {ok:false};
+  }
+  if (ct==='InvertBooleanNode' && slot===0) {
+    const inner = resolveControl(output, inputs.boolean, nextSeen);
+    return inner.ok ? {ok:true, value:!inner.value} : {ok:false};
+  }
+  if ((ct==='ComfyAndNode' || ct==='ComfyOrNode') && slot===0) {
+    const entries = Object.entries(inputs).filter(([key]) => key.startsWith('values.'));
+    if (!entries.length) return {ok:false};
+    const resolved = entries.map(([,val]) => resolveControl(output, val, nextSeen));
+    if (resolved.some(item => !item.ok)) return {ok:false};
+    return {ok:true, value:ct==='ComfyAndNode' ? resolved.every(item => Boolean(item.value)) : resolved.some(item => Boolean(item.value))};
+  }
+  if (ct==='easy mathInt' && slot===0) {
+    const a = resolveControl(output, inputs.a, nextSeen), b = resolveControl(output, inputs.b, nextSeen), op = resolveControl(output, inputs.operation, nextSeen);
+    if (!a.ok || !b.ok || !op.ok || !Number.isInteger(a.value) || !Number.isInteger(b.value)) return {ok:false};
+    const ops = {
+      add: () => a.value + b.value,
+      subtract: () => a.value - b.value,
+      multiply: () => a.value * b.value,
+      divide: () => b.value ? Math.floor(a.value / b.value) : null,
+      modulo: () => b.value ? ((a.value % b.value) + b.value) % b.value : null,
+      power: () => a.value ** b.value,
+    };
+    const calc = ops[op.value];
+    if (!calc) return {ok:false};
+    const result = calc();
+    return Number.isInteger(result) ? {ok:true, value:result} : {ok:false};
+  }
+  if (SWITCH_TYPES.has(ct) && slot===0) {
+    const picked = selectSwitchInput(output, node, nextSeen);
+    return picked.ok ? resolveControl(output, picked.link, nextSeen) : {ok:false};
+  }
+  return {ok:false};
+}
+
+function selectSwitchInput(output, node, seen) {
+  const ct = node.class_type, inputs = node.inputs ?? {};
+  if (ct==='LazySwitchKJ' || ct==='ComfySwitchNode') {
+    const sel = resolveControl(output, inputs.switch, seen);
+    if (!sel.ok || typeof sel.value!=='boolean') return {ok:false};
+    return {ok:true, link:inputs[sel.value ? 'on_true' : 'on_false']};
+  }
+  if (ct==='ComfySoftSwitchNode') {
+    if (inputs.on_false==null && inputs.on_true!=null) return {ok:true, link:inputs.on_true};
+    if (inputs.on_true==null && inputs.on_false!=null) return {ok:true, link:inputs.on_false};
+    const sel = resolveControl(output, inputs.switch, seen);
+    if (!sel.ok || typeof sel.value!=='boolean') return {ok:false};
+    return {ok:true, link:inputs[sel.value ? 'on_true' : 'on_false']};
+  }
+  if (ct==='easy imageSwitch') {
+    const sel = resolveControl(output, inputs.boolean, seen);
+    if (!sel.ok || typeof sel.value!=='boolean') return {ok:false};
+    return {ok:true, link:inputs[sel.value ? 'image_a' : 'image_b']};
+  }
+  if (ct==='BranchNode') {
+    const sel = resolveControl(output, inputs.branch, seen);
+    const names = inputs.branch_names;
+    if (!sel.ok || typeof sel.value!=='string' || !Array.isArray(names)) return {ok:false};
+    const idx = names.indexOf(sel.value);
+    if (idx<0) return {ok:false};
+    return {ok:true, link:inputs[`autogrow.branch${idx}`] ?? inputs[`branch${idx}`]};
+  }
+  if (ct==='easy anythingIndexSwitch' || ct==='easy imageIndexSwitch') {
+    const sel = resolveControl(output, inputs.index, seen);
+    if (!sel.ok || !Number.isInteger(sel.value) || sel.value<0) return {ok:false};
+    const prefix = ct==='easy imageIndexSwitch' ? 'image' : 'value';
+    return {ok:true, link:inputs[`${prefix}${sel.value}`]};
+  }
+  if (ct==='ImpactSwitch' || ct==='ImageMaskSwitch') {
+    const sel = resolveControl(output, inputs.select, seen);
+    if (!sel.ok || !Number.isInteger(sel.value) || sel.value<1) return {ok:false};
+    const prefix = ct==='ImageMaskSwitch' ? 'images' : 'input';
+    return {ok:true, link:inputs[`${prefix}${sel.value}`]};
+  }
+  if (ct==='Any Switch (rgthree)') {
+    const keys = Object.keys(inputs)
+      .map(key => { const match = /^any_(\d+)$/.exec(key); return match ? [Number(match[1]), key] : null; })
+      .filter(Boolean).sort((a,b) => a[0]-b[0]);
+    const found = keys.find(([,key]) => isLink(inputs[key]) && !!output[inputs[key][0]]);
+    return {ok:true, link:found ? inputs[found[1]] : null};
+  }
+  return {ok:false};
+}
+
+function resolveSwitchLink(output, link, fail, {forRecipe = false} = {}) {
+  const switches = new Set();
+  while (isLink(link) && SWITCH_TYPES.has(output[link[0]]?.class_type)) {
+    if (link[1]!==0 || switches.has(link[0])) {
+      fail(forRecipe ? 'still_recipe switch connection is invalid or cyclic' : 'the switch connection is invalid or cyclic');
+    }
+    switches.add(link[0]);
+    const node = output[link[0]];
+    const picked = selectSwitchInput(output, node, new Set(switches));
+    if (!picked.ok) {
+      if (forRecipe && node.class_type==='LazySwitchKJ') {
+        fail('recipe switch must use a literal boolean or native PrimitiveBoolean control');
+      }
+      const title = node._meta?.title || node.class_type;
+      fail(`switch "${title}" control must use a literal value, primitive, or Custom Combo`);
+    }
+    link = picked.link;
+  }
+  return link;
+}
+
 // Resolve explicit local locators against this snapshot, never against saved execution IDs.
 export function captureRecipe({workflow, output}, timelineId) {
   const fail = message => {throw new Error(`Still recipe: ${message}`);};
   let link = output?.[String(timelineId)]?.inputs?.still_recipe;
   if (link == null) return captureWorkflow({workflow, output}, timelineId);
-  const switches = new Set();
-  while (output[link?.[0]]?.class_type === 'LazySwitchKJ') {
-    if (!Array.isArray(link) || link.length!==2 || link[1]!==0 || switches.has(link[0])) fail('still_recipe switch connection is invalid or cyclic');
-    switches.add(link[0]);
-    const inputs=output[link[0]].inputs, controls=new Set();
-    let selected=inputs.switch;
-    while (Array.isArray(selected)) {
-      const node=output[selected[0]];
-      if (selected.length!==2 || selected[1]!==0 || node?.class_type!=='PrimitiveBoolean' || controls.has(selected[0])) fail('recipe switch must use a literal boolean or native PrimitiveBoolean control');
-      controls.add(selected[0]);
-      selected=node.inputs?.value;
-    }
-    if (typeof selected!=='boolean') fail('recipe switch must use a literal boolean or native PrimitiveBoolean control');
-    link=inputs[selected?'on_true':'on_false'];
-  }
+  link = resolveSwitchLink(output, link, fail, {forRecipe:true});
   // Ready-made image nodes expose their own recipe at slot 1.
   const selfRecipe = SELF_RECIPES[output[link?.[0]]?.class_type];
   const own = Array.isArray(link) && link.length===2 && typeof link[0]==='string' && link[1]===1 && !!selfRecipe;
@@ -119,55 +245,152 @@ const REFERENCE_LABELS = [[['TextEncodeQwenImage21'],'<image{index}>'],
   [['PH3ImageConditioning','MiniMaxH3ImageConditioning','H3C_PH3ImageStill','H3C_MiniMaxH3ImageStill'],'<Picture {index}>']];
 export const DEFAULT_REFERENCE_LABEL = 'image {index}';
 
-// still_image takes the IMAGE output of a native subgraph, or of one node that has its own prompt and seed inputs.
+// still_image takes the IMAGE output of a native subgraph, or of one node that has its own prompt and seed inputs,
+// optionally routed through switches, combo selectors, reroutes, or post-processing nodes.
 export function captureWorkflow({workflow, output}, timelineId) {
   const fail = message => {throw new Error(`Still workflow: ${message}`);};
-  const image = output?.[String(timelineId)]?.inputs?.still_image;
+  let image = output?.[String(timelineId)]?.inputs?.still_image;
   if (image == null) return null;
-  if (!Array.isArray(image) || image.length!==2 || typeof image[0]!=='string' || !Number.isInteger(image[1]) || image[1]<0 || !output[image[0]]) fail('the image output is missing or muted');
+  if (!isLink(image) || !output[image[0]]) fail('the image output is missing or muted');
+  const switchedAtTimeline = SWITCH_TYPES.has(output[image[0]]?.class_type);
+  image = resolveSwitchLink(output, image, fail);
+  if (!isLink(image) || !output[image[0]]) fail(switchedAtTimeline ? 'the selected switch branch is not connected or muted' : 'the image output is missing or muted');
   const definitions = new Map((workflow.definitions?.subgraphs ?? []).map(g=>[g.id,g]));
-  const graphAt = path => {
-    let graph = workflow;
-    for (const id of path) graph = definitions.get(graph?.nodes?.find(n=>String(n.id)===String(id))?.type);
-    return graph;
-  };
   const wires = graph => (graph?.links ?? []).map(l=>Array.isArray(l)?{id:l[0],origin_id:l[1],origin_slot:l[2],target_id:l[3],target_slot:l[4]}:l);
-  const live = node => node && node.mode!==2 && node.mode!==4;
-  // From the Timeline's socket to the node that draws the image, out through any subgraph the Timeline sits in.
-  let path = String(timelineId).split(':'), socket = 'still_image', generator, timeline;
-  while (path.length) {
-    const graph = graphAt(path.slice(0,-1)), node = graph?.nodes?.find(n=>String(n.id)===path.at(-1));
-    timeline ??= node;
-    const input = typeof socket==='number' ? node?.inputs?.[socket] : node?.inputs?.find(i=>i.name===socket);
-    const wire = wires(graph).find(l=>String(l.id)===String(input?.link));
-    if (!wire) fail('the image connection is missing');
-    if (String(wire.origin_id)===String(graph.inputNode?.id)) {path = path.slice(0,-1); socket = wire.origin_slot; continue;}
-    path = [...path.slice(0,-1), String(wire.origin_id)];
-    generator = graph.nodes.find(n=>String(n.id)===String(wire.origin_id));
-    break;
-  }
-  if (!live(generator)) fail('the image output is missing or muted');
-  const definition = definitions.get(generator.type);
-  // Every inner input one subgraph input reaches, through nested subgraphs.
+  const nonEmpty = value => typeof value==='string' && value.trim() ? value.trim() : null;
+  const locate = path => {
+    let graph = workflow, node;
+    for (let i=0;i<path.length;i++) {
+      node = graph?.nodes?.find(n=>String(n.id)===String(path[i]));
+      if (!node) return null;
+      if (node.mode===2 || node.mode===4) return {node, graph, muted:true};
+      if (i < path.length-1) graph = definitions.get(node.type);
+    }
+    return {node, graph, muted:false};
+  };
+  const timelinePath = String(timelineId).split(':');
+  const timelineLoc = locate(timelinePath);
+  const timeline = timelineLoc && !timelineLoc.muted ? timelineLoc.node : null;
+  const timelineGraphPath = timelinePath.slice(0,-1);
+  // Every inner input one subgraph input reaches, through nested subgraphs, reroutes, wireless Get/Set, and bypassed nodes.
   function targets(graph, prefix, slot) {
-    return wires(graph).filter(l=>String(l.origin_id)===String(graph.inputNode?.id) && l.origin_slot===slot).flatMap(l=>{
-      const node = graph.nodes?.find(n=>String(n.id)===String(l.target_id)), inner = definitions.get(node?.type), id = [...prefix,String(l.target_id)];
-      if (!live(node)) return [];
-      if (inner) return targets(inner, id, l.target_slot);
-      const name = node.inputs?.[l.target_slot]?.name;
-      return name && output[id.join(':')] ? [{node:id.join(':'), input:name}] : [];
-    });
+    const graphWires = wires(graph), seen = new Set(), out = [];
+    const pushTarget = (nodeId, inputName) => {
+      if (!inputName || !output[nodeId]) return;
+      if (!out.some(t => t.node===nodeId && t.input===inputName)) out.push({node:nodeId, input:inputName});
+    };
+    const followFrom = (originId, originSlot) => {
+      const key = `${originId}:${originSlot}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      for (const l of graphWires) {
+        if (String(l.origin_id)!==String(originId) || l.origin_slot!==originSlot) continue;
+        const node = graph.nodes?.find(n=>String(n.id)===String(l.target_id));
+        if (!node || node.mode===2) continue;
+        if (isRerouteType(node.type)) { followFrom(node.id, 0); continue; }
+        if (node.type==='SetNode') {
+          const varName = node.widgets_values?.[0];
+          if (varName != null) {
+            for (const getter of graph.nodes ?? []) {
+              if (getter.type==='GetNode' && getter.mode!==2 && getter.widgets_values?.[0]===varName) followFrom(getter.id, 0);
+            }
+          }
+          continue;
+        }
+        if (node.mode===4) {
+          const inType = node.inputs?.[l.target_slot]?.type;
+          const outIdx = (node.outputs ?? []).findIndex(o => o.type===inType || o.type==='*' || inType==='*');
+          followFrom(node.id, outIdx>=0 ? outIdx : 0);
+          continue;
+        }
+        const inner = definitions.get(node.type), id = [...prefix, String(l.target_id)];
+        if (inner) {
+          for (const t of targets(inner, id, l.target_slot)) pushTarget(t.node, t.input);
+          continue;
+        }
+        const name = node.inputs?.[l.target_slot]?.name;
+        pushTarget(id.join(':'), name);
+      }
+    };
+    followFrom(graph.inputNode?.id, slot);
+    return out;
   }
-  const ports = definition
-    ? (definition.inputs ?? []).map((input,slot)=>({name:input.name, type:input.type, to:targets(definition, path, slot)}))
-    : [...new Map([...Object.keys(output[path.join(':')]?.inputs ?? {}).map(name=>[name,{name}]),
-        ...(generator.inputs ?? []).map(input=>[input.name,input])]).values()]
-        .map(input=>({name:input.name, type:input.type, to:[{node:path.join(':'), input:input.name}]}));
+  const inspectCandidate = (path, generator) => {
+    const definition = definitions.get(generator.type);
+    const nodeId = path.join(':');
+    const instanceInputs = generator.inputs ?? [];
+    const ports = definition
+      ? (definition.inputs ?? []).map((input, slot) => {
+          const inst = instanceInputs.find(item => item.name===input.name) ?? instanceInputs[slot];
+          const display = nonEmpty(inst?.label) ?? nonEmpty(input.label) ?? nonEmpty(inst?.localized_name) ?? nonEmpty(input.localized_name) ?? nonEmpty(input.name) ?? '';
+          return {name:input.name, display, type:input.type ?? inst?.type, to:targets(definition, path, slot)};
+        })
+      : [...new Map([...Object.keys(output[nodeId]?.inputs ?? {}).map(name=>[name,{name}]),
+          ...instanceInputs.map(input=>[input.name,input])]).values()]
+          .map(input => ({
+            name:input.name,
+            display:nonEmpty(input.label) ?? nonEmpty(input.localized_name) ?? nonEmpty(input.name) ?? '',
+            type:input.type,
+            to:[{node:nodeId, input:input.name}],
+          }));
+    const matchControl = (port, key, field) =>
+      port.type!=='IMAGE' && CONTROL_NAMES[key].includes(String(port[field] ?? '').trim().toLowerCase()) && port.to.length;
+    const named = key => ports.find(port => matchControl(port, key, 'display')) ?? ports.find(port => matchControl(port, key, 'name'));
+    return {path, generator, definition, ports, named, promptPort:named('prompt'), seedPort:named('seed')};
+  };
+  const recipeOutput = [image[0], image[1]];
+  let cursor = image, stepped = false, matched = null, bestPartial = null, firstCandidate = null;
+  const visited = new Set();
+  while (isLink(cursor) && output[cursor[0]]) {
+    if (stepped) {
+      cursor = resolveSwitchLink(output, cursor, fail);
+      if (!isLink(cursor) || !output[cursor[0]]) break;
+    }
+    if (visited.has(cursor[0])) break;
+    visited.add(cursor[0]);
+    const segments = cursor[0].split(':');
+    for (let i=1;i<=segments.length;i++) {
+      if (locate(segments.slice(0,i))?.muted) fail('the image output is missing or muted');
+    }
+    let common = 0;
+    while (common < timelineGraphPath.length && common < segments.length-1 && timelineGraphPath[common]===segments[common]) common++;
+    const outerLoc = locate(segments.slice(0, common+1));
+    if (!outerLoc) {
+      if (!stepped) fail('the image output is missing or muted');
+      break;
+    }
+    let partialHere = false;
+    for (let len=common+1;len<=segments.length;len++) {
+      const candidatePath = segments.slice(0, len);
+      const loc = locate(candidatePath);
+      if (!loc) continue;
+      const cand = inspectCandidate(candidatePath, loc.node);
+      if (!firstCandidate) firstCandidate = cand;
+      if (cand.promptPort && cand.seedPort) { matched = cand; break; }
+      if (cand.promptPort || cand.seedPort) {
+        partialHere = true;
+        if (!bestPartial) bestPartial = cand;
+      }
+    }
+    if (matched || partialHere) break;
+    // Step upstream through a single-image post-processor (keeping recipeOutput at the post-processed output).
+    const leaf = locate(segments)?.node;
+    const apiInputs = output[cursor[0]]?.inputs ?? {};
+    const imageInputs = (leaf?.inputs ?? []).filter(input =>
+      (input.type==='IMAGE' || input.type==='*') && isLink(apiInputs[input.name]) && !!output[apiInputs[input.name][0]]);
+    if (imageInputs.length!==1) break;
+    cursor = apiInputs[imageInputs[0].name];
+    stepped = true;
+  }
+  if (!matched) {
+    const report = bestPartial ?? firstCandidate;
+    if (!report) fail('the image output is missing or muted');
+    const how = report.definition ? `Name an input of the "${report.definition.name ?? 'image'}" subgraph` : 'Select the image nodes, choose Convert to Subgraph, and name one of its inputs';
+    if (!report.promptPort) fail(`there is no text input named prompt. ${how} "prompt".`);
+    if (!report.seedPort) fail(`there is no number input named seed, so every candidate would be the same picture. ${how} "seed".`);
+  }
+  const {path, generator, definition, ports, named} = matched;
   const locator = to => to.length>1 ? {...to[0], more:to.slice(1)} : to[0];
-  const named = key => ports.find(port=>port.type!=='IMAGE' && CONTROL_NAMES[key].includes(String(port.name).trim().toLowerCase()) && port.to.length);
-  const how = definition ? `Name an input of the "${definition.name ?? 'image'}" subgraph` : 'Select the image nodes, choose Convert to Subgraph, and name one of its inputs';
-  if (!named('prompt')) fail(`there is no text input named prompt. ${how} "prompt".`);
-  if (!named('seed')) fail(`there is no number input named seed, so every candidate would be the same picture. ${how} "seed".`);
   const references = ports.filter(port=>port.type==='IMAGE' && port.to.length).map(port=>locator(port.to));
   const scope = path.join(':'), classes = new Set(Object.entries(output).filter(([id])=>id===scope || id.startsWith(scope+':')).map(([,node])=>node.class_type));
   const chosen = timeline?.properties?.h3c_still_reference_label;
@@ -175,7 +398,7 @@ export function captureWorkflow({workflow, output}, timelineId) {
   const reference_label = chosen ?? REFERENCE_LABELS.find(([names])=>names.some(name=>classes.has(name)))?.[1] ?? DEFAULT_REFERENCE_LABEL;
   const optional = key => named(key) ? {[key]:locator(named(key).to)} : {};
   return {version:2, adapter:'pixels', auto:true, reference_limit:references.length, reference_label,
-    label:definition?.name ?? generator.title ?? generator.type, output:[image[0],image[1]],
+    label:definition?.name ?? generator.title ?? generator.type, output:recipeOutput,
     bindings:{prompt:locator(named('prompt').to), seed:locator(named('seed').to), ...optional('negative'),
       size:{width:named('width')?.to ?? [], height:named('height')?.to ?? []}, references}};
 }
