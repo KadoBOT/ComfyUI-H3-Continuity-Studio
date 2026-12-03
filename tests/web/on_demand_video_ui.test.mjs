@@ -225,3 +225,94 @@ test('playRegion triggers draft build when unbuilt and seeks when ready, and lea
   assert.equal(case2.studio.screen.firstElementChild.currentTime, 2.0);
 });
 
+test('Play join button is visible inside Studio (.h3cx-studio) when clips around join are rendered', () => {
+  const boxes = [
+    {id: 'a', frames: 48, prompt: 'First'},
+    {id: 'b', frames: 48, prompt: 'Second'},
+  ];
+  const editor = editorWithStatus(boxes, {
+    ok: true,
+    full_video: null,
+    boxes: [{status: 'done'}, {status: 'done'}],
+    video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: false, building: false},
+  });
+  editor.host = {context: () => 5};
+  editor.connectedSets = () => ({images: new Set(), audios: new Set(), videos: new Set(), video_audios: new Set()});
+  editor.box = () => boxes[1];
+  editor.video = () => boxes[1];
+  editor.pickedLabel = () => '';
+  editor.pickedInfo = () => ({problems: [], warnings: [], tags: [], guides: [], mode: 'T2VA', fresh: false});
+  editor.statusOf = () => ({status: 'done'});
+  editor.generateLabel = () => 'Generate clip';
+  editor.titleEl = document.createElement('span');
+  editor.clipActions = document.createElement('div');
+  editor.clipActions.closest = (sel) => sel.split(',').some(s => s.trim() === '.h3cx-studio') ? {} : null;
+  editor.playJoinButton = document.createElement('button');
+  editor.playJoinButton.hidden = true;
+  editor.promptProblemEl = document.createElement('p');
+  editor.dialogueField = document.createElement('div');
+  editor.dialogueSelect = document.createElement('select');
+  editor.boxRenderButton = document.createElement('button');
+  editor.boxRenderButton.append(document.createElement('span'));
+  editor.layerShotsNote = document.createElement('p');
+  editor.layerTakesNote = document.createElement('p');
+  editor.clipShotsEl = document.createElement('div');
+  editor.clipTakesEl = document.createElement('div');
+  editor.seedInput = {validity: {valid: true}};
+  Object.defineProperty(editor, 'readOnly', {value: [], configurable: true});
+  editor.queueBatch = false;
+  editor.videoStatusOf = () => null;
+  editor.modeEl = document.createElement('p');
+  editor.convertRow = document.createElement('div');
+  editor.effectivePromptEl = document.createElement('details');
+  editor.checks = {render: () => {}};
+  editor.bridges = {render: () => {}};
+  editor.renderBridgeSwitch = () => {};
+  editor.takes = {render: () => {}};
+  editor.syncTakesEmpty = () => {};
+  editor.stale = false;
+
+  editor.renderPanelInfo();
+  assert.equal(editor.playJoinButton.hidden, false, 'Play join must be visible inside .h3cx-studio');
+});
+
+test('pendingFullPlay forces autoplay across paused so_far placeholder and clears on Studio close', () => {
+  const {studio, editor} = makeStudio({
+    ok: true,
+    preview_video: {file: {filename: 'seq_sofar_1.mp4'}, boxes: 1, total: 3},
+    preview_video_building: true,
+    video_export: {mode: 'so_far', can_build: true, boxes: 2, total: 3, ready: false, quality: 'draft', master_ready: false, needs_master: false, building: true, building_quality: 'draft', error: ''},
+  }, {fullHref: '/view/seq_sofar_1.mp4'});
+  editor.previewVideo = {boxes: 1, total: 3};
+  studio.openFullView();
+  assert.equal(studio.pendingFullPlay, true);
+  // Placeholder video is loaded paused while clip 2 builds.
+  const placeholder = studio.screen.firstElementChild;
+  assert.equal(placeholder.src, '/view/seq_sofar_1.mp4');
+  assert.equal(placeholder.paused, true);
+
+  // Updated so_far arrives: must autoplay instead of staying paused from placeholder.
+  editor.status = {
+    ok: true,
+    preview_video: {file: {filename: 'seq_sofar_2.mp4'}, boxes: 2, total: 3},
+    preview_video_building: false,
+    video_export: {mode: 'so_far', can_build: true, boxes: 2, total: 3, ready: true, quality: 'draft', master_ready: false, needs_master: false, building: false, building_quality: null, error: ''},
+  };
+  editor.previewVideo = {boxes: 2, total: 3};
+  editor.fullLink.setAttribute('href', '/view/seq_sofar_2.mp4');
+  studio.refreshPlayer(idleWatch());
+  assert.equal(studio.screen.firstElementChild.src, '/view/seq_sofar_2.mp4');
+  assert.equal(studio.screen.firstElementChild.autoplay, true, 'updated so_far must honor pendingFullPlay');
+
+  // Closing Studio must clear pendingFullPlay and pendingRegion so they never leak to another Timeline.
+  studio.pendingFullPlay = true;
+  studio.pendingRegion = {start: 1, end: 3};
+  studio.historyDialog = {close: () => {}};
+  studio.giveBack = () => {};
+  studio.snapshot = () => ({});
+  studio.host.history = {endGroup: () => {}};
+  studio.close();
+  assert.equal(studio.pendingFullPlay, false);
+  assert.equal(studio.pendingRegion, null);
+});
+

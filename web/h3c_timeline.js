@@ -12,9 +12,9 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=a7aa05896a5e';
+import { studio } from './h3c_studio.mjs?v=6e9339f0eb6d';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=30db9fb62a31';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=b12102a71679';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=9b6a8462032c';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d7d80ca027c4';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=c4f0794983b7';
 import { pictureRefs } from './h3c_pictures.mjs?v=be8de7a53ceb';
@@ -1405,7 +1405,15 @@ export class TimelineHost {
       }
       return status;
     } catch (error) {
-      return {ok: false, error: `Video build failed: ${error?.message ?? error}`};
+      const message = `Video build failed: ${error?.message ?? error}`;
+      if (!this.removed && request === this.request && unchanged()) {
+        const current = this.editor.status;
+        if (current?.ok) {
+          const nextExport = current.video_export ? {...current.video_export, building: false, error: message} : undefined;
+          this.editor.setStatus({...current, export_error: message, ...(nextExport ? {video_export: nextExport} : {})});
+        }
+      }
+      return {ok: false, error: message};
     }
   }
 

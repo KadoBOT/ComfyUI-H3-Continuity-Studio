@@ -906,7 +906,8 @@ export class Studio {
       this.focusPage = null;
       this.mobilePage = 'viewer';
       this.inspectorTarget = {kind:'clip', box:host.editor.box()?.id ?? null};
-      this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = null;
+      this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.pendingRegion = null;
+      this.pendingFullPlay = false;
       this.moving = false;
       this.pinMenu.hidden = true;
       this.pinNote.textContent = '';
@@ -1051,6 +1052,8 @@ export class Studio {
     this.scrollBefore = null;
     // The editor's panel goes back to its node, so the Studio won't hear when a take that is moving lands.
     this.moving = false;
+    this.pendingFullPlay = false;
+    this.pendingRegion = null;
     const before = this.before;
     this.before = null;
     if (before?.isConnected && before !== document.body) before.focus();
@@ -1340,6 +1343,7 @@ export class Studio {
     this.trackWidth = this.track.clientWidth;
     this.applyLaneView();
     this.host.editor.renderTrack();
+    this.host.editor.renderPanelInfo?.();
   }
 
   giveBack() {
@@ -1355,6 +1359,7 @@ export class Studio {
     if (editor) editor.touchPan = false;
     editor?.renderTrack();
     editor?.renderHint();
+    editor?.renderPanelInfo?.();
   }
 
   trackResized() {
@@ -1744,12 +1749,16 @@ export class Studio {
         const autoPlay = this.pendingFullPlay;
         this.pendingRegion = null;
         this.pendingFullPlay = false;
-        if (autoPlay && !region && !this.resumeAt) this.resumeAt = {time: 0, playing: true};
+        if (autoPlay && !region) this.resumeAt = {time: this.resumeAt?.time ?? 0, playing: true};
         this.showVideo(src, {view, box: box?.id ?? ''});
         if (region) this.playRegion(region);
       } else if (src) {
         this.showVideo(src, {view, box: view === 'bridge' ? this.bridgeBox : box?.id ?? ''});
       } else {
+        if (!building && exportError) {
+          this.pendingFullPlay = false;
+          this.pendingRegion = null;
+        }
         this.showMessage(view === 'full' ? (this.exportMessage.textContent
           || (canClickFull ? 'Timeline changed — click Full video to build a fast preview.'
             : 'No video yet: render the first clip to watch the video so far.')) : 'Not rendered yet');

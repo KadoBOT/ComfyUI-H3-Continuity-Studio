@@ -135,6 +135,25 @@ class TimelineApiIsolationTest(unittest.TestCase):
         self.assertEqual(calls[0][1]["quality"], "master")
         self.assertEqual(result["full_video"]["filename"], "seq_full.mp4")
 
+    def test_external_timeline_rejects_draft_when_master_build_fails(self):
+        ext = _load_external_timeline()
+
+        class FailingMasterWithDraftHttp:
+            def request(self, path, payload=None):
+                return {
+                    "ok": True,
+                    "full_video": {"filename": "seq_draft.mp4", "subfolder": "h3_sequences/seq", "type": "output"},
+                    "full_video_building": False,
+                    "export_error": "master encode failed",
+                    "video_export": {
+                        "mode": "full", "ready": True, "quality": "draft",
+                        "master_ready": False, "needs_master": True, "building": False,
+                    },
+                }
+
+        with self.assertRaises(ext.ClientError):
+            ext.ensure_master_video(FailingMasterWithDraftHttp(), {"name": "seq", "timeline": "{}", "settings": {}}, interval=0.01)
+
 
 if __name__ == "__main__":
     unittest.main()

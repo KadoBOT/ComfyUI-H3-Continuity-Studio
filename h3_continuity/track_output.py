@@ -352,15 +352,34 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
             try:
                 record, error = build(folder, name, parsed, snapshot, crf, mode, quality=quality)
                 if record:
-                    from .nodes import SEQUENCE_LOCK
-                    with SEQUENCE_LOCK:
+                    from .nodes import sequence_lock
+                    discard_file = None
+                    with sequence_lock(folder):
                         latest = store.load_manifest(folder)
                         if fingerprint(folder, parsed, latest, mode, crf, quality=quality) == key:
-                            latest[record_key] = record
-                            if record_key == 'track_full':
-                                latest.pop('track_draft', None)
-                            store.write_manifest(folder, latest)
-                            discard_superseded(folder, latest)
+                            master_current = False
+                            if record_key == 'track_draft':
+                                m_rec = latest.get('track_full')
+                                m_key = fingerprint(folder, parsed, latest, mode, crf, quality='master')
+                                master_current = bool(
+                                    m_rec and m_rec.get('sources') == m_key
+                                    and os.path.isfile(os.path.join(folder, m_rec.get('file', '')))
+                                )
+                            if master_current:
+                                discard_file = os.path.join(folder, record['file'])
+                            else:
+                                latest[record_key] = record
+                                if record_key == 'track_full':
+                                    latest.pop('track_draft', None)
+                                store.write_manifest(folder, latest)
+                                discard_superseded(folder, latest)
+                        else:
+                            discard_file = os.path.join(folder, record['file'])
+                    if discard_file:
+                        try:
+                            os.remove(discard_file)
+                        except OSError:
+                            pass
             except Exception as failure:
                 error = f'Track output could not be built: {failure}'
             with _LOCK: _JOBS[job_key] = dict(key=key, error=error)

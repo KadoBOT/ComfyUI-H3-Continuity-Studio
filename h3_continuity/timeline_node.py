@@ -866,76 +866,89 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     name = os.path.basename(folder)
     bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
                                     known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0))
-    with continuity.sequence_lock(folder):
-        _check_cancelled(cancelled)
-        manifest = store.load_manifest(folder)
-        if store.align(manifest, [box.id for box in parsed.boxes]) and os.path.isdir(folder):
-            store.write_manifest(folder, manifest)
-        entries = {entry["index"]: entry for entry in manifest["segments"]}
-        stale_cache = {}
-        is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
-        count = len(parsed.boxes)
-        placed = store.placed(manifest, count)
-        done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
-        kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
-        next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept), None)
-        keys = bridges.splice(parsed, bridge_known)
-        spliced = bridges.spliced(folder, manifest, keys) if keys else []
-        current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
-        _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known, current_takes=current_takes)
-        view, restack, waiting = manifest, None, []
-        if parsed.layers:
-            restack = stacks.restacker(parsed, count, partial=True)
-            view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True, make=True)
-        complete = bool(count) and len(placed) == count and next_index is None
-        track_mode = parsed.tracks is not None
-        try:
+    try:
+        with continuity.sequence_lock(folder):
+            _check_cancelled(cancelled)
+            manifest = store.load_manifest(folder)
+            if store.align(manifest, [box.id for box in parsed.boxes]) and os.path.isdir(folder):
+                store.write_manifest(folder, manifest)
+            entries = {entry["index"]: entry for entry in manifest["segments"]}
+            stale_cache = {}
+            is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
+            count = len(parsed.boxes)
+            placed = store.placed(manifest, count)
+            done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
+            kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
+            next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept), None)
+            keys = bridges.splice(parsed, bridge_known)
+            spliced = bridges.spliced(folder, manifest, keys) if keys else []
+            current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
+            _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known, current_takes=current_takes)
+            view, restack, waiting = manifest, None, []
+            if parsed.layers:
+                restack = stacks.restacker(parsed, count, partial=True)
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True, make=True)
+            complete = bool(count) and len(placed) == count and next_index is None
+            track_mode = parsed.tracks is not None
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
-        except ValueError as error:
-            return {"ok": False, "error": str(error)}
-        if unchecked:
-            return {"ok": False, "error": unchecked}
-        if quality == "master":
-            if not complete:
-                return {"ok": False, "error": "Render every clip before exporting the master full video."}
-            if waiting:
-                return {"ok": False, "error": " ".join(waiting)}
+            if unchecked:
+                return {"ok": False, "error": unchecked}
+            if quality == "master":
+                if not complete:
+                    return {"ok": False, "error": "Render every clip before exporting the master full video."}
+                if waiting:
+                    return {"ok": False, "error": " ".join(waiting)}
 
-        if track_mode:
-            mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
-            build_q = quality if mode == 'full' else 'draft'
-            if mode == 'full' and build_q == 'draft':
-                m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=False, quality='master')
-                if m_rec is None:
-                    track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=True, quality='draft')
+            sync_error = ""
+            if track_mode:
+                mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
+                build_q = quality if mode == 'full' else 'draft'
+                if mode == 'full' and build_q == 'draft':
+                    m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=False, quality='master')
+                    if m_rec is None:
+                        rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=True, quality='draft')
+                        if rec is None and not bld and note:
+                            sync_error = note
+                else:
+                    rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=True, quality=build_q)
+                    if rec is None and not bld and note:
+                        sync_error = note
+            elif complete and not waiting:
+                joined = {**view, "segments": store.placed(view, count)}
+                sources = audio_tracks.soundtrack_sources(soundtrack)
+                saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                                        key="full_video", blend_seams=True)
+                if saved_master is None:
+                    kind = "full" if quality == "master" else "draft"
+                    saved_target = (None if kind == "full" else
+                                    store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                                             key="draft_video", blend_seams=False))
+                    if saved_target is None:
+                        note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
+                                                             managed_owner=managed_owner, replaced=replaced, background=True,
+                                                             kind=kind, restack=restack)
+                        if not continuity.full_video_state(folder, kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
+                            sync_error = note
+            elif parsed.video_slices and manifest.get("source"):
+                rec, bld, note = partial_video.start_build(folder, name, parsed, manifest, done, soundtrack, FULL_VIDEO_CRF,
+                                                           blend_seams=False, preset="veryfast")
+                if rec is None and not bld and note:
+                    sync_error = note
             else:
-                track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=True, quality=build_q)
-        elif complete and not waiting:
-            joined = {**view, "segments": store.placed(view, count)}
-            sources = audio_tracks.soundtrack_sources(soundtrack)
-            saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                    key="full_video", blend_seams=True)
-            if saved_master is None:
-                kind = "full" if quality == "master" else "draft"
-                saved_target = (None if kind == "full" else
-                                store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                         key="draft_video", blend_seams=False))
-                if saved_target is None:
-                    continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
-                                                  managed_owner=managed_owner, replaced=replaced, background=True,
-                                                  kind=kind, restack=restack)
-        elif parsed.video_slices and manifest.get("source"):
-            partial_video.start_build(folder, name, parsed, manifest, done, soundtrack, FULL_VIDEO_CRF,
-                                      blend_seams=False, preset="veryfast")
-        else:
-            video_so_far(name, folder, parsed, view, done | kept, spliced, replaced, soundtrack,
-                         managed_owner, restack, make=True)
+                sf_rec, sf_bld, sf_note = video_so_far(name, folder, parsed, view, done | kept, spliced, replaced, soundtrack,
+                                                       managed_owner, restack, make=True)
+                if sf_rec is None and not sf_bld and sf_note:
+                    sync_error = sf_note
 
-        status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
-                         managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
-                         cancelled=cancelled, _lock_held=True, materialize_video=False,
-                         include_cached_videos=True)
-    return _finish_status_timed_text(status, parsed, context)
+            if sync_error:
+                return {"ok": False, "error": sync_error}
+            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
+                             managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
+                             cancelled=cancelled, _lock_held=True, materialize_video=False,
+                             include_cached_videos=True)
+        return _finish_status_timed_text(status, parsed, context)
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
 
 
 def describe(plan, count, saved, preserve_following=False):

@@ -189,6 +189,26 @@ class OnDemandVideoCoreTest(unittest.TestCase):
         self.assertIn("not recorded", stale_note)
         self.assertNotIn("draft_video", store.load_manifest(self.folder))
 
+    def test_promoted_zero_seam_draft_does_not_overwrite_full_video_before_lock_check(self):
+        manifest = _write_continuing_pair(self.folder, with_overlap=False, context=0)
+        plan, err = nodes._plan_full_video(self.folder, "seq", manifest, 16, (), (), (), blend_seams=False, preset="veryfast")
+        self.assertEqual(err, "")
+        plan["kind"] = "draft"
+
+        # Simulate an existing seq_full.mp4 and a mid-build manifest edit before _finish_full_video commits.
+        sentinel_path = os.path.join(self.folder, "seq_full.mp4")
+        with open(sentinel_path, "wb") as f:
+            f.write(b"EXISTING_FULL_VIDEO_BYTES")
+        mutated = store.load_manifest(self.folder)
+        mutated["segments"][1]["description"] = "edited mid build"
+        store.write_manifest(self.folder, mutated)
+
+        stale_note = nodes._finish_full_video(plan)
+        self.assertIn("not recorded", stale_note)
+        self.assertTrue(os.path.isfile(sentinel_path), "stale promoted draft must not delete existing seq_full.mp4")
+        with open(sentinel_path, "rb") as f:
+            self.assertEqual(f.read(), b"EXISTING_FULL_VIDEO_BYTES", "stale promoted draft must not overwrite seq_full.mp4")
+
     def test_windows_permission_error_writes_dated_draft_and_prunes_later(self):
         manifest = _write_continuing_pair(self.folder, with_overlap=True, context=5)
         real_replace = os.replace

@@ -2901,7 +2901,7 @@ export class TimelineEditor {
     this.clipActions.setAttribute('aria-label',`Clip ${this.selected+1} actions`);
     const layer = this.pickedLayer(), label = this.pickedLabel();
     const info = this.pickedInfo(connectedSets, context, renderIndex);
-    const joinRegion = this.clipActions.closest?.('.h3cs') ? this.joinPreviewRegion() : null;
+    const joinRegion = (this.clipActions.closest?.('.h3cx-studio') || this.clipActions.closest?.('.h3cs')) ? this.joinPreviewRegion() : null;
     this.playJoinButton.hidden = !joinRegion;
     if (joinRegion) {
       this.playJoinButton.title = `Play ${(joinRegion.end - joinRegion.start).toFixed(1)} s across the join into clip ${this.selected + 1}`;

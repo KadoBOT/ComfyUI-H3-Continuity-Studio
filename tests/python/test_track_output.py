@@ -268,3 +268,41 @@ class TrackOutputTest(unittest.TestCase):
    self.assertEqual(presets, ['medium'])
    spy_blend.assert_called()
    self.assertIn('track_full', store.load_manifest(folder))
+
+ def test_track_draft_uses_sequence_lock_and_does_not_overwrite_current_master(self):
+  from unittest import mock
+  from h3_continuity import store, nodes
+  p = rules.parse(json.dumps(dict(
+   version=1,
+   requires=[tracks.FEATURE],
+   tracks=[dict(id='v1', type='video', name='Video 1')],
+   boxes=[
+    dict(id='A', track='v1', start=0, frames=22, exact=True, cut=True, prompt='Opening.'),
+    dict(id='B', track='v1', start=22, frames=17, exact=True, cut=False, prompt='Continuing.'),
+   ],
+  )))
+  with tempfile.TemporaryDirectory() as folder:
+   media.write_segment_video(os.path.join(folder, 'A.mp4'), torch.full((22, 32, 48, 3), 0.3), 24, 16)
+   media.write_segment_video(os.path.join(folder, 'B.mp4'), torch.full((17, 32, 48, 3), 0.5), 24, 16)
+   entries = [
+    dict(index=1, stem='A', frames=22, context_frames=0, timeline=dict(box='A'), video=dict(file='A.mp4', fps=24, frames=22)),
+    dict(index=2, stem='B', frames=22, context_frames=5, timeline=dict(box='B'), video=dict(file='B.mp4', fps=24, frames=17)),
+   ]
+   store.write_manifest(folder, dict(segments=entries))
+   # Build master first so track_full is current.
+   track_output.ensure(folder, 'test', p, store.load_manifest(folder), 16, 'full', make=True, quality='master')
+   nodes.wait_full_video(folder, 30)
+   self.assertIn('track_full', store.load_manifest(folder))
+   # Now trigger draft build and verify it uses sequence_lock(folder) AND refuses to record track_draft over current master.
+   locks_used = []
+   real_seq_lock = nodes.sequence_lock
+   def spy_lock(target):
+    locks_used.append(target)
+    return real_seq_lock(target)
+   with mock.patch.object(nodes, 'sequence_lock', side_effect=spy_lock):
+    track_output.ensure(folder, 'test', p, store.load_manifest(folder), 16, 'full', make=True, quality='draft')
+    nodes.wait_full_video(folder, 30)
+   self.assertIn(folder, locks_used, 'track_output worker must acquire per-sequence sequence_lock(folder)')
+   saved = store.load_manifest(folder)
+   self.assertIn('track_full', saved)
+   self.assertNotIn('track_draft', saved, 'finishing draft must not add track_draft when track_full is already current')

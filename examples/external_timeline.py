@@ -258,10 +258,12 @@ def ensure_master_video(http, status_body, interval=0.5, deadline=None):
     require(result.get("ok") is True, "master full-video build rejected: " + json.dumps(result))
     while True:
         ve = result.get("video_export") or {}
-        if result.get("full_video") and (ve.get("master_ready", True) or ve.get("quality") == "master") and not result.get("full_video_building"):
+        is_master = ve.get("master_ready", True) or ve.get("quality") == "master"
+        if result.get("full_video") and is_master and not result.get("full_video_building") and not ve.get("building"):
             return result
         if not result.get("full_video_building") and not ve.get("building"):
-            require(bool(result.get("full_video")), "master full video did not finish: " + json.dumps(result))
+            require(bool(result.get("full_video")) and is_master,
+                    "master full video did not finish: " + json.dumps(result))
             return result
         if deadline is not None and time.monotonic() > deadline:
             raise ClientError("timed out waiting for master full video build")

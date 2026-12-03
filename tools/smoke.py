@@ -96,15 +96,17 @@ def build_master(server, project, scene, timeout=120):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         ve = res.get("video_export") or {}
-        if res.get("full_video") and not res.get("full_video_building") and not ve.get("building"):
+        is_master = ve.get("master_ready", True) or ve.get("quality") == "master"
+        if res.get("full_video") and is_master and not res.get("full_video_building") and not ve.get("building"):
             return res["full_video"]
         if not res.get("full_video_building") and not ve.get("building"):
-            return res.get("full_video")
+            return res.get("full_video") if is_master else None
         time.sleep(0.5)
         res = post("/h3c/timeline/status", body)
         if not res.get("ok"):
             return None
-    return res.get("full_video")
+    ve = res.get("video_export") or {}
+    return res.get("full_video") if (ve.get("master_ready", True) or ve.get("quality") == "master") else None
 
 
 def run(spec, graph, scenario, out, output_root, server, cap, arms=None,

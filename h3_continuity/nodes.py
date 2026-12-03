@@ -1146,20 +1146,11 @@ def _finish_full_video(plan):
         return note
     promoted = (kind == "draft" and report.get("copy") is True and not plan.get("has_active_seams")
                 and plan.get("master_fingerprint") is not None)
-    if promoted:
-        key, suffix = VIDEO_KINDS["full"]
-        written, replace_note = media._replace(written, os.path.join(folder, f"{name}{suffix}"))
-        if replace_note:
-            note = (note + " " + replace_note).strip()
-        expected_fp = plan["master_fingerprint"]
-        verify_blend = True
-    else:
-        expected_fp = plan["fingerprint"]
-        verify_blend = plan.get("blend_seams", kind == "full")
-    record = {"file": os.path.basename(written), "sources": expected_fp}
-    if key == "preview_video":
-        record["boxes"] = len(plan["segments"])
+    expected_fp = plan["master_fingerprint"] if promoted else plan["fingerprint"]
+    verify_blend = True if promoted else plan.get("blend_seams", kind == "full")
+    target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
     discarded_written = False
+    record = None
     with sequence_lock(folder):
         latest = store.load_manifest(folder)
         restack = plan.get("restack")
@@ -1169,7 +1160,7 @@ def _finish_full_video(plan):
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                 blend_seams=verify_blend) != expected_fp):
             discarded_written = True
-        elif key == "draft_video" and store.current_full_video(
+        elif kind == "draft" and store.current_full_video(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                 key="full_video", blend_seams=True) is not None:
             discarded_written = True
@@ -1180,6 +1171,14 @@ def _finish_full_video(plan):
                 pass
             return f"Full video: {os.path.join(folder, existing)}."
         else:
+            if promoted:
+                written, replace_note = media._replace(written, os.path.join(folder, f"{name}{target_suffix}"))
+                if replace_note:
+                    note = (note + " " + replace_note).strip()
+            key, suffix = target_key, target_suffix
+            record = {"file": os.path.basename(written), "sources": expected_fp}
+            if key == "preview_video":
+                record["boxes"] = len(plan["segments"])
             latest[key] = record
             if key == "full_video":
                 latest.pop("draft_video", None)

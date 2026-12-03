@@ -211,6 +211,21 @@ class OnDemandStatusAndRouteTest(unittest.TestCase):
         bad_data = json.loads(bad.text)
         self.assertFalse(bad_data["ok"])
 
+    def test_request_video_build_surfaces_sync_plan_error_and_handles_in_lock_exceptions(self):
+        manifest = _write_continuing_pair(self.folder, with_overlap=True, context=5)
+        # Remove clip 2's mp4 on disk so _plan_full_video rejects synchronously.
+        os.remove(os.path.join(self.folder, manifest["segments"][1]["video"]["file"]))
+        body = self._body([box("a", 22), box("b", 17)])
+        res = timeline_node.request_video_build({**body, "quality": "draft"})
+        self.assertFalse(res["ok"], f"sync plan failure must not silently return ok=True with empty error: {res}")
+        self.assertTrue(res.get("error"))
+
+        # An unexpected ValueError inside sequence_lock must return {ok: False, error} cleanly instead of crashing.
+        with mock.patch("h3_continuity.audio_tracks.soundtrack_sources", side_effect=ValueError("bad soundtrack")):
+            res2 = timeline_node.request_video_build({**body, "quality": "draft"})
+        self.assertFalse(res2["ok"])
+        self.assertIn("bad soundtrack", res2["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
