@@ -657,7 +657,7 @@ test('all 44 canonical fields are eligible and Existing text fallbacks stay excl
     for (const entry of h.panel.assist.fields.values()) seen.add(entry.meta.fieldKey);
   };
 
-  h.advancedSwitch().click();
+  if (h.advancedSwitch().getAttribute('aria-checked') !== 'true') h.advancedSwitch().click();
   for (const tabName of [
     'Subjects & references',
     'Summary',
@@ -712,7 +712,9 @@ test('multiple Action, Effect, and dialogue rows keep distinct assist sessions a
     assistImpl: () => Promise.resolve({ok: true, text: 'Quietly locks the brass latch.', backend: 'http'}),
   });
 
-  // Action 2 session stays scoped to Action 2 across re-render
+  // Action 2 session stays scoped to Action 2 across re-render (Action cues auto-enable Advanced)
+  assert.equal(h.advancedSwitch().getAttribute('aria-checked'), 'true');
+  h.openTab('Action');
   h.trigger('Shot 1 Action 2').click();
   buttonNamed(h.region(), 'Enhance').click();
   await new Promise((r) => setTimeout(r, 0));
@@ -723,6 +725,7 @@ test('multiple Action, Effect, and dialogue rows keep distinct assist sessions a
   buttonNamed(h.region(), 'Discard').click();
 
   // Dialogue 2 words session sends dialogue_meta and stays scoped to Dialogue 2 across re-render
+  h.openTab('Shots');
   h.trigger('Shot 1 dialogue 2 words').click();
   buttonNamed(h.region(), 'Enhance').click();
   await new Promise((r) => setTimeout(r, 0));
@@ -734,7 +737,6 @@ test('multiple Action, Effect, and dialogue rows keep distinct assist sessions a
   buttonNamed(h.region(), 'Discard').click();
 
   // Effect 2 motion stays distinct from Effect 1 motion across re-render
-  h.advancedSwitch().click();
   h.openTab('Effects');
   buttonNamed(h.panel.root, 'Add Shot 1 effect').click();
   h.trigger('Shot 1 Effect 2 motion').click();

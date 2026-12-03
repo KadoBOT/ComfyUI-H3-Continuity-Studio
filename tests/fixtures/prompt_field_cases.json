@@ -872,7 +872,7 @@
   {
    "key": "composition",
    "prefix": "Composition",
-   "advanced": false,
+   "advanced": true,
    "repeatable": false
   },
   {
@@ -890,7 +890,7 @@
   {
    "key": "action",
    "prefix": "Action",
-   "advanced": false,
+   "advanced": true,
    "repeatable": true
   },
   {
@@ -920,7 +920,7 @@
   {
    "key": "camera_movement",
    "prefix": "Camera movement",
-   "advanced": false,
+   "advanced": true,
    "repeatable": false
   },
   {
@@ -932,13 +932,13 @@
   {
    "key": "camera_speed",
    "prefix": "Camera speed",
-   "advanced": false,
+   "advanced": true,
    "repeatable": false
   },
   {
    "key": "camera_amplitude",
    "prefix": "Camera amplitude",
-   "advanced": false,
+   "advanced": true,
    "repeatable": false
   },
   {

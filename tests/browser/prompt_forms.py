@@ -140,31 +140,43 @@ def run(page, width, height):
     start = page.get_by_label('Shot 2 start (seconds)', exact=True)
     start.fill('3.125')
     start.dispatch_event('change')
+    assert page.get_by_label('Shot 2 add detail', exact=True).count() == 0
+    page.get_by_label('Shot 2 Style', exact=True).fill('Live-action')
+    assert page.evaluate("doc().boxes[0].prompt.includes('Style: Live-action')")
+    tab('Soundscape').click()
+    page.get_by_label('Shot 2 Scene sound', exact=True).fill('Quiet clink of porcelain')
+    assert page.evaluate("doc().boxes[0].prompt.includes('Scene sound: Quiet clink of porcelain')")
     advanced(True)
-    page.get_by_label('Shot 2 add detail', exact=True).select_option('camera_movement')
+    tab('Camera').click()
+    assert page.get_by_label('Shot 1 Composition', exact=True).is_visible() and page.get_by_label('Shot 1 Shot size', exact=True).is_visible() and page.get_by_label('Shot 2 Depth of field', exact=True).is_visible()
     camera = page.get_by_label('Shot 2 Camera movement', exact=True)
     camera.press_sequentially('A slow spiral around her left shoulder', delay=1)
     assert page.evaluate("doc().boxes[0].prompt.includes('Camera movement: A slow spiral around her left shoulder')")
-    tab('Camera').click()
-    assert page.get_by_label('Shot 1 Shot size', exact=True).is_visible() and page.get_by_label('Shot 2 Depth of field', exact=True).is_visible()
     page.locator('.h3pf').screenshot(path=str(OUT / f'prompt-forms-camera-{width}.png'))
+    tab('Action').click()
+    page.get_by_label('Shot 2 Action', exact=True).press_sequentially('She opens her palm', delay=1)
+    assert page.evaluate("doc().boxes[0].prompt.includes('Action: She opens her palm')")
     tab('Lighting').click()
     page.get_by_label('Shot 2 Lighting', exact=True).press_sequentially('Warm side light', delay=1)
     assert page.get_by_label('Shot 2 Lighting', exact=True).input_value() == 'Warm side light'
     page.locator('.h3pf').screenshot(path=str(OUT / f'prompt-forms-lighting-{width}.png'))
     advanced_prompt = page.evaluate('doc().boxes[0].prompt')
-    assert advanced_prompt.endswith('Camera movement: A slow spiral around her left shoulder\nLighting: Warm side light\n\noverall_soundscape: Rain on the window.'), advanced_prompt
+    assert advanced_prompt.endswith('Style: Live-action\nAction: She opens her palm\nCamera movement: A slow spiral around her left shoulder\nLighting: Warm side light\nScene sound: Quiet clink of porcelain\n\noverall_soundscape: Rain on the window.'), advanced_prompt
     page.evaluate('reload()')
     assert switch.get_attribute('aria-checked') == 'true'
     page.once('dialog', lambda dialog: dialog.accept())
     advanced(False)
-    assert page.evaluate('doc().boxes[0].prompt') == advanced_prompt.replace('\nLighting: Warm side light', '')
+    assert page.evaluate('doc().boxes[0].prompt') == advanced_prompt.replace('\nAction: She opens her palm\nCamera movement: A slow spiral around her left shoulder\nLighting: Warm side light', '')
     assert page.get_by_label('Shot 2 Lighting', exact=True).count() == 0
-    assert page.get_by_label('Shot 2 Camera movement', exact=True).is_visible()
+    assert page.get_by_label('Shot 2 Camera movement', exact=True).count() == 0
+    tab('Shots').click()
+    assert page.get_by_label('Shot 2 Style', exact=True).is_visible()
     advanced(True)
     assert page.evaluate('doc().boxes[0].prompt') == advanced_prompt
     tab('Lighting').click()
     assert page.get_by_label('Shot 2 Lighting', exact=True).input_value() == 'Warm side light'
+    tab('Camera').click()
+    assert page.get_by_label('Shot 2 Camera movement', exact=True).input_value() == 'A slow spiral around her left shoulder'
     tab('Shots').click()
     page.get_by_role('button', name='Use typed dialogue', exact=True).click()
     shot_two = page.locator('section[aria-label="Shot 2"]')

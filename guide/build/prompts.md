@@ -8,20 +8,7 @@ Each clip has its own beat and prompt in the Right Inspector's **Write** tab.
 
 At the top of **Write**, you see the clip's **Beat (Story)** (a free-text 1-line story beat with an **AI ▾** menu for **Expand beat**, **Rewrite clip**, and **Update downstream**) and the **Clip prompt** textarea. Both accept native MiniMax-H3 wording directly — the Story drawer is completely optional.
 
-Below the prompt, a **2-tier passive disclosure** exposes every structured MiniMax-H3 cue without cluttering the default view. Empty fields never invent prompt text, and unfamiliar wording stays lossless in **Existing text**:
-
-1. **Tier 1 (`▸ Structured cues & dialogue`, collapsed by default):**
-   - **Shots & dialogue:** One `[Shot N]` section per timed stage with description, core shot cues (**Style**, **Composition**, **Camera movement**, **Lighting**, **Action**, **Scene sound**), and typed `<d>[Lang] …</d>` dialogue rows (**speaker IDs**, **speaker**, **language**, **words**, **delivery**, and voiceover/singing/carry flags).
-   - **Subjects & references:** `<Subject N>` and `@imageN` / `@videoN` / `@audioN` definitions plus **Add from Cast**.
-   - **Sound & music:** **Soundscape** (`overall_soundscape`) and **Background music** (`non_diegetic_music`).
-   - **Effective H3 prompt** (when available) and **Existing text** (lossless fallback for any custom sections).
-2. **Tier 2 (`▸ Advanced MiniMax-H3 cues`, nested inside Tier 1):**
-   All remaining MiniMax-H3 `SHOT_FIELDS` (37 total across Tier 1 + Tier 2) organized into **5 compact collapsible groups** — including separate lossless `Shot size:` and `Camera position:` lines:
-   - **Action & Timing:** Initial state, Trigger, Contact, Reaction, Physical response.
-   - **Camera Optics:** Shot size, Camera position, Camera direction, Camera speed, Camera amplitude, Camera subject, Focus, Depth of field.
-   - **Effects & Lighting:** Numbered Effect trigger / Effect / Effect motion / Effect response (**Add Shot N effect** adds another numbered slot), Light direction, Colour contrast, Reflections, Atmosphere, Materials.
-   - **Acting & Performance:** Gaze, Expression, Breathing, Posture, Hands.
-   - **Continuity & Analysis:** Continuity, Recovery, End state, plus **Summary** (`SUMMARY_TASKS`) and **Reference retention**.
+On **Shots**, each shot has its description, optional **Style**, and dialogue controls; **Soundscape** holds clip-wide soundscape together with per-shot **Scene sound**. Turn on the **Advanced** switch for more detailed prompts: it adds the tabs **Action**, **Camera**, **Effects**, **Lighting**, **Acting** and **Continuity** after **Shots**. Each tab lists every shot with all of that category's fields—for example **Camera** has composition, shot size, camera position, movement, direction, speed, amplitude, subject, focus and depth of field, and **Action** has initial state, trigger, repeatable actions (**Add Shot N action**), contact, reaction and physical response. Fill in only the fields you need; an empty field adds nothing to the prompt. **Add Shot N effect** adds another numbered effect to a shot. Suggestions accept your own wording. These fields produce readable cue lines inside each shot, not another prompt format. The switch is on whenever the clip has advanced details. Turning it off asks first, then removes them from the prompt; turning it on again brings them back into their shots. On a read-only Timeline the switch only shows or hides those fields and counts the hidden ones, for example **3 hidden**, so you can still read every field there.
 
 In **Reference retention**, **Relationship** offers the H3 markers: for pictures, subjects and videos, Fully preserved, Partially preserved, Attribute transfer or Weak reference; for audio, Fully copy, Partially copy, Reference or Weak reference. **Custom…** writes your own marker as typed, and an imported prompt keeps its custom marker.
 
