@@ -1,18 +1,36 @@
 import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 
 const terminal = new Set(['complete','failed','cancelled']);
+const FOREIGN_SUBMIT_GRACE_MS = 30000;
 
 export class ImageJobClient {
-  constructor({request,capture,receipts,save,context,identify,resultPath='/h3c/stills/result'}) {
-    Object.assign(this,{request,capture,receipts,context,identify,resultPath});
+  constructor({request,capture,receipts,save,context,identify,owner,now=()=>Date.now(),
+    isHidden=()=>typeof document!=='undefined'&&Boolean(document.hidden),
+    foreignSubmitGraceMs=FOREIGN_SUBMIT_GRACE_MS,resultPath='/h3c/stills/result'}) {
+    Object.assign(this,{request,capture,receipts,context,identify,owner,now,isHidden,foreignSubmitGraceMs,resultPath});
     if(save)this.save=save;
     this.active=new Set();
+  }
+  isForeign(receipt) {
+    const ownerId=String(this.owner?.()??'');
+    return Boolean(receipt?.owner_client_id&&ownerId&&receipt.owner_client_id!==ownerId);
+  }
+  shouldRecover(receipt) {
+    if(terminal.has(receipt.state)||this.active.has(receipt.prompt_id))return false;
+    if(this.isForeign(receipt)) {
+      if(this.isHidden())return false;
+      if(receipt.state==='submitting'&&(this.now()-Number(receipt.submitted_at??0))<this.foreignSubmitGraceMs)return false;
+    }
+    return true;
   }
   async generate(request) {
     const context=this.context?.();
     const prepared=await this.capture(structuredClone(request));
     if(context!==this.context?.())throw Error("The generation changed during still preparation.");
-    const receipt={request_id:prepared.request.request_id,prompt_id:prepared.prompt_id,...this.identify(prepared),state:'submitting',provenance:structuredClone(prepared.provenance)};
+    const ownerId=String(this.owner?.()??'');
+    const receipt={request_id:prepared.request.request_id,prompt_id:prepared.prompt_id,...this.identify(prepared),
+      state:'submitting',...(ownerId?{owner_client_id:ownerId,submitted_at:this.now()}:{}),
+      provenance:structuredClone(prepared.provenance)};
     this.active.add(receipt.prompt_id);
     try {await this.save(receipt,context);} catch(error) {this.active.delete(receipt.prompt_id);throw error;}
     const metadata={request_id:receipt.request_id,prompt_id:receipt.prompt_id,provenance:receipt.provenance,collector:'h3c_still_output'};
@@ -34,11 +52,11 @@ export class ImageJobClient {
   async readResults() {
     const context=this.context?.();
     const raw=this.receipts()??[];
-    if(!raw.some(receipt=>!terminal.has(receipt.state)&&!this.active.has(receipt.prompt_id))) return 0;
+    if(!raw.some(receipt=>this.shouldRecover(receipt))) return 0;
     const receipts=structuredClone(raw);
     let changed=0;
     for(const receipt of receipts) {
-      if(terminal.has(receipt.state) || this.active.has(receipt.prompt_id)) continue;
+      if(!this.shouldRecover(receipt)) continue;
       const before=stringifyJSON(receipt);
       try {
         const result=await this.request(this.resultPath,receipt);

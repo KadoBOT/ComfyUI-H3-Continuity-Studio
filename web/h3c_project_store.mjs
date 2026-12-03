@@ -224,6 +224,27 @@ export class ProjectStoreClient {
     return this._executeSave(pid, gen, payload, debouncedWaiters);
   }
 
+  _matchesProject(body, project) {
+    if (!body || !project || typeof project !== 'object') return false;
+    if (body.sequence !== undefined && String(body.sequence ?? '') !== String(project.sequence ?? '')) return false;
+    if (body.title !== undefined && String(body.title ?? '').trim() !== String(project.title ?? '').trim()) return false;
+    if (body.timeline !== undefined) {
+      let localTl = body.timeline;
+      if (typeof localTl === 'string') {
+        try { localTl = parseJSON(localTl || '{}'); } catch { return false; }
+      }
+      if (!localTl || typeof localTl !== 'object' || !project.timeline || typeof project.timeline !== 'object') return false;
+      if (canonicalJson(localTl) !== canonicalJson(project.timeline)) return false;
+    }
+    if (
+      body.story_settings !== undefined
+      && canonicalJson(body.story_settings ?? {}) !== canonicalJson(project.story_settings ?? {})
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   async _executeSave(pid, gen, payload, extraWaiters = []) {
     this._inFlightSave = true;
     this._saveGen += 1;
@@ -244,6 +265,25 @@ export class ProjectStoreClient {
         allowConflict: true,
       });
       if (this._isCurrentBinding(pid, gen)) {
+        if (result?.conflict && result.project && this._matchesProject(body, result.project)) {
+          if (typeof result.project.revision === 'number') this.revision = result.project.revision;
+          else if (typeof result.revision === 'number') this.revision = result.revision;
+          if (typeof result.project.disk_sig === 'string' && result.project.disk_sig) this.diskSig = result.project.disk_sig;
+          else if (typeof result.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
+          this.lastLoaded = result.project;
+          this._onStatus('Saved');
+          const absorbed = {
+            ...result,
+            revision: this.revision,
+            updated: result.project.updated ?? result.updated,
+            ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
+            conflict: false,
+            deduped: true,
+          };
+          extraWaiters.forEach(w => w.resolve(absorbed));
+          this._drainQueuedSave(pid, gen);
+          return absorbed;
+        }
         if (result?.conflict) {
           this._onStatus('Conflict');
           const queuedWaiters = this._queuedResolvers;

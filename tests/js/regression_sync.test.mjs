@@ -437,3 +437,50 @@ test('syncExternalProjectUpdate never raises a false conflict against own revisi
   store.cancelPendingSaves();
   await pendingSave;
 });
+
+test('ReferenceClient.save absorbs recovered completion already synced externally during referenceCatalog', async () => {
+  const {ReferenceClient} = await import('../../web/h3c_reference_preparation.mjs');
+  let state = {
+    version: 1,
+    boxes: [],
+    reference_preparation: {
+      version: 1,
+      generate: {cast: true, locations: false, props: false},
+      assets: [{key: 'entity:e24', category: 'cast', role: 'character', name: 'Raincoat', candidates: []}],
+      requests: [{request_id: 'req-24', prompt_id: 'prompt-24', asset_key: 'entity:e24', input_fingerprint: 'a'.repeat(64), state: 'queued'}],
+    },
+  };
+  let writes = 0;
+  const host = {
+    referenceState: () => state,
+    referenceContext: () => 'ctx-1',
+    referenceOwner: () => 'client-phone',
+    referenceCatalog: async () => {
+      // Simulate another browser syncing the exact same completion while catalog is in flight.
+      state = structuredClone(state);
+      state.reference_preparation.requests[0].state = 'complete';
+      state.reference_preparation.assets[0].candidates.push({id: 'prompt-24:0'});
+      return [{key: 'entity:e24', category: 'cast', role: 'character', name: 'Raincoat', status: 'needs_review'}];
+    },
+    writeReferenceState: async (next) => { writes += 1; state = next; },
+    prepareReference: async () => ({}),
+    request: async () => ({ok: true}),
+    referenceChanged: () => {},
+  };
+  const client = new ReferenceClient(host);
+  const out = await client.save(
+    {
+      request_id: 'req-24',
+      prompt_id: 'prompt-24',
+      asset_key: 'entity:e24',
+      input_fingerprint: 'a'.repeat(64),
+      state: 'complete',
+      provenance: {frame: 0},
+      images: [{prompt_id: 'prompt-24', batch_index: 0, file: {filename: 'e24.png'}, sha256: 'b'.repeat(64)}],
+    },
+    'ctx-1',
+    {recovered: true},
+  );
+  assert.equal(out.state, 'complete');
+  assert.equal(writes, 0, 'must not rewrite or throw when external sync already applied completion');
+});

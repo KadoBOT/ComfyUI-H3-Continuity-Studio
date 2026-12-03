@@ -1,4 +1,4 @@
-import {ImageJobClient} from './h3c_image_jobs.mjs?v=5396f1ba2aca';
+import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
 import {cloneJSON} from './h3c_project.mjs?v=e208a8947e2d';
 // h3_continuity/ph3_image_nodes.py describes the same recipe; keep the two in step.
 export const SELF_RECIPE_CLASS = 'H3C_PH3ImageStill';
@@ -441,8 +441,8 @@ export function stillTimelineBody(snapshot, timelineId, request) {
 const sameTarget = (a,b) => a?.kind===b?.kind && a?.shot===b?.shot;
 
 export class StillClient extends ImageJobClient {
-  constructor({request,read,write,capture,context}) {
-    super({request,capture,context,receipts:()=>read().still_requests??[],
+  constructor({request,read,write,capture,context,owner}) {
+    super({request,capture,context,owner,receipts:()=>read().still_requests??[],
       identify:prepared=>({box:prepared.request.box,target:structuredClone(prepared.request.target)})});
     Object.assign(this,{read,write});
   }

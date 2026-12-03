@@ -1,7 +1,7 @@
 import {icon,iconButton} from './h3c_icons.mjs?v=007b8ed1efe6';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {ImageJobClient} from './h3c_image_jobs.mjs?v=5396f1ba2aca';
+import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
 export const REFERENCE_CATEGORIES = ['cast','locations','props'];
 
 export function preparationOf(state) {
@@ -30,6 +30,7 @@ export class ReferenceClient {
     this.host=host;this.batch=null;
     this.jobs=new ImageJobClient({request:(path,body)=>host.request(path,body),
       capture:request=>host.prepareReference(request),context:()=>host.referenceContext(),
+      owner:host.referenceOwner?()=>host.referenceOwner():undefined,
       receipts:()=>preparationOf(host.referenceState()).requests,
       save:(receipt,context,options)=>this.save(receipt,context,options),resultPath:'/h3c/reference-assets/result',
       identify:prepared=>({asset_key:prepared.request.asset_key,input_fingerprint:prepared.request.input_fingerprint})});
@@ -43,7 +44,14 @@ export class ReferenceClient {
       const before=this.host.referenceState();
       row=(await this.host.referenceCatalog()).find(row=>row.key===receipt.asset_key);
       check();
-      if(stringifyJSON(before)!==stringifyJSON(this.host.referenceState()))throw Error('References changed while recovering this image.');
+      if(stringifyJSON(before)!==stringifyJSON(this.host.referenceState())) {
+        if(options.recovered&&receipt.state==='complete') {
+          const synced=preparationOf(this.host.referenceState()).requests
+            .find(r=>r.request_id===receipt.request_id&&r.prompt_id===receipt.prompt_id);
+          if(synced&&['complete','failed','cancelled'].includes(synced.state))return synced;
+        }
+        throw Error('References changed while recovering this image.');
+      }
     }
     if(receipt.state==='submitting') {
       if(!row||row.status==='orphan'||row.input_fingerprint!==receipt.input_fingerprint)throw Error('The reference design changed before submission.');

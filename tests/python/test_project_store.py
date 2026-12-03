@@ -1792,6 +1792,61 @@ class ProjectStoreTest(unittest.TestCase):
         self.assertEqual(res["media_kept_reason"], "referenced_by_other_project")
         self.assertTrue(os.path.isdir(f_shared))
 
+    def test_save_current_dedupes_identical_payload_on_stale_expected_revision(self):
+        tl = document([box("a", 22, prompt="Raincoat beat", seed=42)])
+        tl["reference_preparation"] = {
+            "version": 1,
+            "generate": {"cast": True, "locations": False, "props": False},
+            "assets": [{"key": "entity:e24", "category": "cast", "role": "character", "candidates": []}],
+            "requests": [{"request_id": "r24", "prompt_id": "p24", "state": "complete"}],
+        }
+        r1 = project_store.save_current(
+            "proj-dedupe",
+            title="Two Seconds Behind",
+            sequence="seq_dedupe",
+            timeline=tl,
+            story_settings={"premise": "Two seconds lag"},
+        )
+        self.assertEqual(r1["revision"], 1)
+
+        # Second browser concurrently writes the exact same state (different key order) with stale expected_revision=0.
+        reordered_tl = {
+            "reference_preparation": {
+                "requests": [{"state": "complete", "prompt_id": "p24", "request_id": "r24"}],
+                "assets": [{"candidates": [], "role": "character", "category": "cast", "key": "entity:e24"}],
+                "generate": {"props": False, "locations": False, "cast": True},
+                "version": 1,
+            },
+            "boxes": tl["boxes"],
+            "prompt": tl["prompt"],
+            "version": tl["version"],
+        }
+        deduped = project_store.save_current(
+            "proj-dedupe",
+            title="Two Seconds Behind",
+            sequence="seq_dedupe",
+            timeline=reordered_tl,
+            story_settings={"premise": "Two seconds lag"},
+            expected_revision=0,
+        )
+        self.assertNotIn("conflict", deduped)
+        self.assertTrue(deduped.get("deduped"))
+        self.assertEqual(deduped["revision"], 1)
+        self.assertEqual(deduped["disk_sig"], r1["disk_sig"])
+
+        # Differing payload with stale expected_revision still returns a real conflict.
+        diff_tl = copy.deepcopy(tl)
+        diff_tl["boxes"][0]["prompt"] = "Edited elsewhere"
+        conflict = project_store.save_current(
+            "proj-dedupe",
+            title="Two Seconds Behind",
+            sequence="seq_dedupe",
+            timeline=diff_tl,
+            expected_revision=0,
+        )
+        self.assertTrue(conflict.get("conflict"))
+        self.assertEqual(conflict["revision"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

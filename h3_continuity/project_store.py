@@ -105,6 +105,10 @@ def _encode_json(value) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
+def _canonical_json(value) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True)
+
+
 def _compute_disk_sig(
     project_id: str,
     title: str,
@@ -625,6 +629,23 @@ def save_current(
             existing_sig = existing["disk_sig"] if existing is not None else ""
 
             if expected_revision is not None and current_rev != expected_revision:
+                if (
+                    existing is not None
+                    and seq == existing["sequence"]
+                    and (provided_title is None or provided_title == existing["title"])
+                    and (provided_tl is None or _canonical_json(provided_tl) == _canonical_json(existing["timeline"]))
+                    and (
+                        story_settings is None
+                        or _canonical_json(story_settings) == _canonical_json(existing.get("story_settings") or {})
+                    )
+                ):
+                    return {
+                        "id": pid,
+                        "revision": current_rev,
+                        "updated": existing["updated"],
+                        "disk_sig": existing_sig,
+                        "deduped": True,
+                    }
                 return {
                     "id": pid,
                     "revision": current_rev,

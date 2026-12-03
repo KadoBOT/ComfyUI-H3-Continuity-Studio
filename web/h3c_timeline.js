@@ -1,30 +1,30 @@
-import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=26f016d1c5e4';
+import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=175330592235';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=b5db1d8c3052';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=c42b885b6b92';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
 import { StoryClient } from './h3c_story_client.mjs?v=ba7aa014c548';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=443ea0bee7b4';
+import { studio } from './h3c_studio.mjs?v=9ded8a60e558';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=9d555bb4d0bf';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=2a6b8536cb71';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=8e5508249d60';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=afa1d9404313';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=172c3d2a3c6c';
 import { pictureRefs } from './h3c_pictures.mjs?v=2fbe0569400f';
 import { voiceRefs } from './h3c_voices.mjs?v=1b6a191ce83b';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=b73a479d9ba3';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=a7346287a5db';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=9b7fc1242b29';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=35d93fd8c97d';
 import { TakesClient } from './h3c_takes.mjs?v=17526e9b2af6';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=bc0340b46167';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=d45dfa2580ff';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
@@ -93,6 +93,8 @@ const STILL_QUIET_MS = 600;
 const VIDEO_ANSWER_MS = 2000;
 // A still or reference request the server could not report on is asked about again this often; one it is running, every 3 s.
 const UNKNOWN_RECHECK_MS = 30000;
+const FOREIGN_RECHECK_MS = 15000;
+const FOREIGN_RECOVER_DELAY_MS = 2500;
 const QUEUE_AHEAD_SETTING = 'H3C.Timeline.QueueAhead';
 const RUN_ENDS = new Set(['execution_success', 'execution_error', 'execution_interrupted']);
 const mounted = new Set();
@@ -363,8 +365,10 @@ export class TimelineHost {
     });
     this.editor = editor;
     this.stillClient=new StillClient({context:()=>stringifyJSON([this.node.graph?.id,findWidget(this.node,'name')?.value,this.project?.project?.sequence,!!this.removed]),capture:request=>this.prepareStill(request),read:()=>this.readState(),
-      write:(state,options)=>this.writeStillState(state,options),request:(url,body)=>this.stillRequest(url,body)});
+      write:(state,options)=>this.writeStillState(state,options),request:(url,body)=>this.stillRequest(url,body),
+      owner:()=>this.projectStore?.clientId??''});
     this.referenceHost={referenceState:()=>this.readState(),referenceContext:()=>this.referenceContext(),
+      referenceOwner:()=>this.projectStore?.clientId??'',
       writeReferenceState:(state,options)=>this.writeStillState(state,options),referenceCatalog:()=>this.referenceCatalog(),
       prepareReference:request=>this.prepareReference(request),request:async(url,body)=>this.stillRequest(url,url==='/h3c/reference-assets/approve'?{...await this.referenceSnapshot(body.timeline),...body}:body),
       referenceChanged:()=>this.editor.cast.preparation?.refresh(),undoStep:recordStep,
@@ -897,7 +901,17 @@ export class TimelineHost {
         this.projectStore.bind(pidNow, typeof revNow === 'number' ? revNow : undefined);
       }
       const res = await this.projectStore.saveNow(this.projectPayload());
-      if (res?.conflict && res.project) {
+      if (res?.conflict && res.project && sameExternalProjectState(this, res.project)) {
+        const appliedId = res.project.id || pidNow;
+        this.projectStore.bind(appliedId, res.project.revision, res.project.disk_sig);
+        this.projectStore.lastLoaded = res.project;
+        if (typeof res.project.revision === 'number') {
+          this.node.properties ??= {};
+          this.node.properties.h3c_project_revision = res.project.revision;
+        }
+        if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+        setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
+      } else if (res?.conflict && res.project) {
         showConflict(res.project, 'external');
         if (throwOnConflict) throw new Error('Resolve the saved draft conflict before switching stories.');
       } else if (typeof res?.revision === 'number') {
@@ -936,6 +950,8 @@ export class TimelineHost {
         if (!isMidSave() && !this.projectLoading && hasPersistedProject()) {
           syncExternalUpdate({forceLoad: false}).catch(() => {});
         }
+        if (!this.stillTimer) this.recoverStills();
+        if (!this.referenceTimer) this.recoverReferences();
         schedulePoll();
       }
     };
@@ -1028,7 +1044,17 @@ export class TimelineHost {
           this.projectStore.bind(pidNow, typeof revNow === 'number' ? revNow : undefined);
         }
         this.projectStore.scheduleSave(payload).then((res) => {
-          if (res?.conflict && res.project) {
+          if (res?.conflict && res.project && sameExternalProjectState(this, res.project)) {
+            const appliedId = res.project.id || pidNow;
+            this.projectStore.bind(appliedId, res.project.revision, res.project.disk_sig);
+            this.projectStore.lastLoaded = res.project;
+            if (typeof res.project.revision === 'number') {
+              this.node.properties ??= {};
+              this.node.properties.h3c_project_revision = res.project.revision;
+            }
+            if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+            setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
+          } else if (res?.conflict && res.project) {
             showConflict(res.project, 'external');
           } else if (typeof res?.revision === 'number') {
             this.node.properties ??= {};
@@ -2005,15 +2031,32 @@ export class TimelineHost {
     if(this.removed||!promptId)return;
     const state=this.readState();
     const pending=receipt=>receipt.prompt_id===promptId&&!receipt.historical&&!['complete','failed','cancelled'].includes(receipt.state);
-    if(preparationOf(state).requests.some(pending))this.recoverReferences();
-    if((state.still_requests??[]).some(pending))this.recoverStills();
+    const myId=this.projectStore?.clientId??'';
+    const scheduleKind=(receipts,run)=>{
+      const hits=receipts.filter(pending);
+      if(!hits.length)return;
+      const allForeign=Boolean(myId)&&hits.every(r=>r.owner_client_id&&r.owner_client_id!==myId);
+      if(allForeign) {
+        if(document.hidden)return;
+        setTimeout(()=>{if(!this.removed&&!document.hidden)run();},FOREIGN_RECOVER_DELAY_MS);
+        return;
+      }
+      run();
+    };
+    scheduleKind(preparationOf(state).requests,()=>this.recoverReferences());
+    scheduleKind(state.still_requests??[],()=>this.recoverStills());
   }
   async recoverReferences() {
     clearTimeout(this.referenceTimer);this.referenceTimer=null;
     try{await this.referenceClient.recover();}catch(error){const panel=this.editor.cast.preparation;if(panel){panel.message=error.message;panel.render();}}
     const waiting=preparationOf(this.readState()).requests.filter(r=>!r.historical&&!['complete','failed','cancelled'].includes(r.state));
-    if(!this.removed&&waiting.length)
-      this.referenceTimer=setTimeout(()=>this.recoverReferences(),waiting.some(r=>r.state!=='unknown')?3000:UNKNOWN_RECHECK_MS);
+    if(!this.removed&&waiting.length) {
+      const myId=this.projectStore?.clientId??'';
+      const allForeign=Boolean(myId)&&waiting.every(r=>r.owner_client_id&&r.owner_client_id!==myId);
+      if(allForeign&&document.hidden)return;
+      const delay=allForeign?FOREIGN_RECHECK_MS:(waiting.some(r=>r.state!=='unknown')?3000:UNKNOWN_RECHECK_MS);
+      this.referenceTimer=setTimeout(()=>this.recoverReferences(),delay);
+    }
   }
   async reuseReferenceScene(key,source) {
     const before=this.widget.value,context=this.referenceContext(),rows=await this.referenceCatalog();
@@ -2094,8 +2137,13 @@ export class TimelineHost {
     clearTimeout(this.stillTimer);this.stillTimer=null;
     try {await this.stillClient.recover();} catch(error) {this.editor.frameImages.note(error.message);}
     const waiting=this.readState().still_requests?.filter(item=>!['complete','failed','cancelled'].includes(item.state));
-    if(!this.removed && waiting?.length)
-      this.stillTimer=setTimeout(()=>this.recoverStills(),waiting.some(item=>item.state!=='unknown')?3000:UNKNOWN_RECHECK_MS);
+    if(!this.removed && waiting?.length) {
+      const myId=this.projectStore?.clientId??'';
+      const allForeign=Boolean(myId)&&waiting.every(r=>r.owner_client_id&&r.owner_client_id!==myId);
+      if(allForeign&&document.hidden)return;
+      const delay=allForeign?FOREIGN_RECHECK_MS:(waiting.some(item=>item.state!=='unknown')?3000:UNKNOWN_RECHECK_MS);
+      this.stillTimer=setTimeout(()=>this.recoverStills(),delay);
+    }
   }
 
   async stillSources(request,{signal}={}) {

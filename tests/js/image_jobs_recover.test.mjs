@@ -73,3 +73,89 @@ test('recovery handles BigInt seeds and nanosecond file stamps in receipt proven
   assert.equal(saves[0].receipt.images[0].source.pixel_stamp[0], bigMtimeNs);
   assert.equal(await jobs.recover(), 0);
 });
+
+test('foreign submitting receipts are skipped during grace window and hidden tabs never recover foreign jobs', async () => {
+  let clock = 100000;
+  let hidden = false;
+  const store = [];
+  const saves = [];
+  const asked = [];
+
+  const phone = new ImageJobClient({
+    owner: () => 'client-phone',
+    now: () => clock,
+    isHidden: () => true,
+    receipts: () => store,
+    context: () => 'g1',
+    identify: () => ({asset_key: 'entity:e24'}),
+    capture: async () => ({
+      prompt_id: 'p-e24',
+      prompt: {},
+      outputs: [],
+      provenance: {frame: 0},
+      request: {request_id: 'r-e24', workflow: {ui: {}}},
+    }),
+    request: async (path, body) => {
+      if (path === '/prompt') return {prompt_id: body.prompt_id};
+      asked.push(['phone', body.prompt_id]);
+      return {ok: true, state: 'complete', images: [{file: {filename: 'e24.png'}, batch_index: 0}]};
+    },
+    save: async (rec) => {
+      saves.push(['phone', rec.state]);
+      const idx = store.findIndex(item => item.prompt_id === rec.prompt_id);
+      if (idx < 0) store.push(structuredClone(rec));
+      else store[idx] = {...store[idx], ...structuredClone(rec)};
+    },
+  });
+
+  const desktop = new ImageJobClient({
+    owner: () => 'client-desktop',
+    now: () => clock,
+    isHidden: () => hidden,
+    receipts: () => store,
+    context: () => 'g1',
+    identify: () => ({}),
+    capture: async () => {},
+    request: async (_path, rec) => {
+      asked.push(['desktop', rec.prompt_id]);
+      return {ok: true, state: 'queued'};
+    },
+    save: async (rec) => {
+      saves.push(['desktop', rec.state]);
+      const idx = store.findIndex(item => item.prompt_id === rec.prompt_id);
+      store[idx] = {...store[idx], ...structuredClone(rec)};
+    },
+  });
+
+  // Simulate phone submitting e24: first save writes submitting receipt with owner_client_id + submitted_at.
+  store.push(receipt('submitting', {prompt_id: 'p-e24', request_id: 'r-e24', owner_client_id: 'client-phone', submitted_at: clock}));
+
+  // 1. Desktop (visible) skips foreign submitting receipt within 30s grace period.
+  assert.equal(await desktop.recover(), 0);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(saves, []);
+
+  // 2. Desktop (hidden) skips even after 30s grace period.
+  clock += 35000;
+  hidden = true;
+  assert.equal(await desktop.recover(), 0);
+  assert.deepEqual(asked, []);
+
+  // 3. Desktop (visible) recovers orphaned foreign submitting receipt after 30s grace period.
+  hidden = false;
+  assert.equal(await desktop.recover(), 1);
+  assert.deepEqual(asked, [['desktop', 'p-e24']]);
+  assert.equal(store[0].state, 'queued');
+
+  // 4. Owner client (phone) still recovers its own receipt even when phone tab is hidden.
+  assert.equal(await phone.recover(), 1);
+  assert.equal(store[0].state, 'complete');
+
+  // 5. ImageJobClient.generate stamps owner_client_id and submitted_at.
+  store.length = 0;
+  clock = 200000;
+  await phone.generate({});
+  assert.equal(store[0].owner_client_id, 'client-phone');
+  assert.equal(store[0].submitted_at, 200000);
+  assert.equal(store[0].state, 'queued');
+});
