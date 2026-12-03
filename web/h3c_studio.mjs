@@ -2016,6 +2016,7 @@ export class Studio {
     const applyAiResponse = (res) => {
       if (host !== this.host || !res?.settings) return;
       const s = res.settings;
+      host.setAiHttpReady?.(Boolean(s.base_url?.trim() && s.model?.trim()));
       backendSelect.value = this._userToggledBackend ?? (s.preferred_backend || 'auto');
       if (document.activeElement !== urlInput) urlInput.value = s.base_url || '';
       if (document.activeElement !== modelInput) modelInput.value = s.model || '';
@@ -2073,6 +2074,7 @@ export class Studio {
           }).catch(() => saved);
           applyAiResponse(fresh);
         } else {
+          host.setAiHttpReady?.(Boolean((saved?.settings?.base_url ?? urlInput.value).trim() && (saved?.settings?.model ?? modelInput.value).trim()));
           syncKeyStatus();
         }
         backendNote.textContent = 'AI settings saved.';
