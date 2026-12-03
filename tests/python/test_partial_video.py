@@ -164,14 +164,18 @@ class PartialVideoTest(unittest.TestCase):
 
     def test_status_returns_the_partial_video(self):
         self.keep()
+        unbuilt = timeline_node._status("seq", self.folder, self.parsed, self.manifest, lambda index, entry: True)
+        self.assertNotIn("partial_video", unbuilt, "only a materializing status builds it")
+        self.assertTrue(unbuilt["video_export"]["can_build"])
+        self.assertFalse(unbuilt["video_export"]["ready"])
         status = timeline_node._status("seq", self.folder, self.parsed, self.manifest,
                                        lambda index, entry: True, materialize=True)
         self.assertEqual(status["partial_video"]["rendered"], 2)
         self.assertEqual(status["partial_video"]["boxes"], 3)
         self.assertEqual(status["partial_video"]["file"]["filename"], "seq_partial.mp4")
         self.assertNotIn("export_error", status)
-        unbuilt = timeline_node._status("seq", self.folder, self.parsed, self.manifest, lambda index, entry: True)
-        self.assertNotIn("partial_video", unbuilt, "only a materializing status builds it")
+        cached = timeline_node._status("seq", self.folder, self.parsed, self.manifest, lambda index, entry: True)
+        self.assertEqual(cached["partial_video"]["file"]["filename"], "seq_partial.mp4")
 
     def test_partial_video_stamps_and_passes_adjacent_overlap_seams(self):
         self.keep()

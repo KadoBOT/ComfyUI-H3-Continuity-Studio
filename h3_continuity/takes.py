@@ -728,9 +728,9 @@ def status(body, *, cancelled=None):
     and lists what it put back as `followed`. Single-pass: parses the timeline and resolves refmods once."""
     _check_cancelled(cancelled)
     if not isinstance(body, dict):
-        return timeline_node.request_status(body, cancelled=cancelled)
+        return timeline_node.request_status(body, materialize=True, materialize_video=False, cancelled=cancelled)
     if body.get("follow") is not True:
-        return timeline_node.request_status(body, cancelled=cancelled)
+        return timeline_node.request_status(body, materialize=True, materialize_video=False, cancelled=cancelled)
     try:
         parsed, folder, known, context = timeline_node.read_request(body)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
@@ -776,7 +776,7 @@ def status(body, *, cancelled=None):
     try:
         found = timeline_node._request_status_prepared(
             body.get("name"), parsed, folder, known, context,
-            materialize=True, cancelled=cancelled, preloaded=preloaded)
+            materialize=True, materialize_video=False, cancelled=cancelled, preloaded=preloaded)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
     if followed and found.get("ok"):
