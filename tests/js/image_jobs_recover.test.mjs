@@ -48,3 +48,28 @@ test('a finished request is saved as read back, and finished ones are not asked 
   assert.equal(saves[0].receipt.images[0].file.filename, 'a.png');
   assert.equal(await jobs.recover(), 0);
 });
+
+test('recovery handles BigInt seeds and nanosecond file stamps in receipt provenance without throwing', async () => {
+  const bigSeed = 18446744073709551615n;
+  const bigMtimeNs = 1796275296123456789n;
+  const store = [receipt('queued', {
+    provenance: {
+      frame: 0,
+      seed: bigSeed,
+      source: {box: 'b001', moment: 174, latent_stamp: [bigMtimeNs, 4096], pixel_stamp: [bigMtimeNs, 987654]},
+      references: [{label: '<Picture 1>', roles: ['video continuity: moment before this cut'], pin: {pixel_stamp: [bigMtimeNs, 987654]}}],
+    },
+  })];
+  let answer = {ok: true, state: 'queued'};
+  const {jobs, saves} = client(store, async () => answer);
+  assert.equal(await jobs.recover(), 0, 'unchanged BigInt receipt is not re-saved');
+  assert.deepEqual(saves, []);
+
+  answer = {ok: true, state: 'complete', images: [{file: {filename: 'b002.png'}, batch_index: 0}]};
+  assert.equal(await jobs.recover(), 1, 'completed BigInt receipt saves cleanly');
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].receipt.state, 'complete');
+  assert.equal(saves[0].receipt.images[0].seed, bigSeed);
+  assert.equal(saves[0].receipt.images[0].source.pixel_stamp[0], bigMtimeNs);
+  assert.equal(await jobs.recover(), 0);
+});

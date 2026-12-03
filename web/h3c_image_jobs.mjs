@@ -1,3 +1,5 @@
+import {stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
+
 const terminal = new Set(['complete','failed','cancelled']);
 
 export class ImageJobClient {
@@ -35,7 +37,7 @@ export class ImageJobClient {
     let changed=0;
     for(const receipt of receipts) {
       if(terminal.has(receipt.state) || this.active.has(receipt.prompt_id)) continue;
-      const before=JSON.stringify(receipt);
+      const before=stringifyJSON(receipt);
       try {
         const result=await this.request(this.resultPath,receipt);
         if(!result.ok) {receipt.state='unknown';receipt.error=result.error;}
@@ -49,7 +51,7 @@ export class ImageJobClient {
       if(context!==this.context?.()||!current||current.historical||terminal.has(current.state))continue;
       // A request the server has nothing new about stays as it is: saving it again would rewrite and reload the whole
       // Timeline each time it is checked, which is after every edit.
-      if(JSON.stringify(receipt)===before)continue;
+      if(stringifyJSON(receipt)===before)continue;
       await this.save(receipt,context,{recovered:true});
       changed++;
     }

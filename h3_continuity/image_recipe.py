@@ -381,6 +381,8 @@ def prepare(recipe, workflow, request, references):
     provenance['prompt']=original_prompt
     for ref in unique:
         ref.pop('continuity_source', None)
+        ref.pop('body', None)
+        ref.pop('pin', None)
     provenance.update(recipe_sha256=digest,adapter='pixels',generator=recipe.get('label','Image generator'),frame=frame,
                       effective_prompt=prompt,seed=_scalar(graph,graph[bindings['seed']['node']]['inputs'][bindings['seed']['input']]),width=width,height=height,references=unique)
     if continuity_info:

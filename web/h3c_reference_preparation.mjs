@@ -1,7 +1,7 @@
 import {icon,iconButton} from './h3c_icons.mjs';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=0882b8a6265a';
-import {ImageJobClient} from './h3c_image_jobs.mjs?v=c02f98fb5ed8';
+import {ImageJobClient} from './h3c_image_jobs.mjs?v=067f1171c9fc';
 export const REFERENCE_CATEGORIES = ['cast','locations','props'];
 
 export function preparationOf(state) {

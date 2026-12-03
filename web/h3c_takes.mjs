@@ -108,7 +108,7 @@ export class TakesClient {
   }
 
   statusBody(body) {
-    return JSON.stringify({...body, follow: this.pending === 0});
+    return stringifyJSON({...body, follow: this.pending === 0});
   }
 
   watch(request) {

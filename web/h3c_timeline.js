@@ -1,9 +1,9 @@
-import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=9773fd8680c8';
-import {generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=b545a781b430';
+import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=e979b3a1ad94';
+import {generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=10027965cb97';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=96adbc29f06d';
-import { saveBeforeNewProject } from './h3c_story_library.mjs?v=231a375d4fd4';
+import { saveBeforeNewProject } from './h3c_story_library.mjs?v=cff0b7affb9b';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=4091338d7b30';
 import { api } from '../../scripts/api.js';
@@ -12,19 +12,19 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=68e2a08775aa';
+import { studio } from './h3c_studio.mjs?v=412120888571';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a0ef2abb760b';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=c7c8fca43fc9';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=f2f10799360f';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=8958ae1cee83';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=81db73a034ba';
 import { pictureRefs } from './h3c_pictures.mjs?v=b335d1e5bad8';
 import { voiceRefs } from './h3c_voices.mjs?v=cddecdfb1bfd';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=dea9ea6ebb9b';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=327f6e832a48';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=154aa42b5fe6';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=9ea1bfd9b6b5';
-import { TakesClient } from './h3c_takes.mjs?v=8bff45ddaf42';
+import { TakesClient } from './h3c_takes.mjs?v=21f756736caf';
 import {ProjectSession, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=a3b5f0d772f7';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=fab30a1a3180';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=943010b9fd43';
 import {startGeneration,useGeneration} from './h3c_generations.mjs?v=2ed8014b9ec0';
 
@@ -183,7 +183,7 @@ export class TimelineHost {
         return found;
       }
       const response = await api.fetchApi(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({...this.requestBody(), ...body})});
+        body: stringifyJSON({...this.requestBody(), ...body})});
       if (response.status === 404) throw new Error('Restart ComfyUI, then refresh this page.');
       return response.json();
     });
@@ -238,7 +238,7 @@ export class TimelineHost {
       loaded: () => this.history.capture(true),
       story: () => this.story(),
       bible: async (body) => (await api.fetchApi(BIBLE_URL, {method: 'POST',
-        headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).json(),
+        headers: {'Content-Type': 'application/json'}, body: stringifyJSON(body)})).json(),
       storyPlan: () => {
         const state = this.story()?.state?.();
         return state && String(state.timeline) === String(this.node.id) ? state.plan ?? null : null;
@@ -938,7 +938,7 @@ export class TimelineHost {
 
   async readBoundary(boxId) {
     for (let attempt=0;attempt<3;attempt++) {
-      const body=this.requestBody(), snapshot=JSON.stringify(body), revision=this.project?.project?.revision;
+      const body=this.requestBody(), snapshot=stringifyJSON(body), revision=this.project?.project?.revision;
       const state=parseJSON(body.timeline), index=state.boxes?.findIndex(box=>box.id===boxId);
       if (index==null || index<0) throw new Error('The target clip was removed.');
       const ids=[state.boxes[index-1]?.id,boxId].filter(Boolean);
@@ -949,12 +949,12 @@ export class TimelineHost {
         status=current.status;
       } else {
         const response=await api.fetchApi(STATUS_URL,{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({...body,follow:false})});
+          body:stringifyJSON({...body,follow:false})});
         status=await response.json();
       }
       if (!status?.ok) throw new Error(status?.error ?? 'Could not read saved boundary takes.');
       const found=await Promise.all(ids.map(async id=>[id,await this.takesClient.send('list',{box:id})]));
-      if (snapshot!==JSON.stringify(this.requestBody()) || revision!==this.project?.project?.revision) continue;
+      if (snapshot!==stringifyJSON(this.requestBody()) || revision!==this.project?.project?.revision) continue;
       const failed=found.find(([,list])=>!list.ok);
       if (failed) throw new Error(failed[1].error ?? 'Could not read archived boundary takes.');
       return boundarySnapshot(state,boxId,status,Object.fromEntries(found.map(([id,list])=>[id,list.box])));
@@ -1010,7 +1010,7 @@ export class TimelineHost {
       }
     }
     const response=await api.fetchApi('/h3c/images/description',{method:'POST',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      headers:{'Content-Type':'application/json'},body:stringifyJSON(body)});
     if(response.status===404)throw new Error('Restart ComfyUI, then refresh this page to enable image descriptions.');
     const result=await response.json();
     if(!response.ok||!result.ok)throw new Error(result.error??'Could not update the image description.');
@@ -1090,7 +1090,7 @@ export class TimelineHost {
         body.timeline_node=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
       }
     }
-    return confirmRegeneration({body,box:id,count,rebuild,snapshot:()=>JSON.stringify([this.requestBody(),this.project?.project?.revision]),
+    return confirmRegeneration({body,box:id,count,rebuild,snapshot:()=>stringifyJSON([this.requestBody(),this.project?.project?.revision]),
       request:(url,body)=>this.stillRequest(url,body),
       confirm:options=>app.extensionManager?.dialog?.confirm?.(options)??window.confirm(`${options.title}\n\n${options.message}`)});
   }
@@ -1220,7 +1220,7 @@ export class TimelineHost {
     // The Timeline text is compared as it is; serializing it again copies the whole Timeline.
     const unchanged = () => {
       const now = this.requestBody();
-      return now.timeline === body.timeline && JSON.stringify([now.name, now.settings]) === JSON.stringify([body.name, body.settings]);
+      return now.timeline === body.timeline && stringifyJSON([now.name, now.settings]) === stringifyJSON([body.name, body.settings]);
     };
     // A status for a Timeline that changed while it was asked for leaves the drawn one, now stale, until the next.
     const show = (status) => {
