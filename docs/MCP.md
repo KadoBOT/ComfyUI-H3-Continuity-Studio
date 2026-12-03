@@ -4,15 +4,15 @@ For installation, local/remote URLs, credentials and client setup, see the [publ
 
 ## Identity and exact documents
 
-Managed target: `{"kind":"managed","id":"<project UUID>"}`. Native target: `{"kind":"native","graph":"<saved graph identity>","timeline_node":"2","story_node":"1"}`; Story identity is optional for Timeline-only work and required for Story execution.
+Managed target: `{"kind":"managed","id":"<project UUID>"}`. Native target: `{"kind":"native","project_id":"<saved project id>","timeline_node":"2"}`. Legacy `story_node` and `graph` target fields are retired.
 
-`h3_get_project` returns `document_json`, a JSON **string**, and `revision`. Managed revisions are `{"project":N}`; native revisions contain separate `state`, `workflow` and `execution` integers. Pass the entire revision unchanged. Parse/edit/stringify authored documents with arbitrary-precision integers: seeds can be `18446744073709551615`. Preserve unknown creative/consumer fields and nested metadata. Inspection, plans and domain results use JSON strings too. Typed IDs/counters outside those strings are safe small metadata.
+`h3_get_project` returns `document_json`, a JSON **string**, and `revision`. Managed revisions are `{"project":N}`; native revisions contain separate `project` and `snapshot` integers reflecting `h3c_projects/<project_id>/current.json` and `workflow_snapshot.json`. Pass the entire revision unchanged. Parse/edit/stringify authored documents with arbitrary-precision integers: seeds can be `18446744073709551615`. Preserve unknown creative/consumer fields and nested metadata. Inspection, plans and domain results use JSON strings too. Typed IDs/counters outside those strings are safe small metadata.
 
-Native document shape: `{timeline,settings,story?,extra_widgets,...}`. Story contains the saved Story state object; other Story widget inputs are in `extra_widgets`, using `node_id/type/widget_name` keys (for example `1/H3C_Story/idea`). Keep the exact keys returned by the read. Managed document fields are `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; capabilities supplies its schema/readiness. Existing projects retain their pinned profile/digest.
+Native document shape: `{title,sequence,timeline,settings,story_settings,extra_widgets,...}`. Story premise, rules, template, per-clip `beat`, `ending_summary`, `story_outdated`, `prompt_origin`, and Cast entities live directly on `timeline` (`timeline.story`, `timeline.boxes[]`, `timeline.bible`). Other widget inputs from a captured workflow are in `extra_widgets`, using `node_id/type/widget_name` keys. Keep the exact keys returned by the read. Managed document fields are `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; capabilities supplies its schema/readiness. Existing projects retain their pinned profile/digest.
 
-An executable native snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching saved graph/node identities. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings are updated without detaching links; computed or changed wiring requires recapture. No editor-to-API compiler is provided. Snapshot registration, project saves and checkpoint guards are host operations; adapter receipt storage is separate.
+An executable native snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings are updated without detaching links; computed or changed wiring requires recapture. No editor-to-API compiler is provided. Snapshot registration and project saves are host operations; adapter receipt storage is separate.
 
-An explicit recapture replaces the authoritative saved library workflow and its widget overlay. Linked Primitive numeric/text controls are updated in both the saved editor and API graph; an edit that would change an unedited shared consumer is refused. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or a direct literal LoadAudio source. Existing preparation rechecks the bytes and transcript audio hash; computed audio needs an explicit supported source rather than bypassing verification.
+An explicit recapture replaces the authoritative `workflow_snapshot.json` and synchronizes `current.json`. Linked Primitive numeric/text controls are updated in both the saved editor and API graph; an edit that would change an unedited shared consumer is refused. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or a direct literal LoadAudio source. Existing preparation rechecks the bytes and transcript audio hash; computed audio needs an explicit supported source rather than bypassing verification.
 
 ## Core tools
 
@@ -20,8 +20,8 @@ An explicit recapture replaces the authoritative saved library workflow and its 
 | --- | --- |
 | `h3_capabilities` | Read host profiles, schemas, queue readiness, agent API version and capability classification. |
 | `h3_read_guidance` | `uri`, default `skill://h3-continuity-video/SKILL.md`. Reads host text as ordinary context. |
-| `h3_list_projects` | `kind:managed|native`, `cursor?`, `limit` 1–100. Keep cursors with their kind. Native rows saved in the Story library also carry `title`, `sequence`, `library_id` and, for checkpoints, `checkpoint_name`. |
-| `h3_get_project` | `target`; authored JSON, revision, readiness, managed inspection/status or native checkpoint state. Native views list `unsupported_features`: Timeline `requires` entries this host cannot read. The Studio opens such a Timeline read-only and saves reject it; `h3_library` `duplicate` with a corrected `timeline_json` makes an editable copy. |
+| `h3_list_projects` | `kind:managed|native`, `cursor?`, `limit` 1–100. Keep cursors with their kind. Native rows read from `h3c_projects/` carry `title`, `sequence`, `boxes` and `checkpoints`. |
+| `h3_get_project` | `target`; authored JSON, revision, readiness, managed inspection/status or native snapshot state. Native views list `unsupported_features`: Timeline `requires` entries this host cannot read. |
 | `h3_create_project` | Managed `document_json` including profile and a durable `request_key`. |
 | `h3_save_project` | `target`, `expected_revision`, full replacement `document_json`. No automatic merge. |
 | `h3_register_workflow` | Native `target`, `workflow_json:{ui,api}`, `expected_revision?`. |
@@ -39,22 +39,22 @@ Managed selection follows Timeline API v1: `all`, or `boxes` with `ids`, `rerend
 
 ## Domain tools and action payloads
 
-Each domain tool has a finite `action` enum, `target`, `arguments_json` (default `{}`) and `expected_revision?`. Execution actions also take `request_key`. Payloads are JSON object strings; named fields below are the existing native route contracts. Project name, Timeline, settings, graph, workflow, Story/client identity and prompt ID are resolved by the adapter and cannot be overridden. Host validation remains authoritative. Read [native references](TIMELINE-REFERENCES.md), [audio](TIMELINE-AUDIO.md) and [external Timeline](EXTERNAL-TIMELINE.md) for full nested schemas.
+Each domain tool has a finite `action` enum, `target`, `arguments_json` (default `{}`) and `expected_revision?`. Execution actions also take `request_key`. Payloads are JSON object strings; named fields below are the native route contracts. Project identity, Timeline, settings, workflow and prompt ID are resolved by the adapter and cannot be overridden. Host validation remains authoritative. Read [native references](TIMELINE-REFERENCES.md), [audio](TIMELINE-AUDIO.md) and [external Timeline](EXTERNAL-TIMELINE.md) for full nested schemas.
 
 ### h3_story
 
 | Action | Arguments |
 | --- | --- |
-| `write` | `box?`, `rewrite_all?`; uses saved Story provider/idea/template configuration. |
-| `rewrite` | `box?`; explicit rewrite request. |
-| `feedback` | `edit:{kind:feedback,box,text}` or a bible edit matching the current Story edit contract (see `story_edits.py`); returned data remains a proposal. |
+| `outline` | `total_seconds?`, `context_frames?`; creates or populates living per-clip `beat`s on `timeline` via the unified AI backend (wired ComfyUI `text_generator` or HTTP provider). |
+| `expand` | `box_id`, `force?`; expands one clip's beat into a renderable H3 prompt using live preceding clips; skips `prompt_origin == "manual"` unless `force:true`. |
+| `ripple` | `from_box_id`, `include_protected?`, `rendered_ids?`; rewrites eligible downstream `story_outdated` clips without blocking on single failures, protecting manual and rendered clips by default. |
 | `check` | `boxes?`; continuity/colour review of rendered clips. |
 | `still_prompts` | `instructions?`, `source?` and generator-specific conversion options from the still-prompt preparation contract. Keeps manually edited prompt state. |
-| `templates` / `hosts` | No arguments; reads templates or configured host names without retrieving keys. |
-| `bible` | `action:build|link|apply|status|recompile`, plus `plan?`, `bible?`, `links?`, `boxes?`, `force?`, `merged?`; or `action:assign` with `box` and `entity` to add one Cast entity to one box as its next `<Subject N>`, returning `prompts`, `casts`, `schedules`, `subject` and `changed`. Returns transformed Timeline data, no save. |
-| `taken` | `job:<retained Story handle>`; acknowledges only after a finished proposal is retained locally. Does not apply it. |
+| `templates` | No arguments; reads installed story templates. |
+| `settings` | Empty `{}` reads unified AI backend settings, saved key hosts and detected `text_generator`; supplying any of `base_url`, `model`, `pictures`, `thinking`, `preferred_backend` or `settings` updates AI settings. |
+| `bible` | `action:status|apply|assign` for the Cast Entity Registry (`assign` takes `box` and `entity` to add one Cast entity as `<Subject N>`). Returns transformed Timeline data, no save. |
 
-Write/rewrite/feedback/check/still_prompts require an executable snapshot, explicit Story node, revision and request key. Poll the returned `job`. Story polls return `result_available` and `data_json` containing the retained result; apply chosen content using `h3_save_project`. A lost start reply uses `current?recover=true` only with matching request attribution; an unrelated current job is never adopted. Story execution omits the browser's save-on-start workflow argument. Writer recovery/check files may be created by the existing host lifecycle; authored Timeline data is unchanged.
+`outline`, `expand`, `ripple`, `check` and `still_prompts` require a native target, current revision and `request_key` (`check` and `still_prompts` also require an executable workflow snapshot). Poll the returned `job` via `h3_job_status`. Story polls return `result_available` and `data_json` containing the retained proposal; apply chosen content explicitly using `h3_save_project`. A lost start reply reconciles via `/h3c/story/job?request_id=<id>` only with matching request attribution; an unrelated job is never adopted. Authored Timeline data on disk is unchanged until saved.
 
 ### h3_stills
 
@@ -80,8 +80,8 @@ Poll still/reference handles through `h3_job_status`. It calls the existing resu
 | `list` | Native `box`; managed `box?`. |
 | `use` | Native `take` (listed folder), selection fields required by the route; managed `take_id`, `box`, `kind:box|bridge`. |
 | `rate` | Native `created` (listed render timestamp), `rating` (0–5), optional `tag` under the existing rating contract. |
-| `delete_preview` | `scope:take|other|unusable`, `take?`, `box?`, `bridge?`; forces `apply:false`, returns count/bytes. |
-| `delete_apply` | Same reviewed selection; explicitly applies deletion. |
+| `delete_preview` | `scope:take|other|unusable`, `take?`, `box?`, `bridge?`; forces `apply:false`, returns count/bytes (automatically skips takes referenced by saved checkpoints). |
+| `delete_apply` | Same reviewed selection; explicitly applies deletion while protecting checkpoint-referenced takes. |
 
 Managed supports list/use through its revision/lease guards. Cleanup/ratings never fall back to a native route. Native actions check the saved revision before dispatch; routes without their own compare-and-save are not cross-request transactions. Existing busy/ownership checks remain in force.
 
@@ -89,19 +89,16 @@ Managed supports list/use through its revision/lease guards. Cleanup/ratings nev
 
 | Action | Arguments / behavior |
 | --- | --- |
-| `list` / `load` | List saved groups/versions; load uses `id` returned by listing. |
-| `rename` | `key`, display `name`; independent of render identity. |
-| `delete` | Exact listed `id`; deletes the selected version/group per the existing library identity contract. |
-| `checkpoint` | Display `name`; pins current saved UI/media under the native revision. |
-| `restore` | Checkpoint `id`; returns a separate editable workflow identity. Register its matching API export before headless execution. |
-| `duplicate` | `title?` (1–120 characters), `timeline_json?` (a Timeline object or JSON text this host must accept); needs the target's `story_node` and current revision. Copies the saved story, its renders and takes into a new editable library story (the checkpoint-and-restore copy in one step), starting from `timeline_json` when given — for example the saved Timeline without `requires` entries listed in `unsupported_features`. The source is unchanged. Returns the copy's `target` plus `data_json` with `id`, `graph`, `story`, `timeline_node`, `sequence` and `title`. Register an API export before headless execution. |
-| `generation_start` | Starts a fresh independent sequence, preserving previous sequence outputs/history. Explicitly adopt the returned name in the saved workflow. |
-| `generation_history` | Playable earlier sequences. |
-| `generation_export` | `references?`, `origin?`; exports saved Story/Timeline/settings and verified installation media references. |
-| `generation_preflight` | `archive`; verifies available files/hashes before import. |
-| `generation_import` | `archive`, stable `request_id`, `renderer?`; creates separate state, never resumes source jobs. Explicitly save the returned authored state. |
+| `list` | List saved projects in `h3c_projects/` (`GET /h3c/projects`). |
+| `load` | `id?` (defaults to `target.project_id`); loads `current.json`, saved checkpoints and optional `workflow_snapshot.json` (`GET /h3c/projects/{id}`). |
+| `delete` | Explicit `id`; deletes the project directory under `h3c_projects/{id}` (`DELETE /h3c/projects/{id}`). |
+| `checkpoint` | Display `name` under current revision; saves a lightweight KB-sized JSON checkpoint referencing active takes by immutable `created` ID with zero file moves (`POST /h3c/projects/{id}/checkpoints`). |
+| `restore` | `checkpoint_id` (and optional `project_id`); auto-saves a `"Before restore"` safety checkpoint, then atomically restores takes and `current.json` (`POST /h3c/projects/{id}/checkpoints/{cid}/restore`). |
+| `duplicate` | Optional `title` under current revision; copies the project and its sequence folder into an independent project and returns its new native `target` (`POST /h3c/projects/{id}/duplicate`). |
+| `export_json` | `id?` (defaults to `target.project_id`); exports a lightweight `h3c-project-json` archive (metadata, `story_settings`, `timeline`, `bible`; zero media) (`GET /h3c/projects/{id}/export`). |
+| `import_json` | `archive` (or top-level `h3c-project-json` object); imports into a new independent project and returns its new native `target` (`POST /h3c/projects/import`). |
 
-These are native workflows; managed targets need deliberate export/fork. Pure saved operations remain available on old projects without execution snapshots. Archives contain references to verified files in the same Studio installation, not embedded videos/model weights. New-project authoring is a document edit: preserve uploads, connected references, idea/guide/provider inputs; clear the chosen Timeline/Story output state explicitly and save, keeping old generated files.
+These operate on the unified Studio project store (`h3c_projects/`); managed projects (`/h3c/api/v1/projects`) stay separate and need deliberate export/fork.
 
 ### h3_inspect
 
@@ -111,7 +108,7 @@ These are native workflows; managed targets need deliberate export/fork. Pure sa
 
 ## Skills/resources and boundaries
 
-The host `/h3c/agent/catalog` lists all seven canonical `skills/*` packages, complete YAML frontmatter and each contained file's `skill://<name>/<path>`, exact byte size and `sha256:` digest. Reads use the catalog's digest and reject changes; refresh before retrying. `skills/list` and `skills/get` implement `io.modelcontextprotocol/skills` using the released Python SDK's public Extension/MethodBinding API. The SDK owns protocol negotiation/stdio; adapter code does not implement JSON-RPC. Optional directory reads are not advertised. Modern extension behavior and legacy ordinary resources/tools are separately tested.
+The host `/h3c/agent/catalog` lists all eight canonical `skills/*` packages, complete YAML frontmatter and each contained file's `skill://<name>/<path>`, exact byte size and `sha256:` digest. Reads use the catalog's digest and reject changes; refresh before retrying. `skills/list` and `skills/get` implement `io.modelcontextprotocol/skills` using the released Python SDK's public Extension/MethodBinding API. The SDK owns protocol negotiation/stdio; adapter code does not implement JSON-RPC. Optional directory reads are not advertised. Modern extension behavior and legacy ordinary resources/tools are separately tested.
 
 `h3c://instructions` is the maintained host bundle. Allowlisted `h3c://docs/...` guides and `h3c://examples/...` clients supplement skills. Reading them is ordinary context, not automatic client skill activation. Filesystem installer fallback remains `skills/install.py`; it links canonical files without replacing ordinary user folders.
 

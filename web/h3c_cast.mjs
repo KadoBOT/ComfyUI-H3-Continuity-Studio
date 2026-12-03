@@ -1,18 +1,16 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=4c7a1a5a3744';
-// The Studio's Cast page: the Story bible's characters, places and props, and the boxes each appears in. Every change
-// goes through the bible route, which compiles the prompts, and lands as one Timeline edit.
-import * as model from './h3c_timeline_model.mjs?v=d7d80ca027c4';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=26f016d1c5e4';
+// The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
+// looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
+import * as model from './h3c_timeline_model.mjs?v=afa1d9404313';
 import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=b52d8d96876e';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=1b6a191ce83b';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
 
-export const BUILD_SENTENCE = 'Build bible links each clip’s subjects to characters, places and props. Nothing that renders changes.';
-const STALE = 'The Timeline changed while the bible was updating; try again.';
-const STYLE_SAVED = 'Saved. Write uses the style in the clips it writes.';
-const VOICE_SAVED = 'Saved. Write uses the voice in the clips it writes.';
-const COMPILE_TITLE = 'Compile this wording into the clips where it is in force';
-const SAVE_TITLE = 'Save it; clips written from the bible take it now, and Write uses it from now on';
-const PROSE_NOTE = 'The Story’s writer is updating the prose; its progress is in the top bar.';
+const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
+const STALE = 'The Timeline changed while Cast was updating; try again.';
+const STYLE_SAVED = 'Saved. New Story writes use this style; existing clip prompts stay unchanged.';
+const VOICE_SAVED = 'Saved. New Story writes use this voice; existing clip prompts stay unchanged.';
+const SAVE_TITLE = 'Save in Cast; existing clip prompts stay unchanged';
 const LONG_CLIP = 'H3 hears the whole voice recording in every clip it’s sent to, so a shorter sample costs less memory and time.';
 const KINDS = ['character', 'place', 'prop'];
 const LOOK_COLORS = ['#3d5f8f', '#6b4f8f', '#3f7a5d', '#8f5f3d', '#8f3d62', '#5d7a3f', '#3d7a7a', '#7a3d3d'];
@@ -22,7 +20,6 @@ const CSS = `
 .h3cc-cast [hidden] { display: none !important; }
 .h3cc-fieldset { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .h3cc-note, .h3cc-intro { margin: 0; }
-.h3cc-unlinked { margin: 0; padding-left: 18px; font-size: 12px; color: #aab1bd; }
 .h3cc-list { display: flex; flex-direction: column; gap: 4px; }
 .h3ct-button.h3cc-row { display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: 8px; align-items: center;
   width: 100%; padding: 4px 8px 4px 4px; text-align: left; white-space: normal; }
@@ -32,7 +29,6 @@ const CSS = `
 .h3cc-mark { display: inline-flex; align-items: center; justify-content: center; background: #262b36; color: #aab1bd; }
 .h3cc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .h3cc-meta { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; font-size: 12px; color: #aab1bd; }
-.h3cc-differs { color: #f0c674; }
 .h3cc-detail { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid #343a46; border-radius: 6px;
   background: rgba(0, 0, 0, .15); }
 .h3cc-fields, .h3cc-pictures, .h3cc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
@@ -42,24 +38,19 @@ const CSS = `
 .h3cc-strip { display: flex; flex-wrap: wrap; gap: 3px; }
 .h3ct-button.h3cc-cell { flex: 1 0 26px; max-width: 64px; height: 26px; padding: 0 2px; font-size: 11px; text-align: center; }
 .h3ct-button.h3cc-cell.empty { background: transparent; border-style: dashed; color: #aab1bd; }
-.h3ct-button.h3cc-cell.differs { background: #6b5317; border-color: #f0c674; color: #fff3d6; }
 .h3cc-cell.selected { outline: 2px solid #8fbcff; outline-offset: 1px; }
-.h3cc-look, .h3cc-differ { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid #343a46; border-radius: 4px; }
-.h3cc-differ { border-color: #8a6d2c; }
-.h3cc-line { margin: 0; overflow-wrap: anywhere; color: #f0dca8; }
+.h3cc-look { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid #343a46; border-radius: 4px; }
 .h3cc-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; margin-bottom: 6px; }
 .h3cc-chips:empty { display: none; }
 .h3ct-button.h3cc-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.h3ct-button.h3cc-chip.differs { background: #6b5317; border-color: #f0c674; color: #fff3d6; }
 .h3cc-chip.unlinked { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 3px 2px 8px;
   border: 1px dashed #5b6270; border-radius: 4px; background: #23272f; color: #c3c8d1; }
 .h3cc-chip.scheduled { display: inline-flex; align-items: center; max-width: 100%; }
 .h3cc-chip.scheduled .h3ct-button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3cc-chip.scheduled .h3cc-chip-open { border-radius: 4px 0 0 4px; }
 .h3cc-chip.scheduled .h3cc-chip-remove { flex: none; padding: 0 6px; border-left: 0; border-radius: 0 4px 4px 0; }
-.h3cc-chip.scheduled.differs .h3ct-button { background: #6b5317; border-color: #f0c674; color: #fff3d6; }
 .h3cc-chip-field { display: inline-flex; align-items: center; gap: 4px; }
-.h3cc-edited, .h3cc-hint, .h3cc-offer .h3cc-where { align-self: center; font-size: 12px; color: #aab1bd; }
+.h3cc-hint { align-self: center; font-size: 12px; color: #aab1bd; }
 .h3cc-clip { min-width: 0; overflow-wrap: anywhere; }
 .h3cc-voice-clip .h3cc-hint { align-self: flex-start; }
 `;
@@ -104,8 +95,6 @@ function field(label, control) {
 
 const numberOf = (boxes, id) => boxes.findIndex((box) => box.id === id) + 1;
 const fileKey = (file) => JSON.stringify([file.type, file.subfolder ?? '', file.filename]);
-const listed = (numbers) => numbers.length === 1 ? `clip ${numbers[0]}`
-  : `clips ${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}`;
 
 export function boxRanges(numbers) {
   const sorted = [...new Set(numbers)].sort((a, b) => a - b);
@@ -119,22 +108,33 @@ export function boxRanges(numbers) {
   return parts.join(', ');
 }
 
+function scheduledNumbers(boxes, entityId) {
+  const numbers = [];
+  boxes.forEach((box, index) => {
+    if (box.schedule?.entities?.includes(entityId) || box.schedule?.place === entityId) numbers.push(index + 1);
+  });
+  return numbers;
+}
+
 export function castRows(bible, view, boxes) {
   const subjects = view?.subjects ?? [];
   return (bible?.entities ?? []).map((entity) => {
-    const mine = subjects.filter((item) => item.entity === entity.id && numberOf(boxes, item.box));
+    const mine = subjects.filter((item) => item.entity === entity.id).map((item) => numberOf(boxes, item.box)).filter(Boolean);
+    const numbers = [...mine, ...scheduledNumbers(boxes, entity.id)];
     return {id: entity.id, name: entity.name, kind: entity.kind, picture: entity.pictures?.[0] ?? null,
-      boxes: boxRanges(mine.map((item) => numberOf(boxes, item.box))), looks: (entity.looks?.length ?? 0) + 1,
-      differs: new Set(mine.filter((item) => item.state === 'differs').map((item) => item.box)).size};
+      boxes: boxRanges(numbers), looks: (entity.looks?.length ?? 0) + 1};
   });
 }
 
 export function stripCells(entity, view, boxes) {
   const subjects = (view?.subjects ?? []).filter((item) => item.entity === entity.id);
+  const activeLooks = view?.in_force?.[entity.id];
   return boxes.map((box, index) => {
     const here = subjects.filter((item) => item.box === box.id);
-    return {box: box.id, number: index + 1, look: here.length ? here[0].look : null,
-      differs: here.some((item) => item.state === 'differs')};
+    const scheduled = box.schedule?.entities?.includes(entity.id) || box.schedule?.place === entity.id;
+    const look = here.length ? here[0].look
+      : scheduled ? (activeLooks?.[index] ?? model.lookAt(entity, boxes, index)) : null;
+    return {box: box.id, number: index + 1, look};
   });
 }
 
@@ -144,38 +144,14 @@ export function chipsFor(bible, view, boxes, boxId) {
     const entity = known.get(item.entity);
     if (!entity) return {label: item.label, entity: null, text: `${item.label.slice(1, -1)} · not linked`, state: 'unlinked'};
     const look = item.look > 0 ? entity.looks?.[item.look - 1] : null;
-    return {label: item.label, entity: entity.id, state: item.state,
+    return {label: item.label, entity: entity.id, state: 'linked',
       text: look ? `${entity.name} · from clip ${numberOf(boxes, look.from)}` : entity.name};
   });
 }
 
-export function noteFor(result, boxes) {
+export function noteFor(result) {
   const updated = Object.keys(result?.prompts ?? {}).length;
-  const differing = [...new Set((result?.differs ?? []).map((item) => numberOf(boxes, item.box)).filter(Boolean))]
-    .sort((a, b) => a - b);
-  const left = differing.length
-    ? `${listed(differing)} ${differing.length === 1 ? 'differs and was' : 'differ and were'} left alone.` : '';
-  const text = updated ? `Updated ${updated} ${updated === 1 ? 'clip' : 'clips'}${left ? `; ${left}` : '.'}`
-    : left ? `No prompt changed; ${left}` : 'Saved. No prompt changed.';
-  return [text, ...(result?.notes ?? [])].join(' ');
-}
-
-// The prose update a Cast edit's answer calls for, for its first entity whose wording changed in a box with prose,
-// or null.
-export function proseOffer(answer, boxes) {
-  const found = Object.entries(answer?.reworded ?? {}).find(([, wording]) => wording.length);
-  if (!found) return null;
-  const [entity, wording] = found;
-  return {entity, wording, numbers: wording.map((item) => numberOf(boxes, item.box))};
-}
-
-function linkNote(result, boxes) {
-  const casts = Object.entries(result?.casts ?? {});
-  const linked = casts.reduce((sum, [, cast]) => sum + Object.keys(cast).length, 0);
-  const left = (result?.unlinked ?? []).length;
-  const where = listed(casts.map(([id]) => numberOf(boxes, id)).filter(Boolean).sort((a, b) => a - b));
-  return `Linked ${linked} ${linked === 1 ? 'subject' : 'subjects'} in ${where}`
-    + (left ? `; ${left} ${left === 1 ? 'is' : 'are'} not linked.` : '.');
+  return updated ? `Updated ${updated} ${updated === 1 ? 'clip' : 'clips'}.` : 'Saved.';
 }
 
 // `text` with each picture mention that `swaps` ({from: to}) names going to its new picture.
@@ -213,8 +189,7 @@ export function withLook(entity, boxId, description, boxes,
   return {...structuredClone(entity), looks: looks.sort((a, b) => order(a) - order(b))};
 }
 
-// The look from `boxId` showing `picture`, or no picture of its own when it is empty. Each look whose pictures in
-// force change names the new pictures in place of the old, since Build bible's wording names its picture.
+// The look from `boxId` showing `picture`, or no picture of its own when it is empty.
 export function withLookPicture(entity, boxId, picture, boxes) {
   const looks = (entity.looks ?? []).map((look) => {
     const copy = structuredClone(look);
@@ -295,6 +270,19 @@ export function withVoice(entity, text) {
   return value ? {...rest, voice: value} : rest;
 }
 
+function nextEntityNumber(bible) {
+  const highest = Math.max(0, ...(bible?.entities ?? []).map((item) => Number(item.id?.slice(1)) || 0));
+  return Math.max(bible?.next ?? 1, highest + 1);
+}
+
+function nextEntityName(bible, kind) {
+  const base = kind === 'place' ? 'Place' : kind === 'prop' ? 'Prop' : 'Character';
+  const taken = new Set((bible?.entities ?? []).map((item) => item.name.toLowerCase()));
+  let n = 1;
+  while (taken.has(`${base} ${n}`.toLowerCase())) n += 1;
+  return `${base} ${n}`;
+}
+
 export class CastPage {
   constructor(editor) {
     ensureStyle();
@@ -302,10 +290,9 @@ export class CastPage {
     this.view = null;
     this.selectedId = null;
     this.note = '';
-    this.offer = null;
-    this.unlinked = [];
     this.drafts = new Map();
     this.replacing = null;
+    this.addingPicture = false;
     this.choosingLook = null;
     this.lengths = new Map();
     this.playing = null;
@@ -318,8 +305,8 @@ export class CastPage {
     this.noteEl.setAttribute('aria-live', 'polite');
     this.fieldset = el('fieldset', 'h3cc-fieldset');
     this.root.append(this.noteEl, this.fieldset);
-    this.preparation=editor.host.referenceCatalog?new ReferencePreparationPanel(editor):null;
-    if(this.preparation)this.root.prepend(this.preparation.root);
+    this.preparation = editor.host.referenceCatalog ? new ReferencePreparationPanel(editor) : null;
+    if (this.preparation) this.root.prepend(this.preparation.root);
   }
 
   destroy() {
@@ -341,10 +328,8 @@ export class CastPage {
     ], (_k, v) => (typeof v === 'bigint' ? `${v}n` : v));
   }
 
-  // The status of the current Timeline, unless it changes before the answer comes. With `link`, boxes without a cast,
-  // as Write leaves them, are linked first as one edit. Refreshes after a change or a load (ComfyUI's Undo) don't
-  // link, or Undo could never get past a link.
-  async refresh({link = true, force = false} = {}) {
+  // The Cast registry status of the current Timeline, unless it changes before the answer comes.
+  async refresh({force = false} = {}) {
     clearTimeout(this.timer);
     this.timer = null;
     if (!this.editor.state.bible) {
@@ -358,13 +343,9 @@ export class CastPage {
     }
     const sig = this.bibleSignature(this.editor.state);
     if (!force && this.view && this.viewSignature === sig) {
-      if (link && this.view.unlinked_boxes?.length && !this.busy) {
-        await this.change({action: 'link', plan: this.editor.host.storyPlan?.() ?? null, boxes: this.view.unlinked_boxes},
-          {link: true});
-      }
       return;
     }
-    if (!force && this.inFlight && this.inFlight.sig === sig && (!link || this.inFlight.link)) {
+    if (!force && this.inFlight && this.inFlight.sig === sig) {
       return this.inFlight.promise;
     }
     this.refreshAbort?.abort();
@@ -381,19 +362,14 @@ export class CastPage {
       }
       if (asked !== this.asked || controller.signal.aborted) return;
       this.refreshing = false;
-      if (!answer?.ok) this.note = answer?.error ?? 'The bible’s status could not be read.';
+      if (!answer?.ok) this.note = answer?.error ?? 'Cast status could not be read.';
       else if (this.bibleSignature(this.editor.state) === sig) {
         this.view = answer;
         this.viewSignature = sig;
-        if (link && answer.unlinked_boxes?.length && !this.busy) {
-          await this.change({action: 'link', plan: this.editor.host.storyPlan?.() ?? null, boxes: answer.unlinked_boxes},
-            {link: true});
-          return;
-        }
       }
       this.render();
     })();
-    const entry = {sig, link, promise: run};
+    const entry = {sig, promise: run};
     this.inFlight = entry;
     try { await run; } finally {
       if (this.inFlight === entry) this.inFlight = null;
@@ -404,7 +380,6 @@ export class CastPage {
 
   changed() {
     this.preparation?.refresh();
-    this.offer = null;
     this.render();
     clearTimeout(this.timer);
     this.timer = null;
@@ -417,7 +392,7 @@ export class CastPage {
       return;
     }
     if (this.view && this.viewSignature === this.bibleSignature(this.editor.state)) return;
-    this.timer = setTimeout(() => this.refresh({link: false}), 300);
+    this.timer = setTimeout(() => this.refresh(), 300);
   }
 
   open(entityId) {
@@ -430,19 +405,17 @@ export class CastPage {
 
   // Sends `body` with the current Timeline; the answer lands as one edit unless a box it changes, or the bible,
   // changed while it was computed. Returns whether it landed.
-  async change(body, {build = false, link = false, clear = [], without = null, note = null} = {}) {
+  async change(body, {clear = [], without = null, note = null} = {}) {
     if (this.busy || this.editor.readOnly?.length) return false;
     this.refreshAbort?.abort();
     this.refreshAbort = null;
     this.inFlight = null;
-    this.offer = null;
     const state = this.editor.state;
     const sentPrompts = new Map(state.boxes.map((box) => [box.id, box.prompt]));
     const sentBible = JSON.stringify(state.bible ?? null);
     const timeline = JSON.parse(model.serialize(state));
-    const sentText=model.serialize(state), revision=this.editor.editRevision??0;
+    const sentText = model.serialize(state), revision = this.editor.editRevision ?? 0;
     this.busy = true;
-    this.unlinked = [];
     this.render();
     let answer;
     try {
@@ -453,76 +426,66 @@ export class CastPage {
     this.busy = false;
     const now = this.editor.state;
     const find = (id) => now.boxes.find((box) => box.id === id);
-    const touched = [...Object.keys(answer?.prompts ?? {}), ...Object.keys(answer?.casts ?? {}),
-      ...Object.keys(answer?.sources ?? {})];
-    if (!answer?.ok) this.note = answer?.error ?? 'The bible could not be updated.';
-    else if ((body.action==='assign' && (this.editor.editRevision!==undefined&&this.editor.editRevision!==revision
-        ||this.editor.promptForm?.hasDrafts()||model.serialize(now)!==sentText)) || JSON.stringify(now.bible ?? null) !== sentBible || touched.some((id) => find(id)?.prompt !== sentPrompts.get(id))) {
+    const touched = [...Object.keys(answer?.prompts ?? {}), ...Object.keys(answer?.casts ?? {})];
+    if (!answer?.ok) this.note = answer?.error ?? 'Cast could not be updated.';
+    else if ((body.action === 'assign' && (this.editor.editRevision !== undefined && this.editor.editRevision !== revision
+        || this.editor.promptForm?.hasDrafts() || model.serialize(now) !== sentText))
+        || JSON.stringify(now.bible ?? null) !== sentBible
+        || touched.some((id) => find(id)?.prompt !== sentPrompts.get(id))) {
       this.note = STALE;
     } else {
-      if(body.action==='assign') {
-        if(answer.changed===false) {this.editor.promptForm?.focusSubject(answer.subject);return true;}
-        const index=now.boxes.findIndex(b=>b.id===body.box),entity=now.bible.entities.find(e=>e.id===body.entity);
-        const pictures=picturesAt(entity,now.boxes,index);
-        const refs=this.editor.referenceOptions?.();
-        const problem=refs&&pictures.find(name=>!model.referenceEnabled(now,name)||!refs.some(ref=>ref.name===name&&!ref.problem&&!ref.conflict));
-        if(problem){this.note=`${problem} is missing, disabled or conflicting. Fix it before adding Cast.`;this.render();return false;}
-        if(this.editor.connectedSets) {
-          const trial=structuredClone(now);trial.boxes[index].prompt=answer.prompts[body.box];
-          const before=model.describeBox(now,index,this.editor.connectedSets(),this.editor.host.context()).problems;
-          const problems=model.describeBox(trial,index,this.editor.connectedSets(),this.editor.host.context()).problems.filter(p=>!before.includes(p));
-          if(problems.length){this.note=problems.join(' ');this.render();return false;}
+      if (body.action === 'assign') {
+        if (answer.changed === false) { this.editor.promptForm?.focusSubject(answer.subject); return true; }
+        const index = now.boxes.findIndex((b) => b.id === body.box), entity = now.bible.entities.find((e) => e.id === body.entity);
+        const pictures = picturesAt(entity, now.boxes, index);
+        const refs = this.editor.referenceOptions?.();
+        const problem = refs && pictures.find((name) => !model.referenceEnabled(now, name)
+          || !refs.some((ref) => ref.name === name && !ref.problem && !ref.conflict));
+        if (problem) { this.note = `${problem} is missing, disabled or conflicting. Fix it before adding Cast.`; this.render(); return false; }
+        if (this.editor.connectedSets) {
+          const trial = structuredClone(now); trial.boxes[index].prompt = answer.prompts[body.box];
+          const before = model.describeBox(now, index, this.editor.connectedSets(), this.editor.host.context()).problems;
+          const problems = model.describeBox(trial, index, this.editor.connectedSets(), this.editor.host.context()).problems
+            .filter((p) => !before.includes(p));
+          if (problems.length) { this.note = problems.join(' '); this.render(); return false; }
         }
       }
       for (const key of clear) this.drafts.delete(key);
-      this.note = note && !Object.keys(answer.prompts ?? {}).length ? note
-        : build ? answer.summary : link ? linkNote(answer, now.boxes) : noteFor(answer, now.boxes);
-      if (build) this.unlinked = answer.unlinked ?? [];
-      if (!build || answer.bible) {
-        if ('bible' in answer) now.bible = answer.bible;
-        for (const [id, cast] of Object.entries(answer.casts ?? {})) find(id).cast = cast;
-        for (const [id, prompt] of Object.entries(answer.prompts ?? {})) find(id).prompt = prompt;
-        for (const [id, schedule] of Object.entries(answer.schedules ?? {})) find(id).schedule = schedule;
-        for (const [id, source] of Object.entries(answer.sources ?? {})) {
-          if (source === null) delete find(id).source;
-          else find(id).source = source;
-        }
-        if (without) {
-          for (const box of now.boxes) if (box.schedule) box.schedule = scheduleWithout(box.schedule, ...without);
-        }
-        this.viewSignature = null;
-        this.editor.commit();
-        // A voice clip's card follows its character; the editor's commit() leaves the reference cards as they were.
-        this.editor.renderRefmods();
-        this.editor.host.undoStep?.();
-        if(body.action==='assign') this.editor.promptForm?.focusSubject(answer.subject);
-        if (body.action === 'apply') {
-          this.offer = proseOffer(answer, now.boxes);
-          this.render();
-        }
-        return true;
+      this.note = note && !Object.keys(answer.prompts ?? {}).length ? note : noteFor(answer);
+      if ('bible' in answer) now.bible = answer.bible;
+      for (const [id, cast] of Object.entries(answer.casts ?? {})) find(id).cast = cast;
+      for (const [id, prompt] of Object.entries(answer.prompts ?? {})) find(id).prompt = prompt;
+      for (const [id, schedule] of Object.entries(answer.schedules ?? {})) find(id).schedule = schedule;
+      if (without) {
+        for (const box of now.boxes) if (box.schedule) box.schedule = scheduleWithout(box.schedule, ...without);
       }
+      this.viewSignature = null;
+      this.editor.commit();
+      // A voice clip's card follows its character; the editor's commit() leaves the reference cards as they were.
+      this.editor.renderRefmods();
+      this.editor.host.undoStep?.();
+      if (body.action === 'assign') this.editor.promptForm?.focusSubject(answer.subject);
+      return true;
     }
     this.render();
     return false;
   }
 
-  // Asks the Story's writer to update the text the offer names; the revision runs and lands through the Story.
-  async updateProse() {
-    const {entity, wording} = this.offer;
-    this.offer = null;
-    this.render();
-    try {
-      await this.editor.host.editStory({kind: 'bible', entity, wording});
-      this.note = PROSE_NOTE;
-    } catch (error) {
-      this.note = error.message;
+  async addEntity(kind = 'character') {
+    const current = this.editor.state.bible ? structuredClone(this.editor.state.bible) : {entities: [], next: 1};
+    const number = nextEntityNumber(current);
+    const made = {id: `e${number}`, kind, name: nextEntityName(current, kind), pictures: [], description: '', looks: []};
+    current.entities.push(made);
+    current.next = number + 1;
+    if (await this.change({action: 'apply', bible: current}, {note: `Added ${made.name} to Cast.`})) {
+      this.selectedId = made.id;
+      this.replacing = null;
+      this.addingPicture = false;
+      this.choosingLook = null;
+      this.render();
+      return true;
     }
-    this.render();
-  }
-
-  build() {
-    return this.change({action: 'build', plan: this.editor.host.storyPlan?.() ?? null}, {build: true});
+    return false;
   }
 
   applyEntity(next, options) {
@@ -561,8 +524,8 @@ export class CastPage {
     const kept = rest.entities.find((item) => item.id === into);
     const passed = entity.voice_clip && kept?.kind === 'character' && !kept.voice_clip;
     if (passed) kept.voice_clip = entity.voice_clip;
-    const edit = () => this.change({action: 'apply', bible: rest, links: mergeLinks(this.view, entity.id, into),
-      merged: {[entity.id]: into}}, {without: [entity.id, into]});
+    const edit = () => this.change({action: 'apply', bible: rest, links: mergeLinks(this.view, entity.id, into)},
+      {without: [entity.id, into]});
     if (await (entity.voice_clip && !passed ? this.voiceEdit((state) => dropVoiceClip(state, entity.voice_clip), edit)
       : edit())) {
       this.selectedId = into;
@@ -642,11 +605,6 @@ export class CastPage {
     return this.voiceEdit((state) => dropVoiceClip(state, slot), () => this.applyEntity(rest));
   }
 
-  // Box `boxId` compiled from its source and the bible, dropping the hand edits, as one Timeline edit.
-  recompile(boxId) {
-    return this.change({action: 'recompile', boxes: [boxId]});
-  }
-
   // Saves box `boxId`'s schedule as one Timeline edit.
   saveSchedule(boxId, schedule) {
     const box = this.editor.state.boxes.find((item) => item.id === boxId);
@@ -655,10 +613,10 @@ export class CastPage {
     this.editor.commit();
   }
 
-  async addToClip(boxId,entityId) {
-    if(this.editor.promptDraftsReady?.()===false)return false;
-    if(this.editor.pickedLayer?.())this.editor.pick(boxId);
-    return this.change({action:'assign',box:boxId,entity:entityId});
+  async addToClip(boxId, entityId) {
+    if (this.editor.promptDraftsReady?.() === false) return false;
+    if (this.editor.pickedLayer?.()) this.editor.pick(boxId);
+    return this.change({action: 'assign', box: boxId, entity: entityId});
   }
 
   // Rendering
@@ -674,9 +632,7 @@ export class CastPage {
   }
 
   // Box `boxId`'s subjects as chips for the Box page: a linked chip opens its entity, an unlinked one offers Link….
-  // With a schedule, the chips show its entities instead, each with ×, then Add… and Place; without one, Add… starts
-  // one from the linked entities. A box whose prompt is no longer what its source compiles to starts with
-  // "Edited by hand" and Recompile from source.
+  // With a schedule, the chips show its entities instead, each with ×, then Add from Cast and Place.
   chips(boxId) {
     const bible = this.editor.state.bible;
     const box = this.editor.state.boxes.find((item) => item.id === boxId);
@@ -684,31 +640,18 @@ export class CastPage {
     const names = new Map(bible.entities.map((entity) => [entity.id, entity.name]));
     const found = chipsFor(bible, this.view, this.editor.state.boxes, boxId);
     const unlinked = (chip) => this.unlinkedChip(chip, bible, boxId);
-    const edited = this.view?.sources?.[boxId] === 'edited' ? this.editedChips(boxId) : [];
     if (!box.schedule) {
-      return [...edited, ...found.map((chip) => (chip.entity ? this.linkedChip(chip, names) : unlinked(chip))),
+      return [...found.map((chip) => (chip.entity ? this.linkedChip(chip, names) : unlinked(chip))),
         this.scheduleAdd(box)];
     }
     const linked = new Map(found.filter((chip) => chip.entity).map((chip) => [chip.entity, chip]));
-    return [...edited, ...box.schedule.entities.filter((id) => names.has(id))
+    return [...box.schedule.entities.filter((id) => names.has(id))
       .map((id) => this.scheduledChip(box, id, linked.get(id), names)),
     this.scheduleAdd(box), this.schedulePlace(box), ...found.filter((chip) => !chip.entity).map(unlinked)];
   }
 
-  editedChips(boxId) {
-    const recompile = button('Recompile from source',
-      'Compile this clip again from the writer’s reply and the bible; your edits to its prompt are dropped',
-      () => this.recompile(boxId), 'h3cc-chip');
-    recompile.dataset.key = 'recompile';
-    recompile.disabled = this.busy;
-    return [el('span', 'h3cc-edited', 'Edited by hand'), recompile];
-  }
-
   linkedChip(chip, names) {
-    const differs = chip.state === 'differs';
-    const node = button('', differs ? `This line differs from the bible; open ${names.get(chip.entity)} to resolve it`
-      : `Open ${names.get(chip.entity)} on the Cast page`, () => this.open(chip.entity), 'h3cc-chip');
-    node.classList.toggle('differs', differs);
+    const node = button('', `Open ${names.get(chip.entity)} on the Cast page`, () => this.open(chip.entity), 'h3cc-chip');
     node.append(el('span', 'h3cc-chip-text', chip.text));
     return node;
   }
@@ -730,9 +673,7 @@ export class CastPage {
   scheduledChip(box, id, chip, names) {
     const name = names.get(id);
     const node = el('span', 'h3cc-chip scheduled');
-    node.classList.toggle('differs', chip?.state === 'differs');
-    const open = button('', chip?.state === 'differs' ? `This line differs from the bible; open ${name} to resolve it`
-      : `Open ${name} on the Cast page`, () => this.open(id), 'h3cc-chip-open');
+    const open = button('', `Open ${name} on the Cast page`, () => this.open(id), 'h3cc-chip-open');
     open.append(el('span', 'h3cc-chip-text', chip?.text ?? name));
     const remove = button('×', `Remove ${name} from schedule; prompt text stays in place`, () => this.saveSchedule(box.id,
       scheduleWithout(box.schedule, id)), 'h3cc-chip-remove');
@@ -743,12 +684,12 @@ export class CastPage {
     return node;
   }
 
-  // Add… lists the characters and props not yet in the box's schedule.
+  // Add from Cast lists the characters and props not yet in the box's schedule/cast.
   scheduleAdd(box) {
     const bible = this.editor.state.bible;
     const schedule = scheduleFor(box, bible);
-    const choices = bible.entities.filter((entity) => entity.kind !== 'place' &&
-      (!schedule.entities.includes(entity.id)||!Object.values(box.cast??{}).includes(entity.id)));
+    const choices = bible.entities.filter((entity) => entity.kind !== 'place'
+      && (!schedule.entities.includes(entity.id) || !Object.values(box.cast ?? {}).includes(entity.id)));
     const add = el('select', 'h3ct-select');
     add.dataset.key = 'schedule-add';
     add.title = 'Add a character or prop to who is in this clip';
@@ -756,7 +697,7 @@ export class CastPage {
     add.append(option('', 'Add from Cast'), ...choices.map((entity) => option(entity.id, entity.name)));
     add.disabled = this.busy || !choices.length;
     add.addEventListener('change', () => {
-      if (add.value) this.addToClip(box.id,add.value);
+      if (add.value) this.addToClip(box.id, add.value);
     });
     return add;
   }
@@ -769,7 +710,8 @@ export class CastPage {
       .map((entity) => option(entity.id, entity.name)));
     place.value = box.schedule.place ?? '';
     place.disabled = this.busy;
-    place.addEventListener('change', () => place.value?this.addToClip(box.id,place.value):this.saveSchedule(box.id,{...box.schedule,place:null}));
+    place.addEventListener('change', () => place.value ? this.addToClip(box.id, place.value)
+      : this.saveSchedule(box.id, {...box.schedule, place: null}));
     const node = el('label', 'h3cc-chip-field');
     node.append(el('span', 'h3ct-label', 'Place'), place);
     return node;
@@ -784,19 +726,21 @@ export class CastPage {
     this.noteEl.hidden = !this.note;
     this.fieldset.disabled = this.busy;
     const parts = [];
-    if (!bible) {
-      parts.push(el('p', 'h3cc-intro', BUILD_SENTENCE), this.unlinkedList(), el('div', 'h3cc-actions'));
-      parts.at(-1).append(button('Build bible', 'Link each clip’s subjects to characters, places and props; no prompt changes',
-        () => this.build(), 'h3ct-primary'));
+    const addActions = el('div', 'h3cc-actions');
+    addActions.append(button('+ Add entity', 'Add a character, place, or prop to Cast', () => this.addEntity(), 'h3ct-primary'));
+    if (!bible || !(bible.entities ?? []).length) {
+      parts.push(el('p', 'h3cc-intro', EMPTY_CAST));
+      if (bible) parts.push(this.styleRow(bible));
+      parts.push(addActions);
     } else {
       const entities = bible.entities ?? [];
       if (!entities.some((item) => item.id === this.selectedId)) this.selectedId = entities[0]?.id ?? null;
       const selected = entities.find((item) => item.id === this.selectedId);
-      parts.push(this.offerRow(bible), this.unlinkedList(), this.styleRow(bible), this.list(bible));
+      parts.push(this.styleRow(bible), addActions, this.list(bible));
       if (selected) parts.push(this.detail(selected, bible));
     }
     // The controls' listeners hold the state they were drawn from; while it is the same, equal markup keeps them.
-    const drawn = parts.filter(Boolean), from = [this.editor.state, bible, this.offer, this.view];
+    const drawn = parts.filter(Boolean), from = [this.editor.state, bible, this.view];
     if (from.every((item, index) => item === this.drawnFrom?.[index]) && drawsSame(this.fieldset, drawn)) {
       this.editor.renderCastChips();
       return;
@@ -809,33 +753,6 @@ export class CastPage {
       if (range && typeof again.setSelectionRange === 'function') again.setSelectionRange(...range);
     }
     this.editor.renderCastChips();
-  }
-
-  // While a Story is linked, the prose update the last Cast edit calls for.
-  offerRow(bible) {
-    const story = this.editor.host.story?.();
-    if (!this.offer || !story) return null;
-    const name = bible.entities.find((item) => item.id === this.offer.entity)?.name ?? this.offer.entity;
-    const where = listed(this.offer.numbers);
-    const update = button('Update prose with the writer',
-      `Ask the Story’s writer to update the text in ${where} that still describes ${name} the old way`,
-      () => this.updateProse(), 'h3ct-primary');
-    update.disabled = !!story.job;
-    const row = el('div', 'h3cc-actions h3cc-offer');
-    row.append(update, el('span', 'h3cc-where', `Sends ${where}`));
-    return row;
-  }
-
-  unlinkedList() {
-    if (!this.unlinked.length) return null;
-    const list = el('ul', 'h3cc-unlinked');
-    const boxes = this.editor.state.boxes;
-    for (const item of this.unlinked) {
-      const entry = el('li', null, `Clip ${numberOf(boxes, item.box) || '?'} · ${item.label}: ${item.why}`);
-      entry.title = item.line;
-      list.append(entry);
-    }
-    return list;
   }
 
   thumbnail(picture) {
@@ -853,6 +770,7 @@ export class CastPage {
       const item = button('', `Show ${row.name}`, () => {
         this.selectedId = row.id;
         this.replacing = null;
+        this.addingPicture = false;
         this.choosingLook = null;
         this.render();
       }, 'h3cc-row');
@@ -862,7 +780,6 @@ export class CastPage {
       meta.append(el('span', 'h3cc-kind', row.kind));
       if (row.boxes) meta.append(el('span', 'h3cc-where', `${/[,–]/.test(row.boxes) ? 'clips' : 'clip'} ${row.boxes}`));
       if (row.looks > 1) meta.append(el('span', 'h3cc-looks', `${row.looks} looks`));
-      if (row.differs) meta.append(el('span', 'h3cc-differs', `${row.differs} differ${row.differs === 1 ? 's' : ''}`));
       item.append(this.thumbnail(row.picture), el('span', 'h3cc-name', row.name), meta);
       list.append(item);
     }
@@ -880,13 +797,13 @@ export class CastPage {
   }
 
   // A text control that keeps its draft across renders; Esc puts the saved text back.
-  draft(key, saved, rows, label, onApply, applyKey, title = COMPILE_TITLE) {
+  draft(key, saved, rows, label, onApply, applyKey, title = SAVE_TITLE) {
     const area = el('textarea', 'h3ct-text');
     area.rows = rows;
     area.dataset.key = key.split('|')[1];
     area.setAttribute('aria-label', label);
     area.value = this.drafts.get(key) ?? saved;
-    const apply = button('Apply', title, () => onApply(area.value), 'h3ct-primary');
+    const apply = button('Save', title, () => onApply(area.value), 'h3ct-primary');
     apply.dataset.key = applyKey;
     apply.hidden = area.value === saved;
     area.addEventListener('input', () => {
@@ -1099,12 +1016,22 @@ export class CastPage {
       const chip = el('span', 'h3cc-picture');
       chip.dataset.picture = picture;
       chip.append(referenceChip(images.find((ref) => ref.name === picture) ?? {name: picture, missing: true}),
-        button('Replace…', `Replace @${picture} with another picture in every line`, () => {
+        button('Replace…', `Replace @${picture} with another picture`, () => {
+          this.addingPicture = false;
           this.replacing = this.replacing === picture ? null : picture;
           this.render();
+        }),
+        button('×', `Remove @${picture} from ${entity.name}`, () => {
+          this.replacing = null;
+          this.applyEntity({...structuredClone(entity), pictures: entity.pictures.filter((slot) => slot !== picture)});
         }));
       pictures.append(chip);
     }
+    pictures.append(button('+ Picture…', `Assign a reference picture to ${entity.name}`, () => {
+      this.replacing = null;
+      this.addingPicture = !this.addingPicture;
+      this.render();
+    }));
     const parts = [fields, field('Pictures', pictures)];
     if (entity.pictures.includes(this.replacing)) {
       const from = this.replacing;
@@ -1114,11 +1041,27 @@ export class CastPage {
         if (value && value !== from) this.applyEntity(replacePicture(entity, from, value));
         else this.render();
       });
-      parts.push(picker, this.uploadInto(`Upload a picture into the Timeline and use it instead of @${from} in every line`,
+      parts.push(picker, this.uploadInto(`Upload a picture into the Timeline and use it instead of @${from}`,
         (slot) => {
           this.replacing = null;
           const now = this.entityNow(entity.id);
           return now?.pictures.includes(from) ? this.applyEntity(replacePicture(now, from, slot)) : false;
+        }));
+    } else if (this.addingPicture) {
+      const picker = el('div', 'h3cc-picker');
+      fillPicturePicker(picker, {value: '', refs: images, none: false, label: `Add picture for ${entity.name}`}, (value) => {
+        this.addingPicture = false;
+        if (value && !entity.pictures.includes(value)) {
+          this.applyEntity({...structuredClone(entity), pictures: [...entity.pictures, value]});
+        } else {
+          this.render();
+        }
+      });
+      parts.push(picker, this.uploadInto(`Upload a picture into the Timeline and assign it to ${entity.name}`,
+        (slot) => {
+          this.addingPicture = false;
+          const now = this.entityNow(entity.id);
+          return now ? this.applyEntity({...structuredClone(now), pictures: [...new Set([...now.pictures, slot])]}) : false;
         }));
     }
 
@@ -1126,15 +1069,13 @@ export class CastPage {
     strip.setAttribute('aria-label', `Where ${entity.name} appears`);
     for (const cell of stripCells(entity, this.view, boxes)) {
       const look = cell.look ? `look from clip ${numberOf(boxes, (entity.looks ?? [])[cell.look - 1]?.from)}` : 'description';
-      const title = cell.look == null ? `Clip ${cell.number} · not linked`
-        : cell.differs ? `Clip ${cell.number} differs from the bible` : `Clip ${cell.number} · ${look}`;
+      const title = cell.look == null ? `Clip ${cell.number} · not scheduled` : `Clip ${cell.number} · ${look}`;
       const node = button(String(cell.number), title, () => this.editor.select(cell.number - 1), 'h3cc-cell');
       node.dataset.box = cell.box;
       node.dataset.look = cell.look == null ? '' : String(cell.look);
       node.classList.toggle('empty', cell.look == null);
-      node.classList.toggle('differs', cell.differs);
       node.classList.toggle('selected', cell.number - 1 === this.editor.selected);
-      if (cell.look != null && !cell.differs) node.style.background = LOOK_COLORS[cell.look % LOOK_COLORS.length];
+      if (cell.look != null) node.style.background = LOOK_COLORS[cell.look % LOOK_COLORS.length];
       strip.append(node);
     }
     parts.push(field('Clips', strip));
@@ -1176,7 +1117,7 @@ export class CastPage {
       const [text, apply] = this.draft(key, look.description, 2, `Look from clip ${at || 'missing'}`,
         (value) => this.applyEntity(withLook(entity, look.from, value, boxes), {clear: [key]}), `look-apply:${look.from}`);
       const actions = el('div', 'h3cc-actions');
-      actions.append(where, apply, button('Delete', 'Delete this look; its clips take the wording before it',
+      actions.append(where, apply, button('Delete', 'Delete this look; existing clip prompts stay unchanged',
         () => this.applyEntity(withoutLook(entity, look.from))));
       row.append(actions, text);
       if (at) row.append(...this.lookPicture(entity, look, at, images));
@@ -1189,30 +1130,6 @@ export class CastPage {
     addLook.disabled = !box || (entity.looks ?? []).some((look) => look.from === box.id);
     parts.push(addLook);
     if (entity.kind !== 'prop' || entity.pins?.length) parts.push(this.pinList(entity));
-
-    for (const item of (this.view?.subjects ?? []).filter((subject) => subject.entity === entity.id && subject.state === 'differs')) {
-      const number = numberOf(boxes, item.box);
-      const row = el('div', 'h3cc-differ');
-      row.dataset.box = item.box;
-      row.dataset.label = item.label;
-      const someone = el('select', 'h3ct-select');
-      someone.dataset.key = `someone:${item.box}:${item.label}`;
-      someone.setAttribute('aria-label', 'Link this subject to someone else');
-      someone.append(option('', 'Someone else…'), ...others.map((other) => option(other.id, other.name)),
-        option('new', 'New entity from this line'));
-      someone.addEventListener('change', () => {
-        if (someone.value) this.change({action: 'apply', bible, links: {[item.box]: {[item.label]: someone.value}}});
-      });
-      const actions = el('div', 'h3cc-actions');
-      actions.append(
-        button('Use the bible’s wording', 'Write the bible’s wording into this clip', () => this.change({action: 'apply', bible,
-          force: [[item.box, item.label]]})),
-        button(`Make it a look from clip ${number}`, 'Keep this line and make it the look from this clip on',
-          () => this.applyEntity(withLook(entity, item.box, item.text, boxes))),
-        someone);
-      row.append(el('p', 'h3cc-line', `Clip ${number} · ${item.line}`), actions);
-      parts.push(row);
-    }
 
     const merge = el('select', 'h3ct-select');
     merge.dataset.key = 'merge';

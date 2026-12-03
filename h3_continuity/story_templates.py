@@ -32,8 +32,7 @@ SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:")
 DRIVE = re.compile(r"[A-Za-z]:")
 
 _RULE = "The template is the video the user wants this one to resemble. "
-_EXAMPLES = "its characters, names, places, titles and words are examples; "
-_WITHOUT_BIBLE = "use the idea's instead. The Guide and the idea win over it."
+_EXAMPLES = "its characters, names, places, titles and words are examples; use the story's own premise, rules and cast instead."
 EDIT_RULE = ("The payload's template is the video the user wants this one to resemble: keep revised boxes in its "
              "style, and treat its characters, names and words as examples.")
 
@@ -63,21 +62,45 @@ def folder():
     return os.path.join(folder_paths.get_user_directory(), "h3c_templates")
 
 
-def plan_rule(bible):
+def plan_rule(_bible=False):
     return ("- " + _RULE + "Shape the plan after it: spread its sequence over the boxes in order, stretching or "
             "repeating it to fill them, and start each beat with the part of the template that box plays. Its own "
-            "length is not the film's. Take its style and rules, not its content: " + _EXAMPLES
-            + ("use the idea's and the bible's instead." if bible else _WITHOUT_BIBLE))
+            "length is not the film's. Take its style and rules, not its content: " + _EXAMPLES)
 
 
-def write_rule(bible):
+def write_rule(_bible=False):
     return (_RULE + "Stage this box's part of it in its style: its look, camera, editing rhythm, transitions, "
-            "typography and sound. " + _EXAMPLES[0].upper() + _EXAMPLES[1:]
-            + ("use the bible's and the idea's instead." if bible else _WITHOUT_BIBLE))
+            "typography and sound. " + _EXAMPLES[0].upper() + _EXAMPLES[1:])
 
 
 def block(template):
     return f"Template: {template.name}\n{template.text}"
+
+
+def load_prompt_block(template_id: str, root=None, examples=EXAMPLES) -> str:
+    """Load a template by id or name and return a single prompt block, or "" if absent/unusable."""
+    if not isinstance(template_id, str) or not template_id.strip():
+        return ""
+    cleaned = template_id.strip()
+    template = find(cleaned, root=root, examples=examples)
+    if template is None:
+        key = cleaned.casefold()
+        candidates = []
+        for search_root, prefix in ((folder() if root is None else root, ""), (examples, EXAMPLE)):
+            try:
+                candidates.extend(scan(search_root, prefix))
+            except OSError:
+                continue
+        template = next(
+            (item for item in candidates
+             if item.id.casefold() == key
+             or item.name.casefold() == key
+             or item.id.removeprefix(EXAMPLE).casefold() == key),
+            None,
+        )
+    if template is None or template.problem or not template.text:
+        return ""
+    return block(template)
 
 
 def listing(root=None, examples=EXAMPLES):

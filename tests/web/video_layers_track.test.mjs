@@ -79,6 +79,7 @@ test('a clip with one video has no badge or stripes', () => {
 
 test('Last caption names the closing video', () => {
   const editor = open();
+  editor.renderStills();
   const last = findAll(editor.stillsEl, (node) => node.dataset?.target === 'last')[0];
   assert.match(last.textContent, /under 1b/);
   const first = findAll(editor.stillsEl, (node) => node.dataset?.target === 'first')[0];

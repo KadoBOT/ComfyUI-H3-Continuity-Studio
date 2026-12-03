@@ -250,6 +250,73 @@ test('overlapPairs and visibleSpans sweep-line match naive O(N^2) reference exac
   assert.deepEqual(visibleSpans(state, idx), visibleSpans(state));
 });
 
+test('tracks.visibleSpans sweep-line and tracks.endFrame match naive reference including trimmed clips', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+      {id: 'v3', type: 'video', name: 'Video 3'},
+    ],
+    boxes: [
+      {id: 'c1', track: 'v1', start: 0, frames: 60, trim_in: 6, trim_out: 54, cut: true, prompt: 'a'}, // visible 48: [0, 48)
+      {id: 'c2', track: 'v2', start: 0, frames: 24, cut: true, prompt: 'b'}, // [0, 24)
+      {id: 'c3', track: 'v2', start: 48, frames: 48, cut: true, prompt: 'c'}, // [48, 96)
+      {id: 'c4', track: 'v1', start: 60, frames: 60, cut: true, prompt: 'd'}, // [60, 120)
+      {id: 'c5', track: 'v3', start: 12, frames: 80, cut: true, prompt: 'e'}, // [12, 92)
+      {id: 'c6', track: 'v1', start: 132, frames: 30, trim_out: 24, cut: true, prompt: 'f'}, // gap [120, 132), visible [132, 156)
+    ],
+    overlap_switches: [{id: 's1', from: 'c1', to: 'c5', at: 30, fade: 4, sound: 'screen'}],
+  }));
+  const idx = tracks.buildIndex(state);
+
+  // Reference O(N^2) visibleSpans
+  const spans = tracks.placements(state);
+  const priority = new Map(state.tracks.map((t, i) => [t.id, i]));
+  const boundaries = [...new Set([0, ...spans.flatMap(p => [p.start, p.end]), ...state.overlap_switches.map(s => s.at)])].sort((a, b) => a - b);
+  const expected = [];
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const start = boundaries[i], end = boundaries[i + 1];
+    const active = spans.filter(p => p.start <= start && p.end > start).sort((a, b) => priority.get(a.track) - priority.get(b.track));
+    let top = active.at(-1);
+    for (const sw of state.overlap_switches) {
+      if (top && [sw.from, sw.to].includes(top.id) && [sw.from, sw.to].every(id => active.some(p => p.id === id))) {
+        top = active.find(p => p.id === (start < sw.at ? sw.from : sw.to));
+      }
+    }
+    const id = top?.id ?? null, last = expected.at(-1);
+    if (last && last.id === id) last.end = end;
+    else expected.push({start, end, id});
+  }
+
+  assert.deepEqual(tracks.visibleSpans(state), expected);
+  assert.deepEqual(tracks.visibleSpans(state, idx), expected);
+
+  // Direct endFrame vs indexed endFrame (endById) on multi-track and linear timelines with trimmed clips
+  for (const box of state.boxes) {
+    assert.equal(tracks.endFrame(state, box.id), tracks.endFrame(state, box.id, idx));
+    assert.equal(idx.endById.get(box.id), tracks.endFrame(state, box.id));
+  }
+  assert.equal(tracks.endFrame(state, 'c1'), 48);
+  assert.equal(tracks.endFrame(state, 'c6'), 156);
+  assert.equal(tracks.endFrame(state, 'missing'), 0);
+
+  const linear = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [
+      {id: 'a', frames: 60, trim_in: 10, trim_out: 50, cut: true, prompt: 'a'}, // 40 -> end 40
+      {id: 'b', frames: 48, trim_out: 30, cut: true, prompt: 'b'}, // 30 -> end 70
+    ],
+  }));
+  const linearIdx = tracks.buildIndex(linear);
+  assert.equal(tracks.endFrame(linear, 'a'), 40);
+  assert.equal(tracks.endFrame(linear, 'b'), 70);
+  assert.equal(tracks.endFrame(linear, 'b', linearIdx), 70);
+  assert.equal(tracks.endFrame(linear, 'missing'), 0);
+});
+
 test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoids double open, and hoists connected()', async () => {
   const initial = richState({withTracks: false, count: 8});
   let connectedCalls = 0;

@@ -13,7 +13,6 @@ import folder_paths
 
 from . import timeline as rules, h3_prompt_ir as ir, h3_prompt_compile as compiler, timed_text
 from . import reference_replacements, timing
-from .story_bible import is_story_source
 from .store import validate_name
 
 REVISION = "timeline-prepare-v3"
@@ -26,7 +25,7 @@ LOADERS = {"LoadImage": ("image", "image"), "LoadImageOutput": ("image", "image"
 
 def instructions():
     """Ship maintained public/native bodies, so remote authors need no repository access."""
-    from .story_prompts import GUIDE, H3_WRITING_GUIDANCE, TRANSITION_GUIDANCE
+    from .prompt_guidance import GUIDE, H3_WRITING_GUIDANCE, TRANSITION_GUIDANCE
     root = Path(__file__).resolve().parent.parent
     guides = [dict(id=key, body=body) for key, body in GUIDE.items()]
     guides.extend([dict(id="prompt-writing", body=H3_WRITING_GUIDANCE),
@@ -450,14 +449,14 @@ def normalize(line):
         fail("timeline", str(error))
     line["version"], line["prompt"] = 1, parsed.prompt
     for index, (raw, box) in enumerate(zip(line.setdefault("boxes", []), parsed.boxes)):
-        if raw.get("source") is not None and not is_story_source(raw["source"]):
-            fail(f"timeline.boxes.{index}.source",
-                 "source is reserved for what H3's Story wrote for a box; keep your own metadata under another key")
         # The dataclass owns recognized normalization, the dictionary owns opaque consumer fields.
         normalized = dataclasses.asdict(box)
         if not box.flf_refmods:
             normalized.pop("flf_refmods")
             raw.pop("flf_refmods", None)
+        for field_name, default_val in (("beat", ""), ("ending_summary", ""), ("story_outdated", False), ("prompt_origin", "ai")):
+            if field_name not in raw and normalized.get(field_name) == default_val:
+                normalized.pop(field_name, None)
         raw.update(normalized)
     if parsed.timed_text is not None:
         line["timed_text"] = dict(line["timed_text"], **parsed.timed_text)

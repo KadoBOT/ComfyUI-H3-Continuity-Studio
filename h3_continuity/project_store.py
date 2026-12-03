@@ -1,0 +1,2834 @@
+"""Unified Studio project store backed by studio_db (studio.sqlite3) and lightweight checkpoints."""
+
+import contextlib
+import copy
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+import unicodedata
+import uuid
+from pathlib import Path
+
+import folder_paths
+
+from . import nodes, store, studio_db, takes, timing
+
+LOCK = threading.RLock()
+_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+_CURRENT_FILE = "current.json"
+_SNAPSHOT_FILE = "workflow_snapshot.json"
+_CHECKPOINTS_DIR = "checkpoints"
+_AI_SETTINGS_FILE = "_ai_settings.json"
+_IMAGE_DESCRIPTIONS_FILE = "_image_descriptions.json"
+_MAX_TITLE = 120
+
+
+def projects_root() -> str:
+    """Root directory for unified Studio projects (user/__system/h3c_projects)."""
+    return folder_paths.get_system_user_directory("h3c_projects")
+
+
+def read_json(path: str, default=None):
+    """Read a UTF-8 JSON file, returning `default` if the file does not exist."""
+    try:
+        with open(path, encoding="utf-8-sig") as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return default
+
+
+def write_json(path: str, data) -> None:
+    """Atomically write `data` as UTF-8 JSON via mkstemp + fsync + os.replace."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=parent, suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, allow_nan=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _validate_id(value: str, label: str = "project_id") -> str:
+    if (
+        not isinstance(value, str)
+        or not _ID_RE.fullmatch(value)
+        or value in (".", "..")
+        or value.endswith(".")
+    ):
+        raise ValueError(f"Invalid {label}: {value!r}")
+    return value
+
+
+def _validate_sequence(sequence) -> str:
+    if not isinstance(sequence, str):
+        raise ValueError("Sequence name must be a non-empty string.")
+    return store.validate_name(sequence)
+
+
+def _normalize_timeline(timeline) -> dict:
+    if timeline is None:
+        return {}
+    if isinstance(timeline, str):
+        parsed = json.loads(timeline or "{}")
+    elif isinstance(timeline, dict):
+        parsed = timeline
+    else:
+        raise ValueError("Project timeline must be a JSON object or JSON string.")
+    if not isinstance(parsed, dict):
+        raise ValueError("Project timeline must be a JSON object.")
+    return copy.deepcopy(parsed)
+
+
+def _normalize_title(title, default: str = "Untitled project") -> str:
+    if title is None:
+        return default
+    if not isinstance(title, str):
+        raise ValueError("Project title must be a string.")
+    cleaned = title.strip()
+    if len(cleaned) > _MAX_TITLE:
+        raise ValueError("Project title must be at most 120 characters.")
+    return cleaned or default
+
+
+def _encode_json(value) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _compute_disk_sig(
+    project_id: str,
+    title: str,
+    sequence: str,
+    revision: int,
+    timeline_json: str,
+    story_settings_json: str,
+) -> str:
+    payload = json.dumps(
+        [project_id, title, sequence, int(revision), timeline_json, story_settings_json],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _project_metrics(timeline: dict) -> tuple[int, float]:
+    boxes = timeline.get("boxes") if isinstance(timeline, dict) and isinstance(timeline.get("boxes"), list) else []
+    total_frames = sum(
+        int(b.get("frames") or 0)
+        for b in boxes
+        if isinstance(b, dict) and isinstance(b.get("frames"), (int, float))
+    )
+    duration_s = round(total_frames / timing.FPS, 2) if total_frames > 0 else 0.0
+    return len(boxes), duration_s
+
+
+def _extract_fts_body(timeline: dict, story_settings: dict | None = None) -> str:
+    parts: list[str] = []
+
+    def add_text(val) -> None:
+        if isinstance(val, str):
+            text = val.strip()
+            if text:
+                parts.append(text)
+
+    if isinstance(story_settings, dict):
+        for key in ("idea", "premise", "summary", "guide", "style", "logline", "legacy_checkpoint_name"):
+            add_text(story_settings.get(key))
+
+    if isinstance(timeline, dict):
+        story = timeline.get("story")
+        if isinstance(story, dict):
+            for key in ("title", "premise", "logline", "summary", "style", "notes", "idea"):
+                add_text(story.get(key))
+            for list_key in ("cast", "characters", "beats"):
+                items = story.get(list_key)
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, str):
+                            add_text(item)
+                        elif isinstance(item, dict):
+                            for sub_key in ("name", "role", "description", "summary", "prompt", "title", "beat"):
+                                add_text(item.get(sub_key))
+
+        bible = timeline.get("bible")
+        if isinstance(bible, dict):
+            for key in ("style", "premise", "summary", "notes"):
+                add_text(bible.get(key))
+            entities = bible.get("entities")
+            if isinstance(entities, list):
+                for ent in entities:
+                    if isinstance(ent, dict):
+                        for sub_key in ("name", "kind", "description", "traits", "prompt"):
+                            add_text(ent.get(sub_key))
+
+        boxes = timeline.get("boxes")
+        if isinstance(boxes, list):
+            for box in boxes:
+                if isinstance(box, dict):
+                    for key in ("prompt", "label", "note", "title", "beat", "dialogue", "audio_prompt"):
+                        add_text(box.get(key))
+
+    return "\n".join(parts)
+
+
+def _format_checkpoint_ts(value) -> str:
+    if isinstance(value, (int, float)):
+        return datetime.datetime.fromtimestamp(float(value), tz=datetime.timezone.utc).isoformat(
+            timespec="microseconds"
+        )
+    if isinstance(value, str):
+        return value
+    return ""
+
+
+def _parse_checkpoint_ts(value, fallback: float) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            dt = datetime.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            return dt.timestamp()
+        except ValueError:
+            pass
+    return float(fallback)
+
+
+def _row_to_current_dict(row) -> dict:
+    tl_raw = row["timeline_json"] or "{}"
+    ss_raw = row["story_settings_json"] or "{}"
+    try:
+        timeline = json.loads(tl_raw)
+        if not isinstance(timeline, dict):
+            timeline = {}
+    except ValueError:
+        timeline = {}
+    try:
+        story_settings = json.loads(ss_raw)
+        if not isinstance(story_settings, dict):
+            story_settings = {}
+    except ValueError:
+        story_settings = {}
+    sig = _compute_disk_sig(
+        row["id"],
+        row["title"],
+        row["sequence"],
+        int(row["revision"]),
+        tl_raw,
+        ss_raw,
+    )
+    return {
+        "version": 1,
+        "id": row["id"],
+        "title": row["title"],
+        "sequence": row["sequence"],
+        "updated": float(row["updated"]),
+        "revision": int(row["revision"]),
+        "timeline": timeline,
+        "story_settings": story_settings,
+        "disk_sig": sig,
+    }
+
+
+def _sync_take_refs_in_tx(
+    db,
+    *,
+    owner_kind: str,
+    owner_id: str,
+    sequence: str,
+    timeline: dict | None,
+    active_takes: dict | None = None,
+) -> None:
+    db.execute(
+        "DELETE FROM project_take_refs WHERE owner_kind = ? AND owner_id = ?",
+        (owner_kind, owner_id),
+    )
+    if not isinstance(sequence, str) or not sequence.strip():
+        return
+    try:
+        norm_seq = os.path.normcase(store.validate_name(sequence))
+    except ValueError:
+        return
+
+    rows_to_insert: set[tuple[str, str, str, str, str]] = set()
+    if isinstance(active_takes, dict):
+        for key, created_id in active_takes.items():
+            if isinstance(created_id, str) and created_id.strip():
+                rows_to_insert.add((norm_seq, owner_kind, owner_id, str(key), created_id.strip()))
+
+    source_takes: set[str] = set()
+    _collect_timeline_source_takes(timeline, source_takes)
+    for created_id in source_takes:
+        rows_to_insert.add((norm_seq, owner_kind, owner_id, "source_take", created_id))
+
+    if rows_to_insert:
+        db.executemany(
+            """
+            INSERT OR IGNORE INTO project_take_refs
+                (sequence, owner_kind, owner_id, take_key, entry_created)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            list(rows_to_insert),
+        )
+
+
+def _upsert_meta_and_fts_in_tx(
+    db,
+    *,
+    project_id: str,
+    title: str,
+    sequence: str,
+    timeline: dict,
+    story_settings: dict,
+    updated: float,
+    created: float | None = None,
+    clear_custom_title: bool = False,
+    default_origin: str = "studio",
+    force_archived: bool | None = None,
+    default_custom_title: str = "",
+) -> dict:
+    boxes = timeline.get("boxes") if isinstance(timeline, dict) and isinstance(timeline.get("boxes"), list) else []
+    content_hash = studio_db.compute_content_hash(title, sequence, boxes)
+    existing_meta = db.execute(
+        "SELECT * FROM library_meta WHERE project_key = ?", (project_id,)
+    ).fetchone()
+    if existing_meta is not None:
+        folder = existing_meta["folder"]
+        pinned = int(existing_meta["pinned"])
+        archived = int(bool(force_archived)) if force_archived is not None else int(existing_meta["archived"])
+        trashed_at = existing_meta["trashed_at"]
+        custom_title = "" if clear_custom_title else (existing_meta["custom_title"] or default_custom_title)
+        origin = existing_meta["origin"] or default_origin
+        final_created = float(existing_meta["created"])
+    else:
+        folder = ""
+        pinned = 0
+        archived = int(bool(force_archived)) if force_archived is not None else 0
+        trashed_at = None
+        custom_title = default_custom_title
+        origin = default_origin
+        final_created = float(created if created is not None else updated)
+
+    db.execute(
+        """
+        INSERT INTO library_meta
+            (project_key, folder, pinned, archived, trashed_at, custom_title,
+             origin, content_hash, created, updated)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(project_key) DO UPDATE SET
+            folder = excluded.folder,
+            pinned = excluded.pinned,
+            archived = excluded.archived,
+            trashed_at = excluded.trashed_at,
+            custom_title = excluded.custom_title,
+            origin = excluded.origin,
+            content_hash = excluded.content_hash,
+            created = excluded.created,
+            updated = excluded.updated
+        """,
+        (
+            project_id,
+            folder,
+            pinned,
+            archived,
+            trashed_at,
+            custom_title,
+            origin,
+            content_hash,
+            final_created,
+            float(updated),
+        ),
+    )
+
+    fts_title = f"{custom_title} {title}".strip() if custom_title and custom_title != title else title
+    fts_body = _extract_fts_body(timeline, story_settings)
+    db.execute("DELETE FROM projects_fts WHERE project_key = ?", (project_id,))
+    db.execute(
+        """
+        INSERT INTO projects_fts (project_key, title, sequence, folder, body)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (project_id, fts_title or "", sequence or "", folder or "", fts_body or ""),
+    )
+    return {
+        "project_key": project_id,
+        "folder": folder,
+        "pinned": bool(pinned),
+        "archived": bool(archived),
+        "trashed_at": float(trashed_at) if trashed_at is not None else None,
+        "custom_title": custom_title,
+        "origin": origin,
+        "content_hash": content_hash,
+        "created": final_created,
+        "updated": float(updated),
+    }
+
+
+def sync_project_index(project_id: str, *, db=None) -> None:
+    """Keep library_meta and projects_fts synchronized for one project."""
+    pid = _validate_id(project_id, "project_id")
+
+    def _run(conn) -> None:
+        row = conn.execute(
+            """
+            SELECT id, title, sequence, timeline_json, story_settings_json, created, updated
+            FROM projects WHERE id = ? AND revision > 0
+            """,
+            (pid,),
+        ).fetchone()
+        if row is None:
+            return
+        try:
+            tl = json.loads(row["timeline_json"] or "{}")
+            if not isinstance(tl, dict):
+                tl = {}
+        except ValueError:
+            tl = {}
+        try:
+            ss = json.loads(row["story_settings_json"] or "{}")
+            if not isinstance(ss, dict):
+                ss = {}
+        except ValueError:
+            ss = {}
+        _upsert_meta_and_fts_in_tx(
+            conn,
+            project_id=pid,
+            title=row["title"] or "Untitled project",
+            sequence=row["sequence"] or "",
+            timeline=tl,
+            story_settings=ss,
+            updated=float(row["updated"]),
+            created=float(row["created"]),
+        )
+
+    if db is not None:
+        _run(db)
+        return
+    with LOCK, studio_db.transaction() as conn:
+        _run(conn)
+
+
+def sync_all_fts() -> None:
+    """Refresh FTS rows for all projects (e.g. after folder rename or delete)."""
+    with LOCK, studio_db.transaction() as db:
+        rows = db.execute(
+            """
+            SELECT p.id, p.title, p.sequence, p.timeline_json, p.story_settings_json,
+                   COALESCE(m.folder, '') AS folder, COALESCE(m.custom_title, '') AS custom_title
+            FROM projects p
+            LEFT JOIN library_meta m ON m.project_key = p.id
+            WHERE p.revision > 0
+            """
+        ).fetchall()
+        for row in rows:
+            try:
+                tl = json.loads(row["timeline_json"] or "{}")
+                if not isinstance(tl, dict):
+                    tl = {}
+            except ValueError:
+                tl = {}
+            try:
+                ss = json.loads(row["story_settings_json"] or "{}")
+                if not isinstance(ss, dict):
+                    ss = {}
+            except ValueError:
+                ss = {}
+            custom_title = row["custom_title"] or ""
+            title = row["title"] or ""
+            fts_title = f"{custom_title} {title}".strip() if custom_title and custom_title != title else title
+            fts_body = _extract_fts_body(tl, ss)
+            db.execute("DELETE FROM projects_fts WHERE project_key = ?", (row["id"],))
+            db.execute(
+                """
+                INSERT INTO projects_fts (project_key, title, sequence, folder, body)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (row["id"], fts_title, row["sequence"] or "", row["folder"] or "", fts_body),
+            )
+
+
+def _manifest_entries(manifest: dict) -> list[tuple[str, str, dict]]:
+    """Yield (kind, active_key, entry) across active segments, bridges, layers, and patches."""
+    found = []
+    for entry in manifest.get("segments", []):
+        if not isinstance(entry, dict):
+            continue
+        box_id = store.box_of(entry)
+        if box_id:
+            found.append(("box", box_id, entry))
+        else:
+            key = f"segment:{entry.get('index', entry.get('stem', ''))}"
+            found.append(("segment", key, entry))
+    for entry in manifest.get("bridges", []):
+        if not isinstance(entry, dict):
+            continue
+        box_id = entry.get("box") or (entry.get("timeline") or {}).get("bridge")
+        if box_id:
+            found.append(("bridge", f"bridge:{box_id}", entry))
+    for entry in manifest.get("layers", []):
+        if not isinstance(entry, dict):
+            continue
+        layer_id = entry.get("layer") or (entry.get("timeline") or {}).get("layer")
+        if layer_id:
+            found.append(("layer", f"layer:{layer_id}", entry))
+    for entry in manifest.get("patches", []):
+        if not isinstance(entry, dict):
+            continue
+        patch_id = entry.get("patch") or (entry.get("timeline") or {}).get("patch")
+        if patch_id:
+            found.append(("patch", f"patch:{patch_id}", entry))
+    return found
+
+
+def _key_kind(key: str) -> tuple[str, str]:
+    if key.startswith("bridge:"):
+        return "bridge", key[len("bridge:"):]
+    if key.startswith("layer:"):
+        return "layer", key[len("layer:"):]
+    if key.startswith("patch:"):
+        return "patch", key[len("patch:"):]
+    if key.startswith("segment:"):
+        return "segment", key[len("segment:"):]
+    return "box", key
+
+
+def _entry_files_present(directory: str, entry: dict) -> bool:
+    if not entry or not entry.get("stem"):
+        return False
+    if not store.has_segment_latents(directory, entry):
+        return False
+    video = entry.get("video")
+    if isinstance(video, dict) and video.get("file"):
+        if not os.path.isfile(os.path.join(directory, video["file"])):
+            return False
+    return True
+
+
+def _archive_record(kind: str, entry: dict, relative: str, now: datetime.datetime) -> dict:
+    ts = now.isoformat(timespec="seconds")
+    if kind == "bridge":
+        return {"bridge": entry.get("box") or (entry.get("timeline") or {}).get("bridge"), "archived": ts, "folder": relative}
+    if kind == "layer":
+        return {"layer": entry.get("layer") or (entry.get("timeline") or {}).get("layer"), "archived": ts, "folder": relative}
+    if kind == "patch":
+        return {"patch": entry.get("patch") or (entry.get("timeline") or {}).get("patch"), "archived": ts, "folder": relative}
+    return {"index": entry.get("index"), "archived": ts, "folder": relative}
+
+
+def _archive_stem_tracked(folder: str, stem: str, now: datetime.datetime, all_moves: list, created_archives: list):
+    """Move all files of `stem` into a new takes/<stem>_<ts>/ folder via os.replace, tracking every move."""
+    names = store._stem_files(folder, stem)
+    if not names:
+        return None
+    relative = store._take_folder(folder, stem, now)
+    created_archives.append(relative)
+    for name in names:
+        src = os.path.join(folder, name)
+        dst = os.path.join(folder, relative, name)
+        os.replace(src, dst)
+        all_moves.append((src, dst))
+    return relative
+
+
+def _all_used_sequences() -> set[str]:
+    used: set[str] = set()
+    with studio_db.connect() as db:
+        for row in db.execute("SELECT DISTINCT sequence FROM projects WHERE sequence != ''").fetchall():
+            if row["sequence"]:
+                used.add(os.path.normcase(row["sequence"]))
+    seq_root = nodes.sequences_root()
+    if os.path.isdir(seq_root):
+        for name in os.listdir(seq_root):
+            used.add(os.path.normcase(name))
+    return used
+
+
+def _unique_sequence_name(base: str, suffix_word: str = "copy") -> str:
+    try:
+        clean_base = _validate_sequence(base)
+    except ValueError:
+        clean_base = "timeline"
+    used = _all_used_sequences()
+    prefix = clean_base[: max(1, 56 - len(suffix_word))].rstrip(" .") or "timeline"
+    candidate = f"{prefix}_{suffix_word}"
+    number = 1
+    while os.path.normcase(candidate) in used:
+        number += 1
+        tail = f"_{suffix_word}_{number}"
+        candidate = (clean_base[: max(1, 64 - len(tail))].rstrip(" .") or "timeline") + tail
+    return store.validate_name(candidate)
+
+
+def _notify_project_updated(
+    project_id: str,
+    *,
+    revision: int,
+    sequence: str,
+    title: str = "",
+    client_id: str = "",
+) -> None:
+    """Broadcast project updates over ComfyUI's WebSocket so open tabs can live-sync."""
+    import sys
+
+    instance = getattr(getattr(sys.modules.get("server"), "PromptServer", None), "instance", None)
+    if instance is not None:
+        try:
+            instance.send_sync("h3c-project-updated", {
+                "project_id": project_id,
+                "revision": revision,
+                "sequence": sequence,
+                "title": str(title or ""),
+                "client_id": str(client_id or ""),
+            })
+        except Exception:
+            pass
+
+
+def save_current(
+    project_id,
+    *,
+    title,
+    sequence,
+    timeline,
+    story_settings=None,
+    expected_revision=None,
+    client_id: str = "",
+    _notify: bool = True,
+) -> dict:
+    """Atomically upsert a project in studio.sqlite3; returns {id, revision, updated, disk_sig, conflict?}."""
+    pid = _validate_id(project_id, "project_id")
+    seq = _validate_sequence(sequence)
+    provided_title = _normalize_title(title) if title is not None else None
+    provided_tl = _normalize_timeline(timeline) if timeline is not None else None
+    if story_settings is not None and not isinstance(story_settings, dict):
+        raise ValueError("story_settings must be a JSON object.")
+    if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+        raise ValueError("expected_revision must be a non-negative integer.")
+    clean_client_id = str(client_id or "")
+
+    with LOCK:
+        with studio_db.transaction() as db:
+            row = db.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone()
+            existing = _row_to_current_dict(row) if (row is not None and int(row["revision"]) > 0) else None
+            current_rev = existing["revision"] if existing is not None else 0
+            existing_sig = existing["disk_sig"] if existing is not None else ""
+
+            if expected_revision is not None and current_rev != expected_revision:
+                return {
+                    "id": pid,
+                    "revision": current_rev,
+                    "updated": existing["updated"] if existing is not None else 0,
+                    "disk_sig": existing_sig,
+                    "conflict": True,
+                    "project": existing,
+                }
+
+            old_title = existing["title"] if existing is not None else None
+            old_story_title = (
+                ((existing.get("timeline") or {}).get("story") or {}).get("title")
+                if existing is not None and isinstance(existing.get("timeline"), dict)
+                else None
+            )
+            tl = provided_tl if provided_tl is not None else copy.deepcopy((existing or {}).get("timeline") or {})
+            new_story_title = (
+                (tl.get("story") or {}).get("title")
+                if isinstance(tl, dict) and isinstance(tl.get("story"), dict)
+                else None
+            )
+
+            clear_custom_title = False
+            if provided_title is not None:
+                clean_title = provided_title
+                if old_title is not None and clean_title != old_title:
+                    clear_custom_title = True
+            else:
+                if (
+                    isinstance(new_story_title, str)
+                    and new_story_title.strip()
+                    and new_story_title.strip() != (str(old_story_title or "").strip())
+                ):
+                    clean_title = _normalize_title(new_story_title)
+                    clear_custom_title = True
+                else:
+                    clean_title = old_title or "Untitled project"
+
+            settings = (
+                copy.deepcopy(story_settings)
+                if story_settings is not None
+                else copy.deepcopy((existing or {}).get("story_settings") or {})
+            )
+            revision = current_rev + 1
+            updated = time.time()
+            created = float(row["created"]) if (row is not None and row["created"]) else updated
+            workflow_snapshot_json = row["workflow_snapshot_json"] if row is not None else None
+
+            tl_json = _encode_json(tl)
+            ss_json = _encode_json(settings)
+            box_count, duration_s = _project_metrics(tl)
+            disk_sig = _compute_disk_sig(pid, clean_title, seq, revision, tl_json, ss_json)
+
+            db.execute(
+                """
+                INSERT INTO projects
+                    (id, title, sequence, revision, disk_sig, box_count, duration_s,
+                     timeline_json, story_settings_json, workflow_snapshot_json, created, updated)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    sequence = excluded.sequence,
+                    revision = excluded.revision,
+                    disk_sig = excluded.disk_sig,
+                    box_count = excluded.box_count,
+                    duration_s = excluded.duration_s,
+                    timeline_json = excluded.timeline_json,
+                    story_settings_json = excluded.story_settings_json,
+                    workflow_snapshot_json = excluded.workflow_snapshot_json,
+                    updated = excluded.updated
+                """,
+                (
+                    pid,
+                    clean_title,
+                    seq,
+                    revision,
+                    disk_sig,
+                    box_count,
+                    duration_s,
+                    tl_json,
+                    ss_json,
+                    workflow_snapshot_json,
+                    created,
+                    updated,
+                ),
+            )
+            _sync_take_refs_in_tx(
+                db,
+                owner_kind="project",
+                owner_id=pid,
+                sequence=seq,
+                timeline=tl,
+            )
+            _upsert_meta_and_fts_in_tx(
+                db,
+                project_id=pid,
+                title=clean_title,
+                sequence=seq,
+                timeline=tl,
+                story_settings=settings,
+                updated=updated,
+                created=created,
+                clear_custom_title=clear_custom_title,
+            )
+
+    if _notify:
+        _notify_project_updated(
+            pid,
+            revision=revision,
+            sequence=seq,
+            title=clean_title,
+            client_id=clean_client_id,
+        )
+    return {"id": pid, "revision": revision, "updated": updated, "disk_sig": disk_sig}
+
+
+def load_current(project_id) -> dict | None:
+    """Load saved project from studio.sqlite3 with disk_sig, or None if not found."""
+    pid = _validate_id(project_id, "project_id")
+    with LOCK, studio_db.connect() as db:
+        row = db.execute(
+            "SELECT * FROM projects WHERE id = ? AND revision > 0", (pid,)
+        ).fetchone()
+        if row is None:
+            return None
+        return _row_to_current_dict(row)
+
+
+def load_current_meta(project_id) -> dict | None:
+    """Load lightweight metadata + disk_sig for a project, or None."""
+    pid = _validate_id(project_id, "project_id")
+    with LOCK, studio_db.connect() as db:
+        row = db.execute(
+            """
+            SELECT id, title, sequence, revision, timeline_json, story_settings_json, updated
+            FROM projects WHERE id = ? AND revision > 0
+            """,
+            (pid,),
+        ).fetchone()
+        if row is None:
+            return None
+        sig = _compute_disk_sig(
+            row["id"],
+            row["title"],
+            row["sequence"],
+            int(row["revision"]),
+            row["timeline_json"] or "{}",
+            row["story_settings_json"] or "{}",
+        )
+        return {
+            "ok": True,
+            "project_id": row["id"],
+            "revision": int(row["revision"]),
+            "sequence": row["sequence"] or "",
+            "updated": float(row["updated"]),
+            "disk_sig": sig,
+        }
+
+
+def load_workflow_snapshot(project_id) -> dict | None:
+    """Load persisted workflow snapshot for `project_id`, or None if absent."""
+    pid = _validate_id(project_id, "project_id")
+    with LOCK, studio_db.connect() as db:
+        row = db.execute(
+            "SELECT workflow_snapshot_json FROM projects WHERE id = ?", (pid,)
+        ).fetchone()
+        if row is None or not row["workflow_snapshot_json"]:
+            return None
+        try:
+            data = json.loads(row["workflow_snapshot_json"])
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+
+def save_workflow_snapshot(project_id, workflow_ui, workflow_api, *, extra=None) -> dict:
+    """Persist workflow snapshot ONLY on explicit Render/Save."""
+    pid = _validate_id(project_id, "project_id")
+    if workflow_ui is not None and not isinstance(workflow_ui, dict):
+        raise ValueError("workflow_ui must be a JSON object.")
+    if workflow_api is not None and not isinstance(workflow_api, dict):
+        raise ValueError("workflow_api must be a JSON object.")
+    if workflow_ui is None and workflow_api is None:
+        raise ValueError("workflow_snapshot requires workflow_ui or workflow_api.")
+    if extra is not None and not isinstance(extra, dict):
+        raise ValueError("workflow_snapshot extra must be a JSON object.")
+
+    with LOCK, studio_db.transaction() as db:
+        row = db.execute(
+            "SELECT workflow_snapshot_json FROM projects WHERE id = ?", (pid,)
+        ).fetchone()
+        existing = None
+        if row is not None and row["workflow_snapshot_json"]:
+            try:
+                parsed = json.loads(row["workflow_snapshot_json"])
+                if isinstance(parsed, dict):
+                    existing = parsed
+            except ValueError:
+                existing = None
+        revision = (existing.get("revision", 0) if isinstance(existing, dict) else 0) + 1
+        updated = time.time()
+        record = {
+            "version": 1,
+            "id": pid,
+            "revision": revision,
+            "updated": updated,
+            "workflow_ui": copy.deepcopy(workflow_ui),
+            "workflow_api": copy.deepcopy(workflow_api),
+        }
+        if extra:
+            for key, val in extra.items():
+                if key not in ("version", "id", "revision", "updated", "workflow_ui", "workflow_api"):
+                    record[key] = copy.deepcopy(val)
+        encoded = _encode_json(record)
+        db.execute(
+            """
+            INSERT INTO projects
+                (id, title, sequence, revision, disk_sig, box_count, duration_s,
+                 timeline_json, story_settings_json, workflow_snapshot_json, created, updated)
+            VALUES (?, '', '', 0, '', 0, 0.0, '{}', '{}', ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                workflow_snapshot_json = excluded.workflow_snapshot_json
+            """,
+            (pid, encoded, updated, updated),
+        )
+        return {"ok": True, "id": pid, "revision": revision, "updated": updated}
+
+
+def list_projects() -> list[dict]:
+    """List saved projects in studio.sqlite3, sorted newest-first by updated timestamp."""
+    with LOCK, studio_db.connect() as db:
+        rows = db.execute(
+            """
+            SELECT p.id, p.title, p.sequence, p.updated, p.revision, p.box_count,
+                   (SELECT COUNT(*) FROM project_checkpoints c WHERE c.project_id = p.id) AS checkpoints
+            FROM projects p
+            WHERE p.revision > 0
+            ORDER BY p.updated DESC, p.id ASC
+            """
+        ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "title": row["title"] or "Untitled project",
+                "sequence": row["sequence"] or "",
+                "updated": float(row["updated"]),
+                "revision": int(row["revision"]),
+                "boxes": int(row["box_count"]),
+                "checkpoints": int(row["checkpoints"]),
+            }
+            for row in rows
+        ]
+
+
+def find_project_by_sequence(sequence: str) -> str | None:
+    """Return an existing non-trashed project_id owning `sequence`, or None."""
+    if not isinstance(sequence, str) or not sequence.strip():
+        return None
+    try:
+        target = os.path.normcase(store.validate_name(sequence))
+    except ValueError:
+        return None
+    with LOCK, studio_db.connect() as db:
+        rows = db.execute(
+            """
+            SELECT p.id, p.sequence, COALESCE(m.archived, 0) AS archived, p.updated
+            FROM projects p
+            LEFT JOIN library_meta m ON m.project_key = p.id
+            WHERE p.revision > 0 AND m.trashed_at IS NULL
+            ORDER BY COALESCE(m.archived, 0) ASC, p.updated DESC, p.id ASC
+            """
+        ).fetchall()
+        for row in rows:
+            seq = row["sequence"]
+            if isinstance(seq, str) and seq.strip():
+                try:
+                    if os.path.normcase(store.validate_name(seq)) == target:
+                        return row["id"]
+                except ValueError:
+                    if os.path.normcase(seq.strip()) == target:
+                        return row["id"]
+        return None
+
+
+def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
+    """Save a lightweight checkpoint in SQLite with ZERO file moves on active takes."""
+    pid = _validate_id(project_id, "project_id")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= _MAX_TITLE:
+        raise ValueError("Checkpoint name must be 1-120 characters.")
+    clean_name = name.strip()
+    seq = _validate_sequence(sequence)
+    tl = _normalize_timeline(timeline)
+    folder = store.sequence_dir(nodes.sequences_root(), seq)
+
+    with nodes.sequence_lock(folder), LOCK:
+        manifest = store.load_manifest(folder) if os.path.isdir(folder) else store.empty_manifest(seq)
+        active_takes = {}
+        for _, key, entry in _manifest_entries(manifest):
+            created = entry.get("created")
+            if isinstance(created, str) and created:
+                active_takes[key] = created
+        checkpoint_id = f"cp_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
+        created_ts = time.time()
+        created_iso = _format_checkpoint_ts(created_ts)
+
+        with studio_db.transaction() as db:
+            db.execute(
+                """
+                INSERT OR IGNORE INTO projects
+                    (id, title, sequence, revision, disk_sig, box_count, duration_s,
+                     timeline_json, story_settings_json, workflow_snapshot_json, created, updated)
+                VALUES (?, '', ?, 0, '', 0, 0.0, '{}', '{}', NULL, ?, ?)
+                """,
+                (pid, seq, created_ts, created_ts),
+            )
+            db.execute(
+                """
+                INSERT INTO project_checkpoints
+                    (id, project_id, name, sequence, timeline_json, active_takes_json, created)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    checkpoint_id,
+                    pid,
+                    clean_name,
+                    seq,
+                    _encode_json(tl),
+                    _encode_json(active_takes),
+                    created_ts,
+                ),
+            )
+            _sync_take_refs_in_tx(
+                db,
+                owner_kind="checkpoint",
+                owner_id=checkpoint_id,
+                sequence=seq,
+                timeline=tl,
+                active_takes=active_takes,
+            )
+
+        return {
+            "version": 1,
+            "id": checkpoint_id,
+            "project_id": pid,
+            "name": clean_name,
+            "created": created_iso,
+            "sequence": seq,
+            "timeline": tl,
+            "active_takes": active_takes,
+        }
+
+
+create_checkpoint = save_checkpoint
+
+
+def list_checkpoints(project_id) -> list[dict]:
+    """List saved checkpoints for `project_id`, newest first."""
+    pid = _validate_id(project_id, "project_id")
+    with LOCK, studio_db.connect() as db:
+        rows = db.execute(
+            """
+            SELECT id, project_id, name, sequence, timeline_json, active_takes_json, created
+            FROM project_checkpoints
+            WHERE project_id = ?
+            ORDER BY created DESC, id DESC
+            """,
+            (pid,),
+        ).fetchall()
+        items = []
+        for row in rows:
+            try:
+                tl = json.loads(row["timeline_json"] or "{}")
+                if not isinstance(tl, dict):
+                    tl = {}
+            except ValueError:
+                tl = {}
+            try:
+                raw_active = row["active_takes_json"]
+                if raw_active is None or raw_active == "":
+                    active = {}
+                else:
+                    active = json.loads(raw_active)
+                if active is not None and not isinstance(active, dict):
+                    active = {}
+            except ValueError:
+                active = {}
+            boxes = tl.get("boxes") if isinstance(tl.get("boxes"), list) else []
+            items.append({
+                "id": row["id"],
+                "project_id": row["project_id"],
+                "name": row["name"] or "Checkpoint",
+                "created": _format_checkpoint_ts(row["created"]),
+                "sequence": row["sequence"] or "",
+                "active_takes": copy.deepcopy(active),
+                "boxes": len(boxes),
+            })
+        return items
+
+
+def _load_checkpoint_row(project_id: str, checkpoint_id: str) -> dict | None:
+    with studio_db.connect() as db:
+        row = db.execute(
+            """
+            SELECT id, project_id, name, sequence, timeline_json, active_takes_json, created
+            FROM project_checkpoints
+            WHERE id = ? AND project_id = ?
+            """,
+            (checkpoint_id, project_id),
+        ).fetchone()
+        if row is None:
+            return None
+        raw_active = row["active_takes_json"]
+        if raw_active is None or raw_active == "":
+            active_takes = {}
+        else:
+            active_takes = json.loads(raw_active)
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "name": row["name"],
+            "sequence": row["sequence"],
+            "timeline": json.loads(row["timeline_json"] or "{}"),
+            "active_takes": active_takes,
+            "created": _format_checkpoint_ts(row["created"]),
+        }
+
+
+def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dict:
+    """Restore a lightweight checkpoint atomically after auto-saving a 'Before restore' safety checkpoint."""
+    pid = _validate_id(project_id, "project_id")
+    cid = _validate_id(checkpoint_id, "checkpoint_id")
+
+    while True:
+        with LOCK:
+            cp_peek = _load_checkpoint_row(pid, cid)
+            if not isinstance(cp_peek, dict):
+                raise ValueError(f"Checkpoint {cid!r} not found.")
+            peek_seq = _validate_sequence(cp_peek.get("sequence"))
+            cur_peek = load_current(pid)
+            peek_safety_seq = (
+                cur_peek.get("sequence")
+                if cur_peek and cur_peek.get("sequence")
+                else peek_seq
+            )
+            try:
+                peek_safety_seq = _validate_sequence(peek_safety_seq)
+            except ValueError:
+                peek_safety_seq = peek_seq
+
+        folder = store.sequence_dir(nodes.sequences_root(), peek_seq)
+        safety_folder = store.sequence_dir(nodes.sequences_root(), peek_safety_seq)
+        lock_folders = sorted(
+            {os.path.normcase(os.path.abspath(f)): f for f in (folder, safety_folder)}.items(),
+            key=lambda item: item[0],
+        )
+
+        with contextlib.ExitStack() as stack:
+            for _, lock_folder in lock_folders:
+                stack.enter_context(nodes.sequence_lock(lock_folder))
+            stack.enter_context(LOCK)
+
+            cp = _load_checkpoint_row(pid, cid)
+            if not isinstance(cp, dict):
+                raise ValueError(f"Checkpoint {cid!r} not found.")
+            seq = _validate_sequence(cp.get("sequence"))
+            current = load_current(pid)
+            safety_seq = (
+                current.get("sequence")
+                if current and current.get("sequence")
+                else seq
+            )
+            try:
+                safety_seq = _validate_sequence(safety_seq)
+            except ValueError:
+                safety_seq = seq
+
+            if seq != peek_seq or safety_seq != peek_safety_seq:
+                continue
+
+            if takes.busy(folder):
+                raise ValueError(takes.BUSY)
+
+            safety_timeline = current.get("timeline") if current else {}
+            raw_wanted = cp.get("active_takes")
+            if raw_wanted is not None and not isinstance(raw_wanted, dict):
+                raise ValueError("Checkpoint active_takes must be a JSON object.")
+
+            if raw_wanted is not None:
+                wanted = raw_wanted
+                folder_exists = os.path.isdir(folder)
+                manifest = store.load_manifest(folder) if folder_exists else store.empty_manifest(seq)
+                archived_list = takes.saved_takes(folder) if folder_exists else []
+
+                active_items = _manifest_entries(manifest)
+                active_by_key = {key: (kind, entry) for kind, key, entry in active_items}
+                active_by_created = {
+                    entry["created"]: (kind, key, entry)
+                    for kind, key, entry in active_items
+                    if isinstance(entry.get("created"), str) and entry["created"]
+                }
+                archived_by_created = {}
+                for take in archived_list:
+                    entry = take.get("entry")
+                    if isinstance(entry, dict) and isinstance(entry.get("created"), str) and entry["created"]:
+                        archived_by_created.setdefault(entry["created"], take)
+
+                # Phase 1: Pre-validate every required take BEFORE saving "Before restore" or moving any file on disk.
+                kept_entries = {}
+                to_restore = []
+                required_stems = {}
+
+                for key, created_id in wanted.items():
+                    kind, _ = _key_kind(key)
+                    if not isinstance(created_id, str) or not created_id:
+                        raise ValueError(f"Checkpoint {cid!r} has an invalid take id for {key!r}.")
+
+                    if key in active_by_key and active_by_key[key][1].get("created") == created_id:
+                        entry = active_by_key[key][1]
+                        if not folder_exists or not _entry_files_present(folder, entry):
+                            raise ValueError(f"Active take {created_id!r} for {key!r} is missing its files on disk.")
+                        stem = entry["stem"]
+                        if stem in required_stems:
+                            raise ValueError(f"Checkpoint {cid!r} has conflicting stem {stem!r}.")
+                        required_stems[stem] = key
+                        kept_entries[key] = (kind, copy.deepcopy(entry))
+                        continue
+
+                    if created_id in active_by_created:
+                        _, _, entry = active_by_created[created_id]
+                        if not folder_exists or not _entry_files_present(folder, entry):
+                            raise ValueError(f"Active take {created_id!r} for {key!r} is missing its files on disk.")
+                        stem = entry["stem"]
+                        if stem in required_stems:
+                            raise ValueError(f"Checkpoint {cid!r} has conflicting stem {stem!r}.")
+                        required_stems[stem] = key
+                        kept_entries[key] = (kind, copy.deepcopy(entry))
+                        continue
+
+                    take = archived_by_created.get(created_id)
+                    if take is None:
+                        raise ValueError(f"Checkpoint {cid!r} references missing take {created_id!r} for {key!r}.")
+                    entry = take["entry"]
+                    take_dir = os.path.join(folder, take["folder"])
+                    if not _entry_files_present(take_dir, entry):
+                        raise ValueError(f"Archived take {created_id!r} for {key!r} is missing its files on disk.")
+                    stem = entry["stem"]
+                    if stem in required_stems:
+                        raise ValueError(f"Checkpoint {cid!r} has conflicting stem {stem!r}.")
+                    required_stems[stem] = key
+                    to_restore.append((key, kind, take))
+
+                kept_created = {entry["created"] for _, entry in kept_entries.values() if entry.get("created")}
+                displaced = [
+                    (kind, key, entry)
+                    for kind, key, entry in active_items
+                    if entry.get("created") not in kept_created
+                ]
+                restore_stems = {take["entry"]["stem"] for _, _, take in to_restore}
+                displaced_by_stem = {entry["stem"]: (kind, entry) for kind, _, entry in displaced if entry.get("stem")}
+
+                # Phase 1 succeeded: capture safety checkpoint right before Phase 2 file/manifest mutations.
+                safety_checkpoint = save_checkpoint(pid, "Before restore", timeline=safety_timeline, sequence=safety_seq)
+
+                # Phase 2: Perform swaps/archives with full rollback tracking.
+                now = datetime.datetime.now()
+                all_moves = []
+                created_archives = []
+                changed = bool(to_restore or displaced)
+
+                if changed:
+                    new_manifest = copy.deepcopy(manifest)
+                    new_takes = list(new_manifest.get("takes", []))
+                    restored_entries = {}
+                    try:
+                        for kind, _, entry in displaced:
+                            stem = entry.get("stem")
+                            if not stem or stem in restore_stems:
+                                continue
+                            rel = _archive_stem_tracked(folder, stem, now, all_moves, created_archives)
+                            if rel:
+                                new_takes.append(_archive_record(kind, entry, rel, now))
+
+                        for key, kind, take in to_restore:
+                            entry = copy.deepcopy(take["entry"])
+                            stem = entry["stem"]
+                            archived, moves = store.put_back_take(folder, stem, take["folder"], now)
+                            all_moves.extend(moves)
+                            if archived:
+                                created_archives.append(archived)
+                                disp_kind, disp_entry = displaced_by_stem.get(stem, (kind, entry))
+                                new_takes.append(_archive_record(disp_kind, disp_entry, archived, now))
+                            new_takes = [item for item in new_takes if item.get("folder") != take["folder"]]
+                            restored_entries[key] = (kind, entry)
+
+                        combined = {**kept_entries, **restored_entries}
+                        new_segments, new_bridges, new_layers, new_patches = [], [], [], []
+                        for key in wanted:
+                            kind, entry = combined[key]
+                            if kind == "bridge":
+                                new_bridges.append(entry)
+                            elif kind == "layer":
+                                new_layers.append(entry)
+                            elif kind == "patch":
+                                new_patches.append(entry)
+                            else:
+                                new_segments.append(entry)
+                        new_segments.sort(key=lambda e: e.get("index", 0))
+                        new_manifest["segments"] = new_segments
+                        if new_bridges or "bridges" in new_manifest:
+                            new_manifest["bridges"] = new_bridges
+                        if new_layers or "layers" in new_manifest:
+                            new_manifest["layers"] = new_layers
+                        if new_patches or "patches" in new_manifest:
+                            new_manifest["patches"] = new_patches
+                        new_manifest["takes"] = new_takes
+
+                        boxes = (cp.get("timeline") or {}).get("boxes")
+                        if isinstance(boxes, list):
+                            box_ids = [b["id"] for b in boxes if isinstance(b, dict) and b.get("id")]
+                            if box_ids:
+                                store.align(new_manifest, box_ids)
+
+                        new_manifest.pop("full_video", None)
+                        new_manifest.pop("preview_video", None)
+                        new_manifest.pop("partial_video", None)
+                        store.write_manifest(folder, new_manifest)
+                    except Exception:
+                        store.undo_moves(folder, all_moves, None)
+                        for rel in reversed(created_archives):
+                            path = os.path.join(folder, rel)
+                            if os.path.isdir(path) and not os.listdir(path):
+                                os.rmdir(path)
+                        raise
+            else:
+                # Timeline-only checkpoint (e.g. migrated legacy checkpoint with active_takes=None):
+                # skip Phase 1/2 take swaps completely so active renders are never displaced or wiped.
+                safety_checkpoint = save_checkpoint(pid, "Before restore", timeline=safety_timeline, sequence=safety_seq)
+
+            # Phase 3: Update current project to the restored checkpoint's timeline & sequence.
+            title = (current.get("title") if current else None) or cp.get("name") or "Untitled project"
+            story_settings = (current.get("story_settings") if current else {}) or {}
+            save_current(
+                pid,
+                title=title,
+                sequence=seq,
+                timeline=cp.get("timeline") or {},
+                story_settings=story_settings,
+                client_id=client_id,
+                _notify=False,
+            )
+            updated_project = load_current(pid)
+            result = {
+                "project": updated_project,
+                "safety_checkpoint": safety_checkpoint,
+                "checkpoints": list_checkpoints(pid),
+            }
+            break
+
+    _notify_project_updated(
+        pid,
+        revision=updated_project["revision"],
+        sequence=seq,
+        title=updated_project.get("title") or title,
+        client_id=client_id,
+    )
+    return result
+
+
+def delete_checkpoint(project_id, checkpoint_id) -> dict:
+    """Delete a saved checkpoint and its take references from SQLite."""
+    pid = _validate_id(project_id, "project_id")
+    cid = _validate_id(checkpoint_id, "checkpoint_id")
+    with LOCK, studio_db.transaction() as db:
+        cur = db.execute(
+            "DELETE FROM project_checkpoints WHERE id = ? AND project_id = ?",
+            (cid, pid),
+        )
+        if cur.rowcount == 0:
+            raise ValueError(f"Checkpoint {cid!r} not found.")
+        db.execute(
+            "DELETE FROM project_take_refs WHERE owner_kind = 'checkpoint' AND owner_id = ?",
+            (cid,),
+        )
+        return {"ok": True, "id": cid}
+
+
+def _collect_timeline_source_takes(timeline, out: set[str]) -> None:
+    """Collect immutable `created` IDs referenced via box.source_take, box.freeze.source_take, and patch.source_take."""
+    if not isinstance(timeline, dict):
+        return
+    boxes = timeline.get("boxes")
+    if not isinstance(boxes, list):
+        return
+    for box in boxes:
+        if not isinstance(box, dict):
+            continue
+        source_take = box.get("source_take")
+        if isinstance(source_take, str) and source_take.strip():
+            out.add(source_take.strip())
+        freeze = box.get("freeze")
+        if isinstance(freeze, dict):
+            f_take = freeze.get("source_take")
+            if isinstance(f_take, str) and f_take.strip():
+                out.add(f_take.strip())
+        box_patches = box.get("patches")
+        if isinstance(box_patches, list):
+            for patch in box_patches:
+                if not isinstance(patch, dict):
+                    continue
+                p_take = patch.get("source_take")
+                if isinstance(p_take, str) and p_take.strip():
+                    out.add(p_take.strip())
+
+
+def referenced_takes(sequence) -> set[str]:
+    """Return immutable entry['created'] IDs referenced by any project or checkpoint for `sequence` via O(log N) index."""
+    if not isinstance(sequence, str) or not sequence.strip():
+        return set()
+    try:
+        target = os.path.normcase(store.validate_name(sequence))
+    except ValueError:
+        return set()
+    with LOCK, studio_db.connect() as db:
+        rows = db.execute(
+            "SELECT DISTINCT entry_created FROM project_take_refs WHERE sequence = ?",
+            (target,),
+        ).fetchall()
+        return {row["entry_created"] for row in rows if row["entry_created"]}
+
+
+def _native_workflow_sequences() -> tuple[set[str], str | None]:
+    """Scan saved ComfyUI workflows under user/*/workflows/**/*.json for referenced H3C_Timeline sequences.
+
+    Returns (set_of_normcase_sequences, unreadable_filename_or_None).
+    """
+    sequences: set[str] = set()
+    try:
+        user_dir = folder_paths.get_user_directory()
+    except Exception:
+        return sequences, None
+    if not user_dir or not os.path.isdir(user_dir):
+        return sequences, None
+    for path in Path(user_dir).glob("*/workflows/**/*.json"):
+        if not path.is_file():
+            continue
+        try:
+            with open(path, encoding="utf-8-sig") as stream:
+                workflow = json.load(stream)
+        except (OSError, ValueError):
+            return sequences, path.name
+        if not isinstance(workflow, dict) or not isinstance(workflow.get("nodes"), list):
+            continue
+        for node in workflow["nodes"]:
+            if not isinstance(node, dict) or node.get("type") != "H3C_Timeline":
+                continue
+            widgets = _legacy_widget_values(node)
+            name = widgets.get("name")
+            if isinstance(name, str) and name.strip():
+                try:
+                    sequences.add(os.path.normcase(store.validate_name(name)))
+                except ValueError:
+                    sequences.add(os.path.normcase(name.strip()))
+    return sequences, None
+
+
+def _evaluate_media_deletion(pid: str, seq: str) -> tuple[str | None, str | None]:
+    """Check whether `output/h3_sequences/<seq>/` can be safely deleted.
+
+    Returns `(real_seq_dir_to_delete, None)` when safe, or `(None, reason)` when media must be kept.
+    """
+    if not seq or not seq.strip():
+        return None, "no_sequence"
+    try:
+        validated = store.validate_name(seq)
+    except ValueError:
+        return None, "invalid_sequence"
+
+    from .timeline_api.service import authorize_sequence
+
+    authorize_sequence(validated, None, "take_delete")
+
+    target_norm = os.path.normcase(validated)
+
+    # 1. Check all other projects (and their checkpoints) in studio.sqlite3.
+    with studio_db.connect() as db:
+        other_rows = db.execute(
+            """
+            SELECT sequence FROM projects WHERE id != ? AND revision > 0 AND sequence != ''
+            UNION
+            SELECT sequence FROM project_checkpoints WHERE project_id != ? AND sequence != ''
+            """,
+            (pid, pid),
+        ).fetchall()
+    for row in other_rows:
+        other_seq = row["sequence"]
+        if isinstance(other_seq, str) and other_seq.strip():
+            try:
+                other_norm = os.path.normcase(store.validate_name(other_seq))
+            except ValueError:
+                other_norm = os.path.normcase(other_seq.strip())
+            if other_norm == target_norm:
+                return None, "referenced_by_other_project"
+
+    # 2. Check all saved native workflows under user/*/workflows/**/*.json.
+    native_seqs, unreadable = _native_workflow_sequences()
+    if unreadable is not None:
+        return None, f"unreadable_native_workflow:{unreadable}"
+    if target_norm in native_seqs:
+        return None, "referenced_by_native_workflow"
+
+    # 3. Verify strict containment inside output/h3_sequences/ with ZERO symlinks.
+    seq_root_raw = nodes.sequences_root()
+    seq_root = os.path.realpath(seq_root_raw)
+    raw_seq = os.path.join(seq_root, validated)
+    if os.path.islink(raw_seq):
+        return None, "symlink_detected"
+    real_seq = os.path.realpath(raw_seq)
+    if (
+        os.path.normcase(os.path.dirname(real_seq)) != os.path.normcase(seq_root)
+        or os.path.normcase(os.path.abspath(raw_seq)) != os.path.normcase(real_seq)
+    ):
+        return None, "not_contained"
+    if not os.path.isdir(real_seq):
+        return None, "not_found"
+    for child in Path(real_seq).rglob("*"):
+        if child.is_symlink() or os.path.normcase(os.path.abspath(str(child))) != os.path.normcase(
+            os.path.realpath(str(child))
+        ):
+            return None, "symlink_detected"
+
+    # 4. Double-check busy state.
+    if takes.busy(real_seq):
+        raise ValueError(takes.BUSY)
+
+    return real_seq, None
+
+
+def delete_project(project_id, *, delete_media: bool = False) -> dict:
+    """Delete a project from studio.sqlite3 (cascading checkpoints/refs/meta/FTS).
+
+    When `delete_media=False` (default), never touches `output/h3_sequences/<seq>/`.
+    When `delete_media=True`, removes `output/h3_sequences/<seq>/` ONLY if zero other projects and
+    zero saved native workflows reference that sequence, the path is strictly contained with zero
+    symlinks, and the sequence is not busy.
+    """
+    pid = _validate_id(project_id, "project_id")
+
+    while True:
+        with LOCK, studio_db.connect() as db:
+            row = db.execute(
+                "SELECT id, sequence, revision, workflow_snapshot_json FROM projects WHERE id = ?",
+                (pid,),
+            ).fetchone()
+        if row is None or (int(row["revision"]) == 0 and not row["workflow_snapshot_json"]):
+            raise ValueError(f"Project {pid!r} not found.")
+
+        peek_seq = row["sequence"] or ""
+        folder = None
+        if peek_seq:
+            try:
+                folder = store.sequence_dir(nodes.sequences_root(), peek_seq)
+            except ValueError:
+                folder = None
+
+        with contextlib.ExitStack() as stack:
+            if folder:
+                stack.enter_context(nodes.sequence_lock(folder))
+            stack.enter_context(LOCK)
+
+            with studio_db.connect() as db:
+                row = db.execute(
+                    "SELECT id, sequence, revision, workflow_snapshot_json FROM projects WHERE id = ?",
+                    (pid,),
+                ).fetchone()
+            if row is None or (int(row["revision"]) == 0 and not row["workflow_snapshot_json"]):
+                raise ValueError(f"Project {pid!r} not found.")
+
+            seq = row["sequence"] or ""
+            if seq != peek_seq:
+                continue
+
+            if folder and takes.busy(folder):
+                raise ValueError(takes.BUSY)
+
+            media_target: str | None = None
+            media_kept_reason: str | None = None
+            if delete_media:
+                media_target, media_kept_reason = _evaluate_media_deletion(pid, seq)
+
+            with studio_db.transaction() as db:
+                cp_rows = db.execute(
+                    "SELECT id FROM project_checkpoints WHERE project_id = ?", (pid,)
+                ).fetchall()
+                cp_ids = [r["id"] for r in cp_rows]
+                db.execute(
+                    "DELETE FROM project_take_refs WHERE owner_kind = 'project' AND owner_id = ?",
+                    (pid,),
+                )
+                if cp_ids:
+                    placeholders = ",".join("?" for _ in cp_ids)
+                    db.execute(
+                        f"DELETE FROM project_take_refs WHERE owner_kind = 'checkpoint' AND owner_id IN ({placeholders})",
+                        cp_ids,
+                    )
+                db.execute("DELETE FROM projects WHERE id = ?", (pid,))
+                db.execute("DELETE FROM library_meta WHERE project_key = ?", (pid,))
+                db.execute("DELETE FROM projects_fts WHERE project_key = ?", (pid,))
+
+            media_deleted = False
+            if delete_media and media_target and os.path.isdir(media_target):
+                shutil.rmtree(media_target)
+                media_deleted = True
+
+            result = {"ok": True, "id": pid, "media_deleted": media_deleted}
+            if delete_media and not media_deleted and media_kept_reason:
+                result["media_kept_reason"] = media_kept_reason
+            return result
+
+
+def duplicate_project(project_id, new_title=None) -> dict:
+    """Explicitly duplicate a project into a new project_id and independent sequence folder."""
+    pid = _validate_id(project_id, "project_id")
+
+    while True:
+        with LOCK:
+            source = load_current(pid)
+        if source is None:
+            raise ValueError(f"Project {pid!r} not found.")
+        peek_seq = source.get("sequence") or "timeline"
+        src_folder = store.sequence_dir(nodes.sequences_root(), peek_seq)
+
+        with nodes.sequence_lock(src_folder), LOCK:
+            source = load_current(pid)
+            if source is None:
+                raise ValueError(f"Project {pid!r} not found.")
+            old_seq = source.get("sequence") or "timeline"
+            if old_seq != peek_seq:
+                continue
+
+            default_title = f"{source.get('title') or 'Untitled project'} (copy)"[:_MAX_TITLE]
+            title = _normalize_title(new_title, default=default_title)
+            new_seq = _unique_sequence_name(old_seq, "copy")
+            new_id = uuid.uuid4().hex[:16]
+
+            dst_folder = store.sequence_dir(nodes.sequences_root(), new_seq)
+            copied_dir = False
+            if os.path.isdir(src_folder):
+                if takes.busy(src_folder):
+                    raise ValueError(takes.BUSY)
+                os.makedirs(os.path.dirname(dst_folder), exist_ok=True)
+                shutil.copytree(src_folder, dst_folder)
+                copied_dir = True
+                manifest_path = os.path.join(dst_folder, store.MANIFEST)
+                if os.path.isfile(manifest_path):
+                    manifest = store.load_manifest(dst_folder)
+                    manifest["name"] = new_seq
+                    store.write_manifest(dst_folder, manifest)
+
+            copied_tl = copy.deepcopy(source.get("timeline") or {})
+            if isinstance(copied_tl.get("story"), dict):
+                copied_tl["story"]["title"] = title
+            elif "story" in copied_tl and title:
+                copied_tl["story"] = {"title": title}
+
+            try:
+                save_current(
+                    new_id,
+                    title=title,
+                    sequence=new_seq,
+                    timeline=copied_tl,
+                    story_settings=copy.deepcopy(source.get("story_settings") or {}),
+                    _notify=False,
+                )
+            except Exception:
+                if copied_dir and os.path.isdir(dst_folder):
+                    shutil.rmtree(dst_folder, ignore_errors=True)
+                raise
+            created = load_current(new_id)
+            break
+
+    _notify_project_updated(
+        new_id,
+        revision=created["revision"],
+        sequence=new_seq,
+        title=created.get("title") or title,
+    )
+    return created
+
+
+def export_json(project_id) -> dict:
+    """Export lightweight JSON archive (metadata + story_settings + timeline + bible; zero media)."""
+    pid = _validate_id(project_id, "project_id")
+    with LOCK:
+        current = load_current(pid)
+        if current is None:
+            raise ValueError(f"Project {pid!r} not found.")
+        tl = copy.deepcopy(current.get("timeline") or {})
+        bible = copy.deepcopy(tl.get("bible") or {})
+        return {
+            "format": "h3c-project-json",
+            "version": 1,
+            "exported": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "metadata": {
+                "source_id": current["id"],
+                "title": current.get("title") or "Untitled project",
+                "sequence": current.get("sequence") or "timeline",
+                "revision": current.get("revision", 0),
+                "updated": current.get("updated", 0),
+            },
+            "story_settings": copy.deepcopy(current.get("story_settings") or {}),
+            "timeline": tl,
+            "bible": bible,
+        }
+
+
+def import_json(payload) -> dict:
+    """Import lightweight JSON archive into a new independent project_id."""
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if not isinstance(payload, dict):
+        raise ValueError("Project import payload must be a JSON object.")
+    if "timeline" not in payload and payload.get("format") != "h3c-project-json":
+        raise ValueError("Project import payload is missing 'timeline'.")
+
+    meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    title = _normalize_title(meta.get("title") or payload.get("title"), default="Imported project")
+    raw_seq = meta.get("sequence") or payload.get("sequence") or "timeline"
+    tl = _normalize_timeline(payload.get("timeline") or {})
+    if isinstance(tl.get("story"), dict):
+        tl["story"]["title"] = title
+    elif "story" in tl and title:
+        tl["story"] = {"title": title}
+    bible = payload.get("bible")
+    if isinstance(bible, dict) and bible and "bible" not in tl:
+        tl["bible"] = copy.deepcopy(bible)
+    story_settings = payload.get("story_settings")
+    if story_settings is None:
+        story_settings = {}
+    if not isinstance(story_settings, dict):
+        raise ValueError("Imported story_settings must be a JSON object.")
+
+    with LOCK:
+        used_sequences = _all_used_sequences()
+        try:
+            validated_seq = _validate_sequence(str(raw_seq))
+        except ValueError:
+            validated_seq = "timeline"
+        if os.path.normcase(validated_seq) in used_sequences:
+            seq = _unique_sequence_name(validated_seq, "import")
+        else:
+            seq = validated_seq
+        new_id = uuid.uuid4().hex[:16]
+        save_current(new_id, title=title, sequence=seq, timeline=tl, story_settings=story_settings)
+        studio_db.meta_upsert(new_id, origin="import")
+        return load_current(new_id)
+
+
+# ---------------------------------------------------------------------------
+# Legacy h3c_state & Phase-1 kv_state extraction + auto-migration
+# ---------------------------------------------------------------------------
+
+def _legacy_key(kind: str, graph: str, node: str) -> str:
+    return hashlib.sha256(json.dumps([kind, graph, node]).encode()).hexdigest()
+
+
+def _legacy_widget_values(node: dict) -> dict:
+    found = {}
+    named = node.get("widgets_values_named")
+    if isinstance(named, dict):
+        found.update(named)
+    ports = [port for port in node.get("inputs", []) if isinstance(port, dict) and port.get("widget")]
+    values = node.get("widgets_values") if isinstance(node.get("widgets_values"), list) else []
+    for index, port in enumerate(ports):
+        wname = port.get("widget", {}).get("name")
+        if wname and index < len(values) and wname not in found:
+            found[wname] = values[index]
+    return found
+
+
+def _legacy_overlay(workflow: dict, fields: dict) -> dict:
+    if not fields:
+        return workflow
+    wf = copy.deepcopy(workflow)
+    for node in wf.get("nodes", []):
+        if not isinstance(node, dict) or node.get("type") not in ("H3C_Story", "H3C_Timeline"):
+            continue
+        ports = [port for port in node.get("inputs", []) if isinstance(port, dict) and port.get("widget")]
+        values = node.get("widgets_values") if isinstance(node.get("widgets_values"), list) else []
+        for index, port in enumerate(ports):
+            wname = port.get("widget", {}).get("name")
+            key = f"{node.get('id')}/{node.get('type')}/{wname}"
+            if key in fields and index < len(values):
+                values[index] = fields[key]
+                if isinstance(node.get("widgets_values_named"), dict):
+                    node["widgets_values_named"][wname] = fields[key]
+    return wf
+
+
+_LEGACY_REVISION_TAG_RE = re.compile(r"(?:\s*[·•]\s*r\d+)+$", re.IGNORECASE)
+
+
+def _legacy_story_group_keys(title: str) -> list[str]:
+    raw = str(title or "").strip()
+    if not raw:
+        return []
+    basic = re.sub(r"\s+", " ", raw).lower()
+    keys = [basic]
+    norm = " ".join(unicodedata.normalize("NFKC", raw).split())
+    stripped = (_LEGACY_REVISION_TAG_RE.sub("", norm).strip() or norm).lower()
+    if stripped not in keys:
+        keys.append(stripped)
+    return keys
+
+
+def _extract_legacy_project_fields(
+    value: dict,
+    *,
+    overlay_fields: dict | None = None,
+    timeline_node_id: str = "",
+) -> tuple[str, str, dict, dict, dict | None]:
+    """Extract (title, sequence, timeline, story_settings, workflow) from an h3-library value dict."""
+    workflow = value.get("workflow") if isinstance(value.get("workflow"), dict) else None
+    graph = value.get("graph")
+    if workflow and overlay_fields and not value.get("checkpoint_name"):
+        workflow = _legacy_overlay(workflow, overlay_fields)
+
+    story_id = str(value.get("story") or "")
+    story_widgets, tl_widgets = {}, {}
+    if workflow and isinstance(workflow.get("nodes"), list):
+        story_node = next(
+            (n for n in workflow["nodes"] if isinstance(n, dict) and n.get("type") == "H3C_Story" and str(n.get("id")) == story_id),
+            None,
+        ) or next((n for n in workflow["nodes"] if isinstance(n, dict) and n.get("type") == "H3C_Story"), None)
+        if story_node:
+            story_widgets = _legacy_widget_values(story_node)
+
+        story_state_raw = story_widgets.get("state")
+        try:
+            story_state = json.loads(story_state_raw) if isinstance(story_state_raw, str) else (story_state_raw or {})
+        except ValueError:
+            story_state = {}
+        if not isinstance(story_state, dict):
+            story_state = {}
+
+        tl_id = str(story_state.get("timeline") or timeline_node_id or "")
+        tl_node = next(
+            (n for n in workflow["nodes"] if isinstance(n, dict) and n.get("type") == "H3C_Timeline" and str(n.get("id")) == tl_id),
+            None,
+        ) or next((n for n in workflow["nodes"] if isinstance(n, dict) and n.get("type") == "H3C_Timeline"), None)
+        if tl_node:
+            tl_widgets = _legacy_widget_values(tl_node)
+    else:
+        story_state = {}
+
+    raw_tl = tl_widgets.get("timeline") or value.get("timeline") or {}
+    try:
+        timeline = _normalize_timeline(raw_tl)
+    except ValueError:
+        timeline = {}
+
+    raw_seq = value.get("sequence") or tl_widgets.get("name") or "timeline"
+    try:
+        sequence = store.validate_name(str(raw_seq))
+    except ValueError:
+        sequence = "timeline"
+
+    job_result = ((value.get("job") or {}).get("view") or {}).get("result") or {}
+    tl_story_title = (
+        (timeline.get("story") or {}).get("title")
+        if isinstance(timeline.get("story"), dict)
+        else None
+    )
+    title = _normalize_title(
+        story_state.get("title")
+        or (job_result.get("title") if isinstance(job_result, dict) else None)
+        or value.get("title")
+        or tl_story_title
+        or sequence,
+        default="Untitled project",
+    )
+
+    # Preserve Story metadata inside timeline["story"] without clobbering existing keys.
+    story_block = dict(timeline["story"]) if isinstance(timeline.get("story"), dict) else {}
+    if title and not story_block.get("title"):
+        story_block["title"] = title
+    idea = story_widgets.get("idea")
+    if isinstance(idea, str) and idea.strip() and not story_block.get("premise"):
+        story_block["premise"] = idea
+    guide = story_widgets.get("guide")
+    if isinstance(guide, str) and guide.strip() and not story_block.get("rules"):
+        story_block["rules"] = guide
+    template = story_widgets.get("template")
+    if isinstance(template, str) and template.strip() and not story_block.get("template"):
+        story_block["template"] = template
+    raw_idea_images = story_widgets.get("idea_images")
+    parsed_idea_images = None
+    if isinstance(raw_idea_images, list):
+        parsed_idea_images = raw_idea_images
+    elif isinstance(raw_idea_images, str) and raw_idea_images.strip():
+        try:
+            decoded_images = json.loads(raw_idea_images)
+            if isinstance(decoded_images, list):
+                parsed_idea_images = decoded_images
+        except ValueError:
+            parsed_idea_images = None
+    if parsed_idea_images and not story_block.get("idea_images"):
+        story_block["idea_images"] = copy.deepcopy(parsed_idea_images)
+    sheet = story_state.get("sheet")
+    if isinstance(sheet, str) and sheet.strip() and not story_block.get("continuity_notes"):
+        story_block["continuity_notes"] = sheet
+    if story_block:
+        timeline["story"] = story_block
+
+    # Carry per-box beat from story_state["outline"] into matching timeline["boxes"] when box lacks beat.
+    outline = story_state.get("outline")
+    boxes = timeline.get("boxes")
+    if isinstance(outline, list) and isinstance(boxes, list):
+        beats_by_id: dict[str, str] = {}
+        for item in outline:
+            if not isinstance(item, dict):
+                continue
+            bid = item.get("box") or item.get("id")
+            beat = item.get("beat")
+            if isinstance(bid, str) and bid and isinstance(beat, str) and beat.strip():
+                beats_by_id[bid] = beat
+        if beats_by_id:
+            for box_item in boxes:
+                if not isinstance(box_item, dict):
+                    continue
+                bid = box_item.get("id")
+                if isinstance(bid, str) and bid in beats_by_id and not box_item.get("beat"):
+                    box_item["beat"] = beats_by_id[bid]
+
+    story_settings = {}
+    for field in ("idea", "guide", "idea_images", "template", "base_url", "model", "descriptions"):
+        if field in story_widgets and story_widgets[field] not in (None, ""):
+            story_settings[field] = story_widgets[field]
+    if graph:
+        story_settings["legacy_graph"] = str(graph)
+
+    return title, sequence, timeline, story_settings, workflow
+
+
+def _extract_legacy_project(value: dict, legacy_dir: str) -> tuple[str, str, dict, dict, dict | None]:
+    """Extract (title, sequence, timeline, story_settings, workflow) from an on-disk h3c_state record."""
+    overlay_fields = None
+    graph = value.get("graph")
+    if graph and not value.get("checkpoint_name"):
+        overlay_path = os.path.join(legacy_dir, _legacy_key("workflow", str(graph), "workflow") + ".json")
+        overlay_doc = read_json(overlay_path)
+        if isinstance(overlay_doc, dict) and isinstance(overlay_doc.get("value"), dict):
+            overlay_fields = overlay_doc["value"]
+    return _extract_legacy_project_fields(value, overlay_fields=overlay_fields)
+
+
+def _insert_migrated_project_in_tx(
+    db,
+    *,
+    pid: str,
+    title: str,
+    sequence: str,
+    revision: int,
+    timeline: dict,
+    story_settings: dict,
+    workflow_snapshot: dict | None,
+    created: float,
+    updated: float,
+    default_origin: str = "studio",
+    force_archived: bool | None = None,
+    default_custom_title: str = "",
+) -> bool:
+    tl_json = _encode_json(timeline)
+    ss_json = _encode_json(story_settings)
+    box_count, duration_s = _project_metrics(timeline)
+    disk_sig = _compute_disk_sig(pid, title, sequence, revision, tl_json, ss_json)
+    snap_json = _encode_json(workflow_snapshot) if isinstance(workflow_snapshot, dict) else None
+    cur = db.execute(
+        """
+        INSERT OR IGNORE INTO projects
+            (id, title, sequence, revision, disk_sig, box_count, duration_s,
+             timeline_json, story_settings_json, workflow_snapshot_json, created, updated)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            pid,
+            title,
+            sequence,
+            revision,
+            disk_sig,
+            box_count,
+            duration_s,
+            tl_json,
+            ss_json,
+            snap_json,
+            created,
+            updated,
+        ),
+    )
+    if cur.rowcount == 0:
+        return False
+    _sync_take_refs_in_tx(
+        db,
+        owner_kind="project",
+        owner_id=pid,
+        sequence=sequence,
+        timeline=timeline,
+    )
+    _upsert_meta_and_fts_in_tx(
+        db,
+        project_id=pid,
+        title=title,
+        sequence=sequence,
+        timeline=timeline,
+        story_settings=story_settings,
+        updated=updated,
+        created=created,
+        default_origin=default_origin,
+        force_archived=force_archived,
+        default_custom_title=default_custom_title,
+    )
+    return True
+
+
+def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
+    """One-time, non-destructive, atomic migration into RC SQLite tables (`h3c_projects_migrated_v1`).
+
+    Imports inside ONE transaction:
+      1. Existing disk `_ai_settings.json` and `_image_descriptions.json` -> `studio_settings`.
+      2. Existing disk `h3c_projects/<pid>/{current.json,workflow_snapshot.json,checkpoints/*.json}`
+         -> `projects`, `project_checkpoints`, `project_take_refs`, `library_meta`, `projects_fts`.
+      3. Phase-1 (`main`) stories stored in `kv_state` (`kind='library'` overlaid with matching
+         `kind='workflow'`, skipping graphs with a `deleted` tombstone) -> `projects` using their
+         exact 64-hex `key_hash` as `projects.id` so all Phase-1 `library_meta` rows carry over
+         seamlessly. Legacy checkpoints in `kv_state` import as `project_checkpoints` on their
+         parent project when resolvable (or tagged `origin='legacy', archived=1` otherwise).
+    """
+    target = path or studio_db.db_path()
+    real_path = studio_db._canonical_path(target)
+    root = os.path.dirname(os.path.abspath(target))
+
+    with studio_db._lock_for(real_path):
+        with studio_db._schema_transaction(target, real_path) as db:
+            flag = db.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_projects_migrated_v1'"
+            ).fetchone()
+            if flag is not None and flag["value"] == "1":
+                return 0
+
+            imported = 0
+
+            # 1) Migrate _ai_settings.json & _image_descriptions.json from projects_root()
+            for filename, setting_key in (
+                (_AI_SETTINGS_FILE, "ai_settings"),
+                (_IMAGE_DESCRIPTIONS_FILE, "image_descriptions"),
+            ):
+                fpath = os.path.join(root, filename)
+                if os.path.isfile(fpath):
+                    try:
+                        raw = read_json(fpath)
+                        if isinstance(raw, dict):
+                            encoded = _encode_json(raw)
+                            mtime = os.path.getmtime(fpath)
+                            db.execute(
+                                """
+                                INSERT OR IGNORE INTO studio_settings (key, value_json, updated)
+                                VALUES (?, ?, ?)
+                                """,
+                                (setting_key, encoded, mtime),
+                            )
+                    except (OSError, ValueError, TypeError):
+                        pass
+
+            # 2) Migrate disk h3c_projects/<pid>/{current.json,workflow_snapshot.json,checkpoints/*.json}
+            if os.path.isdir(root):
+                try:
+                    entries = sorted(os.scandir(root), key=lambda e: e.name)
+                except OSError:
+                    entries = []
+                for entry in entries:
+                    if not entry.is_dir() or entry.name.startswith(("_", ".")):
+                        continue
+                    try:
+                        dir_pid = _validate_id(entry.name, "project_id")
+                    except ValueError:
+                        continue
+
+                    current_path = os.path.join(entry.path, _CURRENT_FILE)
+                    snap_path = os.path.join(entry.path, _SNAPSHOT_FILE)
+
+                    current_data = None
+                    if os.path.isfile(current_path):
+                        try:
+                            parsed = read_json(current_path)
+                            if isinstance(parsed, dict):
+                                current_data = parsed
+                        except (OSError, ValueError, TypeError):
+                            current_data = None
+
+                    snap_data = None
+                    if os.path.isfile(snap_path):
+                        try:
+                            parsed = read_json(snap_path)
+                            if isinstance(parsed, dict):
+                                snap_data = parsed
+                        except (OSError, ValueError, TypeError):
+                            snap_data = None
+
+                    pid = dir_pid
+                    if current_data is not None:
+                        try:
+                            pid = _validate_id(current_data.get("id") or dir_pid, "project_id")
+                        except ValueError:
+                            pid = dir_pid
+                        try:
+                            title = _normalize_title(current_data.get("title"), default="Untitled project")
+                        except ValueError:
+                            title = "Untitled project"
+                        try:
+                            seq = store.validate_name(str(current_data.get("sequence") or "timeline"))
+                        except ValueError:
+                            seq = "timeline"
+                        try:
+                            tl = _normalize_timeline(current_data.get("timeline"))
+                        except ValueError:
+                            tl = {}
+                        ss = (
+                            copy.deepcopy(current_data.get("story_settings"))
+                            if isinstance(current_data.get("story_settings"), dict)
+                            else {}
+                        )
+                        raw_rev = current_data.get("revision")
+                        rev = raw_rev if (type(raw_rev) is int and raw_rev > 0) else 1
+                        try:
+                            mtime = os.path.getmtime(current_path)
+                        except OSError:
+                            mtime = time.time()
+                        updated = (
+                            float(current_data["updated"])
+                            if isinstance(current_data.get("updated"), (int, float))
+                            else mtime
+                        )
+                        created = (
+                            float(current_data["created"])
+                            if isinstance(current_data.get("created"), (int, float))
+                            else updated
+                        )
+                        if _insert_migrated_project_in_tx(
+                            db,
+                            pid=pid,
+                            title=title,
+                            sequence=seq,
+                            revision=rev,
+                            timeline=tl,
+                            story_settings=ss,
+                            workflow_snapshot=snap_data,
+                            created=created,
+                            updated=updated,
+                        ):
+                            imported += 1
+                    elif snap_data is not None:
+                        try:
+                            mtime = os.path.getmtime(snap_path)
+                        except OSError:
+                            mtime = time.time()
+                        db.execute(
+                            """
+                            INSERT OR IGNORE INTO projects
+                                (id, title, sequence, revision, disk_sig, box_count, duration_s,
+                                 timeline_json, story_settings_json, workflow_snapshot_json, created, updated)
+                            VALUES (?, '', '', 0, '', 0, 0.0, '{}', '{}', ?, ?, ?)
+                            """,
+                            (pid, _encode_json(snap_data), mtime, mtime),
+                        )
+
+                    # Migrate checkpoints/*.json under this project directory
+                    cp_dir = os.path.join(entry.path, _CHECKPOINTS_DIR)
+                    if os.path.isdir(cp_dir):
+                        for cp_name in sorted(os.listdir(cp_dir)):
+                            if not cp_name.endswith(".json"):
+                                continue
+                            cp_path = os.path.join(cp_dir, cp_name)
+                            if not os.path.isfile(cp_path):
+                                continue
+                            try:
+                                cp = read_json(cp_path)
+                            except (OSError, ValueError, TypeError):
+                                continue
+                            if not isinstance(cp, dict) or not cp.get("id"):
+                                continue
+                            try:
+                                cid = _validate_id(str(cp["id"]), "checkpoint_id")
+                            except ValueError:
+                                continue
+                            try:
+                                cp_seq = store.validate_name(str(cp.get("sequence") or "timeline"))
+                            except ValueError:
+                                cp_seq = "timeline"
+                            try:
+                                cp_tl = _normalize_timeline(cp.get("timeline"))
+                            except ValueError:
+                                cp_tl = {}
+                            if "active_takes" in cp and cp["active_takes"] is None:
+                                active_takes = None
+                            elif isinstance(cp.get("active_takes"), dict):
+                                active_takes = cp["active_takes"]
+                            else:
+                                active_takes = {}
+                            try:
+                                cp_mtime = os.path.getmtime(cp_path)
+                            except OSError:
+                                cp_mtime = time.time()
+                            cp_created = _parse_checkpoint_ts(cp.get("created"), cp_mtime)
+                            cp_label = str(cp.get("name") or "Checkpoint").strip()[:_MAX_TITLE] or "Checkpoint"
+                            db.execute(
+                                """
+                                INSERT OR IGNORE INTO projects
+                                    (id, title, sequence, revision, disk_sig, box_count, duration_s,
+                                     timeline_json, story_settings_json, workflow_snapshot_json, created, updated)
+                                VALUES (?, '', ?, 0, '', 0, 0.0, '{}', '{}', NULL, ?, ?)
+                                """,
+                                (pid, cp_seq, cp_created, cp_created),
+                            )
+                            cur = db.execute(
+                                """
+                                INSERT OR IGNORE INTO project_checkpoints
+                                    (id, project_id, name, sequence, timeline_json, active_takes_json, created)
+                                VALUES (?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    cid,
+                                    pid,
+                                    cp_label,
+                                    cp_seq,
+                                    _encode_json(cp_tl),
+                                    _encode_json(active_takes),
+                                    cp_created,
+                                ),
+                            )
+                            if cur.rowcount > 0:
+                                _sync_take_refs_in_tx(
+                                    db,
+                                    owner_kind="checkpoint",
+                                    owner_id=cid,
+                                    sequence=cp_seq,
+                                    timeline=cp_tl,
+                                    active_takes=active_takes,
+                                )
+
+            # 3b) Migrate legacy image-descriptions cache from kv_state if studio_settings has none yet
+            if (
+                db.execute(
+                    "SELECT 1 FROM studio_settings WHERE key = 'image_descriptions'"
+                ).fetchone()
+                is None
+            ):
+                img_desc_hash = studio_db.key_hash("workflow", "image-descriptions", "cache")
+                img_row = db.execute(
+                    "SELECT revision, value_json, updated FROM kv_state WHERE key_hash = ?",
+                    (img_desc_hash,),
+                ).fetchone()
+                if img_row is not None:
+                    try:
+                        parsed_desc = json.loads(img_row["value_json"])
+                        if isinstance(parsed_desc, dict):
+                            desc_payload = {
+                                "version": 1,
+                                "revision": int(img_row["revision"]) if int(img_row["revision"]) > 0 else 1,
+                                "items": parsed_desc,
+                            }
+                            db.execute(
+                                """
+                                INSERT OR IGNORE INTO studio_settings (key, value_json, updated)
+                                VALUES ('image_descriptions', ?, ?)
+                                """,
+                                (_encode_json(desc_payload), float(img_row["updated"] or time.time())),
+                            )
+                    except (ValueError, TypeError):
+                        pass
+
+            # 3c) Collect existing projects & legacy_source_id values (e.g. imported in Step 2) to avoid duplicates
+            existing_legacy_sources: set[str] = set()
+            parent_by_sequence: dict[str, str] = {}
+            parent_by_graph: dict[str, str] = {}
+            parent_sequence_by_pid: dict[str, str] = {}
+            for existing_p in db.execute(
+                "SELECT id, sequence, story_settings_json FROM projects WHERE revision > 0"
+            ).fetchall():
+                existing_legacy_sources.add(existing_p["id"])
+                if existing_p["sequence"]:
+                    seq_norm = os.path.normcase(existing_p["sequence"])
+                    parent_by_sequence.setdefault(seq_norm, existing_p["id"])
+                    parent_sequence_by_pid[existing_p["id"]] = seq_norm
+                try:
+                    ess = json.loads(existing_p["story_settings_json"] or "{}")
+                    if isinstance(ess, dict):
+                        if ess.get("legacy_source_id"):
+                            existing_legacy_sources.add(str(ess["legacy_source_id"]))
+                        if ess.get("legacy_graph"):
+                            parent_by_graph.setdefault(str(ess["legacy_graph"]), existing_p["id"])
+                except ValueError:
+                    pass
+
+            # 3a) Read legacy story_names aliases from kv_state (kind='names')
+            story_names_map: dict[str, str] = {}
+            for name_row in db.execute(
+                "SELECT value_json FROM kv_state WHERE kind = 'names'"
+            ).fetchall():
+                try:
+                    nval = json.loads(name_row["value_json"])
+                except ValueError:
+                    continue
+                if (
+                    isinstance(nval, dict)
+                    and nval.get("format") == "h3-names"
+                    and isinstance(nval.get("names"), dict)
+                ):
+                    for gkey, alias_val in nval["names"].items():
+                        if isinstance(gkey, str) and isinstance(alias_val, str) and alias_val.strip():
+                            story_names_map[gkey] = " ".join(alias_val.split())[:_MAX_TITLE]
+
+            # 3) Migrate Phase-1 (main) stories from kv_state (kind='library')
+            kv_rows = db.execute(
+                """
+                SELECT key_hash, graph, revision, value_json, updated
+                FROM kv_state
+                WHERE kind = 'library'
+                ORDER BY updated DESC, key_hash ASC
+                """
+            ).fetchall()
+
+            if kv_rows:
+                regular_entries: list[tuple[str, dict, float, int]] = []
+                checkpoint_entries: list[tuple[str, dict, float, int]] = []
+
+                for row in kv_rows:
+                    if row["key_hash"] in existing_legacy_sources:
+                        continue
+                    try:
+                        val = json.loads(row["value_json"])
+                    except ValueError:
+                        continue
+                    if not isinstance(val, dict) or val.get("format") != "h3-library":
+                        continue
+                    graph = val.get("graph") or row["graph"]
+                    if isinstance(graph, str) and graph:
+                        del_hash = studio_db.key_hash("deleted", graph, "library")
+                        if (
+                            db.execute("SELECT 1 FROM kv_state WHERE key_hash = ?", (del_hash,)).fetchone()
+                            is not None
+                        ):
+                            continue
+                    ts = (
+                        float(val["updated"])
+                        if isinstance(val.get("updated"), (int, float))
+                        else float(row["updated"])
+                    )
+                    rev = int(row["revision"]) if int(row["revision"]) > 0 else 1
+                    if val.get("checkpoint_name"):
+                        checkpoint_entries.append((row["key_hash"], val, ts, rev))
+                    else:
+                        regular_entries.append((row["key_hash"], val, ts, rev))
+
+                for key_hash, val, ts, rev in regular_entries:
+                    graph = str(val.get("graph") or "")
+                    overlay_fields = None
+                    if graph:
+                        wf_hash = studio_db.key_hash("workflow", graph, "workflow")
+                        wf_row = db.execute(
+                            "SELECT value_json FROM kv_state WHERE key_hash = ?", (wf_hash,)
+                        ).fetchone()
+                        if wf_row is not None:
+                            try:
+                                parsed_ov = json.loads(wf_row["value_json"])
+                                if isinstance(parsed_ov, dict):
+                                    overlay_fields = parsed_ov
+                            except ValueError:
+                                overlay_fields = None
+                    try:
+                        title, sequence, timeline, story_settings, workflow = _extract_legacy_project_fields(
+                            val, overlay_fields=overlay_fields
+                        )
+                    except (ValueError, TypeError, KeyError):
+                        continue
+
+                    # Apply story_names alias when library_meta has no custom_title yet.
+                    default_custom_title = ""
+                    if story_names_map:
+                        alias = ""
+                        for gkey in _legacy_story_group_keys(title):
+                            if gkey in story_names_map:
+                                alias = story_names_map[gkey]
+                                break
+                        if alias:
+                            existing_meta_row = db.execute(
+                                "SELECT custom_title FROM library_meta WHERE project_key = ?",
+                                (key_hash,),
+                            ).fetchone()
+                            existing_custom = (
+                                (existing_meta_row["custom_title"] or "").strip()
+                                if existing_meta_row is not None
+                                else ""
+                            )
+                            if not existing_custom:
+                                default_custom_title = alias
+                                title = _normalize_title(alias, default=title)
+                                story_block = (
+                                    dict(timeline["story"])
+                                    if isinstance(timeline.get("story"), dict)
+                                    else {}
+                                )
+                                story_block["title"] = title
+                                timeline["story"] = story_block
+
+                    story_settings["legacy_source_id"] = key_hash
+                    snap = (
+                        {
+                            "version": 1,
+                            "id": key_hash,
+                            "revision": 1,
+                            "updated": ts,
+                            "workflow_ui": workflow,
+                            "workflow_api": None,
+                        }
+                        if isinstance(workflow, dict)
+                        else None
+                    )
+                    if _insert_migrated_project_in_tx(
+                        db,
+                        pid=key_hash,
+                        title=title,
+                        sequence=sequence,
+                        revision=rev,
+                        timeline=timeline,
+                        story_settings=story_settings,
+                        workflow_snapshot=snap,
+                        created=ts,
+                        updated=ts,
+                        default_origin="studio",
+                        default_custom_title=default_custom_title,
+                    ):
+                        imported += 1
+                        existing_legacy_sources.add(key_hash)
+                    seq_norm = os.path.normcase(sequence)
+                    parent_by_sequence.setdefault(seq_norm, key_hash)
+                    parent_sequence_by_pid[key_hash] = seq_norm
+                    if graph:
+                        parent_by_graph[graph] = key_hash
+
+                # 3d) Migrate legacy checkpoints (preserving v1.8 standalone checkpoints & existing library_meta)
+                for key_hash, val, ts, rev in checkpoint_entries:
+                    try:
+                        title, sequence, timeline, story_settings, workflow = _extract_legacy_project_fields(val)
+                    except (ValueError, TypeError, KeyError):
+                        continue
+                    cp_name = str(val.get("checkpoint_name") or title).strip()[:_MAX_TITLE] or "Checkpoint"
+                    parent_graph = str(val.get("source_graph") or val.get("parent_graph") or "")
+                    parent_pid = (
+                        parent_by_graph.get(parent_graph)
+                        or parent_by_sequence.get(os.path.normcase(sequence))
+                    )
+                    has_existing_meta = (
+                        db.execute(
+                            "SELECT 1 FROM library_meta WHERE project_key = ?", (key_hash,)
+                        ).fetchone()
+                        is not None
+                    )
+                    parent_seq_norm = parent_sequence_by_pid.get(parent_pid, "") if parent_pid is not None else ""
+                    shares_parent_sequence = bool(
+                        parent_pid is not None
+                        and parent_seq_norm
+                        and parent_seq_norm == os.path.normcase(sequence)
+                    )
+                    if shares_parent_sequence and not has_existing_meta:
+                        cid = f"cp_legacy_{key_hash[:24]}"
+                        cur = db.execute(
+                            """
+                            INSERT OR IGNORE INTO project_checkpoints
+                                (id, project_id, name, sequence, timeline_json, active_takes_json, created)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                cid,
+                                parent_pid,
+                                cp_name,
+                                sequence,
+                                _encode_json(timeline),
+                                "null",
+                                ts,
+                            ),
+                        )
+                        if cur.rowcount > 0:
+                            _sync_take_refs_in_tx(
+                                db,
+                                owner_kind="checkpoint",
+                                owner_id=cid,
+                                sequence=sequence,
+                                timeline=timeline,
+                            )
+                    else:
+                        story_settings["legacy_checkpoint_name"] = cp_name
+                        story_settings["legacy_source_id"] = key_hash
+                        snap = (
+                            {
+                                "version": 1,
+                                "id": key_hash,
+                                "revision": 1,
+                                "updated": ts,
+                                "workflow_ui": workflow,
+                                "workflow_api": None,
+                            }
+                            if isinstance(workflow, dict)
+                            else None
+                        )
+                        cp_title = (
+                            _normalize_title(f"{title} ({cp_name})"[:_MAX_TITLE], default=title)
+                            if cp_name != title
+                            else title
+                        )
+                        force_archived = True if (not has_existing_meta and parent_pid is None) else None
+                        if _insert_migrated_project_in_tx(
+                            db,
+                            pid=key_hash,
+                            title=cp_title,
+                            sequence=sequence,
+                            revision=rev,
+                            timeline=timeline,
+                            story_settings=story_settings,
+                            workflow_snapshot=snap,
+                            created=ts,
+                            updated=ts,
+                            default_origin="legacy",
+                            force_archived=force_archived,
+                        ):
+                            imported += 1
+                            existing_legacy_sources.add(key_hash)
+
+            # 3e) Migrate agent_projects (merge workflow_api into matching library project or insert standalone)
+            agent_rows = db.execute(
+                """
+                SELECT graph_hash, graph, value_json, updated
+                FROM agent_projects
+                ORDER BY updated DESC, graph_hash ASC
+                """
+            ).fetchall()
+
+            for arow in agent_rows:
+                try:
+                    agent_val = json.loads(arow["value_json"])
+                except ValueError:
+                    continue
+                if not isinstance(agent_val, dict):
+                    continue
+                target_info = agent_val.get("target") if isinstance(agent_val.get("target"), dict) else {}
+                graph = str(target_info.get("graph") or arow["graph"] or "")
+                timeline_node_id = str(target_info.get("timeline_node") or "")
+                story_node_id = str(target_info.get("story_node") or "")
+                agent_ui = agent_val.get("workflow_ui") if isinstance(agent_val.get("workflow_ui"), dict) else None
+                agent_api = agent_val.get("workflow_api") if isinstance(agent_val.get("workflow_api"), dict) else None
+                agent_ts = float(arow["updated"] or time.time())
+                agent_rev = (
+                    int(agent_val["revision"])
+                    if isinstance(agent_val.get("revision"), int) and agent_val["revision"] > 0
+                    else 1
+                )
+
+                matched_row = None
+                if graph and len(graph) <= 256:
+                    try:
+                        lib_hash = studio_db.key_hash("library", graph, "library")
+                        matched_row = db.execute(
+                            "SELECT id, workflow_snapshot_json FROM projects WHERE id = ? AND revision > 0",
+                            (lib_hash,),
+                        ).fetchone()
+                    except ValueError:
+                        matched_row = None
+                if matched_row is None and graph and graph in parent_by_graph:
+                    matched_row = db.execute(
+                        "SELECT id, workflow_snapshot_json FROM projects WHERE id = ? AND revision > 0",
+                        (parent_by_graph[graph],),
+                    ).fetchone()
+                if matched_row is None:
+                    matched_row = db.execute(
+                        "SELECT id, workflow_snapshot_json FROM projects WHERE id = ? AND revision > 0",
+                        (arow["graph_hash"],),
+                    ).fetchone()
+
+                if matched_row is not None:
+                    matched_pid = matched_row["id"]
+                    existing_snap = None
+                    if matched_row["workflow_snapshot_json"]:
+                        try:
+                            parsed_snap = json.loads(matched_row["workflow_snapshot_json"])
+                            if isinstance(parsed_snap, dict):
+                                existing_snap = parsed_snap
+                        except ValueError:
+                            existing_snap = None
+
+                    if existing_snap is None:
+                        if agent_ui is None and agent_api is None:
+                            continue
+                        merged_snap = {
+                            "version": 1,
+                            "id": matched_pid,
+                            "revision": agent_rev,
+                            "updated": agent_ts,
+                            "workflow_ui": agent_ui,
+                            "workflow_api": agent_api,
+                        }
+                        if timeline_node_id:
+                            merged_snap["timeline_node"] = timeline_node_id
+                        if isinstance(agent_val.get("document_extra"), dict):
+                            merged_snap["document_extra"] = agent_val["document_extra"]
+                        if isinstance(agent_val.get("execution_error"), str) and agent_val["execution_error"]:
+                            merged_snap["execution_error"] = agent_val["execution_error"]
+                        db.execute(
+                            "UPDATE projects SET workflow_snapshot_json = ? WHERE id = ?",
+                            (_encode_json(merged_snap), matched_pid),
+                        )
+                    else:
+                        changed = False
+                        if not isinstance(existing_snap.get("workflow_api"), dict) and agent_api is not None:
+                            existing_snap["workflow_api"] = agent_api
+                            if agent_ui is not None:
+                                existing_snap["workflow_ui"] = agent_ui
+                            changed = True
+                        elif not isinstance(existing_snap.get("workflow_ui"), dict) and agent_ui is not None:
+                            existing_snap["workflow_ui"] = agent_ui
+                            changed = True
+                        if timeline_node_id and not existing_snap.get("timeline_node"):
+                            existing_snap["timeline_node"] = timeline_node_id
+                            changed = True
+                        if (
+                            isinstance(agent_val.get("document_extra"), dict)
+                            and not existing_snap.get("document_extra")
+                        ):
+                            existing_snap["document_extra"] = agent_val["document_extra"]
+                            changed = True
+                        if (
+                            isinstance(agent_val.get("execution_error"), str)
+                            and agent_val["execution_error"]
+                            and not existing_snap.get("execution_error")
+                        ):
+                            existing_snap["execution_error"] = agent_val["execution_error"]
+                            changed = True
+                        if changed:
+                            db.execute(
+                                "UPDATE projects SET workflow_snapshot_json = ? WHERE id = ?",
+                                (_encode_json(existing_snap), matched_pid),
+                            )
+                else:
+                    if graph and len(graph) <= 256:
+                        try:
+                            del_hash = studio_db.key_hash("deleted", graph, "library")
+                            if (
+                                db.execute(
+                                    "SELECT 1 FROM kv_state WHERE key_hash = ?", (del_hash,)
+                                ).fetchone()
+                                is not None
+                            ):
+                                continue
+                        except ValueError:
+                            pass
+                    try:
+                        pid = _validate_id(str(arow["graph_hash"]), "project_id")
+                    except ValueError:
+                        continue
+                    if pid in existing_legacy_sources:
+                        continue
+                    seed_val: dict = {
+                        "graph": graph,
+                        "story": story_node_id,
+                        "workflow": agent_ui,
+                    }
+                    if agent_ui is None and isinstance(agent_api, dict):
+                        api_node = (
+                            agent_api.get(timeline_node_id)
+                            if timeline_node_id
+                            else next(
+                                (
+                                    n
+                                    for n in agent_api.values()
+                                    if isinstance(n, dict) and n.get("class_type") == "H3C_Timeline"
+                                ),
+                                None,
+                            )
+                        )
+                        if isinstance(api_node, dict) and isinstance(api_node.get("inputs"), dict):
+                            api_inputs = api_node["inputs"]
+                            if isinstance(api_inputs.get("name"), str) and api_inputs["name"]:
+                                seed_val["sequence"] = api_inputs["name"]
+                            if "timeline" in api_inputs:
+                                seed_val["timeline"] = api_inputs["timeline"]
+                    try:
+                        title, sequence, timeline, story_settings, _ = _extract_legacy_project_fields(
+                            seed_val, timeline_node_id=timeline_node_id
+                        )
+                    except (ValueError, TypeError, KeyError):
+                        continue
+                    story_settings["legacy_source_id"] = pid
+                    snap = (
+                        {
+                            "version": 1,
+                            "id": pid,
+                            "revision": agent_rev,
+                            "updated": agent_ts,
+                            "workflow_ui": agent_ui,
+                            "workflow_api": agent_api,
+                        }
+                        if (agent_ui is not None or agent_api is not None)
+                        else None
+                    )
+                    if snap is not None:
+                        if timeline_node_id:
+                            snap["timeline_node"] = timeline_node_id
+                        if isinstance(agent_val.get("document_extra"), dict):
+                            snap["document_extra"] = agent_val["document_extra"]
+                        if isinstance(agent_val.get("execution_error"), str) and agent_val["execution_error"]:
+                            snap["execution_error"] = agent_val["execution_error"]
+                    if _insert_migrated_project_in_tx(
+                        db,
+                        pid=pid,
+                        title=title,
+                        sequence=sequence,
+                        revision=1,
+                        timeline=timeline,
+                        story_settings=story_settings,
+                        workflow_snapshot=snap,
+                        created=agent_ts,
+                        updated=agent_ts,
+                        default_origin="agent",
+                    ):
+                        imported += 1
+                        existing_legacy_sources.add(pid)
+
+            db.execute(
+                "INSERT OR REPLACE INTO studio_meta (key, value) VALUES ('h3c_projects_migrated_v1', '1')"
+            )
+            return imported
+
+
+def import_legacy_h3c_state() -> list[dict]:
+    """Read-only best-effort migration of legacy h3-library entries from user/__system/h3c_state/.
+
+    Deduplicates by `content_hash` and imports legacy checkpoints as `project_checkpoints` on their
+    parent project when resolvable (or tagged `origin='legacy', archived=1` otherwise).
+    """
+    with LOCK:
+        legacy_dir = folder_paths.get_system_user_directory("h3c_state")
+        if not os.path.isdir(legacy_dir):
+            return []
+
+        regular_entries: list[tuple[str, dict, float]] = []
+        checkpoint_entries: list[tuple[str, dict, float]] = []
+        for path in sorted(Path(legacy_dir).glob("*.json")):
+            try:
+                raw = read_json(str(path))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            value = raw.get("value") if isinstance(raw.get("value"), dict) else raw
+            if not isinstance(value, dict) or value.get("format") != "h3-library":
+                continue
+            graph = value.get("graph")
+            if graph and os.path.isfile(os.path.join(legacy_dir, _legacy_key("deleted", str(graph), "library") + ".json")):
+                continue
+            try:
+                updated = (
+                    float(value["updated"])
+                    if isinstance(value.get("updated"), (int, float))
+                    else path.stat().st_mtime
+                )
+            except OSError:
+                updated = 0.0
+            if value.get("checkpoint_name"):
+                checkpoint_entries.append((path.stem, value, updated))
+            else:
+                regular_entries.append((path.stem, value, updated))
+
+        # Newest first so deduplication keeps the freshest copy.
+        regular_entries.sort(key=lambda item: (item[2], item[0]), reverse=True)
+        checkpoint_entries.sort(key=lambda item: (item[2], item[0]), reverse=True)
+
+        seen_hashes: set[str] = set()
+        existing_ids: set[str] = set()
+        existing_sources: set[str] = set()
+        parent_by_sequence: dict[str, str] = {}
+
+        with studio_db.connect() as db:
+            for row in db.execute(
+                """
+                SELECT p.id, p.sequence, p.story_settings_json, COALESCE(m.content_hash, '') AS content_hash
+                FROM projects p
+                LEFT JOIN library_meta m ON m.project_key = p.id
+                WHERE p.revision > 0
+                """
+            ).fetchall():
+                existing_ids.add(row["id"])
+                existing_sources.add(row["id"])
+                if row["content_hash"]:
+                    seen_hashes.add(row["content_hash"])
+                if row["sequence"]:
+                    parent_by_sequence.setdefault(os.path.normcase(row["sequence"]), row["id"])
+                try:
+                    ss = json.loads(row["story_settings_json"] or "{}")
+                    if isinstance(ss, dict) and ss.get("legacy_source_id"):
+                        existing_sources.add(str(ss["legacy_source_id"]))
+                except ValueError:
+                    pass
+
+        imported = []
+        for stem, value, _ts in regular_entries:
+            pid = f"legacy_{re.sub(r'[^A-Za-z0-9_.-]', '_', stem)[:48]}"
+            if pid in existing_ids or stem in existing_sources:
+                continue
+            try:
+                title, sequence, timeline, story_settings, workflow = _extract_legacy_project(value, legacy_dir)
+                chash = studio_db.compute_content_hash(title, sequence, timeline.get("boxes"))
+                if chash in seen_hashes:
+                    continue
+                story_settings["legacy_source_id"] = stem
+                save_current(
+                    pid,
+                    title=title,
+                    sequence=sequence,
+                    timeline=timeline,
+                    story_settings=story_settings,
+                    _notify=False,
+                )
+                studio_db.meta_upsert(pid, origin="legacy")
+                if workflow is not None:
+                    save_workflow_snapshot(pid, workflow, None)
+                seen_hashes.add(chash)
+                existing_ids.add(pid)
+                existing_sources.add(stem)
+                parent_by_sequence.setdefault(os.path.normcase(sequence), pid)
+                project = load_current(pid)
+                if project is not None:
+                    imported.append(project)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+
+        for stem, value, ts in checkpoint_entries:
+            pid = f"legacy_{re.sub(r'[^A-Za-z0-9_.-]', '_', stem)[:48]}"
+            if pid in existing_ids or stem in existing_sources:
+                continue
+            try:
+                title, sequence, timeline, story_settings, workflow = _extract_legacy_project(value, legacy_dir)
+                cp_name = str(value.get("checkpoint_name") or title).strip()[:_MAX_TITLE] or "Checkpoint"
+                parent_pid = parent_by_sequence.get(os.path.normcase(sequence))
+                if parent_pid is not None:
+                    cid = f"cp_legacy_{re.sub(r'[^A-Za-z0-9_.-]', '_', stem)[:32]}"
+                    with studio_db.transaction() as db:
+                        cur = db.execute(
+                            """
+                            INSERT OR IGNORE INTO project_checkpoints
+                                (id, project_id, name, sequence, timeline_json, active_takes_json, created)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                cid,
+                                parent_pid,
+                                cp_name,
+                                sequence,
+                                _encode_json(timeline),
+                                "null",
+                                ts or time.time(),
+                            ),
+                        )
+                        if cur.rowcount > 0:
+                            _sync_take_refs_in_tx(
+                                db,
+                                owner_kind="checkpoint",
+                                owner_id=cid,
+                                sequence=sequence,
+                                timeline=timeline,
+                            )
+                    existing_sources.add(stem)
+                    continue
+
+                cp_title = _normalize_title(f"{title} ({cp_name})"[:_MAX_TITLE], default=title)
+                chash = studio_db.compute_content_hash(cp_title, sequence, timeline.get("boxes"))
+                if chash in seen_hashes:
+                    continue
+                story_settings["legacy_checkpoint_name"] = cp_name
+                story_settings["legacy_source_id"] = stem
+                save_current(
+                    pid,
+                    title=cp_title,
+                    sequence=sequence,
+                    timeline=timeline,
+                    story_settings=story_settings,
+                    _notify=False,
+                )
+                studio_db.meta_upsert(pid, origin="legacy", archived=True)
+                if workflow is not None:
+                    save_workflow_snapshot(pid, workflow, None)
+                seen_hashes.add(chash)
+                existing_ids.add(pid)
+                existing_sources.add(stem)
+                project = load_current(pid)
+                if project is not None:
+                    imported.append(project)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+
+        return imported

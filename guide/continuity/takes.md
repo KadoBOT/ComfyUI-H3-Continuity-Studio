@@ -1,6 +1,6 @@
 # Takes
 
-Each new render of a clip moves the one before it into the sequence folder's `takes/`; a new render of a bridge does the same. The **Takes** tab plays them beside the take in use, puts one back without rendering, renders several at once and deletes the ones you don't need. A Timeline whose takes you never open renders exactly as before.
+Each new render of a clip moves the one before it into the sequence folder's `takes/`; a new render of a bridge or surgical chunk patch does the same. The **Takes** tab plays them beside the take in use, puts one back without rendering, layers a saved take into a clip comp (**Add to Comp**), renders several unique-seed takes at once, and safely deletes the ones you don't need while protecting takes referenced by edits and checkpoints. A Timeline whose takes you never open renders exactly as before.
 
 ## The Takes section
 
@@ -40,29 +40,33 @@ To try a different continuation without losing this one, use **Fork as a copy** 
 
 Using a take can put other renders out of date, so **Use** lists them first and asks, for example "Boxes 7 and 9 remember a frame of box 3 and will need a new render." or "The bridge before box 4 will need a new render." **Use this take** goes ahead; **Cancel** keeps the take in use. Each take keeps its files' stamps, so switching back makes the others current again. Once every clip is done, the status rebuilds the [full video](../output/full-video-and-projects.md) with the chosen take.
 
-## Compare takes
+## Compare takes and comp into a clip
 
 **Play** on a row shows that take in the Studio's player. **Switch** flips to the take in use at the same moment, playing or paused as it was, and back again, so two takes can be compared shot by shot.
 
+Click **Add to Comp** on any saved clip take to overlay that take over the marked `[In, Out]` range (or the full clip) as a non-destructive `kind: "take"` patch lane—with zero GPU render and zero file duplication. Comped take lanes appear in the collapsible **Edits on Clip N** tray with an eye bypass toggle and remain active across base-take switches. See [Comping takes, the edit tray, and Baking / Flattening](../build/video-editing.md#comping-takes-the-edit-tray-and-baking-flattening).
+
+Rendered surgical patches (`Visual AI`, `Audio` AI regeneration, and `Fix frame`) keep their own take history in the Patch Inspector's **Takes** tab, where you can play, switch, rate, and prune patch takes independently of the host clip.
+
 ## Make several takes
 
-The number beside **Generate clip N** sets how many takes to render, from **1 to 10**. With 3 the button reads *Generate clip 2 · 3 takes* and queues three runs of that clip, one after another, each with a new seed. The last is in use when they finish, the others are listed under Takes, and the number goes back to 1. **Retake** on [the continuity check](check.md) renders one take.
+The **Takes** selector beside **Render clip N** (and inside the Patch Inspector's **Settings** tab) sets how many takes to render in one batch, from **1 to 6**. Each run receives a pre-allocated unique 64-bit seed (keeping the clip's fixed seed on run 1 when `seed_mode` is Fixed without overwriting it) and defers rebuilding the full video until the final take lands. When the batch finishes, all generated takes are ready to play, rate, switch, or **Add to Comp**, and the selector resets to 1. **Retake** on [the continuity check](check.md) renders one take.
 
 ## Generate a new ending
 
-When the next clip already has a compatible continuation, **Generate clip** preserves the ending overlap. The thumbnail shows the last frame, so it can look much the same after a new take.
+When the next clip already has a compatible continuation, **Render clip N** preserves the ending overlap. The thumbnail shows the last frame, so it can look much the same after a new take.
 
-To generate a new ending, hold **Ctrl** (Mac: **Cmd**) and select **Generate clip**. Studio lists the clips that will need a new render. After the selected clip saves, Studio keeps the previous versions in **Takes**. Use **Render remaining** to rebuild the dependent clips from the new take.
+To generate a new ending, hold **Ctrl** (Mac: **Cmd**) and click **Render clip N**. Studio lists the clips that will need a new render (and on multi-take batches applies the rebuild receipt cleanly on run 1 only). After the selected clip saves, Studio keeps the previous versions in **Takes**. Use **Render remaining** to rebuild the dependent clips from the new take.
 
 ## Delete takes
 
 Each delete counts first and asks, for example "Delete 12 takes (1.4 GB)? This can't be undone."
 
 - **Delete** on a row deletes that take.
-- **Delete other takes** deletes every saved take of this clip, or this bridge, and keeps the take in use.
-- **Delete unusable takes in this sequence** deletes every take that can't be used now, for any clip or bridge.
+- **Delete other takes** deletes every saved take of this clip, bridge, or patch and keeps the take in use.
+- **Delete unusable takes in this sequence** deletes every take that can't be used now, for any clip, bridge, or patch.
 
-A deleted take is gone for good. The deletes never touch the take in use or anything outside `takes/`.
+A deleted take is gone for good. Deletes never touch the take in use or anything outside `takes/`, and **automatically protect** any take still referenced by a saved [Checkpoint](../output/full-video-and-projects.md#checkpoints-and-autosave), a razor-split clip (`box.source_take`), a freeze hold (`box.freeze.source_take`), or a comped/split patch (`patch.source_take`), reporting how many referenced takes were kept.
 
 ## While the sequence renders
 
@@ -74,4 +78,4 @@ Whenever the Timeline names a seed that a saved take fits, that take is put back
 
 ## Files
 
-Takes live in `output/h3_sequences/<name>/takes/`, one folder each, named for the files' stem and when they moved there, for example `seg_0003_20261006-135000` or `bridge@<id>_20261006-135000`. The manifest lists them under `takes`.
+Takes live in `output/h3_sequences/<name>/takes/`, one folder each, named for the files' stem and when they moved there, for example `seg_0003_20261006-135000`, `bridge@<id>_20261006-135000`, or `patch@<id>_20261130-120000`. The manifest lists them under `takes`.

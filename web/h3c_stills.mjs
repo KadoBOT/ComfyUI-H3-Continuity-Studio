@@ -451,14 +451,24 @@ export class StillClient extends ImageJobClient {
     const state=structuredClone(this.read());
     const receipts=state.still_requests??=[];
     const index=receipts.findIndex(item=>item.request_id===receipt.request_id && item.prompt_id===receipt.prompt_id);
-    if(index<0) receipts.push(structuredClone(receipt));else receipts[index]={...receipts[index],...structuredClone(receipt)};
+    if(index<0) receipts.push(structuredClone(receipt));
+    else {
+      receipts[index]={...receipts[index],...structuredClone(receipt)};
+      if(!('error' in receipt)) delete receipts[index].error;
+    }
     if(receipt.state==='complete') {
       const box=state.boxes.find(box=>box.id===receipt.box);
       if(box) {
-        let preview=box.previews?.find(item=>sameTarget(item.target ?? (item.shot===1?{kind:'first'}:{kind:'shot',shot:item.shot}),receipt.target));
-        if(!preview) (box.previews??=[]).push(preview={target:structuredClone(receipt.target),frame:receipt.provenance.frame});
-        const images=preview.images??=[];
-        for(const image of receipt.images??[]) if(!images.some(item=>item.prompt_id===image.prompt_id && item.batch_index===image.batch_index)) images.push(structuredClone(image));
+        if (receipt.target?.kind === 'patch_frame') {
+          const patch = (box.patches ?? []).find(item => item.id === receipt.target.patch);
+          const file = receipt.images?.[0]?.file;
+          if (patch && file) patch.keyframe_image = structuredClone(file);
+        } else {
+          let preview=box.previews?.find(item=>sameTarget(item.target ?? (item.shot===1?{kind:'first'}:{kind:'shot',shot:item.shot}),receipt.target));
+          if(!preview) (box.previews??=[]).push(preview={target:structuredClone(receipt.target),frame:receipt.provenance.frame});
+          const images=preview.images??=[];
+          for(const image of receipt.images??[]) if(!images.some(item=>item.prompt_id===image.prompt_id && item.batch_index===image.batch_index)) images.push(structuredClone(image));
+        }
       }
     }
     await this.write(state,options);

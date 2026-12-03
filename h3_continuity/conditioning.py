@@ -1,6 +1,6 @@
 """A timeline box's H3 conditioning and empty latent, built with the core MiniMax H3 nodes."""
 
-from . import frame_refmods, refmods, timing
+from . import frame_refmods, latents, refmods, store, timing
 
 
 def _core():
@@ -108,3 +108,106 @@ def continuation_guide(positive, latent, vae, carried, image):
             for _, meta in positive for kf in meta.get('minimax_keyframes', [])):
         return positive
     return _core().MiniMaxH3AddGuide.execute(positive, latent, carried, vae=vae, image=image[:1]).args[0]
+
+
+def _insert_after_images(items, new_item, *, key="type"):
+    """Insert `new_item` right after leading image entries so `@chunk` always owns `<Video 1>`."""
+    out = list(items)
+    insert_at = 0
+    while insert_at < len(out) and out[insert_at].get(key) == "image":
+        insert_at += 1
+    out.insert(insert_at, new_item)
+    return out
+
+
+class _ChunkReferenceClip:
+    """Inject `@chunk` as `<Video 1>` before any external ref videos (`<Video 2..3>`)."""
+
+    def __init__(self, clip, item):
+        self.clip, self.item = clip, item
+
+    def tokenize(self, prompt, minimax_ref_items=None, images=None):
+        items = list(minimax_ref_items or []) or [{"type": "image", "data": image} for image in (images or [])]
+        items = _insert_after_images(items, self.item, key="type")
+        return self.clip.tokenize(prompt, minimax_ref_items=items)
+
+    def encode_from_tokens_scheduled(self, tokens):
+        return self.clip.encode_from_tokens_scheduled(tokens)
+
+
+def load_chunk_reference(base_dir, base_entry, window, vae):
+    """Build `(chunk_item, chunk_block)` for `@chunk` (`<Video 1>`) covering `[window.ref_start_l, +ref_frames)`.
+
+    Reads direct H3 video latent tokens via `store.load_video_window` whenever `ref_start_l % 17 == 0`
+    (zero VAE re-encode), falling back to `latents.window(..., vae=vae)` only when off-grid.
+    """
+    if window.ref_start_l % timing.GRID_STEP == 0:
+        start_tok = (window.ref_start_l // timing.GRID_STEP) * 5
+        num_tok = timing.tokens_for_frames(window.ref_frames)
+        chunk_video = store.load_video_window(base_dir, base_entry, start_tok, num_tok)
+    else:
+        base_video, base_audio = store.load_segment_latents(base_dir, base_entry)
+        chunk_video, _ = latents.window(base_video, base_audio, window.ref_start_l, window.ref_frames, vae=vae)
+
+    frames = vae.decode(chunk_video)
+    frames = frames.reshape(-1, *frames.shape[-3:])[..., :3]
+    sample_idx = list(range(0, len(frames), timing.FPS // 2)) or [0]
+    chunk_item = {
+        "type": "video",
+        "data": frames[sample_idx].clone(),
+        "timestamps": [i / 2.0 for i in range(len(sample_idx))],
+    }
+    chunk_block = {
+        "kind": "video",
+        "latent_t": chunk_video.shape[2],
+        "latent_h": chunk_video.shape[3],
+        "latent_w": chunk_video.shape[4],
+        "ref_audio_t": 0,
+        "latent": chunk_video,
+        "audio_latent": None,
+    }
+    return chunk_item, chunk_block
+
+
+def encode_chunk(prompt, run_frames, slots, clip, vae, audio_vae, width, height, ref_image_size, images, audios, *,
+                 chunk_ref=None):
+    """Encode conditioning and empty AV latent for a chunk patch run (`@chunk` `<Video 1>` + shifted external refs)."""
+    core = _core()
+    if chunk_ref is None and slots.mode != "ref2va":
+        return core.MiniMaxH3ImageToVideo.execute(clip, vae, prompt, width, height, run_frames).args
+    mod_blocks = []
+    if slots.refmods:
+        clip, mod_blocks = refmods.prepare(clip, vae, slots.refmods)
+    chunk_block = None
+    if chunk_ref is not None:
+        chunk_item, chunk_block = chunk_ref
+        clip = _ChunkReferenceClip(clip, chunk_item)
+    positive, latent = core.MiniMaxH3ReferenceToVideo.execute(
+        clip,
+        prompt,
+        width,
+        height,
+        run_frames,
+        ref_image_size=ref_image_size,
+        vae=vae,
+        audio_vae=audio_vae,
+        ref_images={f"ref_image_{i}": images[name] for i, name in enumerate(slots.image_inputs, 1)} or None,
+        ref_videos={f"ref_video_{i}": images[name] for i, name in enumerate(slots.video_inputs, 1)} or None,
+        ref_video_audios={
+            f"ref_video_audio_{i}": audios[name.replace("video", "video_audio")]
+            for i, name in enumerate(slots.video_inputs, 1)
+            if name.replace("video", "video_audio") in slots.video_audio_inputs
+        } or None,
+        ref_audios={f"ref_audio_{i}": audios[name] for i, name in enumerate(slots.audio_inputs, 1)} or None,
+    ).args
+    if chunk_block is not None or mod_blocks:
+        updated = []
+        for embedding, meta in positive:
+            refs = list(meta.get("minimax_refs", []))
+            if chunk_block is not None:
+                refs = _insert_after_images(refs, chunk_block, key="kind")
+            if mod_blocks:
+                refs.extend(mod_blocks)
+            updated.append([embedding, {**meta, "minimax_refs": refs}])
+        positive = updated
+    return positive, latent

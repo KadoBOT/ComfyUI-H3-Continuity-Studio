@@ -119,6 +119,52 @@ test('Story lines outside the recording window are skipped and counted', () => {
   assert.equal(found.skipped, 1);
 });
 
+test('Story-written prompts with <d> tags enable From Story and extract cues with language, speaker, and portrayal', () => {
+  const state = {
+    boxes: [
+      {
+        id: 'a',
+        frames: 96,
+        cut: false,
+        prompt: 'Mara says: <d>[English] We leave at dawn.</d>\nJonah says in an off-screen voiceover: <d>Not before sunrise.</d>',
+      },
+      {
+        id: 'b',
+        frames: 48,
+        cut: true,
+        prompt: 'Silent dusk street.',
+      },
+    ],
+  };
+  assert.equal(dialogue.hasStoryDialogue(state), true);
+  assert.equal(dialogue.hasStoryDialogue({boxes: [{id: 'b', frames: 48, prompt: 'Silent street.'}]}), false);
+
+  const found = dialogue.cuesFromStory(state, clip({start: 0, source_start: 2, duration: 10}), [], 39);
+  assert.equal(found.skipped, 0);
+  assert.equal(found.cues.length, 2);
+  assert.deepEqual(found.cues[0], {
+    id: 'c1',
+    recording: {slot: 'audio1', file: wav},
+    start: 2,
+    end: 4,
+    text: 'We leave at dawn.',
+    speaker: 'Mara',
+    language: 'English',
+    portrayal: 'on_screen',
+    origin: 'story',
+  });
+  assert.deepEqual(found.cues[1], {
+    id: 'c2',
+    recording: {slot: 'audio1', file: wav},
+    start: 4,
+    end: 6,
+    text: 'Not before sunrise.',
+    speaker: 'Jonah',
+    portrayal: 'voiceover',
+    origin: 'story',
+  });
+});
+
 test('cue problems mirror the server validation', () => {
   assert.equal(dialogue.cueProblem(cue()), '');
   assert.match(dialogue.cueProblem(cue({end: 1.5})), /end after/);

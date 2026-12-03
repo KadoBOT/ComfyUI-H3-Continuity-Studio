@@ -24,10 +24,17 @@ class TrackGenerationTest(unittest.TestCase):
  def test_first_on_track_scene_memory_never_uses_other_track(self):
   raw=data();raw['boxes'][1]['memory']='scene';parsed=rules.parse(json.dumps(raw))
   self.assertEqual(rules.memory_sources(parsed,1),[])
- def test_move_invalidates_layout_but_priority_does_not(self):
+ def test_move_keeps_layout_unless_locked_cue_shifts(self):
   raw=data();parsed=rules.parse(json.dumps(raw));before=rules.layout_key(parsed,1)
   raw['tracks'].reverse();self.assertEqual(rules.layout_key(rules.parse(json.dumps(raw)),1),before)
-  raw['boxes'][1]['start']=24;self.assertNotEqual(rules.layout_key(rules.parse(json.dumps(raw)),1),before)
+  raw['boxes'][1]['start']=24;self.assertEqual(rules.layout_key(rules.parse(json.dumps(raw)),1),before)
+  with_audio=data()
+  with_audio['tracks'].append(dict(id='a1',type='audio',name='Audio 1'))
+  with_audio['audio_clips']=[dict(slot='audio1',track='a1',start=0,source_start=0,duration=5,
+                                  file=dict(type='input',filename='bed.wav',subfolder=''),locked=True)]
+  audio_before=rules.layout_key(rules.parse(json.dumps(with_audio)),1)
+  with_audio['boxes'][1]['start']=24
+  self.assertNotEqual(rules.layout_key(rules.parse(json.dumps(with_audio)),1),audio_before)
 
  def test_parsed_placement_uses_played_length_not_raw_length(self):
   raw=data();raw['boxes'][1]['frames']=23

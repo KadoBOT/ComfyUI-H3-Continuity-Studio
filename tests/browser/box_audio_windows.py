@@ -77,7 +77,7 @@ with sync_playwright() as p:
         if path=='/fixture':return request.fulfill(body=FIXTURE,content_type='text/html')
         if path in ('/sample.wav','/view'):return request.fulfill(body=sound.getvalue(),content_type='audio/wav')
         if path=='/scripts/app.js':return request.fulfill(body='export const app=window.fixtureApp;',content_type='text/javascript')
-        if path=='/scripts/api.js':return request.fulfill(body='export const api={apiURL:path=>path,addEventListener(){},fetchApi:async()=>({status:200,ok:true,json:async()=>({revision:0,value:null})})};',content_type='text/javascript')
+        if path=='/scripts/api.js':return request.fulfill(body='export const api={apiURL:path=>path,addEventListener(){},removeEventListener(){},fetchApi:async()=>({status:200,ok:true,json:async()=>({revision:0,value:null})})};',content_type='text/javascript')
         target=(ROOT/path.lstrip('/')).resolve()
         if ROOT in target.parents and target.is_file():return request.fulfill(body=target.read_text(encoding='utf-8'),content_type='text/javascript')
         return request.abort()

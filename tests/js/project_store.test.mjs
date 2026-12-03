@@ -1,0 +1,767 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {ProjectStoreClient} from '../../web/h3c_project_store.mjs';
+
+function mockFetch(handlers) {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({url, method, body});
+    const result = typeof handlers === 'function'
+      ? await handlers({url, method, body})
+      : {status: 200, data: {ok: true}};
+    const status = result.status ?? 200;
+    const data = result.data ?? result;
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => data,
+      text: async () => JSON.stringify(data),
+    };
+  };
+  return {fetchImpl, calls};
+}
+
+test('test_debounced_save_overwrites_without_polling_timer', async () => {
+  const source = fs.readFileSync(fileURLToPath(new URL('../../web/h3c_project_store.mjs', import.meta.url)), 'utf8');
+  assert.doesNotMatch(source, /\bsetInterval\b/, 'ProjectStoreClient must not use setInterval polling');
+
+  const {fetchImpl, calls} = mockFetch(({body}) => ({
+    status: 200,
+    data: {id: 'proj-1', revision: 1, updated: 100, savedTitle: body.title},
+  }));
+  const client = new ProjectStoreClient({fetchImpl, debounceMs: 25});
+  client.bind('proj-1');
+
+  client.scheduleSave({title: 'Draft 1', sequence: 'seq1', timeline: {boxes: []}});
+  client.scheduleSave({title: 'Draft 2', sequence: 'seq1', timeline: {boxes: [{id: 'a'}]}});
+  client.scheduleSave({title: 'Draft 3', sequence: 'seq1', timeline: {boxes: [{id: 'a'}, {id: 'b'}]}});
+
+  assert.equal(calls.length, 0, 'debounced edits should coalesce before timer fires');
+  await new Promise(resolve => setTimeout(resolve, 60));
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].url, '/h3c/projects/proj-1/save');
+  assert.equal(calls[0].body.title, 'Draft 3');
+  assert.equal(client.revision, 1);
+  client.dispose();
+});
+
+test('test_mismatch_returns_non_blocking_choice', async () => {
+  const {fetchImpl} = mockFetch(() => ({
+    status: 200,
+    data: {
+      project: {id: 'proj-2', revision: 7, timeline: {boxes: [{id: 'server'}]}},
+      checkpoints: [],
+    },
+  }));
+  const client = new ProjectStoreClient({fetchImpl});
+  client.bind('proj-2');
+  await client.loadProject('proj-2');
+
+  const mismatch = client.checkMismatch({boxes: [{id: 'canvas'}]}, 4);
+  assert.equal(mismatch.mismatch, true);
+  assert.deepEqual(mismatch.actions, ['keep_saved', 'load_workflow']);
+  assert.equal(mismatch.serverRevision, 7);
+  assert.equal(mismatch.canvasRevision, 4);
+
+  const aligned = client.checkMismatch({boxes: [{id: 'server'}]}, 7);
+  assert.equal(aligned.mismatch, false);
+  assert.deepEqual(aligned.actions, []);
+});
+
+test('test_list_load_and_snapshot_methods', async () => {
+  const {fetchImpl, calls} = mockFetch(({url, method}) => {
+    if (method === 'GET' && url === '/h3c/projects') {
+      return {status: 200, data: {projects: [{id: 'p1', title: 'Film 1'}]}};
+    }
+    if (method === 'GET' && url === '/h3c/projects/p1') {
+      return {status: 200, data: {project: {id: 'p1', revision: 3, timeline: {boxes: []}}, checkpoints: []}};
+    }
+    if (method === 'POST' && url === '/h3c/projects/p1/snapshot') {
+      return {status: 200, data: {ok: true}};
+    }
+    if (method === 'POST' && url === '/h3c/projects/p1/checkpoints') {
+      return {status: 200, data: {checkpoint: {id: 'cp1', name: 'V1'}}};
+    }
+    if (method === 'POST' && url === '/h3c/projects/p1/checkpoints/cp1/restore') {
+      return {status: 200, data: {project: {id: 'p1', revision: 4, timeline: {boxes: []}}, safety_checkpoint: {id: 'cp2', name: 'Before restore'}, checkpoints: []}};
+    }
+    if (method === 'DELETE' && url === '/h3c/projects/p1/checkpoints/cp1') {
+      return {status: 200, data: {ok: true}};
+    }
+    if (method === 'POST' && url === '/h3c/projects/p1/duplicate') {
+      return {status: 200, data: {project: {id: 'p2', title: 'Copy'}}};
+    }
+    if (method === 'GET' && url === '/h3c/projects/p1/export') {
+      return {status: 200, data: {format: 'h3c-project-json', timeline: {}}};
+    }
+    if (method === 'POST' && url === '/h3c/projects/import') {
+      return {status: 200, data: {project: {id: 'p3', title: 'Imported'}}};
+    }
+    if (method === 'DELETE' && url === '/h3c/projects/p2') {
+      return {status: 200, data: {ok: true}};
+    }
+    return {status: 404, data: {error: 'not found'}};
+  });
+
+  const client = new ProjectStoreClient({fetchImpl});
+  const listed = await client.listProjects();
+  assert.equal(listed.projects.length, 1);
+
+  client.bind('p1');
+  const loaded = await client.loadProject('p1');
+  assert.equal(loaded.project.revision, 3);
+
+  const snap = await client.saveWorkflowSnapshot({id: 'ui-1'}, {'1': {class_type: 'H3C_Timeline'}});
+  assert.equal(snap.ok, true);
+
+  const cp = await client.saveCheckpoint('V1');
+  assert.equal(cp.checkpoint.id, 'cp1');
+
+  const restored = await client.restoreCheckpoint('cp1');
+  assert.equal(restored.project.revision, 4);
+  assert.equal(client.revision, 4);
+
+  const delCp = await client.deleteCheckpoint('cp1');
+  assert.equal(delCp.ok, true);
+
+  const dup = await client.duplicate('Copy');
+  assert.equal(dup.project.id, 'p2');
+
+  const exported = await client.exportJson();
+  assert.equal(exported.format, 'h3c-project-json');
+
+  const imported = await client.importJson(exported);
+  assert.equal(imported.project.id, 'p3');
+
+  const deleted = await client.deleteProject('p2');
+  assert.equal(deleted.ok, true);
+
+  assert.deepEqual(
+    calls.map(c => `${c.method} ${c.url}`),
+    [
+      'GET /h3c/projects',
+      'GET /h3c/projects/p1',
+      'POST /h3c/projects/p1/snapshot',
+      'POST /h3c/projects/p1/checkpoints',
+      'POST /h3c/projects/p1/checkpoints/cp1/restore',
+      'DELETE /h3c/projects/p1/checkpoints/cp1',
+      'POST /h3c/projects/p1/duplicate',
+      'GET /h3c/projects/p1/export',
+      'POST /h3c/projects/import',
+      'DELETE /h3c/projects/p2',
+    ],
+  );
+});
+
+test('test_overlapping_inflight_saves_serialize_with_updated_revision', async () => {
+  let serverRev = 1;
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const resolvers = [];
+  const calls = [];
+
+  const fetchImpl = async (url, init = {}) => {
+    inFlight += 1;
+    maxConcurrent = Math.max(maxConcurrent, inFlight);
+    const body = JSON.parse(init.body);
+    calls.push({url, body});
+    return new Promise(resolve => {
+      resolvers.push(() => {
+        inFlight -= 1;
+        if (body.expected_revision !== serverRev) {
+          resolve({
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({id: 'p1', revision: serverRev, conflict: true}),
+          });
+          return;
+        }
+        serverRev += 1;
+        resolve({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({id: 'p1', revision: serverRev, updated: serverRev * 10}),
+        });
+      });
+    });
+  };
+
+  const client = new ProjectStoreClient({fetchImpl, debounceMs: 50});
+  client.bind('p1', 1);
+
+  const p1 = client.saveNow({title: 'v1', sequence: 's1', timeline: {boxes: []}});
+  const p2 = client.saveNow({title: 'v2', sequence: 's1', timeline: {boxes: [{id: 'a'}]}});
+  const p3 = client.saveNow({title: 'v3', sequence: 's1', timeline: {boxes: [{id: 'a'}, {id: 'b'}]}});
+
+  assert.equal(calls.length, 1, 'second save waits while first save is in flight');
+  assert.equal(calls[0].body.expected_revision, 1);
+
+  resolvers.shift()();
+  const r1 = await p1;
+  assert.equal(r1.revision, 2);
+  assert.ok(!r1.conflict);
+
+  // Follow-up coalesced save should now be in flight with updated expected_revision=2 and latest payload v3.
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.expected_revision, 2);
+  assert.equal(calls[1].body.title, 'v3');
+
+  resolvers.shift()();
+  const [r2, r3] = await Promise.all([p2, p3]);
+  assert.equal(r2.revision, 3);
+  assert.equal(r3.revision, 3);
+  assert.ok(!r2.conflict && !r3.conflict);
+  assert.equal(maxConcurrent, 1);
+  assert.equal(client.revision, 3);
+});
+
+test('test_switching_project_during_inflight_save_or_restore_does_not_clobber_new_project', async () => {
+  const pending = [];
+  const statuses = [];
+  const fetchImpl = async (url, init = {}) => new Promise(resolve => {
+    pending.push({url, method: init.method || 'GET', resolve});
+  });
+
+  const client = new ProjectStoreClient({fetchImpl, onStatus: s => statuses.push(s)});
+  client.bind('proj-A', 1);
+  const savePromise = client.saveNow({title: 'A edit', sequence: 'sa', timeline: {boxes: []}});
+
+  // Switch to proj-B while proj-A save is still in flight.
+  client.bind('proj-B', 10);
+  statuses.length = 0;
+
+  pending.shift().resolve({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({id: 'proj-A', revision: 2, updated: 200}),
+  });
+  await savePromise;
+
+  assert.equal(client.projectId, 'proj-B');
+  assert.equal(client.revision, 10);
+  assert.equal(client.lastLoaded, null);
+  assert.deepEqual(statuses, [], 'stale proj-A save must not emit status for proj-B');
+
+  // Now start restoreCheckpoint on proj-B and switch to proj-C before it resolves.
+  const restorePromise = client.restoreCheckpoint('cp1');
+  client.bind('proj-C', 20);
+
+  pending.shift().resolve({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({
+      project: {id: 'proj-B', revision: 11, timeline: {boxes: [{id: 'oldB'}]}},
+      safety_checkpoint: {id: 'cp-safe', name: 'Before restore'},
+      checkpoints: [],
+    }),
+  });
+  await restorePromise;
+
+  assert.equal(client.projectId, 'proj-C');
+  assert.equal(client.revision, 20);
+  assert.equal(client.lastLoaded, null);
+});
+
+test('test_client_id_and_poll_meta_detect_revision_or_disk_sig_change', async () => {
+  let metaState = {ok: true, project_id: 'proj-sync', revision: 2, sequence: 's1', updated: 200, disk_sig: 'sig_v2'};
+  const {fetchImpl, calls} = mockFetch(({url, method}) => {
+    if (method === 'GET' && url === '/h3c/projects/proj-sync') {
+      return {
+        status: 200,
+        data: {
+          project: {id: 'proj-sync', revision: 2, sequence: 's1', disk_sig: 'sig_v2', timeline: {boxes: [{id: 'a'}]}},
+          checkpoints: [],
+        },
+      };
+    }
+    if (method === 'GET' && url === '/h3c/projects/proj-sync?meta=1') {
+      return {status: 200, data: metaState};
+    }
+    if (method === 'POST' && url === '/h3c/projects/proj-sync/save') {
+      metaState = {...metaState, revision: 3, disk_sig: 'sig_v3'};
+      return {status: 200, data: {id: 'proj-sync', revision: 3, updated: 300, disk_sig: 'sig_v3'}};
+    }
+    if (method === 'POST' && url === '/h3c/projects/proj-sync/checkpoints/cp1/restore') {
+      metaState = {...metaState, revision: 4, disk_sig: 'sig_v4'};
+      return {
+        status: 200,
+        data: {
+          project: {id: 'proj-sync', revision: 4, sequence: 's1', disk_sig: 'sig_v4', timeline: {boxes: []}},
+          checkpoints: [],
+        },
+      };
+    }
+    return {status: 404, data: {error: 'not found'}};
+  });
+
+  const client = new ProjectStoreClient({fetchImpl, clientId: 'tab-unique-1'});
+  assert.equal(client.clientId, 'tab-unique-1');
+  client.bind('proj-sync');
+  await client.loadProject('proj-sync');
+  assert.equal(client.revision, 2);
+  assert.equal(client.diskSig, 'sig_v2');
+
+  // Unchanged meta returns changed=false without triggering full load
+  const c1 = await client.checkExternalUpdate();
+  assert.equal(c1.changed, false);
+  assert.equal(calls.filter(c => c.url === '/h3c/projects/proj-sync').length, 1);
+
+  // Direct disk edit: same revision=2, new disk_sig -> changed=true!
+  metaState = {...metaState, disk_sig: 'sig_disk_edit'};
+  const c2 = await client.checkExternalUpdate();
+  assert.equal(c2.changed, true);
+  assert.equal(c2.revChanged, false);
+  assert.equal(c2.sigChanged, true);
+
+  // saveNow sends client_id and updates diskSig
+  await client.saveNow({title: 'T', sequence: 's1', timeline: {boxes: []}});
+  const saveCall = calls.find(c => c.url === '/h3c/projects/proj-sync/save');
+  assert.equal(saveCall.body.client_id, 'tab-unique-1');
+  assert.equal(client.revision, 3);
+  assert.equal(client.diskSig, 'sig_v3');
+
+  // After our own save, meta matches -> changed=false
+  const c3 = await client.checkExternalUpdate();
+  assert.equal(c3.changed, false);
+
+  // restoreCheckpoint sends client_id and updates diskSig
+  await client.restoreCheckpoint('cp1');
+  const restoreCall = calls.find(c => c.url === '/h3c/projects/proj-sync/checkpoints/cp1/restore');
+  assert.equal(restoreCall.body.client_id, 'tab-unique-1');
+  assert.equal(client.revision, 4);
+  assert.equal(client.diskSig, 'sig_v4');
+
+  // loadProject({bind: false}) does not overwrite stored revision/diskSig
+  await client.loadProject('proj-sync', {bind: false});
+  assert.equal(client.revision, 4);
+  assert.equal(client.diskSig, 'sig_v4');
+});
+
+test('test_project_store_and_canonical_json_handle_64bit_bigint_seeds_and_stamps', async () => {
+  const {canonicalJson} = await import('../../web/h3c_project_switch.mjs');
+  const bigSeed = 18446744073709551615n;
+  const bigMtimeNs = 1796275296123456789n;
+  const posted = [];
+  const fetchImpl = async (url, init = {}) => {
+    posted.push({url, body: init.body});
+    if (url.endsWith('/save')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `{"id":"proj-big","revision":2,"updated":200,"disk_sig":"sig_big"}`,
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => `{"project":{"id":"proj-big","revision":2,"sequence":"sbig","timeline":{"boxes":[{"id":"b001","seed":${bigSeed}}],"still_requests":[{"provenance":{"seed":${bigSeed},"source":{"pixel_stamp":[${bigMtimeNs},1234]}}}]}}}`,
+    };
+  };
+
+  const client = new ProjectStoreClient({fetchImpl});
+  client.bind('proj-big', 1);
+  const timeline = {
+    boxes: [{id: 'b001', seed: bigSeed}],
+    still_requests: [{provenance: {seed: bigSeed, source: {pixel_stamp: [bigMtimeNs, 1234]}}}],
+  };
+  await client.saveNow({title: 'BigInt Story', sequence: 'sbig', timeline});
+  assert.equal(posted.length, 1);
+  assert.match(posted[0].body, /18446744073709551615/);
+  assert.match(posted[0].body, /1796275296123456789/);
+
+  const loaded = await client.loadProject('proj-big');
+  assert.equal(loaded.project.timeline.boxes[0].seed, bigSeed);
+  assert.equal(loaded.project.timeline.still_requests[0].provenance.source.pixel_stamp[0], bigMtimeNs);
+
+  const same = client.checkMismatch(timeline, null, loaded.project);
+  assert.equal(same.mismatch, false);
+  assert.equal(
+    canonicalJson({b: bigSeed, a: [bigMtimeNs]}),
+    '{"a":[1796275296123456789],"b":18446744073709551615}',
+  );
+});
+
+test('test_new_project_resets_to_unsaved_blank_draft_without_eagerly_posting_0_clip_row', async () => {
+  const {
+    createTimelineProject,
+    resetToBlankDraft,
+    isBlankProjectDraft,
+  } = await import('../../web/h3c_project_switch.mjs');
+  const {freshProject} = await import('../../web/h3c_new_project.mjs');
+
+  const {fetchImpl, calls} = mockFetch(() => ({status: 200, data: {ok: true, revision: 1}}));
+  const store = new ProjectStoreClient({fetchImpl, debounceMs: 10});
+  store.bind('old-proj', 3, 'sig-3');
+  store.lastLoaded = {id: 'old-proj', revision: 3, sequence: 'old_seq', timeline: {version: 1, boxes: [{id: 'b1'}]}};
+
+  const nameWidget = {name: 'name', value: 'old_seq'};
+  const pidWidget = {name: 'project_id', value: 'old-proj'};
+  const timelineWidget = {
+    name: 'timeline',
+    value: JSON.stringify({
+      version: 1,
+      prompt: 'Shared prompt',
+      pictures: [{slot: 'image1', file: {filename: 'hero.png'}}],
+      refmods: [{slot: 'image2', name: 'style_a'}],
+      qwen: {enabled: true},
+      boxes: [{id: 'b1', prompt: 'Old clip'}],
+    }),
+  };
+  let switchedCount = 0;
+  let editorLoaded = 0;
+  const host = {
+    project: null,
+    projectLoading: false,
+    removed: false,
+    node: {properties: {h3c_project_id: 'old-proj', h3c_project_revision: 3}, widgets: [nameWidget, pidWidget, timelineWidget]},
+    projectIdWidget: pidWidget,
+    widget: timelineWidget,
+    projectStore: store,
+    editor: {
+      setStatus() {},
+      load() { editorLoaded += 1; },
+      cancelPendingTyping() {},
+    },
+    saved: {
+      hasConflict: false,
+      flush: async () => {},
+      clearConflict() {},
+      cancelPending() {},
+    },
+    writeTimeline(text) { timelineWidget.value = text; },
+    historyState: () => ({}),
+    history: {reset() {}},
+    schedule() {},
+    _projectStatus() {},
+  };
+  const findWidget = (node, name) => node.widgets.find((w) => w.name === name);
+
+  // Creating a blank project (empty title) resets in-memory WITHOUT posting to SQLite
+  const draft = await createTimelineProject(host, '', {findWidget, onSwitched: () => { switchedCount += 1; }});
+  assert.equal(draft.unsaved, true);
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 0, 'blank New project must NOT eagerly POST a 0-clip row');
+  assert.equal(store.revision, 0);
+  assert.equal(store.lastLoaded, null);
+  assert.equal(host.node.properties.h3c_project_revision, undefined);
+  assert.equal(switchedCount, 1);
+  assert.equal(editorLoaded, 1);
+
+  const parsed = JSON.parse(timelineWidget.value);
+  assert.deepEqual(parsed.boxes, []);
+  assert.equal(parsed.pictures.length, 1, 'preserves uploaded pictures');
+  assert.equal(parsed.refmods.length, 1, 'preserves refmods');
+  assert.deepEqual(parsed.qwen, {enabled: true}, 'preserves qwen config');
+  assert.equal(isBlankProjectDraft({timeline: parsed}), true);
+
+  // Adding a clip or writing story title/premise makes it non-blank (ready for normal autosave)
+  assert.equal(isBlankProjectDraft({timeline: {...parsed, boxes: [{id: 'c1'}]}}), false);
+  assert.equal(isBlankProjectDraft({timeline: {...parsed, story: {title: 'Named'}}}), false);
+  assert.equal(isBlankProjectDraft({timeline: {...parsed, prompt: 'Noir rain'}}), false);
+
+  // freshProject with optional title preserves sources + BigInt values and sets story.title
+  const namedFresh = freshProject('{"version":1,"pictures":[{"seed":18446744073709551615}],"boxes":[{"id":"b1"}]}', 'Moonshot');
+  assert.match(namedFresh.name, /^moonshot_/);
+  assert.match(namedFresh.timeline, /18446744073709551615/);
+  assert.match(namedFresh.timeline, /"title":"Moonshot"/);
+
+  // Direct resetToBlankDraft also makes zero network calls
+  resetToBlankDraft(host, {findWidget});
+  assert.equal(calls.length, 0);
+});
+
+test('test_handleCurrentProjectRemoved_cancels_pending_autosave_and_switches_or_resets_to_blank_draft', async () => {
+  const {handleCurrentProjectRemoved} = await import('../../web/h3c_project_switch.mjs');
+
+  const {fetchImpl, calls} = mockFetch(({url, method}) => {
+    if (method === 'GET' && url === '/h3c/projects/proj-B') {
+      return {
+        status: 200,
+        data: {
+          project: {
+            id: 'proj-B',
+            title: 'Second Project',
+            sequence: 'second_seq',
+            revision: 4,
+            disk_sig: 'sig-b4',
+            timeline: {version: 1, prompt: '', boxes: [{id: 'b2', prompt: 'Hello B'}]},
+          },
+          checkpoints: [],
+        },
+      };
+    }
+    return {status: 200, data: {ok: true, revision: 99}};
+  });
+
+  const store = new ProjectStoreClient({fetchImpl, debounceMs: 25});
+  store.bind('proj-A', 2, 'sig-a2');
+  store.lastLoaded = {id: 'proj-A', revision: 2, sequence: 'seq_a', timeline: {version: 1, boxes: [{id: 'b1'}]}};
+
+  const nameWidget = {name: 'name', value: 'seq_a'};
+  const pidWidget = {name: 'project_id', value: 'proj-A'};
+  const timelineWidget = {name: 'timeline', value: '{"version":1,"pictures":[{"slot":"image1"}],"boxes":[{"id":"b1"}]}'};
+  let cancelPendingCalls = 0;
+  let flushCalls = 0;
+  let activeQueue = [{id: 'proj-A', title: 'Trashed'}, {id: 'proj-B', title: 'Second Project'}];
+
+  const host = {
+    project: null,
+    projectLoading: false,
+    removed: false,
+    node: {properties: {h3c_project_id: 'proj-A', h3c_project_revision: 2}, widgets: [nameWidget, pidWidget, timelineWidget]},
+    projectIdWidget: pidWidget,
+    widget: timelineWidget,
+    projectStore: store,
+    editor: {setStatus() {}, load() {}, cancelPendingTyping() {}},
+    saved: {
+      hasConflict: false,
+      cancelPending() {
+        cancelPendingCalls += 1;
+        store.cancelPending();
+      },
+      clearConflict() {},
+      flush: async () => { flushCalls += 1; },
+    },
+    libraryRequest: async (path) => {
+      calls.push({url: path, method: 'GET'});
+      return {ok: true, projects: activeQueue};
+    },
+    writeTimeline(text) { timelineWidget.value = text; },
+    historyState: () => ({}),
+    history: {reset() {}},
+    schedule() {},
+    _projectStatus() {},
+  };
+  const findWidget = (node, name) => node.widgets.find((w) => w.name === name);
+
+  // Schedule a debounced save for proj-A right before trashing it
+  const pendingSave = store.scheduleSave({title: 'Stale A', sequence: 'seq_a', timeline: {boxes: [{id: 'b1'}]}});
+  const r1 = await handleCurrentProjectRemoved(host, ['proj-A'], 'trash', {findWidget});
+  const saveResult = await pendingSave;
+  // Wait well past debounceMs to ensure timer never fires and resurrects proj-A
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.equal(saveResult.cancelled, true, 'debounced save timer must be cancelled');
+  assert.equal(cancelPendingCalls, 1);
+  assert.equal(flushCalls, 0, 'switching away from removed project must NOT flush removed project');
+  assert.equal(calls.filter((c) => c.url.includes('/proj-A/save')).length, 0, 'must never POST to removed project');
+  assert.equal(r1.action, 'switched');
+  assert.equal(r1.projectId, 'proj-B');
+  assert.equal(store.projectId, 'proj-B');
+  assert.equal(pidWidget.value, 'proj-B');
+  assert.equal(nameWidget.value, 'second_seq');
+
+  // Now delete the last remaining project (proj-B) -> resets to unsaved blank draft with zero POSTs
+  activeQueue = [];
+  const pendingSaveB = store.scheduleSave({title: 'Stale B', sequence: 'second_seq', timeline: {boxes: [{id: 'b2'}]}});
+  const r2 = await handleCurrentProjectRemoved(host, ['proj-B'], 'delete', {findWidget});
+  const saveResultB = await pendingSaveB;
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.equal(saveResultB.cancelled, true);
+  assert.equal(r2.action, 'blank_draft');
+  assert.equal(store.revision, 0);
+  assert.equal(store.lastLoaded, null);
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 0, 'blank draft fallback must not POST');
+  assert.deepEqual(JSON.parse(timelineWidget.value).boxes, []);
+});
+
+test('test_unbound_workflow_deduplication_reuses_existing_non_trashed_project_by_sequence', async () => {
+  const {resolveUnboundWorkflowProject, isMatchableWorkflowSequence} = await import('../../web/h3c_project_switch.mjs');
+
+  assert.equal(isMatchableWorkflowSequence(''), false);
+  assert.equal(isMatchableWorkflowSequence('timeline'), false);
+  assert.equal(isMatchableWorkflowSequence('Timeline'), false);
+  assert.equal(isMatchableWorkflowSequence('stellar_jett_v3'), true);
+
+  const {fetchImpl, calls} = mockFetch(({url, method}) => {
+    if (method === 'GET' && url === '/h3c/projects?sequence=stellar_jett_v3') {
+      return {
+        status: 200,
+        data: {
+          projects: [
+            {id: 'trashed-old', sequence: 'stellar_jett_v3', trashed_at: 1700000000},
+            {id: 'existing-active-id', sequence: 'stellar_jett_v3', trashed_at: null},
+          ],
+        },
+      };
+    }
+    if (method === 'GET' && url === '/h3c/projects/existing-active-id') {
+      return {
+        status: 200,
+        data: {
+          project: {id: 'existing-active-id', sequence: 'stellar_jett_v3', revision: 7, timeline: {boxes: [{id: 'b1'}]}},
+          checkpoints: [],
+        },
+      };
+    }
+    if (method === 'GET' && url === '/h3c/projects?sequence=brand_new_seq') {
+      return {status: 200, data: {projects: []}};
+    }
+    return {status: 404, data: {error: 'not found'}};
+  });
+
+  const store = new ProjectStoreClient({fetchImpl});
+  const pidWidget = {name: 'project_id', value: ''};
+  let minted = 0;
+  const host = {
+    removed: false,
+    node: {properties: {}, widgets: [pidWidget]},
+    projectIdWidget: pidWidget,
+    projectStore: store,
+    ensureProjectId() {
+      minted += 1;
+      pidWidget.value = `minted-${minted}`;
+      this.node.properties.h3c_project_id = pidWidget.value;
+      return pidWidget.value;
+    },
+  };
+
+  let resolvedId = null;
+  const res = await resolveUnboundWorkflowProject(host, 'stellar_jett_v3', {
+    onResolved: (_loaded, pid) => { resolvedId = pid; },
+  });
+  assert.equal(res.matched, true);
+  assert.equal(res.projectId, 'existing-active-id');
+  assert.equal(resolvedId, 'existing-active-id');
+  assert.equal(pidWidget.value, 'existing-active-id');
+  assert.equal(host.node.properties.h3c_project_id, 'existing-active-id');
+  assert.equal(minted, 0, 'must reuse existing non-trashed project ID instead of minting duplicate');
+  assert.ok(calls.some((c) => c.url === '/h3c/projects?sequence=stellar_jett_v3'));
+
+  // When no existing project matches the sequence, mints a fresh project_id
+  pidWidget.value = '';
+  delete host.node.properties.h3c_project_id;
+  let unmatchedId = null;
+  const res2 = await resolveUnboundWorkflowProject(host, 'brand_new_seq', {
+    onUnmatched: (pid) => { unmatchedId = pid; },
+  });
+  assert.equal(res2.matched, false);
+  assert.equal(res2.projectId, 'minted-1');
+  assert.equal(unmatchedId, 'minted-1');
+  assert.equal(minted, 1);
+});
+
+test('test_shouldSyncProjectEvent_never_hijacks_unrelated_tabs_sharing_sequence', async () => {
+  const {shouldSyncProjectEvent} = await import('../../web/h3c_project_switch.mjs');
+
+  // Two tabs sharing default sequence "timeline" with distinct persisted project IDs never overwrite each other
+  const tabAStore = {
+    projectId: 'proj-A',
+    clientId: 'tab-A',
+    revision: 3,
+    lastLoaded: {id: 'proj-A', sequence: 'timeline', revision: 3},
+  };
+  const tabBStore = {
+    projectId: 'proj-B',
+    clientId: 'tab-B',
+    revision: 2,
+    lastLoaded: {id: 'proj-B', sequence: 'timeline', revision: 2},
+  };
+  assert.equal(
+    shouldSyncProjectEvent({project_id: 'proj-B', sequence: 'timeline', client_id: 'tab-B'}, tabAStore, 'timeline'),
+    false,
+    'tab A on "timeline" must reject event for distinct project proj-B',
+  );
+  assert.equal(
+    shouldSyncProjectEvent({project_id: 'proj-A', sequence: 'timeline', client_id: 'tab-A'}, tabBStore, 'timeline'),
+    false,
+    'tab B on "timeline" must reject event for distinct project proj-A',
+  );
+  // Even an unpersisted draft on "timeline" must not match by sequence
+  assert.equal(
+    shouldSyncProjectEvent(
+      {project_id: 'proj-B', sequence: 'timeline', client_id: 'tab-B'},
+      {projectId: 'draft-local', clientId: 'tab-A', revision: 0, lastLoaded: null},
+      'timeline',
+    ),
+    false,
+  );
+
+  // Two tabs sharing a custom sequence with distinct persisted project IDs (either lastLoaded or revision > 0)
+  assert.equal(
+    shouldSyncProjectEvent(
+      {project_id: 'proj-other', sequence: 'shared_film', client_id: 'tab-B'},
+      {projectId: 'proj-A', clientId: 'tab-A', revision: 0, lastLoaded: {id: 'proj-A', sequence: 'shared_film'}},
+      'shared_film',
+    ),
+    false,
+    'tab with lastLoaded persisted project must not be hijacked by another project on same sequence',
+  );
+  assert.equal(
+    shouldSyncProjectEvent(
+      {project_id: 'proj-other', sequence: 'shared_film', client_id: 'tab-B'},
+      {projectId: 'proj-A', clientId: 'tab-A', revision: 2, lastLoaded: null},
+      'shared_film',
+    ),
+    false,
+    'tab with revision > 0 must not be hijacked by another project on same sequence',
+  );
+
+  // Same project_id from another client still syncs even on "timeline" with revision > 0
+  assert.equal(
+    shouldSyncProjectEvent({project_id: 'proj-A', sequence: 'timeline', client_id: 'tab-B'}, tabAStore, 'timeline'),
+    true,
+  );
+
+  // Unpersisted local workflow on a matchable custom sequence still syncs by sequence
+  assert.equal(
+    shouldSyncProjectEvent(
+      {project_id: 'legacy_1234', sequence: 'custom_film', client_id: 'mcp-agent'},
+      {projectId: 'temp-local', clientId: 'tab-A', revision: 0, lastLoaded: null},
+      'custom_film',
+    ),
+    true,
+  );
+});
+
+test('test_canonicalJson_json_undefined_semantics_and_checkMismatch_ignores_key_order', async () => {
+  const {canonicalJson} = await import('../../web/h3c_project_switch.mjs');
+
+  // canonicalJson omits undefined object properties and maps undefined array items to null
+  assert.equal(
+    canonicalJson({b: 2, a: 1, dropped: undefined, nested: {z: undefined, y: 'ok'}}),
+    '{"a":1,"b":2,"nested":{"y":"ok"}}',
+  );
+  assert.equal(
+    canonicalJson([1, undefined, 2, {k: undefined, v: 3}]),
+    '[1,null,2,{"v":3}]',
+  );
+  assert.equal(canonicalJson(undefined), undefined);
+
+  // checkMismatch uses canonicalJson so reordered keys or omitted undefined props do not cause false mismatch
+  const client = new ProjectStoreClient({fetchImpl: async () => ({ok: true, status: 200, text: async () => '{}'})});
+  const serverProject = {
+    id: 'p-canon',
+    revision: 4,
+    timeline: {
+      boxes: [{prompt: 'Shot 1', id: 'b1', seed: 18446744073709551615n}],
+      prompt: 'Shared',
+      version: 1,
+    },
+  };
+  const reorderedCanvas = {
+    version: 1,
+    prompt: 'Shared',
+    extraUndef: undefined,
+    boxes: [{id: 'b1', seed: 18446744073709551615n, prompt: 'Shot 1', beat: undefined}],
+  };
+  assert.equal(client.checkMismatch(reorderedCanvas, null, serverProject).mismatch, false);
+  assert.equal(
+    client.checkMismatch('{"version":1,"prompt":"Shared","boxes":[{"id":"b1","seed":18446744073709551615,"prompt":"Shot 1"}]}', null, serverProject).mismatch,
+    false,
+  );
+
+  // Genuine difference (e.g. 64-bit seed changed by 1) still flags mismatch
+  const changedCanvas = {
+    version: 1,
+    prompt: 'Shared',
+    boxes: [{id: 'b1', seed: 18446744073709551614n, prompt: 'Shot 1'}],
+  };
+  assert.equal(client.checkMismatch(changedCanvas, null, serverProject).mismatch, true);
+});

@@ -550,17 +550,20 @@ class StoryBibleStatusTests(unittest.TestCase):
             "boxes": [
                 {"id": "b1", "prompt": "subject_definitions:\n" + story_bible.line("<Subject 1>", "a woman in blue", ["image1"]), "cast": {"<Subject 1>": "e1"}},
                 {"id": "b2", "prompt": "subject_definitions:\n" + story_bible.line("<Subject 1>", "a woman in red", ["image2"]), "cast": {"<Subject 1>": "e1"}},
-                {"id": "b3", "prompt": "subject_definitions:\n<Subject 1> is a woman in yellow.", "cast": {"<Subject 1>": "e1"}},
+                {"id": "b3", "prompt": "subject_definitions:\n<Subject 1> is a woman in yellow.\n<Subject 2> is a bystander.", "cast": {"<Subject 1>": "e1"}},
                 {"id": "b4", "prompt": "subject_definitions:\n" + story_bible.line("<Subject 1>", "a woman in green", ["image2"]), "cast": {"<Subject 1>": "e1"}},
             ],
         }
-        result = story_bible.status(doc)
+        with mock.patch.object(story_bible, "look_at", wraps=story_bible.look_at) as spy:
+            result = story_bible.status(doc)
+        self.assertEqual(spy.call_count, 4)
         self.assertEqual(result["in_force"], {"e1": [0, 1, 1, 2]})
-        states = {(item["box"], item["look"]): item["state"] for item in result["subjects"]}
-        self.assertEqual(states[("b1", 0)], "in_step")
-        self.assertEqual(states[("b2", 1)], "in_step")
-        self.assertEqual(states[("b3", 1)], "differs")
-        self.assertEqual(states[("b4", 2)], "in_step")
+        states = {(item["box"], item["label"], item["look"]): item["state"] for item in result["subjects"]}
+        self.assertEqual(states[("b1", "<Subject 1>", 0)], "linked")
+        self.assertEqual(states[("b2", "<Subject 1>", 1)], "linked")
+        self.assertEqual(states[("b3", "<Subject 1>", 1)], "linked")
+        self.assertEqual(states[("b3", "<Subject 2>", None)], "unlinked")
+        self.assertEqual(states[("b4", "<Subject 1>", 2)], "linked")
 
 
 class RefmodsCacheTests(unittest.TestCase):

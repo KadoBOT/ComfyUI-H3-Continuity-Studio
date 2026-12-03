@@ -1,0 +1,2204 @@
+// Contextual Patch Inspector mounted in Studio's right Inspector drawer when inspecting a clip patch
+// (`Studio.inspect({ kind: 'patch', boxId, patchId })`).
+// Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
+// audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
+import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=007b8ed1efe6';
+import * as model from './h3c_timeline_model.mjs?v=afa1d9404313';
+import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=17526e9b2af6';
+import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+
+const STYLE_ID = 'h3c-patch-inspector-style';
+const CSS = `
+.h3cp-root { display: flex; flex-direction: column; gap: 10px; min-width: 0; font-size: 13px; color: #dfe3ea; }
+.h3cp-root[hidden], .h3cp-root [hidden] { display: none !important; }
+.h3cp-header { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.h3cp-topbar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.h3cp-back-btn { flex: 0 0 auto; font-size: 12px !important; min-height: 28px; }
+.h3cp-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.h3cp-bypass-btn[aria-pressed="true"] { color: #f6e3bf !important; background: #3b2d18 !important; border-color: #d9a04a !important; }
+.h3cp-delete-btn:hover:not(:disabled) { color: #ff8a80 !important; background: rgba(255,138,128,.12) !important; }
+.h3cp-head { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.h3cp-range { font-size: 12px; color: #c3cad4; font-variant-numeric: tabular-nums; line-height: 1.4; }
+.h3cp-stale-banner { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 6px;
+  background: #332615; border: 1px solid #d9a04a88; color: #f6e3bf; font-size: 12px; line-height: 1.45; }
+.h3cp-stale-banner p { margin: 0; }
+.h3cp-stale-banner .h3ct-button { align-self: flex-start; }
+.h3cp-mode-switcher { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 2px;
+  padding: 2px; border-radius: 7px; background: #1d2027; border: 1px solid #343a46; }
+.h3cx-studio .h3cp-mode-switcher .h3ct-button,
+.h3cp-mode-switcher .h3ct-button { justify-content: center; gap: 5px; min-height: 30px; padding: 4px 6px !important;
+  border: 1px solid transparent; border-radius: 5px; background: transparent; color: #aab1bd; font-size: 12px;
+  font-weight: 500; white-space: nowrap; }
+.h3cx-studio .h3cp-mode-switcher .h3ct-button:hover:not(:disabled),
+.h3cp-mode-switcher .h3ct-button:hover:not(:disabled) { color: #e8ecf2; background: #ffffff0d; border-color: transparent; }
+.h3cx-studio .h3cp-mode-switcher .h3ct-button[aria-pressed="true"],
+.h3cp-mode-switcher .h3ct-button[aria-pressed="true"] { background: #2a3a55; border-color: #5b84c9; color: #e3edff; }
+.h3cp-tabs { display: flex; flex-wrap: nowrap; gap: 0; border-bottom: 1px solid #434b58; margin: 0 !important; }
+.h3cp-tabs [role="tab"] { flex: 1 1 0; justify-content: center; gap: 5px; min-height: 36px; padding: 6px 8px !important;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: #aab1bd;
+  font-size: 12px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; cursor: pointer; }
+.h3cp-tabs [role="tab"]:hover:not([aria-selected="true"]) { color: #e8ecf2; background: #ffffff08; }
+.h3cp-tabs [role="tab"][aria-selected="true"] { border-bottom-color: #9dbef1; color: #d6e5ff; background: #293342; }
+.h3cp-tabpanel { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.h3cp-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.h3cp-group-sep { padding-top: 10px; border-top: 1px solid #2c313c; }
+.h3cp-group-title { margin: 0; font-size: 12px; font-weight: 600; color: #c9d1dd; }
+.h3cp-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.h3cp-card { display: flex; flex-direction: column; gap: 8px; padding: 10px; background: #1d2027;
+  border: 1px solid #343a46; border-radius: 6px; min-width: 0; }
+.h3cp-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.h3cp-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.h3cp-field-inline { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.h3cp-label { font-size: 12px; color: #aab1bd; }
+.h3cp-prompt { width: 100%; min-height: 82px; resize: vertical; line-height: 1.5; }
+.h3cp-refs-details { border: 0 !important; padding: 0 !important; margin: 0 !important; }
+.h3cp-refs-summary { font-size: 12px; font-weight: 500; color: #aab1bd; cursor: pointer; user-select: none;
+  padding: 2px 0; font-variant-numeric: tabular-nums; }
+.h3cp-refs-summary:hover { color: #dfe3ea; }
+.h3cp-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding-top: 6px; }
+.h3cp-chips .h3ct-button { font-size: 12px; min-height: 24px; padding: 2px 7px; }
+.h3cp-chunk-chip { border-color: #5b8fe8; font-weight: 600; }
+.h3cp-chunk-chip.loosened { opacity: .55; border-style: dashed; }
+.h3cp-ai-assist { display: flex; flex-direction: column; gap: 7px; padding: 10px; background: #1d2027;
+  border: 1px solid #343a46; border-radius: 6px; min-width: 0; }
+.h3cp-ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.h3cp-ai-title { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: #d6e5ff; white-space: nowrap; }
+.h3cp-ai-title svg { width: 14px; height: 14px; color: #8fbcff; flex: 0 0 14px; }
+.h3cp-vision-field { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.h3cp-vision-field > span { font-size: 11px; color: #aab1bd; white-space: nowrap; }
+.h3cx-inspector .h3cp-root select.h3cp-select-compact,
+.h3cp-root select.h3cp-select-compact { width: auto; min-width: 0; flex: 0 0 auto; font-size: 12px; min-height: 26px; padding: 2px 6px; }
+.h3cp-media-route { margin: 0; font-size: 11px; color: #8c95a6; line-height: 1.35; }
+.h3cp-ai-history { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; }
+.h3cp-ai-turn { padding: 5px 8px; border-radius: 4px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.h3cp-ai-turn.user { background: rgba(91,143,232,.16); border-left: 2px solid #5b8fe8; }
+.h3cp-ai-turn.assistant { background: rgba(255,255,255,.05); border-left: 2px solid #7ec699; }
+.h3cp-ai-row { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
+.h3cx-inspector .h3cp-root input.h3cp-ai-input,
+.h3cp-root input.h3cp-ai-input { flex: 1 1 auto; width: auto; min-width: 0; }
+.h3cp-ai-ask { flex: 0 0 auto; white-space: nowrap; }
+.h3cp-fade-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.h3cp-fade-row { display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; min-width: 0; }
+.h3cp-fade-item { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; white-space: nowrap; }
+.h3cp-fade-item .h3cp-label { white-space: nowrap; }
+.h3cx-inspector .h3cp-root input.h3cp-num,
+.h3cp-root input.h3cp-num { width: 54px; min-width: 54px; flex: 0 0 54px; text-align: center; font-variant-numeric: tabular-nums; }
+.h3cp-loosen-field { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; line-height: 1.4; color: #c3cad4; cursor: pointer; }
+.h3cp-loosen-field input[type="checkbox"] { margin: 2px 0 0; flex: 0 0 auto; }
+.h3cp-render-grid { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; min-width: 0; }
+.h3cx-inspector .h3cp-root select.h3cp-takes-select,
+.h3cp-root select.h3cp-takes-select { width: 54px; min-width: 54px; flex: 0 0 54px; text-align: center; font-variant-numeric: tabular-nums; }
+.h3cp-seed-group { display: inline-flex; align-items: center; gap: 4px; flex: 1 1 136px; min-width: 0; }
+.h3cx-inspector .h3cp-root input.h3cp-seed,
+.h3cp-root input.h3cp-seed { width: 0; flex: 1 1 88px; min-width: 82px; font-variant-numeric: tabular-nums; }
+.h3cx-inspector .h3cp-root select.h3cp-seed-mode,
+.h3cp-root select.h3cp-seed-mode { width: auto; flex: 0 1 auto; min-width: 96px; }
+.h3cp-snapped { margin: 2px 0 0; font-size: 11px; color: #8c95a6; font-variant-numeric: tabular-nums; line-height: 1.4; }
+.h3cp-note { margin: 0; font-size: 12px; color: #aab1bd; line-height: 1.4; overflow-wrap: anywhere; }
+.h3cp-note.problem { color: #ff8a80; }
+.h3cp-duck-row { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; }
+.h3cx-inspector .h3cp-root input.h3cp-duck-slider,
+.h3cp-root input.h3cp-duck-slider { width: auto; flex: 1 1 96px; min-width: 68px; padding: 0; min-height: 24px; accent-color: #8fbcff; }
+.h3cp-duck-readout { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: #d6e5ff;
+  min-width: 50px; text-align: right; white-space: nowrap; }
+.h3cp-ticks-readout { margin: 0; font-size: 11px; color: #c9b5f2; font-variant-numeric: tabular-nums; }
+.h3cp-kf-head { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
+.h3cp-kf-label { font-size: 12px; font-weight: 500; color: #c3cad4; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.h3cp-kf-thumb-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.h3cp-kf-thumb { max-width: 168px; max-height: 96px; border-radius: 5px; border: 1px solid #3a414d; background: #0e1015; object-fit: contain; }
+.h3cp-kf-prompt { width: 100%; min-height: 50px; resize: vertical; line-height: 1.45; }
+.h3cp-kf-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3cp-kf-file { display: none; }
+.h3cp-takes-slot { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.h3cp-takes-empty { margin: 0; padding: 12px 10px; border: 1px dashed #343a46; border-radius: 6px;
+  font-size: 12px; color: #8c95a6; line-height: 1.45; }
+.h3cp-footer { position: sticky; bottom: 0; z-index: 2; display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 0 4px; margin-top: auto; background: #1a1c22; border-top: 1px solid #2c313c; }
+.h3cx-studio .h3cp-root button.h3cp-render-btn,
+.h3cx-studio .h3cp-root .h3cp-render-btn,
+.h3cp-render-btn { width: 100%; min-height: 36px; justify-content: center; font-weight: 600; }
+.h3cx-studio .h3cp-root .h3cp-render-btn:disabled,
+.h3cp-render-btn:disabled { opacity: .55; }
+.h3cp-render-hint { color: #f0c674; }
+`;
+
+export const CHUNK_MEDIA_MODES = [
+  ['auto', 'Auto'],
+  ['video_audio', 'Video+Audio'],
+  ['video', 'Video'],
+  ['keyframes', 'Keyframes'],
+];
+
+const MEDIA_MODE_LABELS = {
+  auto: 'Auto',
+  video_audio: 'Video+Audio',
+  video: 'Video',
+  keyframes: 'Keyframes',
+  none: 'Text only',
+};
+
+const EXIT_MODE_HINTS = {
+  keep_ending: 'Returns to the original clip after this patch ends.',
+  continue_to_end: 'Re-generates from this patch through the end of the clip.',
+};
+
+const TABS = [
+  ['edit', 'write', 'Edit'],
+  ['settings', 'settings', 'Settings'],
+  ['takes', 'takes', 'Takes'],
+];
+
+let nextInspectorId = 1;
+
+export function formatMediaRouteCaption(route, selectedMode = 'auto') {
+  if (route && typeof route === 'object' && route.mode) {
+    const label = MEDIA_MODE_LABELS[route.mode] ?? route.mode;
+    const detail = route.reason || route.clip_name || '';
+    return detail ? `Using ${label} (${detail})` : `Using ${label}`;
+  }
+  const mode = String(selectedMode || 'auto').toLowerCase();
+  const fallbacks = {
+    auto: 'Auto picks video, audio, or keyframes for your AI model',
+    video_audio: 'Sends chunk video and audio track',
+    video: 'Sends chunk video frames',
+    keyframes: 'Sends extracted PNG keyframes',
+  };
+  return fallbacks[mode] ?? `Vision input: ${mode}`;
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function button(label, title, onClick, className = '') {
+  const node = el('button', `h3ct-button ${className}`.trim(), label);
+  node.type = 'button';
+  if (title) node.title = title;
+  node.addEventListener('click', (event) => {
+    event.preventDefault();
+    onClick(event);
+  });
+  return node;
+}
+
+function option(value, text) {
+  const node = el('option', null, text);
+  node.value = value;
+  return node;
+}
+
+function injectStyle() {
+  if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
+  const style = el('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  document.head.append(style);
+}
+
+const formatTakeStamp = (created) => (typeof created === 'string' && created.length >= 16
+  ? `${created.slice(5, 10)} ${created.slice(11, 16)}` : String(created || 'saved take'));
+
+function defaultViewUrl(file) {
+  if (!file?.filename) return '';
+  const params = new URLSearchParams({
+    filename: file.filename,
+    subfolder: file.subfolder ?? '',
+    type: file.type ?? 'output',
+  });
+  return `/view?${params.toString()}`;
+}
+
+function guideFrameOf(patch) {
+  if (!patch) return 0;
+  const min = Number.isInteger(patch.in_frame) ? patch.in_frame : 0;
+  const max = Number.isInteger(patch.out_frame) ? Math.max(min, patch.out_frame - 1) : min;
+  const raw = Number.isInteger(patch.guide_frame) ? patch.guide_frame : min;
+  return Math.max(min, Math.min(max, raw));
+}
+
+function clipLocalPlayhead(inspector, editor, boxIndex) {
+  const box = editor?.state?.boxes?.[boxIndex];
+  if (!box) return null;
+  const globalFrame = inspector?.studio?.currentPlayheadFrame?.() ?? editor.playheadFrame;
+  if (!Number.isFinite(globalFrame)) return null;
+  const clipStart = tracks.startFrame(editor.state, box.id, (item, i) => model.visibleFrames(editor.state, i));
+  const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  return trimIn + Math.round(globalFrame - clipStart);
+}
+
+function computeSnappedWindow(editor, boxIndex, patch, exitModeOverride = null) {
+  if (!editor?.state?.boxes?.[boxIndex] || !patch) return null;
+  const kind = patch.kind ?? 'ai_chunk';
+  if (kind !== 'ai_chunk' && kind !== 'keyframe_chunk') return null;
+  const rendered = model.renderedFrames(editor.state, boxIndex);
+  if (!(rendered > 0)) return null;
+  const context = model.isFresh(editor.state, boxIndex) ? 0 : (editor.host?.context?.() ?? 39);
+  const carryBudget = Math.max(model.GRID_BASE, editor.host?.context?.() ?? 39);
+  const exitMode = exitModeOverride ?? patch.exit_mode ?? 'keep_ending';
+  try {
+    return model.computeSnappedPatchWindow(
+      rendered,
+      context,
+      patch.in_frame,
+      patch.out_frame,
+      exitMode,
+      carryBudget,
+      model.maxFrames(editor.state),
+    );
+  } catch {
+    return patch.snapped_start != null && patch.snapped_end != null
+      ? {snapped_start: patch.snapped_start, snapped_end: patch.snapped_end}
+      : null;
+  }
+}
+
+const DEFAULT_AUDIO_MODES = [
+  ['keep_original', {
+    id: 'keep_original',
+    label: 'Keep original audio',
+    kinds: ['ai_chunk', 'keyframe_chunk', 'take'],
+    usesGpu: true,
+    suppressStale: false,
+    hint: 'Keep the clip’s original soundtrack and only replace visuals.',
+  }],
+  ['regenerate', {
+    id: 'regenerate',
+    label: 'Regenerate video + audio',
+    kinds: ['ai_chunk', 'keyframe_chunk', 'take'],
+    usesGpu: true,
+    suppressStale: false,
+    hint: 'Generate new video and audio inside this patch (20 ms crossfade at edges).',
+  }],
+];
+
+const DEFAULT_KIND_SECTIONS = [
+  ['ai_chunk', {
+    kind: 'ai_chunk',
+    label: 'Visual AI',
+    icon: 'sparkles',
+    showPrompt: true,
+    showExitMode: true,
+    showLoosenRef: true,
+    showRenderControls: true,
+    showPatchTakes: true,
+    showStaleBanner: true,
+  }],
+  ['take', {
+    kind: 'take',
+    label: 'Promoted Take',
+    showPrompt: false,
+    showExitMode: false,
+    showLoosenRef: false,
+    showRenderControls: false,
+    showPatchTakes: false,
+    showStaleBanner: false,
+    render(container, {patch}) {
+      const card = el('div', 'h3cp-card');
+      card.append(
+        el('p', 'h3cp-group-title', 'Comp lane from saved take'),
+        el('p', 'h3cp-note',
+          `Overlays saved take (${formatTakeStamp(patch.source_take)}) over ${model.seconds(patch.in_frame)}s–${model.seconds(patch.out_frame)}s (f${patch.in_frame}–f${patch.out_frame}) with zero GPU render.`),
+      );
+      container.append(card);
+    },
+  }],
+];
+
+export class PatchInspector {
+  static audioModeOptions = new Map(DEFAULT_AUDIO_MODES);
+  static kindControls = new Map(DEFAULT_KIND_SECTIONS);
+
+  static registerAudioMode(id, spec) {
+    if (!id || typeof id !== 'string') throw new Error('registerAudioMode requires a string id.');
+    PatchInspector.audioModeOptions.set(id, {id, usesGpu: true, ...(spec ?? {})});
+  }
+
+  static registerKindSection(kind, spec) {
+    if (!kind || typeof kind !== 'string') throw new Error('registerKindSection requires a string kind.');
+    PatchInspector.kindControls.set(kind, {kind, ...(spec ?? {})});
+  }
+
+  // Accepts a Studio instance (owner.host?.editor), a TimelineEditor instance directly, or `{ editor, studio }`.
+  constructor(owner) {
+    injectStyle();
+    if (owner && typeof owner === 'object' && ('editor' in owner || 'studio' in owner) && !owner.state && !owner.pages) {
+      this._studio = owner.studio ?? null;
+      this._editor = owner.editor ?? null;
+    } else if (owner?.state && typeof owner.commit === 'function') {
+      this._editor = owner;
+      this._studio = null;
+    } else {
+      this._studio = owner ?? null;
+      this._editor = null;
+    }
+
+    this.instanceId = nextInspectorId++;
+    this.audioModeOptions = new Map();
+    this.kindControls = new Map();
+    this.target = null; // { boxId, patchId }
+    this.activeTab = 'edit';
+    this.aiBusy = false;
+    this._aiTicket = 0;
+    this._kfBusy = false;
+    this._kfTicket = 0;
+    this._kfNotes = new Map();
+    this._kfDismissedReceipts = new Map();
+    this._stillFixPrompts = new Map();
+    this._stillGeneratorState = null;
+    this._stillProbeTicket = 0;
+    this._stillProbeKey = null;
+    this._modeSwitcherKey = null;
+    this._modeSwitcherButtons = new Map();
+    this._kindSectionSpec = null;
+    this._kindSectionKey = null;
+    this._audioExtraSpec = null;
+    this._audioExtraKey = null;
+    this._bypassIconState = null;
+    this.mediaMode = 'auto';
+    this._defaultMediaMode = 'auto';
+    this._mediaModeUserSet = false;
+    this.defaultMediaRoute = null;
+    this.lastMediaRoute = null;
+    this._patchMediaRoutes = new Map();
+    this.note = null;
+    this.takesPanel = null;
+    this._takesPanelEditor = null;
+
+    this.root = el('div', 'h3cp-root');
+    this.root.setAttribute('aria-label', 'Chunk patch inspector');
+    this.emptyEl = el('p', 'h3cx-note', 'Patch no longer exists.');
+    this.emptyEl.hidden = true;
+
+    this.contentEl = el('div', 'h3cp-root');
+    this._buildDom();
+    this.root.append(this.emptyEl, this.contentEl);
+  }
+
+  get editor() {
+    return this._editor ?? this._studio?.host?.editor ?? null;
+  }
+
+  get studio() {
+    return this._studio ?? null;
+  }
+
+  registerAudioMode(id, spec) {
+    if (!id || typeof id !== 'string') throw new Error('registerAudioMode requires a string id.');
+    this.audioModeOptions.set(id, {id, usesGpu: true, ...(spec ?? {})});
+    if (this.target) this.render();
+  }
+
+  registerKindSection(kind, spec) {
+    if (!kind || typeof kind !== 'string') throw new Error('registerKindSection requires a string kind.');
+    this.kindControls.set(kind, {kind, ...(spec ?? {})});
+    if (this.target) this.render();
+  }
+
+  getAudioModeSpec(id) {
+    return this.audioModeOptions.get(id) ?? PatchInspector.audioModeOptions.get(id) ?? null;
+  }
+
+  getKindSpec(kind) {
+    return this.kindControls.get(kind) ?? PatchInspector.kindControls.get(kind) ?? null;
+  }
+
+  audioModesForKind(kind) {
+    const merged = new Map(PatchInspector.audioModeOptions);
+    for (const [id, spec] of this.audioModeOptions) merged.set(id, spec);
+    return [...merged.values()].filter((spec) => !spec.kinds || spec.kinds.includes(kind));
+  }
+
+  editableKinds() {
+    const merged = new Map(PatchInspector.kindControls);
+    for (const [kind, spec] of this.kindControls) merged.set(kind, spec);
+    return [...merged.values()].filter((spec) => spec.kind !== 'take');
+  }
+
+  syncDefaultMediaMode(mode, route = null) {
+    if (CHUNK_MEDIA_MODES.some(([id]) => id === mode)) {
+      this._defaultMediaMode = mode;
+      if (!this._mediaModeUserSet) {
+        this.mediaMode = mode;
+        if (this.mediaModeSelect) this.mediaModeSelect.value = mode;
+      }
+    }
+    this.defaultMediaRoute = route ?? null;
+    if (this.mediaRouteEl) setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
+  }
+
+  _effectiveMediaRoute() {
+    if (this.lastMediaRoute) return this.lastMediaRoute;
+    if (!this._mediaModeUserSet || this.mediaMode === this._defaultMediaMode) return this.defaultMediaRoute;
+    return null;
+  }
+
+  _targetKey() {
+    return this.target ? `${this.target.boxId}:${this.target.patchId}` : null;
+  }
+
+  setTab(key, {syncHint = true} = {}) {
+    const next = this.tabButtons[key] && !this.tabButtons[key].hidden ? key : 'edit';
+    this.activeTab = next;
+    for (const [id] of TABS) {
+      const btn = this.tabButtons[id];
+      const panel = this.tabPanels[id];
+      const selected = id === next;
+      btn.setAttribute('aria-selected', String(selected));
+      btn.tabIndex = selected ? 0 : -1;
+      panel.hidden = !selected;
+    }
+    if (syncHint) this._syncRenderBlockedUi();
+  }
+
+  show(boxId, patchId) {
+    const prevKey = this._targetKey();
+    const nextKey = boxId && patchId ? `${boxId}:${patchId}` : null;
+    this.target = nextKey ? {boxId, patchId} : null;
+    if (prevKey !== nextKey) {
+      this.note = null;
+      this.activeTab = 'edit';
+      if (this.refsDetailsEl) this.refsDetailsEl.open = false;
+      if (this.aiNoteEl) {
+        setText(this.aiNoteEl, '');
+        this.aiNoteEl.classList.remove('problem');
+        this.aiNoteEl.hidden = true;
+      }
+      this.lastMediaRoute = nextKey ? (this._patchMediaRoutes.get(nextKey) ?? null) : null;
+      this._stillProbeKey = null;
+    }
+    this.render();
+  }
+
+  invalidateStillProbe({rerender = true} = {}) {
+    this._stillProbeKey = null;
+    this._stillGeneratorState = null;
+    this._stillProbeTicket += 1;
+    if (rerender && this.target) this.render();
+  }
+
+  inspect(boxId, patchId) {
+    return this.show(boxId, patchId);
+  }
+
+  open(target) {
+    return this.show(target?.boxId, target?.patchId);
+  }
+
+  _resolveTarget(boxId, patchId) {
+    const editor = this.editor;
+    if (!editor || !boxId || !patchId) return null;
+    const boxIndex = editor.state.boxes.findIndex((b) => b.id === boxId);
+    if (boxIndex < 0) return null;
+    const box = editor.state.boxes[boxIndex];
+    const patch = (box.patches ?? []).find((p) => p.id === patchId) ?? null;
+    if (!patch) return null;
+    const patchStatus = editor.patchStatusOf?.(box, patch.id) ?? null;
+    const isStale = Boolean(editor.isPatchStale?.(box, patch));
+    const readOnly = (editor.readOnly?.length ?? 0) > 0;
+    return {editor, box, boxIndex, patch, patchStatus, isStale, readOnly};
+  }
+
+  _resolve() {
+    if (!this.target) return null;
+    return this._resolveTarget(this.target.boxId, this.target.patchId);
+  }
+
+  _updateSpecific(boxId, patchId, updates, options = {}) {
+    const ctx = this._resolveTarget(boxId, patchId);
+    if (!ctx || ctx.readOnly) return null;
+    const isCurrent = this.target?.boxId === boxId && this.target?.patchId === patchId;
+    try {
+      const updated = ctx.editor.updatePatch
+        ? ctx.editor.updatePatch(ctx.box.id, ctx.patch.id, updates, options)
+        : (() => {
+            if (!options.typing) ctx.editor.host?.undoStep?.();
+            const res = model.updatePatch(ctx.editor.state, ctx.boxIndex, ctx.patch.id, updates, options);
+            if (options.typing) ctx.editor.typed?.();
+            else ctx.editor.commit();
+            if (!options.typing) ctx.editor.host?.undoStep?.();
+            return res;
+          })();
+      if (isCurrent) {
+        this.note = null;
+        if (!options.typing) this.render();
+      }
+      return updated;
+    } catch (error) {
+      if (isCurrent) {
+        this.note = {text: error?.message ?? String(error), problem: true};
+        this.render();
+      }
+      return null;
+    }
+  }
+
+  _update(updates, options = {}) {
+    if (!this.target) return null;
+    return this._updateSpecific(this.target.boxId, this.target.patchId, updates, options);
+  }
+
+  takeCount() {
+    const count = Math.round(Number(this.takesSelect?.value));
+    return Number.isFinite(count) ? Math.min(MAX_TAKES, Math.max(1, count)) : 1;
+  }
+
+  insertReference(text) {
+    const ctx = this._resolve();
+    if (!ctx || ctx.readOnly || this.promptWrapEl.hidden) return false;
+    if (this.activeTab !== 'edit') this.setTab('edit');
+    const area = this.promptEl;
+    const current = area.value ?? '';
+    const start = Number.isInteger(area.selectionStart) ? area.selectionStart : current.length;
+    const end = Number.isInteger(area.selectionEnd) ? area.selectionEnd : current.length;
+    const before = current.slice(0, start);
+    const after = current.slice(end);
+    const padLeft = before && !/\s$/.test(before) ? ' ' : '';
+    const padRight = after && !/^\s/.test(after) ? ' ' : '';
+    const next = `${before}${padLeft}${text}${padRight}${after}`;
+    area.value = next;
+    const pos = before.length + padLeft.length + text.length;
+    if (typeof area.setSelectionRange === 'function') {
+      try { area.setSelectionRange(pos, pos); } catch { /* synthetic */ }
+    }
+    this._update({prompt: next}, {typing: false});
+    area.focus?.();
+    return true;
+  }
+
+  _renderButtonLabel(patch, audioSpec, renderCtx) {
+    const count = this.takeCount();
+    const customLabel = typeof audioSpec?.renderButtonLabel === 'function'
+      ? audioSpec.renderButtonLabel(patch, renderCtx)
+      : audioSpec?.renderButtonLabel;
+    if (customLabel) {
+      if (count > 1 && customLabel === 'Render audio patch') return `Render ${count} audio takes`;
+      return customLabel;
+    }
+    return count > 1 ? `Render ${count} takes` : 'Render patch';
+  }
+
+  _syncRenderButtonLabel() {
+    const ctx = this._resolve();
+    if (!ctx) return;
+    const audioSpec = this.getAudioModeSpec(ctx.patch.audio_mode);
+    const {blockedReason} = this._renderBlockedState(ctx);
+    const label = this._renderButtonLabel(ctx.patch, audioSpec, {
+      inspector: this,
+      editor: ctx.editor,
+      box: ctx.box,
+      boxIndex: ctx.boxIndex,
+      patch: ctx.patch,
+      patchStatus: ctx.patchStatus,
+      isStale: ctx.isStale,
+      readOnly: ctx.readOnly,
+      updatePatch: (updates, opts) => this._update(updates, opts),
+      commit: () => ctx.editor.commit(),
+      refresh: () => this.render(),
+    });
+    setIconLabel(this.renderBtn, label);
+    this.renderBtn.title = blockedReason || 'Queue GPU render for this patch';
+  }
+
+  _renderBlockedState(ctx, renderCtx = null) {
+    const {editor, box, boxIndex, patch, patchStatus, isStale, readOnly} = ctx;
+    const kindSpec = this.getKindSpec(patch.kind) ?? this.getKindSpec('ai_chunk');
+    const audioSpec = this.getAudioModeSpec(patch.audio_mode);
+    const usesGpu = audioSpec ? audioSpec.usesGpu !== false : (patch.kind !== 'take');
+    const evalFlag = (flag, fallback) => (typeof flag === 'function' ? Boolean(flag(patch, ctx)) : flag ?? fallback);
+    const showPrompt = evalFlag(kindSpec?.showPrompt, patch.kind !== 'take') && usesGpu;
+    const showRenderControls = evalFlag(kindSpec?.showRenderControls, patch.kind !== 'take') && usesGpu;
+    if (!showRenderControls) {
+      return {blockedReason: 'This patch does not require GPU rendering.', kindBlockedMsg: ''};
+    }
+    const effectiveCtx = renderCtx ?? {
+      inspector: this,
+      editor,
+      box,
+      boxIndex,
+      patch,
+      patchStatus,
+      isStale,
+      readOnly,
+      updatePatch: (updates, opts) => this._update(updates, opts),
+      commit: () => editor.commit(),
+      refresh: () => this.render(),
+    };
+    const kindCheck = typeof kindSpec?.canRender === 'function'
+      ? kindSpec.canRender(patch, effectiveCtx)
+      : {ok: true};
+    const emptyPrompt = showPrompt && !(patch.prompt ?? '').trim();
+    const kindBlockedMsg = kindCheck && kindCheck.ok === false ? (kindCheck.reason || 'Patch is not ready to render') : '';
+    const emptyPromptHint = this.activeTab === 'edit'
+      ? 'Write what should change above (or ask AI Assist) to enable rendering'
+      : 'Write what should change on the Edit tab (or ask AI Assist) to enable rendering';
+    const blockedReason = readOnly ? 'Read-only timeline'
+      : editor.queuing ? 'Render already queueing…'
+      : editor.host?.hasVideo?.() === false ? 'Connect video output to render'
+      : kindBlockedMsg ? kindBlockedMsg
+      : emptyPrompt ? emptyPromptHint
+      : '';
+    return {blockedReason, kindBlockedMsg};
+  }
+
+  _syncRenderBlockedUi(ctx = null, renderCtx = null) {
+    const live = ctx ?? this._resolve();
+    if (!live) return '';
+    const {blockedReason} = this._renderBlockedState(live, renderCtx);
+    if (this.staleRerenderBtn) {
+      this.staleRerenderBtn.disabled = Boolean(blockedReason);
+      this.staleRerenderBtn.title = blockedReason || 'Queue a new render of this patch against the clip’s current base take';
+    }
+    if (this.renderBtn && !this.renderBtn.hidden) {
+      this.renderBtn.disabled = Boolean(blockedReason);
+      this.renderBtn.title = blockedReason || 'Queue GPU render for this patch';
+      setText(this.renderHintEl, blockedReason);
+      this.renderHintEl.hidden = !blockedReason;
+    } else if (this.renderHintEl) {
+      this.renderHintEl.hidden = true;
+    }
+    if (this.footerEl) {
+      this.footerEl.hidden = this.renderBtn.hidden && this.renderHintEl.hidden && this.noteEl.hidden;
+    }
+    return blockedReason;
+  }
+
+  async renderChunk() {
+    const ctx = this._resolve();
+    if (!ctx || ctx.readOnly) return null;
+    if (ctx.editor.typingTimer != null) ctx.editor.commit(false);
+    const freshCtx = this._resolve();
+    if (!freshCtx || freshCtx.readOnly) return null;
+    const {blockedReason} = this._renderBlockedState(freshCtx);
+    if (blockedReason) {
+      this.note = {text: blockedReason, problem: true};
+      this.render();
+      return null;
+    }
+    return freshCtx.editor.queueBatchTarget({
+      count: this.takeCount(),
+      boxIndex: freshCtx.boxIndex,
+      layerId: null,
+      patchId: freshCtx.patch.id,
+      rebuild: false,
+    });
+  }
+
+  async askAi() {
+    const ctx = this._resolve();
+    if (!ctx || ctx.readOnly || this.aiBusy) return null;
+    const {editor, box, patch} = ctx;
+    const reqBoxId = box.id;
+    const reqPatchId = patch.id;
+    const reqKey = `${reqBoxId}:${reqPatchId}`;
+    const instruction = String(this.aiInput.value ?? '').trim();
+    if (!instruction) {
+      setText(this.aiNoteEl, 'Type what you want to change first.');
+      this.aiNoteEl.classList.add('problem');
+      this.aiNoteEl.hidden = false;
+      return null;
+    }
+    const callChunkEdit = typeof editor.host?.chunkEdit === 'function'
+      ? (payload) => editor.host.chunkEdit(payload)
+      : typeof editor.host?.storyClient?.chunkEdit === 'function'
+        ? (payload) => editor.host.storyClient.chunkEdit(payload)
+        : null;
+    if (!callChunkEdit) {
+      setText(this.aiNoteEl, 'AI Assist is unavailable (no Story client connected).');
+      this.aiNoteEl.classList.add('problem');
+      this.aiNoteEl.hidden = false;
+      return null;
+    }
+
+    const ticket = ++this._aiTicket;
+    this.aiBusy = true;
+    this.aiAskBtn.disabled = true;
+    setText(this.aiNoteEl, 'Drafting chunk edit…');
+    this.aiNoteEl.classList.remove('problem');
+    this.aiNoteEl.hidden = false;
+    try {
+      const timeline = parseJSON(model.serialize(editor.state));
+      const priorHistory = Array.isArray(patch.ai_history) ? structuredClone(patch.ai_history) : [];
+      const isAudioOnly = patch.kind === 'audio_patch';
+      const res = await callChunkEdit({
+        timeline,
+        sequence: editor.host.sequenceName?.() ?? '',
+        box_id: reqBoxId,
+        patch_id: reqPatchId,
+        patch_kind: patch.kind,
+        instruction,
+        history: priorHistory,
+        in_frame: patch.in_frame,
+        out_frame: patch.out_frame,
+        exit_mode: isAudioOnly ? 'keep_ending' : (patch.exit_mode ?? 'keep_ending'),
+        audio_mode: isAudioOnly ? 'regenerate' : (patch.audio_mode ?? 'keep_original'),
+        loosen_ref: isAudioOnly ? true : (patch.ref_mode ?? 'video_ref') === 'no_video_ref',
+        current_prompt: patch.prompt ?? '',
+        context_frames: editor.host.context?.() ?? 39,
+        chunk_media_mode: this.mediaMode,
+      });
+      if (!res || res.ok === false) {
+        throw new Error(res?.error || 'AI Assist failed.');
+      }
+      const live = this._resolveTarget(reqBoxId, reqPatchId);
+      if (!live) return res;
+      const stillSameTarget = this._targetKey() === reqKey;
+      const liveIsAudioOnly = live.patch.kind === 'audio_patch';
+      const nextExit = model.EXIT_MODES.includes(res.exit_mode) ? res.exit_mode : (live.patch.exit_mode ?? 'keep_ending');
+      const nextAudio = liveIsAudioOnly
+        ? (live.patch.audio_mode ?? 'ai_audio_only')
+        : (model.VISUAL_AUDIO_MODES.includes(res.audio_mode)
+          ? res.audio_mode : (live.patch.audio_mode ?? 'keep_original'));
+      const nextRefMode = res.loosen_ref === true ? 'no_video_ref' : 'video_ref';
+      const nextPrompt = typeof res.prompt === 'string' ? res.prompt : (live.patch.prompt ?? '');
+      const snapped = liveIsAudioOnly ? null : computeSnappedWindow(live.editor, live.boxIndex, live.patch, nextExit);
+      const baseHistory = Array.isArray(live.patch.ai_history) ? structuredClone(live.patch.ai_history) : priorHistory;
+      const nextHistory = [
+        ...baseHistory,
+        {role: 'user', content: instruction},
+        {
+          role: 'assistant',
+          content: res.note || nextPrompt,
+          prompt: nextPrompt,
+          ...(liveIsAudioOnly ? {audio_mode: nextAudio} : {
+            exit_mode: nextExit,
+            audio_mode: nextAudio,
+            loosen_ref: Boolean(res.loosen_ref),
+          }),
+        },
+      ];
+      if (res.media_route) {
+        this._patchMediaRoutes.set(reqKey, res.media_route);
+        if (stillSameTarget) this.lastMediaRoute = res.media_route;
+      }
+      if (stillSameTarget) {
+        this.aiInput.value = '';
+        this.promptEl.value = nextPrompt;
+      }
+      // Populate prompt + toggles on the originating patch ONLY; NEVER auto-queue GPU renders.
+      const patchUpdates = liveIsAudioOnly
+        ? {prompt: nextPrompt, ai_history: nextHistory}
+        : {
+            prompt: nextPrompt,
+            exit_mode: nextExit,
+            audio_mode: nextAudio,
+            ref_mode: nextRefMode,
+            ai_history: nextHistory,
+            ...(snapped ? {snapped_start: snapped.snapped_start, snapped_end: snapped.snapped_end} : {}),
+          };
+      this._updateSpecific(reqBoxId, reqPatchId, patchUpdates);
+      if (this._targetKey() === reqKey) {
+        const defaultDraftMsg = liveIsAudioOnly
+          ? 'Draft updated — review and click Render audio patch when ready.'
+          : 'Draft updated — review and click Render patch when ready.';
+        setText(this.aiNoteEl, res.note || defaultDraftMsg);
+        this.aiNoteEl.classList.remove('problem');
+        this.aiNoteEl.hidden = false;
+      }
+      return res;
+    } catch (error) {
+      if (this._targetKey() === reqKey) {
+        setText(this.aiNoteEl, error?.message ?? String(error));
+        this.aiNoteEl.classList.add('problem');
+        this.aiNoteEl.hidden = false;
+      }
+      return null;
+    } finally {
+      if (ticket === this._aiTicket) this.aiBusy = false;
+      this.render();
+    }
+  }
+
+  _stillGeneratorStatus(editor, boxId, patchId) {
+    const noGenMsg = 'Connect a pixel still image generator (e.g. MiniMax H3 Image Still or still_image workflow) to use Fix with AI.';
+    const host = editor?.host;
+    if (!host) return {available: false, reason: noGenMsg, label: ''};
+    const hasGenerate = typeof host.generateStill === 'function' || typeof host.stillClient?.generate === 'function';
+    if (typeof host.stillControls !== 'function') {
+      return hasGenerate
+        ? {available: true, reason: '', label: 'Image generator'}
+        : {available: false, reason: noGenMsg, label: ''};
+    }
+    const probeKey = `${boxId}:${patchId}`;
+    if (this._stillProbeKey !== probeKey) {
+      this._stillProbeKey = probeKey;
+      this._stillGeneratorState = null;
+      const ticket = ++this._stillProbeTicket;
+      Promise.resolve(host.stillControls()).then((controls) => {
+        if (ticket !== this._stillProbeTicket) return;
+        const isPixels = Boolean(controls && controls.adapter === 'pixels');
+        this._stillGeneratorState = isPixels && hasGenerate
+          ? {available: true, reason: '', label: controls.label || 'Image generator'}
+          : {
+              available: false,
+              reason: controls && controls.adapter !== 'pixels'
+                ? 'Fix with AI requires a pixel image generator (such as MiniMax H3 Image Still or a connected still_image workflow).'
+                : noGenMsg,
+              label: '',
+            };
+        if (this.target) this.render();
+      }).catch((error) => {
+        if (ticket !== this._stillProbeTicket) return;
+        this._stillGeneratorState = {
+          available: false,
+          reason: error?.message || noGenMsg,
+          label: '',
+        };
+        if (this.target) this.render();
+      });
+    }
+    if (this._stillGeneratorState) return this._stillGeneratorState;
+    if (!hasGenerate) return {available: false, reason: noGenMsg, label: ''};
+    return {available: false, reason: 'Checking connected still image generator…', label: ''};
+  }
+
+  _pendingPatchStillReceipt(editor, boxId, patchId) {
+    const list = editor?.state?.still_requests;
+    if (!Array.isArray(list) || !list.length) return null;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const item = list[i];
+      if (item?.box === boxId && item?.target?.kind === 'patch_frame' && item?.target?.patch === patchId) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  _patchStillReceiptById(editor, boxId, patchId, promptId) {
+    if (!promptId) return this._pendingPatchStillReceipt(editor, boxId, patchId);
+    const list = editor?.state?.still_requests;
+    if (!Array.isArray(list) || !list.length) return null;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const item = list[i];
+      if (item?.prompt_id === promptId && item?.box === boxId
+          && item?.target?.kind === 'patch_frame' && item?.target?.patch === patchId) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  _dismissPatchReceipt(editor, boxId, patchId) {
+    const reqKey = `${boxId}:${patchId}`;
+    const latest = this._pendingPatchStillReceipt(editor, boxId, patchId);
+    if (latest?.prompt_id && ['complete', 'failed', 'cancelled'].includes(latest.state)) {
+      this._kfDismissedReceipts.set(reqKey, latest.prompt_id);
+    }
+  }
+
+  async _extractFrame(editor, boxId, frame) {
+    const payload = {
+      name: editor.host?.sequenceName?.() ?? '',
+      timeline: model.serialize(editor.state),
+      box: boxId,
+      frame,
+    };
+    let res;
+    if (typeof editor.host?.extractPatchFrame === 'function') {
+      res = await editor.host.extractPatchFrame(payload);
+    } else if (typeof globalThis.fetch === 'function') {
+      const resp = await globalThis.fetch('/h3c/patches/extract-frame', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload),
+      });
+      res = await resp.json();
+    } else {
+      throw new Error('Frame extraction endpoint is unavailable.');
+    }
+    if (!res?.ok || !res.file?.filename) {
+      throw new Error(res?.error || `Could not extract frame f${frame}.`);
+    }
+    return res;
+  }
+
+  setGuideFrameFromPlayhead() {
+    const ctx = this._resolve();
+    if (!ctx || ctx.readOnly) return null;
+    const local = clipLocalPlayhead(this, ctx.editor, ctx.boxIndex);
+    const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
+    if (local == null) {
+      this._kfNotes.set(reqKey, {text: 'Move the playhead inside this clip first.', problem: true});
+      this.render();
+      return null;
+    }
+    const clamped = Math.max(ctx.patch.in_frame, Math.min(ctx.patch.out_frame - 1, local));
+    this._kfNotes.delete(reqKey);
+    this._dismissPatchReceipt(ctx.editor, ctx.box.id, ctx.patch.id);
+    return this._update({guide_frame: clamped});
+  }
+
+  async downloadGuideFrame() {
+    const ctx = this._resolve();
+    if (!ctx || this._kfBusy) return null;
+    const reqBoxId = ctx.box.id;
+    const reqPatchId = ctx.patch.id;
+    const reqKey = `${reqBoxId}:${reqPatchId}`;
+    const k = guideFrameOf(ctx.patch);
+    const clipNum = ctx.boxIndex + 1;
+    const ticket = ++this._kfTicket;
+    this._kfBusy = true;
+    this._kfNotes.set(reqKey, {text: `Extracting frame f${k}…`, problem: false});
+    this.render();
+    try {
+      const extracted = await this._extractFrame(ctx.editor, reqBoxId, k);
+      const url = ctx.editor.host?.viewUrl?.(extracted.file) ?? defaultViewUrl(extracted.file);
+      const anchor = el('a');
+      anchor.href = url;
+      anchor.download = `clip_${clipNum}_f${k}.png`;
+      anchor.rel = 'noopener';
+      anchor.style.display = 'none';
+      document.body?.append?.(anchor);
+      anchor.click();
+      anchor.remove?.();
+      this._kfNotes.set(reqKey, {text: `Downloaded frame f${k}.`, problem: false});
+      return extracted.file;
+    } catch (error) {
+      this._kfNotes.set(reqKey, {text: error?.message ?? String(error), problem: true});
+      return null;
+    } finally {
+      if (ticket === this._kfTicket) this._kfBusy = false;
+      this.render();
+    }
+  }
+
+  async fixStillFrame() {
+    const ctx = this._resolve();
+    if (!ctx || ctx.readOnly || this._kfBusy) return null;
+    const reqBoxId = ctx.box.id;
+    const reqPatchId = ctx.patch.id;
+    const reqKey = `${reqBoxId}:${reqPatchId}`;
+    const k = guideFrameOf(ctx.patch);
+    const hasGenerate = typeof ctx.editor.host?.generateStill === 'function'
+      || typeof ctx.editor.host?.stillClient?.generate === 'function';
+    if (!hasGenerate) {
+      this._kfNotes.set(reqKey, {
+        text: 'Connect a pixel still image generator (e.g. MiniMax H3 Image Still or still_image workflow) to use Fix with AI.',
+        problem: true,
+      });
+      this.render();
+      return null;
+    }
+    const typedPrompt = String(this._stillFixPrompts.get(reqKey) ?? '').trim();
+    const prompt = typedPrompt || String(ctx.patch.prompt ?? '').trim() || String(ctx.box.prompt ?? '').trim();
+    const ticket = ++this._kfTicket;
+    this._kfBusy = true;
+    this._kfDismissedReceipts.delete(reqKey);
+    this._kfNotes.set(reqKey, {text: `Extracting frame f${k}…`, problem: false});
+    this.render();
+    try {
+      const extracted = await this._extractFrame(ctx.editor, reqBoxId, k);
+      const live = this._resolveTarget(reqBoxId, reqPatchId);
+      if (!live) return null;
+      const target = {
+        kind: 'patch_frame',
+        patch: reqPatchId,
+        frame: k,
+        source_file: structuredClone(extracted.file),
+      };
+      const request = {
+        box: reqBoxId,
+        target,
+        frame: k,
+        prompt,
+        seed: live.patch.seed ?? model.newSeed(),
+        source: null,
+      };
+      this._kfNotes.set(reqKey, {text: `Generating fixed guide still for f${k}…`, problem: false});
+      if (this.target?.boxId === reqBoxId && this.target?.patchId === reqPatchId) this.render();
+
+      const receipt = typeof live.editor.host?.generateStill === 'function'
+        ? await live.editor.host.generateStill(request)
+        : await live.editor.host.stillClient.generate(request);
+
+      const after = this._resolveTarget(reqBoxId, reqPatchId);
+      const liveReceipt = after && receipt?.prompt_id
+        ? this._patchStillReceiptById(after.editor, reqBoxId, reqPatchId, receipt.prompt_id)
+        : null;
+      const effectiveReceipt = liveReceipt ?? receipt;
+      if (effectiveReceipt?.state === 'complete') {
+        const file = effectiveReceipt.images?.[0]?.file ?? null;
+        if (after && file && JSON.stringify(after.patch.keyframe_image) !== JSON.stringify(file)) {
+          this._updateSpecific(reqBoxId, reqPatchId, {keyframe_image: structuredClone(file)});
+        }
+        this._kfNotes.set(reqKey, {text: `Guide still ready for f${k}.`, problem: false});
+      } else if (effectiveReceipt?.state === 'failed' || effectiveReceipt?.state === 'cancelled') {
+        this._kfNotes.set(reqKey, {
+          text: effectiveReceipt.error || `Still generation ${effectiveReceipt.state}.`,
+          problem: true,
+        });
+      } else {
+        this._kfNotes.set(reqKey, {
+          fromReceipt: true,
+          promptId: effectiveReceipt?.prompt_id ?? null,
+          frame: k,
+          text: `Still generation ${effectiveReceipt?.state || 'queued'} — will attach automatically when complete.`,
+          problem: false,
+        });
+      }
+      return receipt;
+    } catch (error) {
+      this._kfNotes.set(reqKey, {text: error?.message ?? String(error), problem: true});
+      return null;
+    } finally {
+      if (ticket === this._kfTicket) this._kfBusy = false;
+      this.render();
+    }
+  }
+
+  async uploadRetouchedStill(fileObj) {
+    if (!fileObj) return null;
+    const ctx = this._resolve();
+    if (!ctx || ctx.readOnly || this._kfBusy) return null;
+    const reqBoxId = ctx.box.id;
+    const reqPatchId = ctx.patch.id;
+    const reqKey = `${reqBoxId}:${reqPatchId}`;
+    const ticket = ++this._kfTicket;
+    this._kfBusy = true;
+    this._kfNotes.set(reqKey, {text: 'Uploading retouched still…', problem: false});
+    this.render();
+    try {
+      let imported;
+      if (typeof ctx.editor.host?.importGuide === 'function') {
+        imported = await ctx.editor.host.importGuide(fileObj);
+      } else if (typeof globalThis.fetch === 'function') {
+        const form = new FormData();
+        form.append('image', fileObj);
+        const resp = await globalThis.fetch('/h3c/stills/import', {method: 'POST', body: form});
+        const data = await resp.json();
+        if (!resp.ok || !data?.ok || !data.file?.filename) {
+          throw new Error(data?.error || 'Could not import the retouched still.');
+        }
+        imported = data.file;
+      } else {
+        throw new Error('Still import endpoint is unavailable.');
+      }
+      if (!imported?.filename) throw new Error('Imported still descriptor is missing filename.');
+      const live = this._resolveTarget(reqBoxId, reqPatchId);
+      if (live) {
+        this._dismissPatchReceipt(live.editor, reqBoxId, reqPatchId);
+        this._updateSpecific(reqBoxId, reqPatchId, {keyframe_image: structuredClone(imported)});
+      }
+      this._kfNotes.set(reqKey, {text: 'Uploaded retouched guide still.', problem: false});
+      return imported;
+    } catch (error) {
+      this._kfNotes.set(reqKey, {text: error?.message ?? String(error), problem: true});
+      return null;
+    } finally {
+      if (ticket === this._kfTicket) this._kfBusy = false;
+      this.render();
+    }
+  }
+
+  _syncTakesTabBadge() {
+    const tab = this.tabButtons?.takes;
+    if (!tab) return;
+    const list = this.takesPanel?.list;
+    const match = Boolean(
+      this.target
+      && list?.box === this.target.boxId
+      && list?.patch === this.target.patchId
+      && list.found?.ok !== false,
+    );
+    const section = match ? list.found?.patch : null;
+    const count = section
+      ? (section.in_use ? 1 : 0) + (Array.isArray(section.takes) ? section.takes.length : 0)
+      : 0;
+    setIconLabel(tab, count > 0 ? `Takes (${count})` : 'Takes');
+    if (this.takesEmptyEl) {
+      const hasVisiblePanel = Boolean(this.takesPanel?.patchSection && !this.takesPanel.patchSection.root.hidden);
+      this.takesEmptyEl.hidden = !this.takesSlotEl || this.takesSlotEl.hidden || count > 0 || hasVisiblePanel;
+    }
+  }
+
+  _buildDom() {
+    // A. Crisp Header Bar: ← Clip N back button + right-aligned icon actions + clean human subtitle
+    this.headerEl = el('div', 'h3cp-header');
+    this.topbarEl = el('div', 'h3cp-topbar');
+    this.backBtn = button('', 'Back to clip', () => {
+      this.editor?.inspectClip?.();
+    }, 'h3cp-back-btn');
+    decorateIcon(this.backBtn, 'left', 'Clip 1', {text: true});
+
+    this.actionsEl = el('div', 'h3cp-actions');
+    this.bypassBtn = button('', 'Toggle patch bypass for A/B comparison against the base clip', () => {
+      const ctx = this._resolve();
+      if (!ctx || ctx.readOnly) return;
+      if (typeof ctx.editor.togglePatchBypass === 'function') {
+        ctx.editor.togglePatchBypass(ctx.box.id, ctx.patch.id);
+      } else {
+        ctx.editor.host?.undoStep?.();
+        model.togglePatchBypass(ctx.editor.state, ctx.boxIndex, ctx.patch.id);
+        ctx.editor.commit();
+        ctx.editor.host?.undoStep?.();
+      }
+      this.render();
+    }, 'h3cp-bypass-btn');
+    decorateIcon(this.bypassBtn, 'eye', 'Bypass');
+    this.bypassBtn.title = 'Toggle patch bypass for A/B comparison against the base clip';
+    this.bypassBtn.setAttribute('aria-pressed', 'false');
+    this._bypassIconState = false;
+
+    this.promoteBtn = button('', 'Promote this rendered/take patch into a standalone clip on the timeline', () => {
+      const ctx = this._resolve();
+      if (!ctx || ctx.readOnly) return;
+      try {
+        if (typeof ctx.editor.promotePatch === 'function') {
+          ctx.editor.promotePatch(ctx.box.id, ctx.patch.id);
+        } else {
+          const baseCreated = ctx.editor.activeTakeCreatedFor?.(ctx.boxIndex) ?? null;
+          const patchMap = ctx.editor.patchCreatedMapFor?.(ctx.boxIndex) ?? null;
+          const patchCreated = patchMap?.[ctx.patch.id] ?? ctx.patchStatus?.created ?? null;
+          ctx.editor.host?.undoStep?.();
+          const res = model.promotePatchToClip(ctx.editor.state, ctx.boxIndex, ctx.patch.id, baseCreated, patchCreated, patchMap);
+          ctx.editor.selected = res.promotedIndex;
+          ctx.editor.commit();
+          ctx.editor.host?.undoStep?.();
+          ctx.editor.inspectClip?.();
+        }
+      } catch (error) {
+        this.note = {text: error?.message ?? String(error), problem: true};
+        this.render();
+      }
+    }, 'h3cp-promote-btn');
+    decorateIcon(this.promoteBtn, 'promote', 'Promote to Clip');
+
+    this.deleteBtn = button('', 'Remove this patch from the clip', () => {
+      const ctx = this._resolve();
+      if (!ctx || ctx.readOnly) return;
+      if (typeof ctx.editor.removePatch === 'function') {
+        ctx.editor.removePatch(ctx.box.id, ctx.patch.id);
+      } else {
+        ctx.editor.host?.undoStep?.();
+        model.removePatch(ctx.editor.state, ctx.boxIndex, ctx.patch.id);
+        ctx.editor.commit();
+        ctx.editor.host?.undoStep?.();
+        ctx.editor.inspectClip?.();
+      }
+    }, 'h3cp-delete-btn');
+    decorateIcon(this.deleteBtn, 'trash', 'Delete Patch');
+    this.deleteBtn.title = 'Remove this patch from the clip';
+
+    this.actionsEl.append(this.bypassBtn, this.promoteBtn, this.deleteBtn);
+    this.topbarEl.append(this.backBtn, this.actionsEl);
+
+    this.headEl = el('div', 'h3cp-head');
+    this.rangeEl = el('span', 'h3cp-range');
+    this.headEl.append(this.rangeEl);
+    this.headerEl.append(this.topbarEl, this.headEl);
+
+    // Stale base_take banner + one-click CTA (right below header when applicable)
+    this.staleBannerEl = el('div', 'h3cp-stale-banner');
+    this.staleBannerEl.setAttribute('role', 'alert');
+    this.staleBannerEl.hidden = true;
+    this.staleTextEl = el('p', null,
+      'The base clip changed since this patch was rendered. Playback skips this patch until you re-render it.');
+    this.staleRerenderBtn = button(
+      'Re-render patch on new take',
+      'Queue a new render of this patch against the clip’s current base take',
+      () => this.renderChunk(),
+      'h3ct-primary',
+    );
+    this.staleBannerEl.append(this.staleTextEl, this.staleRerenderBtn);
+
+    // B. Iconic Patch Type Segmented Control
+    this.modeSwitcherEl = el('div', 'h3cp-mode-switcher');
+    this.modeSwitcherEl.setAttribute('role', 'group');
+    this.modeSwitcherEl.setAttribute('aria-label', 'Patch mode');
+    this.modeSwitcherEl.hidden = true;
+
+    // C. Classic Studio Underline Sub-Tabs (Edit | Settings | Takes)
+    this.tabsEl = el('div', 'h3ct-panel-tabs h3cp-tabs');
+    this.tabsEl.setAttribute('role', 'tablist');
+    this.tabsEl.setAttribute('aria-label', 'Patch inspector sections');
+    this.tabButtons = {};
+    this.tabPanels = {};
+    for (const [key, iconName, label] of TABS) {
+      const tab = button('', '', () => this.setTab(key));
+      tab.setAttribute('role', 'tab');
+      tab.id = `h3cp-tab-${key}-${this.instanceId}`;
+      decorateIcon(tab, iconName, label, {text: true});
+      const panel = el('div', 'h3ct-tabpanel h3cp-tabpanel');
+      panel.setAttribute('role', 'tabpanel');
+      panel.id = `h3cp-panel-${key}-${this.instanceId}`;
+      panel.setAttribute('aria-labelledby', tab.id);
+      tab.setAttribute('aria-controls', panel.id);
+      tab.addEventListener('keydown', (event) => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        const visibleKeys = TABS.map(([k]) => k).filter((k) => !this.tabButtons[k].hidden);
+        if (!visibleKeys.length) return;
+        event.preventDefault();
+        const at = visibleKeys.indexOf(key);
+        const nextKey = event.key === 'Home' ? visibleKeys[0]
+          : event.key === 'End' ? visibleKeys[visibleKeys.length - 1]
+          : visibleKeys[(at + (event.key === 'ArrowRight' ? 1 : visibleKeys.length - 1)) % visibleKeys.length];
+        this.setTab(nextKey);
+        this.tabButtons[nextKey].focus?.();
+      });
+      this.tabButtons[key] = tab;
+      this.tabPanels[key] = panel;
+      this.tabsEl.append(tab);
+    }
+
+    // --- Tab 1: Edit ---
+    // Kind-specific custom section slot (Promoted Take card, Fix frame Step 1 card)
+    this.kindSectionEl = el('div', 'h3cp-section h3cp-kind-section');
+    this.kindSectionEl.hidden = true;
+
+    // Audio action slot on Edit tab (mounts this.audioBlockEl when patch.kind === 'audio_patch')
+    this.editAudioSlotEl = el('div', 'h3cp-section h3cp-edit-audio-slot');
+    this.editAudioSlotEl.hidden = true;
+
+    // Prompt + collapsible reference chips + AI Assist
+    this.promptWrapEl = el('div', 'h3cp-group');
+    this.promptEl = el('textarea', 'h3ct-text h3cp-prompt');
+    this.promptEl.rows = 4;
+    this.promptEl.setAttribute('aria-label', 'Patch prompt');
+    this.promptEl.placeholder = 'Describe what to change in this part of the clip…';
+    this.promptEl.addEventListener('input', () => {
+      this._update({prompt: this.promptEl.value}, {typing: true});
+    });
+    this.promptEl.addEventListener('change', () => {
+      this._update({prompt: this.promptEl.value}, {typing: false});
+    });
+
+    const promptField = el('label', 'h3cp-field');
+    this.promptLabelEl = el('span', 'h3cp-group-title', 'What should change?');
+    promptField.append(this.promptLabelEl, this.promptEl);
+
+    this.refsDetailsEl = el('details', 'h3cp-refs-details');
+    this.refsSummaryEl = el('summary', 'h3cp-refs-summary', 'Insert reference');
+    this.chipsEl = el('div', 'h3cp-chips');
+    this.refsDetailsEl.append(this.refsSummaryEl, this.chipsEl);
+
+    this.aiAssistEl = el('div', 'h3cp-ai-assist');
+    const aiHead = el('div', 'h3cp-ai-head');
+    const aiTitle = el('span', 'h3cp-ai-title');
+    aiTitle.append(icon('sparkles'), 'AI Assist');
+    const visionField = el('label', 'h3cp-vision-field');
+    this.mediaModeSelect = el('select', 'h3ct-select h3cp-select-compact');
+    this.mediaModeSelect.setAttribute('aria-label', 'Chunk media mode');
+    for (const [value, label] of CHUNK_MEDIA_MODES) this.mediaModeSelect.append(option(value, label));
+    this.mediaModeSelect.value = this.mediaMode;
+    this.mediaModeSelect.addEventListener('change', () => {
+      this.mediaMode = this.mediaModeSelect.value;
+      this._mediaModeUserSet = true;
+      this.lastMediaRoute = null;
+      if (this.target) this._patchMediaRoutes.delete(`${this.target.boxId}:${this.target.patchId}`);
+      setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
+    });
+    visionField.append(el('span', null, 'Vision input'), this.mediaModeSelect);
+    aiHead.append(aiTitle, visionField);
+
+    this.mediaRouteEl = el('p', 'h3cp-media-route', formatMediaRouteCaption(null, this.mediaMode));
+    this.aiHistoryEl = el('div', 'h3cp-ai-history');
+    this.aiHistoryEl.hidden = true;
+    const aiRow = el('div', 'h3cp-ai-row');
+    this.aiInput = el('input', 'h3ct-input h3cp-ai-input');
+    this.aiInput.type = 'text';
+    this.aiInput.setAttribute('aria-label', 'AI Assist instruction');
+    this.aiInput.placeholder = 'Describe what to fix…';
+    this.aiInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        this.askAi();
+      }
+    });
+    this.aiAskBtn = button('Ask AI', 'Draft or refine the prompt and patch settings (never auto-queues GPU)', () => this.askAi(), 'h3ct-primary h3cp-ai-ask');
+    this.aiClearBtn = button('', 'Clear AI Assist conversation history for this patch', () => {
+      this._update({ai_history: []});
+      setText(this.aiNoteEl, '');
+      this.aiNoteEl.hidden = true;
+    }, 'h3cp-ai-clear');
+    decorateIcon(this.aiClearBtn, 'close', 'Clear chat');
+    this.aiClearBtn.title = 'Clear AI Assist conversation history for this patch';
+    this.aiClearBtn.hidden = true;
+    aiRow.append(this.aiInput, this.aiAskBtn, this.aiClearBtn);
+
+    this.aiNoteEl = el('p', 'h3cp-note');
+    this.aiNoteEl.setAttribute('role', 'status');
+    this.aiNoteEl.hidden = true;
+    this.aiAssistEl.append(aiHead, this.mediaRouteEl, this.aiHistoryEl, aiRow, this.aiNoteEl);
+
+    this.promptWrapEl.append(promptField, this.refsDetailsEl, this.aiAssistEl);
+    this.tabPanels.edit.append(this.kindSectionEl, this.editAudioSlotEl, this.promptWrapEl);
+
+    // --- Tab 2: Settings ---
+    // Group 1 — Blending & continuity
+    this.settingsEl = el('div', 'h3cp-group');
+    this.settingsBlendTitleEl = el('p', 'h3cp-group-title', 'Blending & continuity');
+
+    this.exitSelect = el('select', 'h3ct-select');
+    this.exitSelect.setAttribute('aria-label', 'Exit mode');
+    this.exitSelect.append(
+      option('keep_ending', 'Keep original ending'),
+      option('continue_to_end', 'Continue to end of clip'),
+    );
+    this.exitSelect.addEventListener('change', () => {
+      const ctx = this._resolve();
+      if (!ctx) return;
+      const nextExit = this.exitSelect.value;
+      const snapped = computeSnappedWindow(ctx.editor, ctx.boxIndex, ctx.patch, nextExit);
+      this._update({
+        exit_mode: nextExit,
+        ...(snapped ? {snapped_start: snapped.snapped_start, snapped_end: snapped.snapped_end} : {}),
+      });
+    });
+    this.exitFieldEl = el('div', 'h3cp-field');
+    const exitLabelWrap = el('label', 'h3cp-field');
+    exitLabelWrap.append(el('span', 'h3cp-label', 'After this patch'), this.exitSelect);
+    this.exitHintEl = el('p', 'h3cp-note', EXIT_MODE_HINTS.keep_ending);
+    this.exitFieldEl.append(exitLabelWrap, this.exitHintEl);
+
+    // Shared audio block: mounted in Edit tab for audio_patch ("Audio action") or Settings tab for visual patches ("Soundtrack")
+    this.audioBlockEl = el('div', 'h3cp-group');
+    this.audioSelect = el('select', 'h3ct-select');
+    this.audioSelect.setAttribute('aria-label', 'Audio mode');
+    this.audioSelect.addEventListener('change', () => {
+      this._update({audio_mode: this.audioSelect.value});
+    });
+    this.audioLabelEl = el('span', 'h3cp-label', 'Soundtrack');
+    this.audioFieldEl = el('label', 'h3cp-field');
+    this.audioFieldEl.append(this.audioLabelEl, this.audioSelect);
+    this.audioHintEl = el('p', 'h3cp-note');
+    this.audioExtraEl = el('div', 'h3cp-audio-mode-extra');
+    this.audioExtraEl.hidden = true;
+    this.audioBlockEl.append(this.audioFieldEl, this.audioHintEl, this.audioExtraEl);
+
+    this.settingsAudioSlotEl = el('div', 'h3cp-section');
+    this.settingsAudioSlotEl.append(this.audioBlockEl);
+
+    this.fadeInInput = el('input', 'h3ct-number h3cp-num');
+    Object.assign(this.fadeInInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
+    this.fadeInInput.setAttribute('aria-label', 'Fade In');
+    this.fadeInInput.addEventListener('change', () => {
+      const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeInInput.value) || 0)));
+      this.fadeInInput.value = String(val);
+      this._update({fade_in: val});
+    });
+
+    this.fadeOutInput = el('input', 'h3ct-number h3cp-num');
+    Object.assign(this.fadeOutInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
+    this.fadeOutInput.setAttribute('aria-label', 'Fade Out');
+    this.fadeOutInput.addEventListener('change', () => {
+      const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeOutInput.value) || 0)));
+      this.fadeOutInput.value = String(val);
+      this._update({fade_out: val});
+    });
+
+    this.fadeRowEl = el('div', 'h3cp-fade-wrap');
+    const fadeInputsRow = el('div', 'h3cp-fade-row');
+    const fadeInField = el('label', 'h3cp-fade-item');
+    fadeInField.append(el('span', 'h3cp-label', 'Fade In'), this.fadeInInput, el('span', 'h3cp-label', 'f'));
+    const fadeOutField = el('label', 'h3cp-fade-item');
+    fadeOutField.append(el('span', 'h3cp-label', 'Fade Out'), this.fadeOutInput, el('span', 'h3cp-label', 'f'));
+    fadeInputsRow.append(fadeInField, fadeOutField);
+    this.fadeRowEl.append(el('span', 'h3cp-label', 'Edge blend'), fadeInputsRow);
+
+    this.loosenInput = el('input');
+    this.loosenInput.type = 'checkbox';
+    this.loosenInput.setAttribute('aria-label', 'Loosen / drop @chunk ref');
+    this.loosenInput.addEventListener('change', () => {
+      this._update({ref_mode: this.loosenInput.checked ? 'no_video_ref' : 'video_ref'});
+    });
+    this.loosenFieldEl = el('label', 'h3cp-loosen-field');
+    this.loosenFieldEl.title = 'Omit the original @chunk video reference so H3 can change dialogue lip-sync or major blocking freely';
+    this.loosenFieldEl.append(this.loosenInput, el('span', null, 'Allow major motion or lip-sync changes (drop @chunk video lock)'));
+
+    this.settingsEl.append(this.settingsBlendTitleEl, this.exitFieldEl, this.settingsAudioSlotEl, this.fadeRowEl, this.loosenFieldEl);
+
+    // Group 2 — Render & seed (hidden for instant CPU Mute/Duck/Take patches)
+    this.renderWrapEl = el('div', 'h3cp-group');
+    this.renderGroupTitleEl = el('p', 'h3cp-group-title', 'Render & seed');
+    const renderRow = el('div', 'h3cp-render-grid');
+
+    this.takesSelect = el('select', 'h3ct-select h3ctk-count h3cp-takes-select');
+    this.takesSelect.setAttribute('aria-label', 'Patch takes');
+    for (let n = 1; n <= MAX_TAKES; n += 1) this.takesSelect.append(option(String(n), String(n)));
+    this.takesSelect.value = '1';
+    this.takesSelect.addEventListener('change', () => {
+      this._syncRenderButtonLabel();
+    });
+    const takesField = el('label', 'h3cp-field-inline');
+    takesField.append(el('span', 'h3cp-label', 'Takes'), this.takesSelect);
+
+    this.seedInput = el('input', 'h3ct-number h3cp-seed');
+    Object.assign(this.seedInput, {type: 'text', inputMode: 'numeric', placeholder: 'auto'});
+    this.seedInput.setAttribute('aria-label', 'Patch seed');
+    this.seedInput.addEventListener('change', () => {
+      const raw = String(this.seedInput.value ?? '').trim();
+      if (raw === '') {
+        this.seedInput.setCustomValidity?.('');
+        this._update({seed: null});
+        return;
+      }
+      const parsed = model.parseState(`{"boxes":[{"seed":${JSON.stringify(raw)}}]}`).boxes[0].seed;
+      if (parsed === undefined) {
+        this.seedInput.setCustomValidity?.('Use an unsigned 64-bit integer.');
+        if (this.seedInput.isConnected) this.seedInput.reportValidity?.();
+        return;
+      }
+      this.seedInput.setCustomValidity?.('');
+      this._update({seed: parsed});
+    });
+
+    this.rollSeedBtn = button('', 'Roll a new random seed for this patch', () => {
+      this._update({seed: model.newSeed()});
+    });
+    decorateIcon(this.rollSeedBtn, 'shuffle', 'Roll patch seed');
+    this.rollSeedBtn.title = 'Roll a new random seed for this patch';
+
+    const seedGroup = el('div', 'h3cp-seed-group');
+    const seedLabel = el('span', 'h3cp-label', 'Seed');
+    seedGroup.append(seedLabel, this.seedInput, this.rollSeedBtn);
+
+    this.seedModeSelect = el('select', 'h3ct-select h3cp-seed-mode');
+    this.seedModeSelect.setAttribute('aria-label', 'Patch seed mode');
+    this.seedModeSelect.append(option('fixed', 'Fixed'), option('randomize', 'Randomize'));
+    this.seedModeSelect.addEventListener('change', () => {
+      this._update({seed_mode: this.seedModeSelect.value});
+    });
+
+    renderRow.append(takesField, seedGroup, this.seedModeSelect);
+    this.snappedEl = el('p', 'h3cp-snapped');
+    this.renderWrapEl.append(this.renderGroupTitleEl, renderRow, this.snappedEl);
+
+    this.tabPanels.settings.append(this.settingsEl, this.renderWrapEl);
+
+    // --- Tab 3: Takes ---
+    this.takesSlotEl = el('div', 'h3cp-takes-slot');
+    this.takesSlotEl.addEventListener('h3c-takes-listed', () => this._syncTakesTabBadge());
+    this.takesEmptyEl = el('p', 'h3cp-takes-empty', 'No rendered takes for this patch yet. Click Render patch below to generate one.');
+    this.tabPanels.takes.append(this.takesEmptyEl, this.takesSlotEl);
+
+    // D. Sticky Primary Footer Action Bar
+    this.footerEl = el('div', 'h3cp-footer');
+    this.renderBtn = button('', 'Queue GPU render for this patch', () => this.renderChunk(), 'h3ct-primary h3cp-render-btn');
+    decorateIcon(this.renderBtn, 'play', 'Render patch', {text: true});
+    this.renderBtn.title = 'Queue GPU render for this patch';
+    this.renderHintEl = el('p', 'h3cp-note h3cp-render-hint');
+    this.renderHintEl.hidden = true;
+    this.noteEl = el('p', 'h3cp-note');
+    this.noteEl.setAttribute('role', 'status');
+    this.noteEl.hidden = true;
+    this.footerEl.append(this.renderBtn, this.renderHintEl, this.noteEl);
+
+    this.contentEl.append(
+      this.headerEl,
+      this.staleBannerEl,
+      this.modeSwitcherEl,
+      this.tabsEl,
+      this.tabPanels.edit,
+      this.tabPanels.settings,
+      this.tabPanels.takes,
+      this.footerEl,
+    );
+    this.setTab(this.activeTab);
+  }
+
+  _ensureTakesPanel(editor) {
+    if (!editor) return null;
+    if (this.takesPanel && this._takesPanelEditor === editor) return this.takesPanel;
+    this._takesPanelEditor = editor;
+    this.takesPanel = new TakesPanel(editor, {target: 'patch'});
+    this.takesSlotEl.replaceChildren(this.takesPanel.root);
+    return this.takesPanel;
+  }
+
+  render() {
+    const ctx = this._resolve();
+    if (!ctx) {
+      this._kindSectionKey = null;
+      this._audioExtraKey = null;
+      this.emptyEl.hidden = false;
+      this.contentEl.hidden = true;
+      return;
+    }
+    this.emptyEl.hidden = true;
+    this.contentEl.hidden = false;
+
+    const {editor, box, boxIndex, patch, patchStatus, isStale, readOnly} = ctx;
+    const kindSpec = this.getKindSpec(patch.kind) ?? this.getKindSpec('ai_chunk');
+    const audioSpec = this.getAudioModeSpec(patch.audio_mode);
+    const usesGpu = audioSpec ? audioSpec.usesGpu !== false : (patch.kind !== 'take');
+    const evalFlag = (flag, fallback) => (typeof flag === 'function' ? Boolean(flag(patch, ctx)) : flag ?? fallback);
+
+    const showStale = isStale
+      && evalFlag(kindSpec?.showStaleBanner, patch.kind !== 'take')
+      && !(audioSpec?.suppressStale ?? !usesGpu);
+    const showPrompt = evalFlag(kindSpec?.showPrompt, patch.kind !== 'take') && usesGpu;
+    const showExitMode = evalFlag(kindSpec?.showExitMode, patch.kind === 'ai_chunk' || patch.kind === 'keyframe_chunk') && usesGpu;
+    const showAiAssist = showPrompt && evalFlag(audioSpec?.showAiAssist ?? kindSpec?.showAiAssist, showExitMode);
+    const showLoosenRef = evalFlag(kindSpec?.showLoosenRef, patch.kind === 'ai_chunk' || patch.kind === 'keyframe_chunk') && usesGpu;
+    const showFades = evalFlag(kindSpec?.showFades, patch.kind !== 'audio_patch');
+    const showRenderControls = evalFlag(kindSpec?.showRenderControls, patch.kind !== 'take') && usesGpu;
+    const showPatchTakes = evalFlag(kindSpec?.showPatchTakes, patch.kind !== 'take') && usesGpu;
+    const isAudioPatch = patch.kind === 'audio_patch';
+
+    const renderCtx = {
+      inspector: this,
+      editor,
+      box,
+      boxIndex,
+      patch,
+      patchStatus,
+      isStale,
+      readOnly,
+      updatePatch: (updates, opts) => this._update(updates, opts),
+      commit: () => editor.commit(),
+      refresh: () => this.render(),
+    };
+
+    // A. Header bar: ← Clip N + icon action buttons + plain human time range
+    setIconLabel(this.backBtn, `Clip ${boxIndex + 1}`);
+    this.backBtn.title = `Back to Clip ${boxIndex + 1}`;
+
+    const isBypassed = Boolean(patch.bypass);
+    this.bypassBtn.setAttribute('aria-pressed', String(isBypassed));
+    if (this._bypassIconState !== isBypassed) {
+      this._bypassIconState = isBypassed;
+      decorateIcon(this.bypassBtn, isBypassed ? 'eyeOff' : 'eye', isBypassed ? 'Bypassed' : 'Bypass');
+    }
+    this.bypassBtn.title = isBypassed
+      ? 'Patch bypassed — click to re-enable'
+      : 'Toggle patch bypass for A/B comparison against the base clip';
+    this.bypassBtn.disabled = readOnly;
+
+    const canPromote = Boolean(patch.source_take || patchStatus?.created || editor.patchCreatedMapFor?.(boxIndex)?.[patch.id]);
+    this.promoteBtn.disabled = readOnly || !canPromote;
+    this.promoteBtn.title = canPromote
+      ? 'Promote this patch into a standalone clip on the timeline'
+      : 'Render the patch first before promoting it to a standalone clip';
+    this.deleteBtn.disabled = readOnly;
+
+    const frames = Math.max(0, patch.out_frame - patch.in_frame);
+    setText(
+      this.rangeEl,
+      `Patch on Clip ${boxIndex + 1} · ${model.seconds(patch.in_frame)}s–${model.seconds(patch.out_frame)}s (${frames}f)`,
+    );
+    this.rangeEl.title = `Clip ${boxIndex + 1} frames f${patch.in_frame}–f${patch.out_frame} (${frames}f)`;
+
+    // Stale banner (disabled state & tooltip synced below once activeTab is finalized)
+    this.staleBannerEl.hidden = !showStale;
+
+    // B. Iconic Patch Type Segmented Control
+    const editableKinds = patch.kind === 'take' ? [] : this.editableKinds();
+    this.modeSwitcherEl.hidden = editableKinds.length < 2;
+    if (!this.modeSwitcherEl.hidden) {
+      const switcherKey = editableKinds.map((spec) => `${spec.kind}:${spec.label || spec.kind}:${spec.icon || ''}`).join('|');
+      if (this._modeSwitcherKey !== switcherKey) {
+        this._modeSwitcherKey = switcherKey;
+        this._modeSwitcherButtons.clear();
+        this.modeSwitcherEl.replaceChildren(...editableKinds.map((spec) => {
+          const label = spec.label || spec.kind;
+          const btn = button('', `Switch patch mode to ${label}`, () => {
+            const live = this._resolve();
+            if (!live || live.readOnly || live.patch.kind === spec.kind) return;
+            if (spec.kind === 'audio_patch') {
+              this._update({kind: 'audio_patch', fade_in: 0, fade_out: 0});
+            } else {
+              const nextExit = live.patch.exit_mode ?? 'keep_ending';
+              const nextSnapped = computeSnappedWindow(
+                live.editor,
+                live.boxIndex,
+                {...live.patch, kind: spec.kind, exit_mode: nextExit},
+                nextExit,
+              );
+              const extra = nextSnapped ? {snapped_start: nextSnapped.snapped_start, snapped_end: nextSnapped.snapped_end} : {};
+              if (spec.kind === 'keyframe_chunk') {
+                const localPlay = clipLocalPlayhead(this, live.editor, live.boxIndex);
+                const nextGuide = Number.isInteger(live.patch.guide_frame)
+                  ? live.patch.guide_frame
+                  : (localPlay != null ? Math.max(live.patch.in_frame, Math.min(live.patch.out_frame - 1, localPlay)) : live.patch.in_frame);
+                this._update({kind: 'keyframe_chunk', guide_frame: nextGuide, ...extra});
+              } else {
+                this._update({kind: spec.kind, ...extra});
+              }
+            }
+            this.studio?.renderNavigation?.();
+          });
+          if (spec.icon) {
+            decorateIcon(btn, spec.icon, label, {text: true});
+            btn.title = `Switch patch mode to ${label}`;
+          } else {
+            setText(btn, label);
+          }
+          btn.dataset.patchKind = spec.kind;
+          this._modeSwitcherButtons.set(spec.kind, btn);
+          return btn;
+        }));
+      }
+      for (const spec of editableKinds) {
+        const btn = this._modeSwitcherButtons.get(spec.kind);
+        if (!btn) continue;
+        btn.setAttribute('aria-pressed', String(patch.kind === spec.kind));
+        btn.disabled = readOnly;
+      }
+    }
+
+    // --- Tab 1: Edit ---
+    // Kind-specific custom section (Promoted Take summary, Fix frame Step 1 card)
+    const nextKindKey = `${box.id}:${patch.id}:${patch.kind}`;
+    const reuseKindDom = Boolean(kindSpec?.preserveDom)
+      && this._kindSectionSpec === kindSpec
+      && this._kindSectionKey === nextKindKey;
+    if (!reuseKindDom) {
+      this.kindSectionEl.replaceChildren();
+      this.kindSectionEl._h3cpNodes = null;
+      this._kindSectionSpec = kindSpec ?? null;
+      this._kindSectionKey = nextKindKey;
+    }
+    if (typeof kindSpec?.render === 'function') {
+      kindSpec.render(this.kindSectionEl, renderCtx);
+    }
+    this.kindSectionEl.hidden = this.kindSectionEl.childNodes.length === 0;
+
+    // Shared Audio block placement & contents (Edit tab for audio_patch, Settings tab for visual patches)
+    const availableAudioModes = this.audioModesForKind(patch.kind);
+    const currentAudioIds = Array.from(this.audioSelect.options, (opt) => opt.value);
+    const nextAudioIds = availableAudioModes.map((spec) => spec.id);
+    if (currentAudioIds.length !== nextAudioIds.length || currentAudioIds.some((id, i) => id !== nextAudioIds[i])) {
+      this.audioSelect.replaceChildren(...availableAudioModes.map((spec) => option(spec.id, spec.label || spec.id)));
+    }
+    setText(this.audioLabelEl, isAudioPatch ? 'Audio action' : 'Soundtrack');
+    this.audioFieldEl.hidden = availableAudioModes.length === 0;
+    if (availableAudioModes.length > 0) {
+      this.audioSelect.value = patch.audio_mode ?? availableAudioModes[0].id;
+      this.audioSelect.disabled = readOnly;
+    }
+    const hintText = audioSpec?.hint || audioSpec?.description || '';
+    setText(this.audioHintEl, hintText);
+    this.audioHintEl.hidden = !hintText;
+
+    const nextAudioKey = `${box.id}:${patch.id}:${patch.audio_mode ?? ''}`;
+    const reuseAudioDom = Boolean(audioSpec?.preserveDom)
+      && this._audioExtraSpec === audioSpec
+      && this._audioExtraKey === nextAudioKey;
+    if (!reuseAudioDom) {
+      this.audioExtraEl.replaceChildren();
+      this.audioExtraEl._h3cpNodes = null;
+      this._audioExtraSpec = audioSpec ?? null;
+      this._audioExtraKey = nextAudioKey;
+    }
+    if (typeof audioSpec?.renderControls === 'function') {
+      audioSpec.renderControls(this.audioExtraEl, renderCtx);
+    }
+    this.audioExtraEl.hidden = this.audioExtraEl.childNodes.length === 0;
+
+    const hasAudioBlock = !this.audioFieldEl.hidden || !this.audioHintEl.hidden || !this.audioExtraEl.hidden;
+    this.audioBlockEl.hidden = !hasAudioBlock;
+    const targetAudioSlot = isAudioPatch ? this.editAudioSlotEl : this.settingsAudioSlotEl;
+    if (this.audioBlockEl.parentNode !== targetAudioSlot) {
+      targetAudioSlot.append(this.audioBlockEl);
+    }
+    this.editAudioSlotEl.hidden = !isAudioPatch || !hasAudioBlock;
+    this.settingsAudioSlotEl.hidden = isAudioPatch || !hasAudioBlock;
+
+    // Prompt, collapsible reference chips, AI Assist
+    this.promptWrapEl.hidden = !showPrompt;
+    this.aiAssistEl.hidden = !showAiAssist;
+    if (showPrompt) {
+      const isKeyframe = patch.kind === 'keyframe_chunk';
+      setText(
+        this.promptLabelEl,
+        isAudioPatch ? 'What should it sound like?' : isKeyframe ? 'Step 2: Motion prompt' : 'What should change?',
+      );
+      this.promptEl.placeholder = isAudioPatch
+        ? 'Describe the ambience, sound effects, or dialogue for this part…'
+        : isKeyframe
+          ? 'Describe how the clip should move around the guide frame…'
+          : 'Describe what to change in this part of the clip…';
+
+      const loosened = (patch.ref_mode ?? 'video_ref') === 'no_video_ref';
+      const chips = [];
+      if (showLoosenRef) {
+        const chunkChip = button(
+          '@chunk',
+          loosened
+            ? '@chunk is loosened (disabled) — uncheck "Allow major motion or lip-sync changes" in Settings to include the original chunk video'
+            : 'Insert @chunk (maps automatically to <Video 1> and shifts external @videoN refs)',
+          () => this.insertReference('@chunk'),
+          `h3cp-chunk-chip${loosened ? ' loosened' : ''}`,
+        );
+        chunkChip.disabled = readOnly || loosened;
+        chips.push(chunkChip);
+      }
+      const allRefOpts = editor.referenceOptions?.() ?? [];
+      const refOpts = isAudioPatch
+        ? allRefOpts.filter((ref) => /^audio\d+$/i.test(String(ref?.name ?? '')))
+        : allRefOpts;
+      for (const ref of refOpts) {
+        const chip = button(`@${ref.name}`, `Insert @${ref.name}${ref.title ? ` (${ref.title})` : ''}`, () => {
+          this.insertReference(`@${ref.name}`);
+        });
+        chip.disabled = readOnly;
+        chips.push(chip);
+      }
+      this.chipsEl.replaceChildren(...chips);
+      this.refsDetailsEl.hidden = chips.length === 0;
+      setText(this.refsSummaryEl, chips.length ? `Insert reference (${chips.length})` : 'Insert reference');
+
+      if (document.activeElement !== this.promptEl) {
+        this.promptEl.value = patch.prompt ?? '';
+      }
+      this.promptEl.disabled = readOnly;
+
+      if (showAiAssist) {
+        this.mediaModeSelect.value = this.mediaMode;
+        this.mediaModeSelect.disabled = readOnly || this.aiBusy;
+        setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
+
+        const history = Array.isArray(patch.ai_history) ? patch.ai_history : [];
+        this.aiHistoryEl.hidden = !history.length;
+        if (history.length) {
+          this.aiHistoryEl.replaceChildren(...history.map((turn) => {
+            const role = turn.role === 'user' ? 'user' : 'assistant';
+            const prefix = role === 'user' ? 'You: ' : 'AI: ';
+            return el('div', `h3cp-ai-turn ${role}`, `${prefix}${turn.content ?? turn.prompt ?? ''}`);
+          }));
+        } else if (this.aiHistoryEl.firstChild) {
+          this.aiHistoryEl.replaceChildren();
+        }
+        this.aiInput.disabled = readOnly || this.aiBusy;
+        this.aiAskBtn.disabled = readOnly || this.aiBusy;
+        this.aiClearBtn.hidden = !history.length;
+        this.aiClearBtn.disabled = readOnly || this.aiBusy || !history.length;
+      }
+    }
+
+    // --- Tab 2: Settings ---
+    // Group 1 — Blending & continuity
+    this.exitFieldEl.hidden = !showExitMode;
+    const exitValue = patch.exit_mode ?? 'keep_ending';
+    this.exitSelect.value = exitValue;
+    this.exitSelect.disabled = readOnly;
+    setText(this.exitHintEl, EXIT_MODE_HINTS[exitValue] ?? '');
+
+    this.loosenFieldEl.hidden = !showLoosenRef;
+    this.loosenInput.checked = (patch.ref_mode ?? 'video_ref') === 'no_video_ref';
+    this.loosenInput.disabled = readOnly;
+
+    this.fadeRowEl.hidden = !showFades;
+    if (document.activeElement !== this.fadeInInput) this.fadeInInput.value = String(patch.fade_in ?? 0);
+    if (document.activeElement !== this.fadeOutInput) this.fadeOutInput.value = String(patch.fade_out ?? 0);
+    this.fadeInInput.disabled = readOnly;
+    this.fadeOutInput.disabled = readOnly;
+
+    this.settingsEl.hidden = this.exitFieldEl.hidden && this.settingsAudioSlotEl.hidden
+      && this.loosenFieldEl.hidden && this.fadeRowEl.hidden;
+
+    // Group 2 — Render & seed + quiet technical 17f render window note
+    const snapped = computeSnappedWindow(editor, boxIndex, patch);
+    if (snapped && snapped.snapped_start != null && snapped.snapped_end != null) {
+      const sFrames = Math.max(0, snapped.snapped_end - snapped.snapped_start);
+      setText(
+        this.snappedEl,
+        `Range f${patch.in_frame}–f${patch.out_frame} · 17f render window: f${snapped.snapped_start}–f${snapped.snapped_end} (${sFrames}f)`,
+      );
+      this.snappedEl.hidden = false;
+    } else {
+      this.snappedEl.hidden = true;
+    }
+
+    this.renderWrapEl.hidden = !showRenderControls;
+    this.renderWrapEl.classList.toggle('h3cp-group-sep', !this.settingsEl.hidden && !this.renderWrapEl.hidden);
+    if (showRenderControls) {
+      if (document.activeElement !== this.seedInput) {
+        this.seedInput.value = patch.seed != null ? String(patch.seed) : '';
+      }
+      this.seedInput.disabled = readOnly;
+      this.seedModeSelect.value = patch.seed_mode ?? 'fixed';
+      this.seedModeSelect.disabled = readOnly;
+      this.rollSeedBtn.disabled = readOnly;
+      this.takesSelect.disabled = readOnly;
+    }
+
+    // --- Tab 3: Takes ---
+    this.takesSlotEl.hidden = !showPatchTakes;
+    if (showPatchTakes) {
+      const panel = this._ensureTakesPanel(editor);
+      panel?.renderPatch(box.id, patch.id);
+    }
+    this._syncTakesTabBadge();
+
+    // Sync tab bar visibility & active tab fallback
+    const hasSettingsTab = !this.settingsEl.hidden || !this.renderWrapEl.hidden;
+    this.tabButtons.settings.hidden = !hasSettingsTab;
+    this.tabButtons.takes.hidden = !showPatchTakes;
+    const visibleTabCount = TABS.filter(([key]) => !this.tabButtons[key].hidden).length;
+    this.tabsEl.hidden = visibleTabCount < 2;
+    this.setTab(this.activeTab, {syncHint: false});
+
+    // D. Sticky Primary Footer Action Bar
+    this.renderBtn.hidden = !showRenderControls;
+    if (showRenderControls) {
+      const label = this._renderButtonLabel(patch, audioSpec, renderCtx);
+      setIconLabel(this.renderBtn, label);
+    }
+
+    setText(this.noteEl, this.note?.text ?? '');
+    this.noteEl.classList.toggle('problem', Boolean(this.note?.problem));
+    this.noteEl.hidden = !this.note?.text;
+    this._syncRenderBlockedUi(ctx, renderCtx);
+  }
+}
+
+// --- Milestone 2.1: Audio-Only Patch Modes (`mute`, `duck`, `ai_audio_only`) ---
+
+PatchInspector.registerAudioMode('mute', {
+  label: 'Mute',
+  kinds: ['audio_patch'],
+  usesGpu: false,
+  suppressStale: true,
+  showAiAssist: false,
+  hint: 'Silenced · 20ms cosine ramp · instant (CPU)',
+});
+
+PatchInspector.registerAudioMode('duck', {
+  label: 'Duck volume',
+  kinds: ['audio_patch'],
+  usesGpu: false,
+  suppressStale: true,
+  showAiAssist: false,
+  preserveDom: true,
+  hint: 'Volume envelope · 20ms cosine ramp · instant (CPU)',
+  renderControls(container, renderCtx) {
+    const {patch, readOnly} = renderCtx;
+    const parseGain = (raw) => {
+      if (raw == null || typeof raw === 'boolean' || String(raw).trim() === '') return -12;
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) ? Math.max(-60, Math.min(12, parsed)) : -12;
+    };
+    const currentGain = parseGain(patch.gain_db);
+
+    let nodes = container._h3cpNodes;
+    if (!nodes) {
+      const row = el('div', 'h3cp-duck-row');
+      const slider = el('input', 'h3cp-duck-slider');
+      Object.assign(slider, {type: 'range', min: '-60', max: '12', step: '0.5', value: String(currentGain)});
+      slider.setAttribute('aria-label', 'Duck gain slider');
+
+      const num = el('input', 'h3ct-number h3cp-num');
+      Object.assign(num, {type: 'number', min: '-60', max: '12', step: '0.5', value: String(currentGain)});
+      num.setAttribute('aria-label', 'Duck gain (dB)');
+
+      const readout = el('span', 'h3cp-duck-readout', model.formatGainDb(currentGain));
+
+      nodes = {ctx: renderCtx, slider, num, readout};
+      slider.addEventListener('input', () => {
+        const val = parseGain(slider.value);
+        if (document.activeElement !== num) num.value = String(val);
+        setText(readout, model.formatGainDb(val));
+        nodes.ctx.updatePatch({gain_db: val}, {typing: true});
+      });
+      slider.addEventListener('change', () => {
+        const val = parseGain(slider.value);
+        slider.value = String(val);
+        num.value = String(val);
+        setText(readout, model.formatGainDb(val));
+        nodes.ctx.updatePatch({gain_db: val}, {typing: false});
+      });
+      num.addEventListener('change', () => {
+        const val = parseGain(num.value);
+        slider.value = String(val);
+        num.value = String(val);
+        setText(readout, model.formatGainDb(val));
+        nodes.ctx.updatePatch({gain_db: val}, {typing: false});
+      });
+
+      row.append(el('span', 'h3cp-label', 'Gain'), slider, num, readout);
+      container.replaceChildren(row);
+      container._h3cpNodes = nodes;
+    }
+
+    nodes.ctx = renderCtx;
+    nodes.slider.disabled = readOnly;
+    nodes.num.disabled = readOnly;
+    if (document.activeElement !== nodes.slider) nodes.slider.value = String(currentGain);
+    if (document.activeElement !== nodes.num) nodes.num.value = String(currentGain);
+    const displayGain = document.activeElement === nodes.slider ? parseGain(nodes.slider.value) : currentGain;
+    setText(nodes.readout, model.formatGainDb(displayGain));
+  },
+});
+
+PatchInspector.registerAudioMode('ai_audio_only', {
+  label: 'Regenerate audio (AI)',
+  kinds: ['audio_patch'],
+  usesGpu: true,
+  suppressStale: false,
+  showAiAssist: true,
+  preserveDom: true,
+  renderButtonLabel: 'Render audio patch',
+  hint: 'Re-generates only the soundtrack for this range while keeping video untouched.',
+  renderControls(container, {editor, boxIndex, patch}) {
+    const context = model.isFresh(editor.state, boxIndex) ? 0 : (editor.host?.context?.() ?? 39);
+    const rendered = model.renderedFrames(editor.state, boxIndex);
+    const totalTicks = rendered > 0
+      ? Math.round((context + rendered + model.droppedFrames(editor.state, boxIndex)) * model.AUDIO_TICKS_PER_SECOND / model.FPS)
+      : null;
+    const {inTick, outTick} = model.audioTickRange(context, patch.in_frame, patch.out_frame, totalTicks);
+    const spanTicks = Math.max(1, outTick - inTick);
+    const text = `40 Hz audio ticks: t${inTick}–t${outTick} (${spanTicks} ticks)`;
+    let nodes = container._h3cpNodes;
+    if (!nodes) {
+      const readout = el('p', 'h3cp-ticks-readout', text);
+      nodes = {readout};
+      container.replaceChildren(readout);
+      container._h3cpNodes = nodes;
+    } else {
+      setText(nodes.readout, text);
+    }
+  },
+});
+
+PatchInspector.registerKindSection('audio_patch', {
+  label: 'Audio',
+  icon: 'sound',
+  showPrompt: true,
+  showExitMode: false,
+  showLoosenRef: false,
+  showFades: false,
+  showRenderControls: true,
+  showPatchTakes: true,
+  showStaleBanner: true,
+});
+
+// --- Milestone 2.2: Keyframe-First Surgical Still Fix (`keyframe_chunk`) ---
+
+PatchInspector.registerKindSection('keyframe_chunk', {
+  label: 'Fix frame',
+  icon: 'image',
+  showPrompt: true,
+  showExitMode: true,
+  showLoosenRef: true,
+  showFades: true,
+  showRenderControls: true,
+  showPatchTakes: true,
+  showStaleBanner: true,
+  preserveDom: true,
+  canRender(patch) {
+    return patch?.keyframe_image
+      ? {ok: true}
+      : {ok: false, reason: 'Generate or upload a guide still first'};
+  },
+  render(container, renderCtx) {
+    const {inspector, editor, box, patch, readOnly} = renderCtx;
+    const reqKey = `${box.id}:${patch.id}`;
+    const k = guideFrameOf(patch);
+    const minFrame = patch.in_frame;
+    const maxFrame = Math.max(minFrame, patch.out_frame - 1);
+
+    let nodes = container._h3cpNodes;
+    if (!nodes) {
+      const card = el('div', 'h3cp-card');
+      const stepHeading = el('p', 'h3cp-group-title', 'Step 1: Guide frame');
+
+      // 1. Frame picker + Use playhead
+      const head = el('div', 'h3cp-kf-head');
+      const guideLabel = el('span', 'h3cp-kf-label');
+      const guideInput = el('input', 'h3ct-number h3cp-num');
+      Object.assign(guideInput, {type: 'number', step: '1'});
+      guideInput.setAttribute('aria-label', 'Guide frame');
+      const usePlayheadBtn = button('Use playhead', '', () => nodes.ctx.inspector.setGuideFrameFromPlayhead());
+      head.append(guideLabel, guideInput, usePlayheadBtn);
+
+      // 2. Thumbnail preview + Clear
+      const thumbSlot = el('div', 'h3cp-kf-thumb-wrap');
+      const thumbImg = el('img', 'h3cp-kf-thumb');
+      const clearBtn = button('Clear', 'Clear the current guide still', () => {
+        const cur = nodes.ctx;
+        const curKey = `${cur.box.id}:${cur.patch.id}`;
+        cur.inspector._kfNotes.delete(curKey);
+        cur.inspector._dismissPatchReceipt(cur.editor, cur.box.id, cur.patch.id);
+        cur.updatePatch({keyframe_image: null});
+      });
+      const emptyThumbNote = el('span', 'h3cp-note', 'No guide still yet — fix with AI or upload a still.');
+
+      // 3. Nested still-edit prompt
+      const promptField = el('label', 'h3cp-field');
+      const stillPromptEl = el('textarea', 'h3ct-text h3cp-kf-prompt');
+      stillPromptEl.rows = 2;
+      stillPromptEl.setAttribute('aria-label', 'Still fix prompt');
+      stillPromptEl.placeholder = 'Describe the still-frame fix for <Picture 1> (defaults to motion prompt if blank)…';
+      promptField.append(el('span', 'h3cp-label', 'Still edit prompt'), stillPromptEl);
+
+      // 4. Clear action row: [Fix with AI] [Upload still] [Download frame]
+      const controlsRow = el('div', 'h3cp-kf-actions');
+      const fixBtn = button('', '', () => nodes.ctx.inspector.fixStillFrame(), 'h3ct-primary');
+      decorateIcon(fixBtn, 'sparkles', 'Fix with AI', {text: true});
+
+      const fileInput = el('input', 'h3cp-kf-file');
+      fileInput.type = 'file';
+      fileInput.accept = 'image/*';
+      fileInput.hidden = true;
+      fileInput.setAttribute('aria-label', 'Upload retouched still');
+
+      const uploadBtn = button(
+        '',
+        'Upload a manually retouched image to use as the guide still',
+        () => fileInput.click(),
+      );
+      decorateIcon(uploadBtn, 'upload', 'Upload still', {text: true});
+      uploadBtn.title = 'Upload a manually retouched image to use as the guide still';
+
+      const downloadBtn = button('', '', () => nodes.ctx.inspector.downloadGuideFrame());
+      decorateIcon(downloadBtn, 'download', 'Download frame', {text: true});
+
+      controlsRow.append(fixBtn, uploadBtn, downloadBtn, fileInput);
+
+      const genHintEl = el('p', 'h3cp-note h3cp-kf-gen-hint');
+      genHintEl.hidden = true;
+      const statusNoteEl = el('p', 'h3cp-note');
+      statusNoteEl.setAttribute('role', 'status');
+      statusNoteEl.hidden = true;
+
+      nodes = {
+        ctx: renderCtx,
+        guideLabel,
+        guideInput,
+        usePlayheadBtn,
+        thumbSlot,
+        thumbImg,
+        clearBtn,
+        emptyThumbNote,
+        hasImage: null,
+        downloadBtn,
+        stillPromptEl,
+        fixBtn,
+        fileInput,
+        uploadBtn,
+        genHintEl,
+        statusNoteEl,
+      };
+
+      guideInput.addEventListener('change', () => {
+        const cur = nodes.ctx;
+        const lo = cur.patch.in_frame;
+        const hi = Math.max(lo, cur.patch.out_frame - 1);
+        const raw = String(guideInput.value ?? '').trim();
+        const parsed = raw === '' ? lo : Math.round(Number(raw));
+        const clamped = Number.isFinite(parsed) ? Math.max(lo, Math.min(hi, parsed)) : lo;
+        guideInput.value = String(clamped);
+        const curKey = `${cur.box.id}:${cur.patch.id}`;
+        cur.inspector._kfNotes.delete(curKey);
+        cur.inspector._dismissPatchReceipt(cur.editor, cur.box.id, cur.patch.id);
+        cur.updatePatch({guide_frame: clamped});
+      });
+
+      stillPromptEl.addEventListener('input', () => {
+        const cur = nodes.ctx;
+        cur.inspector._stillFixPrompts.set(`${cur.box.id}:${cur.patch.id}`, stillPromptEl.value);
+      });
+
+      fileInput.addEventListener('change', () => {
+        const chosen = fileInput.files?.[0];
+        if (chosen) nodes.ctx.inspector.uploadRetouchedStill(chosen);
+        fileInput.value = '';
+      });
+
+      card.append(stepHeading, head, thumbSlot, promptField, controlsRow, genHintEl, statusNoteEl);
+      container.replaceChildren(card);
+      container._h3cpNodes = nodes;
+    }
+
+    nodes.ctx = renderCtx;
+
+    // 1. Update Guide Frame controls
+    setText(nodes.guideLabel, `Guide frame: f${k}`);
+    nodes.guideInput.min = String(minFrame);
+    nodes.guideInput.max = String(maxFrame);
+    if (document.activeElement !== nodes.guideInput) nodes.guideInput.value = String(k);
+    nodes.guideInput.disabled = readOnly;
+    nodes.usePlayheadBtn.title = `Set guide frame to the current playhead frame (clamped to f${minFrame}–f${maxFrame})`;
+    nodes.usePlayheadBtn.disabled = readOnly;
+
+    // 2. Update thumbnail preview + Clear + Download frame
+    const hasImage = Boolean(patch.keyframe_image?.filename);
+    if (nodes.hasImage !== hasImage) {
+      nodes.hasImage = hasImage;
+      if (hasImage) nodes.thumbSlot.replaceChildren(nodes.thumbImg, nodes.clearBtn);
+      else nodes.thumbSlot.replaceChildren(nodes.emptyThumbNote);
+    }
+    if (hasImage) {
+      const nextSrc = editor.host?.viewUrl?.(patch.keyframe_image) ?? defaultViewUrl(patch.keyframe_image);
+      if (nodes.thumbImg.getAttribute('src') !== nextSrc) {
+        nodes.thumbImg.src = nextSrc;
+        if (nodes.thumbImg.getAttribute('src') !== nextSrc) nodes.thumbImg.setAttribute('src', nextSrc);
+      }
+      nodes.thumbImg.alt = `Guide frame f${k}`;
+      nodes.clearBtn.disabled = readOnly || inspector._kfBusy;
+    }
+    nodes.downloadBtn.title = `Extract frame f${k} from the active clip take and download as PNG`;
+    nodes.downloadBtn.disabled = inspector._kfBusy;
+
+    // 3. Update Still edit prompt + Fix with AI + Upload controls
+    if (document.activeElement !== nodes.stillPromptEl) {
+      nodes.stillPromptEl.value = inspector._stillFixPrompts.get(reqKey) ?? '';
+    }
+    nodes.stillPromptEl.disabled = readOnly || inspector._kfBusy;
+
+    const genStatus = inspector._stillGeneratorStatus(editor, box.id, patch.id);
+    nodes.fixBtn.title = genStatus.available
+      ? `Extract frame f${k} and generate a fixed guide still via ${genStatus.label || 'still generator'}`
+      : genStatus.reason;
+    nodes.fixBtn.disabled = readOnly || inspector._kfBusy || !genStatus.available;
+    nodes.fileInput.disabled = readOnly || inspector._kfBusy;
+    nodes.uploadBtn.disabled = readOnly || inspector._kfBusy;
+
+    const showGenHint = Boolean(!genStatus.available && genStatus.reason);
+    setText(nodes.genHintEl, showGenHint ? genStatus.reason : '');
+    nodes.genHintEl.hidden = !showGenHint;
+
+    // 4. Live status note (supersedes queued _kfNotes when async receipt transitions to complete/failed/cancelled)
+    let statusText = '';
+    let statusProblem = false;
+    const kfNote = inspector._kfNotes.get(reqKey);
+    if (kfNote?.fromReceipt) {
+      const tracked = inspector._patchStillReceiptById(editor, box.id, patch.id, kfNote.promptId);
+      if (tracked?.state === 'complete') {
+        const readyFrame = tracked.target?.frame ?? kfNote.frame ?? k;
+        const readyNote = {text: `Guide still ready for f${readyFrame}.`, problem: false};
+        inspector._kfNotes.set(reqKey, readyNote);
+        statusText = readyNote.text;
+        statusProblem = false;
+      } else if (tracked?.state === 'failed' || tracked?.state === 'cancelled') {
+        const errNote = {text: tracked.error || `Still generation ${tracked.state}.`, problem: true};
+        inspector._kfNotes.set(reqKey, errNote);
+        statusText = errNote.text;
+        statusProblem = true;
+      } else if (tracked) {
+        if (tracked.error) {
+          statusText = tracked.error;
+          statusProblem = true;
+        } else {
+          statusText = `Still generation ${tracked.state} — will attach automatically when complete.`;
+          statusProblem = false;
+        }
+      } else if (kfNote.text) {
+        statusText = kfNote.text;
+        statusProblem = Boolean(kfNote.problem);
+      }
+    } else if (kfNote?.text) {
+      statusText = kfNote.text;
+      statusProblem = Boolean(kfNote.problem);
+    } else {
+      const pendingReceipt = inspector._pendingPatchStillReceipt(editor, box.id, patch.id);
+      const dismissedId = inspector._kfDismissedReceipts.get(reqKey);
+      if (pendingReceipt && pendingReceipt.state !== 'complete'
+          && (!pendingReceipt.prompt_id || pendingReceipt.prompt_id !== dismissedId)) {
+        const isErr = pendingReceipt.state === 'failed' || pendingReceipt.state === 'cancelled' || Boolean(pendingReceipt.error);
+        statusText = isErr
+          ? (pendingReceipt.error || `Still generation ${pendingReceipt.state}.`)
+          : `Still generation ${pendingReceipt.state} — will attach automatically when complete.`;
+        statusProblem = isErr;
+      }
+    }
+    setText(nodes.statusNoteEl, statusText);
+    nodes.statusNoteEl.classList.toggle('problem', statusProblem);
+    nodes.statusNoteEl.hidden = !statusText;
+  },
+});

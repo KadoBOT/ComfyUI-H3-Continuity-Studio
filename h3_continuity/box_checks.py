@@ -75,7 +75,7 @@ def record(entry, model, problems, drift, error=None, holds=None, seams=None):
     return made
 
 
-def _cached_overlap_check(src_dir, previous, entry, ctx_tok, seam_checks, store):
+def _cached_overlap_check(src_dir, previous, entry, ctx_tok, seam_checks, store, *, prev_start_tok=None):
     """Stat-keyed LRU cache for latent_overlap_mismatch using single-open edge reads."""
     prev_path = store._latent_path(src_dir, previous)
     curr_path = store._latent_path(src_dir, entry)
@@ -88,21 +88,33 @@ def _cached_overlap_check(src_dir, previous, entry, ctx_tok, seam_checks, store)
     cache_key = (
         os.path.normcase(os.path.abspath(prev_path)), prev_stat.st_mtime_ns, prev_stat.st_size, prev_stat.st_ctime_ns, prev_stat.st_ino,
         os.path.normcase(os.path.abspath(curr_path)), curr_stat.st_mtime_ns, curr_stat.st_size, curr_stat.st_ctime_ns, curr_stat.st_ino,
-        ctx_tok, threshold,
+        ctx_tok, threshold, prev_start_tok,
     )
     cached = _overlap_cache_get(cache_key)
     if cached is not None:
         return cached
     try:
-        prev_tok, prev_tail = store.load_video_edge(src_dir, previous, ctx_tok, first=False, return_total=True)
-        if prev_tok < ctx_tok:
-            result = ("short", None)
-        else:
-            curr_tok, curr_head = store.load_video_edge(src_dir, entry, ctx_tok, first=True, return_total=True)
-            if curr_tok < ctx_tok:
+        if prev_start_tok is None:
+            prev_tok, prev_tail = store.load_video_edge(src_dir, previous, ctx_tok, first=False, return_total=True)
+            if prev_tok < ctx_tok:
                 result = ("short", None)
             else:
-                result = ("checked", seam_checks.latent_overlap_mismatch(prev_tail, curr_head, ctx_tok, threshold=threshold))
+                curr_tok, curr_head = store.load_video_edge(src_dir, entry, ctx_tok, first=True, return_total=True)
+                if curr_tok < ctx_tok:
+                    result = ("short", None)
+                else:
+                    result = ("checked", seam_checks.latent_overlap_mismatch(prev_tail, curr_head, ctx_tok, threshold=threshold))
+        else:
+            prev_tok = store.video_tokens(src_dir, previous)
+            if prev_start_tok < 0 or prev_start_tok + ctx_tok > prev_tok:
+                result = ("short", None)
+            else:
+                curr_tok, curr_head = store.load_video_edge(src_dir, entry, ctx_tok, first=True, return_total=True)
+                if curr_tok < ctx_tok:
+                    result = ("short", None)
+                else:
+                    prev_tail = store.load_video_window(src_dir, previous, prev_start_tok, ctx_tok)
+                    result = ("checked", seam_checks.latent_overlap_mismatch(prev_tail, curr_head, ctx_tok, threshold=threshold))
     except (OSError, ValueError, RuntimeError):
         return None
     _overlap_cache_put(cache_key, result)
@@ -132,7 +144,36 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
     prev_ending = int((previous.get("timeline") or {}).get("ending_context_frames") or 0)
 
     ctx_tok = timing.tokens_for_frames(context)
-    cached = _cached_overlap_check(src_dir, previous, entry, ctx_tok, seam_checks, store)
+    prev_start_tok = None
+    carried_tail = (entry.get("timeline") or {}).get("carried_tail")
+    if carried_tail and store.has_segment_latents(src_dir, previous) and store.has_segment_latents(src_dir, entry):
+        try:
+            from . import stacks, timeline_node as tl_node
+            manifest = store.load_manifest(src_dir)
+            current_tail = tl_node._tail_carry_digest(
+                src_dir, parsed, prev_idx, previous, manifest, context,
+                carried_audio=bool(entry.get("carried_audio", True)),
+            )
+            if current_tail == carried_tail:
+                trim_in, trim_end, _ = stacks._box_trim(parsed, prev_idx)
+                tail_start = max(trim_in, trim_end - context)
+                active_p = stacks._active_patches(src_dir, parsed, manifest, prev_idx, previous)
+                has_tail_p = any(p["out_frame"] > tail_start and p["in_frame"] < trim_end for p, _, _ in active_p)
+                has_layers = bool(prev_box in parsed.layers and parsed.layers[prev_box])
+                start_l = int(previous.get("context_frames") or 0) + trim_end - context
+                if (not has_tail_p and not has_layers and stacks._box_freeze(parsed, prev_idx) is None
+                        and start_l >= 0 and start_l % timing.GRID_STEP == 0):
+                    prev_start_tok = (start_l // timing.GRID_STEP) * 5
+                else:
+                    return None
+            elif carried_from and prev_created and carried_from == prev_created:
+                # Same base take; only non-destructive edits (trim_out/patch) changed the tail.
+                # Defer to _status()'s reversible soft `tail_changed` seam warning instead of hard staleness.
+                return None
+        except (OSError, ValueError, RuntimeError):
+            pass
+
+    cached = _cached_overlap_check(src_dir, previous, entry, ctx_tok, seam_checks, store, prev_start_tok=prev_start_tok)
     if cached is not None and cached[0] == "checked":
         check = cached[1]
         if check["status"] == "ok":

@@ -14,6 +14,7 @@ from . import tracks
 from . import timed_text
 from . import audio_windows
 from . import layers
+from . import patches
 from . import scene_maps
 
 MAX_FRAMES = 362
@@ -33,12 +34,14 @@ MAX_SEED = 2**64 - 1
 # A bridge's new frames: 17j - 5, so carried and frozen ends of 17k + 5 frames keep the run on H3's latent grid.
 BRIDGE_FRAMES = (12, 29, 46)
 MENTION = re.compile(r"(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)", re.IGNORECASE)
+CHUNK_MENTION = re.compile(r"(?<![\w@])@chunk(?!\w)", re.IGNORECASE)
 RAW_TAG = re.compile(r"<(?:Picture|Audio|Video) \d+>")
 IMAGE_SLOT = re.compile(r"@?image(\d+)", re.IGNORECASE)
 MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
+CLIP_EDITS_FEATURE = patches.FEATURE
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, layers.FEATURE, tracks.FEATURE,
-            scene_maps.FEATURE)
+            scene_maps.FEATURE, CLIP_EDITS_FEATURE)
 
 
 _BOX_MUTATION_GEN = 0
@@ -59,6 +62,10 @@ class Box:
     memories: list = field(default_factory=list)
     new_scene: bool = False
     flf_refmods: bool = False
+    beat: str = ""
+    ending_summary: str = ""
+    story_outdated: bool = False
+    prompt_origin: str = "ai"
 
     def __post_init__(self):
         object.__setattr__(self, "_ready", True)
@@ -87,6 +94,8 @@ class Timeline:
     bible: dict | None = None
     # Each box's Story fields as saved: {"schedule", "source", "cast"}. Not on Box, whose every field a box plan records.
     story: list = field(default_factory=list)
+    # Top-level living-beats Story metadata object: {title, premise, rules, format, template, idea_images, continuity_notes}.
+    story_data: dict | None = None
     # Whether each box plays exactly its frames; empty without `parse`. Not on Box either.
     exact: list = field(default_factory=list)
     # The bridges on cuts that insert time, each {"before", "frames", "seed", "prompt"}; outside the boxes, which never
@@ -126,6 +135,14 @@ class Timeline:
     scene_maps: list = field(default_factory=list)
     # {box index: Studio picture slot} of the boxes that send their map picture to H3.
     scene_map_slots: dict = field(default_factory=dict)
+    # Non-destructive clip-edits-1 fields (parallel to boxes; excluded from Box so edits never alter layout_key).
+    trim_in: list = field(default_factory=list)
+    trim_out: list = field(default_factory=list)
+    source_take: list = field(default_factory=list)
+    source_box: list = field(default_factory=list)
+    freeze: list = field(default_factory=list)
+    patches: list = field(default_factory=list)
+    markers: list = field(default_factory=list)
 
     def __post_init__(self):
         object.__setattr__(self, "_cache", {})
@@ -278,7 +295,28 @@ def parse(text):
     parsed.manual_dialogue = [raw.get("dialogue") == "manual" for raw in boxes]
     parsed.scene_maps = [scene_maps.validate(raw.get("scene_map"), n) for n, raw in enumerate(boxes, 1)]
     scene_maps.check(parsed, requires)
-    tracks.validate(parsed, data, lambda box,index: played_frames(parsed,index))
+    parsed.trim_in = [_trim_in(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.trim_out = [_trim_out(raw, n, parsed.trim_in[n - 1]) for n, raw in enumerate(boxes, 1)]
+    parsed.source_take = [_optional_nonempty_str(raw, "source_take", n) for n, raw in enumerate(boxes, 1)]
+    parsed.source_box = [_optional_nonempty_str(raw, "source_box", n) for n, raw in enumerate(boxes, 1)]
+    parsed.freeze = [_freeze(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.markers = _markers(data.get("markers"))
+    tracks.validate(parsed, data, lambda box, index: visible_frames(parsed, index))
+    parsed.patches = []
+    for index, raw in enumerate(boxes):
+        n = index + 1
+        freeze = parsed.freeze[index]
+        base_frames = freeze["frames"] if freeze is not None else played_frames(parsed, index)
+        if parsed.trim_in[index] >= base_frames:
+            raise _error(f"box {n} trim_in ({parsed.trim_in[index]}) must be less than its {base_frames} frames")
+        if parsed.trim_out[index] is not None and parsed.trim_out[index] > base_frames:
+            raise _error(f"box {n} trim_out ({parsed.trim_out[index]}) exceeds its {base_frames} frames")
+        try:
+            box_patches = patches.parse_patches(raw, rendered_frames=base_frames)
+            patches.validate_non_overlapping(box_patches)
+        except ValueError as err:
+            raise _error(f"box {n}: {err}") from None
+        parsed.patches.append(box_patches)
     layers.validate(parsed, boxes, requires)
     from . import still_scene, reference_assets
     parsed.reference_preparation = reference_assets.validate(data["reference_preparation"]) if "reference_preparation" in data else None
@@ -295,6 +333,7 @@ def parse(text):
     from . import dialogue
     parsed.dialogue = dialogue.validate(data.get("dialogue"))
     parsed.bible = data.get("bible")
+    parsed.story_data = _story_data(data.get("story"))
     parsed.story = [{"schedule": raw.get("schedule"), "source": raw.get("source"),
                      "cast": raw["cast"] if isinstance(raw.get("cast"), dict) else {}} for raw in boxes]
     for index, box in enumerate(parsed.boxes):
@@ -369,10 +408,12 @@ def parse(text):
             audio_windows.validate(clip, audio_box_spans(parsed), origin)
     parsed.reference_descriptions = data.get("reference_descriptions", {})
     if not isinstance(parsed.reference_descriptions, dict) or any(
-            not is_picture_slot(key) or not isinstance(value, dict)
+            (not is_picture_slot(key) and key not in AUDIO_SLOTS and not is_voice_slot(key)
+             and key not in VIDEO_SLOTS and key not in VIDEO_AUDIO_SLOTS)
+            or not isinstance(value, dict)
             or not isinstance(value.get("text"), str) or not isinstance(value.get("source"), str)
             for key, value in parsed.reference_descriptions.items()):
-        raise _error("reference_descriptions must map image slots to text and source")
+        raise _error("reference_descriptions must map reference slots to text and source")
     parsed.disabled_refs = data.get("disabled_refs", [])
     if not isinstance(parsed.disabled_refs, list) or any(
             not is_picture_slot(name) and name not in AUDIO_SLOTS and not is_voice_slot(name)
@@ -515,6 +556,16 @@ def picture_file(value):
     return value
 
 
+def _box_trim_in(timeline, index):
+    return timeline.trim_in[index] if index < len(timeline.trim_in) else 0
+
+
+def base_start(timeline, index):
+    """Timeline seconds where box `index`'s base take frame 0 sits (accounts for left-trim start advance in tracks mode)."""
+    start = box_start(timeline, index)
+    return start - _box_trim_in(timeline, index) / FPS if timeline.tracks is not None else start
+
+
 def box_start(timeline, index):
     if timeline.tracks is not None:
         return timeline.placements[timeline.boxes[index].id]["start"] / FPS
@@ -524,7 +575,7 @@ def box_start(timeline, index):
         total, starts = 0, []
         for i in range(len(timeline.boxes)):
             starts.append(total)
-            total += played_frames(timeline, i)
+            total += visible_frames(timeline, i)
         cache["box_starts"] = starts
     return starts[index] / FPS
 
@@ -535,14 +586,14 @@ def audio_box_spans(timeline):
     if spans is not None:
         return spans
     if timeline.tracks is not None:
-        spans = [dict(id=box.id, start=box_start(timeline, index), duration=played_frames(timeline, index) / FPS)
+        spans = [dict(id=box.id, start=base_start(timeline, index), duration=played_frames(timeline, index) / FPS)
                  for index, box in enumerate(timeline.boxes)]
     else:
         start, spans = 0, []
         for index, box in enumerate(timeline.boxes):
             duration = played_frames(timeline, index) / FPS
             spans.append(dict(id=box.id, start=start, duration=duration))
-            start += duration
+            start += visible_frames(timeline, index) / FPS
     cache["audio_box_spans"] = spans
     return spans
 
@@ -551,7 +602,7 @@ def video_window(timeline, index, context):
     """(first frame, frames) of the Timeline's time box `index` generates: it starts the frames it carries before the
     box's own start, as timed audio clips do, and covers every frame H3 generates for it."""
     frames, carried = box_length(timeline, index, context)
-    return round(box_start(timeline, index) * FPS) - carried, frames + carried + dropped_frames(timeline, index)
+    return round(base_start(timeline, index) * FPS) - carried, frames + carried + dropped_frames(timeline, index)
 
 
 def resolved_audio(timeline):
@@ -574,7 +625,7 @@ def active_audio_clips(timeline, index, context=0):
     found = cache.get(key)
     if found is not None:
         return found
-    start = box_start(timeline, index)
+    start = base_start(timeline, index)
     end = start + played_frames(timeline, index) / FPS
     replay = box_length(timeline, index, context)[1] / FPS if context else 0
     windows = resolved_audio(timeline)
@@ -602,6 +653,25 @@ def _image_slot(value, what):
     return f"image{int(match.group(1))}"
 
 
+def _story_data(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise _error("story must be a JSON object")
+    idea_images = raw.get("idea_images", [])
+    if not isinstance(idea_images, list) or any(not isinstance(item, dict) for item in idea_images):
+        raise _error("story idea_images must be a list of objects")
+    return {
+        "title": _text(raw.get("title"), "story title"),
+        "premise": _text(raw.get("premise"), "story premise"),
+        "rules": _text(raw.get("rules"), "story rules"),
+        "format": _text(raw.get("format"), "story format"),
+        "template": _text(raw.get("template"), "story template"),
+        "idea_images": deepcopy(idea_images),
+        "continuity_notes": _text(raw.get("continuity_notes"), "story continuity_notes"),
+    }
+
+
 def _box(raw, n):
     if not isinstance(raw, dict):
         raise _error(f"box {n} must be a JSON object")
@@ -617,11 +687,22 @@ def _box(raw, n):
         seed = zlib.crc32(box_id.encode("utf-8"))
     elif isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= MAX_SEED:
         raise _error(f"box {n} seed must be a whole number from 0 to {MAX_SEED}")
+    beat = _text(raw.get("beat"), f"box {n} beat")
+    ending_summary = _text(raw.get("ending_summary"), f"box {n} ending_summary")
+    story_outdated = raw.get("story_outdated", False)
+    if type(story_outdated) is not bool:
+        raise _error(f"box {n} story_outdated must be true or false")
+    prompt_origin = raw.get("prompt_origin")
+    if prompt_origin is None or prompt_origin == "":
+        prompt_origin = "ai"
+    elif prompt_origin not in ("ai", "manual"):
+        raise _error(f"box {n} prompt_origin must be 'ai' or 'manual'")
     return Box(box_id, frames, _text(raw.get("prompt"), f"box {n} prompt"), seed, bool(raw.get("cut")),
                _image_slot(raw.get("first"), f"box {n} first frame"),
                _image_slot(raw.get("last"), f"box {n} last frame"), _previews(raw.get("previews", []), n),
                _changes(raw.get("plate_changes", []), n), raw.get("memory", "off"), raw.get("memories", []),
-               bool(raw.get("new_scene")), raw.get("flf_refmods") is True)
+               bool(raw.get("new_scene")), raw.get("flf_refmods") is True,
+               beat, ending_summary, story_outdated, prompt_origin)
 
 
 def _bridges(raw, parsed):
@@ -640,10 +721,6 @@ def _bridges(raw, parsed):
         previous=previous_index(parsed,position)
         if previous is None:
             raise BridgeError(index, f"bridge {n} leads into box 1, which has no box before it")
-        if layers.stacked(parsed, position):
-            raise BridgeError(index, f"bridge {n} leads into box {position + 1}, which has several videos")
-        if layers.stacked(parsed, previous):
-            raise BridgeError(index, f"bridge {n} leads out of box {position}, which has several videos")
         if not is_fresh(parsed, position):
             raise BridgeError(index, f"bridge {n} leads into box {position + 1}, which continues box {position}: "
                                      "a bridge needs a box that starts with Cut or New scene")
@@ -652,6 +729,11 @@ def _bridges(raw, parsed):
         mode = item.get("mode", "insert")
         if mode not in ("insert", "replace"):
             raise BridgeError(index, f"bridge {n} mode must be insert or replace")
+        if mode == "replace":
+            if layers.stacked(parsed, position):
+                raise BridgeError(index, f"bridge {n} leads into box {position + 1}, which has several videos")
+            if layers.stacked(parsed, previous):
+                raise BridgeError(index, f"bridge {n} leads out of box {position}, which has several videos")
         if mode == "replace":
             if "frames" in item:
                 raise BridgeError(index, f"bridge {n} replaces footage, so it has left and right coverage, not frames")
@@ -694,6 +776,77 @@ def _exact(raw, n, box):
     if value and box.frames < 1:
         raise _error(f"box {n} plays at least 1 frame")
     return value
+
+
+def _trim_in(raw, n):
+    value = raw.get("trim_in")
+    if value is None:
+        return 0
+    if type(value) is not int or value < 0:
+        raise _error(f"box {n} trim_in must be a nonnegative whole number")
+    return value
+
+
+def _trim_out(raw, n, trim_in):
+    value = raw.get("trim_out")
+    if value is None:
+        return None
+    if type(value) is not int or value < 1:
+        raise _error(f"box {n} trim_out must be a positive whole number")
+    if value <= trim_in:
+        raise _error(f"box {n} trim_out ({value}) must be greater than trim_in ({trim_in})")
+    return value
+
+
+def _optional_nonempty_str(raw, key, n):
+    value = raw.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise _error(f"box {n} {key} must be a nonempty string")
+    return value
+
+
+def _freeze(raw, n):
+    value = raw.get("freeze")
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise _error(f"box {n} freeze must be a JSON object")
+    source_take = value.get("source_take")
+    if not isinstance(source_take, str) or not source_take.strip():
+        raise _error(f"box {n} freeze needs a nonempty source_take")
+    source_frame = value.get("source_frame")
+    if type(source_frame) is not int or source_frame < 0:
+        raise _error(f"box {n} freeze source_frame must be a nonnegative whole number")
+    frames = value.get("frames", FPS)
+    if type(frames) is not int or frames < 1:
+        raise _error(f"box {n} freeze frames must be a positive whole number")
+    return {"source_take": source_take, "source_frame": source_frame, "frames": frames}
+
+
+def _markers(raw):
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise _error("markers must be a list")
+    result, seen = [], set()
+    for index, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            raise _error(f"marker {index} must be a JSON object")
+        marker_id = item.get("id")
+        if not isinstance(marker_id, str) or not marker_id.strip():
+            raise _error(f"marker {index} needs a nonempty id")
+        if marker_id in seen:
+            raise _error(f"duplicate marker id {marker_id!r}")
+        seen.add(marker_id)
+        frame = item.get("frame")
+        if type(frame) is not int or frame < 0:
+            raise _error(f"marker {marker_id!r} frame must be a nonnegative whole number")
+        label = _text(item.get("label"), f"marker {marker_id!r} label")
+        color = _text(item.get("color"), f"marker {marker_id!r} color") or "#4EA1F3"
+        result.append({"id": marker_id, "frame": frame, "label": label, "color": color})
+    return result
 
 
 def memory_sources(timeline, index):
@@ -982,7 +1135,7 @@ def frame_movie_time(timeline, index, frame, context):
     frames, carried = box_length(timeline, index, context)
     if type(frame) is not int or not 0 <= frame < frames + int(bool(carried)):
         raise _error(f"box {index + 1} preview frame is past its end")
-    return box_start(timeline, index) + (frame - int(bool(carried))) / FPS
+    return base_start(timeline, index) + (frame - int(bool(carried))) / FPS
 
 
 def frame_text(timeline, index, frame, context):
@@ -1126,6 +1279,24 @@ def played_frames(timeline, index):
     return box.frames if is_exact(timeline, index) else snap_frames(box.frames, is_fresh(timeline, index))
 
 
+def visible_frames(timeline, index):
+    """The frames box `index` visibly plays after non-destructive trim_in/trim_out (or freeze hold)."""
+    freeze = timeline.freeze[index] if index < len(timeline.freeze) else None
+    rendered = (freeze["frames"] if isinstance(freeze, dict) and type(freeze.get("frames")) is int
+                else played_frames(timeline, index))
+    trim_in = timeline.trim_in[index] if index < len(timeline.trim_in) else 0
+    trim_out = timeline.trim_out[index] if index < len(timeline.trim_out) else None
+    end = rendered if trim_out is None else min(rendered, trim_out)
+    return max(0, end - trim_in)
+
+
+def _has_trim_out_or_patches(timeline, index):
+    has_trim_out = (index < len(timeline.trim_out) and timeline.trim_out[index] is not None
+                    and timeline.trim_out[index] < played_frames(timeline, index))
+    has_patches = index < len(timeline.patches) and bool(timeline.patches[index])
+    return has_trim_out or has_patches
+
+
 def dropped_frames(timeline, index):
     """The generated frames an exact box drops after its last played one; 0 for every other box."""
     if not is_exact(timeline, index):
@@ -1153,7 +1324,8 @@ def box_length(timeline, index, context):
         raise _error(f"box {index+1} must be adjacent to a preceding clip on its track to Continue; choose Cut or New scene")
     for source in (previous_index(timeline,index), index):
         after=following_index(timeline,source) if source is not None else None
-        if source is not None and after is not None and not is_fresh(timeline, after) and dropped_frames(timeline, source):
+        if (source is not None and after is not None and not is_fresh(timeline, after)
+                and dropped_frames(timeline, source) and not _has_trim_out_or_patches(timeline, source)):
             raise _drop_conflict(timeline, source, context)
     fresh = is_fresh(timeline, index)
     frames = played_frames(timeline, index)
@@ -1214,20 +1386,138 @@ def without_disabled_refs(text, disabled):
                        if reference_disabled(f"{match.group(1).lower()}{int(match.group(2))}", disabled) else match.group(0), text)
 
 
-def mentions(text):
+def mentions(text, *, include_chunk=False):
     """Distinct mentions in order of appearance, as (kind, slot) pairs such as ("image", "image3")."""
+    if not include_chunk:
+        found = []
+        for match in MENTION.finditer(text):
+            kind = match.group(1).lower()
+            item = (kind, f"{kind}{int(match.group(2))}")
+            if item not in found:
+                found.append(item)
+        return found
+    events = [(match.start(), match.group(1).lower(), f"{match.group(1).lower()}{int(match.group(2))}")
+              for match in MENTION.finditer(text)]
+    events.extend((match.start(), "chunk", "chunk") for match in CHUNK_MENTION.finditer(text))
+    events.sort(key=lambda entry: entry[0])
     found = []
-    for match in MENTION.finditer(text):
-        kind = match.group(1).lower()
-        item = (kind, f"{kind}{int(match.group(2))}")
+    for _, kind, slot in events:
+        item = (kind, slot)
         if item not in found:
             found.append(item)
     return found
 
 
+def _strip_chunk_mention(text):
+    stripped = CHUNK_MENTION.sub("", text)
+    lines = []
+    for line in stripped.splitlines():
+        line = re.sub(r"[ \t]{2,}", " ", line)
+        line = re.sub(r"[ \t]+([,;:.!?])", r"\1", line)
+        lines.append(line.strip(" \t"))
+    return "\n".join(lines)
+
+
+def resolve_chunk_prompt(prompt: str, external_video_slots: list[str], loosen_ref: bool = False) -> tuple[str, dict[str, str]]:
+    """Resolve `@chunk` and external `@videoN` mentions for a chunk patch prompt.
+
+    When `loosen_ref=False` (default):
+    - `@chunk` maps to `<Video 1>`, shifting external `@video1..2` to `<Video 2..3>`.
+    - Using 3 external videos alongside `@chunk` raises a clear slot-cap `ValueError`.
+    - When `external_video_slots` is empty, `@video1` silently aliases to `<Video 1>` (`@chunk`).
+
+    When `loosen_ref=True`:
+    - `@chunk` is omitted and no `<Video 1>` chunk reference is injected.
+    - External `@video1..3` remain unshifted (`<Video 1..3>`), with no silent `@video1` alias.
+    """
+    text = str(prompt or "")
+    connected = []
+    for slot in (external_video_slots or ()):
+        if not isinstance(slot, str):
+            continue
+        norm = slot.strip().lower()
+        if not norm:
+            continue
+        if not re.fullmatch(r"video[1-9]\d*", norm):
+            raise _error(f"invalid external video slot {slot!r}")
+        if norm not in connected:
+            connected.append(norm)
+    connected.sort(key=slot_number)
+
+    found = mentions(text)
+    direct_videos = sorted({name for kind, name in found if kind == "video"}, key=slot_number)
+    mentioned_video_audios = sorted([name for kind, name in found if kind == "video_audio"], key=slot_number)
+    mentioned_videos = sorted(
+        set(direct_videos + [name.replace("video_audio", "video") for name in mentioned_video_audios]),
+        key=slot_number,
+    )
+    for name in mentioned_videos:
+        if name not in VIDEO_SLOTS:
+            raise _error(f"patch uses unsupported @{name}; video and video_audio slots run from 1 to {MAX_REF_VIDEOS}")
+
+    if loosen_ref:
+        rewritten = _strip_chunk_mention(text)
+        used_external = [slot for slot in mentioned_videos if slot in connected]
+        if len(used_external) > MAX_REF_VIDEOS:
+            raise _error(
+                f"chunk patch uses {len(used_external)} external videos; H3 takes at most {MAX_REF_VIDEOS}"
+            )
+        tags = {slot: f"<Video {num}>" for num, slot in enumerate(used_external, 1)}
+        if tags:
+            rewritten = MENTION.sub(
+                lambda match: tags.get(f"{match.group(1).lower()}{int(match.group(2))}", match.group(0)),
+                rewritten,
+            )
+            rewritten = re.sub(
+                r"(?<![\w@])(video)(\d+)(?!\w)",
+                lambda match: tags.get(f"{match.group(1).lower()}{int(match.group(2))}", match.group(0)),
+                rewritten,
+                flags=re.IGNORECASE,
+            )
+        return rewritten, tags
+
+    tags = {"chunk": "<Video 1>"}
+    can_alias_video1 = (
+        not connected
+        and "video1" in direct_videos
+        and "video_audio1" not in mentioned_video_audios
+    )
+    if can_alias_video1:
+        tags["video1"] = "<Video 1>"
+        external_used = [slot for slot in mentioned_videos if slot != "video1"]
+    else:
+        external_used = list(mentioned_videos)
+
+    max_external = MAX_REF_VIDEOS - 1
+    if len(external_used) > max_external:
+        listed = ", ".join(external_used)
+        raise _error(
+            f"chunk patch injects @chunk as <Video 1>, leaving at most {max_external} external reference "
+            f"videos (H3 slot cap is {MAX_REF_VIDEOS}; got {len(external_used)}: {listed}); drop one external "
+            "video or enable Loosen / drop @chunk ref"
+        )
+
+    for offset, slot in enumerate(external_used, 2):
+        tags[slot] = f"<Video {offset}>"
+
+    rewritten = CHUNK_MENTION.sub(lambda _: tags["chunk"], text)
+    rewritten = MENTION.sub(
+        lambda match: tags.get(f"{match.group(1).lower()}{int(match.group(2))}", match.group(0)),
+        rewritten,
+    )
+    rewritten = re.sub(
+        r"(?<![\w@])(video)(\d+)(?!\w)",
+        lambda match: tags.get(f"{match.group(1).lower()}{int(match.group(2))}", match.group(0)),
+        rewritten,
+        flags=re.IGNORECASE,
+    )
+    return rewritten, tags
+
+
 def rewrite(text, tags):
     """Replaces mentions and bare names of selected references with their H3 tags."""
-    rewritten = MENTION.sub(lambda match: tags[f"{match.group(1).lower()}{int(match.group(2))}"], text)
+    rewritten = CHUNK_MENTION.sub(lambda _: tags["chunk"], text) if "chunk" in tags else text
+    rewritten = MENTION.sub(lambda match: tags[f"{match.group(1).lower()}{int(match.group(2))}"], rewritten)
     rewritten = re.sub(r"(?<![\w@])(image|audio|video_audio|video)(\d+)(?!\w)",
                        lambda match: tags.get(f"{match.group(1).lower()}{int(match.group(2))}", match.group(0)),
                        rewritten, flags=re.IGNORECASE)
@@ -1358,11 +1648,6 @@ def plan_box(timeline, index, context, carry_audio, width, height, ref_image_siz
     box = timeline.boxes[index]
     fresh = is_fresh(timeline, index)
     frames, carried = box_length(timeline, index, context)
-    source = timeline.story[index].get("source") if index < len(timeline.story) else None
-    if source and "stages" in source.get("frame", {}):
-        frame = source["frame"]
-        if (frame["frames"], frame["carried"]) != (frames + carried, carried):
-            raise _error(f"box {n}'s stage schedule has a different length or replay; rewrite it before rendering")
     text = assemble_prompt(timeline, index)
     if not text:
         raise _error(f"box {n} has no prompt")
@@ -1443,8 +1728,9 @@ def text_window(timeline, index, context):
     if cached is not None:
         return cached
     frames, carried = box_length(timeline, index, context)
+    start = base_start(timeline, index)
     if timeline.text_lanes:
-        windows = [timed_text.project(lane['attachment'], timeline.audio_clips, box_start(timeline, index), frames, carried,
+        windows = [timed_text.project(lane['attachment'], timeline.audio_clips, start, frames, carried,
                                       placements=resolved_audio(timeline)) for lane in timeline.text_lanes]
         merged = dict(windows[0], lanes=windows, cues=[], words=[], direction='\n'.join(w['direction'] for w in windows))
         for lane, window in zip(timeline.text_lanes, windows):
@@ -1452,7 +1738,7 @@ def text_window(timeline, index, context):
                 merged[key_name].extend(dict(cue, id=lane['track'] + ':' + cue['id']) for cue in window[key_name])
         cache[key] = merged
         return merged
-    result = timed_text.project(timeline.timed_text, timeline.audio_clips, box_start(timeline, index), frames, carried,
+    result = timed_text.project(timeline.timed_text, timeline.audio_clips, start, frames, carried,
                                 placements=resolved_audio(timeline))
     cache[key] = result
     return result
@@ -1489,15 +1775,12 @@ def layout_key(timeline, index, context=39):
     slots = box_slots(timeline, index, context)
     value = {"prompt": assemble_prompt(timeline, index), "frames": played_frames(timeline, index),
              "seed": box.seed, "fresh": fresh, "first": slots.first, "last": slots.last}
-    if timeline.tracks is not None:
+    if timeline.tracks is not None and not fresh:
         # Only what differs from the sequential layout joins the key, so converting a project to tracks
-        # does not make saved media read as outdated.
-        if box_start(timeline,index)!=sum(played_frames(timeline,i) for i in range(index))/FPS:
-            value["start"] = box_start(timeline,index)
-        if not fresh:
-            before=previous_index(timeline,index)
-            if before!=(index-1 if index else None):
-                value["previous"] = timeline.boxes[before].id if before is not None else None
+        # does not make saved media read as outdated (B3: raw track start is excluded unless locked cues shift).
+        before = previous_index(timeline, index)
+        if before != (index - 1 if index else None):
+            value["previous"] = timeline.boxes[before].id if before is not None else None
     if box.flf_refmods:
         value["flf_refmods"] = True
     map_digest = scene_maps.digest(timeline, index)
@@ -1516,12 +1799,13 @@ def layout_key(timeline, index, context=39):
         value["generated"] = value["frames"] + dropped
     clips = active_audio_clips(timeline, index, context)
     if clips:
+        clip_base_start = base_start(timeline, index)
         value['audio_clips'] = [{key: clip.get(key) for key in ('slot','file','start','source_start','duration')}
                                for clip in clips if 'box_windows' not in clip]
         if value['audio_clips']:
-            value['audio_box_start'] = box_start(timeline, index)
-        origin = box_start(timeline, index) - box_length(timeline,index,context)[1] / FPS
-        end = box_start(timeline,index) + played_frames(timeline,index) / FPS
+            value['audio_box_start'] = clip_base_start
+        origin = clip_base_start - box_length(timeline,index,context)[1] / FPS
+        end = clip_base_start + played_frames(timeline,index) / FPS
         value['audio_windows'] = []
         for clip in clips:
             if 'box_windows' not in clip: continue
@@ -1533,6 +1817,9 @@ def layout_key(timeline, index, context=39):
                         offset=left-origin, source_start=window['source_start']+left-window['start'], duration=right-left))
         if not value['audio_windows']: value.pop('audio_windows')
         if not value['audio_clips']: value.pop('audio_clips')
+    sliced_videos = [slot for slot in slots.video_inputs if slot in timeline.video_slices]
+    if sliced_videos:
+        value["video_slices"] = {"slots": sliced_videos, "start": round(base_start(timeline, index) * FPS)}
     from . import studio_pictures, voice_clips
     pictures = studio_pictures.used(timeline, index)
     if pictures:

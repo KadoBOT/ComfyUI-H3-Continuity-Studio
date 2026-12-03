@@ -118,5 +118,83 @@ class ProtectionSaveTest(unittest.TestCase):
         self.assertEqual([v.io_type for v in schema.outputs],['MODEL','LATENT','H3C_SEGMENT','STRING'])
         self.assertIn(cls,asyncio.run(extension.H3ContinuityExtension().get_node_list()))
 
+    def test_save_segment_notifies_after_manifest_write_on_all_four_paths(self):
+        import sys
+        import threading
+        import types
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        latent, base_seg, _ = carried()
+        video_tensor, audio_tensor = latent['samples'].tensors
+        emitted = []
+
+        def lock_is_free(lock):
+            result = {}
+
+            def probe():
+                acquired = lock.acquire(blocking=False)
+                result["free"] = acquired
+                if acquired:
+                    lock.release()
+
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(timeout=5)
+            return result.get("free", False)
+
+        class FakePromptServer:
+            class _Inst:
+                @staticmethod
+                def send_sync(event, payload, sid=None):
+                    manifest_exists = store.load_manifest(temp.name) is not None
+                    emitted.append((event, payload, sid, manifest_exists, lock_is_free(nodes.SEQUENCE_LOCK)))
+
+            instance = _Inst()
+
+        fake_server_mod = types.ModuleType("server")
+        fake_server_mod.PromptServer = FakePromptServer
+
+        def make_seg(index, timeline_record):
+            return nodes.SegmentPlan(
+                sequence=nodes.SequenceRef("seq_notify", temp.name, index, None, None, None),
+                context_frames=base_seg.context_frames,
+                carried_ticks=base_seg.carried_ticks,
+                frames=base_seg.frames,
+                latent_size=base_seg.latent_size,
+                carried_video=None,
+                carried_audio=None,
+                timeline=timeline_record,
+            )
+
+        with mock.patch.dict(sys.modules, {"server": fake_server_mod}), \
+                mock.patch('h3_continuity.timeline_api.service.authorize_sequence', return_value=None):
+            # 1. Normal segment save (execute)
+            nodes.H3C_SaveSegment.execute(make_seg(1, {"box": "b1", "seed": 1}), latent, 24, False, 16)
+            # 2. Bridge save
+            nodes.H3C_SaveSegment.save_bridge(
+                make_seg(2, {"bridge": "b2", "seed": 2, "played": 10}),
+                video_tensor, audio_tensor, base_seg.frames, 24, 16, None, None, 24000, "", [],
+            )
+            # 3. Layer save
+            nodes.H3C_SaveSegment.save_layer(
+                make_seg(1, {"box": "b1", "layer": "layer_2", "seed": 3}),
+                video_tensor, audio_tensor, base_seg.frames, 24, 16, None, None, 24000, "", [],
+            )
+            # 4. Replacement candidate save
+            nodes.H3C_SaveSegment.save_replacement(
+                make_seg(1, {"replacement": "b1", "seed": 4, "played": 8, "region": [0, 8]}),
+                video_tensor, audio_tensor, base_seg.frames, 24, 16, None, None, 24000, "", [],
+            )
+
+        self.assertEqual(len(emitted), 4)
+        for event, payload, sid, manifest_exists, seq_lock_free in emitted:
+            self.assertEqual(event, "h3c-full-video")
+            self.assertEqual(payload, {"name": "seq_notify"})
+            self.assertIsNone(sid)
+            self.assertTrue(manifest_exists)
+            self.assertTrue(seq_lock_free, "_notify must run outside SEQUENCE_LOCK")
+
+
 
 if __name__=='__main__':unittest.main()

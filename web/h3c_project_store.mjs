@@ -1,0 +1,433 @@
+// Unified Studio project persistence client for /h3c/projects/*.
+// Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
+// cross-project generation guards, and non-blocking revision mismatch checks.
+import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {canonicalJson} from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
+
+export class ProjectStoreClient {
+  constructor({
+    fetchImpl = (...args) => globalThis.fetch(...args),
+    baseUrl = '/h3c/projects',
+    debounceMs = 400,
+    onStatus = () => {},
+    clientId = null,
+  } = {}) {
+    this._fetch = fetchImpl;
+    this._baseUrl = baseUrl.replace(/\/+$/, '');
+    this._debounceMs = debounceMs;
+    this._onStatus = onStatus;
+    this.clientId = clientId || (globalThis.crypto?.randomUUID?.()
+      ?? `h3c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`);
+    this.projectId = null;
+    this.revision = null;
+    this.diskSig = null;
+    this.lastLoaded = null;
+    this._bindGen = 0;
+    this._saveGen = 0;
+    this._timer = null;
+    this._pendingPayload = null;
+    this._pendingResolvers = [];
+    this._inFlightSave = false;
+    this._queuedPayload = null;
+    this._queuedResolvers = [];
+  }
+
+  _requireProjectId(id = this.projectId) {
+    if (!id) throw new Error('ProjectStoreClient: no project_id bound.');
+    return id;
+  }
+
+  _clearTimer() {
+    if (this._timer !== null) {
+      clearTimeout(this._timer);
+      this._timer = null;
+    }
+  }
+
+  _cancelPendingSaves() {
+    this._clearTimer();
+    const pending = [...this._pendingResolvers, ...this._queuedResolvers];
+    this._pendingPayload = null;
+    this._pendingResolvers = [];
+    this._queuedPayload = null;
+    this._queuedResolvers = [];
+    for (const waiter of pending) waiter.resolve({cancelled: true});
+  }
+
+  _isCurrentBinding(pid, gen) {
+    return this.projectId === pid && this._bindGen === gen;
+  }
+
+  async _request(path, {method = 'GET', body, allowConflict = false} = {}) {
+    const init = {method, headers: {}};
+    if (body !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = stringifyJSON(body);
+    }
+    const response = await this._fetch(`${this._baseUrl}${path}`, init);
+    let data = null;
+    let rawText = '';
+    if (typeof response.text === 'function') {
+      rawText = await response.text();
+      if (rawText) {
+        try {
+          data = parseJSON(rawText);
+        } catch {
+          data = null;
+        }
+      }
+    } else if (typeof response.json === 'function') {
+      data = await response.json();
+    }
+    if (!response.ok && !(allowConflict && response.status === 409)) {
+      throw new Error(data?.error || rawText || `HTTP ${response.status}`);
+    }
+    return data;
+  }
+
+  cancelPendingSaves() {
+    this._cancelPendingSaves();
+  }
+
+  cancelPending() {
+    this._cancelPendingSaves();
+  }
+
+  bind(projectId, revision, diskSig) {
+    const nextId = projectId || null;
+    if (this.projectId !== nextId) {
+      this._bindGen += 1;
+      this._cancelPendingSaves();
+      this._inFlightSave = false;
+      this.projectId = nextId;
+      this.lastLoaded = null;
+      this.revision = typeof revision === 'number' ? revision : null;
+      this.diskSig = typeof diskSig === 'string' && diskSig ? diskSig : null;
+    } else {
+      if (revision !== undefined) {
+        this.revision = typeof revision === 'number' ? revision : null;
+      }
+      if (diskSig !== undefined) {
+        this.diskSig = typeof diskSig === 'string' && diskSig ? diskSig : null;
+      }
+    }
+    return this;
+  }
+
+  async listProjects({sequence} = {}) {
+    const seq = typeof sequence === 'string' ? sequence.trim() : '';
+    const query = seq ? `?${new URLSearchParams({sequence: seq})}` : '';
+    return this._request(query);
+  }
+
+  async findProjectBySequence(sequence) {
+    const seq = String(sequence ?? '').trim();
+    if (!seq) return null;
+    const data = await this.listProjects({sequence: seq});
+    if (typeof data?.project_id === 'string' && data.project_id.trim()) {
+      return data.project_id.trim();
+    }
+    const list = Array.isArray(data?.projects) ? data.projects : [];
+    const match = list.find((p) => p && p.trashed_at == null && String(p.sequence ?? '').trim() === seq);
+    return match?.id ? String(match.id).trim() : null;
+  }
+
+  async loadProject(id = this.projectId, {bind = true} = {}) {
+    const pid = this._requireProjectId(id);
+    const shouldBind = bind && (this.projectId === pid || this.projectId === null);
+    const gen = this._bindGen;
+    const data = await this._request(`/${encodeURIComponent(pid)}`);
+    if (data?.project && shouldBind && (this._isCurrentBinding(pid, gen) || (this.projectId === null && this._bindGen === gen))) {
+      this.projectId = pid;
+      this.revision = typeof data.project.revision === 'number' ? data.project.revision : this.revision;
+      if (typeof data.project.disk_sig === 'string' && data.project.disk_sig) {
+        this.diskSig = data.project.disk_sig;
+      }
+      this.lastLoaded = data.project;
+    }
+    return data;
+  }
+
+  async pollMeta(id = this.projectId) {
+    const pid = this._requireProjectId(id);
+    return this._request(`/${encodeURIComponent(pid)}?meta=1`);
+  }
+
+  async checkExternalUpdate(id = this.projectId) {
+    const pid = id || this.projectId;
+    if (!pid) return {changed: false, missing: true, meta: null};
+    const gen = this._bindGen;
+    const saveGen = this._saveGen;
+    const meta = await this.pollMeta(pid);
+    if (!this._isCurrentBinding(pid, gen) || this._saveGen !== saveGen || this._inFlightSave) {
+      return {changed: false, stale: true, meta};
+    }
+    const revChanged = typeof meta?.revision === 'number'
+      && (this.revision === null || meta.revision > this.revision);
+    const sameOrNewerRev = typeof meta?.revision !== 'number'
+      || this.revision === null
+      || meta.revision >= this.revision;
+    const sigChanged = Boolean(
+      sameOrNewerRev
+      && meta?.disk_sig
+      && this.diskSig !== null
+      && meta.disk_sig !== this.diskSig,
+    );
+    if (!revChanged && !sigChanged && this.diskSig === null && typeof meta?.disk_sig === 'string' && meta.disk_sig) {
+      this.diskSig = meta.disk_sig;
+    }
+    return {
+      changed: revChanged || sigChanged,
+      revChanged,
+      sigChanged,
+      meta,
+    };
+  }
+
+  scheduleSave(payload) {
+    this._requireProjectId();
+    this._pendingPayload = payload;
+    this._clearTimer();
+    this._onStatus('Saving…');
+    return new Promise((resolve, reject) => {
+      this._pendingResolvers.push({resolve, reject});
+      this._timer = setTimeout(() => {
+        const nextPayload = this._pendingPayload;
+        const waiters = this._pendingResolvers;
+        this._timer = null;
+        this._pendingPayload = null;
+        this._pendingResolvers = [];
+        this.saveNow(nextPayload).then(
+          result => waiters.forEach(w => w.resolve(result)),
+          error => waiters.forEach(w => w.reject(error)),
+        );
+      }, this._debounceMs);
+    });
+  }
+
+  saveNow(payload) {
+    const pid = this._requireProjectId();
+    const gen = this._bindGen;
+    this._clearTimer();
+    const debouncedWaiters = this._pendingResolvers;
+    this._pendingPayload = null;
+    this._pendingResolvers = [];
+
+    if (this._inFlightSave) {
+      // Coalesce overlapping edits into a single follow-up save that will run with the updated revision.
+      this._queuedPayload = payload;
+      return new Promise((resolve, reject) => {
+        this._queuedResolvers.push(...debouncedWaiters, {resolve, reject});
+      });
+    }
+
+    return this._executeSave(pid, gen, payload, debouncedWaiters);
+  }
+
+  async _executeSave(pid, gen, payload, extraWaiters = []) {
+    this._inFlightSave = true;
+    this._saveGen += 1;
+    const body = {...(payload || {})};
+    if (body.expected_revision === undefined && typeof this.revision === 'number' && !body.force) {
+      body.expected_revision = this.revision;
+    }
+    if (body.client_id === undefined) {
+      body.client_id = this.clientId;
+    }
+    delete body.force;
+
+    this._onStatus('Saving…');
+    try {
+      const result = await this._request(`/${encodeURIComponent(pid)}/save`, {
+        method: 'POST',
+        body,
+        allowConflict: true,
+      });
+      if (this._isCurrentBinding(pid, gen)) {
+        if (result?.conflict) {
+          this._onStatus('Conflict');
+          const queuedWaiters = this._queuedResolvers;
+          this._queuedPayload = null;
+          this._queuedResolvers = [];
+          this._inFlightSave = false;
+          extraWaiters.forEach(w => w.resolve(result));
+          queuedWaiters.forEach(w => w.resolve(result));
+          return result;
+        } else {
+          if (typeof result?.revision === 'number') this.revision = result.revision;
+          if (typeof result?.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
+          this.lastLoaded = {
+            ...(this.lastLoaded || {}),
+            id: pid,
+            title: body.title ?? this.lastLoaded?.title,
+            sequence: body.sequence ?? this.lastLoaded?.sequence,
+            timeline: body.timeline ?? this.lastLoaded?.timeline,
+            ...(body.story_settings !== undefined ? {story_settings: body.story_settings} : {}),
+            revision: this.revision,
+            updated: result?.updated ?? this.lastLoaded?.updated,
+            ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
+          };
+          this._onStatus('Saved');
+        }
+      }
+      extraWaiters.forEach(w => w.resolve(result));
+      this._drainQueuedSave(pid, gen);
+      return result;
+    } catch (error) {
+      if (this._isCurrentBinding(pid, gen)) {
+        this._onStatus('Save failed');
+      }
+      extraWaiters.forEach(w => w.reject(error));
+      this._drainQueuedSave(pid, gen);
+      throw error;
+    }
+  }
+
+  _drainQueuedSave(pid, gen) {
+    if (!this._isCurrentBinding(pid, gen)) {
+      return;
+    }
+    this._inFlightSave = false;
+    if (this._queuedPayload !== null) {
+      const nextPayload = this._queuedPayload;
+      const waiters = this._queuedResolvers;
+      this._queuedPayload = null;
+      this._queuedResolvers = [];
+      this._executeSave(pid, gen, nextPayload, waiters).catch(() => {});
+    }
+  }
+
+  async saveWorkflowSnapshot(workflowUi, workflowApi) {
+    const pid = this._requireProjectId();
+    return this._request(`/${encodeURIComponent(pid)}/snapshot`, {
+      method: 'POST',
+      body: {workflow_ui: workflowUi, workflow_api: workflowApi},
+    });
+  }
+
+  checkMismatch(canvasTimeline, canvasRevision, serverProject = this.lastLoaded) {
+    const serverRevision = typeof serverProject?.revision === 'number'
+      ? serverProject.revision
+      : (typeof this.revision === 'number' ? this.revision : 0);
+    const serverTimeline = serverProject?.timeline ?? null;
+
+    if (serverRevision <= 0) {
+      return {
+        mismatch: false,
+        canvasRevision: canvasRevision ?? null,
+        serverRevision,
+        actions: [],
+      };
+    }
+
+    let normalizedCanvas = canvasTimeline ?? null;
+    if (typeof normalizedCanvas === 'string') {
+      try {
+        normalizedCanvas = parseJSON(normalizedCanvas);
+      } catch {
+        // keep raw string if unparseable
+      }
+    }
+
+    const revBehind = typeof canvasRevision === 'number' && canvasRevision < serverRevision;
+    const timelineDiffers = canvasRevision == null
+      && serverTimeline != null
+      && canonicalJson(normalizedCanvas) !== canonicalJson(serverTimeline);
+
+    if (revBehind || timelineDiffers) {
+      return {
+        mismatch: true,
+        canvasRevision: canvasRevision ?? null,
+        serverRevision,
+        serverTimeline,
+        canvasTimeline,
+        actions: ['keep_saved', 'load_workflow'],
+      };
+    }
+
+    return {
+      mismatch: false,
+      canvasRevision: canvasRevision ?? null,
+      serverRevision,
+      actions: [],
+    };
+  }
+
+  async saveCheckpoint(name, payload = {}) {
+    const pid = this._requireProjectId();
+    return this._request(`/${encodeURIComponent(pid)}/checkpoints`, {
+      method: 'POST',
+      body: {...payload, name},
+    });
+  }
+
+  async restoreCheckpoint(cid) {
+    const pid = this._requireProjectId();
+    const gen = this._bindGen;
+    const result = await this._request(
+      `/${encodeURIComponent(pid)}/checkpoints/${encodeURIComponent(cid)}/restore`,
+      {method: 'POST', body: {client_id: this.clientId}},
+    );
+    if (this._isCurrentBinding(pid, gen) && result?.project) {
+      this.lastLoaded = result.project;
+      if (typeof result.project.revision === 'number') {
+        this.revision = result.project.revision;
+      }
+      if (typeof result.project.disk_sig === 'string' && result.project.disk_sig) {
+        this.diskSig = result.project.disk_sig;
+      }
+    }
+    return result;
+  }
+
+  async deleteCheckpoint(cid) {
+    const pid = this._requireProjectId();
+    return this._request(
+      `/${encodeURIComponent(pid)}/checkpoints/${encodeURIComponent(cid)}`,
+      {method: 'DELETE'},
+    );
+  }
+
+  async deleteProject(id = this.projectId) {
+    const pid = this._requireProjectId(id);
+    const gen = this._bindGen;
+    const result = await this._request(`/${encodeURIComponent(pid)}`, {method: 'DELETE'});
+    if (this._isCurrentBinding(pid, gen)) {
+      this._bindGen += 1;
+      this._cancelPendingSaves();
+      this._inFlightSave = false;
+      this.projectId = null;
+      this.revision = null;
+      this.diskSig = null;
+      this.lastLoaded = null;
+    }
+    return result;
+  }
+
+  async duplicate(title) {
+    const pid = this._requireProjectId();
+    return this._request(`/${encodeURIComponent(pid)}/duplicate`, {
+      method: 'POST',
+      body: title !== undefined ? {title} : {},
+    });
+  }
+
+  async exportJson(id = this.projectId) {
+    const pid = this._requireProjectId(id);
+    return this._request(`/${encodeURIComponent(pid)}/export`);
+  }
+
+  async importJson(data) {
+    return this._request('/import', {method: 'POST', body: data});
+  }
+
+  async migrateLegacy() {
+    return this._request('/migrate-legacy', {method: 'POST'});
+  }
+
+  dispose() {
+    this._bindGen += 1;
+    this._cancelPendingSaves();
+    this._inFlightSave = false;
+  }
+}

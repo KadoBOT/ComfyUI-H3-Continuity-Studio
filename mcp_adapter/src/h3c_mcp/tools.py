@@ -2,26 +2,29 @@
 from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
-from pydantic import BaseModel, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, StrictInt, model_validator
 
 from .transport import StudioError, encoded, parse
 
 PREFIX = '/h3c/api/v1'
+_STORY_SETTINGS_WRITE_KEYS = {'base_url', 'model', 'pictures', 'thinking', 'preferred_backend', 'settings'}
+_BIBLE_ACTIONS = {'status', 'apply', 'assign'}
 
 
 class Target(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
     kind: Literal['managed', 'native']
     id: str | None = None
-    graph: str | None = None
+    project_id: str | None = None
     timeline_node: str | None = None
-    story_node: str | None = None
 
     @model_validator(mode='after')
     def identity(self):
         if self.kind == 'managed' and not self.id:
             raise ValueError('Managed target needs its project id')
-        if self.kind == 'native' and (not self.graph or not self.timeline_node):
-            raise ValueError('Native target needs graph and timeline_node')
+        if self.kind == 'native' and (not self.project_id or not self.timeline_node):
+            raise ValueError('Native target needs project_id and timeline_node')
         return self
 
     def wire(self):
@@ -157,14 +160,14 @@ class StudioTools:
         return self.jobs
 
     def _domain(self, target, revision, arguments, execution=False):
-        reserved = {'name', 'timeline', 'settings', 'workflow', 'graph', 'story', 'client', 'timeline_node', 'prompt_id'}
+        reserved = {'name', 'timeline', 'settings', 'workflow', 'project_id', 'client', 'timeline_node', 'prompt_id'}
         if reserved & arguments.keys():
             raise StudioError('Project identity and saved context cannot be overridden.', code='invalid_arguments')
         if revision is None:
             raise StudioError('Read the current project revision first.', code='revision_conflict')
         context = self._context(target, revision, 'domain' if execution else 'saved')
         body = dict(name=context['name'], timeline=encoded(context['timeline']).decode(), settings=context['settings'],
-                    graph=target.graph, story=target.story_node, timeline_node=target.timeline_node,
+                    project_id=target.project_id, timeline_node=target.timeline_node,
                     workflow=context['workflow'])
         return context, {**body, **arguments}
 
@@ -172,28 +175,36 @@ class StudioTools:
     def _answer(data):
         return {'data_json': encoded(data).decode()}
 
-    def h3_story(self, action: Literal['write', 'rewrite', 'feedback', 'check', 'still_prompts', 'templates', 'hosts', 'bible', 'taken'],
+    def h3_story(self, action: Literal['outline', 'expand', 'ripple', 'check', 'still_prompts', 'templates', 'settings', 'bible'],
                  target: Target, arguments_json: str = '{}', expected_revision: dict[str, StrictInt] | None = None,
                  request_key: str | None = None) -> dict[str, Any]:
-        """Story proposals: write/rewrite {box?,rewrite_all?}, feedback {edit}, check {boxes?}, still_prompts {instructions?,source?};
-        execution needs revision/key. Templates/hosts read configuration; bible {action:build|link|apply|status|recompile|assign,...}
-        returns transformed data only. See h3c://docs/MCP.md for action contracts. Poll returned job; save proposals explicitly.
+        """Studio-native Story writer & continuity tools: outline {total_seconds?,context_frames?}, expand {box_id,force?},
+        ripple {from_box_id,include_protected?}, check {boxes?}, still_prompts {instructions?,source?};
+        execution needs revision/key. Templates/settings read or update configuration; bible {action:status|apply|assign,...}
+        returns transformed data only. Poll returned job; save proposals explicitly.
         """
         args = _object(arguments_json)
-        if action == 'taken':
-            handle = JobHandle.model_validate(args.get('job'))
-            if handle.target != target or handle.kind != 'story':
-                raise StudioError('Story acknowledgement must match its target receipt.', code='receipt_conflict')
-            return self._native_jobs().acknowledge_story(handle)
         if action == 'templates':
             return self._answer(self.client.json('/h3c/story/templates'))
-        if action == 'hosts':
-            return self._answer(self.client.json('/h3c/story/keys'))
+        if action == 'settings':
+            if _STORY_SETTINGS_WRITE_KEYS & args.keys():
+                payload = dict(args)
+                if target.kind == 'native':
+                    payload.setdefault('project_id', target.project_id)
+                    payload.setdefault('timeline_id', target.timeline_node)
+                return self._answer(self._post('/h3c/story/settings', payload))
+            params = {}
+            if target.kind == 'native':
+                params = {'project_id': target.project_id, 'timeline_id': target.timeline_node}
+            suffix = ('?' + urlencode(params)) if params else ''
+            return self._answer(self.client.json('/h3c/story/settings' + suffix))
         if action == 'bible':
+            if args.get('action') not in _BIBLE_ACTIONS:
+                raise StudioError("Unsupported bible action; use 'status', 'apply', or 'assign'.", code='unsupported_action')
             _, body = self._domain(target, expected_revision, args)
             body['timeline'] = parse(body['timeline'])
             return self._answer(self._post('/h3c/timeline/bible', body))
-        if action not in ('write', 'rewrite', 'feedback', 'check', 'still_prompts') or args.get('check_only') or 'writing_mode' in args:
+        if action not in ('outline', 'expand', 'ripple', 'check', 'still_prompts'):
             raise StudioError('Unsupported or retired Story action.', code='unsupported_action')
         return self._native_jobs().start_story(target, expected_revision, action, args, request_key)
 
@@ -246,44 +257,62 @@ class StudioTools:
             body['apply'] = action == 'delete_apply'
         return self._answer(self._post('/h3c/timeline/takes' + routes[action], body))
 
-    def h3_library(self, action: Literal['list', 'load', 'rename', 'delete', 'checkpoint', 'restore', 'duplicate', 'generation_start', 'generation_history', 'generation_export', 'generation_preflight', 'generation_import'],
+    def h3_library(self, action: Literal['list', 'load', 'delete', 'checkpoint', 'restore', 'duplicate', 'export_json', 'import_json'],
                    target: Target, arguments_json: str = '{}', expected_revision: dict[str, StrictInt] | None = None) -> dict[str, Any]:
-        """Native library: list; load/delete/restore {id}; rename {key,name}; checkpoint {name} uses saved UI.
-        Duplicate {title?,timeline_json?} copies the saved story and its renders into an editable story, optionally from a
-        corrected Timeline (e.g. dropping requires this host cannot read), and returns the copy's target; the source is unchanged.
-        Generation start/history/export use saved context; export {references?}; preflight/import {archive,request_id?}.
-        Start/import/restore return a new identity; explicitly register/save it before editing. Archives verify host-local media.
+        """Unified Studio project library (/h3c/projects/*): list; load {id?}; delete {id}; checkpoint {name};
+        restore {checkpoint_id,project_id?}; duplicate {title?} copies into an independent project and returns its target;
+        export_json {id?} returns a lightweight JSON archive (zero media); import_json {archive} imports into a new project.
         """
         if target.kind != 'native':
             raise StudioError('Library actions require a deliberate native workflow export/fork.', code='unsupported_target_operation')
         args = _object(arguments_json)
-        if action in ('list', 'load'):
-            return self._answer(self.client.json('/h3c/stories' + ('?' + urlencode({'id': args['id']}) if action == 'load' else '')))
-        if action == 'duplicate':
-            if not set(args) <= {'title', 'timeline_json'} or not target.story_node:
-                raise StudioError('Duplicate a target with its story_node, using only title and timeline_json arguments.', code='invalid_arguments')
-            if isinstance(args.get('timeline_json'), dict):
-                args['timeline_json'] = encoded(args['timeline_json']).decode()
+        if action == 'list':
+            return self._answer(self.client.json('/h3c/projects'))
+        if action == 'load':
+            pid = str(args.get('id') or args.get('project_id') or target.project_id)
+            return self._answer(self.client.json('/h3c/projects/' + quote(pid, safe='')))
+        if action == 'delete':
+            pid = args.get('id') or args.get('project_id')
+            if not isinstance(pid, str) or not pid.strip():
+                raise StudioError('Delete requires an explicit project id.', code='invalid_arguments')
+            return self._answer(self.client.json('/h3c/projects/' + quote(pid, safe=''), method='DELETE'))
+        if action == 'checkpoint':
+            name = args.get('name')
+            if not isinstance(name, str) or not name.strip():
+                raise StudioError('Checkpoint requires a non-empty name.', code='invalid_arguments')
             context, _ = self._domain(target, expected_revision, {})
-            data = self._post('/h3c/stories/duplicate', dict(graph=target.graph, story=target.story_node,
-                              workflow=context['workflow']['ui'], sequence=context['name'], **args))
-            copy = Target(kind='native', graph=data['graph'], timeline_node=data['timeline_node'], story_node=data['story'])
-            return {'target': copy.wire(), **self._answer(data)}
-        routes = {'rename': '/h3c/stories/rename', 'delete': '/h3c/stories/delete', 'checkpoint': '/h3c/stories/checkpoint',
-                  'restore': '/h3c/stories/restore', **{f'generation_{a}': f'/h3c/generations/{a}' for a in ('start', 'history', 'export', 'preflight', 'import')}}
-        if action not in routes:
-            raise StudioError('Unsupported library action.', code='unsupported_action')
-        if action in ('rename', 'delete', 'restore', 'generation_preflight', 'generation_import'):
-            body = args
-        else:
-            # Display naming is independent of the saved render identity.
-            display_name = args.pop('name', None) if action == 'checkpoint' else None
-            context, body = self._domain(target, expected_revision, args)
-            if action == 'checkpoint':
-                body.update(workflow=context['workflow']['ui'], sequence=context['name'], name=display_name)
-            elif action == 'generation_export':
-                body['story'] = {key.removeprefix(str(target.story_node) + '/'): value for key, value in context['fields'].items() if key.startswith(str(target.story_node) + '/')}
-        return self._answer(self._post(routes[action], body))
+            path = '/h3c/projects/' + quote(target.project_id, safe='') + '/checkpoints'
+            return self._answer(self._post(path, dict(name=name, timeline=context['timeline'], sequence=context['name'])))
+        if action == 'restore':
+            cid = args.get('checkpoint_id') or args.get('id')
+            if not isinstance(cid, str) or not cid.strip():
+                raise StudioError('Restore requires a checkpoint_id.', code='invalid_arguments')
+            pid = str(args.get('project_id') or target.project_id)
+            path = '/h3c/projects/' + quote(pid, safe='') + '/checkpoints/' + quote(cid, safe='') + '/restore'
+            return self._answer(self._post(path, {}))
+        if action == 'duplicate':
+            if not set(args) <= {'title'}:
+                raise StudioError('Duplicate accepts only an optional title argument.', code='invalid_arguments')
+            self._domain(target, expected_revision, {})
+            path = '/h3c/projects/' + quote(target.project_id, safe='') + '/duplicate'
+            data = self._post(path, args)
+            new_id = (data.get('project') or {}).get('id')
+            if not isinstance(new_id, str) or not new_id:
+                return self._answer(data)
+            copy_target = Target(kind='native', project_id=new_id, timeline_node=target.timeline_node)
+            return {'target': copy_target.wire(), **self._answer(data)}
+        if action == 'export_json':
+            pid = str(args.get('id') or args.get('project_id') or target.project_id)
+            return self._answer(self.client.json('/h3c/projects/' + quote(pid, safe='') + '/export'))
+        if action == 'import_json':
+            payload = args['archive'] if isinstance(args.get('archive'), dict) else args
+            data = self._post('/h3c/projects/import', payload)
+            new_id = (data.get('project') or {}).get('id')
+            if isinstance(new_id, str) and new_id:
+                new_target = Target(kind='native', project_id=new_id, timeline_node=target.timeline_node)
+                return {'target': new_target.wire(), **self._answer(data)}
+            return self._answer(data)
+        raise StudioError('Unsupported or retired library action.', code='unsupported_action')
 
     def h3_inspect(self, action: Literal['status', 'regeneration', 'audio', 'image_description', 'refmods', 'nodes', 'prompt_fields'], target: Target,
                    arguments_json: str = '{}', expected_revision: dict[str, StrictInt] | None = None) -> dict[str, Any]:

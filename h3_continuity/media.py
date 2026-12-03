@@ -3,6 +3,8 @@
 import datetime
 import math
 import os
+import tempfile
+import time
 from fractions import Fraction
 
 import av
@@ -15,6 +17,9 @@ from .timing import AUDIO_TICKS_PER_SECOND, audio_tail_start, sample_at_frame, t
 
 AUDIO_BIT_RATE = 192000
 CROSSFADE_SECONDS = 0.1
+AUDIO_ENVELOPE_RAMP_SECONDS = 0.020
+AUDIO_SPLICE_CROSSFADE_MIN_SECONDS = 0.015
+AUDIO_SPLICE_CROSSFADE_MAX_SECONDS = 0.025
 EXIT_MOTION_THRESHOLD = 3.5
 OVERLAP_EXPOSURE_GAIN_MIN = 0.88
 OVERLAP_EXPOSURE_GAIN_MAX = 1.12
@@ -368,12 +373,205 @@ def assemble_audio(parts, crossfade_seconds=CROSSFADE_SECONDS):
     return out, sample_rate
 
 
+def apply_gain_envelope(
+    waveform: torch.Tensor,
+    sample_rate: int,
+    start_sample: int,
+    end_sample: int,
+    gain: float,
+    ramp_seconds: float = AUDIO_ENVELOPE_RAMP_SECONDS,
+) -> torch.Tensor:
+    """Apply a raised-cosine gain envelope over `[start_sample, end_sample)` leaving outside samples bit-identical.
+
+    Clamps ramp width `r` to `(s1 - s0) // 2` so spans shorter than `2 * ramp_seconds` never bleed outside `[s0, s1)`.
+    """
+    out = waveform.float().cpu().clone()
+    total = out.shape[-1]
+    s0 = max(0, min(total, int(start_sample)))
+    s1 = max(s0, min(total, int(end_sample)))
+    if s1 <= s0:
+        return out
+    g = float(gain)
+    r = (
+        min(max(0, round(float(ramp_seconds) * int(sample_rate))), max(0, (s1 - s0) // 2))
+        if ramp_seconds > 0 and sample_rate > 0
+        else 0
+    )
+    r_in = r if s0 > 0 else 0
+    r_out = r if s1 < total else 0
+    if r_in > 0:
+        t = (torch.arange(r_in, dtype=torch.float32) + 0.5) / r_in
+        fall = g + (1.0 - g) * 0.5 * (1.0 + torch.cos(math.pi * t))
+        out[..., s0:s0 + r_in] = out[..., s0:s0 + r_in] * fall
+    if s1 - r_out > s0 + r_in:
+        if g == 0.0:
+            out[..., s0 + r_in:s1 - r_out].zero_()
+        else:
+            out[..., s0 + r_in:s1 - r_out] = out[..., s0 + r_in:s1 - r_out] * g
+    if r_out > 0:
+        t = (torch.arange(r_out, dtype=torch.float32) + 0.5) / r_out
+        rise = g + (1.0 - g) * 0.5 * (1.0 - torch.cos(math.pi * t))
+        out[..., s1 - r_out:s1] = out[..., s1 - r_out:s1] * rise
+    return out
+
+
+def splice_audio_range(
+    base_waveform: torch.Tensor,
+    patch_waveform: torch.Tensor,
+    sample_rate: int,
+    start_sample: int,
+    end_sample: int,
+    crossfade_seconds: float = AUDIO_ENVELOPE_RAMP_SECONDS,
+    *,
+    patch_sample_rate: int | None = None,
+) -> torch.Tensor:
+    """Splice `patch_waveform` into `base_waveform` over `[start_sample, end_sample)` with raised-cosine crossfades.
+
+    Clamps positive `crossfade_seconds` to `[0.015, 0.025]`, resamples `patch_waveform` via `comfy.audio.resample`
+    when `patch_sample_rate` differs from `sample_rate`, matches channel count and length to `base_waveform`, and
+    crossfades strictly inside `[s0, s1)` so samples `< s0` and `>= s1` remain bit-identical to `base_waveform`.
+    """
+    out = base_waveform.float().cpu().clone()
+    squeeze = out.ndim == 1
+    if squeeze:
+        out = out.unsqueeze(0)
+    channels, total = out.shape[0], out.shape[1]
+    s0 = max(0, min(total, int(start_sample)))
+    s1 = max(s0, min(total, int(end_sample)))
+    if s1 <= s0:
+        return out[0] if squeeze else out
+
+    patch = patch_waveform.float().cpu()
+    if patch.ndim == 1:
+        patch = patch.unsqueeze(0)
+    if (
+        patch_sample_rate is not None
+        and patch.shape[0] > 0
+        and patch.shape[1] > 0
+        and int(patch_sample_rate) > 0
+        and int(sample_rate) > 0
+        and int(patch_sample_rate) != int(sample_rate)
+    ):
+        import comfy.audio
+        patch = comfy.audio.resample(patch, int(patch_sample_rate), int(sample_rate))
+    if patch.shape[0] == 0:
+        patch = torch.zeros((channels, patch.shape[1]), dtype=torch.float32)
+    elif patch.shape[0] > channels:
+        patch = patch[:channels]
+    elif patch.shape[0] < channels:
+        patch = patch.repeat(math.ceil(channels / patch.shape[0]), 1)[:channels]
+    if patch.shape[1] < total:
+        patch = torch.nn.functional.pad(patch, (0, total - patch.shape[1]))
+    elif patch.shape[1] > total:
+        patch = patch[:, :total]
+
+    span_len = s1 - s0
+    if crossfade_seconds > 0 and sample_rate > 0:
+        cf = max(AUDIO_SPLICE_CROSSFADE_MIN_SECONDS, min(AUDIO_SPLICE_CROSSFADE_MAX_SECONDS, float(crossfade_seconds)))
+        xf = min(round(cf * int(sample_rate)), max(0, span_len // 2))
+    else:
+        xf = 0
+    entry_xf = xf if (s0 > 0 and xf > 0) else 0
+    exit_xf = xf if (s1 < total and xf > 0) else 0
+
+    piece = patch[:, s0:s1]
+    if entry_xf > 0:
+        t = (torch.arange(entry_xf, dtype=torch.float32) + 0.5) / entry_xf
+        w_in = 0.5 * (1.0 - torch.cos(math.pi * t))
+        out[:, s0:s0 + entry_xf] = out[:, s0:s0 + entry_xf] * (1.0 - w_in) + piece[:, :entry_xf] * w_in
+    mid_start = entry_xf
+    mid_end = span_len - exit_xf
+    if mid_end > mid_start:
+        out[:, s0 + mid_start:s0 + mid_end] = piece[:, mid_start:mid_end]
+    if exit_xf > 0:
+        t = (torch.arange(exit_xf, dtype=torch.float32) + 0.5) / exit_xf
+        w_out = 0.5 * (1.0 + torch.cos(math.pi * t))
+        out[:, s1 - exit_xf:s1] = out[:, s1 - exit_xf:s1] * (1.0 - w_out) + piece[:, span_len - exit_xf:] * w_out
+    return out[0] if squeeze else out
+
+
+def stream_copy_video_with_audio(
+    source_video_path: str,
+    output_path: str,
+    audio: tuple[torch.Tensor, int] | None = None,
+    *,
+    max_frames: int | None = None,
+) -> dict:
+    """Zero-reencode PyAV video packet copy from `source_video_path` to `output_path` with optional muxed `audio`.
+
+    Preserves HEVC (`hvc1`), 10-bit HDR (`yuv420p10le`, BT.2020/HLG/PQ), and exact packet PTS/DTS/duration/time_base
+    (rebasing by `-origin` only when the first packet's PTS is non-zero). Writes atomically via `.tmp.mp4`.
+    """
+    codec, _, width, height, rate, space = _signature(source_video_path)
+    parent = os.path.dirname(output_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(
+        dir=parent or ".",
+        prefix=f".{os.path.basename(output_path)}.",
+        suffix=".tmp.mp4",
+    )
+    os.close(fd)
+    frames = 0
+    has_audio = audio is not None and audio[0] is not None and audio[0].shape[-1] > 0 and bool(audio[1])
+    try:
+        with av.open(source_video_path) as src_container, av.open(temporary, mode="w") as dst_container:
+            src_stream = src_container.streams.video[0]
+            dst_stream = dst_container.add_stream_from_template(src_stream, opaque=True)
+            if src_stream.codec_context.name == "hevc":
+                dst_stream.codec_tag = "hvc1"  # the mp4 muxer would otherwise write hev1, which Apple refuses
+            audio_stream = _add_audio_stream(dst_container, *audio) if has_audio else None
+            origin = None
+            for packet in src_container.demux(src_stream):
+                if packet.pts is None or packet.size == 0:
+                    continue
+                if max_frames is not None and frames >= max_frames:
+                    break
+                if origin is None:
+                    origin = packet.pts
+                if origin != 0:
+                    packet.pts -= origin
+                    if packet.dts is not None:
+                        packet.dts -= origin
+                packet.stream = dst_stream
+                dst_container.mux(packet)
+                frames += 1
+            if audio_stream is not None:
+                _mux_audio(dst_container, audio_stream, *audio)
+        _replace_with_retry(temporary, output_path)
+        temporary = None
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.remove(temporary)
+    fps_val = float(rate) if rate is not None else 24.0
+    return {
+        "file": os.path.basename(output_path),
+        "codec": CODEC_OF_STREAM.get(codec, "H.264"),
+        "width": width,
+        "height": height,
+        "fps": fps_val if abs(fps_val - round(fps_val)) > 1e-3 else int(round(fps_val)),
+        "frames": frames,
+        "color_space": space,
+    }
+
+
 def _signature(path):
     with av.open(path) as container:
         stream = container.streams.video[0]
         context = stream.codec_context
         return (context.name, bytes(context.extradata or b""), context.width, context.height, stream.average_rate,
                 video_stream_color_space(stream) or "sRGB")
+
+
+def _replace_with_retry(src, dst, attempts=5, delay=0.02):
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= attempts:
+                raise
+            time.sleep(delay * (attempt + 1))
 
 
 def _replace(temporary, path):
@@ -559,7 +757,16 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     copy = formats_match and not has_seams
     k_mult = _fps_multiplier(float(rate))
     decay_len = max(1, round(OVERLAP_EXPOSURE_DECAY_SECONDS * float(rate)))
-    temporary = temporary or path + ".tmp.mp4"
+    if temporary is None:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(
+            dir=parent or ".",
+            prefix=f".{os.path.basename(path)}.",
+            suffix=".tmp.mp4",
+        )
+        os.close(fd)
     converted = set()
     blended_seams = 0
     try:
@@ -668,11 +875,11 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                 container.mux(video_stream.encode(None))
             if audio_stream is not None:
                 _mux_audio(container, audio_stream, *audio)
-    except BaseException:
-        if os.path.exists(temporary):
+        written, note = _replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary and os.path.exists(temporary):
             os.remove(temporary)
-        raise
-    written, note = _replace(temporary, path)
     if isinstance(report, dict):
         report["copy"] = bool(copy)
         report["blended_seams"] = int(blended_seams)

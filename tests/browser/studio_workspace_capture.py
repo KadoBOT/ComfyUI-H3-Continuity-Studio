@@ -37,6 +37,8 @@ with sync_playwright() as p:
         if path == '/view':
             movie = 'mp4' in request.request.url
             target = ROOT / ('tests/fixtures/video_layers/02a.mp4' if movie else '.tmp/studio-fixture-preview.png')
+            if not target.is_file():
+                return request.abort()
             data=target.read_bytes()
             byte_range=request.request.headers.get('range','') if movie else ''
             match=re.match(r'bytes=(\d+)-(\d*)',byte_range)

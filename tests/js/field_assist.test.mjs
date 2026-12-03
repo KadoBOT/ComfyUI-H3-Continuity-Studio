@@ -1,0 +1,851 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {installDom,findAll,buttonNamed} from '../web/fake_dom.mjs';
+import * as model from '../../web/h3c_timeline_model.mjs';
+import {TimelineEditor} from '../../web/h3c_timeline_editor.mjs';
+import {EditHistory} from '../../web/h3c_history.mjs';
+import {PromptFormPanel} from '../../web/h3c_prompt_form.mjs';
+import {SHOT_FIELDS} from '../../web/h3c_prompt_fields.mjs';
+
+installDom();
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return {promise, resolve, reject};
+}
+
+function keyEvent(node, key) {
+  node.dispatchEvent({type: 'keydown', key, bubbles: true, preventDefault() {}, stopPropagation() {}});
+}
+
+function makeHarness({
+  prompt = '',
+  sharedPrompt = '',
+  boxes = null,
+  bible = null,
+  hasTextAi = true,
+  aiSettingsChecked = true,
+  readOnly = [],
+  dialogue = 'manual',
+  assistImpl = null,
+} = {}) {
+  let textAi = hasTextAi;
+  let checked = aiSettingsChecked;
+  let currentReadOnly = readOnly;
+  let refreshCalls = 0;
+  let flushCalls = 0;
+  let undoSteps = 0;
+  const applyCalls = [];
+  const assistCalls = [];
+  const rawBoxes = boxes ?? [{id: 'a', frames: 192, exact: true, seed: 1, prompt, dialogue}];
+  const state = model.parseState(JSON.stringify({
+    prompt: sharedPrompt,
+    boxes: rawBoxes,
+    ...(bible ? {bible} : {}),
+  }));
+  // Preserve test-supplied dialogue/cast/schedule cleanly if parseState normalized them.
+  rawBoxes.forEach((raw, i) => {
+    if (raw.dialogue !== undefined) state.boxes[i].dialogue = raw.dialogue;
+    if (raw.cast !== undefined) state.boxes[i].cast = structuredClone(raw.cast);
+    if (raw.schedule !== undefined) state.boxes[i].schedule = structuredClone(raw.schedule);
+  });
+  if (bible) state.bible = structuredClone(bible);
+
+  const host = {
+    context: () => 39,
+    hasTextAi: () => textAi,
+    aiSettingsChecked: () => checked,
+    refreshTextAiStatus: () => {
+      refreshCalls += 1;
+      checked = true;
+      return Promise.resolve(textAi);
+    },
+    undoStep: () => { undoSteps += 1; },
+    assistPromptField: (payload, opts = {}) => {
+      assistCalls.push({payload: structuredClone(payload), signal: opts.signal});
+      if (assistImpl) return assistImpl(payload, opts);
+      return Promise.resolve({ok: true, text: 'Warm golden-hour rim light', backend: 'http'});
+    },
+  };
+
+  const editor = Object.assign(Object.create(TimelineEditor.prototype), {
+    state,
+    selected: 0,
+    picked: null,
+    host,
+    video() { return this.state.boxes[this.selected]; },
+    box() { return this.state.boxes[this.selected]; },
+    pickedLayer: () => null,
+    referenceOptions: () => [],
+    connectedSets: () => ({images: new Set(), audios: new Set(), videos: new Set(), video_audios: new Set()}),
+    frameImages: {destroy() {}},
+    replacements: {destroy() {}},
+    sectionMarks: [],
+    promptMarks: {destroy() {}},
+    sharedMarks: {destroy() {}},
+    card: {hide() {}},
+    cast: {destroy() {}},
+    flushTyping() { flushCalls += 1; },
+  });
+  Object.defineProperty(editor, 'readOnly', {get: () => currentReadOnly, configurable: true});
+
+  const history = new EditHistory({timeline: structuredClone(editor.state), settings: {}});
+  const record = () => history.record({timeline: structuredClone(editor.state), settings: {}}, 'Prompt');
+  editor.typed = record;
+  editor.commit = record;
+  const origApply = TimelineEditor.prototype.applyPrompt;
+  editor.applyPrompt = function (source, next, opts = {}) {
+    applyCalls.push({source, next, structural: Boolean(opts.structural)});
+    return origApply.call(this, source, next, opts);
+  };
+
+  const panel = new PromptFormPanel(editor);
+  editor.promptForm = panel;
+  panel.render();
+
+  return {
+    panel,
+    editor,
+    host,
+    history,
+    assistCalls,
+    applyCalls,
+    refreshCalls: () => refreshCalls,
+    flushCalls: () => flushCalls,
+    undoSteps: () => undoSteps,
+    setTextAi: (val) => { textAi = Boolean(val); panel.render(); },
+    setReadOnly: (val) => { currentReadOnly = val; panel.render(); },
+    openTab: (name) => findAll(panel.root, (n) => n.getAttribute?.('role') === 'tab' && n.textContent === name)[0].click(),
+    advancedSwitch: () => findAll(panel.root, (n) => n.getAttribute?.('role') === 'switch' && /^Advanced/.test(n.textContent))[0],
+    field: (label) => findAll(panel.root, (n) => n.getAttribute?.('aria-label') === label)[0],
+    trigger: (label) => findAll(panel.root, (n) => n.tagName === 'BUTTON' && n.classList.contains('h3fa-trigger')
+      && (n.getAttribute('aria-label') === `Generate ${label} with AI` || n.getAttribute('aria-label') === `Enhance ${label} with AI`))[0],
+    allTriggers: () => findAll(panel.root, (n) => n.tagName === 'BUTTON' && n.classList.contains('h3fa-trigger')),
+    region: () => findAll(panel.root, (n) => n.getAttribute?.('role') === 'region' && n.classList.contains('h3fa-bar'))[0],
+  };
+}
+
+test('AI readiness, readOnly, dialogue mode, and excluded control eligibility', () => {
+  const prompt = 'subject_definitions:\n<Subject 1> is Mara.\n\nsummary:\nA quiet pause.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Coat.\n\nintegrated_multimodal_description:\n[Shot 1] A room.\nDialogue: <Subject 1> (S1) says: <d>[English] Hello.</d>\n[Shot 2] At 00:02.000, the camera cuts to a doorway.';
+  const h = makeHarness({prompt, hasTextAi: false, aiSettingsChecked: false, dialogue: 'recording'});
+  assert.equal(h.panel.assist.constructor.name, 'FieldAssistController');
+  assert.equal(h.refreshCalls(), 1, 'lazy refreshTextAiStatus fires once when unchecked');
+  assert.equal(h.allTriggers().length, 0, 'hidden when hasTextAi() is false');
+
+  h.setTextAi(true);
+  assert.equal(h.refreshCalls(), 1, 'refreshTextAiStatus is not spammed on re-render');
+  h.openTab('Shots');
+  assert.ok(h.trigger('Shot 1 description'));
+  assert.ok(h.trigger('Shot 2 description'));
+  // Excluded controls never get triggers
+  assert.equal(h.trigger('Shot 2 start (seconds)'), undefined);
+  assert.equal(h.trigger('Shot 2 change'), undefined);
+  assert.equal(h.trigger('Shot 1 add detail'), undefined);
+  // Dialogue triggers hidden while dialogue !== 'manual'
+  assert.equal(h.trigger('Shot 1 dialogue 1 words'), undefined);
+  assert.equal(h.trigger('Shot 1 dialogue 1 delivery'), undefined);
+
+  // Switch to manual dialogue -> dialogue_words & dialogue_delivery appear, structural dialogue controls excluded
+  h.editor.video().dialogue = 'manual';
+  h.panel.render();
+  assert.ok(h.trigger('Shot 1 dialogue 1 words'));
+  assert.ok(h.trigger('Shot 1 dialogue 1 delivery'));
+  assert.equal(h.trigger('Shot 1 dialogue 1 speaker IDs'), undefined);
+  assert.equal(h.trigger('Shot 1 dialogue 1 speaker'), undefined);
+  assert.equal(h.trigger('Shot 1 dialogue 1 language'), undefined);
+
+  // Excluded controls on Summary & Retention tabs
+  h.openTab('Summary');
+  assert.ok(h.trigger('Summary'));
+  assert.equal(h.trigger('Task types'), undefined);
+  assert.equal(h.trigger('Custom task types'), undefined);
+
+  h.openTab('Reference retention');
+  assert.ok(h.trigger('Retention details'));
+  assert.equal(h.trigger('Reference'), undefined);
+  assert.equal(h.trigger('Appears in shots'), undefined);
+  assert.equal(h.trigger('Reference role or scope'), undefined);
+  assert.equal(h.trigger('Relationship'), undefined);
+
+  // Read-only hides all triggers
+  h.setReadOnly(['lock']);
+  assert.equal(h.allTriggers().length, 0);
+});
+
+test('dynamic wand vs sparkles icon swaps live on input without full re-render', () => {
+  const prompt = 'integrated_multimodal_description:\n[Shot 1] A quiet hall.';
+  const h = makeHarness({prompt});
+
+  // Narrative field (index != null) edits in place without calling panel.render()
+  const input = h.field('Shot 1 description');
+  const btn = h.trigger('Shot 1 description');
+  assert.ok(input && btn);
+  assert.equal(btn.getAttribute('aria-label'), 'Enhance Shot 1 description with AI');
+  const sparklesPath = findAll(btn, (n) => n.tagName === 'PATH')[0].getAttribute('d');
+
+  // Clearing to whitespace swaps to wand in place without replacing DOM nodes
+  input.value = '   ';
+  input.fire('input');
+  assert.equal(h.field('Shot 1 description'), input, 'input node is preserved');
+  assert.equal(h.trigger('Shot 1 description'), btn, 'trigger button node is preserved');
+  assert.equal(btn.getAttribute('aria-label'), 'Generate Shot 1 description with AI');
+  const wandPath = findAll(btn, (n) => n.tagName === 'PATH')[0].getAttribute('d');
+  assert.notEqual(wandPath, sparklesPath, 'icon swaps from sparkles to wand');
+
+  // Typing text back swaps to sparkles in place without replacing DOM nodes
+  input.value = 'Rain taps the frosted glass.';
+  input.fire('input');
+  assert.equal(h.field('Shot 1 description'), input, 'input node stays preserved');
+  assert.equal(h.trigger('Shot 1 description'), btn, 'trigger button node stays preserved');
+  assert.equal(btn.getAttribute('aria-label'), 'Enhance Shot 1 description with AI');
+  assert.equal(findAll(btn, (n) => n.tagName === 'PATH')[0].getAttribute('d'), sparklesPath);
+
+  // Typing while compose is open keeps compose CTA & placeholder synced and snapshots at submit
+  input.value = '';
+  input.fire('input');
+  btn.click();
+  assert.ok(buttonNamed(h.region(), 'Generate'));
+  input.value = 'A dim stone hallway.';
+  input.fire('input');
+  assert.ok(buttonNamed(h.region(), 'Enhance'));
+  buttonNamed(h.region(), 'Enhance').click();
+  assert.equal(h.assistCalls.at(-1).payload.mode, 'enhance');
+  assert.equal(h.assistCalls.at(-1).payload.current_value, 'A dim stone hallway.');
+});
+
+test('full inline bar state machine: compose -> running -> preview -> Refine -> Try again -> Cancel -> Error -> Discard/Esc', async () => {
+  let nextReply = deferred();
+  const prompt = 'integrated_multimodal_description:\n[Shot 1] Mara pauses by the window.\n[Shot 2] At 00:02.000, the camera cuts to a hallway.';
+  const bible = {
+    entities: [
+      {
+        id: 'e1',
+        kind: 'character',
+        name: 'Mara',
+        description: 'Woman in olive jacket.',
+        looks: [{from: 'a', description: 'Rain-soaked olive jacket.'}],
+      },
+      {
+        id: 'e2',
+        kind: 'place',
+        name: 'Hallway',
+        description: 'Dim narrow corridor.',
+        looks: [],
+      },
+    ],
+  };
+  const boxes = [{
+    id: 'a',
+    frames: 120,
+    exact: true,
+    seed: 1,
+    prompt,
+    dialogue: 'manual',
+    cast: {'<Subject 1>': 'e1'},
+    schedule: {entities: ['e1'], place: 'e2'},
+  }];
+  const h = makeHarness({
+    boxes,
+    bible,
+    sharedPrompt: '35mm naturalistic drama',
+    assistImpl: () => nextReply.promise,
+  });
+  h.advancedSwitch().click();
+  h.openTab('Lighting');
+
+  const btn = h.trigger('Shot 1 Lighting');
+  assert.equal(btn.getAttribute('aria-expanded'), 'false');
+
+  // Click icon -> compose
+  btn.click();
+  assert.equal(btn.getAttribute('aria-expanded'), 'true');
+  let region = h.region();
+  assert.ok(region);
+  assert.equal(region.getAttribute('aria-label'), 'AI assist for Shot 1 Lighting');
+
+  // Clicking same icon in compose toggles back to idle
+  btn.click();
+  assert.equal(h.region(), undefined);
+  assert.equal(btn.getAttribute('aria-expanded'), 'false');
+
+  // Reopen compose -> Esc closes to idle
+  btn.click();
+  region = h.region();
+  const steerInput = findAll(region, (n) => n.tagName === 'INPUT')[0];
+  keyEvent(steerInput, 'Escape');
+  assert.equal(h.region(), undefined);
+
+  // Reopen compose -> type feedback -> Enter submits -> running
+  btn.click();
+  region = h.region();
+  const fbInput = findAll(region, (n) => n.tagName === 'INPUT')[0];
+  fbInput.value = 'sunset rim light';
+  fbInput.fire('input');
+  keyEvent(fbInput, 'Enter');
+
+  assert.equal(h.assistCalls.length, 1);
+  const call1 = h.assistCalls[0];
+  assert.equal(call1.payload.field_key, 'lighting');
+  assert.equal(call1.payload.mode, 'generate');
+  assert.equal(call1.payload.current_value, '');
+  assert.equal(call1.payload.feedback, 'sunset rim light');
+  assert.equal(call1.payload.attempt, 0);
+  assert.equal(call1.payload.shot_number, 1);
+  assert.equal(call1.payload.context.shared_prompt, '35mm naturalistic drama');
+  assert.equal(call1.payload.context.clip_duration, 5);
+  assert.equal(call1.payload.context.shot_timing.number, 1);
+  assert.equal(call1.payload.context.shot_timing.seconds, 0);
+  assert.equal(call1.payload.context.shot_timing.duration, 2);
+  assert.equal(call1.payload.context.cast.length, 2);
+  assert.equal(call1.payload.context.cast[0].label, '<Subject 1>');
+  assert.equal(call1.payload.context.cast[0].look, 'Rain-soaked olive jacket.');
+  assert.equal(call1.payload.context.cast[1].name, 'Hallway');
+  assert.equal(btn.disabled, true);
+
+  // Cancel during initial running aborts signal and returns to compose preserving feedback
+  buttonNamed(h.region(), 'Cancel').click();
+  assert.equal(call1.signal.aborted, true);
+  assert.equal(btn.disabled, false);
+  const restoredFb = findAll(h.region(), (n) => n.tagName === 'INPUT')[0];
+  assert.equal(restoredFb.value, 'sunset rim light');
+
+  // Submit again -> initial error -> standalone error state
+  nextReply = deferred();
+  buttonNamed(h.region(), 'Generate').click();
+  nextReply.reject(new Error('Upstream timeout'));
+  await new Promise((r) => setTimeout(r, 0));
+
+  region = h.region();
+  const errNode = findAll(region, (n) => n.classList.contains('h3pf-error'))[0];
+  assert.ok(errNode);
+  assert.match(errNode.textContent, /Upstream timeout/);
+  assert.equal(h.panel.assist.blocksLeave(), false, 'standalone error does not block leave');
+  assert.ok(buttonNamed(region, 'Retry'));
+
+  // Retry succeeds -> preview
+  nextReply = deferred();
+  buttonNamed(region, 'Retry').click();
+  nextReply.resolve({ok: true, text: 'Warm sunset rim light', backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  region = h.region();
+  const proposalArea = findAll(region, (n) => n.tagName === 'TEXTAREA')[0];
+  assert.equal(proposalArea.value, 'Warm sunset rim light');
+  assert.equal(proposalArea.rows, 2, 'suggestion-backed field uses rows=2');
+  const refineBtn = buttonNamed(region, 'Refine');
+  assert.equal(refineBtn.disabled, true, 'Refine disabled while follow-up feedback empty');
+
+  // Edit proposal manually, enter follow-up, click Refine -> sends edited proposal
+  proposalArea.value = 'Warm amber sunset rim light';
+  proposalArea.fire('input');
+  const followUp = findAll(region, (n) => n.tagName === 'INPUT')[0];
+  followUp.value = 'softer shadows';
+  followUp.fire('input');
+  assert.equal(refineBtn.disabled, false);
+
+  nextReply = deferred();
+  refineBtn.click();
+  const refineCall = h.assistCalls.at(-1);
+  assert.equal(refineCall.payload.mode, 'enhance');
+  assert.equal(refineCall.payload.current_value, 'Warm amber sunset rim light');
+  assert.equal(refineCall.payload.feedback, 'softer shadows');
+  assert.equal(refineCall.payload.attempt, 0);
+
+  // Failed Refine returns to preview preserving edited proposal + inline .h3pf-error banner
+  nextReply.reject(new Error('Rate limited'));
+  await new Promise((r) => setTimeout(r, 0));
+
+  region = h.region();
+  const keptArea = findAll(region, (n) => n.tagName === 'TEXTAREA')[0];
+  assert.equal(keptArea.value, 'Warm amber sunset rim light');
+  const inlineErr = findAll(region, (n) => n.classList.contains('h3pf-error'))[0];
+  assert.ok(inlineErr);
+  assert.match(inlineErr.textContent, /Rate limited/);
+  assert.equal(h.panel.assist.blocksLeave(), true, 'preview with inline error still blocks leave');
+
+  // Cancel during Refine/Try again restores preview with prior proposal
+  nextReply = deferred();
+  buttonNamed(region, 'Try again').click();
+  const try1 = h.assistCalls.at(-1);
+  assert.equal(try1.payload.mode, 'generate');
+  assert.equal(try1.payload.current_value, '');
+  assert.equal(try1.payload.feedback, 'sunset rim light');
+  assert.equal(try1.payload.attempt, 1);
+
+  buttonNamed(h.region(), 'Cancel').click();
+  assert.equal(try1.signal.aborted, true);
+  assert.equal(findAll(h.region(), (n) => n.tagName === 'TEXTAREA')[0].value, 'Warm amber sunset rim light');
+
+  // Second Try again bumps attempt to 2 and clears previous inline error
+  nextReply = deferred();
+  buttonNamed(h.region(), 'Try again').click();
+  const try2 = h.assistCalls.at(-1);
+  assert.equal(try2.payload.attempt, 2);
+  nextReply.resolve({ok: true, text: 'Golden hour backlight', backend: 'comfy_node'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  region = h.region();
+  assert.equal(findAll(region, (n) => n.tagName === 'TEXTAREA')[0].value, 'Golden hour backlight');
+  assert.equal(findAll(region, (n) => n.classList.contains('h3pf-error')).length, 0);
+
+  // Discard closes to idle without modifying live field
+  buttonNamed(region, 'Discard').click();
+  assert.equal(h.region(), undefined);
+  assert.equal(h.field('Shot 1 Lighting').value, '');
+});
+
+test('single active bar protection between Field A and Field B', async () => {
+  const prompt = 'integrated_multimodal_description:\n[Shot 1] A quiet hall.';
+  let pending = deferred();
+  const h = makeHarness({prompt, assistImpl: () => pending.promise});
+  h.advancedSwitch().click();
+  h.openTab('Lighting');
+
+  // Field A in compose -> clicking Field B switches cleanly
+  h.trigger('Shot 1 Lighting').click();
+  assert.equal(h.region().getAttribute('aria-label'), 'AI assist for Shot 1 Lighting');
+  h.trigger('Shot 1 Atmosphere').click();
+  assert.equal(h.region().getAttribute('aria-label'), 'AI assist for Shot 1 Atmosphere');
+
+  // Field B fails initial run (standalone error) -> clicking Field A auto-closes standalone error
+  buttonNamed(h.region(), 'Generate').click();
+  pending.reject(new Error('Network down'));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.region().getAttribute('aria-label'), 'AI assist for Shot 1 Atmosphere');
+
+  h.trigger('Shot 1 Lighting').click();
+  assert.equal(h.region().getAttribute('aria-label'), 'AI assist for Shot 1 Lighting');
+
+  // Field A in running -> clicking Field B keeps Field A intact and notes message
+  pending = deferred();
+  buttonNamed(h.region(), 'Generate').click();
+  h.trigger('Shot 1 Atmosphere').click();
+  assert.equal(h.region().getAttribute('aria-label'), 'AI assist for Shot 1 Lighting');
+  assert.equal(h.panel.note.textContent, 'Finish, discard, or cancel the active AI suggestion first.');
+
+  // Field A in preview -> clicking Field B still keeps Field A intact
+  pending.resolve({ok: true, text: 'Soft even key', backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+  h.trigger('Shot 1 Atmosphere').click();
+  assert.equal(h.region().getAttribute('aria-label'), 'AI assist for Shot 1 Lighting');
+  assert.equal(h.panel.note.textContent, 'Finish, discard, or cancel the active AI suggestion first.');
+});
+
+test('atomic undo on Accept, stale prompt edit during running, and clip-switch / dispose abort', async () => {
+  const prompt = 'integrated_multimodal_description:\n[Shot 1] Mara stands still.';
+  let pending = deferred();
+  const h = makeHarness({
+    boxes: [
+      {id: 'a', frames: 120, exact: true, seed: 1, prompt, dialogue: 'manual'},
+      {id: 'b', frames: 120, exact: true, seed: 2, prompt: 'integrated_multimodal_description:\n[Shot 1] Second clip.', dialogue: 'manual'},
+    ],
+    assistImpl: () => pending.promise,
+  });
+
+  // Prose field (shot_description) uses rows=4 and commits atomically with flushTyping + structural:true
+  h.trigger('Shot 1 description').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  pending.resolve({ok: true, text: 'Mara stands motionless beside the frosted pane.', backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  const area = findAll(h.region(), (n) => n.tagName === 'TEXTAREA')[0];
+  assert.equal(area.rows, 4, 'narrative/prose field uses rows=4');
+  buttonNamed(h.region(), 'Accept').click();
+
+  assert.equal(h.flushCalls(), 1, 'Accept flushes pending typing first');
+  assert.equal(h.applyCalls.length, 1);
+  assert.equal(h.applyCalls[0].structural, true, 'Accept commits with {structural: true}');
+  assert.ok(h.undoSteps() >= 2, 'structural commit wraps with host.undoStep()');
+  assert.equal(h.region(), undefined);
+  assert.equal(h.field('Shot 1 description').value, 'Mara stands motionless beside the frosted pane.');
+  assert.equal(h.trigger('Shot 1 description').getAttribute('aria-label'), 'Enhance Shot 1 description with AI');
+
+  // Stale prompt edit during running disables Accept and preserves copyable proposal
+  pending = deferred();
+  h.trigger('Shot 1 description').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  // Same-video re-render keeps running bar mounted (destroy does NOT abort)
+  h.panel.render();
+  assert.ok(h.region(), 'same-video render keeps running assist bar mounted');
+  assert.equal(h.assistCalls.at(-1).signal.aborted, false);
+
+  const editedPrompt = 'integrated_multimodal_description:\n[Shot 1] User edited this manually.';
+  h.editor.video().prompt = editedPrompt;
+  pending.resolve({ok: true, text: 'Stale AI proposal text', backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  const region = h.region();
+  assert.match(region.textContent, /The clip prompt changed while generating\. Copy this text or Discard and run again\./);
+  const acceptBtn = buttonNamed(region, 'Accept');
+  assert.equal(acceptBtn.disabled, true);
+  const staleArea = findAll(region, (n) => n.tagName === 'TEXTAREA')[0];
+  assert.equal(staleArea.value, 'Stale AI proposal text');
+  assert.equal(staleArea.disabled, false, 'proposal textarea remains copyable');
+  assert.equal(h.editor.video().prompt, editedPrompt, 'live prompt is never clobbered');
+  buttonNamed(region, 'Discard').click();
+
+  // Switching to a different video.id aborts in-flight request
+  pending = deferred();
+  h.trigger('Shot 1 description').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  const clipSwitchSignal = h.assistCalls.at(-1).signal;
+  h.editor.selected = 1;
+  h.panel.render();
+  assert.equal(clipSwitchSignal.aborted, true, 'switching clips aborts in-flight request');
+  assert.equal(h.region(), undefined);
+
+  // TimelineEditor.destroy() calls promptForm.dispose() and aborts in-flight request
+  pending = deferred();
+  h.trigger('Shot 1 description').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  const disposeSignal = h.assistCalls.at(-1).signal;
+  h.editor.destroy();
+  assert.equal(disposeSignal.aborted, true, 'TimelineEditor.destroy() aborts in-flight request via dispose()');
+  assert.equal(h.region(), undefined);
+});
+
+test('leave-guard integration: hasDrafts, canLeave, and discardDrafts across states', async () => {
+  const prompt = 'integrated_multimodal_description:\n[Shot 1] A quiet room.';
+  let pending = deferred();
+  const h = makeHarness({prompt, assistImpl: () => pending.promise});
+
+  // compose: does not block leave; canLeave closes compose silently
+  h.trigger('Shot 1 description').click();
+  assert.equal(h.panel.hasDrafts(), false);
+  assert.equal(h.panel.canLeave(), true);
+  assert.equal(h.region(), undefined);
+
+  // standalone error: does not block leave; canLeave closes error silently
+  h.trigger('Shot 1 description').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  pending.reject(new Error('Boom'));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.panel.hasDrafts(), false);
+  assert.equal(h.panel.canLeave(), true);
+  assert.equal(h.region(), undefined);
+
+  // running: blocks leave; discardDrafts aborts and resets
+  pending = deferred();
+  h.trigger('Shot 1 description').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  const runningSignal = h.assistCalls.at(-1).signal;
+  assert.equal(h.panel.hasDrafts(), true);
+  assert.equal(h.panel.canLeave(), false);
+  assert.equal(h.panel.note.textContent, 'Accept, discard, or cancel the active AI suggestion before leaving this clip.');
+  h.panel.discardDrafts();
+  assert.equal(runningSignal.aborted, true);
+  assert.equal(h.panel.hasDrafts(), false);
+  assert.equal(h.region(), undefined);
+
+  // preview (and preview with inline Refine error): blocks leave
+  pending = deferred();
+  h.trigger('Shot 1 description').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  pending.resolve({ok: true, text: 'Enhanced description.', backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.panel.hasDrafts(), true);
+  assert.equal(h.panel.canLeave(), false);
+
+  const followUp = findAll(h.region(), (n) => n.tagName === 'INPUT')[0];
+  followUp.value = 'tighter';
+  followUp.fire('input');
+  pending = deferred();
+  buttonNamed(h.region(), 'Refine').click();
+  pending.reject(new Error('Refine failed'));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.panel.hasDrafts(), true);
+  assert.equal(h.panel.canLeave(), false);
+  h.panel.discardDrafts();
+  assert.equal(h.panel.hasDrafts(), false);
+});
+
+test('multiple retention rows keep distinct assist sessions across re-render', async () => {
+  const prompt = 'subject_definitions:\n<Subject 1> is Mara.\n<Subject 2> is Jonas.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Coat.\n<Subject 2> (appears in [Shot 1]): partially_preserved - Hat.\n\ndetailed_description:\n[Shot 1] A room.';
+  const h = makeHarness({
+    prompt,
+    assistImpl: () => Promise.resolve({ok: true, text: 'Keep battered felt hat and brim crease.', backend: 'http'}),
+  });
+  h.openTab('Reference retention');
+
+  const triggers = h.allTriggers();
+  assert.equal(triggers.length, 2, 'both retention rows have Retention details trigger');
+
+  // Open assist on row 2
+  triggers[1].click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Re-render panel -> exactly ONE assist region mounted, under row 2 only
+  h.panel.render();
+  const regions = findAll(h.panel.root, (n) => n.getAttribute?.('role') === 'region' && n.classList.contains('h3fa-bar'));
+  assert.equal(regions.length, 1, 'bar mounts once without colliding across duplicate labels');
+  const rows = findAll(h.panel.root, (n) => n.classList.contains('h3pf-row'));
+  assert.equal(rows[0].contains(regions[0]), false);
+  assert.equal(rows[1].contains(regions[0]), true);
+
+  // Accept updates only row 2
+  buttonNamed(regions[0], 'Accept').click();
+  assert.match(h.editor.video().prompt, /<Subject 1> \(appears in \[Shot 1\]\): fully_preserved - Coat\./);
+  assert.match(h.editor.video().prompt, /<Subject 2> \(appears in \[Shot 1\]\): partially_preserved - Keep battered felt hat and brim crease\./);
+});
+
+test('accepting proposal on incomplete dialogue row keeps accepted text in draft fallback', async () => {
+  const prompt = 'integrated_multimodal_description:\n[Shot 1] Mara waits by the door.';
+  const h = makeHarness({
+    prompt,
+    dialogue: 'manual',
+    assistImpl: () => Promise.resolve({ok: true, text: 'Did you hear that?', backend: 'http'}),
+  });
+  buttonNamed(h.panel.root, 'Add dialogue').click();
+
+  // Leave speaker IDs and language blank, generate dialogue_words
+  h.trigger('Shot 1 dialogue 1 words').click();
+  buttonNamed(h.region(), 'Generate').click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  buttonNamed(h.region(), 'Accept').click();
+  assert.equal(h.region(), undefined, 'assist bar closes cleanly');
+  const wordsArea = h.field('Shot 1 dialogue 1 words');
+  assert.equal(wordsArea.value, 'Did you hear that?', 'accepted words remain in textarea');
+  assert.equal(h.panel.drafts.size, 1, 'accepted words retained in panel.drafts fallback');
+  assert.match(h.panel.note.textContent, /speaker IDs.*language/i);
+
+  // Completing speaker IDs and language commits the full dialogue including accepted words
+  const spk = h.field('Shot 1 dialogue 1 speaker IDs');
+  spk.value = 'S1';
+  spk.fire('input');
+  const lang = h.field('Shot 1 dialogue 1 language');
+  lang.value = 'English';
+  lang.fire('input');
+  assert.ok(h.editor.video().prompt.includes('(S1) says: <d>[English] Did you hear that?</d>'));
+  assert.equal(h.panel.drafts.size, 0);
+});
+
+test('all 44 canonical fields are eligible and Existing text fallbacks stay excluded', () => {
+  const prompt = [
+    'subject_definitions:',
+    '<Subject 1> is Mara.',
+    '',
+    'summary:',
+    'A tense beat.',
+    '',
+    'retention_analysis:',
+    '<Subject 1> (appears in [Shot 1]): fully_preserved - Coat.',
+    '',
+    'integrated_multimodal_description:',
+    '[Shot 1] A room.',
+    'Style: Live-action',
+    'Composition: Wide shot',
+    'Action: She turns.',
+    'Camera movement: Push In',
+    'Camera speed: Slow',
+    'Camera amplitude: Small',
+    'Scene sound: Distant rain.',
+    'Dialogue: <Subject 1> (S1), Quietly, says: <d>[English] Hello.</d>',
+    '',
+    'overall_soundscape:',
+    'Room tone.',
+    '',
+    'non_diegetic_music:',
+    'Low strings.',
+  ].join('\n');
+
+  const h = makeHarness({prompt, dialogue: 'manual'});
+  const seen = new Set();
+  const collect = () => {
+    for (const entry of h.panel.assist.fields.values()) seen.add(entry.meta.fieldKey);
+  };
+
+  if (h.advancedSwitch().getAttribute('aria-checked') !== 'true') h.advancedSwitch().click();
+  for (const tabName of [
+    'Subjects & references',
+    'Summary',
+    'Reference retention',
+    'Shots',
+    'Action',
+    'Camera',
+    'Effects',
+    'Lighting',
+    'Acting',
+    'Continuity',
+    'Soundscape',
+    'Background music',
+  ]) {
+    h.openTab(tabName);
+    collect();
+  }
+
+  const expected = new Set([
+    ...SHOT_FIELDS.filter((f) => f.key !== 'dialogue').map((f) => f.key),
+    'dialogue_words',
+    'dialogue_delivery',
+    'shot_description',
+    'subject_description',
+    'summary',
+    'retention_details',
+    'overall_soundscape',
+    'non_diegetic_music',
+  ]);
+  assert.equal(expected.size, 44);
+  assert.deepEqual([...seen].sort(), [...expected].sort());
+
+  // Existing text & duplicate section fallbacks stay excluded
+  const hExisting = makeHarness({prompt: 'summary: One.\nsummary: Two.\ndetailed_description:\n[Shot 1] A room.'});
+  hExisting.panel.section = 'existing';
+  hExisting.panel.render();
+  assert.equal(hExisting.allTriggers().length, 0, 'Existing text fallback gets no AI trigger');
+});
+
+test('multiple Action, Effect, and dialogue rows keep distinct assist sessions across re-render', async () => {
+  const prompt = [
+    'integrated_multimodal_description:',
+    '[Shot 1] Mara crosses the room.',
+    'Action 1: Steps inside.',
+    'Action 2: Closes the latch.',
+    'Dialogue 1: <Subject 1> (S1) says: <d>[English] One.</d>',
+    'Dialogue 2: <Subject 1> (S1) says: <d>[English] Two.</d>',
+  ].join('\n');
+  const h = makeHarness({
+    prompt,
+    dialogue: 'manual',
+    assistImpl: () => Promise.resolve({ok: true, text: 'Quietly locks the brass latch.', backend: 'http'}),
+  });
+
+  // Action 2 session stays scoped to Action 2 across re-render (Action cues auto-enable Advanced)
+  assert.equal(h.advancedSwitch().getAttribute('aria-checked'), 'true');
+  h.openTab('Action');
+  h.trigger('Shot 1 Action 2').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.assistCalls.at(-1).payload.item_index, 2);
+  h.panel.render();
+  assert.equal(findAll(h.panel.root, (n) => n.classList.contains('h3fa-bar')).length, 1);
+  assert.equal(h.region().getAttribute('aria-label'), 'AI assist for Shot 1 Action 2');
+  buttonNamed(h.region(), 'Discard').click();
+
+  // Dialogue 2 words session sends dialogue_meta and stays scoped to Dialogue 2 across re-render
+  h.openTab('Shots');
+  h.trigger('Shot 1 dialogue 2 words').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.assistCalls.at(-1).payload.context.dialogue_meta.language, 'English');
+  assert.deepEqual(h.assistCalls.at(-1).payload.context.dialogue_meta.speakers, ['S1']);
+  h.panel.render();
+  assert.equal(findAll(h.panel.root, (n) => n.classList.contains('h3fa-bar')).length, 1);
+  assert.equal(h.region().getAttribute('aria-label'), 'AI assist for Shot 1 dialogue 2 words');
+  buttonNamed(h.region(), 'Discard').click();
+
+  // Effect 2 motion stays distinct from Effect 1 motion across re-render
+  h.openTab('Effects');
+  buttonNamed(h.panel.root, 'Add Shot 1 effect').click();
+  h.trigger('Shot 1 Effect 2 motion').click();
+  buttonNamed(h.region(), 'Generate').click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.assistCalls.at(-1).payload.field_key, 'effect_motion');
+  assert.equal(h.assistCalls.at(-1).payload.item_index, 2);
+  h.panel.render();
+  assert.equal(findAll(h.panel.root, (n) => n.classList.contains('h3fa-bar')).length, 1);
+  assert.equal(h.region().getAttribute('aria-label'), 'AI assist for Shot 1 Effect 2 motion');
+});
+
+test('accepting proposal on incomplete definition row keeps accepted description in draft fallback', async () => {
+  const prompt = 'subject_definitions:\n<Subject 1> is Mara.';
+  const h = makeHarness({
+    prompt,
+    assistImpl: () => Promise.resolve({ok: true, text: 'Tall courier in a weathered coat.', backend: 'http'}),
+  });
+  buttonNamed(h.panel.root, 'Add definition').click();
+  // Add an empty source slot to force writePromptField validation failure on Accept
+  const addSourceBtns = findAll(h.panel.root, (n) => n.tagName === 'BUTTON' && n.textContent === 'Add source');
+  addSourceBtns.at(-1).click();
+
+  h.trigger('<Subject 2> description').click();
+  buttonNamed(h.region(), 'Generate').click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  buttonNamed(h.region(), 'Accept').click();
+  assert.equal(h.region(), undefined);
+  assert.equal(h.field('<Subject 2> description').value, 'Tall courier in a weathered coat.');
+  assert.ok(h.panel.drafts.size >= 1);
+  assert.match(h.panel.note.textContent, /source/i);
+});
+
+test('keyboard shortcuts: Enter in follow-up refines and Esc closes preview/running/error', async () => {
+  const prompt = 'integrated_multimodal_description:\n[Shot 1] Mara waits.';
+  let pending = deferred();
+  const h = makeHarness({prompt, assistImpl: () => pending.promise});
+
+  // Esc during running cancels back to compose
+  h.trigger('Shot 1 description').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  keyEvent(h.region(), 'Escape');
+  assert.equal(h.assistCalls.at(-1).signal.aborted, true);
+  assert.ok(buttonNamed(h.region(), 'Enhance'));
+
+  // Enter in follow-up triggers Refine; Esc in preview discards
+  pending = deferred();
+  buttonNamed(h.region(), 'Enhance').click();
+  pending.resolve({ok: true, text: 'Mara waits by the frosted window.', backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  const followUp = findAll(h.region(), (n) => n.tagName === 'INPUT')[0];
+  followUp.value = 'make it shorter';
+  followUp.fire('input');
+  pending = deferred();
+  keyEvent(followUp, 'Enter');
+  assert.equal(h.assistCalls.at(-1).payload.mode, 'enhance');
+  assert.equal(h.assistCalls.at(-1).payload.feedback, 'make it shorter');
+  pending.resolve({ok: true, text: 'Mara waits at the window.', backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  const area = findAll(h.region(), (n) => n.tagName === 'TEXTAREA')[0];
+  keyEvent(area, 'Escape');
+  assert.equal(h.region(), undefined);
+});
+
+test('losing AI readiness, entering readOnly, or removing active row resets assist without trapping canLeave', async () => {
+  const prompt = 'integrated_multimodal_description:\n[Shot 1] Mara waits.\nDialogue: <Subject 1> (S1) says: <d>[English] Hello.</d>';
+  let pending = deferred();
+  const h = makeHarness({prompt, dialogue: 'manual', assistImpl: () => pending.promise});
+
+  // 1. Disabling text AI while running aborts fetch and unblocks canLeave
+  h.trigger('Shot 1 description').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  const signal1 = h.assistCalls.at(-1).signal;
+  assert.equal(h.panel.hasDrafts(), true);
+
+  h.setTextAi(false);
+  assert.equal(signal1.aborted, true, 'disabling text AI aborts in-flight request');
+  assert.equal(h.panel.hasDrafts(), false);
+  assert.equal(h.panel.canLeave(), true);
+  assert.equal(h.region(), undefined);
+
+  // 2. Entering readOnly while in preview resets session and unblocks canLeave
+  h.setTextAi(true);
+  pending = deferred();
+  h.trigger('Shot 1 description').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  pending.resolve({ok: true, text: 'Mara waits quietly.', backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.panel.hasDrafts(), true);
+
+  h.setReadOnly(['lock']);
+  assert.equal(h.panel.hasDrafts(), false);
+  assert.equal(h.panel.canLeave(), true);
+  assert.equal(h.region(), undefined);
+
+  // 3. Removing active dialogue row while running aborts fetch and unblocks canLeave
+  h.setReadOnly([]);
+  pending = deferred();
+  h.trigger('Shot 1 dialogue 1 words').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  const signal3 = h.assistCalls.at(-1).signal;
+  assert.equal(h.panel.hasDrafts(), true);
+
+  buttonNamed(h.panel.root, 'Remove dialogue').click();
+  assert.equal(signal3.aborted, true, 'removing active row aborts in-flight request');
+  assert.equal(h.panel.hasDrafts(), false);
+  assert.equal(h.panel.canLeave(), true);
+  assert.equal(h.region(), undefined);
+});

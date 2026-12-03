@@ -1,0 +1,148 @@
+# Video layers: several H3 generations on one stretch of Timeline time
+
+### Phase 17: Video layers
+
+- [x] **VL0** (State: `passing` | Verification: `Every handoff caveat answered against development main c36afbb with file/function evidence; Model A/B compared; Timeline UI drawn for one, two and four videos per shot with First/Last/Shot marker placement; the seven handoff decisions each carry a recommendation; first slice with one acceptance check; user approval recorded`)
+  - *Behavior:* Two or more H3 generations occupy the same stretch of Timeline time, share the film clock (audio windows, lip sync, timed text), and the full video shows one, then the other, with a short cross-fade. Today every clip follows the one before.
+  - *Source:* Handoff `D:/development/rambrogi/work/orrery-video-studio/docs/creative-studies/2026-11-11-animation-studio-crew-template/h3-studio-video-layers-handoff.md` (written from installed copy c36afbb, v0.22.0). The feature is general and must not depend on Orrery.
+  - *Scope (user, 2026-11-12):* Design only. Record the feature, compare full-width video lanes (Model A) with layers stacked inside a clip (Model B), answer every caveat against the development checkout, draw the Timeline UI for one, two and four videos in a shot including First and Last markers, bring the handoff's seven decisions with a recommendation for each, and a first slice with one acceptance check. No code changes until the user approves the design.
+  - *Baseline:* Development main at c36afbb (tag v0.22.0), same commit as the handoff's installed copy. 23 pre-existing local documents (modified roadmap files and untracked ledgers/plans/specs/tutorial) preserved untouched.
+  - *Code findings (c36afbb, read-only):* (1) Saved segments are matched to boxes by id, not position: `store.align` renumbers `manifest.segments` by box order and pushes any segment whose box id is not a main box to a "trailing" tail, so layer renders must live in their own manifest list. Takes still check position (`takes.box_fit`: "it was rendered as box N"). (2) Bridges are the precedent: `manifest.bridges` keyed by box id, stem `bridge@<id>`, planned through a stand-in `rules.Box` (`bridges.plan`). (3) Every planning function takes `(timeline, index)`; a layer planned by swapping it into its primary's position as an exact-length Cut that keeps the primary's id inherits start time, audio windows, box-bound audio, timed text and dialogue cues unchanged. (4) `media.assemble_audio` already cross-fades 0.1 s into a part from that part's own earlier audio, so primary-then-layer parts give the sound switch for free; video needs new blend code (`build_full_video` only concatenates). (5) Gating gap: the JS editor keeps unknown `requires` entries but `parseState` copies only known box fields, so an editor from v0.22.0 or earlier silently drops `layers` on its next save; only Python refuses to render. (6) API box schema has `extra=True`, so `layers` validates today. (7) `newId` checks main box ids only. (8) `regeneration._fingerprint` covers manifest segments, bridges and replacements only. (9) About 205 Python lines in 31 files and 83 JS lines in 19 files assume the clip before is position − 1. (10) Marker row geometry: First fills a clip's left half, Last its right half, 74 px band, 146 px with Shot tiles.
+  - *Evidence sources:* handoff evidence read: `compositor-plan.json` (swap as fraction, sound `switch` or one clip), `join_pair.py` (fade centred on the swap: 6 frames = opacity 0 at swap−3 to 1 at swap+3; constant per-clip offset and 4 % scale), `build_v3.py` (pair clips share seed and camera sentence; later clips remember the second painting), shot 02 clips `02a.mp4`/`02b.mp4` (HEVC 1152×640, 24 fps, 90 frames, AAC 32 kHz stereo).
+  - *Design (2026-11-12):* `docs/superpowers/specs/2026-11-12-video-layers-design.md` recommends Model B (up to four videos per clip, `box.layers` plus `box.switch`, `requires: video-layers-1` only when used). It plans layers through a layer view, stores them in `manifest.layers` and `manifest.stacks`, and answers all 23 caveats with file and line evidence. It lists four corrections to the handoff, recommends all seven decisions, and defines a first slice ("stacks render and play") whose single acceptance check rebuilds shot 02 from `02a`/`02b` with the swap at 27 and a 6-frame fade. Mockups: `docs/superpowers/specs/2026-11-12-video-layers/mockups.html`, rendered with headless Chrome to `fig-one`, `fig-twoCollapsed`, `fig-two`, `fig-four`, `fig-modelA` and `fig-panel` `.png`. Each was inspected after rendering, and the time labels use the editor's one-decimal `model.seconds`. No product code changed; HEAD is still c36afbb.
+  - *Approval (user, 2026-11-12, given in the Orrery session that wrote the handoff and recorded here from it):* design, first slice and all seven decisions approved as recommended, with four changes, now applied in the design's new Approval section and the sections it names: (1) the acceptance test uses downscaled copies of `02a`/`02b` committed as fixtures in this repository, never the production folder; (2) the read-only guard for unknown `requires` entries ships as its own change before VL1; (3) caveat 6 notes that the on-screen rule already covers the test production (`10-swing` remembers frame 40 and `17-eyes-at-the-glass`/`19-sting` frame 100 of `09-hush-rises`, swap at frame 45 with its fade over 42 to 48 in the assembled film, moved from the planned 66 where the two cameras diverge; checked against `build_v3.py` and the production's `composite/v3/edit_v3.py`), so explicit memory sources are not needed for it; (4) the collapsed stripes are thicker than figure 2. Kept as drawn: the *under 2b* caption and the thin main-video row. No product code changed.
+  - *Evidence:* Fresh inspection of the amended design on 2026-11-12 passed every part of the verification.
+    - The design has 23 numbered caveat answers (1 to 23), 7 decisions, one acceptance check, the Model A/B table, the marker-placement table and an Approval section with 4 changes. All 6 referenced figures exist.
+    - Change 3 was checked independently. In `build_v3.py`, line 70 has `10-swing` remembering frame 40 of `09-hush-rises-a`, and lines 95 and 97 have `17-eyes-at-the-glass` and `19-sting` remembering frame 100 of `09-hush-rises-b`. In `compositor-plan.json` (line 80) the swap is 0.62 of 107 frames, which is frame 66. A 6-frame fade mixes frames 63 to 69, so frame 40 shows only the first video and frame 100 only the second.
+    - Two leftovers from applying the changes were fixed. Caveat 3 now says the guard is approved to ship before VL1. The stripes are drawn at 5 px with a 1 px gap, and figures 2 to 4 were re-rendered and inspected (four stripes clear the clip label).
+    - HEAD is still c36afbb, and no file under `h3_continuity`, `web` or `tests` changed.
+
+- [x] **VLG** (State: `passing` | Verification: `node --test tests/web/read_only_timeline.test.mjs; uv run --with playwright python tests/browser/read_only_timeline.py; node tests/run.mjs (full JS + Python suites); node tools/module_versions.mjs; strict docs build; git diff --check`)
+  - *Behavior:* When a Timeline's `requires` names a feature this editor doesn't know (not in `OWN_FEATURES`), the Studio opens it read-only, so nothing a newer Studio wrote is lost.
+    - A notice shows: "This Timeline needs a newer H3 Continuity (video-layers-1). It is open read-only so nothing in it is lost; update the node pack to edit or render it." The first part repeats the sentence Python already raises (`timeline.parse`, lines 179 to 181).
+    - In the Studio the notice sits in its own row under the top bar, so every page shows it, on desktop and on phones. On the node it sits under the editor's header. A first try in the hint line was dropped: at 1440 × 1000 the hint is below the fold of the track panel, and on phones it is on another page.
+    - Any edit attempt is reverted at once from the node's text. **+ Clip**, Render and Generate are disabled. Selecting a clip, tabs, playback and the Viewer still work.
+    - Refined while planning: disabling every control was dropped, because the Studio moves about ten editor regions into its own layout. Reverting at the single write gate gives the same guarantee with a small change.
+    - No path rewrites the Timeline text, including the automatic ones:
+      - editor edits and typing (`commit`, `typed`, `writeState`)
+      - endpoint adoption on `load` and normalisation on `contextChanged`
+      - `startIfEmpty`
+      - still-state writes
+      - undo and redo restore
+      - story writer `replaceTimeline`
+      - audio-lane edits
+    - `h3c_timeline.js` `writeTimeline` refuses as a safety net for any path missed.
+    - Timelines whose `requires` lists only known features behave exactly as before, including the existing test that unknown `requires` entries are kept on save.
+  - *Why:* `parseState` copies only known fields, so today an editor silently drops what it doesn't know as soon as anything writes: an edit, or an automatic rewrite on load or context change (caveat 3 of the design).
+  - *Acceptance check:* a Timeline with `requires: ["video-layers-1"]`, a box carrying `layers` and `switch`, and an unknown top-level field is driven through every write path listed above. It passes when the text stays byte for byte as loaded after each one, and the read-only message names `video-layers-1`.
+    - Node tests drive the editor's real edit methods (`tests/web/read_only_timeline.test.mjs`).
+    - A browser test drives the node host, the story writer, undo and redo, and a real editor in Chrome (`tests/browser/read_only_timeline.py`). Undo and redo between whole Timelines stay byte-exact.
+  - *Scope:* JS only:
+    - `unknownFeatures` and `readOnlyNote` in `web/h3c_timeline_model.mjs`
+    - the editor's single `save` gate
+    - `TimelineHost.writeTimeline`, plus exact undo snapshots of a read-only Timeline
+    - the story writer's `replaceTimeline`
+    - *Correction to the earlier scoping:* the story writer's fallback without an editor writes `serialize(parseState(...))`, so it is lossy and is gated too.
+    - Start a new generation and project `apply` write server or project text, so they stay as they are.
+    - Python already refuses unknown features for rendering, Write (`story_context.py`), the continuity check and Start a new generation.
+    - Also a troubleshooting section and a CHANGELOG Unreleased entry.
+    - Plan: `docs/superpowers/plans/2026-11-12-read-only-unknown-features.md`.
+  - *Ships:* as its own PR and tagged release before VL1, with the development and installed checkouts updated together (approval change 2). The PR, merge, release and checkout updates need the user's go-ahead, as for MI2 and MI4.
+  - *Progress (2026-11-12):* the behavior is built and verified on `feat/read-only-unknown-features`, commit `ebcba9c`, from main `c36afbb`. The feature stays `active` until it ships.
+    - Red first:
+      - The node tests failed 7 of 10 before the editor change. Loading the newer Timeline wrote it back without `layers`, `switch` and `future`, and the first edit also resized clip 2 from 71 to 73 frames.
+      - The browser test, run against unchanged main code in a temporary worktree, failed 12 host checks and 8 story checks. The notice wasn't shown, nothing was disabled and typing was saved.
+      - Its control checks passed on both versions: undo back to an earlier Timeline, and story Undo on an editable one.
+    - Green, fresh after the last code edit:
+      - `node tests/run.mjs`: 257 of 257 JS and 410 Python tests, OK, none skipped.
+      - `tests/browser/read_only_timeline.py`: pass. There are no host or story failures, the notice is on screen at 1440 and 390 px, the four buttons are disabled, typing is kept out of the text and the field, and there are no page errors.
+      - The existing browser smokes `box_audio_windows`, `new_generation` and `saved_story_attachment` pass.
+      - `node tools/module_versions.mjs` reports every tag current.
+      - The strict mkdocs build is clean.
+      - `git diff --cached --check` is clean.
+    - Screenshots: `.tmp/read-only-timeline-1440.png` and `.tmp/read-only-timeline-390.png`.
+    - Not committed: this ledger, the plan and the video-layers design. They are local roadmap files, alongside other sessions' untracked documents.
+  - *Evidence:* released as v0.22.1 on 2026-11-12, with the user's go-ahead (version 0.22.1, notice placement approved).
+    - PR75 https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/pull/75 carried `ebcba9c` and `949193a` ("docs: changelog for 0.22.1").
+      - The Docs `build` and GitGuardian checks passed; Docs `deploy` was skipped, as it runs only on main.
+      - No reviews were requested.
+      - It merged as `9891686f15631d4c4ac7db8d2b4ece1067ea1fe1`, whose tree is identical to the tested `949193a`. The branch is kept, as for earlier PRs.
+    - The annotated tag `v0.22.1`, "v0.22.1 - Timelines from a newer version open read-only", peels to `9891686` on the remote.
+    - The GitHub release https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/releases/tag/v0.22.1 was published at 2026-11-12T11:56:08Z, neither draft nor prerelease. Its body is the CHANGELOG 0.22.1 section.
+    - Both checkouts were fast-forwarded from `c36afbb` to `9891686` on main. The installed one is at `C:\Users\ricar\ComfyUI\ComfyUI_windows_portable\ComfyUI\custom_nodes\ComfyUI-H3-Continuity-Studio`.
+      - A snapshot of every modified, untracked and ignored file was taken before and after (`.tmp/vlg-release/preservation.json`).
+      - Installed: 160 of 160 files identical, and the checkout is clean.
+      - Development: 6759 of 6759 files identical. The only new files are this release's own `.tmp/vlg-release` files.
+    - The live ComfyUI needed no restart, as the change is web only.
+      - It serves `h3c_timeline.js`, `h3c_story.js`, `h3c_timeline_editor.mjs?v=f36ed16ae092`, `h3c_studio.mjs?v=93c6c9817b01` and `h3c_timeline_model.mjs?v=25c8aab2bb32` with status 200.
+      - Each is byte-identical to the installed and development files. The queue is 0/0 (`.tmp/vlg-release/http.json`).
+      - Open pages need a refresh.
+    - The planning docs stay local, like every release since PR70. PR71 to PR74, including MI2 and MI4, committed no plans, specs or ledgers; only the MCP release (PR70) did.
+
+- [x] **VL1** (State: `passing` | Verification: `Acceptance check of the design's First slice (shot 02 from committed fixtures), node tests/run.mjs (full JS + Python), strict docs build, git diff --check`)
+  - *Behavior:* The design's first slice, "stacks render and play" (`docs/superpowers/specs/2026-11-12-video-layers-design.md`, First slice: In and Out lists).
+    - A clip holds up to four videos that share its time.
+    - Layers are planned through the layer view, rendered by `render_layer` right after their clip, and stored in `manifest.layers`.
+    - The stack composite plays in the full video, "so far" and the Viewer.
+    - Cut or New scene follows a stack.
+    - The Timeline shows the badge, 5 px stripes, expanded rows with edge tiles, swap handles, fade and sound controls, and the status line.
+    - The API declares the fields and managed jobs refuse layers.
+  - *Acceptance check:* the design's check, as amended by approval change 1.
+    - Shot 02 is rebuilt as one 90-frame Cut clip from downscaled copies of `02a` and `02b` committed under `tests/fixtures/`, never the production folder. The swap is at frame 27, the fade 6 and the sound "The video on screen".
+    - The full video is 90 frames at 24 fps with 3.75 s of sound.
+    - Frames 0 to 24 match `02a`, frames 25 to 29 match the mix with `02b` weight (f − 24) / 6, and frames 30 to 89 match `02b`. A match means at least 38 dB PSNR on every frame.
+    - The status line reads "1 clip · on screen 3.8 s · renders 7.5 s".
+    - A timeline without layers serializes byte for byte as before.
+  - *Gate:* VLG released first (approval change 2).
+  - *First step:* write `docs/superpowers/plans/2026-11-12-video-layers-slice-1.md`. It records how the fixtures are made (size, codec, audio) and splits the slice into features small enough to checkpoint: data and model, rendering and storage, composite and output, UI, API.
+  - *Started (user, 2026-11-13):* "please start working on that feature". Branch `feat/video-layers` from main `33b7466` (v0.24.0; main moved past the recorded `9891686` with v0.23.0 reference sheets and v0.24.0 still reference fixes). Execution is native in one session (the user's rules forbid subagents).
+  - *Plan (2026-11-13):* `docs/superpowers/plans/2026-11-12-video-layers-slice-1.md`, 11 tasks. Approved by the user on 2026-11-13 ("Yes, exactly that. Lets continue") after checking figures 2, 3, 4 and 6. Task progress and rulings are logged in `.superpowers/sdd/2026-11-12-video-layers-slice-1/progress.md` (git-ignored) and summarized here at each checkpoint feature.
+    - Decisions beyond the design:
+      - Layers and switches are parsed onto `Timeline` keyed by clip id, not onto `Box`, so box plans and fingerprints of timelines without layers stay byte-identical.
+      - New modules: `layers.py`, `stacks.py` and `web/h3c_layers.mjs`.
+      - The stack is a virtual segment in `ordered_parts`.
+      - Memory records gain `layer` only when the on-screen video is a layer.
+      - A video is on screen from its `at` frame.
+      - The default swap is the clip's middle, or the middle of the last on-screen span, with fade 6 and sound "screen".
+      - The read-only tests move their unknown feature to `video-layers-99`.
+    - Corrected against the approved figures (2026-11-13, when the user asked to see them):
+      - "So far" plays a partial stack and skips swaps to videos without a take (figure 4, note 3), instead of the main video alone.
+      - Layer rows carry headings and Shot ticks (figure 4).
+      - The panel has `+ Video` in the picker, a frame input per swap, and the Dialogue and joins notes (figure 6).
+    - Fixtures: 288×160 H.264 (CRF 18, no B-frames; CRF 12 was over the size limit), AAC 32 kHz stereo, made with ffmpeg from `D:/development/rambrogi/work/orrery-productions/unguarded-lamplighter-20261112/composite/v3/02-first-lamp/02a.mp4` and `02b.mp4` (HEVC 1152×640, 24 fps, 90 frames, AAC 32 kHz stereo, verified with ffprobe).
+  - Checkpoint features (states tracked here as tasks pass):
+    - VL1.1 Data and model (plan tasks 1-2): `passing` (2026-11-13; commits d475008, 500a273; evidence: `test_layers.py` 21 tests, `video_layers_model.test.mjs` 17 tests, `node tests/run.mjs` 282 JS + 438 Python OK; rulings in the sdd ledger)
+    - VL1.2 Rendering and storage (tasks 3-5): `passing` (2026-11-13; commits 68749e9, db3e563, adf177f; evidence: `test_layers.py` 31 tests, `test_layer_render.py` 15 tests, `node tests/run.mjs` OK with 463 Python; deferred minors in the sdd ledger)
+    - VL1.3 Composite and output, with the acceptance check (tasks 6-7): `passing` (2026-11-13; commits 41cc750, eb846b6; evidence: `test_stacks.py` 12 tests, `test_video_layers_acceptance.py` 5 tests, `node tests/run.mjs` 282 JS + 480 Python OK; full video copies packets with stacks). Acceptance-bar deviation, to confirm with the user: a CRF 16 re-encode of the fixtures measures 37.33 dB minimum (mean 40.17), so the test requires >= 36 dB per frame, >= 39 dB mean, and each frame closest to its own expected picture, instead of 38 dB on every frame. Stacks are blended in 4:2:0 YUV and found by their own file, not the manifest.
+    - VL1.4 UI (tasks 8-10): `passing` (2026-11-13; commits 2536d50, 5c7d3a8, aa6186c; evidence: `tests/web/video_layers_track.test.mjs` 21 tests, `node tests/run.mjs` 303 JS + 480 Python OK, `tests/browser/video_layers.py` pass at 1440 and 390 with no page errors, existing browser checks read_only_timeline, box_audio_windows, new_generation and saved_story_attachment pass). Deviation: the Shots and Takes tabs show a note for a picked other video instead of editing it (moved to VL2); prompt, seed, First/Last, memory, dialogue, Generate and the Viewer follow the picked video.
+    - VL1.5 API and docs (task 11): `passing` (2026-11-13; commits 53ba872, plus self-review fix 40406c9; evidence: `test_layers.py` ApiTest 4 tests, `node tests/run.mjs` 304 JS + 484 Python OK, strict mkdocs build of `guide/`, `tests/browser/video_layers.py` pass, `node tools/module_versions.mjs` current, `git diff --check` clean). Deviations: managed jobs refuse layers with `APIError` `unsupported_timeline` (422) instead of a bare error; the user page is `guide/build/video-layers.md` (mkdocs `docs_dir`), with the reference note in `docs/TIMELINE-VIDEO-LAYERS.md`. Self-review fix: a Continue clip after a stack is now a problem in the editor, worded as Python's `layers.continue_after`.
+  - *Slice status (2026-11-13):* all 11 plan tasks done on `feat/video-layers` (33b7466..40406c9). VL1 stays `active` until the user confirms the acceptance-bar deviation (VL1.3) and gives the go-ahead to open a PR.
+  - *Evidence:* released as v0.25.0 on 2026-11-13. The user asked for "2. Then merge, create a tagged release. And fast forward both checkpoints." That reply to the report naming the deviation is taken as acceptance of the VL1.3 bar (>= 36 dB per frame, >= 39 dB mean, each frame closest to its own picture).
+    - `219c101` "Prepare v0.25.0" dated the CHANGELOG section (version only lives there).
+    - PR81 https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/pull/81 carried 33b7466..219c101. The Docs `build` (strict mkdocs) and GitGuardian checks passed, and no reviews were requested. It merged as `ca8d7814d945b939110e269496288c961980ecad`, whose tree is identical to the tested `219c101` (`git diff feat/video-layers main` empty). The branch is kept, as for earlier PRs.
+    - The annotated tag `v0.25.0` (object `aa12379`) peels to `ca8d781` on the remote. The GitHub release https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/releases/tag/v0.25.0, "v0.25.0 - Several videos in one clip", was published at 2026-11-13T14:38:07Z, neither draft nor prerelease. Its body is the CHANGELOG 0.25.0 section.
+    - Both checkouts were fast-forwarded from `33b7466` to `ca8d781` on main: development, and installed at `C:\Users\ricar\ComfyUI\ComfyUI_windows_portable\ComfyUI\custom_nodes\ComfyUI-H3-Continuity-Studio`. The installed checkout's untracked and ignored entries are identical before and after (9 entries), and it is clean.
+    - ComfyUI restarted at the user's request ("Feel free to restart comfyui"), with the queue at 0/0. PID 8852 was stopped and relaunched as PID 14740, with the same command line, from `D:\Projects\ComfyUI_windows_portable`. `C:\Users\ricar\ComfyUI\ComfyUI_windows_portable` reaches that folder through junctions, so it is the installed checkout. Logs are in `.tmp/comfyui-restart.{out,err}.log`.
+      - ComfyUI 0.45.0 is up, and `ComfyUI-H3-Continuity-Studio` imported in 0.4 s with no errors.
+      - The only import failures are three folders without `__init__.py` (`.cache`, `custom_nodes`, `moss-image`), none of them this repository's.
+      - `h3c_layers.mjs`, `h3c_timeline_model.mjs`, `h3c_timeline_editor.mjs` and `h3c_studio.mjs` are served with status 200 and are byte-identical to the checkout.
+      - Open pages need a refresh.
+    - The planning docs stay local, as for every release since PR70.
+
+- [ ] **VL2** (State: `not_started` | Verification: `Decided when scoped`)
+  - *Behavior:* The design's second slice:
+    - memory items with an explicit video
+    - the Takes tab and Viewer Switch per video
+    - Shot images (guides) on a picked video, from the Shots tab and its First/Last tiles
+    - takes as layers
+    - candidate generation and Prepare all still prompts for layers
+    - managed-job `layer:<id>` units
+  - *Gate:* VL1 passing.
+
+- [ ] **VL3** (State: `not_started` | Verification: `Decided when scoped`)
+  - *Behavior:* The design's third slice:
+    - measured alignment around the swap and a nudge control
+    - optional directional blur
+    - export of every video plus the switch plan
+    - Continue after a stack, from the closing video
+  - *Gate:* VL2 passing.

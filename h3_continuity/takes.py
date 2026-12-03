@@ -15,6 +15,7 @@ from safetensors import SafetensorError, safe_open
 
 from . import bridges, layers, replacement, store, timeline as rules, timeline_node
 from . import nodes as continuity
+from . import timeline as rules
 from .timing import tokens_for_frames
 
 TOLERANCE = 1e-3
@@ -148,13 +149,17 @@ def saved_takes(folder, *, cancelled=None):
 
 
 def _target(entry):
-    """("box", id), ("bridge", id) or ("layer", id): what saved `entry` was rendered for; (None, None) when it doesn't
-    say."""
+    """("box", id), ("bridge", id), ("layer", id) or ("patch", id): what saved `entry` was rendered for;
+    (None, None) when it doesn't say."""
     record = (entry or {}).get("timeline") or {}
     if "bridge" in record:
         return "bridge", record["bridge"]
     if "layer" in record:
         return "layer", record["layer"]
+    if "patch" in record:
+        return "patch", record["patch"]
+    if "patch" in (entry or {}):
+        return "patch", entry["patch"]
     if "index" in (entry or {}) and "box" in record:
         return "box", record["box"]
     return None, None
@@ -227,14 +232,24 @@ class _Sequence:
         """The Timeline's bridge before box `box_id`, or None."""
         return self._bridges_by_before.get(box_id)
 
+    def patch(self, patch_id):
+        """`(box_index, patch)` for `patch_id`, or `(None, None)`."""
+        for idx, box_patches in enumerate(getattr(self.parsed, "patches", ()) or ()):
+            for item in box_patches:
+                if item.get("id") == patch_id:
+                    return idx, item
+        return None, None
+
     def done(self, index):
         entry = self.entries.get(index + 1)
         return entry is not None and self.is_done(index, entry)
 
     def in_use(self, kind, box_id):
-        """The saved entry in place for box `box_id`, or for the bridge before it; None when there is none."""
+        """The saved entry in place for box `box_id`, bridge before it, or patch `box_id`; None when there is none."""
         if kind == "bridge":
             return bridges.saved(self.manifest, box_id)
+        if kind == "patch":
+            return next((item for item in self.manifest.get("patches", []) if item.get("patch") == box_id), None)
         entry = self.entries.get(self.index(box_id) + 1)
         return entry if entry and (entry.get("timeline") or {}).get("box") == box_id else None
 
@@ -249,6 +264,8 @@ class _Sequence:
             return "its files are missing"
         if kind == "layer":
             return layer_fit(self, box_id, take)
+        if kind == "patch":
+            return patch_fit(self, box_id, take)
         index = self._box_indices.get(box_id)
         if index is None:
             return "its box isn't in the Timeline"
@@ -352,11 +369,37 @@ def bridge_fit(sequence, bridge, take):
     if trouble:
         return trouble
     index = bridges.position(variant, chosen)
-    waiting = [number for number in (index, index + 1) if not sequence.done(number - 1)]
+    prev_idx = rules.previous_index(variant, index)
+    before_pair = bridges._resolve_side(sequence.folder, variant, sequence.manifest, prev_idx) if prev_idx is not None else None
+    if before_pair is None and prev_idx is not None and sequence.done(prev_idx) and (prev_idx + 1) in sequence.entries:
+        before_pair = (sequence.folder, sequence.entries[prev_idx + 1])
+    after_pair = bridges._resolve_side(sequence.folder, variant, sequence.manifest, index)
+    if after_pair is None and sequence.done(index) and (index + 1) in sequence.entries:
+        after_pair = (sequence.folder, sequence.entries[index + 1])
+    waiting = []
+    if prev_idx is not None and before_pair is None:
+        waiting.append(prev_idx + 1)
+    if after_pair is None:
+        waiting.append(index + 1)
     if waiting:
         return f"render {' and '.join(f'box {number}' for number in waiting)} first"
-    return bridges.reason(sequence.folder, entry, bridges.key(variant, chosen, sequence.bridge_known),
-                          sequence.entries[index], sequence.entries[index + 1], files=directory)
+    before_dir, before_entry = before_pair
+    after_dir, after_entry = after_pair
+    wanted = bridges.key(variant, chosen, sequence.bridge_known, folder=sequence.folder, manifest=sequence.manifest)
+    return bridges.reason(
+        sequence.folder,
+        entry,
+        wanted,
+        before_entry,
+        after_entry,
+        files=directory,
+        before_dir=before_dir,
+        after_dir=after_dir,
+        timeline=variant,
+        manifest=sequence.manifest,
+        before_index=prev_idx,
+        after_index=index,
+    )
 
 
 def layer_fit(sequence, layer_id, take):
@@ -377,6 +420,33 @@ def layer_fit(sequence, layer_id, take):
     why = layers.reason(directory, sequence.parsed, index, {**found[1], "seed": seed}, entry, sequence.known,
                         sequence.context)
     return why[:1].lower() + why[1:].removesuffix(".")
+
+
+def patch_fit(sequence, patch_id, take):
+    """Why `take` can't be used for patch `patch_id` as the Timeline is now, or ''."""
+    from . import patches as patch_rules, stacks
+    entry, directory = take["entry"], os.path.join(sequence.folder, take["folder"])
+    if not _files(directory, entry):
+        return "its files are missing"
+    found_box_idx, found_patch = None, None
+    for idx, box_patches in enumerate(getattr(sequence.parsed, "patches", []) or []):
+        for item in box_patches:
+            if item.get("id") == patch_id:
+                found_box_idx, found_patch = idx, item
+                break
+        if found_patch is not None:
+            break
+    if found_patch is None:
+        return "its patch isn't in the Timeline"
+    resolved = stacks._resolve_base_entry(sequence.folder, sequence.parsed, sequence.manifest, found_box_idx)
+    if resolved is not None:
+        active_base = resolved[1].get("created")
+    else:
+        st_list = getattr(sequence.parsed, "source_take", None) or []
+        active_base = st_list[found_box_idx] if found_box_idx < len(st_list) else None
+    if patch_rules.is_stale_ai_patch(found_patch, entry, active_base):
+        return "its clip take changed"
+    return ""
 
 
 def warnings(sequence, index):
@@ -458,36 +528,51 @@ def _listed(sequence, take, why, found):
                                              "subfolder": f"h3_sequences/{sequence.name}/{take['folder']}"}}
 
 
-def listing_for_sequence(sequence, box_id, *, cancelled=None):
+def listing_for_sequence(sequence, box_id, *, patch_id=None, cancelled=None):
     """Build the takes listing response for an already-loaded `_Sequence` (caller holds read/write lock)."""
     _check_cancelled(cancelled)
-    index = sequence.index(box_id)
-    bridge = sequence.bridge(box_id)
     noted = marks(sequence.folder)
-    before = sequence.in_use("box", sequence.parsed.boxes[index - 1].id) if index else None
-    box_takes = []
-    for take in sequence.takes_of("box", box_id):
-        _check_cancelled(cancelled)
-        box_takes.append(_listed(sequence, take, box_fit(sequence, index, take), noted))
-    found = {"ok": True, "busy": busy(sequence.folder),
-             "box": {"in_use": _in_use(sequence.in_use("box", box_id), noted),
-                     "takes": box_takes,
-                     "warnings": warnings(sequence, index),
-                     "before": {"created": before.get("created")} if before else None},
-             "bridge": None}
-    if bridge is not None:
-        bridge_takes = []
-        for take in sequence.takes_of("bridge", box_id):
+    found = {"ok": True, "busy": busy(sequence.folder), "box": None, "bridge": None}
+    if box_id is not None:
+        index = sequence.index(box_id)
+        bridge = sequence.bridge(box_id)
+        before = sequence.in_use("box", sequence.parsed.boxes[index - 1].id) if index else None
+        box_takes = []
+        for take in sequence.takes_of("box", box_id):
             _check_cancelled(cancelled)
-            bridge_takes.append(_listed(sequence, take, bridge_fit(sequence, bridge, take), noted))
-        found["bridge"] = {"in_use": _in_use(sequence.in_use("bridge", box_id), noted),
-                           "takes": bridge_takes}
+            box_takes.append(_listed(sequence, take, box_fit(sequence, index, take), noted))
+        found["box"] = {
+            "in_use": _in_use(sequence.in_use("box", box_id), noted),
+            "takes": box_takes,
+            "warnings": warnings(sequence, index),
+            "before": {"created": before.get("created")} if before else None,
+        }
+        if bridge is not None:
+            bridge_takes = []
+            for take in sequence.takes_of("bridge", box_id):
+                _check_cancelled(cancelled)
+                bridge_takes.append(_listed(sequence, take, bridge_fit(sequence, bridge, take), noted))
+            found["bridge"] = {
+                "in_use": _in_use(sequence.in_use("bridge", box_id), noted),
+                "takes": bridge_takes,
+            }
+    if patch_id:
+        patch_takes = []
+        for take in sequence.takes_of("patch", patch_id):
+            _check_cancelled(cancelled)
+            patch_takes.append(_listed(sequence, take, patch_fit(sequence, patch_id, take), noted))
+        found["patch"] = {
+            "in_use": _in_use(sequence.in_use("patch", patch_id), noted),
+            "takes": patch_takes,
+        }
+    elif box_id is None:
+        sequence.index(box_id)
     return found
 
 
 def listing(body, *, cancelled=None):
-    """{"ok", "busy", "box", "bridge"}: the take in use and the saved takes of box `body["box"]` with the warnings,
-    then the same for the bridge before it, or None when it has none."""
+    """{"ok", "busy", "box", "bridge", "patch"?}: the take in use and the saved takes of box `body["box"]` with the
+    warnings, then the same for the bridge before it, and/or patch `body["patch"]` when named."""
     try:
         _check_cancelled(cancelled)
         if not isinstance(body, dict):
@@ -497,7 +582,7 @@ def listing(body, *, cancelled=None):
         with continuity.sequence_read_lock(folder):
             _check_cancelled(cancelled)
             sequence = _Sequence(body, parsed=parsed, folder=folder, known=known, context=context, cancelled=cancelled)
-            return listing_for_sequence(sequence, body.get("box"), cancelled=cancelled)
+            return listing_for_sequence(sequence, body.get("box"), patch_id=body.get("patch"), cancelled=cancelled)
     except ERRORS as error:
         return {"ok": False, "error": str(error)}
 
@@ -517,17 +602,21 @@ def rate(body):
 
 
 def _seed_wanted(sequence, kind, box_id):
-    """The seed the posted Timeline gives box `box_id`, or the bridge before it."""
+    """The seed the posted Timeline gives box `box_id`, the bridge before it, or patch `box_id`."""
     if kind == "box":
         return sequence.parsed.boxes[sequence.index(box_id)].seed
+    if kind == "patch":
+        _, patch = sequence.patch(box_id)
+        return patch.get("seed") if patch else None
     bridge = sequence.bridge(box_id)
     return bridge["seed"] if bridge else None
 
 
 def use(body, *, managed_owner=None):
-    """Puts saved take `body["take"]` in place for box `body["box"]`, or for the bridge before it with
-    `"bridge": true`, once the posted Timeline gives it the take's seed: {"ok": True} or {"ok": False, "error"}. A
-    take already in place with the posted `created` and seed answers ok, so a request sent twice moves nothing."""
+    """Puts saved take `body["take"]` in place for box `body["box"]`, for patch `body["patch"]`, or for the bridge
+    before it with `"bridge": true`, once the posted Timeline gives it the take's seed: {"ok": True} or {"ok": False,
+    "error"}. A take already in place with the posted `created` and seed answers ok, so a request sent twice moves
+    nothing."""
     try:
         from .timeline_api.service import authorize_sequence
         if not isinstance(body, dict):
@@ -538,7 +627,12 @@ def use(body, *, managed_owner=None):
             sequence = _Sequence(body, parsed=parsed, folder=folder, known=known, context=context)
             if busy(sequence.folder):
                 return {"ok": False, "error": BUSY}
-            kind, box_id = "bridge" if body.get("bridge") is True else "box", body.get("box")
+            if body.get("patch"):
+                kind, box_id = "patch", body.get("patch")
+            elif body.get("bridge") is True:
+                kind, box_id = "bridge", body.get("box")
+            else:
+                kind, box_id = "box", body.get("box")
             wanted = _seed_wanted(sequence, kind, box_id)
             take = next((item for item in sequence.saved if item["folder"] == body.get("take")), None)
             if take is None:
@@ -548,7 +642,7 @@ def use(body, *, managed_owner=None):
                     return {"ok": True}
                 return {"ok": False, "error": "This take is no longer saved."}
             if _target(take["entry"]) != (kind, box_id):
-                return {"ok": False, "error": "This take belongs to another box."}
+                return {"ok": False, "error": "This take belongs to another patch." if kind == "patch" else "This take belongs to another box."}
             why = sequence.why(take)
             if why:
                 return {"ok": False, "error": f"This take can't be used: {why}."}
@@ -561,7 +655,7 @@ def use(body, *, managed_owner=None):
 
 
 def _put_back(sequence, kind, box_id, take):
-    """Moves `take` into place for the box or bridge, and what was in place to a new folder under takes/, then
+    """Moves `take` into place for the box, bridge, or patch, and what was in place to a new folder under takes/, then
     writes the manifest; when it can't be written, the files go back where they were."""
     entry, now = take["entry"], datetime.datetime.now()
     manifest, current = sequence.manifest, None
@@ -572,9 +666,13 @@ def _put_back(sequence, kind, box_id, take):
             raise ValueError("H3 Timeline: another box's take uses this take's file names now; regenerate the box "
                              "instead")
         entry = take["entry"] = {**entry, "index": index}
+    elif kind == "patch":
+        current = sequence.in_use("patch", box_id)
+        if entry.get("patch") != box_id:
+            entry = take["entry"] = {**entry, "patch": box_id}
     earlier = None
     if current is not None and current["stem"] != entry["stem"]:
-        # The box's take in place has other file names (the box moved since this take): it goes to takes/ first.
+        # The box/patch take in place has other file names: it goes to takes/ first.
         earlier = store.move_take(sequence.folder, current["stem"], now)
     try:
         archived, moves = store.put_back_take(sequence.folder, entry["stem"], take["folder"], now)
@@ -593,14 +691,22 @@ def _put_back(sequence, kind, box_id, take):
 
 
 def _manifest_with(manifest, kind, box_id, take, archived, now):
-    """A copy of `manifest` with `take` in place for the box or bridge, what was in place listed under takes as
+    """A copy of `manifest` with `take` in place for the box, bridge, or patch, what was in place listed under takes as
     `archived` (when anything was), and no full video."""
     entry, manifest = take["entry"], copy.deepcopy(manifest)
     manifest["takes"] = [item for item in manifest.get("takes", []) if item.get("folder") != take["folder"]]
     if archived:
-        manifest["takes"].append({**({"bridge": box_id} if kind == "bridge" else {"index": entry["index"]}),
+        owner_key = {"bridge": {"bridge": box_id}, "patch": {"patch": box_id}}.get(kind, {"index": entry.get("index")})
+        manifest["takes"].append({**owner_key,
                                   "archived": now.isoformat(timespec="seconds"), "folder": archived})
-    if kind == "bridge":
+    if kind == "patch":
+        listed = manifest.setdefault("patches", [])
+        spot = next((number for number, item in enumerate(listed) if item.get("patch") == box_id), None)
+        if spot is None:
+            listed.append(entry)
+        else:
+            listed[spot] = entry
+    elif kind == "bridge":
         listed = manifest.setdefault("bridges", [])
         spot = next((number for number, item in enumerate(listed) if item.get("box") == box_id), None)
         if spot is None:
@@ -677,6 +783,8 @@ def _chosen(sequence, body):
     if scope == "take":
         return [take for take in sequence.saved if take["folder"] == body.get("take")]
     if scope == "other":
+        if body.get("patch"):
+            return sequence.takes_of("patch", body.get("patch"))
         return sequence.takes_of("bridge" if body.get("bridge") is True else "box", body.get("box"))
     if scope == "unusable":
         return [take for take in sequence.saved if sequence.why(take)]
@@ -684,10 +792,12 @@ def _chosen(sequence, body):
 
 
 def delete(body):
-    """{"ok": True, "count", "bytes"} for the takes `body["scope"]` names (see `_chosen`), removed only with
-    `"apply": true`. Every folder must sit directly in takes/ before any is removed, and the manifest keeps the
-    entries of folders that couldn't be removed."""
+    """{"ok": True, "count", "bytes", "protected_by_checkpoints"} for the takes `body["scope"]` names (see `_chosen`),
+    removed only with `"apply": true`. Any take whose immutable `entry["created"]` ID is referenced by a saved
+    checkpoint, active split/freeze/comp in `h3c_projects/`, or the posted timeline is skipped. Every folder must sit
+    directly in takes/ before any is removed, and the manifest keeps the entries of folders that couldn't be removed."""
     try:
+        from . import project_store
         if not isinstance(body, dict):
             raise ValueError(REQUEST)
         parsed, folder, known, context = timeline_node.read_request(body)
@@ -698,9 +808,39 @@ def delete(body):
             if busy(sequence.folder):
                 return {"ok": False, "error": BUSY}
             chosen = _chosen(sequence, body)
+            protected = set(project_store.referenced_takes(sequence.name))
+            raw_tl = body.get("timeline")
+            if isinstance(raw_tl, str) and raw_tl.strip():
+                try:
+                    project_store._collect_timeline_source_takes(json.loads(raw_tl), protected)
+                except ValueError:
+                    pass
+            elif isinstance(raw_tl, dict):
+                project_store._collect_timeline_source_takes(raw_tl, protected)
+            protected_count = 0
+            if protected:
+                eligible = []
+                for take in chosen:
+                    created = (take.get("entry") or {}).get("created")
+                    if created and created in protected:
+                        protected_count += 1
+                    else:
+                        eligible.append(take)
+                chosen = eligible
             if body.get("apply") is True and chosen:
                 _remove(sequence, chosen)
-            return {"ok": True, "count": len(chosen), "bytes": sum(take["bytes"] for take in chosen)}
+            result = {
+                "ok": True,
+                "count": len(chosen),
+                "bytes": sum(take["bytes"] for take in chosen),
+                "protected_by_checkpoints": protected_count,
+            }
+            if protected_count:
+                result["protected_note"] = (
+                    f"Kept {protected_count} take{'s' if protected_count != 1 else ''} referenced by "
+                    "split clips, active comps, or checkpoints."
+                )
+            return result
     except ERRORS as error:
         return {"ok": False, "error": str(error)}
 

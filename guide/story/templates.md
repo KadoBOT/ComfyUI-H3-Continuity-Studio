@@ -4,13 +4,13 @@ A **template** is a video you want yours to resemble, written as text: its seque
 
 ## Pick a template
 
-On the Studio's **Story** page, the **Template** row follows **Idea**.
+In Studio's **Story** drawer, choose a preset or type a custom format in **Story format**, or pick a saved Markdown template under **Saved template**.
 
 [![A template selected on the Story page](../assets/screens/story-template.png)](../assets/screens/story-template.png)
 
-The list has **None**, then your templates grouped by subfolder, then **Examples**. Under it, the row shows the template's description and what it loads, for example *SKILL.md and 1 reference, 1,848 characters*, plus any references it skipped, a note when its front matter couldn't be read, and a problem when Write would refuse it. The last line names your template folder, with **Refresh** for files you add while the page is open.
+The list has **None**, then your templates grouped by subfolder, then **Examples**. Under it, the row shows the template's description and what it loads, for example *SKILL.md and 1 reference, 1,848 characters*, plus any references it skipped, a note when its front matter couldn't be read, and a problem when Story would refuse it. The last line names your template folder, with **Refresh** for files you add while the drawer is open.
 
-The choice is saved with the workflow as the Story node's `template` setting. **Export story** keeps the choice but not the template's files.
+The choice is saved in the Timeline project (`story.template`). **Project settings → Export JSON** keeps the choice but not the template's files.
 
 ## Your template folder
 
@@ -55,16 +55,16 @@ The list's **Examples** ship with H3 from its `examples/templates` folder and ar
 - **Music video**: performance and story intercut over the song's sections, cut on the beat.
 - **Trailer**: a skill whose `SKILL.md` gives the style and rules and whose `references/sequence.md` gives the sequence, from the cold open to the final sting.
 
-## What Write does with a template
+## What Story does with a template
 
-Write reads the template when it starts, so edits reach the next Write.
+Studio reads the template whenever a Story action starts, so edits reach the next run immediately.
 
-- **The planner** spreads the template's sequence over the clips in order, stretching or repeating it to fill them. The template's own length is not the video's.
-- **Each clip writer** (Write and **Rewrite selected clip**) stages its part in the template's look, camera, editing rhythm, transitions, typography and sound.
-- **Story feedback** and **Update prose** keep revised clips in the template's style.
+- **Generate outline** spreads the template's sequence over the clips in order, stretching or repeating it to fill them. The template's own length is not the video's.
+- **Expand** and **AI ▾ → Rewrite clip** stage each clip in the template's look, camera, editing rhythm, transitions, typography and sound.
+- **Update downstream** keeps rewritten unrendered clips in the template's style.
 
-When instructions conflict, the template ranks **after everything you wrote**. Without a bible, the Guide and your idea win; with a [Story bible](cast.md), the planner follows the Guide, then the idea, the bible, the template and last its planning rules. A plan made with a template is planned again when the template's text changes. The Vision check, Build bible, bridge prompts and Prepare don't use it.
+When instructions conflict, the template ranks **after everything you wrote**: your Story rules, premise, [Cast](cast.md) entries and clip beats win over the template. The Vision continuity check, bridge prompts and reference preparation don't use it.
 
 ## A missing template
 
-If the saved template is no longer in the list (renamed, deleted, or a story from another PC), the row shows `<id> (missing)`. Write, Rewrite, feedback and Update prose refuse it before sending anything, naming the template and folder. Put the file back or choose another template or **None**.
+If the saved template is no longer in the list (renamed, deleted, or opened on another PC), the row shows `<id> (missing)`. **Generate outline**, **Expand**, **Rewrite clip** and **Update downstream** refuse it before sending anything, naming the template and folder. Put the file back or choose another template or **None**.

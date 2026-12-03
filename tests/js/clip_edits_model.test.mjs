@@ -1,0 +1,835 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as model from '../../web/h3c_timeline_model.mjs';
+import * as tracks from '../../web/h3c_tracks.mjs';
+import * as partialVideo from '../../web/h3c_partial_video.mjs';
+import { EditHistory } from '../../web/h3c_history.mjs';
+import { Studio } from '../../web/h3c_studio.mjs';
+
+const makeDoc = (boxes, extra = {}) => JSON.stringify({
+  version: 1,
+  prompt: 'Shared prompt.',
+  boxes,
+  ...extra,
+});
+
+const trackedDoc = (boxes, extra = {}) => makeDoc(boxes, {
+  requires: [tracks.FEATURE],
+  tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+  ...extra,
+});
+
+test('CLIP_EDITS_FEATURE is in OWN_FEATURES and requiredFeatures emits it for every clip-edits-1 field', () => {
+  assert.equal(model.CLIP_EDITS_FEATURE, 'clip-edits-1');
+  assert.ok(model.OWN_FEATURES.includes('clip-edits-1'));
+
+  const base = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, prompt: 'Base.', seed: 1 },
+  ]));
+  assert.deepEqual(model.requiredFeatures(base), []);
+  assert.deepEqual(model.unknownFeatures(model.parseState(makeDoc(
+    [{ id: 'a', frames: 124, cut: true, prompt: 'Base.', seed: 1 }],
+    { requires: ['clip-edits-1'] },
+  ))), []);
+
+  // 1. trim_in > 0
+  const sTrimIn = structuredClone(base);
+  sTrimIn.boxes[0].trim_in = 12;
+  assert.ok(model.requiredFeatures(sTrimIn).includes('clip-edits-1'));
+
+  // 2. trim_out != null
+  const sTrimOut = structuredClone(base);
+  sTrimOut.boxes[0].trim_out = 90;
+  assert.ok(model.requiredFeatures(sTrimOut).includes('clip-edits-1'));
+
+  // 3. source_take != null
+  const sSource = structuredClone(base);
+  sSource.boxes[0].source_take = '2026-11-30T01:00:00';
+  assert.ok(model.requiredFeatures(sSource).includes('clip-edits-1'));
+
+  // 4. freeze != null
+  const sFreeze = structuredClone(base);
+  sFreeze.boxes[0].freeze = { source_take: '2026-11-30T01:00:00', source_frame: 10, frames: 24 };
+  assert.ok(model.requiredFeatures(sFreeze).includes('clip-edits-1'));
+
+  // 5. patches.length > 0
+  const sPatch = structuredClone(base);
+  model.addPatch(sPatch, 0, { kind: 'ai_chunk', in_frame: 20, out_frame: 60, prompt: 'Fix @chunk' });
+  assert.ok(model.requiredFeatures(sPatch).includes('clip-edits-1'));
+
+  // 6. markers.length > 0
+  const sMarker = structuredClone(base);
+  model.addMarker(sMarker, 48, 'Beat 1');
+  assert.ok(model.requiredFeatures(sMarker).includes('clip-edits-1'));
+});
+
+test('parseState and serialize round-trip all clip-edits-1 and M2 patch fields while stripping active_take', () => {
+  const raw = makeDoc([
+    {
+      id: 'b1',
+      frames: 124,
+      cut: true,
+      prompt: 'Kitchen.',
+      seed: 42,
+      trim_in: 10,
+      trim_out: 110,
+      source_take: '2026-11-30T01:00:00',
+      source_box: 'b0',
+      patches: [
+        {
+          id: 'p_ai',
+          kind: 'ai_chunk',
+          in_frame: 20,
+          out_frame: 60,
+          snapped_start: 22,
+          snapped_end: 68,
+          exit_mode: 'keep_ending',
+          prompt: 'Red sweater from @chunk.',
+          ai_history: [{ role: 'user', text: 'Red sweater' }],
+          audio_mode: 'preserve_source',
+          ref_mode: 'video_ref',
+          fade_in: 0,
+          fade_out: 4,
+          bypass: false,
+          seed: 12345,
+          seed_mode: 'fixed',
+          active_take: 'MUST_BE_STRIPPED',
+        },
+        {
+          id: 'p_audio',
+          kind: 'audio_patch',
+          in_frame: 60,
+          out_frame: 80,
+          audio_mode: 'duck',
+          gain_db: -12,
+          bypass: false,
+          active_take: 'STRIP_ME_TOO',
+        },
+        {
+          id: 'p_kf',
+          kind: 'keyframe_chunk',
+          in_frame: 80,
+          out_frame: 108,
+          guide_frame: 92,
+          guide_image: { filename: 'fix_92.png', subfolder: 'h3_previews', type: 'output' },
+          bypass: false,
+        },
+      ],
+    },
+    {
+      id: 'b2',
+      frames: 24,
+      exact: true,
+      cut: true,
+      prompt: 'Hold.',
+      seed: 99,
+      freeze: { source_take: '2026-11-30T01:00:00', source_frame: 50, frames: 24 },
+    },
+  ], {
+    requires: ['clip-edits-1'],
+    markers: [{ id: 'm_1', frame: 36, label: 'Hook', color: '#E0605A' }],
+  });
+
+  const parsed = model.parseState(raw);
+  assert.equal(parsed.boxes[0].trim_in, 10);
+  assert.equal(parsed.boxes[0].trim_out, 110);
+  assert.equal(parsed.boxes[0].source_take, '2026-11-30T01:00:00');
+  assert.equal(parsed.boxes[0].source_box, 'b0');
+  assert.deepEqual(parsed.boxes[1].freeze, { source_take: '2026-11-30T01:00:00', source_frame: 50, frames: 24 });
+  assert.deepEqual(parsed.markers, [{ id: 'm_1', frame: 36, label: 'Hook', color: '#E0605A' }]);
+
+  const [pAi, pAudio, pKf] = parsed.boxes[0].patches;
+  assert.equal('active_take' in pAi, false);
+  assert.equal('active_take' in pAudio, false);
+  assert.equal(pAi.audio_mode, 'keep_original');
+  assert.equal(pAudio.gain_db, -12);
+  assert.equal(pKf.guide_frame, 92);
+  assert.deepEqual(pKf.keyframe_image, { filename: 'fix_92.png', subfolder: 'h3_previews', type: 'output' });
+
+  // Re-inject active_take in memory to confirm serialize strips it too
+  parsed.boxes[0].patches[0].active_take = 'SHOULD_NEVER_SERIALIZE';
+  const serialized = model.serialize(parsed);
+  const rawOut = JSON.parse(serialized);
+  assert.ok(rawOut.requires.includes('clip-edits-1'));
+  assert.equal('active_take' in rawOut.boxes[0].patches[0], false);
+
+  const reparsed = model.parseState(serialized);
+  assert.equal(reparsed.boxes[0].patches.length, 3);
+  assert.equal(reparsed.boxes[0].patches[1].gain_db, -12);
+  assert.equal(reparsed.boxes[0].patches[2].guide_frame, 92);
+  assert.equal(reparsed.boxes[0].patches[2].keyframe_image.filename, 'fix_92.png');
+  assert.deepEqual(reparsed.markers, parsed.markers);
+});
+
+test('trimClip in tracks mode advances box.start by delta trim_in (B3) and never mutates following cut (B2)', () => {
+  const state = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'First.', seed: 1 },
+    { id: 'b', track: 'v1', start: 124, frames: 68, cut: false, prompt: 'Continues.', seed: 2 },
+  ]));
+
+  // Left-trim 0 -> 24 advances box.start by +24, keeping right edge at 124
+  model.trimClip(state, 0, { trim_in: 24 });
+  assert.equal(state.boxes[0].trim_in, 24);
+  assert.equal(state.boxes[0].trim_out, undefined);
+  assert.equal(state.boxes[0].start, 24);
+  assert.equal(model.visibleFrames(state, 0), 100);
+  assert.equal(tracks.endFrame(state, 'a'), 124);
+  assert.equal(state.boxes[0].frames, 124, 'trimClip must never mutate box.frames');
+  assert.equal(state.boxes[1].cut, false, 'B2: must never mutate following clip cut');
+  tracks.validate(state);
+
+  // Right-trim to 100 keeps start at 24 and leaves following clip cut: false untouched
+  model.trimClip(state, 0, { trim_out: 100 });
+  assert.equal(state.boxes[0].start, 24);
+  assert.equal(state.boxes[0].trim_out, 100);
+  assert.equal(model.visibleFrames(state, 0), 76);
+  assert.equal(tracks.endFrame(state, 'a'), 100);
+  assert.equal(state.boxes[1].cut, false, 'B2: right-trim must never flip i+1.cut to true');
+  tracks.validate(state);
+
+  // Expanding left back to 0 restores start = 0 and removes trim_in
+  model.trimClip(state, 0, { trim_in: 0 });
+  assert.equal(state.boxes[0].start, 0);
+  assert.equal(state.boxes[0].trim_in, undefined);
+  assert.equal(model.visibleFrames(state, 0), 100);
+});
+
+test('slipClip keeps visible duration and start constant; slideSeam adjusts cut seam in lockstep', () => {
+  const state = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, trim_in: 10, trim_out: 80, prompt: 'A', seed: 1 },
+    { id: 'b', track: 'v1', start: 70, frames: 124, cut: true, trim_in: 20, trim_out: 100, prompt: 'B', seed: 2 },
+  ]));
+
+  // Slip A by +15 frames: [10, 80) -> [25, 95), start stays 0, visible stays 70
+  model.slipClip(state, 0, 15);
+  assert.equal(state.boxes[0].trim_in, 25);
+  assert.equal(state.boxes[0].trim_out, 95);
+  assert.equal(state.boxes[0].start, 0);
+  assert.equal(model.visibleFrames(state, 0), 70);
+
+  // Slip clamps cleanly at 0 and rendered
+  model.slipClip(state, 0, 200);
+  assert.equal(state.boxes[0].trim_in, 54);
+  assert.equal(state.boxes[0].trim_out, undefined); // 124 === rendered omitted
+  assert.equal(model.visibleFrames(state, 0), 70);
+
+  // Reset A to [10, 80) and slide seam (a, b) by +10 frames
+  state.boxes[0].trim_in = 10;
+  state.boxes[0].trim_out = 80;
+  model.slideSeam(state, 0, 1, 10);
+  assert.equal(state.boxes[0].trim_out, 90);
+  assert.equal(state.boxes[1].trim_in, 30);
+  assert.equal(state.boxes[1].start, 80);
+  assert.equal(tracks.endFrame(state, 'a'), 80);
+  assert.equal(tracks.endFrame(state, 'b'), 150);
+  tracks.validate(state);
+
+  // Slide seam left by -25 frames -> B.trim_in goes 30 -> 5, B.start goes 80 -> 55, A.trim_out goes 90 -> 65
+  model.slideSeam(state, 0, 1, -25);
+  assert.equal(state.boxes[0].trim_out, 65);
+  assert.equal(state.boxes[1].trim_in, 5);
+  assert.equal(state.boxes[1].start, 55);
+  assert.equal(tracks.endFrame(state, 'a'), 55);
+  assert.equal(tracks.endFrame(state, 'b'), 150);
+  tracks.validate(state);
+});
+
+test('Review Focus #3: splitClipAt splits straddling patch pinning source_take and writes zero active_take', () => {
+  const state = model.parseState(trackedDoc([
+    { id: 'A', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Woman in kitchen.', seed: 10 },
+    { id: 'C', track: 'v1', start: 124, frames: 68, cut: false, prompt: 'Continuation.', seed: 20 },
+  ]));
+  const pBefore = model.addPatch(state, 0, { id: 'p_before', kind: 'ai_chunk', in_frame: 0, out_frame: 15, prompt: 'Early.' });
+  const pStraddle = model.addPatch(state, 0, { id: 'p_mid', kind: 'ai_chunk', in_frame: 20, out_frame: 80, prompt: 'Mid @chunk.' });
+  const pAfter = model.addPatch(state, 0, { id: 'p_after', kind: 'ai_chunk', in_frame: 90, out_frame: 115, prompt: 'Late.' });
+
+  const history = new EditHistory(state);
+  const res = model.splitClipAt(state, 0, 50, '2026-11-30T10:00:00', { [pStraddle]: '2026-11-30T10:05:00' });
+  history.record(state, 'Split clip 1');
+
+  assert.equal(state.boxes.length, 3);
+  const [left, right, following] = state.boxes;
+  assert.equal(left.id, 'A');
+  assert.equal(left.trim_in, undefined);
+  assert.equal(left.trim_out, 50);
+  assert.equal(left.start, 0);
+  assert.equal(model.visibleFrames(state, 0), 50);
+
+  assert.equal(right.id, res.rightId);
+  assert.equal(right.cut, true);
+  assert.equal(right.frames, 124);
+  assert.equal(right.trim_in, 50);
+  assert.equal(right.source_take, '2026-11-30T10:00:00');
+  assert.equal(right.source_box, 'A');
+  assert.equal(right.track, 'v1');
+  assert.equal(right.start, 50);
+  assert.equal(model.visibleFrames(state, 1), 74);
+  assert.equal(following.cut, false, 'B2: split must not mutate following clip cut');
+  tracks.validate(state);
+
+  // Patches on Left A: p_before [0,15) and cropped p_mid [20,50)
+  assert.deepEqual(
+    left.patches.map((p) => [p.id, p.in_frame, p.out_frame]),
+    [[pBefore, 0, 15], [pStraddle, 20, 50]],
+  );
+  for (const p of left.patches) assert.equal('active_take' in p, false);
+
+  // Patches on Right B: split copy [50,80) with source_take = patchCreated, plus p_after [90,115)
+  const rightMid = right.patches.find((p) => p.in_frame === 50 && p.out_frame === 80);
+  const rightLate = right.patches.find((p) => p.id === pAfter);
+  assert.ok(rightMid, 'right half must carry [50, 80) split copy of straddling patch');
+  assert.notEqual(rightMid.id, pStraddle, 'right split copy must get a distinct patch id');
+  assert.equal(rightMid.source_take, '2026-11-30T10:05:00');
+  assert.equal('active_take' in rightMid, false);
+  assert.ok(rightLate);
+  assert.equal(rightLate.in_frame, 90);
+  assert.equal(rightLate.out_frame, 115);
+  assert.equal('active_take' in rightLate, false);
+
+  // Serialization preserves everything with zero active_take
+  const round = model.parseState(model.serialize(state));
+  assert.ok(round.requires.includes('clip-edits-1'));
+  for (const box of round.boxes) {
+    for (const p of box.patches ?? []) assert.equal('active_take' in p, false);
+  }
+
+  // Undo restores original unsplit single clip cleanly
+  const undone = history.jump(0);
+  assert.equal(undone.boxes.length, 2);
+  assert.equal(undone.boxes[0].trim_out, undefined);
+  assert.equal(undone.boxes[0].patches.find((p) => p.id === pStraddle).out_frame, 80);
+});
+
+test('branchFromFrame snaps to zero-VAE carry end, appends continuing clip, and optionally archives tail', () => {
+  const state = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Opening.', seed: 1 },
+  ]));
+
+  const res = model.branchFromFrame(state, 0, 60, 39, {
+    archiveTail: true,
+    activeTakeCreated: '2026-11-30T02:00:00',
+  });
+  // Fresh clip: nearest 17k + 5 <= 60 is 56
+  assert.equal(res.branchFrame, 56);
+  assert.equal(state.boxes[0].trim_out, 56);
+  assert.equal(state.boxes.length, 3);
+  assert.equal(state.boxes[1].cut, false);
+  assert.equal(state.boxes[1].start, 56);
+  assert.equal(state.boxes[2].cut, true);
+  assert.equal(state.boxes[2].trim_in, 56);
+  assert.equal(state.boxes[2].source_take, '2026-11-30T02:00:00');
+  assert.equal(state.boxes[2].source_box, 'a');
+  tracks.validate(state);
+
+  // Continuing clip (saved context=39): clip-local 40 -> saved-run 79 -> snaps down to 73 (17*4+5) -> clip-local 34!
+  const seq = model.parseState(makeDoc([
+    { id: 'b1', frames: 124, cut: true, prompt: 'First.', seed: 1 },
+    { id: 'b2', frames: 119, cut: false, prompt: 'Second.', seed: 2 },
+  ]));
+  const contRes = model.branchFromFrame(seq, 1, 40, 39, { archiveTail: false });
+  assert.equal(contRes.branchFrame, 34);
+  assert.equal(seq.boxes[1].trim_out, 34);
+  assert.equal(seq.boxes[2].cut, false);
+});
+
+test('insertFreezeFrame splits mid-clip and inserts a CPU freeze hold clip without overlap', () => {
+  const state = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Action.', seed: 1 },
+    { id: 'b', track: 'v1', start: 124, frames: 68, cut: true, prompt: 'Next.', seed: 2 },
+  ]));
+
+  const res = model.insertFreezeFrame(state, 0, 50, '2026-11-30T03:00:00', 24);
+  assert.equal(state.boxes.length, 4);
+  assert.equal(state.boxes[0].trim_out, 50);
+  assert.equal(state.boxes[0].start, 0);
+  const freeze = state.boxes[res.freezeIndex];
+  assert.equal(res.freezeIndex, 1);
+  assert.deepEqual(freeze.freeze, { source_take: '2026-11-30T03:00:00', source_frame: 50, frames: 24 });
+  assert.equal(freeze.start, 50);
+  assert.equal(model.visibleFrames(state, 1), 24);
+  // Right half shifted right by +24
+  assert.equal(state.boxes[2].trim_in, 50);
+  assert.equal(state.boxes[2].source_take, '2026-11-30T03:00:00');
+  assert.equal(state.boxes[2].start, 74);
+  // Following clip shifted right by +24
+  assert.equal(state.boxes[3].start, 148);
+  tracks.validate(state);
+});
+
+test('patch CRUD enforces non-overlapping active invariant and togglePatchBypass auto-bypasses overlapping active patches', () => {
+  const state = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, prompt: 'Scene.', seed: 1 },
+  ]));
+
+  const p1 = model.addPatch(state, 0, { kind: 'ai_chunk', in_frame: 20, out_frame: 60, prompt: 'First.' });
+  const p3 = model.addPatch(state, 0, { kind: 'ai_chunk', in_frame: 60, out_frame: 100, prompt: 'Touching.' });
+  assert.equal(state.boxes[0].patches[0].audio_mode, 'keep_original');
+  assert.equal(state.boxes[0].patches[0].fade_out, 4);
+
+  // Overlapping active add throws without bypassOverlapping
+  assert.throws(
+    () => model.addPatch(state, 0, { kind: 'ai_chunk', in_frame: 40, out_frame: 70, prompt: 'Overlap.' }),
+    /overlap/i,
+  );
+
+  // Adding with bypass: true is allowed even when overlapping p1 and p3
+  const p2 = model.addPatch(state, 0, {
+    kind: 'take', in_frame: 40, out_frame: 70, source_take: '2026-11-30T04:00:00', bypass: true,
+  });
+  assert.equal(state.boxes[0].patches.find((p) => p.id === p2).bypass, true);
+
+  // Un-bypassing p2 automatically sets bypass: true on overlapping active patches p1 and p3!
+  const toggled = model.togglePatchBypass(state, 0, p2);
+  assert.equal(toggled.bypass, false);
+  assert.deepEqual(new Set(toggled.autoBypassed), new Set([p1, p3]));
+  assert.equal(state.boxes[0].patches.find((p) => p.id === p1).bypass, true);
+  assert.equal(state.boxes[0].patches.find((p) => p.id === p2).bypass, false);
+  assert.equal(state.boxes[0].patches.find((p) => p.id === p3).bypass, true);
+
+  // Adding with bypassOverlapping: true auto-bypasses p2
+  const p4 = model.addPatch(state, 0, {
+    kind: 'ai_chunk', in_frame: 50, out_frame: 65, prompt: 'Override.', bypassOverlapping: true,
+  });
+  assert.equal(state.boxes[0].patches.find((p) => p.id === p2).bypass, true);
+  assert.equal(state.boxes[0].patches.find((p) => p.id === p4).bypass, false);
+
+  // updatePatch updates prompt & fade cleanly without active_take
+  model.updatePatch(state, 0, p4, { prompt: 'Updated @chunk.', fade_out: 6, active_take: 'DROP' });
+  const updated = state.boxes[0].patches.find((p) => p.id === p4);
+  assert.equal(updated.prompt, 'Updated @chunk.');
+  assert.equal(updated.fade_out, 6);
+  assert.equal('active_take' in updated, false);
+
+  // removePatch cleans up empty patches array
+  for (const id of [p1, p2, p3, p4]) assert.equal(model.removePatch(state, 0, id), true);
+  assert.equal(state.boxes[0].patches, undefined);
+  assert.deepEqual(model.requiredFeatures(state), []);
+});
+
+test('promotePatchToClip splits host clip cleanly into before/middle/after standalone clips', () => {
+  const state = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Base.', seed: 1 },
+  ]));
+  const pId = model.addPatch(state, 0, { kind: 'ai_chunk', in_frame: 39, out_frame: 85, prompt: 'Red sweater.' });
+
+  const res = model.promotePatchToClip(state, 0, pId, 'BASE_T1', 'PATCH_T1');
+  assert.equal(state.boxes.length, 3);
+  assert.equal(res.promotedIndex, 1);
+  // Before: [0, 39)
+  assert.equal(state.boxes[0].id, 'a');
+  assert.equal(state.boxes[0].start, 0);
+  assert.equal(state.boxes[0].trim_out, 39);
+  // Middle (promoted patch): [39, 85) with source_take = PATCH_T1
+  assert.equal(state.boxes[1].start, 39);
+  assert.equal(state.boxes[1].trim_in, 39);
+  assert.equal(state.boxes[1].trim_out, 85);
+  assert.equal(state.boxes[1].source_take, 'PATCH_T1');
+  assert.equal(state.boxes[1].source_box, 'a');
+  assert.equal(state.boxes[1].patches, undefined);
+  // After: [85, 124) with source_take = BASE_T1
+  assert.equal(state.boxes[2].start, 85);
+  assert.equal(state.boxes[2].trim_in, 85);
+  assert.equal(state.boxes[2].trim_out, undefined);
+  assert.equal(state.boxes[2].source_take, 'BASE_T1');
+  tracks.validate(state);
+});
+
+test('markers CRUD maintains sorted order and clip-edits-1 feature requirement', () => {
+  const state = model.parseState(makeDoc([{ id: 'a', frames: 124, cut: true, prompt: 'A', seed: 1 }]));
+  const m2 = model.addMarker(state, 96, 'End beat');
+  const m1 = model.addMarker(state, 24, 'Intro', '#F0C674');
+  assert.deepEqual(state.markers.map((m) => m.frame), [24, 96]);
+  assert.equal(m2.color, '#4EA1F3');
+  assert.ok(model.requiredFeatures(state).includes('clip-edits-1'));
+
+  model.updateMarker(state, m1.id, { frame: 110, label: 'Moved' });
+  assert.deepEqual(state.markers.map((m) => [m.id, m.frame, m.label]), [
+    [m2.id, 96, 'End beat'],
+    [m1.id, 110, 'Moved'],
+  ]);
+
+  assert.equal(model.removeMarker(state, m1.id), true);
+  assert.equal(model.removeMarker(state, m2.id), true);
+  assert.equal(state.markers, undefined);
+  assert.deepEqual(model.requiredFeatures(state), []);
+});
+
+test('classifyRangeSelection distinguishes single clip, adjacent seam (i, i+1), and multi-clip ranges', () => {
+  const state = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, trim_in: 24, trim_out: 100, prompt: 'A', seed: 1 }, // visible 76: [0, 76)
+    { id: 'b', frames: 68, cut: true, prompt: 'B', seed: 2 },                               // visible 68: [76, 144)
+    { id: 'c', frames: 56, cut: true, prompt: 'C', seed: 3 },                               // visible 56: [144, 200)
+  ]));
+
+  // Inside single trimmed clip A: global [16, 56) -> local [40, 80)
+  const clipSel = model.classifyRangeSelection(state, 16, 56);
+  assert.equal(clipSel.kind, 'clip');
+  assert.equal(clipSel.boxIndex, 0);
+  assert.equal(clipSel.boxId, 'a');
+  assert.equal(clipSel.localIn, 40);
+  assert.equal(clipSel.localOut, 80);
+
+  // Spanning adjacent clip 0 and clip 1 -> seam
+  const seamSel = model.classifyRangeSelection(state, 60, 100);
+  assert.equal(seamSel.kind, 'seam');
+  assert.equal(seamSel.beforeIndex, 0);
+  assert.equal(seamSel.afterIndex, 1);
+  assert.equal(seamSel.seamFrame, 76);
+
+  // Spanning 3 clips -> multi
+  const multiSel = model.classifyRangeSelection(state, 10, 180);
+  assert.equal(multiSel.kind, 'multi');
+  assert.deepEqual(multiSel.indices, [0, 1, 2]);
+});
+
+test('computeSnappedPatchWindow matches h3_continuity/patches.py compute_window across all grid cases', () => {
+  // 1. Fresh clip interior: 124f, ctx=0, [42, 82) -> edit [39, 85), ref [34, 90) (56f)
+  const w1 = model.computeSnappedPatchWindow(124, 0, 42, 82, 'keep_ending', 39);
+  assert.equal(w1.prefix_start_l, 0);
+  assert.equal(w1.edit_start_l, 39);
+  assert.equal(w1.edit_end_l, 85);
+  assert.equal(w1.suffix_end_l, 124);
+  assert.equal(w1.snapped_start, 39);
+  assert.equal(w1.snapped_end, 85);
+  assert.equal(w1.ref_start_l, 34);
+  assert.equal(w1.ref_frames, 56);
+  assert.equal(w1.has_prefix_pin, true);
+  assert.equal(w1.has_suffix_pin, true);
+  assert.equal(w1.is_full_clip, true);
+
+  // 2. Continuing clip frame 0: 119f, ctx=39, [0, 20) -> prefix [0,39), edit [39,68), suffix [68,107), snapped [0, 29)
+  const w2 = model.computeSnappedPatchWindow(119, 39, 0, 20, 'keep_ending', 39);
+  assert.equal(w2.has_prefix_pin, true);
+  assert.equal(w2.has_suffix_pin, true);
+  assert.equal(w2.prefix_start_l, 0);
+  assert.equal(w2.edit_start_l, 39);
+  assert.equal(w2.edit_end_l, 68);
+  assert.equal(w2.suffix_end_l, 107);
+  assert.equal(w2.snapped_start, 0);
+  assert.equal(w2.snapped_end, 29);
+
+  // 3. Fresh near-start: drops prefix pin, aligns edit_end_l mod 17
+  const w3 = model.computeSnappedPatchWindow(124, 0, 0, 20, 'keep_ending', 39);
+  assert.equal(w3.has_prefix_pin, false);
+  assert.equal(w3.has_suffix_pin, true);
+  assert.equal(w3.edit_start_l, 0);
+  assert.equal(w3.edit_end_l, 34);
+  assert.equal(w3.snapped_start, 0);
+  assert.equal(w3.snapped_end, 34);
+  assert.equal(w3.ref_start_l, 0);
+  assert.equal(w3.ref_frames, 39);
+
+  // 4. Near-end drops suffix pin
+  const w4 = model.computeSnappedPatchWindow(124, 0, 100, 121, 'keep_ending', 39);
+  assert.equal(w4.has_prefix_pin, true);
+  assert.equal(w4.has_suffix_pin, false);
+  assert.equal(w4.edit_end_l, 124);
+  assert.equal(w4.ref_start_l + w4.ref_frames, 124);
+
+  // 5. continue_to_end drops suffix pin
+  const w5 = model.computeSnappedPatchWindow(124, 0, 42, 82, 'continue_to_end', 39);
+  assert.equal(w5.has_prefix_pin, true);
+  assert.equal(w5.has_suffix_pin, false);
+  assert.equal(w5.edit_start_l, 39);
+  assert.equal(w5.edit_end_l, 124);
+  assert.equal(w5.ref_start_l, 34);
+  assert.equal(w5.ref_frames, 90);
+
+  // 6. Long clip (>362f) windowed + carry-pin shrinking + overflow rejection
+  const wLong = model.computeSnappedPatchWindow(498, 0, 100, 410, 'keep_ending', 39);
+  assert.equal(wLong.is_full_clip, false);
+  assert.equal(wLong.output_start_l, wLong.prefix_start_l);
+  assert.equal(wLong.output_end_l, wLong.suffix_end_l);
+  assert.ok(wLong.output_end_l - wLong.output_start_l <= 362);
+  assert.equal(wLong.prefix_start_l % 17, 0);
+  assert.throws(() => model.computeSnappedPatchWindow(498, 0, 20, 460, 'keep_ending', 39), /exceeds max_frames/);
+});
+
+test('tracks, partial_video clock, and Studio timelineFrameOf/seekTimeline map visibleFrames and trim_in accurately', () => {
+  // Sequential mode with trimmed clip 1 (visible 76: [0, 76)) and clip 2 (visible 68: [76, 144))
+  const seqState = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, trim_in: 24, trim_out: 100, prompt: 'A', seed: 1 },
+    { id: 'b', frames: 68, cut: true, prompt: 'B', seed: 2 },
+  ], {
+    bridges: [{ before: 'b', frames: 29, seed: 7, prompt: 'Bridge.' }],
+  }));
+
+  assert.equal(tracks.startFrame(seqState, 'a'), 0);
+  assert.equal(tracks.endFrame(seqState, 'a'), 76);
+  assert.equal(tracks.startFrame(seqState, 'b'), 76);
+  assert.equal(tracks.endFrame(seqState, 'b'), 144);
+  assert.deepEqual(
+    tracks.visibleSpans(seqState).map((s) => [s.start, s.end, s.id]),
+    [[0, 76, 'a'], [76, 144, 'b']],
+  );
+
+  // videoClock reflects visibleFrames + insertion bridge hold at frame 76
+  const clock = partialVideo.videoClock(seqState);
+  assert.deepEqual(clock, [
+    [0, 76, 0, 1],
+    [76, 29, 76, 0],
+    [105, 68, 76, 1],
+  ]);
+  assert.equal(partialVideo.timelineFrame(clock, 110 / 24), 81);
+  assert.equal(partialVideo.videoSeconds(clock, 81), 110 / 24);
+
+  // Studio timelineFrameOf / seekTimeline on raw untrimmed take (accounts for trim_in=24 and visible=76)
+  const rawVideo = { currentTime: 48 / 24, dataset: { view: 'take', box: 'a' } };
+  let playhead = null;
+  let switchedTo = null;
+  const mockStudio = Object.create(Studio.prototype);
+  mockStudio.screen = {
+    firstElementChild: rawVideo,
+    querySelector: () => rawVideo,
+  };
+  mockStudio.setView = (v) => { switchedTo = v; };
+  mockStudio.host = {
+    editor: {
+      state: seqState,
+      videoClock: clock,
+      fullLink: { hidden: true },
+      setPlayhead: (f) => { playhead = f; },
+    },
+  };
+
+  // Raw frame 48 - trim_in 24 = Timeline frame 24
+  assert.equal(mockStudio.timelineFrameOf(rawVideo), 24);
+
+  // Raw frame past trim_out (120) clamps to visible end (76)
+  rawVideo.currentTime = 120 / 24;
+  assert.equal(mockStudio.timelineFrameOf(rawVideo), 76);
+
+  // Raw frame before trim_in (10) clamps to clip start (0)
+  rawVideo.currentTime = 10 / 24;
+  assert.equal(mockStudio.timelineFrameOf(rawVideo), 0);
+
+  // seekTimeline(24) inside trimmed clip A seeks raw take to (24 + trim_in=24) / 24 = 2.0s
+  mockStudio.seekTimeline(24);
+  assert.equal(rawVideo.currentTime, 48 / 24);
+  assert.equal(switchedTo, null);
+
+  // seekTimeline(80) is past visible end 76 (even though < box.frames 124!), so does NOT seek rawVideo
+  mockStudio.seekTimeline(80);
+  assert.equal(rawVideo.currentTime, 48 / 24);
+  assert.equal(playhead, 80);
+
+  // Stacked (already trimmed) video uses offset 0 instead of adding trim_in twice
+  const stackedVideo = { currentTime: 24 / 24, dataset: { view: 'take', box: 'a', stacked: '1' } };
+  mockStudio.screen = { firstElementChild: stackedVideo, querySelector: () => stackedVideo };
+  assert.equal(mockStudio.timelineFrameOf(stackedVideo), 24);
+  mockStudio.seekTimeline(36);
+  assert.equal(stackedVideo.currentTime, 36 / 24);
+});
+
+test('edge cases: unrendered split, branch tail patch id uniqueness, promote edge spans, and tracks classifyRangeSelection', () => {
+  // 1. Unrendered clip split preserves total frames with exact flags
+  const unrendered = model.parseState(trackedDoc([
+    { id: 'u1', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Draft.', seed: 1 },
+  ]));
+  model.splitClipAt(unrendered, 0, 60, null);
+  assert.equal(unrendered.boxes.length, 2);
+  assert.equal(unrendered.boxes[0].frames, 60);
+  assert.equal(unrendered.boxes[0].exact, true);
+  assert.equal(unrendered.boxes[1].frames, 64);
+  assert.equal(unrendered.boxes[1].start, 60);
+  assert.equal(unrendered.boxes[1].source_take, undefined);
+  tracks.validate(unrendered);
+
+  // 2. branchFromFrame with archiveTail deduplicates patch ids across kept clip and archived tail
+  const branched = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Scene.', seed: 1 },
+  ]));
+  const lateId = model.addPatch(branched, 0, { id: 'p_late', kind: 'ai_chunk', in_frame: 80, out_frame: 110, prompt: 'Late.' });
+  model.branchFromFrame(branched, 0, 60, 39, {
+    archiveTail: true,
+    activeTakeCreated: 'T1',
+    patchCreatedById: { [lateId]: 'P_LATE_TAKE' },
+  });
+  const tailPatch = branched.boxes[2].patches[0];
+  assert.notEqual(tailPatch.id, lateId, 'archived tail patch must get distinct id from kept box patch');
+  assert.equal(tailPatch.source_take, 'P_LATE_TAKE');
+  assert.equal('active_take' in tailPatch, false);
+  tracks.validate(branched);
+
+  // 3. promotePatchToClip when patch starts at clip opening (no before) and when patch covers entire visible clip
+  const leftEdge = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, new_scene: true, prompt: 'Base.', seed: 1 },
+  ]));
+  const pStart = model.addPatch(leftEdge, 0, { kind: 'ai_chunk', in_frame: 0, out_frame: 50, prompt: 'Opening fix.' });
+  const promotedStart = model.promotePatchToClip(leftEdge, 0, pStart, 'BASE_T1', 'OPEN_T1');
+  assert.equal(promotedStart.promotedIndex, 0);
+  assert.equal(leftEdge.boxes.length, 2);
+  assert.equal(leftEdge.boxes[0].source_take, 'OPEN_T1');
+  assert.equal(leftEdge.boxes[0].new_scene, true);
+  assert.equal(leftEdge.boxes[0].start, 0);
+  assert.equal(leftEdge.boxes[1].id, 'a');
+  assert.equal(leftEdge.boxes[1].trim_in, 50);
+  assert.equal(leftEdge.boxes[1].start, 50);
+  tracks.validate(leftEdge);
+
+  const fullCover = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, prompt: 'Base.', seed: 1 },
+  ]));
+  const pAll = model.addPatch(fullCover, 0, { kind: 'take', in_frame: 0, out_frame: 124, source_take: 'ALT_T2' });
+  const promotedAll = model.promotePatchToClip(fullCover, 0, pAll, 'BASE_T1', null);
+  assert.equal(fullCover.boxes.length, 1);
+  assert.equal(promotedAll.promotedIndex, 0);
+  assert.equal(fullCover.boxes[0].source_take, 'ALT_T2');
+  assert.equal(fullCover.boxes[0].patches, undefined);
+
+  // 4. classifyRangeSelection in tracks mode: gap returns multi, adjacent returns seam
+  const gapped = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 56, cut: true, prompt: 'A', seed: 1 },
+    { id: 'b', track: 'v1', start: 80, frames: 56, cut: true, prompt: 'B', seed: 2 },
+  ]));
+  const gapSel = model.classifyRangeSelection(gapped, 40, 95);
+  assert.equal(gapSel.kind, 'multi');
+  assert.deepEqual(gapSel.indices, [0, 1]);
+});
+
+test('Fix #1: continuing-clip (119f, cut:false) split, branch archive, freeze, and promote preserve exact length without +5 snap', () => {
+  const validateVis = (s) => tracks.validate(s, (b, i) => model.visibleFrames(s, i));
+
+  // 1a. splitClipAt on continuing 119f clip [124, 243) followed by C at 243
+  const sSplit = model.parseState(trackedDoc([
+    { id: 'A', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A', seed: 1 },
+    { id: 'B', track: 'v1', start: 124, frames: 119, cut: false, prompt: 'B', seed: 2 },
+    { id: 'C', track: 'v1', start: 243, frames: 68, cut: true, prompt: 'C', seed: 3 },
+  ]));
+  model.splitClipAt(sSplit, 1, 50, 'TAKE_B');
+  assert.equal(sSplit.boxes[2].cut, true);
+  assert.equal(sSplit.boxes[2].exact, true);
+  assert.equal(model.renderedFrames(sSplit, 2), 119);
+  assert.equal(model.visibleFrames(sSplit, 2), 69);
+  assert.equal(sSplit.boxes[2].start, 174);
+  assert.equal(sSplit.boxes[2].start + model.visibleFrames(sSplit, 2), 243);
+  validateVis(sSplit);
+
+  // Chained split preserves root source_box = 'B' (Minor #4)
+  model.splitClipAt(sSplit, 2, 80, null);
+  assert.equal(sSplit.boxes[3].source_box, 'B');
+  assert.equal(sSplit.boxes[3].exact, true);
+  validateVis(sSplit);
+
+  // 1b. branchFromFrame(..., { archiveTail: true }) on continuing 119f clip
+  const sBranch = model.parseState(trackedDoc([
+    { id: 'A', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A', seed: 1 },
+    { id: 'B', track: 'v1', start: 124, frames: 119, cut: false, prompt: 'B', seed: 2 },
+    { id: 'C', track: 'v1', start: 243, frames: 68, cut: true, prompt: 'C', seed: 3 },
+  ]));
+  model.branchFromFrame(sBranch, 1, 40, 39, { archiveTail: true, activeTakeCreated: 'TAKE_B' });
+  const tail = sBranch.boxes[3];
+  assert.equal(tail.cut, true);
+  assert.equal(tail.exact, true);
+  assert.equal(model.renderedFrames(sBranch, 3), 119);
+  assert.equal(model.visibleFrames(sBranch, 3), 85); // 119 - 34
+  validateVis(sBranch);
+
+  // 1c. insertFreezeFrame mid-clip on continuing 119f clip
+  const sFreeze = model.parseState(trackedDoc([
+    { id: 'A', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A', seed: 1 },
+    { id: 'B', track: 'v1', start: 124, frames: 119, cut: false, prompt: 'B', seed: 2 },
+    { id: 'C', track: 'v1', start: 243, frames: 68, cut: true, prompt: 'C', seed: 3 },
+  ]));
+  model.insertFreezeFrame(sFreeze, 1, 50, 'TAKE_B', 24);
+  assert.equal(sFreeze.boxes[3].exact, true);
+  assert.equal(model.visibleFrames(sFreeze, 3), 69);
+  assert.equal(sFreeze.boxes[3].start + model.visibleFrames(sFreeze, 3), sFreeze.boxes[4].start);
+  validateVis(sFreeze);
+
+  // Minor #6: insertFreezeFrame on an existing freeze clip preserves box.freeze.source_frame (50, not local 10)
+  const freezeRes = model.insertFreezeFrame(sFreeze, 2, 10, null, 12);
+  assert.equal(sFreeze.boxes[freezeRes.freezeIndex].freeze.source_frame, 50);
+  assert.equal(sFreeze.boxes[freezeRes.freezeIndex].source_box, 'B');
+  validateVis(sFreeze);
+
+  // 1d. promotePatchToClip on continuing 119f clip: interior, left-edge, and right-edge
+  for (const [inF, outF] of [[20, 70], [0, 50], [60, 119]]) {
+    const sProm = model.parseState(trackedDoc([
+      { id: 'A', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A', seed: 1 },
+      { id: 'B', track: 'v1', start: 124, frames: 119, cut: false, prompt: 'B', seed: 2 },
+      { id: 'C', track: 'v1', start: 243, frames: 68, cut: true, prompt: 'C', seed: 3 },
+    ]));
+    const pid = model.addPatch(sProm, 1, { kind: 'ai_chunk', in_frame: inF, out_frame: outF, prompt: 'Fix.' });
+    const res = model.promotePatchToClip(sProm, 1, pid, 'TAKE_B', 'PATCH_B');
+    const sumVis = res.indices.reduce((acc, idx) => acc + model.visibleFrames(sProm, idx), 0);
+    assert.equal(sumVis, 119, `promoted [${inF}, ${outF}) must preserve total visibleFrames 119`);
+    validateVis(sProm);
+  }
+});
+
+test('Fix #2: trimClip simultaneous {trim_in, trim_out} clamps cleanly in tracks mode without negative start or overlap', () => {
+  const validateVis = (s) => tracks.validate(s, (b, i) => model.visibleFrames(s, i));
+
+  // Repro A: start=0, trim_in=50, trim_out=100; trim to {trim_in: 10, trim_out: 30} must NOT produce negative start
+  const sA = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, trim_in: 50, trim_out: 100, prompt: 'A', seed: 1 },
+  ]));
+  model.trimClip(sA, 0, { trim_in: 10, trim_out: 30 });
+  assert.equal(sA.boxes[0].start, 0);
+  assert.equal(sA.boxes[0].trim_in, 50);
+  assert.equal(sA.boxes[0].trim_out, 51);
+  validateVis(sA);
+
+  // Repro A2: with preceding clip [0, 50), simultaneous trim must not overlap preceding clip
+  const sA2 = model.parseState(trackedDoc([
+    { id: 'p', track: 'v1', start: 0, frames: 50, exact: true, cut: true, prompt: 'P', seed: 1 },
+    { id: 'a', track: 'v1', start: 50, frames: 124, cut: true, trim_in: 50, trim_out: 100, prompt: 'A', seed: 2 },
+  ]));
+  model.trimClip(sA2, 1, { trim_in: 10, trim_out: 30 });
+  assert.equal(sA2.boxes[1].start, 50);
+  assert.equal(sA2.boxes[1].trim_in, 50);
+  assert.equal(sA2.boxes[1].trim_out, 51);
+  validateVis(sA2);
+
+  // Repro B: A [0, 100) before B [100, 168); trim to {trim_in: 100, trim_out: 110} clamps to [99, 100) with zero overlap
+  const sB = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, trim_out: 100, prompt: 'A', seed: 1 },
+    { id: 'b', track: 'v1', start: 100, frames: 68, cut: true, prompt: 'B', seed: 2 },
+  ]));
+  model.trimClip(sB, 0, { trim_in: 100, trim_out: 110 });
+  assert.equal(sB.boxes[0].start, 99);
+  assert.equal(sB.boxes[0].trim_in, 99);
+  assert.equal(sB.boxes[0].trim_out, 100);
+  assert.equal(tracks.endFrame(sB, 'a'), 100);
+  validateVis(sB);
+});
+
+test('Fix #3: unrendered splitClipAt preserves visible span on pre-trimmed clips and rebases/prunes patches within bounds', () => {
+  const s = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, trim_in: 20, trim_out: 100, prompt: 'Draft.', seed: 1 },
+    { id: 'b', track: 'v1', start: 80, frames: 56, cut: true, prompt: 'Next.', seed: 2 },
+  ]));
+  model.addPatch(s, 0, { id: 'p_early', kind: 'ai_chunk', in_frame: 10, out_frame: 40, prompt: 'Early.' });
+  model.addPatch(s, 0, { id: 'p_mid', kind: 'ai_chunk', in_frame: 45, out_frame: 75, prompt: 'Mid.' });
+  model.addPatch(s, 0, { id: 'p_out', kind: 'ai_chunk', in_frame: 105, out_frame: 120, prompt: 'Outside.' });
+
+  model.splitClipAt(s, 0, 60, null);
+  assert.equal(s.boxes.length, 3);
+  const [left, right, next] = s.boxes;
+  assert.equal(left.frames, 40);
+  assert.equal(left.start, 0);
+  assert.equal(left.trim_in, undefined);
+  assert.equal(left.trim_out, undefined);
+  assert.equal(right.frames, 40);
+  assert.equal(right.start, 40);
+  assert.equal(next.start, 80);
+
+  // Left patches rebased to [0, 40): p_early [10,40)∩[20,60) -> [0,20), p_mid [45,75)∩[20,60) -> [25,40)
+  assert.deepEqual(left.patches.map((p) => [p.id, p.in_frame, p.out_frame]), [
+    ['p_early', 0, 20],
+    ['p_mid', 25, 40],
+  ]);
+  // Right patches rebased to [0, 40): p_mid [45,75)∩[60,100) -> [0,15) with new id; p_out pruned
+  assert.equal(right.patches.length, 1);
+  assert.notEqual(right.patches[0].id, 'p_mid');
+  assert.equal(right.patches[0].in_frame, 0);
+  assert.equal(right.patches[0].out_frame, 15);
+  for (const box of [left, right]) {
+    for (const p of box.patches ?? []) {
+      assert.ok(p.in_frame >= 0 && p.out_frame <= box.frames);
+      assert.equal('active_take' in p, false);
+    }
+  }
+  tracks.validate(s, (b, i) => model.visibleFrames(s, i));
+});

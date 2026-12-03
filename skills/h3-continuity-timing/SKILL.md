@@ -1,6 +1,6 @@
 ---
 name: h3-continuity-timing
-description: Use when setting or troubleshooting H3 Timeline clip durations, start frames, lip-sync or music-video beat timing, the 17k+5 and 17k frame grids, exact off-grid lengths and dropped frames, carry_conflict errors, long clips above 362 frames with H3C_ContextWindows, chain merging (long_merge, H3C_JoinChain) or H3C_DiskCache and guide_frames.
+description: Use when setting or troubleshooting H3 Timeline clip durations, start frames, visible_frames vs rendered frames, 17f zero-VAE patch windowing, 40 Hz audio-tick windowing, lip-sync or music-video beat timing, the 17k+5 and 17k frame grids, exact off-grid lengths and dropped frames, carry_conflict errors, long clips above 362 frames with H3C_ContextWindows, chain merging (long_merge, H3C_JoinChain) or H3C_DiskCache and guide_frames.
 ---
 
 # Lengths, phrasing, exact edits and long boxes
@@ -12,6 +12,8 @@ description: Use when setting or troubleshooting H3 Timeline clip durations, sta
 - **Continuing box (`cut: false`):** generates **`17k` new frames** (`>= 17`) after `context_frames`:
   `17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255, 272, 289, 306, 323` (up to `max_frames - context_frames`).
 - Without `exact: true`, `frames` (or `seconds`) snaps to the nearest grid length, shifting downstream boxes on sequential Timelines (`tracks` mode places boxes explicitly by `start`). Read `delivered_range`, `generated_range`, and `carry_range` from `h3_plan_video` / `prepare` instead of computing by hand.
+- **`rendered_frames` vs `visible_frames` (`clip-edits-1`):** `rules.played_frames` returns `rendered_frames` (the base take's generated/exact length for latent sizing and render validity), while `rules.visible_frames` returns `(trim_out ?? rendered_frames) - (trim_in ?? 0)` (or `freeze.frames`) for timeline widths, playhead clock, unified `base_start`, and export without invalidating `layout_key()` (`h3-continuity-editing`).
+- **Zero-VAE patch & 40 Hz audio-tick windows (`clip-edits-1`):** Visual chunk patches snap clip-local `[in, out)` in saved-run space `L = context_frames + f` (`total_l = 17T + 5`) onto exact 17f dual-end boundaries (`prefix_start_l % 17 == 0`, `edit_start_l = 17q + 5`, `edit_end_l = 17r`, `<Video 1>` `ref_start_l % 17 == 0`; full-clip `<= 362f` vs windowed `> 362f`). Arm D `ai_audio_only` patches mask 40 Hz audio ticks `[floor((ctx + in) * 40 / 24), ceil((ctx + out) * 40 / 24))` (`h3-continuity-editing`).
 
 ## Music-video, dialogue & lip-sync phrasing
 
@@ -26,7 +28,7 @@ description: Use when setting or troubleshooting H3 Timeline clip durations, sta
 
 - `"exact": true` plays `frames` (`1..limit`), renders the next grid length up, and truncates played video/audio/`last` PNG while keeping full latents internally.
 - **Rules:**
-  - Any box that drops frames (`dropped_frames > 0`) **cannot** be continued and **cannot** precede an insertion bridge — its follower must be `cut: true`.
+  - Any box that drops frames (`dropped_frames > 0`) **cannot** be continued (`cut: false`) — its follower must be `cut: true`. Insertion bridges, however, are now unblocked on `exact: true`, trimmed, split, and patched clips whenever `visible_frames >= 5` on each side (`h3-continuity-joins`, `h3-continuity-editing`).
   - An `"exact": true` box whose length sits **on the grid** drops `0` frames and **can** be continued seamlessly.
   - **`carry_conflict`:** A continuing box requires its predecessor to play `>= context_frames`.
   - **Author's length rule:** When fixing either conflict on an existing Timeline with approved timings, set the following box to `cut: true` rather than changing lengths; ask the user first before shifting downstream boxes.

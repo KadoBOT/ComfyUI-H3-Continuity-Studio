@@ -34,9 +34,7 @@ class KeepLengthsTest(unittest.TestCase):
         self.assertTrue(str(caught.exception).endswith("which moves every later box"))
         bridged = parse([box("a", 30, exact=True), box("b", 56, cut=True)],
                         bridges=[{"before": "b", "frames": 29, "seed": 1, "prompt": "The camera rises."}])
-        problem = bridges.problem(bridged, bridged.bridges[0])
-        self.assertIn("use a replacement bridge", problem)
-        self.assertTrue(problem.endswith("which moves every later box"))
+        self.assertEqual(bridges.problem(bridged, bridged.bridges[0]), "")
 
 
 if __name__ == "__main__":

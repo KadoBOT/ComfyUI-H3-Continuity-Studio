@@ -8,7 +8,7 @@ enable_comfy_cpu()
 
 import nodes  # noqa: E402
 
-from h3_continuity import image_recipe, ph3_image_nodes as ph3, story_context, stills, timeline  # noqa: E402
+from h3_continuity import image_recipe, ph3_image_nodes as ph3, still_prompt_preparation, stills, timeline  # noqa: E402
 
 FILES = {"diffusion_models": ["p-h3-image_int8_convrot.safetensors"],
          "text_encoders": ["p-h3-image_text_encoder_bf16.safetensors"], "vae": ["p-h3-image_vae_int8_convrot.safetensors"]}
@@ -511,28 +511,28 @@ class RendererTest(unittest.TestCase):
                 "5": {"class_type": "H3C_PH3ImageStill", "inputs": {}}, **extra}
 
     def test_a_pixel_story_that_uses_the_p_h3_image_recipe_output_writes_image_prompts(self):
-        self.assertEqual(story_context.renderer_for(self.prompt(["5", 1]), "1"), "image")
+        self.assertEqual(still_prompt_preparation.renderer_for(self.prompt(["5", 1]), "1"), "image")
 
     def test_the_image_output_is_not_a_recipe(self):
-        self.assertEqual(story_context.renderer_for(self.prompt(["5", 0]), "1"), "video")
+        self.assertEqual(still_prompt_preparation.renderer_for(self.prompt(["5", 0]), "1"), "video")
 
     def test_a_video_output_downstream_keeps_video_writing(self):
         save = {"9": {"class_type": "SaveVideo", "inputs": {"video": ["1", 0]}}}
-        self.assertEqual(story_context.renderer_for(self.prompt(["5", 1], **save), "1"), "video")
+        self.assertEqual(still_prompt_preparation.renderer_for(self.prompt(["5", 1], **save), "1"), "video")
 
     def test_a_recipe_through_a_lazy_switch_is_found(self):
         prompt = self.prompt(["7", 0], **{"7": {"class_type": "LazySwitchKJ", "inputs": {"switch": True, "on_true": ["5", 1], "on_false": ["5", 0]}}})
-        self.assertEqual(story_context.renderer_for(prompt, "1"), "image")
+        self.assertEqual(still_prompt_preparation.renderer_for(prompt, "1"), "image")
         prompt["7"]["inputs"]["switch"] = False
-        self.assertEqual(story_context.renderer_for(prompt, "1"), "video")
+        self.assertEqual(still_prompt_preparation.renderer_for(prompt, "1"), "video")
 
     def test_existing_still_recipes_are_unchanged(self):
         pixels = '{"adapter": "pixels"}'
         prompt = {"1": {"class_type": "H3C_Timeline", "inputs": {"still_recipe": ["6", 0]}},
                   "6": {"class_type": "H3C_StillRecipe", "inputs": {"bindings": pixels}}}
-        self.assertEqual(story_context.renderer_for(prompt, "1"), "image")
+        self.assertEqual(still_prompt_preparation.renderer_for(prompt, "1"), "image")
         prompt["6"]["inputs"]["bindings"] = '{"adapter": "h3"}'
-        self.assertEqual(story_context.renderer_for(prompt, "1"), "video")
+        self.assertEqual(still_prompt_preparation.renderer_for(prompt, "1"), "video")
 
 
 if __name__ == "__main__":

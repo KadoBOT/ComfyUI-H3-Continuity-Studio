@@ -1,17 +1,17 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=d7d80ca027c4';
-import {parseState, serialize, newSeed, isFresh} from './h3c_timeline_model.mjs?v=d7d80ca027c4';
-import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=9ea1bfd9b6b5';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=afa1d9404313';
+import {parseState, serialize, newSeed, isFresh} from './h3c_timeline_model.mjs?v=afa1d9404313';
+import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=35d93fd8c97d';
 
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=007b8ed1efe6';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 
 const MEMORY_LABELS = {scene: 'Same scene', scene_tail: 'Scene tail', selected: 'Selected moments', cast: 'Cast'};
 const key = target => target.kind === 'shot' ? `shot:${target.shot}` : target.kind;
-export const targetLabel = target => target.kind === 'shot' ? `Shot ${target.shot}` : target.kind === 'last' ? 'Last' : 'First';
+export const targetLabel = target => target.kind === 'shot' ? `Shot ${target.shot}` : target.kind === 'last' ? 'Last' : target.kind === 'patch_frame' ? `Patch f${target.frame ?? 0}` : 'First';
 const itemTarget = item => item.target ?? (item.shot === 1 ? {kind:'first'} : {kind:'shot',shot:item.shot});
 import {acceptSceneAnchor,selectSceneAnchor,sceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 
@@ -457,6 +457,10 @@ export class FrameImages {
     this.recoveryEl.replaceChildren();
     for(const receipt of this.editor.state.still_requests??[]) {
       const index=this.editor.state.boxes.findIndex(box=>box.id===receipt.box);
+      if (receipt.target?.kind === 'patch_frame') {
+        if (receipt.state !== 'complete') this.recoveryEl.append(el('p', `Still ${receipt.box} / ${targetLabel(receipt.target)}: ${receipt.state}${receipt.error ? ' - ' + receipt.error : ''}`));
+        continue;
+      }
       const assigned=index>=0 && frameTargets(this.editor.state,index,this.host.context()).some(item=>key(item.target)===key(receipt.target));
       if(receipt.state!=='complete') this.recoveryEl.append(el('p',`Still ${receipt.box} / ${targetLabel(receipt.target)}: ${receipt.state}${receipt.error?' - '+receipt.error:''}`));
       if(!assigned) for(const candidate of receipt.images??[]) {

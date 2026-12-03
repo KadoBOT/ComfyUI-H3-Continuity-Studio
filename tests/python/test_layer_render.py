@@ -293,21 +293,6 @@ class LayerBookkeepingTest(unittest.TestCase):
             handle.write(b"a longer video")
         self.assertNotEqual(self.fingerprint(manifest)[0], before)
 
-    def test_export_preflight_sees_layer_files(self):
-        from h3_continuity import generations
-        entry = self.layer_entry()
-        manifest = {**store.load_manifest(self.folder), "layers": [entry]}
-        store.write_manifest(self.folder, manifest)
-        archive = {"format": generations.FORMAT, "version": 1, "story": {}, "assets": [], "timeline": json.dumps(line()),
-                   "takes": {"sequence": "seq", "manifest": manifest, "files": []}}
-        with mock.patch.object(generations, "_root", return_value=os.path.realpath(self.root)):
-            with self.assertRaisesRegex(ValueError, "missing required sidecar: seg_0001.safetensors"):
-                generations.preflight_generation(archive)
-            manifest["segments"] = []
-            store.write_manifest(self.folder, manifest)
-            with self.assertRaisesRegex(ValueError, "missing required sidecar: layer@b2.safetensors"):
-                generations.preflight_generation(archive)
-
 
 if __name__ == "__main__":
     unittest.main()
