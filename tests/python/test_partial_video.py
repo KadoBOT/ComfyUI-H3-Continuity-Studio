@@ -164,14 +164,18 @@ class PartialVideoTest(unittest.TestCase):
 
     def test_status_returns_the_partial_video(self):
         self.keep()
+        unbuilt = timeline_node._status("seq", self.folder, self.parsed, self.manifest, lambda index, entry: True)
+        self.assertNotIn("partial_video", unbuilt, "only a materializing status builds it")
+        self.assertTrue(unbuilt["video_export"]["can_build"])
+        self.assertFalse(unbuilt["video_export"]["ready"])
         status = timeline_node._status("seq", self.folder, self.parsed, self.manifest,
                                        lambda index, entry: True, materialize=True)
         self.assertEqual(status["partial_video"]["rendered"], 2)
         self.assertEqual(status["partial_video"]["boxes"], 3)
         self.assertEqual(status["partial_video"]["file"]["filename"], "seq_partial.mp4")
         self.assertNotIn("export_error", status)
-        unbuilt = timeline_node._status("seq", self.folder, self.parsed, self.manifest, lambda index, entry: True)
-        self.assertNotIn("partial_video", unbuilt, "only a materializing status builds it")
+        cached = timeline_node._status("seq", self.folder, self.parsed, self.manifest, lambda index, entry: True)
+        self.assertEqual(cached["partial_video"]["file"]["filename"], "seq_partial.mp4")
 
     def test_partial_video_stamps_and_passes_adjacent_overlap_seams(self):
         self.keep()
@@ -192,6 +196,50 @@ class PartialVideoTest(unittest.TestCase):
         self.assertIn("seams", captured[0])
         self.assertIsNone(captured[0]["seams"][0])
         self.assertEqual(os.path.basename(captured[0]["seams"][1]["overlap"]), ov_file)
+
+    def test_start_build_runs_asynchronously_without_holding_sequence_lock(self):
+        from h3_continuity import nodes
+        self.keep()
+        captured = []
+        orig_build = media.build_full_video
+
+        def spy_build(*args, **kwargs):
+            captured.append({"seams": kwargs.get("seams"), "preset": kwargs.get("preset")})
+            return orig_build(*args, **kwargs)
+
+        with mock.patch.object(media, "build_full_video", side_effect=spy_build):
+            record, building, note = partial_video.start_build(
+                self.folder, "seq", self.parsed, self.manifest, {0, 2}, [], 16,
+                blend_seams=False, preset="veryfast",
+            )
+            self.assertEqual(note, "")
+            self.assertTrue(building or record is not None)
+            nodes.wait_full_video(self.folder, 30)
+
+        self.assertEqual(len(captured), 1)
+        self.assertIsNone(captured[0]["seams"])
+        self.assertEqual(captured[0]["preset"], "veryfast")
+        current = partial_video.current(self.folder, self.parsed, store.load_manifest(self.folder), {0, 2}, [], blend_seams=False)
+        self.assertIsNotNone(current)
+        self.assertEqual(current["file"], "seq_partial.mp4")
+
+    def test_start_build_discards_result_when_manifest_changes_mid_build(self):
+        from h3_continuity import nodes
+        self.keep()
+        orig_build = media.build_full_video
+
+        def mutate_then_build(*args, **kwargs):
+            latest = store.load_manifest(self.folder)
+            latest["segments"][0]["description"] = "mutated during partial build"
+            store.write_manifest(self.folder, latest)
+            return orig_build(*args, **kwargs)
+
+        with mock.patch.object(media, "build_full_video", side_effect=mutate_then_build):
+            partial_video.start_build(self.folder, "seq", self.parsed, self.manifest, {0, 2}, [], 16,
+                                      blend_seams=False, preset="veryfast")
+            nodes.wait_full_video(self.folder, 30)
+
+        self.assertNotIn("partial_video", store.load_manifest(self.folder))
 
 
 if __name__ == "__main__":

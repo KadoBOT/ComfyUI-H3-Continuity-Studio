@@ -86,6 +86,28 @@ class RunTest(unittest.TestCase):
         self.assertEqual(summary["arms"]["on"]["info"], ["boom"])
         self.assertEqual(composed, [])
 
+    def test_arm_builds_master_on_demand_when_finish_has_no_full_video(self):
+        root, out = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        built_calls = []
+
+        def render(server, graph, scene, project, cap):
+            folder = root / "h3_sequences" / project
+            folder.mkdir(parents=True, exist_ok=True)
+            yield {"seconds": 1.0, "status": "success", "info": [], "timeline": [{"next": None, "full_video": None}]}
+
+        def build_master(server, project, scene, timeout=120):
+            built_calls.append((server, project))
+            folder = root / "h3_sequences" / project
+            (folder / f"{project}_full.mp4").write_bytes(project.encode())
+            return {"filename": f"{project}_full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}
+
+        summary = smoke.run({"scene": SCENE, "arms": {"base": {}}}, GRAPH, "s3", out, root, server="http://x",
+                            cap=60, render=render, build_master=build_master,
+                            probe=lambda path: {"duration": 5.0, "frames": 120, "audio": True},
+                            compose=lambda *a: None)
+        self.assertEqual(built_calls, [("http://x", "ps-s3-base")])
+        self.assertEqual((out / "base.mp4").read_bytes(), b"ps-s3-base")
+
 
 class RejectedArmTest(unittest.TestCase):
     def test_a_rejected_prompt_is_recorded_and_the_batch_goes_on(self):

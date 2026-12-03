@@ -73,9 +73,10 @@ def manifest_stamp(folder):
     return (st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
 
 
-def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=()):
+def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), *, blend_seams=True):
     """Version the ordered delivered videos and their saved audio sources, then those of the spliced `bridges`, then
-    the `soundtrack_sources` of the clips the full video plays instead of their audio."""
+    the `soundtrack_sources` of the clips the full video plays instead of their audio.
+    With `blend_seams=False` (fast draft/preview), omits overlap sidecars and uses a distinct prefix."""
     sources = []
     for entry in [*manifest["segments"], *bridges]:
         if not entry.get("video"):
@@ -90,25 +91,30 @@ def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=()):
             except FileNotFoundError:
                 return None
             stamps.append([filename, stat.st_mtime_ns, stat.st_size])
-        overlap = entry["video"].get("overlap")
-        if isinstance(overlap, dict) and overlap.get("file"):
-            try:
-                stat = os.stat(os.path.join(folder, overlap["file"]))
-                stamps.append([overlap["file"], stat.st_mtime_ns, stat.st_size])
-            except FileNotFoundError:
-                stamps.append([overlap["file"], None])
+        if blend_seams:
+            overlap = entry["video"].get("overlap")
+            if isinstance(overlap, dict) and overlap.get("file"):
+                try:
+                    stat = os.stat(os.path.join(folder, overlap["file"]))
+                    stamps.append([overlap["file"], stat.st_mtime_ns, stat.st_size])
+                except FileNotFoundError:
+                    stamps.append([overlap["file"], None])
         sources.append([entry, stamps])
     if sources and soundtrack_sources:
         sources.append(["soundtrack", list(soundtrack_sources)])
-    return hashlib.sha1(json.dumps(["smallest-clip-size-1", sources], sort_keys=True).encode("utf-8")).hexdigest() if sources else None
+    prefix = "smallest-clip-size-1" if blend_seams else "fast-draft-1"
+    return hashlib.sha1(json.dumps([prefix, sources], sort_keys=True).encode("utf-8")).hexdigest() if sources else None
 
 
-def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key="full_video"):
-    """The saved video recorded under `key` ("full_video", or "preview_video" for the video so far) while its sources
+def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key="full_video", *, blend_seams=None):
+    """The saved video recorded under `key` ("full_video", "draft_video", or "preview_video") while its sources
     are the ones it was built from, else None."""
+    if blend_seams is None:
+        blend_seams = (key == "full_video")
     record = manifest.get(key)
     if (record and os.path.basename(record["file"]) == record["file"]
-            and record["sources"] == full_video_fingerprint(folder, manifest, bridges, soundtrack_sources)
+            and record["sources"] == full_video_fingerprint(folder, manifest, bridges, soundtrack_sources,
+                                                            blend_seams=blend_seams)
             and os.path.isfile(os.path.join(folder, record["file"]))):
         return record
     return None

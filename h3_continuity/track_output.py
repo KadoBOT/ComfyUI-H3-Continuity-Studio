@@ -73,14 +73,16 @@ def _entries(manifest):
     return found
 
 
-def fingerprint(folder, parsed, manifest, mode, crf=16):
+def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master'):
     stamps = []
+    include_overlap = (quality != 'draft')
     for entry in [*manifest['segments'], *manifest.get('layers', []), *manifest.get('bridges', [])]:
         video = entry.get('video') or {}
         files = [video.get('file')]
-        overlap_file = (video.get('overlap') or {}).get('file')
-        if overlap_file:
-            files.append(overlap_file)
+        if include_overlap:
+            overlap_file = (video.get('overlap') or {}).get('file')
+            if overlap_file:
+                files.append(overlap_file)
         if entry.get('audio_sample_rate'): files.append(entry['stem']+'.safetensors')
         for file in files:
             if not file: continue
@@ -96,8 +98,11 @@ def fingerprint(folder, parsed, manifest, mode, crf=16):
             stat=os.stat(os.path.join(folder,file));stamps.append([file,stat.st_size,stat.st_mtime_ns])
         except OSError: stamps.append([file,None])
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
-    return rules._digest(dict(layout=tracks.document(parsed), layers=parsed.layers, switches=parsed.switches,
-                              stamps=stamps, soundtrack=audio_tracks.soundtrack_sources(soundtrack), mode=mode, crf=crf))
+    payload = dict(layout=tracks.document(parsed), layers=parsed.layers, switches=parsed.switches,
+                   stamps=stamps, soundtrack=audio_tracks.soundtrack_sources(soundtrack), mode=mode, crf=crf)
+    if quality != 'master':
+        payload['quality'] = quality
+    return rules._digest(payload)
 
 
 def _missing(folder, parsed, row, entries):
@@ -142,9 +147,9 @@ def _track_frames(path, picks, size, source_space):
         yield last
 
 
-def build(folder, name, parsed, manifest, crf, mode='full'):
+def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
     """Write a CPU-composed movie, return its record and a user-facing note. Does not mutate the manifest."""
-    key = fingerprint(folder, parsed, manifest, mode, crf)
+    key = fingerprint(folder, parsed, manifest, mode, crf, quality=quality)
     view = manifest
     if parsed.layers:
         view, waiting = stacks.substitute(folder, parsed, manifest, len(parsed.boxes), crf, partial=mode!='full')
@@ -254,14 +259,16 @@ def build(folder, name, parsed, manifest, crf, mode='full'):
             set_video_color_properties(frame, 'sRGB')
             container.mux(video_stream.encode(frame))
 
+    preset = 'veryfast' if quality == 'draft' else 'medium'
+    blend_seams = (quality != 'draft')
     try:
         with av.open(temporary, mode='w') as container:
-            video = media._add_video_stream(container, out_rate, width, height, crf, 'sRGB', 'H.264')
+            video = media._add_video_stream(container, out_rate, width, height, crf, 'sRGB', 'H.264', preset=preset)
             audio = media._add_audio_stream(container, *sound) if sound is not None else None
             pending_frames = pending_row = decay_box_id = None
             incoming_gain, decay_pos = 1.0, 0
             for row, out_count in zip(rows, row_out_counts):
-                overlap_entry = _continuing_pair(pending_row, row)
+                overlap_entry = _continuing_pair(pending_row, row) if blend_seams else None
                 if overlap_entry is not None and pending_frames:
                     tail_keep = min(len(pending_frames), 3 * k_mult + max(0, k_mult - 1))
                     tail_list = [f.astype(np.float32) / 255.0 for f in pending_frames[-tail_keep:]]
@@ -313,42 +320,76 @@ def build(folder, name, parsed, manifest, crf, mode='full'):
                 clock=clock,mode=mode,note=note), note
 
 
-def ensure(folder, name, parsed, manifest, crf, mode='full', make=True):
+def _record_key(mode, quality):
+    return 'track_draft' if mode == 'full' and quality == 'draft' else f'track_{mode}'
+
+
+def state(folder, mode, quality='master'):
+    """{"building": bool, "key": str or None, "error": str or None} for `folder`'s track output."""
+    with _LOCK:
+        job = _JOBS.get((os.path.normcase(folder), mode, quality)) or {}
+        thread = job.get('thread')
+        return {'building': bool(thread and thread.is_alive()), 'key': job.get('key'), 'error': job.get('error')}
+
+
+def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality='master'):
     """Nonblocking status/save integration, with immutable content-addressed movie files."""
-    key = fingerprint(folder, parsed, manifest, mode, crf)
-    record_key = 'track_'+mode
+    key = fingerprint(folder, parsed, manifest, mode, crf, quality=quality)
+    record_key = _record_key(mode, quality)
     saved = manifest.get(record_key)
-    if saved and saved.get('sources') == key and os.path.isfile(os.path.join(folder,saved['file'])):
-        return saved,False,saved.get('note','')
-    job_key = (os.path.normcase(folder),mode)
+    if saved and saved.get('sources') == key and os.path.isfile(os.path.join(folder, saved['file'])):
+        return saved, False, saved.get('note', '')
+    job_key = (os.path.normcase(folder), mode, quality)
     with _LOCK:
         job = _JOBS.get(job_key) or {}
-        if job.get('thread') and job['thread'].is_alive(): return None,True,''
-        if job.get('key') == key and job.get('error'): return None,False,job['error']
-        if not make: return None,False,''
+        if job.get('thread') and job['thread'].is_alive(): return None, True, ''
+        if job.get('key') == key and job.get('error'): return None, False, job['error']
+        if not make: return None, False, ''
         snapshot = copy.deepcopy(manifest)
 
         def run():
             error = ''
             try:
-                record,error = build(folder,name,parsed,snapshot,crf,mode)
+                record, error = build(folder, name, parsed, snapshot, crf, mode, quality=quality)
                 if record:
-                    from .nodes import SEQUENCE_LOCK
-                    with SEQUENCE_LOCK:
+                    from .nodes import sequence_lock
+                    discard_file = None
+                    with sequence_lock(folder):
                         latest = store.load_manifest(folder)
-                        if fingerprint(folder,parsed,latest,mode,crf)==key:
-                            latest[record_key]=record;store.write_manifest(folder,latest)
-                            discard_superseded(folder,latest)
+                        if fingerprint(folder, parsed, latest, mode, crf, quality=quality) == key:
+                            master_current = False
+                            if record_key == 'track_draft':
+                                m_rec = latest.get('track_full')
+                                m_key = fingerprint(folder, parsed, latest, mode, crf, quality='master')
+                                master_current = bool(
+                                    m_rec and m_rec.get('sources') == m_key
+                                    and os.path.isfile(os.path.join(folder, m_rec.get('file', '')))
+                                )
+                            if master_current:
+                                discard_file = os.path.join(folder, record['file'])
+                            else:
+                                latest[record_key] = record
+                                if record_key == 'track_full':
+                                    latest.pop('track_draft', None)
+                                store.write_manifest(folder, latest)
+                                discard_superseded(folder, latest)
+                        else:
+                            discard_file = os.path.join(folder, record['file'])
+                    if discard_file:
+                        try:
+                            os.remove(discard_file)
+                        except OSError:
+                            pass
             except Exception as failure:
                 error = f'Track output could not be built: {failure}'
-            with _LOCK: _JOBS[job_key] = dict(key=key,error=error)
+            with _LOCK: _JOBS[job_key] = dict(key=key, error=error)
             from .nodes import _notify
             _notify(name)
 
-        thread = threading.Thread(target=run,name='h3c-tracks-output',daemon=True)
-        _JOBS[job_key] = dict(key=key,thread=thread)
+        thread = threading.Thread(target=run, name=f'h3c-tracks-output-{quality}', daemon=True)
+        _JOBS[job_key] = dict(key=key, thread=thread)
         thread.start()
-        return None,True,''
+        return None, True, ''
 
 
 def discard_superseded(folder, manifest):

@@ -105,6 +105,7 @@ async def _single_flight(kind, body, executor, fn):
         entry.waiters -= 1
 
 STATUS_ROUTE = "/h3c/timeline/status"
+VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
@@ -362,6 +363,16 @@ async def timeline_status(request):
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the status request is not JSON"})
     return web.json_response(await _single_flight("status", body, _SEQUENCE_EXECUTOR, takes.status))
+
+
+async def timeline_video_build(request):
+    from . import timeline_node
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the video build request is not JSON"}, status=400)
+    result = await _single_flight("video_build", body, _SEQUENCE_EXECUTOR, timeline_node.request_video_build)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
 async def timeline_regeneration(request):
@@ -695,6 +706,7 @@ def register():
     routes = instance.routes
     story_job.JOBS.updated = lambda job: instance.send_sync("h3c-story", {"job": job.id}, job.client or None)
     routes.post(STATUS_ROUTE)(timeline_status)
+    routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post('/h3c/generations/start')(generation_start)
     routes.post('/h3c/generations/history')(generation_history)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
