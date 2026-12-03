@@ -1,0 +1,1333 @@
+// Minimal Projects-only Library Manager modal (<dialog class="h3cl-dialog">).
+// Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
+import {icon} from './h3c_icons.mjs?v=8051c876feca';
+
+const STYLE_ID = 'h3cl-style';
+const MOBILE_QUERY = '(max-width:600px)';
+
+const VIEWS = [
+  ['active', 'Active'],
+  ['pinned', 'Pinned'],
+  ['archived', 'Archived'],
+  ['trash', 'Trash'],
+  ['duplicates', 'Duplicates', true],
+  ['empty', 'Empty', true],
+];
+
+const SORTS = [
+  ['updated', 'desc', 'Updated'],
+  ['title', 'asc', 'Name'],
+  ['clips', 'desc', 'Clips'],
+];
+
+const CSS = `
+.h3cl-dialog:not([open]) { display: none; }
+.h3cl-dialog[open] {
+  position: fixed; inset: 0; margin: auto; padding: 0;
+  width: min(780px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
+  height: min(680px, 82dvh); max-height: 82dvh;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: #1d2027; color: #dfe3ea;
+  border: 1px solid #2c313c; border-radius: 8px;
+  font: 14px/1.45 system-ui, sans-serif;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  z-index: 1600;
+}
+.h3cl-dialog::backdrop { background: rgba(8, 10, 14, 0.68); }
+.h3cl-dialog * { box-sizing: border-box; }
+.h3cl-dialog [hidden] { display: none !important; }
+
+.h3cl-head {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+  padding: 12px 14px; background: #1d2027; border-bottom: 1px solid #2c313c;
+}
+.h3cl-search-wrap {
+  position: relative; flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
+}
+.h3cl-search-icon {
+  position: absolute; left: 10px; pointer-events: none; color: #aab1bd;
+  display: inline-flex; align-items: center;
+}
+.h3cl-search-icon svg { width: 15px; height: 15px; }
+.h3cl-search {
+  width: 100%; min-width: 0; min-height: 34px; padding: 6px 10px 6px 32px;
+  background: #15171c; color: #dfe3ea; border: 1px solid #2c313c; border-radius: 6px;
+  font: inherit; outline: none;
+}
+.h3cl-search::placeholder { color: #aab1bd; }
+.h3cl-search:focus { border-color: #3d6bb8; }
+
+.h3cl-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 30px; padding: 4px 10px; border-radius: 5px;
+  border: 1px solid #2c313c; background: #252a33; color: #dfe3ea;
+  font: 500 13px/1.25 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
+}
+.h3cl-btn:hover:not(:disabled) { background: #2e343f; border-color: #3f4756; }
+.h3cl-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cl-btn:disabled { opacity: 0.45; cursor: default; }
+.h3cl-btn svg { width: 15px; height: 15px; flex: 0 0 15px; }
+.h3cl-btn-primary { background: #3d6bb8; border-color: #5283d6; color: #fff; }
+.h3cl-btn-primary:hover:not(:disabled) { background: #4777c6; border-color: #6b97e0; }
+.h3cl-btn-quiet { background: transparent; border-color: transparent; color: #aab1bd; padding: 4px 8px; }
+.h3cl-btn-quiet:hover:not(:disabled) { background: #252a33; color: #dfe3ea; border-color: transparent; }
+.h3cl-btn-danger { background: #c95454; border-color: #d96a6a; color: #fff; }
+.h3cl-btn-danger:hover:not(:disabled) { background: #d66060; border-color: #e47d7d; }
+.h3cl-btn-danger-quiet { background: transparent; border-color: transparent; color: #e28b8b; padding: 4px 8px; }
+.h3cl-btn-danger-quiet:hover:not(:disabled) { background: rgba(201, 84, 84, 0.16); color: #ffb3b3; }
+
+.h3cl-filters {
+  flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px;
+  padding: 8px 14px; background: #1a1c22; border-bottom: 1px solid #2c313c;
+}
+.h3cl-views-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+}
+.h3cl-views {
+  display: flex; align-items: center; gap: 4px; overflow-x: auto; min-width: 0;
+  scrollbar-width: thin;
+}
+.h3cl-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 28px; padding: 3px 10px; border-radius: 5px;
+  border: 1px solid transparent; background: transparent; color: #aab1bd;
+  font: 500 12px/1.2 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
+}
+.h3cl-pill:hover { background: #252a33; color: #dfe3ea; }
+.h3cl-pill:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
+.h3cl-pill[aria-selected="true"] { background: #252a33; border-color: #3d6bb8; color: #dfe3ea; }
+.h3cl-pill-count { font-variant-numeric: tabular-nums; color: #aab1bd; }
+.h3cl-pill[aria-selected="true"] .h3cl-pill-count { color: #dfe3ea; }
+
+.h3cl-controls {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.h3cl-control-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.h3cl-select {
+  min-height: 28px; padding: 3px 8px; border-radius: 5px;
+  border: 1px solid #2c313c; background: #15171c; color: #dfe3ea;
+  font: 12px/1.3 system-ui, sans-serif; max-width: 220px;
+}
+.h3cl-select:focus { outline: 2px solid #3d6bb8; outline-offset: 0; }
+.h3cl-control-label { font-size: 12px; color: #aab1bd; }
+
+.h3cl-banner {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 8px 14px; font-size: 12px; border-bottom: 1px solid #2c313c; background: #1a1c22; color: #aab1bd;
+}
+.h3cl-banner-error { background: rgba(201, 84, 84, 0.14); color: #f2b4b4; border-bottom-color: rgba(201, 84, 84, 0.35); }
+.h3cl-banner-confirm { background: #221b1e; color: #dfe3ea; border-bottom-color: rgba(201, 84, 84, 0.45); }
+.h3cl-banner-folder { background: #1a1c22; color: #dfe3ea; }
+.h3cl-banner-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3cl-folder-input {
+  flex: 1 1 180px; min-width: 140px; min-height: 28px; padding: 4px 8px;
+  background: #15171c; color: #dfe3ea; border: 1px solid #3d6bb8; border-radius: 5px;
+  font: 13px/1.3 system-ui, sans-serif;
+}
+.h3cl-delete-media {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #dfe3ea; cursor: pointer;
+}
+
+.h3cl-list {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; background: #15171c;
+  padding: 0; margin: 0; list-style: none;
+}
+.h3cl-empty {
+  padding: 36px 20px; text-align: center; color: #aab1bd; font-size: 13px;
+}
+
+.h3cl-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 9px 14px; border-bottom: 1px solid #2c313c;
+  background: transparent; transition: background-color 0.1s;
+}
+.h3cl-row:hover, .h3cl-row[data-focused="true"] { background: #252a33; }
+.h3cl-row[data-current="true"] { box-shadow: inset 3px 0 0 #3d6bb8; }
+
+.h3cl-check {
+  flex: 0 0 auto; width: 15px; height: 15px; margin: 0; accent-color: #3d6bb8; cursor: pointer;
+}
+.h3cl-pin {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: #677080; cursor: pointer;
+}
+.h3cl-pin:hover { background: rgba(255, 255, 255, 0.06); color: #dfe3ea; }
+.h3cl-pin[aria-pressed="true"] { color: #e2b857; }
+.h3cl-pin[aria-pressed="true"] svg { fill: currentColor; }
+.h3cl-pin svg { width: 15px; height: 15px; }
+
+.h3cl-main {
+  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px;
+  cursor: pointer; padding: 2px 0;
+}
+.h3cl-main[aria-disabled="true"] { cursor: default; }
+.h3cl-title-line {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.h3cl-title {
+  font-size: 14px; font-weight: 500; color: #dfe3ea;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+.h3cl-rename-wrap {
+  display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0;
+}
+.h3cl-rename-input {
+  flex: 1 1 auto; min-width: 120px; min-height: 26px; padding: 2px 7px;
+  background: #15171c; color: #dfe3ea; border: 1px solid #3d6bb8; border-radius: 4px;
+  font: 500 14px/1.3 system-ui, sans-serif;
+}
+.h3cl-current {
+  flex: 0 0 auto; padding: 1px 6px; border-radius: 4px;
+  background: rgba(61, 107, 184, 0.24); border: 1px solid rgba(61, 107, 184, 0.65);
+  color: #cfe0ff; font-size: 11px; font-weight: 500; line-height: 1.4;
+}
+.h3cl-tag {
+  flex: 0 0 auto; padding: 1px 6px; border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06); color: #aab1bd;
+  font-size: 11px; line-height: 1.4;
+}
+.h3cl-tag-dup { background: rgba(226, 184, 87, 0.14); color: #e2c078; }
+
+.h3cl-sub {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 12px; color: #aab1bd; font-variant-numeric: tabular-nums;
+}
+.h3cl-folder-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 0 6px; border-radius: 4px; background: #1d2027; border: 1px solid #2c313c;
+  color: #c5ccd8; font-size: 11px; line-height: 18px;
+}
+.h3cl-folder-pill svg { width: 11px; height: 11px; }
+
+.h3cl-stats {
+  flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 1px;
+  font-size: 12px; color: #aab1bd; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.h3cl-clips { color: #c7ceda; }
+
+.h3cl-actions {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 2px;
+  opacity: 0.45; transition: opacity 0.1s;
+}
+.h3cl-row:hover .h3cl-actions,
+.h3cl-row:focus-within .h3cl-actions,
+.h3cl-row[data-focused="true"] .h3cl-actions,
+.h3cl-row[data-menu-open="true"] .h3cl-actions { opacity: 1; }
+.h3cl-actions .h3cl-btn { min-height: 26px; padding: 2px 7px; font-size: 12px; }
+.h3cl-menu {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 2px; border-radius: 5px; background: #1d2027; border: 1px solid #2c313c;
+}
+.h3cl-move-select { max-width: 140px; min-height: 26px; }
+
+.h3cl-bulk {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 10px 14px; background: #1d2027; border-top: 1px solid #2c313c;
+}
+.h3cl-bulk-count { font-size: 13px; font-weight: 500; color: #dfe3ea; font-variant-numeric: tabular-nums; }
+.h3cl-bulk-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+@media ${MOBILE_QUERY} {
+  .h3cl-dialog[open] {
+    width: 100vw; height: 100dvh; max-width: none; max-height: none;
+    margin: 0; border-radius: 0; border: 0;
+  }
+  .h3cl-search, .h3cl-rename-input, .h3cl-folder-input, .h3cl-select { font-size: 16px; min-height: 44px; }
+  .h3cl-btn, .h3cl-pill, .h3cl-pin { min-height: 44px; }
+  .h3cl-pin { width: 44px; height: 44px; }
+  .h3cl-row { flex-wrap: wrap; padding: 10px 12px; min-height: 52px; }
+  .h3cl-actions { opacity: 1; width: 100%; justify-content: flex-end; }
+}
+`;
+
+function ensureStyle() {
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  document.head.append(style);
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function makeButton(label, className, onClick, {title, ariaLabel, iconName} = {}) {
+  const btn = el('button', className);
+  btn.type = 'button';
+  if (iconName) btn.append(icon(iconName));
+  if (label) btn.append(el('span', null, label));
+  if (title) btn.title = title;
+  if (ariaLabel) btn.setAttribute('aria-label', ariaLabel);
+  btn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onClick(event);
+  });
+  return btn;
+}
+
+function displayTitleOf(project) {
+  return project.display_title || project.title || project.sequence || project.id;
+}
+
+export function formatRelativeTime(ts, now = Date.now()) {
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const tsMs = ts < 1e12 ? ts * 1000 : ts;
+  const nowMs = now < 1e12 ? now * 1000 : now;
+  const diff = Math.max(0, Math.floor((nowMs - tsMs) / 1000));
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  if (diff < 7 * 86400) return `${Math.floor(diff / 86400)}d`;
+  if (diff < 30 * 86400) return `${Math.floor(diff / (7 * 86400))}w`;
+  if (diff < 365 * 86400) return `${Math.floor(diff / (30 * 86400))}mo`;
+  return `${Math.floor(diff / (365 * 86400))}y`;
+}
+
+export function selectDuplicateExtras(projects) {
+  const groups = new Map();
+  for (const project of projects ?? []) {
+    if (!project?.duplicate_group) continue;
+    if (!groups.has(project.duplicate_group)) groups.set(project.duplicate_group, []);
+    groups.get(project.duplicate_group).push(project);
+  }
+  const extras = [];
+  for (const members of groups.values()) {
+    if (members.length < 2) continue;
+    const sorted = [...members].sort((a, b) =>
+      (b.updated ?? 0) - (a.updated ?? 0)
+      || (b.rendered ?? 0) - (a.rendered ?? 0)
+      || (b.created ?? 0) - (a.created ?? 0)
+      || String(a.id).localeCompare(String(b.id)));
+    for (const extra of sorted.slice(1)) extras.push(extra.id);
+  }
+  return extras;
+}
+
+export class LibraryManager {
+  constructor(adapter) {
+    ensureStyle();
+    this.adapter = adapter;
+    this.mount = adapter.mount ?? document.body ?? null;
+    this.searchDebounceMs = adapter.searchDebounceMs ?? 160;
+    this.query = '';
+    this.view = 'active';
+    this.folder = '';
+    this.sort = 'updated';
+    this.dir = 'desc';
+    this.projects = [];
+    this.folders = [];
+    this.counts = {active: 0, pinned: 0, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 0};
+    this.selected = new Set();
+    this.focusedIndex = 0;
+    this.renamingId = null;
+    this.menuOpenId = null;
+    this.moveOpenId = null;
+    this.pendingMoveId = null;
+    this.folderEditor = null; // { mode: 'create' | 'rename', oldName?: string, moveProjectId?: string }
+    this.confirmState = null; // { kind: 'delete-projects' | 'delete-folder', projects?: [], folder?: string }
+    this.statusMessage = '';
+    this.statusIsError = false;
+    this.requestSeq = 0;
+    this.searchTimer = null;
+    this.loading = false;
+    this.build();
+  }
+
+  get isOpen() {
+    return Boolean(this.dialog?.open);
+  }
+
+  canOpen() {
+    return this.adapter.canOpen ? Boolean(this.adapter.canOpen()) : true;
+  }
+
+  openDisabledReason() {
+    return this.adapter.openDisabledReason?.() ?? 'Open from a workflow with an H3C_Story node';
+  }
+
+  supportsDeleteMediaOption() {
+    return Boolean(this.adapter.supportsDeleteMediaOption?.());
+  }
+
+  build() {
+    const dialog = this.dialog = el('dialog', 'h3cl-dialog');
+    dialog.setAttribute('aria-label', 'Project library');
+    dialog.addEventListener('keydown', (event) => this.onKeydown(event));
+    dialog.addEventListener('cancel', (event) => {
+      if (this.hasSubState()) {
+        event.preventDefault();
+        this.dismissSubState();
+      }
+    });
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) this.close();
+    });
+
+    // Header: search + New project + Close
+    const head = el('div', 'h3cl-head');
+    const searchWrap = el('div', 'h3cl-search-wrap');
+    const searchIcon = el('span', 'h3cl-search-icon');
+    searchIcon.append(icon('search'));
+    const searchInput = this.searchInput = el('input', 'h3cl-search');
+    searchInput.type = 'search';
+    searchInput.placeholder = 'Search projects…';
+    searchInput.setAttribute('aria-label', 'Search projects');
+    searchInput.addEventListener('input', () => {
+      this.query = searchInput.value;
+      clearTimeout(this.searchTimer);
+      this.searchTimer = setTimeout(() => {
+        this.searchTimer = null;
+        this.refresh();
+      }, this.searchDebounceMs);
+    });
+    searchWrap.append(searchIcon, searchInput);
+
+    this.newProjectButton = makeButton('+ New project', 'h3cl-btn h3cl-btn-primary', async () => {
+      try {
+        this.close();
+        await this.adapter.createProject?.();
+      } catch (error) {
+        this.showStatus(error?.message ?? String(error), true);
+      }
+    }, {title: 'Start a new blank project'});
+
+    this.closeButton = makeButton('', 'h3cl-btn h3cl-btn-quiet', () => this.close(), {
+      title: 'Close project library (Esc)', ariaLabel: 'Close project library', iconName: 'close',
+    });
+    head.append(searchWrap, this.newProjectButton, this.closeButton);
+
+    // Filter strip: view pills + folder & sort controls
+    const filters = el('div', 'h3cl-filters');
+    const viewsRow = el('div', 'h3cl-views-row');
+    const views = this.viewsEl = el('div', 'h3cl-views');
+    views.setAttribute('role', 'tablist');
+    views.setAttribute('aria-label', 'Project views');
+    this.viewButtons = {};
+    for (const [key, label, conditional] of VIEWS) {
+      const btn = el('button', 'h3cl-pill');
+      btn.type = 'button';
+      btn.dataset.view = key;
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(key === this.view));
+      const labelEl = el('span', 'h3cl-pill-label', label);
+      const countEl = el('span', 'h3cl-pill-count', '');
+      btn.append(labelEl, countEl);
+      if (conditional) btn.hidden = true;
+      btn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.setView(key);
+      });
+      this.viewButtons[key] = btn;
+      views.append(btn);
+    }
+
+    this.selectExtrasButton = makeButton('Select extras', 'h3cl-btn h3cl-select-extras', () => {
+      const extras = selectDuplicateExtras(this.projects);
+      for (const id of extras) this.selected.add(id);
+      this.renderList();
+      this.renderBulkBar();
+    }, {title: 'Select all non-newest duplicate copies'});
+    this.selectExtrasButton.hidden = true;
+    viewsRow.append(views, this.selectExtrasButton);
+
+    const controls = el('div', 'h3cl-controls');
+    const folderGroup = el('div', 'h3cl-control-group');
+    const folderSelect = this.folderSelect = el('select', 'h3cl-select h3cl-folder-select');
+    folderSelect.setAttribute('aria-label', 'Filter by folder');
+    folderSelect.addEventListener('change', () => {
+      this.folder = folderSelect.value;
+      this.folderEditor = null;
+      this.renderFolderBar();
+      this.renderFolderButtons();
+      this.refresh();
+    });
+    this.addFolderButton = makeButton('+ Folder', 'h3cl-btn h3cl-btn-quiet', () => {
+      this.openFolderEditor('create');
+    }, {title: 'Create a folder'});
+    this.renameFolderButton = makeButton('Rename folder', 'h3cl-btn h3cl-btn-quiet', () => {
+      if (this.folder) this.openFolderEditor('rename', this.folder);
+    }, {title: 'Rename the selected folder'});
+    this.renameFolderButton.hidden = true;
+    this.deleteFolderButton = makeButton('Delete folder', 'h3cl-btn h3cl-btn-danger-quiet', () => {
+      if (this.folder) this.openConfirm({kind: 'delete-folder', folder: this.folder});
+    }, {title: 'Delete this folder without deleting its projects'});
+    this.deleteFolderButton.hidden = true;
+    folderGroup.append(folderSelect, this.addFolderButton, this.renameFolderButton, this.deleteFolderButton);
+
+    const sortGroup = el('div', 'h3cl-control-group');
+    sortGroup.append(el('span', 'h3cl-control-label', 'Sort'));
+    const sortSelect = this.sortSelect = el('select', 'h3cl-select h3cl-sort-select');
+    sortSelect.setAttribute('aria-label', 'Sort projects');
+    for (const [value, , label] of SORTS) {
+      const opt = el('option', null, label);
+      opt.value = value;
+      sortSelect.append(opt);
+    }
+    sortSelect.value = this.sort;
+    sortSelect.addEventListener('change', () => {
+      const match = SORTS.find(([key]) => key === sortSelect.value) ?? SORTS[0];
+      this.sort = match[0];
+      this.dir = match[1];
+      this.refresh();
+    });
+    sortGroup.append(sortSelect);
+    controls.append(folderGroup, sortGroup);
+    filters.append(viewsRow, controls);
+
+    // Inline banners (open disabled hint, folder editor, confirm bar, status/error)
+    this.hintBanner = el('div', 'h3cl-banner');
+    this.hintBanner.hidden = true;
+
+    this.folderBar = el('div', 'h3cl-banner h3cl-banner-folder');
+    this.folderBar.hidden = true;
+
+    this.confirmBar = el('div', 'h3cl-banner h3cl-banner-confirm');
+    this.confirmBar.setAttribute('role', 'alertdialog');
+    this.confirmBar.hidden = true;
+
+    this.statusBanner = el('div', 'h3cl-banner');
+    this.statusBanner.setAttribute('role', 'status');
+    this.statusBanner.hidden = true;
+
+    // Project list
+    this.listEl = el('div', 'h3cl-list');
+    this.listEl.setAttribute('role', 'listbox');
+    this.listEl.setAttribute('aria-label', 'Projects');
+
+    // Bottom bulk bar
+    this.bulkBar = el('div', 'h3cl-bulk');
+    this.bulkBar.hidden = true;
+
+    dialog.append(head, filters, this.hintBanner, this.folderBar, this.confirmBar, this.statusBanner, this.listEl, this.bulkBar);
+  }
+
+  hasSubState() {
+    return Boolean(this.renamingId || this.confirmState || this.folderEditor || this.menuOpenId || this.moveOpenId);
+  }
+
+  dismissSubState() {
+    if (this.renamingId) {
+      this.renamingId = null;
+      this.renderList();
+      return;
+    }
+    if (this.confirmState) {
+      this.confirmState = null;
+      this.renderConfirmBar();
+      return;
+    }
+    if (this.folderEditor) {
+      this.folderEditor = null;
+      this.renderFolderBar();
+      return;
+    }
+    if (this.menuOpenId || this.moveOpenId) {
+      this.menuOpenId = null;
+      this.moveOpenId = null;
+      this.renderList();
+    }
+  }
+
+  async open() {
+    if (this.mount && !this.dialog.parentNode) this.mount.append(this.dialog);
+    this.renamingId = null;
+    this.menuOpenId = null;
+    this.moveOpenId = null;
+    this.folderEditor = null;
+    this.confirmState = null;
+    this.selected.clear();
+    this.clearStatus();
+    this.renderHintBanner();
+    this.renderFolderBar();
+    this.renderConfirmBar();
+    this.renderBulkBar();
+    if (!this.dialog.open) {
+      if (typeof this.dialog.showModal === 'function') this.dialog.showModal();
+      else this.dialog.open = true;
+    }
+    this.searchInput.focus?.();
+    return this.refresh();
+  }
+
+  close() {
+    clearTimeout(this.searchTimer);
+    this.searchTimer = null;
+    this.renamingId = null;
+    this.menuOpenId = null;
+    this.moveOpenId = null;
+    this.folderEditor = null;
+    this.confirmState = null;
+    if (this.dialog.open) {
+      if (typeof this.dialog.close === 'function') this.dialog.close();
+      else this.dialog.open = false;
+    }
+  }
+
+  destroy() {
+    this.close();
+    this.dialog.remove();
+  }
+
+  setView(view) {
+    if (this.view === view) return;
+    this.view = view;
+    this.selected.clear();
+    this.focusedIndex = 0;
+    this.renamingId = null;
+    this.menuOpenId = null;
+    this.moveOpenId = null;
+    this.confirmState = null;
+    this.renderConfirmBar();
+    this.renderBulkBar();
+    this.renderViews();
+    this.refresh();
+  }
+
+  showStatus(message, isError = false) {
+    this.statusMessage = message || '';
+    this.statusIsError = Boolean(isError);
+    this.statusBanner.hidden = !this.statusMessage;
+    this.statusBanner.classList.toggle('h3cl-banner-error', this.statusIsError);
+    this.statusBanner.setAttribute('role', this.statusIsError ? 'alert' : 'status');
+    this.statusBanner.replaceChildren();
+    if (!this.statusMessage) return;
+    this.statusBanner.append(
+      el('span', null, this.statusMessage),
+      makeButton('Dismiss', 'h3cl-btn h3cl-btn-quiet', () => this.clearStatus()),
+    );
+  }
+
+  clearStatus() {
+    this.statusMessage = '';
+    this.statusIsError = false;
+    this.statusBanner.hidden = true;
+    this.statusBanner.replaceChildren();
+  }
+
+  renderHintBanner() {
+    const disabled = !this.canOpen();
+    this.hintBanner.hidden = !disabled;
+    this.hintBanner.textContent = disabled ? this.openDisabledReason() : '';
+  }
+
+  renderViews() {
+    for (const [key, , conditional] of VIEWS) {
+      const btn = this.viewButtons[key];
+      const count = this.counts[key] ?? 0;
+      const selected = this.view === key;
+      btn.setAttribute('aria-selected', String(selected));
+      btn.tabIndex = selected ? 0 : -1;
+      const countEl = btn.children[1];
+      if (countEl) countEl.textContent = count > 0 ? `(${count})` : '';
+      if (conditional) btn.hidden = count <= 0 && !selected;
+    }
+    const extras = this.view === 'duplicates' ? selectDuplicateExtras(this.projects) : [];
+    this.selectExtrasButton.hidden = this.view !== 'duplicates' || extras.length === 0;
+  }
+
+  renderFolders() {
+    const normalized = (this.folders ?? []).map((item) =>
+      typeof item === 'string' ? {name: item, count: null} : item);
+    this.folders = normalized;
+    const current = this.folder;
+    this.folderSelect.replaceChildren();
+    const allOpt = el('option', null, 'All folders');
+    allOpt.value = '';
+    this.folderSelect.append(allOpt);
+    for (const folder of normalized) {
+      const label = folder.count != null ? `${folder.name} (${folder.count})` : folder.name;
+      const opt = el('option', null, label);
+      opt.value = folder.name;
+      this.folderSelect.append(opt);
+    }
+    this.folderSelect.value = normalized.some((f) => f.name === current) ? current : '';
+    if (this.folderSelect.value !== current) this.folder = '';
+    this.renderFolderButtons();
+  }
+
+  renderFolderButtons() {
+    const hasFolder = Boolean(this.folder);
+    this.renameFolderButton.hidden = !hasFolder;
+    this.deleteFolderButton.hidden = !hasFolder;
+  }
+
+  openFolderEditor(mode, oldName = '', moveProjectId = null) {
+    this.folderEditor = {mode, oldName, moveProjectId};
+    this.confirmState = null;
+    this.renderConfirmBar();
+    this.renderFolderBar();
+  }
+
+  renderFolderBar() {
+    const editor = this.folderEditor;
+    this.folderBar.hidden = !editor;
+    this.folderBar.replaceChildren();
+    if (!editor) return;
+    const label = editor.mode === 'rename' ? `Rename folder “${editor.oldName}”` : 'New folder';
+    const input = el('input', 'h3cl-folder-input');
+    input.type = 'text';
+    input.value = editor.mode === 'rename' ? editor.oldName : '';
+    input.placeholder = 'Folder name';
+    input.setAttribute('aria-label', label);
+
+    const submit = async () => {
+      const name = input.value.trim();
+      if (!name) return;
+      try {
+        if (editor.mode === 'rename') {
+          if (name !== editor.oldName) {
+            await this.post('/h3c/library/folders', {action: 'rename', name: editor.oldName, new_name: name});
+            if (this.folder === editor.oldName) this.folder = name;
+          }
+        } else {
+          await this.post('/h3c/library/folders', {action: 'create', name});
+          if (editor.moveProjectId) {
+            await this.post(`/h3c/library/projects/${encodeURIComponent(editor.moveProjectId)}/meta`, {folder: name});
+          }
+        }
+        this.folderEditor = null;
+        this.renderFolderBar();
+        this.adapter.onMutated?.();
+        await this.refresh();
+      } catch (error) {
+        this.showStatus(error?.message ?? String(error), true);
+      }
+    };
+
+    input.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        submit();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        this.folderEditor = null;
+        this.renderFolderBar();
+      }
+    });
+
+    const actions = el('div', 'h3cl-banner-actions');
+    actions.append(
+      makeButton(editor.mode === 'rename' ? 'Rename' : 'Create', 'h3cl-btn h3cl-btn-primary', submit),
+      makeButton('Cancel', 'h3cl-btn h3cl-btn-quiet', () => {
+        this.folderEditor = null;
+        this.renderFolderBar();
+      }),
+    );
+    this.folderBar.append(el('span', null, label), input, actions);
+    input.focus?.();
+  }
+
+  openConfirm(state) {
+    this.confirmState = state;
+    this.folderEditor = null;
+    this.renderFolderBar();
+    this.renderConfirmBar();
+  }
+
+  renderConfirmBar() {
+    const state = this.confirmState;
+    this.confirmBar.hidden = !state;
+    this.confirmBar.replaceChildren();
+    if (!state) return;
+
+    if (state.kind === 'delete-folder') {
+      const msg = el('span', null, `Delete folder “${state.folder}”? Projects inside it stay in your library.`);
+      const actions = el('div', 'h3cl-banner-actions');
+      actions.append(
+        makeButton('Cancel', 'h3cl-btn', () => {
+          this.confirmState = null;
+          this.renderConfirmBar();
+        }),
+        makeButton('Delete folder', 'h3cl-btn h3cl-btn-danger', async () => {
+          try {
+            await this.post('/h3c/library/folders', {action: 'delete', name: state.folder});
+            if (this.folder === state.folder) this.folder = '';
+            this.confirmState = null;
+            this.renderConfirmBar();
+            this.adapter.onMutated?.();
+            await this.refresh();
+          } catch (error) {
+            this.showStatus(error?.message ?? String(error), true);
+          }
+        }),
+      );
+      this.confirmBar.append(msg, actions);
+      return;
+    }
+
+    const targets = state.projects ?? [];
+    const label = targets.length === 1
+      ? `Permanently delete “${displayTitleOf(targets[0])}”? This cannot be undone.`
+      : `Permanently delete ${targets.length} projects? This cannot be undone.`;
+    const copy = el('div', null);
+    copy.append(el('div', null, label));
+
+    let deleteMediaCheckbox = null;
+    if (this.supportsDeleteMediaOption()) {
+      const optLabel = el('label', 'h3cl-delete-media');
+      deleteMediaCheckbox = el('input');
+      deleteMediaCheckbox.type = 'checkbox';
+      deleteMediaCheckbox.checked = false;
+      optLabel.append(deleteMediaCheckbox, el('span', null, 'Also delete unreferenced rendered videos & takes from disk'));
+      copy.append(optLabel);
+    }
+
+    const actions = el('div', 'h3cl-banner-actions');
+    actions.append(
+      makeButton('Cancel', 'h3cl-btn', () => {
+        this.confirmState = null;
+        this.renderConfirmBar();
+      }),
+      makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger', async () => {
+        const deleteMedia = deleteMediaCheckbox ? Boolean(deleteMediaCheckbox.checked) : undefined;
+        this.confirmState = null;
+        this.renderConfirmBar();
+        if (targets.length === 1) {
+          await this.deleteSingle(targets[0].id, deleteMedia);
+        } else {
+          await this.runBulk(targets.map((p) => p.id), 'delete', {deleteMedia});
+        }
+      }),
+    );
+    this.confirmBar.append(copy, actions);
+  }
+
+  async post(path, body = {}) {
+    const result = await this.adapter.request(path, body);
+    if (result && result.ok === false) throw new Error(result.error || 'Library request failed.');
+    return result ?? {ok: true};
+  }
+
+  async refresh() {
+    const seq = ++this.requestSeq;
+    this.loading = true;
+    const params = new URLSearchParams({
+      q: this.query,
+      view: this.view,
+      folder: this.folder,
+      sort: this.sort,
+      dir: this.dir,
+    });
+    try {
+      const data = await this.adapter.request(`/h3c/library/projects?${params.toString()}`);
+      if (seq !== this.requestSeq) return data;
+      if (data && data.ok === false) throw new Error(data.error || 'Could not load projects.');
+      this.projects = Array.isArray(data?.projects) ? data.projects : [];
+      this.folders = Array.isArray(data?.folders) ? data.folders : [];
+      if (data?.counts && typeof data.counts === 'object') {
+        this.counts = {...this.counts, ...data.counts};
+      }
+      const visibleIds = new Set(this.projects.map((p) => p.id));
+      for (const id of [...this.selected]) {
+        if (!visibleIds.has(id)) this.selected.delete(id);
+      }
+      if (this.focusedIndex >= this.projects.length) {
+        this.focusedIndex = Math.max(0, this.projects.length - 1);
+      }
+      this.renderHintBanner();
+      this.renderViews();
+      this.renderFolders();
+      this.renderList();
+      this.renderBulkBar();
+      return data;
+    } catch (error) {
+      if (seq === this.requestSeq) {
+        this.showStatus(error?.message ?? String(error), true);
+      }
+      return null;
+    } finally {
+      if (seq === this.requestSeq) this.loading = false;
+    }
+  }
+
+  renderList() {
+    this.listEl.replaceChildren();
+    const currentId = this.adapter.currentId?.() ?? null;
+    const canOpen = this.canOpen();
+
+    if (!this.projects.length) {
+      const emptyMsg = this.query.trim()
+        ? `No projects match “${this.query.trim()}”.`
+        : this.view === 'trash' ? 'Trash is empty.'
+        : this.view === 'archived' ? 'No archived projects.'
+        : this.view === 'pinned' ? 'No pinned projects.'
+        : this.view === 'duplicates' ? 'No duplicate projects found.'
+        : this.view === 'empty' ? 'No empty projects found.'
+        : 'No projects yet. Start with + New project.';
+      this.listEl.append(el('div', 'h3cl-empty', emptyMsg));
+      return;
+    }
+
+    for (let index = 0; index < this.projects.length; index += 1) {
+      const project = this.projects[index];
+      const title = displayTitleOf(project);
+      const isCurrent = Boolean(currentId && project.id === currentId);
+      const isTrashed = this.view === 'trash' || project.trashed_at != null;
+      const isRenaming = this.renamingId === project.id;
+      const isMenuOpen = this.menuOpenId === project.id;
+      const isMoveOpen = this.moveOpenId === project.id;
+
+      const row = el('div', 'h3cl-row');
+      row.dataset.id = project.id;
+      row.dataset.index = String(index);
+      row.dataset.focused = String(index === this.focusedIndex);
+      if (isCurrent) row.dataset.current = 'true';
+      if (isMenuOpen || isMoveOpen) row.dataset.menuOpen = 'true';
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(this.selected.has(project.id)));
+
+      const checkbox = el('input', 'h3cl-check');
+      checkbox.type = 'checkbox';
+      checkbox.dataset.id = project.id;
+      checkbox.checked = this.selected.has(project.id);
+      checkbox.setAttribute('aria-label', `Select ${title}`);
+      checkbox.addEventListener('click', (event) => event.stopPropagation());
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) this.selected.add(project.id);
+        else this.selected.delete(project.id);
+        row.setAttribute('aria-selected', String(checkbox.checked));
+        this.renderBulkBar();
+      });
+
+      const pinBtn = el('button', 'h3cl-pin');
+      pinBtn.type = 'button';
+      pinBtn.setAttribute('aria-pressed', String(Boolean(project.pinned)));
+      pinBtn.setAttribute('aria-label', project.pinned ? `Unpin ${title}` : `Pin ${title}`);
+      pinBtn.title = project.pinned ? 'Unpin project' : 'Pin project';
+      pinBtn.append(icon('pin'));
+      pinBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.togglePin(project);
+      });
+
+      const main = el('div', 'h3cl-main');
+      if (!canOpen || isTrashed) {
+        main.setAttribute('aria-disabled', 'true');
+        if (!canOpen) main.title = this.openDisabledReason();
+      } else {
+        main.title = `Open ${title}`;
+      }
+      main.addEventListener('click', () => {
+        this.focusedIndex = index;
+        if (this.renamingId === project.id || !canOpen || isTrashed) return;
+        this.openRow(project);
+      });
+
+      const titleLine = el('div', 'h3cl-title-line');
+      if (isRenaming) {
+        const renameWrap = el('div', 'h3cl-rename-wrap');
+        const renameInput = el('input', 'h3cl-rename-input');
+        renameInput.type = 'text';
+        renameInput.value = title;
+        renameInput.setAttribute('aria-label', 'Rename project');
+        renameInput.addEventListener('click', (event) => event.stopPropagation());
+        renameInput.addEventListener('keydown', (event) => {
+          event.stopPropagation();
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            this.commitRename(project, renameInput.value);
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            this.renamingId = null;
+            this.renderList();
+          }
+        });
+        renameWrap.append(
+          renameInput,
+          makeButton('Save', 'h3cl-btn h3cl-btn-primary', () => this.commitRename(project, renameInput.value)),
+          makeButton('Cancel', 'h3cl-btn h3cl-btn-quiet', () => {
+            this.renamingId = null;
+            this.renderList();
+          }),
+        );
+        titleLine.append(renameWrap);
+        queueMicrotask(() => {
+          renameInput.focus?.();
+          renameInput.select?.();
+        });
+      } else {
+        titleLine.append(el('span', 'h3cl-title', title));
+        if (isCurrent) titleLine.append(el('span', 'h3cl-current', 'Current'));
+        if (project.is_checkpoint && project.checkpoint_name) {
+          titleLine.append(el('span', 'h3cl-tag', `Checkpoint: ${project.checkpoint_name}`));
+        }
+        if (project.is_duplicate) {
+          titleLine.append(el('span', 'h3cl-tag h3cl-tag-dup', 'Duplicate'));
+        }
+      }
+
+      const sub = el('div', 'h3cl-sub');
+      if (project.folder) {
+        const pill = el('span', 'h3cl-folder-pill');
+        pill.append(icon('folder'), el('span', null, project.folder));
+        sub.append(pill);
+      }
+      if (project.rendered != null) {
+        sub.append(el('span', null, `${project.rendered} rendered`));
+      }
+      if (project.status && !['saved', 'ok'].includes(project.status)) {
+        sub.append(el('span', null, project.status));
+      }
+      main.append(titleLine, sub);
+
+      const stats = el('div', 'h3cl-stats');
+      const clips = Number(project.boxes ?? 0);
+      stats.append(el('span', 'h3cl-clips', `${clips} ${clips === 1 ? 'clip' : 'clips'}`));
+      const rel = formatRelativeTime(project.updated);
+      if (rel) stats.append(el('span', null, rel));
+
+      const actions = el('div', 'h3cl-actions');
+      if (isTrashed) {
+        actions.append(
+          makeButton('Restore', 'h3cl-btn h3cl-btn-quiet', () => this.restoreProject(project.id)),
+          makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger-quiet', () => {
+            this.openConfirm({kind: 'delete-projects', projects: [project]});
+          }),
+        );
+      } else {
+        actions.append(
+          makeButton('Rename', 'h3cl-btn h3cl-btn-quiet', () => {
+            this.renamingId = project.id;
+            this.menuOpenId = null;
+            this.moveOpenId = null;
+            this.renderList();
+          }),
+        );
+        if (isMoveOpen) {
+          const moveSelect = el('select', 'h3cl-select h3cl-move-select');
+          moveSelect.setAttribute('aria-label', `Move ${title} to folder`);
+          const promptOpt = el('option', null, 'Move to…');
+          promptOpt.value = '__prompt__';
+          const noneOpt = el('option', null, '(No folder)');
+          noneOpt.value = '';
+          moveSelect.append(promptOpt, noneOpt);
+          for (const folder of this.folders) {
+            const opt = el('option', null, folder.name);
+            opt.value = folder.name;
+            moveSelect.append(opt);
+          }
+          const newOpt = el('option', null, '+ New folder…');
+          newOpt.value = '__new__';
+          moveSelect.append(newOpt);
+          moveSelect.value = '__prompt__';
+          moveSelect.addEventListener('click', (event) => event.stopPropagation());
+          moveSelect.addEventListener('change', async () => {
+            const chosen = moveSelect.value;
+            this.moveOpenId = null;
+            if (chosen === '__prompt__') return;
+            if (chosen === '__new__') {
+              this.openFolderEditor('create', '', project.id);
+              this.renderList();
+              return;
+            }
+            await this.moveProject(project.id, chosen);
+          });
+          actions.append(moveSelect);
+        } else {
+          actions.append(
+            makeButton('Move', 'h3cl-btn h3cl-btn-quiet', () => {
+              this.moveOpenId = project.id;
+              this.menuOpenId = null;
+              this.renderList();
+            }),
+          );
+        }
+
+        const moreBtn = makeButton('', 'h3cl-btn h3cl-btn-quiet h3cl-more-btn', () => {
+          this.menuOpenId = isMenuOpen ? null : project.id;
+          this.moveOpenId = null;
+          this.renderList();
+        }, {title: 'More actions', ariaLabel: `More actions for ${title}`, iconName: 'more'});
+        moreBtn.setAttribute('aria-expanded', String(isMenuOpen));
+        actions.append(moreBtn);
+
+        if (isMenuOpen) {
+          const menu = el('div', 'h3cl-menu');
+          menu.setAttribute('role', 'menu');
+          menu.append(
+            makeButton('Duplicate', 'h3cl-btn h3cl-btn-quiet', () => this.duplicateProject(project.id)),
+            makeButton(project.archived ? 'Unarchive' : 'Archive', 'h3cl-btn h3cl-btn-quiet', () =>
+              this.setArchived(project.id, !project.archived)),
+            makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger-quiet', () => this.trashProject(project.id)),
+          );
+          actions.append(menu);
+        }
+      }
+
+      row.append(checkbox, pinBtn, main, stats, actions);
+      this.listEl.append(row);
+    }
+  }
+
+  renderBulkBar() {
+    const count = this.selected.size;
+    this.bulkBar.hidden = count === 0;
+    this.bulkBar.replaceChildren();
+    if (count === 0) return;
+
+    const ids = [...this.selected];
+    const actions = el('div', 'h3cl-bulk-actions');
+    if (this.view === 'trash') {
+      actions.append(
+        makeButton('Restore', 'h3cl-btn', () => this.runBulk(ids, 'restore')),
+        makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger', () => {
+          const targets = this.projects.filter((p) => this.selected.has(p.id));
+          this.openConfirm({kind: 'delete-projects', projects: targets});
+        }),
+      );
+    } else {
+      const moveSelect = el('select', 'h3cl-select');
+      moveSelect.setAttribute('aria-label', 'Move selected to folder');
+      const placeholder = el('option', null, 'Move to folder…');
+      placeholder.value = '__prompt__';
+      const noneOpt = el('option', null, '(No folder)');
+      noneOpt.value = '';
+      moveSelect.append(placeholder, noneOpt);
+      for (const folder of this.folders) {
+        const opt = el('option', null, folder.name);
+        opt.value = folder.name;
+        moveSelect.append(opt);
+      }
+      moveSelect.value = '__prompt__';
+      moveSelect.addEventListener('change', () => {
+        if (moveSelect.value === '__prompt__') return;
+        const folder = moveSelect.value;
+        moveSelect.value = '__prompt__';
+        this.runBulk(ids, 'move', {folder});
+      });
+      actions.append(
+        moveSelect,
+        makeButton(this.view === 'archived' ? 'Unarchive' : 'Archive', 'h3cl-btn', () =>
+          this.runBulk(ids, this.view === 'archived' ? 'unarchive' : 'archive')),
+        makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger', () => this.runBulk(ids, 'trash')),
+      );
+    }
+    actions.append(makeButton('Clear', 'h3cl-btn h3cl-btn-quiet', () => {
+      this.selected.clear();
+      this.renderList();
+      this.renderBulkBar();
+    }));
+
+    this.bulkBar.append(el('span', 'h3cl-bulk-count', `${count} selected`), actions);
+  }
+
+  async openRow(project) {
+    if (!this.canOpen()) return;
+    try {
+      await this.adapter.openProject?.(project);
+      this.close();
+    } catch (error) {
+      this.showStatus(error?.message ?? String(error), true);
+    }
+  }
+
+  async togglePin(project) {
+    const nextPinned = !project.pinned;
+    project.pinned = nextPinned;
+    this.renderList();
+    try {
+      await this.post(`/h3c/library/projects/${encodeURIComponent(project.id)}/meta`, {pinned: nextPinned});
+      this.adapter.onMutated?.();
+      await this.refresh();
+    } catch (error) {
+      project.pinned = !nextPinned;
+      this.renderList();
+      this.showStatus(error?.message ?? String(error), true);
+    }
+  }
+
+  async commitRename(project, rawValue) {
+    const trimmed = String(rawValue ?? '').trim();
+    this.renamingId = null;
+    if (!trimmed || trimmed === displayTitleOf(project)) {
+      this.renderList();
+      return;
+    }
+    try {
+      await this.post(`/h3c/library/projects/${encodeURIComponent(project.id)}/meta`, {title: trimmed});
+      this.adapter.onMutated?.();
+      await this.refresh();
+    } catch (error) {
+      this.renderList();
+      this.showStatus(error?.message ?? String(error), true);
+    }
+  }
+
+  async moveProject(id, folder) {
+    try {
+      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/meta`, {folder});
+      this.adapter.onMutated?.();
+      await this.refresh();
+    } catch (error) {
+      this.showStatus(error?.message ?? String(error), true);
+    }
+  }
+
+  async setArchived(id, archived) {
+    this.menuOpenId = null;
+    try {
+      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/meta`, {archived});
+      this.adapter.onMutated?.();
+      await this.refresh();
+    } catch (error) {
+      this.showStatus(error?.message ?? String(error), true);
+    }
+  }
+
+  async duplicateProject(id) {
+    this.menuOpenId = null;
+    try {
+      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/duplicate`, {});
+      this.adapter.onMutated?.();
+      await this.refresh();
+    } catch (error) {
+      this.showStatus(error?.message ?? String(error), true);
+    }
+  }
+
+  async trashProject(id) {
+    this.menuOpenId = null;
+    const currentId = this.adapter.currentId?.() ?? null;
+    try {
+      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/trash`, {});
+      if (currentId && id === currentId) {
+        await this.adapter.onCurrentRemoved?.([id], 'trash');
+      }
+      this.selected.delete(id);
+      this.adapter.onMutated?.();
+      await this.refresh();
+    } catch (error) {
+      this.showStatus(error?.message ?? String(error), true);
+    }
+  }
+
+  async restoreProject(id) {
+    try {
+      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/restore`, {});
+      this.selected.delete(id);
+      this.adapter.onMutated?.();
+      await this.refresh();
+    } catch (error) {
+      this.showStatus(error?.message ?? String(error), true);
+    }
+  }
+
+  async deleteSingle(id, deleteMedia) {
+    const currentId = this.adapter.currentId?.() ?? null;
+    const body = this.supportsDeleteMediaOption() ? {delete_media: Boolean(deleteMedia)} : {};
+    try {
+      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/delete`, body);
+      if (currentId && id === currentId) {
+        await this.adapter.onCurrentRemoved?.([id], 'delete');
+      }
+      this.selected.delete(id);
+      this.adapter.onMutated?.();
+      await this.refresh();
+    } catch (error) {
+      this.showStatus(error?.message ?? String(error), true);
+    }
+  }
+
+  async runBulk(ids, action, {folder, deleteMedia} = {}) {
+    if (!ids.length) return;
+    const currentId = this.adapter.currentId?.() ?? null;
+    const body = {ids, action};
+    if (action === 'move') body.folder = folder ?? '';
+    if (action === 'delete' && this.supportsDeleteMediaOption()) {
+      body.delete_media = Boolean(deleteMedia);
+    }
+    try {
+      const result = await this.post('/h3c/library/bulk', body);
+      const succeeded = Array.isArray(result.succeeded) ? result.succeeded : [];
+      const failed = Array.isArray(result.failed) ? result.failed : [];
+      for (const id of succeeded) this.selected.delete(id);
+      if ((action === 'trash' || action === 'delete') && currentId && succeeded.includes(currentId)) {
+        await this.adapter.onCurrentRemoved?.([currentId], action);
+      }
+      if (failed.length) {
+        const errors = failed.map((item) => item.error || item.id).join('; ');
+        const prefix = succeeded.length ? `${succeeded.length} updated, ${failed.length} failed` : `${failed.length} failed`;
+        this.showStatus(`${prefix}: ${errors}`, true);
+      } else {
+        this.clearStatus();
+      }
+      this.adapter.onMutated?.();
+      await this.refresh();
+    } catch (error) {
+      this.showStatus(error?.message ?? String(error), true);
+    }
+  }
+
+  updateFocusStyles() {
+    const rows = this.listEl.children;
+    for (let i = 0; i < rows.length; i += 1) {
+      rows[i].dataset.focused = String(i === this.focusedIndex);
+    }
+    rows[this.focusedIndex]?.scrollIntoView?.({block: 'nearest'});
+  }
+
+  onKeydown(event) {
+    event.stopPropagation();
+    const target = event.target;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (this.hasSubState()) this.dismissSubState();
+      else this.close();
+      return;
+    }
+
+    // Do not hijack navigation keys while editing rename or folder inputs.
+    if (target?.classList?.contains('h3cl-rename-input') || target?.classList?.contains('h3cl-folder-input')) {
+      return;
+    }
+
+    if (event.key === 'ArrowDown') {
+      if (!this.projects.length) return;
+      event.preventDefault();
+      this.focusedIndex = Math.min(this.projects.length - 1, this.focusedIndex + 1);
+      this.updateFocusStyles();
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      if (!this.projects.length) return;
+      event.preventDefault();
+      this.focusedIndex = Math.max(0, this.focusedIndex - 1);
+      this.updateFocusStyles();
+      return;
+    }
+    if (event.key === 'F2') {
+      const focused = this.projects[this.focusedIndex];
+      if (!focused || this.view === 'trash' || focused.trashed_at != null) return;
+      event.preventDefault();
+      this.renamingId = focused.id;
+      this.menuOpenId = null;
+      this.moveOpenId = null;
+      this.renderList();
+      return;
+    }
+    if (event.key === 'Enter') {
+      const tag = target?.tagName;
+      if (tag === 'BUTTON' || tag === 'SELECT' || (tag === 'INPUT' && target.type === 'checkbox')) return;
+      if (target === this.searchInput && this.searchTimer) {
+        event.preventDefault();
+        clearTimeout(this.searchTimer);
+        this.searchTimer = null;
+        this.refresh();
+        return;
+      }
+      const focused = this.projects[this.focusedIndex];
+      if (!focused || !this.canOpen() || this.view === 'trash' || focused.trashed_at != null) return;
+      event.preventDefault();
+      this.openRow(focused);
+    }
+  }
+}

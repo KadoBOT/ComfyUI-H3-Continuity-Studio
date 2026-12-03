@@ -1,6 +1,6 @@
 // Studio-native H3 Story Writer client for /h3c/story/{outline,expand,ripple,chunk-edit,bridge-draft,job,cancel,templates,settings}.
 // Vanilla ES Module (zero deps), supporting injectable fetchImpl and AbortSignal.
-import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
+import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 
 const DEFAULT_BASE = '/h3c/story';
 const DEFAULT_POLL_MS = 250;

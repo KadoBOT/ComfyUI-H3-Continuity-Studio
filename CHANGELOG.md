@@ -38,6 +38,12 @@ All notable changes to H3 Continuity Studio are recorded here. Versions follow [
 - **Unified PyAV clip compositor (`h3_continuity/stacks.py`) and lazy `H3C_SaveSegment` (#113).** Single-pass PyAV video/audio composition with packet stream-copy fast paths, lazy VAE decode skipping on audio-only/flatten runs, unified `timeline.base_start` across dialogue and audio lanes, and reversible soft `seam_warnings` when trimming or editing a continuing clip's tail.
 - **Pure-PyAV, zero-bundler architecture preserved.** Zero FFmpeg CLI subprocesses; `h3_continuity/layers.py`, `h3_continuity/timeline_api/`, and `h3_continuity/replacement.py` (`UNAVAILABLE = True`) remain untouched.
 
+## [1.7.2] - 2026-12-03
+
+### Fixed
+
+- **Vue `Proxy` `DataCloneError` when queueing clips on ComfyUI 0.47+ (#114).** Replaced `structuredClone()` calls on ComfyUI-owned objects (`app.graphToPrompt()` snapshots, `graph.serialize()`, and `node.properties`) with the `BigInt`-safe JSON cloner `cloneJSON` across `h3c_stills.mjs` (`isolateVideoPrompt`, `captureStillBody`), `h3c_story_library.mjs`, `h3c_story_archive.mjs`, `h3c_story.js`, and `h3c_timeline.js`. Workflows using object-valued reactive widgets (such as `rgthree-comfy`'s Power Lora Loader) or reactive subgraph/extra state now queue and capture without throwing `#<Object> could not be cloned` / `Proxy object could not be cloned`.
+
 ## [1.7.1] - 2026-12-03
 
 ### Fixed

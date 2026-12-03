@@ -30,6 +30,7 @@ const paths={
  sparkles:'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z M5 3l.6 1.7L7.3 5.3 5.6 6 5 7.7 4.4 6 2.7 5.3l1.7-.6z',
  promote:'M7 17L17 7 M9 7h8v8 M4 20h16',
  layers:'M12 3l9 4.5-9 4.5-9-4.5z M3 12l9 4.5 9-4.5 M3 16.5L12 21l9-4.5',
+ pin:'M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z',folder:'M3 6h6l2 2h10v11H3z',archive:'M3 5h18v4H3z M5 9v10h14V9 M10 13h4',chevron:'M6 9l6 6 6-6',restore:'M4 12a8 8 0 1 0 2.3-5.7L4 8.5 M4 4v4.5h4.5',
 };
 export function icon(name) {
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');

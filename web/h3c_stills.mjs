@@ -1,4 +1,5 @@
-import {ImageJobClient} from './h3c_image_jobs.mjs?v=067f1171c9fc';
+import {ImageJobClient} from './h3c_image_jobs.mjs?v=054f14025736';
+import {cloneJSON} from './h3c_project.mjs?v=e208a8947e2d';
 // h3_continuity/ph3_image_nodes.py describes the same recipe; keep the two in step.
 export const SELF_RECIPE_CLASS = 'H3C_PH3ImageStill';
 const SELF_RECIPE = {version:2, adapter:'pixels', label:'P-H3-Image', reference_limit:8, reference_label:'<Picture {index}>'};
@@ -193,7 +194,7 @@ export function captureTimelineId(snapshot, nodeId, {root = false} = {}) {
 
 export function captureStillBody(snapshot, timelineId, request) {
   return {...stillTimelineBody(snapshot,timelineId,request),
-    workflow:{ui:structuredClone(snapshot.workflow),api:structuredClone(snapshot.output),timeline_node:timelineId}};
+    workflow:{ui:cloneJSON(snapshot.workflow),api:cloneJSON(snapshot.output),timeline_node:timelineId}};
 }
 
 // The request with the Timeline's literal name, text and context frames, without a copy of the workflow.
@@ -254,7 +255,7 @@ export class StillClient extends ImageJobClient {
 }
 
 export function isolateVideoPrompt(snapshot,timelineId,outputs) {
-  const copy=structuredClone(snapshot),graph=copy.output,keep=new Set();
+  const copy=cloneJSON(snapshot),graph=copy.output,keep=new Set();
   // Validation follows raw/lazy links too, so detach before walking dependencies.
   for(const node of Object.values(graph)) if(node.class_type==='H3C_Timeline') {delete node.inputs.still_recipe;delete node.inputs.still_image;}
   function visit(id) {

@@ -1,6 +1,6 @@
 // Shared project-switching and creation logic for TimelineHost.
 // Pure DOM/store coordinator (zero ComfyUI imports) so unit tests exercise the real production path.
-import {stringifyJSON as defaultStringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
+import {stringifyJSON as defaultStringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 
 export function generateProjectId() {
   return (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`).replace(/-/g, '').slice(0, 16);

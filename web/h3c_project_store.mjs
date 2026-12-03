@@ -1,7 +1,7 @@
 // Unified Studio project persistence client for /h3c/projects/*.
 // Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
 // cross-project generation guards, and non-blocking revision mismatch checks.
-import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
+import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 
 export class ProjectStoreClient {
   constructor({

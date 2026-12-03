@@ -1,19 +1,19 @@
-import {decorateIcon} from './h3c_icons.mjs?v=8ec514e79db3';
+import {decorateIcon} from './h3c_icons.mjs?v=8051c876feca';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=3bd9b2a80895';
+import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=4adb5e6443dd';
 import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
 
 import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=11eaa72a398c';
-import {historyShortcut} from './h3c_history.mjs?v=24a7f571166b';
+import {historyShortcut} from './h3c_history.mjs?v=f1243a27d9f5';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
-import {StageTransport} from './h3c_transport.mjs?v=427db9207a24';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6099904ce763';
+import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {StageTransport} from './h3c_transport.mjs?v=790129382a11';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3c3d3c2d7f17';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
