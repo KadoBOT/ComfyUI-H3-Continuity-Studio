@@ -1,4 +1,4 @@
-import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
+import * as tracks from './h3c_tracks.mjs?v=441c8529fbfe';
 // The video the Studio plays and downloads as the full video: the assembled full video; or, while a Timeline that
 // splits a video across clips still has clips to render, the partial video (rendered clips, the source for the rest);
 // or else the video so far (the clips rendered from the first one on, with the soundtrack), so timing can be checked

@@ -1,7 +1,7 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=4adb5e6443dd';
+import * as model from './h3c_timeline_model.mjs?v=7dc70329d95a';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
 
@@ -102,10 +102,12 @@ export function followNote(state, followed) {
 // delete is on its way doesn't follow, and a Use or a delete waits for every status in flight, so a status that still
 // names the old seed can't put the old take back.
 export class TakesClient {
-  constructor(post) {
+  constructor(post, {listKey} = {}) {
     this.post = post;
+    this.listKey = listKey ?? ((body) => stringifyJSON(body));
     this.pending = 0;
     this.inFlight = new Set();
+    this.listInFlight = new Map();
   }
 
   statusBody(body) {
@@ -119,17 +121,60 @@ export class TakesClient {
     return request;
   }
 
-  async send(action, body) {
-    const moves = action !== 'list';
-    if (moves) this.pending += 1;
+  async send(action, body, {signal} = {}) {
+    if (signal?.aborted) return {ok: false, aborted: true, error: 'Takes request cancelled.'};
+    if (action === 'list') return this.sendList(body, signal);
+    this.pending += 1;
     try {
-      if (moves) await Promise.allSettled([...this.inFlight]);
-      return await this.post(TAKES_URLS[action], body);
+      await Promise.allSettled([...this.inFlight]);
+      if (signal?.aborted) return {ok: false, aborted: true, error: 'Takes request cancelled.'};
+      return await (signal ? this.post(TAKES_URLS[action], body, {signal}) : this.post(TAKES_URLS[action], body));
     } catch (error) {
+      if (signal?.aborted || error?.name === 'AbortError') return {ok: false, aborted: true, error: 'Takes request cancelled.'};
       return {ok: false, error: `Takes unavailable: ${error?.message ?? error}`};
     } finally {
-      if (moves) this.pending -= 1;
+      this.pending -= 1;
     }
+  }
+
+  async sendList(body, signal) {
+    const key = this.listKey(body);
+    let entry = this.listInFlight.get(key);
+    if (!entry) {
+      const controller = new AbortController();
+      const waiters = new Set();
+      const promise = Promise.resolve()
+        .then(() => this.post(TAKES_URLS.list, body, {signal: controller.signal}))
+        .catch((error) => {
+          if (controller.signal.aborted || error?.name === 'AbortError') {
+            return {ok: false, aborted: true, error: 'Takes request cancelled.'};
+          }
+          return {ok: false, error: `Takes unavailable: ${error?.message ?? error}`};
+        })
+        .finally(() => {
+          if (this.listInFlight.get(key) === entry) this.listInFlight.delete(key);
+        });
+      entry = {controller, waiters, promise};
+      this.listInFlight.set(key, entry);
+    }
+    const waiter = {signal};
+    entry.waiters.add(waiter);
+    if (!signal) {
+      try { return await entry.promise; } finally { entry.waiters.delete(waiter); }
+    }
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        entry.waiters.delete(waiter);
+        if (entry.waiters.size === 0) entry.controller.abort(signal.reason);
+        resolve({ok: false, aborted: true, error: 'Takes request cancelled.'});
+      };
+      signal.addEventListener('abort', onAbort, {once: true});
+      entry.promise.then((result) => {
+        signal.removeEventListener('abort', onAbort);
+        entry.waiters.delete(waiter);
+        if (!signal.aborted) resolve(result);
+      });
+    });
   }
 }
 
@@ -289,7 +334,15 @@ export class TakesPanel {
     }
   }
 
-  // Asks for the list once per fresh status and box on Takes or the legacy Box tab.
+  statusKey(boxId, status) {
+    const editor = this.editor;
+    const box = editor.box()?.id === boxId ? editor.box() : editor.state?.boxes?.find((item) => item.id === boxId);
+    const boxStatus = (box && editor.statusOf?.(box)) ?? status.boxes?.find((item) => item.id === boxId) ?? null;
+    const bridgeStatus = editor.bridgeStatusOf?.(boxId) ?? status.bridges?.find((item) => item.box === boxId) ?? null;
+    return stringifyJSON([boxStatus, bridgeStatus, Boolean(status.busy)]);
+  }
+
+  // Asks for the list once per fresh status slice and box on Takes or the legacy Box tab.
   render() {
     if (this.targetKind === 'patch') {
       if (this.patchTarget) this.renderPatch(this.patchTarget.boxId, this.patchTarget.patchId);
@@ -301,9 +354,18 @@ export class TakesPanel {
       this.root.hidden = this.bridgeRoot.hidden = true;
       return;
     }
+    const active = editor.activeTab === 'takes' || editor.activeTab === 'box';
+    if (!active && this.listAbort) {
+      this.listAbort.abort();
+      this.listAbort = null;
+      this.asked = null;
+    }
     const status = editor.stale ? null : editor.status;
-    if ((editor.activeTab === 'takes' || editor.activeTab === 'box') && status?.ok === true && (this.asked?.status !== status || this.asked?.box !== box.id)) {
-      this.ask(box.id, status);
+    if (active && status?.ok === true && !status.unavailable) {
+      const key = this.statusKey(box.id, status);
+      if (this.asked?.box !== box.id || this.asked?.key !== key) {
+        this.ask(box.id, status, key);
+      }
     }
     this.show();
   }
@@ -318,44 +380,52 @@ export class TakesPanel {
       return;
     }
     const status = editor.stale ? null : editor.status;
-    if (status?.ok === true
-      && (this.asked?.status !== status || this.asked?.box !== boxId || this.asked?.patch !== patchId)) {
-      this.askPatch(boxId, patchId, status);
+    if (status?.ok === true && !status.unavailable) {
+      const key = this.statusKey(boxId, status);
+      if (this.asked?.box !== boxId || this.asked?.patch !== patchId || this.asked?.key !== key) {
+        this.askPatch(boxId, patchId, status, key);
+      }
     }
     this.showPatch();
   }
 
-  async ask(boxId, status = this.editor.status) {
+  async ask(boxId, status = this.editor.status, key = status?.ok && !status.unavailable ? this.statusKey(boxId, status) : null) {
+    this.listAbort?.abort();
+    const controller = this.listAbort = new AbortController();
     const ticket = ++this.ticket;
-    this.asked = {status, box: boxId};
+    this.asked = {status, box: boxId, key};
     this.loadingBox = boxId;
     this.editor.syncTakesEmpty?.();
     let found;
     try {
-      found = await this.editor.host.takes('list', {box: boxId});
+      found = await this.editor.host.takes('list', {box: boxId}, {signal: controller.signal});
     } finally {
+      if (this.listAbort === controller) this.listAbort = null;
       if (ticket === this.ticket) {
         this.loadingBox = null;
         this.editor.syncTakesEmpty?.();
       }
     }
-    if (ticket !== this.ticket) return;
+    if (ticket !== this.ticket || controller.signal.aborted || found?.aborted) return;
     this.list = {box: boxId, found};
     this.show();
     this.root.dispatchEvent(new CustomEvent('h3c-takes-listed', {bubbles:true}));
   }
 
-  async askPatch(boxId, patchId, status = this.editor.status) {
+  async askPatch(boxId, patchId, status = this.editor.status, key = status?.ok && !status.unavailable ? this.statusKey(boxId, status) : null) {
+    this.listAbort?.abort();
+    const controller = this.listAbort = new AbortController();
     const ticket = ++this.ticket;
-    this.asked = {status, box: boxId, patch: patchId};
+    this.asked = {status, box: boxId, patch: patchId, key};
     this.loadingBox = `${boxId}:${patchId}`;
     let found;
     try {
-      found = await this.editor.host.takes('list', {box: boxId, patch: patchId});
+      found = await this.editor.host.takes('list', {box: boxId, patch: patchId}, {signal: controller.signal});
     } finally {
+      if (this.listAbort === controller) this.listAbort = null;
       if (ticket === this.ticket) this.loadingBox = null;
     }
-    if (ticket !== this.ticket) return;
+    if (ticket !== this.ticket || controller.signal.aborted || found?.aborted) return;
     this.list = {box: boxId, patch: patchId, found};
     this.showPatch();
     this.root.dispatchEvent(new CustomEvent('h3c-takes-listed', {bubbles: true}));

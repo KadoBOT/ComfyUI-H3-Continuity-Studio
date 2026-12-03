@@ -107,7 +107,7 @@ def scene_start(document, index):
     return boxes[index]['id'] if boxes else ''
 
 
-def _source_hashes(document, row, slots, body):
+def _source_hashes(document, row, slots, body, *, parsed=None):
     hashes = dict(row.get('input_sources') or {})
     originals = {}
     for slot in slots:
@@ -121,11 +121,14 @@ def _source_hashes(document, row, slots, body):
                 originals[slot] = dict(pin, slot=slot)
             except (ValueError,OSError):hashes[slot] = {'unavailable':file}
         elif slot not in hashes:hashes[slot] = None
+    disabled = set(document.get('disabled_refs',[]))
     if body and body.get('workflow') and slots:
-        parsed = rules.parse(body['timeline'])
-        index = next((i for i,b in enumerate(parsed.boxes) if b.id in row['clips']),0)
+        if parsed is None:
+            parsed = rules.parse(body['timeline'])
+        clip_set = set(row['clips'])
+        index = next((i for i,b in enumerate(parsed.boxes) if b.id in clip_set),0)
         for slot in slots:
-            if slot in document.get('disabled_refs',[]):continue
+            if slot in disabled:continue
             try:
                 refs = stills._pixel_references(dict(body,prompt='@'+slot),parsed,index,0,body['workflow']['api'])
                 match = next((r for r in refs if r.get('slot')==slot),None)
@@ -138,8 +141,17 @@ def _source_hashes(document, row, slots, body):
                 hashes[slot] = {'unavailable':str(error)}
                 originals.pop(slot, None)
     row['existing_images'] = [originals[s] for s in row['pictures']
-                              if s in originals and s not in document.get('disabled_refs', [])]
+                              if s in originals and s not in disabled]
     return {slot:hashes.get(slot) for slot in slots}
+
+
+def _look_from(entity, position, index):
+    chosen, start = None, -1
+    for look in entity['looks']:
+        at = position.get(look['from'])
+        if at is not None and start < at <= index:
+            chosen, start = look['from'], at
+    return chosen
 
 
 def catalog(document, body=None):
@@ -147,43 +159,47 @@ def catalog(document, body=None):
     saved = {row['key']:row for row in state['assets']}
     boxes = document.get('boxes', [])
     ids = [box['id'] for box in boxes]
+    position = {box_id: idx for idx, box_id in enumerate(ids)}
     entities = story_bible.entities(document['bible']) if document.get('bible') else []
     disabled = set(document.get('disabled_refs', []))
+    box_used = []
+    for box in boxes:
+        schedule = box.get('schedule') or {}
+        box_used.append({*schedule.get('entities', []), schedule.get('place'), *(box.get('cast') or {}).values()})
     rows = []
     for entity in entities:
         category = {'character':'cast', 'place':'locations', 'prop':'props'}[entity['kind']]
-        visible = []
-        for i,box in enumerate(boxes):
-            schedule = box.get('schedule') or {}
-            used = {*schedule.get('entities', []), schedule.get('place'), *(box.get('cast') or {}).values()}
-            if entity['id'] in used:
-                visible.append(i)
+        eid = entity['id']
+        visible = [i for i, used in enumerate(box_used) if eid in used]
+        look_starts = {i: _look_from(entity, position, i) for i in visible}
         versions = [(None, entity), *[(look['from'],look) for look in entity['looks']]]
         for start,version in versions:
-            key = 'entity:' + entity['id'] + (':look:' + start if start else '')
+            key = 'entity:' + eid + (':look:' + start if start else '')
             role = ('appearance' if start else 'identity') if category == 'cast' else ('location' if category == 'locations' else 'prop')
-            active = [ids[i] for i in visible if (category=='cast' and start is None)
-                      or (entity['looks'][story_bible.look_at(entity,ids,i)-1]['from']
-                          if story_bible.look_at(entity,ids,i) else None)==start]
-            rows.append({'key':key, 'category':category, 'role':role, 'entity':entity['id'], 'from':start,
+            active = [ids[i] for i in visible if (category=='cast' and start is None) or look_starts[i]==start]
+            rows.append({'key':key, 'category':category, 'role':role, 'entity':eid, 'from':start,
                          'name':entity['name'] + (' — from ' + start if start else ''),
                          'description':version['description'], 'pictures':list(version.get('pictures', [])),
                          'identity_pictures':list(entity['pictures']) if category=='cast' else [],
                          'clips':active, 'included':True, 'candidates':[]})
-    for index,box in enumerate(boxes):
-        if index and not box.get('new_scene'):
-            continue
-        members = [b for i,b in enumerate(boxes) if scene_start(document,i)==box['id']]
+    scene_groups = []
+    for index, box in enumerate(boxes):
+        if not index or box.get('new_scene'):
+            scene_groups.append((box, [index]))
+        else:
+            scene_groups[-1][1].append(index)
+    for box, member_indices in scene_groups:
         used = set()
-        for member in members:
-            schedule = member.get('schedule') or {}
-            used.update([*schedule.get('entities', []), schedule.get('place'), *(member.get('cast') or {}).values()])
+        for i in member_indices:
+            used.update(box_used[i])
+        member_ids = {ids[i] for i in member_indices}
         sources = [row['key'] for row in rows if row.get('entity') in used
-                   and row['category']!='cast' and any(b['id'] in row['clips'] for b in members)]
+                   and row['category']!='cast' and any(cid in member_ids for cid in row['clips'])]
         rows.append({'key':'scene:'+box['id'], 'category':'locations', 'role':'scene_layout', 'scene':box['id'],
                      'name':'Composed scene — '+box['id'], 'description':'An unoccupied scene with the approved location and objects. '
                      'Keep room geometry, materials, lighting and object placement consistent.',
-                     'sources':sources, 'pictures':[], 'clips':[b['id'] for b in members], 'included':False, 'candidates':[]})
+                     'sources':sources, 'pictures':[], 'clips':[ids[i] for i in member_indices], 'included':False, 'candidates':[]})
+    parsed_body = rules.parse(body['timeline']) if (body and body.get('workflow')) else None
     for row in rows:
         stored = saved.pop(row['key'], {})
         for key in ('included','prompt','seed','size','candidates','approved','slot','sources','include_character','input_sources','part_overrides'):
@@ -194,7 +210,7 @@ def catalog(document, body=None):
         identity = row.get('identity_pictures', []) if row['role']=='appearance' else []
         requested = re.sub(r'<image([1-9]\d*)>',lambda m:'@image'+m[1],row['prompt'],flags=re.I)
         prompt_slots = [slot for kind,slot in rules.mentions(requested) if kind=='image'] if row['role']!='scene_layout' else []
-        descriptors = _source_hashes(document, row, list(dict.fromkeys([*source_pictures,*identity,*prompt_slots])), body)
+        descriptors = _source_hashes(document, row, list(dict.fromkeys([*source_pictures,*identity,*prompt_slots])), body, parsed=parsed_body)
         row['input_sources'] = descriptors
         row['input_fingerprint'] = fingerprint({k:row.get(k) for k in ('key','role','description','prompt','clips','sources','include_character')}
                                                | {'pictures':source_pictures,'identity':identity,'files':descriptors,
@@ -229,9 +245,10 @@ def catalog(document, body=None):
     return rows
 
 
-def required(document, box_id, body=None):
+def required(document, box_id, body=None, *, rows=None):
     flags = validate(document.get('reference_preparation'))['generate']
-    return [r['key'] for r in catalog(document,body) if not r.get('from') and r['role'] not in ('appearance','scene_layout')
+    catalog_rows = catalog(document, body) if rows is None else rows
+    return [r['key'] for r in catalog_rows if not r.get('from') and r['role'] not in ('appearance','scene_layout')
             and flags[r['category']] and r.get('included', True)
             and box_id in r['clips'] and r['status'] not in ('approved','orphan')]
 
@@ -424,9 +441,10 @@ def result(body):
 
 
 def require_ready(document, box_id, body=None):
-    missing = required(document,box_id,body)
+    catalog_rows = catalog(document, body)
+    missing = required(document, box_id, body, rows=catalog_rows)
     if missing:
-        rows = {r['key']:r for r in catalog(document,body)}
+        rows = {r['key']:r for r in catalog_rows}
         raise ValueError('Prepare and approve references before generating this still: '+', '.join(rows[k]['name'] for k in missing)+'. Or disable their preparation requirement.')
 
 
@@ -531,16 +549,67 @@ def approve(document, asset_key, candidate_id, expected_revision, body=None):
     return result
 
 
+def _native_prompt_map(parsed):
+    """Pure-JSON approved scoped asset labels by box id; zero disk/PIL/SHA-256 I/O."""
+    state = validate(parsed.reference_preparation)
+    saved = {row['key']: row for row in state['assets']}
+    if not saved:
+        return {}
+    disabled = set(parsed.disabled_refs)
+    ids = [box.id for box in parsed.boxes]
+    position = {box_id: idx for idx, box_id in enumerate(ids)}
+    entities = story_bible.entities(parsed.bible) if parsed.bible else []
+    box_used = []
+    for i, box in enumerate(parsed.boxes):
+        story = parsed.story[i] if i < len(parsed.story) else {}
+        schedule = story.get('schedule') or {}
+        box_used.append({*schedule.get('entities', []), schedule.get('place'), *(story.get('cast') or {}).values()})
+    by_box = {}
+
+    def record(key, role, name, clips):
+        stored = saved.pop(key, None)
+        if not stored or not _candidate(stored):
+            return
+        slot = stored.get('slot')
+        if slot in disabled:
+            return
+        role_label = 'scene layout' if role == 'scene_layout' else role
+        line = '@' + slot + ' is the approved ' + role_label + ' reference for ' + name + '.'
+        for clip_id in clips:
+            by_box.setdefault(clip_id, []).append(line)
+
+    for entity in entities:
+        category = {'character': 'cast', 'place': 'locations', 'prop': 'props'}[entity['kind']]
+        eid = entity['id']
+        visible = [i for i, used in enumerate(box_used) if eid in used]
+        look_starts = {i: _look_from(entity, position, i) for i in visible}
+        versions = [(None, entity), *[(look['from'], look) for look in entity['looks']]]
+        for start, _ in versions:
+            key = 'entity:' + eid + (':look:' + start if start else '')
+            role = ('appearance' if start else 'identity') if category == 'cast' else ('location' if category == 'locations' else 'prop')
+            active = [ids[i] for i in visible if (category == 'cast' and start is None) or look_starts[i] == start]
+            name = entity['name'] + (' — from ' + start if start else '')
+            record(key, role, name, active)
+
+    scene_groups = []
+    for i, box in enumerate(parsed.boxes):
+        if not i or box.new_scene:
+            scene_groups.append((box.id, [box.id]))
+        else:
+            scene_groups[-1][1].append(box.id)
+    for scene_id, clips in scene_groups:
+        record('scene:' + scene_id, 'scene_layout', 'Composed scene — ' + scene_id, clips)
+
+    return {clip_id: '\n'.join(lines) for clip_id, lines in by_box.items()}
+
+
 def native_prompt(parsed, index):
     """Deliver approved scoped assets through the existing H3 mention/transport path."""
-    if not parsed.reference_preparation:return ''
-    document = {'bible':parsed.bible,'reference_preparation':parsed.reference_preparation,
-                'pictures':parsed.pictures,'reference_replacements':parsed.reference_replacements,
-                'disabled_refs':parsed.disabled_refs,'boxes':[
-                    {'id':box.id,'new_scene':box.new_scene,**parsed.story[i]} for i,box in enumerate(parsed.boxes)]}
-    labels=[]
-    for row in catalog(document):
-        if _candidate(row) and parsed.boxes[index].id in row['clips'] and row.get('slot') not in parsed.disabled_refs:
-            role='scene layout' if row['role']=='scene_layout' else row['role']
-            labels.append('@'+row['slot']+' is the approved '+role+' reference for '+row['name']+'.')
-    return '\n'.join(labels)
+    if not parsed.reference_preparation:
+        return ''
+    cache = rules._cache(parsed)
+    prompts = cache.get('native_prompts')
+    if prompts is None:
+        prompts = _native_prompt_map(parsed)
+        cache['native_prompts'] = prompts
+    return prompts.get(parsed.boxes[index].id, '')

@@ -6,7 +6,7 @@ import json
 import math
 import re
 import zlib
-from copy import deepcopy
+from copy import copy as shallow_copy, deepcopy
 from dataclasses import dataclass, field
 
 from .timing import FPS, seconds, effective_audio_context
@@ -44,6 +44,9 @@ REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, l
             scene_maps.FEATURE, CLIP_EDITS_FEATURE)
 
 
+_BOX_MUTATION_GEN = 0
+
+
 @dataclass
 class Box:
     id: str
@@ -63,6 +66,15 @@ class Box:
     ending_summary: str = ""
     story_outdated: bool = False
     prompt_origin: str = "ai"
+
+    def __post_init__(self):
+        object.__setattr__(self, "_ready", True)
+
+    def __setattr__(self, name, value):
+        global _BOX_MUTATION_GEN
+        if "_ready" in self.__dict__:
+            _BOX_MUTATION_GEN += 1
+        object.__setattr__(self, name, value)
 
 
 @dataclass
@@ -131,6 +143,63 @@ class Timeline:
     freeze: list = field(default_factory=list)
     patches: list = field(default_factory=list)
     markers: list = field(default_factory=list)
+
+    def __post_init__(self):
+        object.__setattr__(self, "_cache", {})
+
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, value)
+        if name != "_cache":
+            cache = self.__dict__.get("_cache")
+            if cache:
+                cache.clear()
+
+    def clear_cache(self):
+        cache = self.__dict__.get("_cache")
+        if cache is None:
+            object.__setattr__(self, "_cache", {})
+        else:
+            cache.clear()
+
+    def __copy__(self):
+        result = self.__class__.__new__(self.__class__)
+        for key, value in self.__dict__.items():
+            if key != "_cache":
+                object.__setattr__(result, key, value)
+        object.__setattr__(result, "_cache", {})
+        return result
+
+    def __deepcopy__(self, memo):
+        result = self.__class__.__new__(self.__class__)
+        memo[id(self)] = result
+        for key, value in self.__dict__.items():
+            if key != "_cache":
+                object.__setattr__(result, key, deepcopy(value, memo))
+        object.__setattr__(result, "_cache", {})
+        return result
+
+
+def _cache(timeline):
+    """Per-Timeline derivation cache, automatically invalidated if any Box is mutated in place."""
+    cache = timeline.__dict__.get("_cache")
+    if cache is None:
+        cache = {}
+        object.__setattr__(timeline, "_cache", cache)
+    gen = _BOX_MUTATION_GEN
+    if cache.get("_box_gen") != gen:
+        cache.clear()
+        cache["_box_gen"] = gen
+    return cache
+
+
+def with_box(timeline, index, box):
+    """Shallow copy of `timeline` with `boxes[index]` replaced by `box` and a fresh derivation cache."""
+    result = shallow_copy(timeline)
+    boxes = list(timeline.boxes)
+    boxes[index] = box
+    object.__setattr__(result, "boxes", boxes)
+    object.__setattr__(result, "_cache", {})
+    return result
 
 
 @dataclass
@@ -456,6 +525,7 @@ def parse(text):
         from . import cast_memory
         cast_memory.check(parsed)
     scene_maps.attach(parsed)
+    parsed.clear_cache()
     return parsed
 
 
@@ -499,18 +569,32 @@ def base_start(timeline, index):
 def box_start(timeline, index):
     if timeline.tracks is not None:
         return timeline.placements[timeline.boxes[index].id]["start"] / FPS
-    return sum(visible_frames(timeline, i) for i in range(index)) / FPS
+    cache = _cache(timeline)
+    starts = cache.get("box_starts")
+    if starts is None:
+        total, starts = 0, []
+        for i in range(len(timeline.boxes)):
+            starts.append(total)
+            total += visible_frames(timeline, i)
+        cache["box_starts"] = starts
+    return starts[index] / FPS
 
 
 def audio_box_spans(timeline):
+    cache = _cache(timeline)
+    spans = cache.get("audio_box_spans")
+    if spans is not None:
+        return spans
     if timeline.tracks is not None:
-        return [dict(id=box.id, start=base_start(timeline, index), duration=played_frames(timeline, index) / FPS)
-                for index, box in enumerate(timeline.boxes)]
-    start, spans = 0, []
-    for index, box in enumerate(timeline.boxes):
-        duration = played_frames(timeline, index) / FPS
-        spans.append(dict(id=box.id, start=start, duration=duration))
-        start += visible_frames(timeline, index) / FPS
+        spans = [dict(id=box.id, start=base_start(timeline, index), duration=played_frames(timeline, index) / FPS)
+                 for index, box in enumerate(timeline.boxes)]
+    else:
+        start, spans = 0, []
+        for index, box in enumerate(timeline.boxes):
+            duration = played_frames(timeline, index) / FPS
+            spans.append(dict(id=box.id, start=start, duration=duration))
+            start += visible_frames(timeline, index) / FPS
+    cache["audio_box_spans"] = spans
     return spans
 
 
@@ -522,20 +606,35 @@ def video_window(timeline, index, context):
 
 
 def resolved_audio(timeline):
+    cache = _cache(timeline)
+    found = cache.get("resolved_audio")
+    if found is not None:
+        return found
     boxes = audio_box_spans(timeline)
-    return [dict(window, slot=clip['slot']) for clip in timeline.audio_clips
-            if clip['slot'] not in timeline.disabled_refs for window in audio_windows.resolve(clip, boxes)]
+    found = [dict(window, slot=clip['slot']) for clip in timeline.audio_clips
+             if clip['slot'] not in timeline.disabled_refs for window in audio_windows.resolve(clip, boxes)]
+    cache["resolved_audio"] = found
+    return found
 
 
 def active_audio_clips(timeline, index, context=0):
+    if not timeline.audio_clips:
+        return []
+    cache = _cache(timeline)
+    key = ("active_audio_clips", index, context)
+    found = cache.get(key)
+    if found is not None:
+        return found
     start = base_start(timeline, index)
     end = start + played_frames(timeline, index) / FPS
     replay = box_length(timeline, index, context)[1] / FPS if context else 0
     windows = resolved_audio(timeline)
-    return [clip for clip in timeline.audio_clips if clip['slot'] not in timeline.disabled_refs
-            and any(window['slot'] == clip['slot'] and window['start'] < end
-                    and window['start'] + window['duration'] > start - (replay if 'box_windows' in clip else 0)
-                    for window in windows)]
+    found = [clip for clip in timeline.audio_clips if clip['slot'] not in timeline.disabled_refs
+             and any(window['slot'] == clip['slot'] and window['start'] < end
+                     and window['start'] + window['duration'] > start - (replay if 'box_windows' in clip else 0)
+                     for window in windows)]
+    cache[key] = found
+    return found
 
 
 def _number(value, what):
@@ -756,6 +855,11 @@ def memory_sources(timeline, index):
     box = timeline.boxes[index]
     if box.memory == "off":
         return []
+    cache = _cache(timeline)
+    key = ("memory_sources", index)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     if box.memory == "cast":
         from . import cast_memory
         result = cast_memory.windows(timeline, index)
@@ -780,12 +884,15 @@ def memory_sources(timeline, index):
     previous = previous_index(timeline,index,False)
     if replays_previous(timeline, index):
         # The full preceding video covers its individual moments, independently of Cast's picture/budget filters.
-        return [(previous, 0, "the previous shot before this cut"),
-                *(item for item in result if box.memory == "selected" or item[0] != previous)]
-    if previous is not None and box.cut:
+        final = [(previous, 0, "the previous shot before this cut"),
+                 *(item for item in result if box.memory == "selected" or item[0] != previous)]
+    elif previous is not None and box.cut:
         before = (previous, max(0, played_frames(timeline, previous) - 5), "the moment before this cut")
-        return result + [before] if not any(item[:2] == before[:2] for item in result) else result
-    return result
+        final = result + [before] if not any(item[:2] == before[:2] for item in result) else result
+    else:
+        final = result
+    cache[key] = final
+    return final
 
 
 def replays_previous(timeline, index):
@@ -835,10 +942,18 @@ def _changes(value, n):
 
 
 def effective_plates(timeline, index, frame=0):
+    if not timeline.plates:
+        return {}
+    cache = _cache(timeline)
+    key = ("effective_plates", index, frame)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     revisions = {p["id"]: p for p in timeline.plates}
     active = {}
-    for i in track_indices(timeline,index)[:track_indices(timeline,index).index(index)+1]:
-        box=timeline.boxes[i]
+    indices = track_indices(timeline, index)
+    for i in indices[:indices.index(index) + 1]:
+        box = timeline.boxes[i]
         for change in sorted(box.plate_changes, key=lambda c: c["frame"]):
             if change['slot'] in timeline.reference_replacements:
                 continue
@@ -848,18 +963,28 @@ def effective_plates(timeline, index, frame=0):
                 active[change["slot"]] = revisions[change["revision"]]
             else:
                 active.pop(change["slot"], None)
+    cache[key] = active
     return active
 
 
 def plate_chain(timeline, index):
+    if not timeline.plates:
+        return ""
+    cache = _cache(timeline)
+    key = ("plate_chain", index)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     values = []
-    for i in continuation_chain(timeline,index):
+    for i in continuation_chain(timeline, index):
         slots = box_slots(timeline, i)
         used = set(slots.references) - {slots.first, slots.last}
         plates = [[slot, p["id"], p["image"]] for slot, p in sorted(effective_plates(timeline, i).items()) if slot in used]
         if plates:
             values.append([timeline.boxes[i].id, plates])
-    return _digest(values) if values else ""
+    result = _digest(values) if values else ""
+    cache[key] = result
+    return result
 
 
 def _preview_target(value, n):
@@ -945,8 +1070,17 @@ def _shot_frames(prompt, carried, last):
 def resolved_previews(timeline, index, context):
     """Active saved records; explicit targets own positions, legacy records keep their raw local frame."""
     saved_previews = timeline.boxes[index].previews
+    if not saved_previews:
+        return []
+    cache = _cache(timeline)
+    key = ("resolved_previews", index, context)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     if not any('target' in item for item in saved_previews):
-        return deepcopy(saved_previews)
+        result = deepcopy(saved_previews)
+        cache[key] = result
+        return result
     frames, carried = box_length(timeline, index, context)
     last = frames - (0 if carried else 1)
     shots = _shot_frames(timeline.boxes[index].prompt, carried, last)
@@ -963,6 +1097,7 @@ def resolved_previews(timeline, index, context):
         result.append(item)
     if last == 0 and any(p.get('target', {}).get('kind') == 'first' and p.get('guide') for p in result):
         result = [p for p in result if p.get('target', {}).get('kind') != 'last']
+    cache[key] = result
     return result
 
 
@@ -1043,27 +1178,44 @@ def frame_guides(timeline, index, context):
 
 def guide_chain(timeline, index, context=39):
     """Guide edits invalidate dependent continuations, stopping at a cut. Empty preserves old manifests."""
+    cache = _cache(timeline)
+    key = ("guide_chain", index, context)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     values = []
-    for i in continuation_chain(timeline,index):
+    for i in continuation_chain(timeline, index):
         own = []
         if any(p.get("guide") for p in timeline.boxes[i].previews):
             own = [[p["frame"], p["guide"]] for p in resolved_previews(timeline, i, context) if p.get("guide")]
-        after=following_index(timeline,i)
-        if (after is not None and not is_fresh(timeline,after)
+        after = following_index(timeline, i)
+        if (after is not None and not is_fresh(timeline, after)
                 and any(p.get("guide") for p in timeline.boxes[after].previews)):
             own += [["end", p["guide"]] for p in resolved_previews(timeline, after, context)
                     if p["frame"] == 0 and p.get("guide")]
         if own:
             values.append([timeline.boxes[i].id, own])
-    return _digest(values) if values else ""
+    result = _digest(values) if values else ""
+    cache[key] = result
+    return result
 
 
 def track_indices(timeline, index):
+    cache = _cache(timeline)
     if timeline.tracks is None:
-        return list(range(len(timeline.boxes)))
+        indices = cache.get("all_indices")
+        if indices is None:
+            indices = list(range(len(timeline.boxes)))
+            cache["all_indices"] = indices
+        return indices
     track = timeline.placements[timeline.boxes[index].id]['track']
-    return sorted((i for i,b in enumerate(timeline.boxes) if timeline.placements[b.id]['track']==track),
-                  key=lambda i: timeline.placements[timeline.boxes[i].id]['start'])
+    key = ("track_indices", track)
+    indices = cache.get(key)
+    if indices is None:
+        indices = sorted((i for i, b in enumerate(timeline.boxes) if timeline.placements[b.id]['track'] == track),
+                         key=lambda i: timeline.placements[timeline.boxes[i].id]['start'])
+        cache[key] = indices
+    return indices
 
 
 def previous_index(timeline, index, adjacent=True):
@@ -1203,12 +1355,19 @@ def carry_conflict(timeline, index, context):
 
 
 def assemble_prompt(timeline, index):
+    cache = _cache(timeline)
+    key = ("assemble_prompt", index)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     inactive = [clip["slot"] for clip in timeline.audio_clips if clip not in active_audio_clips(timeline, index)]
     from . import reference_assets
     prompt = join_prompts(*(without_disabled_refs(part.strip(), timeline.disabled_refs + inactive)
                             for part in (timeline.prompt, timeline.boxes[index].prompt)))
-    prompt = join_prompts(prompt,reference_assets.native_prompt(timeline,index))
-    return scene_maps.insert(prompt, scene_maps.video_parts(timeline, index))
+    prompt = join_prompts(prompt, reference_assets.native_prompt(timeline, index))
+    result = scene_maps.insert(prompt, scene_maps.video_parts(timeline, index))
+    cache[key] = result
+    return result
 
 
 def join_prompts(shared, prompt):
@@ -1379,8 +1538,14 @@ def rewrite(text, tags):
 
 def box_slots(timeline, index, context=39):
     """Mode, references and the H3 tag of each slot for box `index` (the spec's box rules)."""
+    cache = _cache(timeline)
+    key = ("box_slots", index, context)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     box = timeline.boxes[index]
-    first = box.first if is_fresh(timeline, index) and box.first not in timeline.disabled_refs else ""
+    fresh = is_fresh(timeline, index)
+    first = box.first if fresh and box.first not in timeline.disabled_refs else ""
     last = box.last if box.last not in timeline.disabled_refs else ""
     keyframes = [name for name in (first, last) if name]
     found = mentions(assemble_prompt(timeline, index))
@@ -1391,20 +1556,20 @@ def box_slots(timeline, index, context=39):
                         [name.replace("video_audio", "video") for name in video_audios]), key=slot_number)
     audios = list(dict.fromkeys(audios + [clip["slot"] for clip in active_audio_clips(timeline, index, context)]))
     assigned = {ref["slot"]: ref for ref in timeline.refmods if ref.get("strength", 1) > 0}
+    plates = effective_plates(timeline, index) if assigned else {}
     mods = [assigned[name] for name in sorted(images + audios, key=lambda name: (name.startswith("audio"), slot_number(name)))
-            if name in assigned and name not in effective_plates(timeline, index)]
+            if name in assigned and name not in plates]
     mod_slots = {ref["slot"] for ref in mods}
     images = [name for name in images if name not in mod_slots]
     audios = [name for name in audios if name not in mod_slots]
     endpoint_first = endpoint_last = False
-    if any(p.get("guide") for box in timeline.boxes[index:index + 2] for p in box.previews):
+    if any(p.get("guide") for b in timeline.boxes[index:index + 2] for p in b.previews):
         frames, carried = box_length(timeline, index, context)
         guides = frame_guides(timeline, index, context)
-        endpoint_first = is_fresh(timeline, index) and any(frame == 0 for frame, _ in guides)
+        endpoint_first = fresh and any(frame == 0 for frame, _ in guides)
         endpoint_last = any(frame == frames + carried - 1 for frame, _ in guides)
     effective_first = "" if endpoint_first else first
     effective_last = "" if endpoint_last else last
-    fresh = is_fresh(timeline, index)
     # Raw audio rides along as the same audio reference block REF2VA builds; raw video has no FLF2VA form.
     if box.flf_refmods and (not fresh or first or endpoint_first) and not videos:
         if endpoint_first and played_frames(timeline, index) == 1 and last in images:
@@ -1429,17 +1594,21 @@ def box_slots(timeline, index, context=39):
         for ref in mods:
             counters[ref["kind"]] += 1
             tags[ref["slot"]] = f"<{labels[ref['kind']]} {counters[ref['kind']]}>"
-        return Slots("flf2va", sorted(images + [ref["slot"] for ref in mods if ref["kind"] != "audio"], key=slot_number),
-                     audios + [ref["slot"] for ref in mods if ref["kind"] == "audio"],
-                     effective_first, effective_last if last_present else "", tags, mods)
+        result = Slots("flf2va", sorted(images + [ref["slot"] for ref in mods if ref["kind"] != "audio"], key=slot_number),
+                       audios + [ref["slot"] for ref in mods if ref["kind"] == "audio"],
+                       effective_first, effective_last if last_present else "", tags, mods)
+        cache[key] = result
+        return result
     if not mods and not audios and not videos and set(images) <= set(keyframes):
         if endpoint_first and played_frames(timeline, index) == 1 and last in images:
             effective_last = last  # A named Last remains a text-image source; First owns the only physical frame.
         tags = {}
         for number, name in enumerate(keyframes, 2 if endpoint_first and not first else 1):
             tags.setdefault(name, f"<Picture {number}>")
-        return Slots("flf2va" if keyframes or endpoint_first or endpoint_last else "t2va", [], [],
-                     effective_first, effective_last, tags)
+        result = Slots("flf2va" if keyframes or endpoint_first or endpoint_last else "t2va", [], [],
+                       effective_first, effective_last, tags)
+        cache[key] = result
+        return result
     images.sort(key=slot_number)
     audios.sort(key=slot_number)
     tags = {name: f"<Picture {number}>" for number, name in enumerate(images, 1)}
@@ -1450,9 +1619,11 @@ def box_slots(timeline, index, context=39):
     for ref in mods:
         counters[ref["kind"]] += 1
         tags[ref["slot"]] = f"<{labels[ref['kind']]} {counters[ref['kind']]}>"
-    return Slots("ref2va", sorted(images + [ref["slot"] for ref in mods if ref["kind"] != "audio"], key=slot_number) + videos,
-                 video_audios + sorted(audios + [ref["slot"] for ref in mods if ref["kind"] == "audio"], key=slot_number),
-                 effective_first, effective_last, tags, mods)
+    result = Slots("ref2va", sorted(images + [ref["slot"] for ref in mods if ref["kind"] != "audio"], key=slot_number) + videos,
+                   video_audios + sorted(audios + [ref["slot"] for ref in mods if ref["kind"] == "audio"], key=slot_number),
+                   effective_first, effective_last, tags, mods)
+    cache[key] = result
+    return result
 
 
 @dataclass
@@ -1551,34 +1722,54 @@ def _digest(value):
 
 
 def text_window(timeline, index, context):
+    cache = _cache(timeline)
+    key = ("text_window", index, context)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     frames, carried = box_length(timeline, index, context)
     start = base_start(timeline, index)
     if timeline.text_lanes:
-        windows=[timed_text.project(lane['attachment'],timeline.audio_clips,start,frames,carried,
-                                   placements=resolved_audio(timeline)) for lane in timeline.text_lanes]
-        merged=dict(windows[0],lanes=windows,cues=[],words=[],direction='\n'.join(w['direction'] for w in windows))
-        for lane,window in zip(timeline.text_lanes,windows):
-            for key in ('cues','words'):
-                merged[key].extend(dict(cue,id=lane['track']+':'+cue['id']) for cue in window[key])
+        windows = [timed_text.project(lane['attachment'], timeline.audio_clips, start, frames, carried,
+                                      placements=resolved_audio(timeline)) for lane in timeline.text_lanes]
+        merged = dict(windows[0], lanes=windows, cues=[], words=[], direction='\n'.join(w['direction'] for w in windows))
+        for lane, window in zip(timeline.text_lanes, windows):
+            for key_name in ('cues', 'words'):
+                merged[key_name].extend(dict(cue, id=lane['track'] + ':' + cue['id']) for cue in window[key_name])
+        cache[key] = merged
         return merged
-    return timed_text.project(timeline.timed_text, timeline.audio_clips, start, frames, carried,
-                             placements=resolved_audio(timeline))
+    result = timed_text.project(timeline.timed_text, timeline.audio_clips, start, frames, carried,
+                                placements=resolved_audio(timeline))
+    cache[key] = result
+    return result
 
 
 def text_chain(timeline, index, context):
     """Text edits invalidate carried lettering up to the next cut, without hashing unrelated cues."""
     if not timeline.text_lanes and (timeline.timed_text is None or not timeline.timed_text["enabled"]):
         return ""
+    cache = _cache(timeline)
+    key = ("text_chain", index, context)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     values = []
-    for i in continuation_chain(timeline,index):
+    for i in continuation_chain(timeline, index):
         contract = timed_text.render_contract(text_window(timeline, i, context))
         if contract:
             values.append([timeline.boxes[i].id, contract])
-    return _digest(values) if values else ""
+    result = _digest(values) if values else ""
+    cache[key] = result
+    return result
 
 
 def layout_key(timeline, index, context=39):
     """Fingerprint of what the timeline says about box `index`; its id is not part of it."""
+    cache = _cache(timeline)
+    key = ("layout_key", index, context)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     box = timeline.boxes[index]
     fresh = is_fresh(timeline, index)
     slots = box_slots(timeline, index, context)
@@ -1592,8 +1783,9 @@ def layout_key(timeline, index, context=39):
             value["previous"] = timeline.boxes[before].id if before is not None else None
     if box.flf_refmods:
         value["flf_refmods"] = True
-    if scene_maps.digest(timeline, index):
-        value["scene_map"] = scene_maps.digest(timeline, index)
+    map_digest = scene_maps.digest(timeline, index)
+    if map_digest:
+        value["scene_map"] = map_digest
     if not fresh and timeline.continuation_guide is not True:
         value["continuation_guide"] = timeline.continuation_guide
     if not fresh and timeline.context_noise:
@@ -1656,7 +1848,9 @@ def layout_key(timeline, index, context=39):
     sources = memory_sources(timeline, index)
     if sources:
         value["visual_memory"] = [[timeline.boxes[source].id, frame, label] for source, frame, label in sources]
-    return _digest(value)
+    result = _digest(value)
+    cache[key] = result
+    return result
 
 
 def box_settings(fresh, mode, width, height, context, carry_audio, ref_image_size, *, audio_context_frames=0):

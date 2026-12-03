@@ -1,6 +1,6 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=4adb5e6443dd';
-import {parseState, serialize, newSeed, isFresh} from './h3c_timeline_model.mjs?v=4adb5e6443dd';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=7dc70329d95a';
+import {parseState, serialize, newSeed, isFresh} from './h3c_timeline_model.mjs?v=7dc70329d95a';
 import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=ff5c5f267f0d';
 
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
@@ -74,6 +74,8 @@ export class FrameImages {
       this.saveField('still_continuity',on?undefined:'off');
       if(on&&this.host.stillSources) {
         const boxId=this.boxId,target=structuredClone(this.target);
+        this.pendingSources=false;
+        this.lastSourcesKey=this.sourcesKey(boxId,target);
         const ready=this.sourcesReady=this.loadSources();
         ready.catch(error=>{if(this.sourcesReady===ready&&this.boxId===boxId&&key(this.target)===key(target))this.note(error.message);});
       }
@@ -139,29 +141,88 @@ export class FrameImages {
     if (!resolved) throw new Error('The selected target was removed or its timing is unreadable.');
     return {box:state.boxes[index],index,...resolved};
   }
-  open(boxId,target) {
-    this.host.touchStills?.();
+  sourcesKey(boxId=this.boxId,target=this.target) {
+    const rev=this.editor.editRevision;
+    return {
+      boxId,
+      target:key(target),
+      context:this.host.referenceContext?.(),
+      revision:rev!==undefined?rev:this.host.read?.(),
+      status:this.editor.status,
+    };
+  }
+  sameSourcesKey(a,b) {
+    return !!a&&!!b&&a.boxId===b.boxId&&a.target===b.target
+      &&a.context===b.context&&a.revision===b.revision&&a.status===b.status;
+  }
+  isTabActive(options={}) {
+    if (options.active!==undefined) return !!options.active;
+    return this.editor?.activeTab===undefined ? true : this.editor.activeTab==='still';
+  }
+  open(boxId,target,options={}) {
     if (target.kind==='shot'&&target.shot===1) target={kind:'first'};
     const moved=this.boxId!==boxId||key(this.target)!==key(target);
+    const active=this.isTabActive(options);
+    if (active) this.host.touchStills?.();
     this.boxId=boxId;this.target=structuredClone(target);
     if (moved) {
+      this.endingLoad?.abort();this.endingLoad=null;
+      this.sourceLoad?.abort();this.sourceLoad=null;
       this.promptEditing=false;
       this.previousGuide=null;
       this.continuity=null;
+      this.sourcePins=[];
+      this.endingEl.replaceChildren();
+      this.lastSourcesKey=null;
       const saved=this.location().box.previews?.find(item=>key(itemTarget(item))===key(target));
       this.recipeAvailable=undefined;this.seedEdited=false;this.seedEl.value=saved?.still_seed==null?'':String(saved.still_seed);
       this.note('');
       for(const details of this.root.querySelectorAll(':scope > details')) details.open=false;
-      this.refreshControls();
+      this.pendingControls=true;
+      this.pendingEnding=true;
+      this.pendingSources=true;
     }
     this.render();
-    if (moved) {
-      this.sourcePins=[];
+    if (!active) return;
+    if (moved||this.pendingControls) {
+      this.pendingControls=false;
+      this.refreshControls();
+    }
+    if (moved||this.pendingEnding) {
+      this.pendingEnding=false;
       this.showEnding().catch(error=>this.note(error.message));
     }
-    const sourcesReady=this.sourcesReady=this.loadSources();sourcesReady.catch(error=>{
-      if(this.sourcesReady===sourcesReady&&this.boxId===boxId&&key(this.target)===key(target)) this.note(error.message);
-    });
+    const currentKey=this.sourcesKey(boxId,this.target);
+    if (options.reload===true||this.pendingSources||this.sourcesFailed||!this.sameSourcesKey(this.lastSourcesKey,currentKey)) {
+      this.pendingSources=false;
+      this.lastSourcesKey=currentKey;
+      const sourcesReady=this.sourcesReady=this.loadSources();sourcesReady.catch(error=>{
+        if(this.sourcesReady===sourcesReady&&this.boxId===boxId&&key(this.target)===key(target)) this.note(error.message);
+      });
+    }
+  }
+  onTabActivated() {
+    if (!this.boxId) return;
+    const box=this.editor.state.boxes.find(b=>b.id===this.boxId);
+    if (!box) return;
+    this.host.touchStills?.();
+    if (this.pendingControls||this.recipeAvailable===undefined) {
+      this.pendingControls=false;
+      this.refreshControls();
+    }
+    if (this.pendingEnding) {
+      this.pendingEnding=false;
+      this.showEnding().catch(error=>this.note(error.message));
+    }
+    const currentKey=this.sourcesKey(this.boxId,this.target);
+    if (this.pendingSources||this.sourcesFailed||!this.sameSourcesKey(this.lastSourcesKey,currentKey)) {
+      this.pendingSources=false;
+      this.lastSourcesKey=currentKey;
+      const boxId=this.boxId,target=structuredClone(this.target);
+      const sourcesReady=this.sourcesReady=this.loadSources();sourcesReady.catch(error=>{
+        if(this.sourcesReady===sourcesReady&&this.boxId===boxId&&key(this.target)===key(target)) this.note(error.message);
+      });
+    }
   }
   refreshControls() {
     const box=this.editor.state.boxes.find(box=>box.id===this.boxId);
@@ -436,6 +497,8 @@ export class FrameImages {
     document.body.append(dialog);dialog.showModal();close.focus();
   }
   destroy() {
+    this.endingLoad?.abort();this.endingLoad=null;
+    this.sourceLoad?.abort();this.sourceLoad=null;
     const dialog=this.previewDialog;this.previewDialog=null;dialog?.close();dialog?.remove();
   }
   chooseUpload() {
@@ -486,15 +549,36 @@ export class FrameImages {
   }
 
   async showEnding() {
+    this.endingLoad?.abort();
+    this.endingLoad=null;
     this.endingEl.replaceChildren();
-    if (this.target.kind!=='first'||!this.host.readBoundary
-      || this.editor.state.boxes.findIndex(box=>box.id===this.boxId)<1) return;
+    const index=this.editor.state.boxes.findIndex(box=>box.id===this.boxId);
+    if (this.target.kind!=='first'||!this.host.readBoundary||index<1) return;
+    // Fast-path: when status is fresh and the predecessor has no rendered video/thumb, no verified ending exists.
+    const status=!this.editor.stale&&this.editor.status?.ok&&!this.editor.status.unavailable?this.editor.status:null;
+    if (status) {
+      const prevBox=this.editor.state.boxes[index-1];
+      const prevStatus=this.editor.statusOf?.(prevBox)??status.boxes?.find(item=>item.id===prevBox?.id);
+      if (!prevStatus?.video?.file||!prevStatus?.thumb) return;
+    }
     const boxId=this.boxId;
+    const load=this.endingLoad=new AbortController();
     // Reading the boundary asks the server for the Timeline's status and two clips' takes, so it waits like the sources do.
-    await this.host.stillsSettled?.();
-    if (this.boxId!==boxId||this.target.kind!=='first') return;
-    const boundary=await this.host.readBoundary(boxId);
-    if (this.boxId!==boxId||this.target.kind!=='first'||!boundary?.ending) return;
+    try {
+      await this.host.stillsSettled?.(load.signal);
+    } catch(error) {
+      if (load.signal.aborted||error?.name==='AbortError') return;
+      throw error;
+    }
+    if (this.endingLoad!==load||load.signal.aborted||this.boxId!==boxId||this.target.kind!=='first') return;
+    let boundary;
+    try {
+      boundary=await this.host.readBoundary(boxId,{signal:load.signal});
+    } catch(error) {
+      if (load.signal.aborted||error?.name==='AbortError') return;
+      throw error;
+    }
+    if (this.endingLoad!==load||load.signal.aborted||this.boxId!==boxId||this.target.kind!=='first'||!boundary?.ending) return;
     const file=boundary.ending.file;
     this.endingEl.append(this.image(file,'Verified predecessor ending'),button('Use saved predecessor ending',()=>this.accept(file,{boxId,target:{kind:'first'},reuseEnding:true})));
   }
@@ -503,7 +587,11 @@ export class FrameImages {
     const boxId=this.boxId,target=structuredClone(this.target);
     this.generating=true;this.render();this.note('Preparing still candidate generation…');
     try {
-      if(this.sourcesFailed) this.sourcesReady=this.loadSources();
+      if(this.sourcesFailed||this.pendingSources) {
+        this.pendingSources=false;
+        this.lastSourcesKey=this.sourcesKey(boxId,target);
+        this.sourcesReady=this.loadSources();
+      }
       this.refreshControls();
       let sourcesReady;
       do {

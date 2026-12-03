@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=077fe140373e';
+import * as tracks from './h3c_tracks.mjs?v=441c8529fbfe';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=b5e83270aa85';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=4adb5e6443dd';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=7dc70329d95a';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=4adb5e6443dd';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=7dc70329d95a';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -30,8 +30,8 @@ const IMAGE_SLOT = /^@?image(\d+)$/i;
 const FILE_WIDGETS = { LoadImage: 'image', LoadImageOutput: 'image', LoadAudio: 'audio' };
 const FILE_ANNOTATION = /(?:^|\s)\[(input|output|temp)\]$/;
 
-export function isFresh(state, index) {
-  return !!state.boxes[index]?.cut || (tracks.enabled(state) ? tracks.previousIndex(state,index,false)===null : index===0);
+export function isFresh(state, index, trackIndex = null) {
+  return !!state.boxes[index]?.cut || (tracks.enabled(state) ? tracks.previousIndex(state,index,false,trackIndex)===null : index===0);
 }
 
 // The Timeline's most generated frames: its own max_frames (a long Timeline), else the default 362.
@@ -815,44 +815,134 @@ export function bridgeProblem(state, index) {
   return '';
 }
 
-export function totalFrames(state) {
-  return tracks.durationFrames(state);
+export function totalFrames(state, trackIndex = null) {
+  return tracks.durationFrames(state, undefined, trackIndex?.trackIndex ?? trackIndex);
 }
 
-export function resolvedAudio(state) {
-  const boxes = audioBoxSpans(state);
+export function buildAudioIndex(state, trackIndex = null) {
+  const ti = trackIndex ?? tracks.buildIndex(state);
+  const spans = audioBoxSpans(state, ti);
+  let hasBoxWindows = false;
+  for (const clip of state.audio_clips ?? []) {
+    if (Object.hasOwn(clip, 'box_windows')) { hasBoxWindows = true; break; }
+  }
+  let hasPlateChanges = false;
+  for (const box of state.boxes) {
+    if (box.plate_changes?.length) { hasPlateChanges = true; break; }
+  }
+  return {
+    trackIndex: ti,
+    spans,
+    hasBoxWindows,
+    clipWindows: new Map(),
+    cueFrames: null,
+    linearStarts: null,
+    refmods: null,
+    refmodsMap: null,
+    hasPlateChanges,
+    platesBySlotId: null,
+    entityById: null,
+    allowedContext: null,
+  };
+}
+
+function getLinearStarts(state, renderIndex) {
+  if (!renderIndex.linearStarts) {
+    let sum = 0;
+    renderIndex.linearStarts = state.boxes.map((item) => {
+      const at = sum;
+      sum += item.frames;
+      return at;
+    });
+  }
+  return renderIndex.linearStarts;
+}
+
+function getCueFrames(state, renderIndex) {
+  if (!renderIndex.cueFrames) {
+    renderIndex.cueFrames = (state.dialogue?.cues ?? []).map((cue) => cueFrames(state, cue, renderIndex));
+  }
+  return renderIndex.cueFrames;
+}
+
+function getEffectiveRefmods(state, renderIndex) {
+  if (!renderIndex.refmods) {
+    renderIndex.refmods = effectiveRefmods(state);
+    renderIndex.refmodsMap = new Map(renderIndex.refmods.map((ref) => [ref.slot, ref]));
+  }
+  return renderIndex;
+}
+
+function getPlatesMap(state, renderIndex) {
+  if (!renderIndex.platesBySlotId) {
+    const map = new Map();
+    for (const p of state.plates ?? []) {
+      const k = `${p.slot}\0${p.id}`;
+      if (!map.has(k)) map.set(k, p);
+    }
+    renderIndex.platesBySlotId = map;
+  }
+  return renderIndex.platesBySlotId;
+}
+
+function getEntityMap(state, renderIndex) {
+  if (!renderIndex.entityById) {
+    renderIndex.entityById = new Map((Array.isArray(state.bible?.entities) ? state.bible.entities : []).filter(record)
+      .map((entity) => [entity.id, entity]));
+  }
+  return renderIndex.entityById;
+}
+
+export function resolvedAudio(state, renderIndex = null) {
+  const boxes = audioBoxSpans(state, renderIndex);
   return (state.audio_clips ?? []).filter(clip=>referenceEnabled(state,clip.slot))
     .flatMap(clip=>resolveWindows(clip,boxes).map(w=>({...w,slot:clip.slot})));
 }
 
-export function baseStartFrame(state, index) {
+export function baseStartFrame(state, index, trackIndex = null) {
   const box = state?.boxes?.[index];
   if (!box) return 0;
-  const start = tracks.startFrame(state, box.id);
+  const start = tracks.startFrame(state, box.id, trackIndex?.trackIndex ?? trackIndex);
   const trimIn = tracks.enabled(state) && Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   return start - trimIn;
 }
 
-export function activeAudioClips(state, index, context = 0) {
+export function activeAudioClips(state, index, context = 0, renderIndex = null) {
+  const audioClips = state.audio_clips ?? [];
+  if (!audioClips.length) return [];
+  const ti = renderIndex?.trackIndex ?? null;
   const box = state.boxes[index];
-  const frames = baseStartFrame(state, index);
+  const frames = baseStartFrame(state, index, ti);
   const rendered = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
   const start = frames / FPS, end = start + rendered / FPS;
-  let spans;
-  return (state.audio_clips ?? []).filter(clip => {
+  const fresh = isFresh(state, index, ti);
+  let spans = renderIndex?.spans ?? null;
+  return audioClips.filter(clip => {
     if (!referenceEnabled(state, clip.slot)) return false;
-    const after = start - (clip.box_windows && !isFresh(state, index) ? context / FPS : 0);
+    const after = start - (clip.box_windows && !fresh ? context / FPS : 0);
     // A clip not locked to boxes has one window, its own placement.
     if (!Object.hasOwn(clip, 'box_windows')) return clip.start < end && clip.start + clip.duration > after;
-    return resolveWindows(clip, spans ??= audioBoxSpans(state)).some(w => w.start < end && w.start + w.duration > after);
+    let windows;
+    if (renderIndex) {
+      windows = renderIndex.clipWindows.get(clip);
+      if (!windows) {
+        windows = resolveWindows(clip, spans);
+        renderIndex.clipWindows.set(clip, windows);
+      }
+    } else {
+      windows = resolveWindows(clip, spans ??= audioBoxSpans(state));
+    }
+    return windows.some(w => w.start < end && w.start + w.duration > after);
   });
 }
 
-export function audioBoxSpans(state) {
-  const spans = tracks.placements(state);
-  return spans.map((p, index) => {
-    const box = state.boxes[index];
-    const trimIn = tracks.enabled(state) && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+export function audioBoxSpans(state, index = null) {
+  if (index?.spans) return index.spans;
+  const list = index?.placements ?? tracks.placements(state);
+  const isTracks = tracks.enabled(state);
+  return list.map((p, i) => {
+    const box = state.boxes[i];
+    const trimIn = isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const duration = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
     return { id: p.id, start: (p.start - trimIn) / FPS, duration: duration / FPS };
   });
@@ -885,15 +975,18 @@ export function soundtrackLine(slots) {
   return slots.length ? `Soundtrack: ${slots.map(slot => `@${slot}`).join(', ')}. H3’s own audio is left out.` : '';
 }
 
-export function globalFrame(state, index, frame) {
+export function globalFrame(state, index, frame, trackIndex = null) {
   const box = state.boxes[index];
-  const fresh = isFresh(state, index);
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const fresh = isFresh(state, index, ti);
   if (!box || !Number.isInteger(frame) || frame < 0 || frame > box.frames - (fresh ? 1 : 0)) return null;
-  return tracks.startFrame(state,box.id) + frame - (fresh ? 0 : 1);
+  return tracks.startFrame(state,box.id,ti) + frame - (fresh ? 0 : 1);
 }
 
-export function effectivePlates(state, index, frame = 0) {
+export function effectivePlates(state, index, frame = 0, renderIndex = null) {
+  if (renderIndex && !renderIndex.hasPlateChanges) return {};
   const result = {};
+  const platesMap = renderIndex ? getPlatesMap(state, renderIndex) : null;
   for (let i = 0; i <= index; i++) {
     const changes = state.boxes[i].plate_changes;
     if (!changes?.length) continue;
@@ -901,7 +994,8 @@ export function effectivePlates(state, index, frame = 0) {
       if(state.reference_replacements?.[change.slot])continue;
       if (i === index && change.frame > frame) continue;
       if (!change.revision) { delete result[change.slot]; continue; }
-      const revision = state.plates?.find((p) => p.id === change.revision && p.slot === change.slot);
+      const revision = platesMap ? platesMap.get(`${change.slot}\0${change.revision}`)
+        : state.plates?.find((p) => p.id === change.revision && p.slot === change.slot);
       if (!revision?.image) throw new Error(`The accepted plate for @${change.slot} is missing. Choose a plate again.`);
       result[change.slot] = revision;
     }
@@ -1033,7 +1127,7 @@ const CUE_EPSILON = 1e-6;
 
 // [first frame, end frame, portrayal] of each part of `cue` its bound recording plays, rounded outward as
 // dialogue.placed rounds them; [] when the cue is unbound or outside its clip's window.
-function cueFrames(state, cue) {
+function cueFrames(state, cue, renderIndex = null, spans = null) {
   const slot = cue.recording?.slot, file = recordingFile(state, slot), wanted = cue.recording?.file;
   const clip = (state.audio_clips ?? []).find((item) => item.slot === slot);
   if (!clip || (state.disabled_refs ?? []).includes(slot) || !file || !wanted
@@ -1046,7 +1140,19 @@ function cueFrames(state, cue) {
     cursor = span.end;
   }
   if (cursor < cue.end) parts.push([cursor, cue.end, cue.portrayal]);
-  return resolveWindows(clip,audioBoxSpans(state)).flatMap(window => {
+  let windows;
+  if (!Object.hasOwn(clip, 'box_windows')) {
+    windows = [{box: null, offset: 0, start: clip.start, source_start: clip.source_start, duration: clip.duration}];
+  } else if (renderIndex) {
+    windows = renderIndex.clipWindows.get(clip);
+    if (!windows) {
+      windows = resolveWindows(clip, renderIndex.spans);
+      renderIndex.clipWindows.set(clip, windows);
+    }
+  } else {
+    windows = resolveWindows(clip, spans ?? audioBoxSpans(state));
+  }
+  return windows.flatMap(window => {
   const start = Math.max(cue.start, window.source_start), end = Math.min(cue.end, window.source_start + window.duration);
   const frame = seconds => (window.start + seconds-window.source_start)*FPS;
   return parts.map(([first, last, portrayal]) => [Math.max(first, start), Math.min(last, end), portrayal])
@@ -1057,37 +1163,65 @@ function cueFrames(state, cue) {
 
 // Whether box `index` asks H3 for speech someone may say on screen, as dialogue.speaks: typed <d>, or a bound cue
 // over its frames that isn't all voiceover.
-export function speaks(state, index) {
+export function speaks(state, index, renderIndex = null) {
   const box = state.boxes[index];
   if ([state.prompt, box.prompt].some((text) => String(text ?? '').includes('<d>'))) return true;
   if (box.dialogue === 'manual') return false;
-  const start = state.boxes.slice(0, index).reduce((sum, item) => sum + item.frames, 0), end = start + box.frames;
-  return (state.dialogue?.cues ?? []).some((cue) => cueFrames(state, cue)
-    .some(([first, last, portrayal]) => portrayal !== 'voiceover' && first < end && last > start));
+  const cues = state.dialogue?.cues ?? [];
+  if (!cues.length) return false;
+  let start = 0;
+  if (renderIndex) start = getLinearStarts(state, renderIndex)[index];
+  else for (let i = 0; i < index; i++) start += state.boxes[i].frames;
+  const end = start + box.frames;
+  const allCueFrames = renderIndex ? getCueFrames(state, renderIndex) : null;
+  let lazySpans = null;
+  for (let i = 0; i < cues.length; i++) {
+    let ranges;
+    if (allCueFrames) ranges = allCueFrames[i];
+    else {
+      const cue = cues[i];
+      const clip = (state.audio_clips ?? []).find((item) => item.slot === cue.recording?.slot);
+      if (clip && Object.hasOwn(clip, 'box_windows') && !lazySpans) lazySpans = audioBoxSpans(state);
+      ranges = cueFrames(state, cue, null, lazySpans);
+    }
+    if (ranges.some(([first, last, portrayal]) => portrayal !== 'voiceover' && first < end && last > start)) return true;
+  }
+  return false;
 }
 
 // What may sound wrong in clip `index` with several videos: a bound line across a swap while the sound follows the
 // screen switches voices mid-line.
-export function swapWarnings(state, index) {
+export function swapWarnings(state, index, renderIndex = null) {
   const box = state.boxes[index], sw = box?.switch;
   if (!sw || (sw.sound ?? 'screen') !== 'screen') return [];
-  const start = state.boxes.slice(0, index).reduce((sum, item) => sum + item.frames, 0);
-  const lines = (state.dialogue?.cues ?? []).flatMap((cue) => cueFrames(state, cue));
+  const cues = state.dialogue?.cues ?? [];
+  if (!cues.length) return [];
+  let start = 0;
+  if (renderIndex) start = getLinearStarts(state, renderIndex)[index];
+  else for (let i = 0; i < index; i++) start += state.boxes[i].frames;
+  let lines;
+  if (renderIndex) lines = getCueFrames(state, renderIndex).flat();
+  else {
+    const needsSpans = (state.audio_clips ?? []).some((clip) => Object.hasOwn(clip, 'box_windows'));
+    const spans = needsSpans ? audioBoxSpans(state) : null;
+    lines = cues.flatMap((cue) => cueFrames(state, cue, null, spans));
+  }
   return sw.cuts.filter((cut) => lines.some(([first, last]) => first < start + cut.at && last > start + cut.at))
     .map((cut) => `A line crosses the swap at frame ${cut.at} while the sound follows the screen, so the voice `
       + 'switches mid-line. Choose one video’s sound for this clip.');
 }
 
-export function memorySources(state, index) {
+export function memorySources(state, index, renderIndex = null, precomputedMentions = null) {
   const box = state.boxes[index];
   if (!box || !box.memory || box.memory === 'off') return [];
-  const sources = box.memory === 'scene' ? sceneSources(state, index)
-    : box.memory === 'scene_tail' ? sceneTailSources(state, index)
-    : box.memory === 'cast' ? castSources(state, index) : box.memories ?? [];
-  const beforeIndex=tracks.previousIndex(state,index,false);
+  const ti = renderIndex?.trackIndex ?? null;
+  const sources = box.memory === 'scene' ? sceneSources(state, index, ti)
+    : box.memory === 'scene_tail' ? sceneTailSources(state, index, ti)
+    : box.memory === 'cast' ? castSources(state, index, renderIndex, precomputedMentions) : box.memories ?? [];
+  const beforeIndex=tracks.previousIndex(state,index,false,ti);
   if (beforeIndex===null || !box.cut) return sources;
   const previous=state.boxes[beforeIndex];
-  if (speaks(state,index) || speaks(state,beforeIndex)) {
+  if (speaks(state,index,renderIndex) || speaks(state,beforeIndex,renderIndex)) {
     const before = {box: previous.id, frame: Math.max(0, previous.frames - 5), label: 'the moment before this cut'};
     return sources.some((item) => item.box === before.box && item.frame === before.frame) ? sources : [...sources, before];
   }
@@ -1095,31 +1229,40 @@ export function memorySources(state, index) {
     ...sources.filter(item => box.memory === 'selected' || item.box !== previous.id)];
 }
 
-function sceneSources(state, index) {
+function sceneSources(state, index, trackIndex = null) {
   const box = state.boxes[index];
-  const indices=tracks.trackIndices(state,index), prior=indices.slice(0,indices.indexOf(index)+1);
-  let start=prior[0];
-  for(const i of prior) if ((state.boxes[i].cut&&state.boxes[i].new_scene)||state.boxes[i].plate_changes?.length) start=i;
+  const indices=tracks.trackIndices(state,index,trackIndex);
+  const pos=trackIndex ? trackIndex.posInTrack[index] : indices.indexOf(index);
+  let start=indices[0];
+  for(let p=0;p<=pos;p++) {
+    const i=indices[p];
+    if ((state.boxes[i].cut&&state.boxes[i].new_scene)||state.boxes[i].plate_changes?.length) start=i;
+  }
   if(start===index) return [];
-  const previous=state.boxes[prior.at(-2)];
+  const previous=state.boxes[indices[pos-1]];
   return [{box: state.boxes[start].id, frame: 0, label: 'scene establishing view'}, box.cut
     ? {box: previous.id, frame: Math.max(0, previous.frames - 5), label: 'the moment before this cut'}
     : {box: previous.id, frame: Math.max(0, Math.floor((previous.frames - 5) / 2)), label: 'earlier view of the current scene'}];
 }
 
-function sceneTailSources(state, index) {
+function sceneTailSources(state, index, trackIndex = null) {
   const box = state.boxes[index];
-  const indices = tracks.trackIndices(state, index), prior = indices.slice(0, indices.indexOf(index) + 1);
-  let start = prior[0];
-  for (const i of prior) if ((state.boxes[i].cut && state.boxes[i].new_scene) || state.boxes[i].plate_changes?.length) start = i;
+  const indices = tracks.trackIndices(state, index, trackIndex);
+  const pos = trackIndex ? trackIndex.posInTrack[index] : indices.indexOf(index);
+  let start = indices[0];
+  for (let p = 0; p <= pos; p++) {
+    const i = indices[p];
+    if ((state.boxes[i].cut && state.boxes[i].new_scene) || state.boxes[i].plate_changes?.length) start = i;
+  }
   if (start === index) return [];
-  const previous = state.boxes[prior.at(-2)];
+  const previous = state.boxes[indices[pos - 1]];
   const label = box.cut ? 'the moment before this cut' : 'latest state of the current scene';
   return [{box: previous.id, frame: Math.max(0, previous.frames - 5), label}];
 }
 
-export function sceneHasPriorContinuation(state, index) {
-  const indices = tracks.trackIndices(state, index), pos = indices.indexOf(index);
+export function sceneHasPriorContinuation(state, index, trackIndex = null) {
+  const indices = tracks.trackIndices(state, index, trackIndex);
+  const pos = trackIndex ? trackIndex.posInTrack[index] : indices.indexOf(index);
   if (pos <= 1) return false;
   let startPos = 0;
   for (let p = 0; p <= pos; p++) {
@@ -1133,8 +1276,8 @@ export function sceneHasPriorContinuation(state, index) {
 }
 
 // The entity's look at box `index`: 0 for its description, or k for looks[k-1], as story_bible.look_at.
-export function lookAt(entity, boxes, index) {
-  const position = new Map(boxes.map((box, i) => [box.id, i]));
+export function lookAt(entity, boxes, index, positionMap = null) {
+  const position = positionMap ?? new Map(boxes.map((box, i) => [box.id, i]));
   let chosen = 0, start = -1;
   (entity.looks ?? []).forEach((look, k) => {
     const at = position.get(look?.from);
@@ -1144,18 +1287,22 @@ export function lookAt(entity, boxes, index) {
 }
 
 // Cast memory's windows, as h3_continuity/cast_memory.windows.
-function castSources(state, index) {
+function castSources(state, index, renderIndex = null, precomputedMentions = null) {
   const box = state.boxes[index];
-  const budget = Math.max(0, 3 - refmodVideos(state, index));
+  const ti = renderIndex?.trackIndex ?? null;
+  const foundMentions = precomputedMentions ?? mentions(assemblePrompt(state, index, renderIndex));
+  const budget = Math.max(0, 3 - refmodVideos(state, index, renderIndex, foundMentions));
   const schedule = box.schedule;
-  if (!state.bible || !record(schedule)) return sceneSources(state, index).slice(0, budget);
-  const position = new Map(state.boxes.map((item, i) => [item.id, i]));
-  const byId = new Map((Array.isArray(state.bible.entities) ? state.bible.entities : []).filter(record)
-    .map((entity) => [entity.id, entity]));
+  if (!state.bible || !record(schedule)) return sceneSources(state, index, ti).slice(0, budget);
+  const position = ti ? ti.indexById : new Map(state.boxes.map((item, i) => [item.id, i]));
+  const byId = renderIndex ? getEntityMap(state, renderIndex)
+    : new Map((Array.isArray(state.bible.entities) ? state.bible.entities : []).filter(record)
+      .map((entity) => [entity.id, entity]));
+  const mentionedImages = new Set(foundMentions.filter((ref) => ref.kind === 'image').map((ref) => ref.name));
   const found = [];
   for (const id of Array.isArray(schedule.entities) ? schedule.entities : []) {
     const entity = byId.get(id);
-    if (entity?.kind === 'character' && !shownAt(state, index, entity))
+    if (entity?.kind === 'character' && !shownAt(state, index, entity, position, mentionedImages))
       found.push(castMoment(state, index, entity, position, characterBox));
   }
   const place = schedule.place == null ? undefined : byId.get(schedule.place);
@@ -1174,23 +1321,24 @@ function castSources(state, index) {
 }
 
 // The box's RefMods videos, as timeline.box_slots counts them.
-function refmodVideos(state, index) {
+function refmodVideos(state, index, renderIndex = null, precomputedMentions = null) {
   let plates = {};
-  try { plates = effectivePlates(state, index); } catch { plates = {}; }
-  const mods = new Map(effectiveRefmods(state).map((ref) => [ref.slot, ref]));
-  return mentions(assemblePrompt(state, index))
+  try { plates = effectivePlates(state, index, 0, renderIndex); } catch { plates = {}; }
+  const mods = renderIndex ? getEffectiveRefmods(state, renderIndex).refmodsMap
+    : new Map(effectiveRefmods(state).map((ref) => [ref.slot, ref]));
+  return (precomputedMentions ?? mentions(assemblePrompt(state, index, renderIndex)))
     .filter((ref) => ref.kind === 'image' && mods.get(ref.name)?.kind === 'video' && !plates[ref.name]).length;
 }
 
-function shownAt(state, index, entity) {
-  const look = lookAt(entity, state.boxes, index);
+function shownAt(state, index, entity, positionMap = null, mentionedImages = null) {
+  const look = lookAt(entity, state.boxes, index, positionMap);
   const own = (look ? entity.looks[look - 1].pictures : entity.pictures) ?? [];
-  const mentioned = new Set(mentions(assemblePrompt(state, index)).filter((ref) => ref.kind === 'image').map((ref) => ref.name));
+  const mentioned = mentionedImages ?? new Set(mentions(assemblePrompt(state, index)).filter((ref) => ref.kind === 'image').map((ref) => ref.name));
   return own.some((slot) => mentioned.has(slot));
 }
 
 function castMoment(state, index, entity, position, earlierBox) {
-  const look = lookAt(entity, state.boxes, index);
+  const look = lookAt(entity, state.boxes, index, position);
   const start = look ? position.get(entity.looks[look - 1].from) : 0;
   let moment = null;
   for (const pin of Array.isArray(entity.pins) ? entity.pins : []) {
@@ -1245,10 +1393,14 @@ export function mentions(text) {
   return found;
 }
 
-export function assemblePrompt(state, index) {
-  const active = activeAudioClips(state, index);
-  const inactive = (state.audio_clips ?? []).filter(clip => !active.includes(clip)).map(clip => clip.slot);
-  const view = {disabled_refs: [...state.disabled_refs ?? [], ...inactive]};
+export function assemblePrompt(state, index, renderIndex = null, precomputedActive = null) {
+  const audioClips = state.audio_clips ?? [];
+  let view = state;
+  if (audioClips.length) {
+    const active = precomputedActive ?? activeAudioClips(state, index, 0, renderIndex);
+    const inactive = audioClips.filter(clip => !active.includes(clip)).map(clip => clip.slot);
+    if (inactive.length) view = {disabled_refs: [...state.disabled_refs ?? [], ...inactive]};
+  }
   const [shared, prompt] = [state.prompt, state.boxes[index].prompt].map((part) => withoutDisabledRefs((part ?? '').trim(), view));
   if (shared && /^(integrated_multimodal_description:|subject_definitions:|For the target video,|How the reference pictures align)/.test(prompt)
       && prompt.includes('\noverall_soundscape:') && prompt.includes('\nnon_diegetic_music:')
@@ -1272,6 +1424,7 @@ export function referenceMediaType(state,name) {
 }
 
 export function effectiveRefmods(state,{includeDisabled=false}={}) {
+  if (!state.refmods?.length && !state.reference_replacements) return [];
   const mods=new Map((state.refmods??[]).filter(ref=>includeDisabled||(ref.strength??1)>0).map(ref=>[ref.slot,ref]));
   const replacements=state.reference_replacements??{};
   const resolve=(slot,path=[])=> {
@@ -1485,6 +1638,7 @@ export function switchReference(state, from, to, pools) {
 }
 
 export function withoutDisabledRefs(text, state) {
+  if (!state?.disabled_refs?.length) return text;
   return text.replace(/(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)/gi, (tag, kind, number) =>
     referenceEnabled(state, `${kind.toLowerCase()}${Number(number)}`) ? tag
       : ['audio', 'video_audio'].includes(kind.toLowerCase()) ? 'the described sound' : 'the described subject');
@@ -1569,7 +1723,11 @@ function fxNegated(text, start) {
   return items.every((item) => (item.match(/[\w-]+/g) ?? []).length <= 6);
 }
 
+const EMPTY_MAP = new Map();
+const ANY_SCREEN_FX = new RegExp(SCREEN_FX_PATTERNS.map(([, pattern]) => pattern.source).join('|'), 'i');
+
 function fxHits(text) {
+  if (!ANY_SCREEN_FX.test(text)) return EMPTY_MAP;
   const found = new Map();
   for (const [token, pattern] of SCREEN_FX_PATTERNS) {
     for (const match of text.matchAll(pattern)) {
@@ -1708,25 +1866,31 @@ export function lintContinuationPair(prevPrompt, nextPrompt, {sameScene = true, 
   return warnings;
 }
 
-export function describeBox(state, index, connected, context) {
+export function describeBox(state, index, connected, context, renderIndex = null) {
   const box = state.boxes[index];
-  const fresh = isFresh(state, index);
+  const ti = renderIndex?.trackIndex ?? null;
+  const fresh = isFresh(state, index, ti);
   const first = fresh && referenceEnabled(state, box.first) ? box.first : '';
   const last = referenceEnabled(state, box.last) ? box.last : '';
   const keyframes = [first, last].filter(Boolean);
-  const text = assemblePrompt(state, index);
+  const activeZero = activeAudioClips(state, index, 0, renderIndex);
+  const text = assemblePrompt(state, index, renderIndex, activeZero);
   const found = mentions(text);
   const images = found.filter((item) => item.kind === 'image').map((item) => item.name);
+  const activeForAudios = !fresh && (renderIndex ? renderIndex.hasBoxWindows
+    : (state.audio_clips ?? []).some((clip) => Object.hasOwn(clip, 'box_windows')))
+    ? activeAudioClips(state, index, context, renderIndex) : activeZero;
   const audios = [...new Set([...found.filter((item) => item.kind === 'audio').map((item) => item.name),
-    ...activeAudioClips(state, index, context).map(clip => clip.slot)])];
+    ...activeForAudios.map(clip => clip.slot)])];
   const videoAudios = found.filter(item => item.kind === 'video_audio').map(item => item.name);
   const videos = [...new Set([...found.filter(item => item.kind === 'video').map(item => item.name),
     ...videoAudios.map(name => name.replace('video_audio', 'video'))])];
-  const mods = new Map(effectiveRefmods(state).map(ref => [ref.slot, ref]));
+  const refmodsList = renderIndex ? getEffectiveRefmods(state, renderIndex).refmods : effectiveRefmods(state);
+  const mods = renderIndex ? renderIndex.refmodsMap : (refmodsList.length ? new Map(refmodsList.map(ref => [ref.slot, ref])) : EMPTY_MAP);
   const problems = [];
-  for (const memory of memorySources(state, index)) {
-    const source = state.boxes.findIndex(item => item.id === memory.box);
-    if (source < 0 || (tracks.enabled(state) ? tracks.startFrame(state,memory.box)+memory.frame>=tracks.startFrame(state,box.id) : source>=index)) problems.push('Visual memory needs an earlier source box; choose it again.');
+  for (const memory of memorySources(state, index, renderIndex, found)) {
+    const source = ti ? (ti.indexById.get(memory.box) ?? -1) : state.boxes.findIndex(item => item.id === memory.box);
+    if (source < 0 || (tracks.enabled(state) ? tracks.startFrame(state,memory.box,ti)+memory.frame>=tracks.startFrame(state,box.id,ti) : source>=index)) problems.push('Visual memory needs an earlier source box; choose it again.');
     else if (!Number.isInteger(memory.frame) || memory.frame < 0 || memory.frame >= state.boxes[source].frames)
       problems.push(`Visual memory is past the end of box ${source + 1}, which plays ${state.boxes[source].frames} `
         + 'frames; choose an earlier moment.');
@@ -1748,11 +1912,11 @@ export function describeBox(state, index, connected, context) {
   let mode;
   let tags = [];
   let guides = [];
-  const acceptedFrames = box.flf_refmods ? acceptedGuideFrames(state, index, context) : [];
+  const acceptedFrames = box.flf_refmods ? acceptedGuideFrames(state, index, context, ti) : [];
   const acceptedFirst = fresh && acceptedFrames.includes(0);
   const acceptedLast = acceptedFrames.includes(box.frames - (fresh ? 1 : 0))
-    || (box.flf_refmods && state.boxes[index + 1] && !isFresh(state, index + 1)
-      && acceptedGuideFrames(state, index + 1, context).includes(0));
+    || (box.flf_refmods && state.boxes[index + 1] && !isFresh(state, index + 1, ti)
+      && acceptedGuideFrames(state, index + 1, context, ti).includes(0));
   // Raw audio rides along as the same audio reference REF2VA builds; raw video has no FLF2VA form.
   if (box.flf_refmods && (!fresh || first || acceptedFirst) && !videos.length) {
     mode = 'FLF2VA';
@@ -1783,7 +1947,7 @@ export function describeBox(state, index, connected, context) {
     mode = 'REF2VA';
     images.sort((a, b) => slotNumber(a) - slotNumber(b));
     audios.sort((a, b) => slotNumber(a) - slotNumber(b));
-    tags = referenceTags(images, audios, effectiveRefmods(state), effectivePlates(state, index), videos, videoAudios);
+    tags = referenceTags(images, audios, refmodsList, effectivePlates(state, index, 0, renderIndex), videos, videoAudios);
     guides = [['first', first], ['last', last]].filter(([, name]) => name).map(([frame, name]) => ({ name, frame }));
     const rawImages = images.filter(name => !mods.has(name)).length;
     const rawAudios = audios.filter(name => !mods.has(name)).length;
@@ -1802,9 +1966,11 @@ export function describeBox(state, index, connected, context) {
     problems.push(`Clip ${index + 1} continues from clip ${index}. With several videos in clip ${index}, `
       + `clip ${index + 1} must start with a Cut.`);
   }
-  const allowedContext = [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n');
-  const warnings = [...swapWarnings(state, index), ...lintScreenFx(box.prompt ?? '', allowedContext).map((item) => item.message)];
-  const prevIndex = tracks.previousIndex(state, index);
+  const allowedContext = renderIndex
+    ? (renderIndex.allowedContext ??= [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n'))
+    : [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n');
+  const warnings = [...swapWarnings(state, index, renderIndex), ...lintScreenFx(box.prompt ?? '', allowedContext).map((item) => item.message)];
+  const prevIndex = tracks.previousIndex(state, index, true, ti);
   if (prevIndex != null) {
     const prevBox = state.boxes[prevIndex];
     const continuous = !fresh;
@@ -1819,17 +1985,19 @@ export function describeBox(state, index, connected, context) {
 // Whether a clip runs as FLF2VA once `flf_refmods` is on. Its First/Last frames and accepted endpoint guides become the
 // start and end frames, raw images become cached image RefMods and raw audio stays an audio reference; raw video has no
 // FLF2VA form.
-export function flfConversion(state, index, connected, context) {
-  const trial = structuredClone(state);
-  trial.boxes[index].flf_refmods = true;
-  if (describeBox(trial, index, connected, context).mode === 'FLF2VA') return {ok: true, reason: ''};
-  const found = mentions(assemblePrompt(state, index));
+export function flfConversion(state, index, connected, context, renderIndex = null) {
+  const boxes = state.boxes.slice();
+  boxes[index] = {...boxes[index], flf_refmods: true};
+  const trial = {...state, boxes};
+  if (describeBox(trial, index, connected, context, renderIndex).mode === 'FLF2VA') return {ok: true, reason: ''};
+  const ti = renderIndex?.trackIndex ?? null;
+  const found = mentions(assemblePrompt(state, index, renderIndex));
   const list = names => [...new Set(names)].map(name => `@${name}`).join(', ');
   const reasons = [];
   const videos = found.filter(item => item.kind === 'video' || item.kind === 'video_audio').map(item => item.name);
   if (videos.length) reasons.push(`${list(videos)}: raw video can't be converted to a RefMod here. Make a video RefMod with RefForge, assign it on the RefMods page and mention that slot instead.`);
   const box = state.boxes[index];
-  if (isFresh(state, index) && !(box.first && referenceEnabled(state, box.first)) && !acceptedGuideFrames(state, index, context).includes(0))
+  if (isFresh(state, index, ti) && !(box.first && referenceEnabled(state, box.first)) && !acceptedGuideFrames(state, index, context, ti).includes(0))
     reasons.push('A fresh clip needs a First frame: choose one under First & last frame or accept a First guide.');
   return {ok: false, reason: reasons.join(' ') || 'This clip still runs as REF2VA with FLF2VA + cached RefMods on.'};
 }

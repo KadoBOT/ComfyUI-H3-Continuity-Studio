@@ -1,8 +1,9 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=9f2aa8861600';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=37f76f895add';
 import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
-import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
-import * as model from './h3c_timeline_model.mjs?v=4adb5e6443dd';
+import * as tracks from './h3c_tracks.mjs?v=441c8529fbfe';
+import * as model from './h3c_timeline_model.mjs?v=7dc70329d95a';
 import {icon,iconButton} from './h3c_icons.mjs?v=8051c876feca';
+import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -39,16 +40,47 @@ export function placeClip(state,id,track,start) {
 }
 // Each kept bridge as the clip it leaves and the clip it leads into, to notice an edit that pulls them apart.
 function bridgeEnds(state){return model.keptBridges(state).map(b=>{const index=state.boxes.findIndex(x=>x.id===b.before);return {after:b.before,before:state.boxes[tracks.previousIndex(state,index)]?.id};});}
-export function visibleSpans(state) {
- const spans=tracks.placements(state),priority=new Map((state.tracks??[{id:'legacy'}]).map((t,i)=>[t.id,i])),result=[];
+export function visibleSpans(state, trackIndex = null) {
+ const spans=trackIndex?.placements??tracks.placements(state),priority=new Map((state.tracks??[{id:'legacy'}]).map((t,i)=>[t.id,i])),result=[];
  const boundaries=[...new Set([0,...spans.flatMap(p=>[p.start,p.end]),...(state.overlap_switches??[]).map(s=>s.at)])].sort((a,b)=>a-b);
+ const sorted=[...spans].sort((a,b)=>a.start-b.start);
+ const active=[]; let cursor=0;
+ const switches=state.overlap_switches??[];
  for(let i=0;i<boundaries.length-1;i++) {
-  const start=boundaries[i],end=boundaries[i+1],active=spans.filter(p=>p.start<=start&&p.end>start).sort((a,b)=>priority.get(a.track)-priority.get(b.track));
+  const start=boundaries[i],end=boundaries[i+1];
+  while(cursor<sorted.length&&sorted[cursor].start<=start){if(sorted[cursor].end>start)active.push(sorted[cursor]);cursor++;}
+  let write=0;
+  for(let k=0;k<active.length;k++)if(active[k].end>start)active[write++]=active[k];
+  active.length=write;
+  if(active.length>1)active.sort((a,b)=>priority.get(a.track)-priority.get(b.track));
   let top=active.at(-1);
-  for(const sw of state.overlap_switches??[])if(top&&[sw.from,sw.to].includes(top.id)&&[sw.from,sw.to].every(id=>active.some(p=>p.id===id)))top=active.find(p=>p.id===(start<sw.at?sw.from:sw.to));
+  if(top&&switches.length){
+   for(const sw of switches)if(top&&[sw.from,sw.to].includes(top.id)&&[sw.from,sw.to].every(id=>active.some(p=>p.id===id)))top=active.find(p=>p.id===(start<sw.at?sw.from:sw.to));
+  }
   const id=top?.id??null,last=result.at(-1);if(last&&last.id===id)last.end=end;else result.push({start,end,id});
  }
  return result;
+}
+export function overlapPairs(placements, indexById = new Map(placements.map((p, i) => [p.id, i]))) {
+ const byStart=[...placements].sort((a,b)=>a.start-b.start||a.end-b.end);
+ const pairs=[],active=[];
+ for(const item of byStart){
+  let write=0;
+  for(let k=0;k<active.length;k++)if(active[k].end>item.start)active[write++]=active[k];
+  active.length=write;
+  const itemIdx=indexById.get(item.id)??0;
+  for(const other of active){
+   if(other.track===item.track)continue;
+   const start=Math.max(other.start,item.start),end=Math.min(other.end,item.end);
+   if(end<=start)continue;
+   const otherIdx=indexById.get(other.id)??0;
+   const a=otherIdx<itemIdx?other:item,b=a===other?item:other;
+   pairs.push({a,b,start,end});
+  }
+  active.push(item);
+ }
+ pairs.sort((p,q)=>(indexById.get(p.a.id)-indexById.get(q.a.id))||(indexById.get(p.b.id)-indexById.get(q.b.id)));
+ return pairs;
 }
 const CSS=`
 .h3ct-still-prompt-preparation>.h3ct-project-instructions{display:none}.h3ct-still-prompt-preparation{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.h3ct-still-prompt-preparation>.h3ct-hint{margin:0;font-size:12px}.h3ct-project-instructions textarea{width:100%;min-height:140px}.h3ci-button{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:28px;min-height:28px;padding:4px 6px!important;flex-shrink:0}
@@ -231,27 +263,28 @@ export class TrackEditor {
    lane._trackHeader=header;lane._trackSignature=signature;lane.prepend(header);
   }
  }
- render(span) {
-  this.span=span??Math.max(1,model.totalFrames(this.editor.state));
+ render(span, cache = null) {
   const state=this.editor.state,active=tracks.enabled(state),rows=[];
   this.editor.laneEl.classList.toggle('h3ct-independent',active);
   this.add.querySelectorAll?.('button').forEach(b=>b.disabled=this.editor.readOnly.length>0);
-  if(!active){if(this.rows.firstChild)this.rows.replaceChildren();return;}
+  if(!active){this.span=span??Math.max(1,model.totalFrames(state,cache?.renderIndex?.trackIndex));if(this.rows.firstChild)this.rows.replaceChildren();return;}
+  const renderIndex=cache?.renderIndex??model.buildAudioIndex(state),trackIndex=renderIndex.trackIndex;
+  this.span=span??Math.max(1,trackIndex.durationFrames);
+  const connectedSets=cache?.connectedSets??this.editor.connectedSets();
+  const context=this.editor.host.context();
+  const described=cache?.described??new Array(state.boxes.length);
+  const ctx={renderIndex,trackIndex,connectedSets,context,described};
   const videoTracks=state.tracks.filter(t=>t.type==='video');
   const master=this.row({id:'combined',type:'video',name:'All video lanes'},false);
   const toggle=laneAction(this.expanded?'collapse':'expand',this.expanded?'Collapse video lanes':'Expand video lanes',()=>{this.expanded=!this.expanded;this.render(this.span);this.editor.placePlayhead?.(this.span);});toggle.setAttribute('aria-expanded',String(this.expanded));master.head.append(toggle);
-  for(const p of visibleSpans(state))if(p.id)this.clip(master.body,state.boxes.findIndex(b=>b.id===p.id),p.start,p.end,false);
+  for(const p of visibleSpans(state,trackIndex))if(p.id)this.clip(master.body,trackIndex.indexById.get(p.id)??-1,p.start,p.end,false,ctx);
   if(this.editor.buildRangeOverlayNodes)master.body.append(...this.editor.buildRangeOverlayNodes(this.span));
   rows.push(master.root);
-  const placements=tracks.placements(state),pairs=[];
-  for(let i=0;i<placements.length;i++)for(let j=i+1;j<placements.length;j++){
-   const a=placements[i],b=placements[j],start=Math.max(a.start,b.start),end=Math.min(a.end,b.end);
-   if(a.track!==b.track&&end>start)pairs.push({a,b,start,end});
-  }
+  const placements=trackIndex.placements,pairs=overlapPairs(placements,trackIndex.indexById);
   if(pairs.length){
    const row=this.row({id:'overlaps',name:'Overlaps'},false);row.root.classList.add('h3ct-overlap-row');
-   for(const pair of pairs){const ai=state.boxes.findIndex(b=>b.id===pair.a.id)+1,bi=state.boxes.findIndex(b=>b.id===pair.b.id)+1;
-    const button=iconButton('video',`Edit overlap between clips ${ai} and ${bi}`,()=>this.overlap.show(pair.a.id,pair.b.id));button.classList.add('h3ct-overlap-mark');button.append(el('span',null,`${ai} / ${bi}`));button.style.left=`${100*pair.start/this.span}%`;button.style.maxWidth=`${Math.max(28,100*(pair.end-pair.start)/this.span)}%`;row.body.append(button);
+   for(const pair of pairs){const ai=(trackIndex.indexById.get(pair.a.id)??-1)+1,bi=(trackIndex.indexById.get(pair.b.id)??-1)+1;
+    const button=iconButton('video',`Edit overlap between clips ${ai} and ${bi}`,()=>this.overlap.show(button.dataset.from,button.dataset.to));button.classList.add('h3ct-overlap-mark');button.dataset.from=pair.a.id;button.dataset.to=pair.b.id;button.append(el('span',null,`${ai} / ${bi}`));button.style.left=`${100*pair.start/this.span}%`;button.style.maxWidth=`${Math.max(28,100*(pair.end-pair.start)/this.span)}%`;row.body.append(button);
    }rows.push(row.root);
   }
   if(this.expanded)for(const track of [...videoTracks].reverse()){
@@ -259,12 +292,12 @@ export class TrackEditor {
    row.root.classList.toggle('selected',this.selectedTrack===track.id);
    row.head.addEventListener('click',()=>{this.selectedTrack=track.id;this.render(this.span);});
    row.body.addEventListener('pointerdown',event=>{if(event.target===row.body)this.editor.marqueeStart?.(event,row.body,{trackId:track.id});});
-   const trackSpans=tracks.placements(state).filter(p=>p.track===track.id).sort((a,b)=>a.start-b.start);
-   for(const p of trackSpans)this.clip(row.body,state.boxes.findIndex(b=>b.id===p.id),p.start,p.end,true);
-   for(let k=0;k<trackSpans.length-1;k++){
-    const leftSpan=trackSpans[k],rightSpan=trackSpans[k+1];
+   const trackBoxes=trackIndex.byTrack.get(track.id)??[];
+   for(const idx of trackBoxes){const p=placements[idx];this.clip(row.body,idx,p.start,p.end,true,ctx);}
+   for(let k=0;k<trackBoxes.length-1;k++){
+    const leftIdx=trackBoxes[k],rightIdx=trackBoxes[k+1];
+    const leftSpan=placements[leftIdx],rightSpan=placements[rightIdx];
     if(leftSpan.end!==rightSpan.start)continue;
-    const leftIdx=state.boxes.findIndex(b=>b.id===leftSpan.id),rightIdx=state.boxes.findIndex(b=>b.id===rightSpan.id);
     if(!this.editor.isClipRendered?.(leftIdx)||!this.editor.isClipRendered?.(rightIdx))continue;
     const seam=el('div','h3ct-seam-handle');
     seam.dataset.seamLeft=String(leftIdx);seam.dataset.seamRight=String(rightIdx);
@@ -273,20 +306,23 @@ export class TrackEditor {
     seam.style.left=`${100*leftSpan.end/this.span}%`;
     seam.addEventListener('pointerdown',event=>{
      if(event.button!==0)return;
-     if(event.shiftKey){this.slideDrag(event,leftIdx,rightIdx,seam,row.body);return;}
+     const lIdx=Number(seam.dataset.seamLeft),rIdx=Number(seam.dataset.seamRight),body=seam.parentNode;
+     if(event.shiftKey){this.slideDrag(event,lIdx,rIdx,seam,body);return;}
      const sRect=seam.getBoundingClientRect();
+     const curState=this.editor.state,lBox=curState.boxes[lIdx];
+     const endPos=lBox?lBox.start+tracks.visibleLength(lBox):leftSpan.end;
      let center;
      if(sRect.width>0){center=sRect.left+sRect.width/2;}
-     else{const bRect=row.body.getBoundingClientRect();center=bRect.left+(leftSpan.end/this.span)*bRect.width;}
+     else{const bRect=body.getBoundingClientRect();center=bRect.left+(endPos/this.span)*bRect.width;}
      const onLeft=event.clientX<center;
-     const targetIdx=onLeft?leftIdx:rightIdx,targetBox=state.boxes[targetIdx];
-     const targetEl=[...(row.body.children??[])].find(n=>n.dataset?.boxId===targetBox?.id)??seam;
-     this.trimDrag(event,targetIdx,targetEl,row.body,onLeft?'right':'left');
+     const targetIdx=onLeft?lIdx:rIdx,targetBox=curState.boxes[targetIdx];
+     const targetEl=[...(body.children??[])].find(n=>n.dataset?.boxId===targetBox?.id)??seam;
+     this.trimDrag(event,targetIdx,targetEl,body,onLeft?'right':'left');
     });
     row.body.append(seam);
    }
    if(this.editor.buildRangeOverlayNodes)row.body.append(...this.editor.buildRangeOverlayNodes(this.span,{trackId:track.id}));
-   if(!state.boxes.some(b=>b.track===track.id)){const add=iconButton('plus',`Add clip to ${track.name}`,()=>{this.selectedTrack=track.id;this.addClip();});add.classList.add('h3ct-empty');row.body.append(add);}
+   if(!trackBoxes.length){const add=iconButton('plus',`Add clip to ${track.name}`,()=>{this.selectedTrack=track.id;this.addClip();});add.classList.add('h3ct-empty');row.body.append(add);}
    rows.push(row.root);
   }
   for(const track of state.tracks.filter(t=>t.type==='text')){
@@ -296,28 +332,30 @@ export class TrackEditor {
    else row.body.append(iconButton('upload',`Import timed text into ${track.name}`,()=>{this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.textUpload.click();}));rows.push(row.root);
   }
   for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);row.body.append(iconButton('upload',`Add audio to ${track.name}`,()=>{this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();}));rows.push(row.root);}
-  this.rows.replaceChildren(...rows);
+  replaceChanged(this.rows,rows,row=>row.dataset.track);
  }
  row(track,deletable=true) {
   const root=el('div','h3ct-track-row'),head=el('div','h3ct-track-head'),body=el('div','h3ct-track-body');root.dataset.track=track.id;
   head.append(laneLabel(track));if(deletable){const remove=laneAction('trash',`Delete ${track.name}`,()=>this.removeLane(track.id));remove.classList.add('h3ct-lane-delete');remove.disabled=this.editor.readOnly.length>0;head.append(remove);}
   root.append(head,body);return {root,head,body};
  }
- clip(body,index,start,end,editable) {
-  const box=this.editor.state.boxes[index];if(!box)return;
-  const context=this.editor.host.context(),info=this.editor.describe(index,this.editor.connectedSets(),context);
+ clip(body,index,start,end,editable,ctx=null) {
+  const state=this.editor.state,box=state.boxes[index];if(!box)return;
+  const context=ctx?.context??this.editor.host.context();
+  const info=ctx?(ctx.described[index]??=this.editor.describe(index,ctx.connectedSets,context,ctx.renderIndex))
+   :this.editor.describe(index,this.editor.connectedSets(),context);
   const status=this.editor.statusOf(box),seamWarnings=(this.editor.stale?null:status?.seam_warnings)??[];
   const checkIssue=!this.editor.stale&&hasCheckIssue(status?.check);
-  const hasPrev=tracks.previousIndex(this.editor.state,index,false)!=null,cutMark=hasPrev&&!!box.cut;
+  const hasPrev=tracks.previousIndex(state,index,false,ctx?.trackIndex)!=null,cutMark=hasPrev&&!!box.cut;
   const hasWarning=info.warnings.length>0||seamWarnings.length>0||checkIssue;
   const visible=Math.max(1,end-start);
-  const renderedTotal=model.renderedFrames(this.editor.state,index);
+  const renderedTotal=model.renderedFrames(state,index);
   const isRendered=Boolean(this.editor.isClipRendered?.(index));
   const isTrimmedLeft=Number.isInteger(box.trim_in)&&box.trim_in>0;
   const isTrimmedRight=Number.isInteger(box.trim_out)&&box.trim_out<renderedTotal;
   const inSelection=Boolean(this.editor.selectedIds?.has(box.id));
   const item=el('div','h3ct-track-clip');item.tabIndex=0;item.setAttribute('role','button');item.setAttribute('aria-label',`Clip ${index+1}`);
-  item.dataset.boxId=box.id;item.dataset.rendered=isRendered?'1':'0';
+  item.dataset.boxId=box.id;item.dataset.rendered=isRendered?'1':'0';item.dataset.index=String(index);
   if(status)item.classList.add(status.status);
   item.classList.toggle('selected',index===this.editor.selected||inSelection);
   item.classList.toggle('multi-selected',(this.editor.selectedIds?.size??0)>1&&inSelection);
@@ -328,34 +366,35 @@ export class TrackEditor {
   item.classList.toggle('cut',cutMark);
   item.classList.toggle('new-scene',cutMark&&!!box.new_scene);
   item.style.left=`${100*start/this.span}%`;item.style.width=`${100*visible/this.span}%`;
-  item.title=[`Clip ${index+1}: ${model.lengthLabel(this.editor.state,index,context)}`,info.mode,
+  item.title=[`Clip ${index+1}: ${model.lengthLabel(state,index,context)}`,info.mode,
    status?.status==='outdated'?`Outdated take, still playing: ${status.reason??'the box changed since it was rendered'} Regenerate it to update it.`:status?.reason,
    box.prompt.trim().slice(0,160),...info.problems,...seamWarnings.map(w=>w.message),
    checkIssue?'Continuity check found issues (open Takes → Continuity check).':'',...info.warnings].filter(Boolean).join('\n');
-  const thumb=status?.thumb;if(thumb){const img=el('img');img.src=this.editor.host.viewUrl(thumb);img.alt='';img.draggable=false;item.append(img);}
+  const thumb=status?.thumb;if(thumb){const img=el('img');img.dataset.src=this.editor.host.viewUrl(thumb);img.alt='';img.draggable=false;item.append(img);}
   const mark={done:' ✓',next:' ●',outdated:' ⟳'}[status?.status]??'';
   const warn=!info.problems.length&&(seamWarnings.length>0||checkIssue)?' ⚠':'';
   const label=el('span','h3ct-boxlabel',`${cutMark?'✂ ':''}#${index+1} · ${model.seconds(visible)} s${mark}${warn}`);
   item.append(label);
   if(box.layers?.length||box.patches?.length)this.editor.drawStack?.(item,label,index);
-  item.addEventListener('click',event=>{event.stopPropagation();this.selectedTrack=box.track;this.editor.selectClip(index,event);});
-  item.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();event.stopPropagation();this.editor.selectClip(index,event);}});
+  item.addEventListener('click',event=>{event.stopPropagation();const idx=Number(item.dataset.index);this.selectedTrack=this.editor.state.boxes[idx]?.track??this.selectedTrack;this.editor.selectClip(idx,event);});
+  item.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();event.stopPropagation();this.editor.selectClip(Number(item.dataset.index),event);}});
   if(editable){
    item.addEventListener('pointerdown',event=>{
-    if(isRendered&&event.shiftKey&&(isTrimmedLeft||isTrimmedRight))return this.slipDrag(event,index,item,body);
-    return this.drag(event,index,item,body,false);
+    const idx=Number(item.dataset.index),parent=item.parentNode;
+    if(item.dataset.rendered==='1'&&event.shiftKey&&(item.classList.contains('trimmed-left')||item.classList.contains('trimmed-right')))return this.slipDrag(event,idx,item,parent);
+    return this.drag(event,idx,item,parent,false);
    });
    if(isRendered){
     const leftHandle=el('div','h3ct-handle left');leftHandle.dataset.trimEdge='left';
     leftHandle.title='Drag to trim In (non-destructive; Shift+Drag slides shared seam)';
-    leftHandle.addEventListener('pointerdown',event=>this.trimDrag(event,index,item,body,'left'));
+    leftHandle.addEventListener('pointerdown',event=>this.trimDrag(event,Number(item.dataset.index),item,item.parentNode,'left'));
     const rightHandle=el('div','h3ct-handle right');rightHandle.dataset.trimEdge='right';
     rightHandle.title='Drag to trim Out (non-destructive; Shift+Drag slides shared seam)';
-    rightHandle.addEventListener('pointerdown',event=>this.trimDrag(event,index,item,body,'right'));
+    rightHandle.addEventListener('pointerdown',event=>this.trimDrag(event,Number(item.dataset.index),item,item.parentNode,'right'));
     item.append(leftHandle,rightHandle);
    }else{
     const handle=el('div','h3ct-handle');handle.title='Drag to change the length';
-    handle.addEventListener('pointerdown',event=>this.drag(event,index,item,body,true));
+    handle.addEventListener('pointerdown',event=>this.drag(event,Number(item.dataset.index),item,item.parentNode,true));
     item.append(handle);
    }
   }

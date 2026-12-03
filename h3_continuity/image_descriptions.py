@@ -12,6 +12,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import threading
 from contextlib import asynccontextmanager
 
 import aiohttp
@@ -405,18 +406,65 @@ def has_vision_provider(workflow):
     return False
 
 
+_LOCAL_VL_CACHE_LOCK = threading.Lock()
+_LOCAL_VL_CACHE = (None, None)
+
+
+def _text_encoder_dir_stamps(folder_paths):
+    """Return a deterministic directory-mtime stamp tuple for `text_encoders`, or None if unavailable."""
+    get_paths = getattr(folder_paths, 'get_folder_paths', None)
+    if not callable(get_paths):
+        return None
+    try:
+        roots = get_paths('text_encoders') or ()
+    except Exception:
+        return None
+    stamps = []
+    for root in roots:
+        try:
+            st = os.stat(root)
+            stamps.append((root, st.st_mtime_ns))
+            with os.scandir(root) as entries:
+                subdirs = sorted(
+                    (entry.path, entry.stat(follow_symlinks=True).st_mtime_ns)
+                    for entry in entries
+                    if entry.is_dir(follow_symlinks=True)
+                )
+            stamps.extend(subdirs)
+        except OSError:
+            stamps.append((root, None))
+    return tuple(stamps)
+
+
 def local_vision_models():
     """Installed local ComfyUI text-encoder VL models usable with TextGenerateV2 (excludes encoder-only qwen3vl_32b*)."""
+    global _LOCAL_VL_CACHE
     try:
         import folder_paths
-        names = folder_paths.get_filename_list('text_encoders') or []
+        fn = folder_paths.get_filename_list
+    except Exception:
+        return []
+    cache_key = None
+    if getattr(fn, '__module__', '') == 'folder_paths':
+        stamps = _text_encoder_dir_stamps(folder_paths)
+        if stamps is not None:
+            cache_key = (id(fn), stamps)
+            with _LOCAL_VL_CACHE_LOCK:
+                if _LOCAL_VL_CACHE[0] == cache_key:
+                    return list(_LOCAL_VL_CACHE[1])
+    try:
+        names = fn('text_encoders') or []
     except Exception:
         return []
     found = [
         name for name in names
         if isinstance(name, str) and name.replace('\\', '/').rsplit('/', 1)[-1].lower().startswith(LOCAL_VL_PREFIX)
     ]
-    return sorted(found, key=lambda name: name.replace('\\', '/').rsplit('/', 1)[-1].lower() != OFFICIAL_LOCAL_VL)
+    result = sorted(found, key=lambda name: name.replace('\\', '/').rsplit('/', 1)[-1].lower() != OFFICIAL_LOCAL_VL)
+    if cache_key is not None:
+        with _LOCAL_VL_CACHE_LOCK:
+            _LOCAL_VL_CACHE = (cache_key, tuple(result))
+    return result
 
 
 def has_local_vision_provider():

@@ -1,9 +1,9 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=d44d4a8ad27e';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=066dfc905d7b';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=4adb5e6443dd';
+import * as model from './h3c_timeline_model.mjs?v=7dc70329d95a';
 import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=bc38cf74e7da';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=a62503b213a5';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
@@ -311,36 +311,71 @@ export class CastPage {
 
   destroy() {
     this.preparation?.destroy();
+    this.refreshAbort?.abort();
+    this.refreshAbort = null;
+    this.inFlight = null;
     clearTimeout(this.timer);
     this.timer = null;
     this.stopPlaying();
   }
 
+  bibleSignature(state = this.editor.state) {
+    return JSON.stringify([
+      state.bible ?? null,
+      state.prompt ?? '',
+      (state.boxes ?? []).map((box) => [box.id, box.prompt ?? '', box.cast ?? null, box.schedule ?? null,
+        box.source ?? null, !!box.cut, !!box.new_scene, box.join ?? null]),
+    ], (_k, v) => (typeof v === 'bigint' ? `${v}n` : v));
+  }
+
   // The Cast registry status of the current Timeline, unless it changes before the answer comes.
-  async refresh() {
+  async refresh({force = false} = {}) {
     clearTimeout(this.timer);
     this.timer = null;
     if (!this.editor.state.bible) {
+      this.refreshAbort?.abort();
+      this.refreshAbort = null;
+      this.inFlight = null;
       this.view = null;
+      this.viewSignature = null;
       this.render();
       return;
     }
-    const text = model.serialize(this.editor.state);
+    const sig = this.bibleSignature(this.editor.state);
+    if (!force && this.view && this.viewSignature === sig) {
+      return;
+    }
+    if (!force && this.inFlight && this.inFlight.sig === sig) {
+      return this.inFlight.promise;
+    }
+    this.refreshAbort?.abort();
+    const controller = this.refreshAbort = new AbortController();
     const asked = ++this.asked;
     this.refreshing = true;
-    let answer;
-    try {
-      answer = await this.editor.host.bible({action: 'status', timeline: JSON.parse(text)});
-    } catch (error) {
-      answer = {ok: false, error: error.message};
+    const run = (async () => {
+      let answer;
+      try {
+        answer = await this.editor.host.bible({action: 'status', timeline: this.editor.state}, {signal: controller.signal});
+      } catch (error) {
+        if (controller.signal.aborted || error?.name === 'AbortError') return;
+        answer = {ok: false, error: error.message};
+      }
+      if (asked !== this.asked || controller.signal.aborted) return;
+      this.refreshing = false;
+      if (!answer?.ok) this.note = answer?.error ?? 'Cast status could not be read.';
+      else if (this.bibleSignature(this.editor.state) === sig) {
+        this.view = answer;
+        this.viewSignature = sig;
+      }
+      this.render();
+    })();
+    const entry = {sig, promise: run};
+    this.inFlight = entry;
+    try { await run; } finally {
+      if (this.inFlight === entry) this.inFlight = null;
+      if (this.refreshAbort === controller) this.refreshAbort = null;
+      if (asked === this.asked) this.refreshing = false;
     }
-    if (asked !== this.asked) return;
-    this.refreshing = false;
-    if (!answer?.ok) this.note = answer?.error ?? 'Cast status could not be read.';
-    else if (model.serialize(this.editor.state) === text) {
-      this.view = answer;
-    }
-    this.render();
   }
 
   changed() {
@@ -349,9 +384,14 @@ export class CastPage {
     clearTimeout(this.timer);
     this.timer = null;
     if (!this.editor.state.bible) {
+      this.refreshAbort?.abort();
+      this.refreshAbort = null;
+      this.inFlight = null;
       this.view = null;
+      this.viewSignature = null;
       return;
     }
+    if (this.view && this.viewSignature === this.bibleSignature(this.editor.state)) return;
     this.timer = setTimeout(() => this.refresh(), 300);
   }
 
@@ -367,6 +407,9 @@ export class CastPage {
   // changed while it was computed. Returns whether it landed.
   async change(body, {clear = [], without = null, note = null} = {}) {
     if (this.busy || this.editor.readOnly?.length) return false;
+    this.refreshAbort?.abort();
+    this.refreshAbort = null;
+    this.inFlight = null;
     const state = this.editor.state;
     const sentPrompts = new Map(state.boxes.map((box) => [box.id, box.prompt]));
     const sentBible = JSON.stringify(state.bible ?? null);
@@ -416,6 +459,7 @@ export class CastPage {
       if (without) {
         for (const box of now.boxes) if (box.schedule) box.schedule = scheduleWithout(box.schedule, ...without);
       }
+      this.viewSignature = null;
       this.editor.commit();
       // A voice clip's card follows its character; the editor's commit() leaves the reference cards as they were.
       this.editor.renderRefmods();

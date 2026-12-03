@@ -2,7 +2,7 @@
 // on borrows that clip's picture, camera look, markers and end positions as its opening, and keeps a copy (markers
 // flagged `borrowed`) for when the link breaks. Mirrors h3_continuity/scene_maps.py; every edit here mutates the state
 // and the caller commits it for undo.
-import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
+import * as tracks from './h3c_tracks.mjs?v=441c8529fbfe';
 
 export const FEATURE = 'scene-map-1';
 const LEGEND_POSITIONS = ['bottom-left', 'bottom-right', 'top-left', 'top-right'];

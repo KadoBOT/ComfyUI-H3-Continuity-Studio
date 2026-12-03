@@ -1,7 +1,12 @@
 """HTTP routes: H3 Timeline status/takes/stills, H3 Story Writer jobs & AI settings, and unified project store."""
 
 import asyncio
+import functools
+import hashlib
 import json
+import threading
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 
 import av
 from aiohttp import web
@@ -24,6 +29,96 @@ from . import (
     takes,
     timeline_prepare as preparation,
 )
+
+# Dedicated bounded executors isolate heavy sequence operations from fast routes and ComfyUI's default pool.
+_SEQUENCE_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="h3c-seq")
+_FAST_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="h3c-fast")
+_INFLIGHT_BY_LOOP = weakref.WeakKeyDictionary()
+
+
+def _run(executor, fn, *args, **kwargs):
+    loop = asyncio.get_running_loop()
+    call = functools.partial(fn, *args, **kwargs) if (args or kwargs) else fn
+    return loop.run_in_executor(executor, call)
+
+
+async def _run_cancellable(executor, fn, *args, **kwargs):
+    loop = asyncio.get_running_loop()
+    cancelled = threading.Event()
+    call = functools.partial(fn, *args, cancelled=cancelled, **kwargs)
+    fut = loop.run_in_executor(executor, call)
+    try:
+        return await fut
+    except asyncio.CancelledError:
+        cancelled.set()
+        fut.cancel()
+        raise
+
+
+class _InFlight:
+    __slots__ = ("task", "cancelled", "waiters")
+
+    def __init__(self, task, cancelled):
+        self.task = task
+        self.cancelled = cancelled
+        self.waiters = 0
+
+
+def _body_key(kind, body):
+    try:
+        raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError):
+        return None
+    return (kind, hashlib.sha256(raw).hexdigest())
+
+
+async def _single_flight(kind, body, executor, fn):
+    """Coalesce concurrent identical in-flight requests on the same event loop without caching completed results."""
+    key = _body_key(kind, body) if isinstance(body, dict) else None
+    if key is None:
+        return await _run_cancellable(executor, fn, body)
+    loop = asyncio.get_running_loop()
+    table = _INFLIGHT_BY_LOOP.get(loop)
+    if table is None:
+        table = {}
+        _INFLIGHT_BY_LOOP[loop] = table
+    entry = table.get(key)
+    if entry is None or entry.task.done():
+        cancelled = threading.Event()
+        call = functools.partial(fn, body, cancelled=cancelled)
+
+        async def _execute():
+            fut = loop.run_in_executor(executor, call)
+            try:
+                return await fut
+            except (asyncio.CancelledError, takes.RequestCancelled):
+                cancelled.set()
+                fut.cancel()
+                raise asyncio.CancelledError()
+            finally:
+                if table.get(key) is entry:
+                    table.pop(key, None)
+
+        task = loop.create_task(_execute())
+        task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+        entry = _InFlight(task, cancelled)
+        table[key] = entry
+    entry.waiters += 1
+    try:
+        return await asyncio.shield(entry.task)
+    except asyncio.CancelledError:
+        entry.waiters -= 1
+        if entry.waiters <= 0:
+            entry.cancelled.set()
+            entry.task.cancel()
+            if table.get(key) is entry:
+                table.pop(key, None)
+        raise
+    except BaseException:
+        entry.waiters -= 1
+        raise
+    else:
+        entry.waiters -= 1
 
 STATUS_ROUTE = "/h3c/timeline/status"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
@@ -51,7 +146,7 @@ TEMPLATES_ROUTE = "/h3c/story/templates"
 
 async def prompt_field_view(request):
     try:
-        return web.json_response(prompt_fields.request(await _object(request) or {}))
+        return web.json_response(await _run(_FAST_EXECUTOR, prompt_fields.request, await _object(request) or {}))
     except (ValueError, TypeError) as error:
         return web.json_response({'error': str(error)}, status=400)
 
@@ -61,7 +156,7 @@ async def timeline_status(request):
         body = await request.json()
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the status request is not JSON"})
-    return web.json_response(await asyncio.to_thread(takes.status, body))
+    return web.json_response(await _single_flight("status", body, _SEQUENCE_EXECUTOR, takes.status))
 
 
 async def timeline_regeneration(request):
@@ -69,7 +164,7 @@ async def timeline_regeneration(request):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": "H3 Timeline: regeneration requires a JSON object"}, status=400)
-    return web.json_response(await asyncio.to_thread(regeneration.request, body))
+    return web.json_response(await _run_cancellable(_SEQUENCE_EXECUTOR, regeneration.request, body))
 
 
 async def timeline_flatten(request):
@@ -77,18 +172,21 @@ async def timeline_flatten(request):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": "H3 Timeline: flatten requires a JSON object"}, status=400)
-    return web.json_response(await asyncio.to_thread(flatten.request, body))
+    return web.json_response(await _run(_SEQUENCE_EXECUTOR, flatten.request, body))
 
 
 async def _takes_request(request, action):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": takes.REQUEST})
-    return web.json_response(await asyncio.to_thread(action, body))
+    return web.json_response(await _run(_SEQUENCE_EXECUTOR, action, body))
 
 
 async def timeline_takes(request):
-    return await _takes_request(request, takes.listing)
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": takes.REQUEST})
+    return web.json_response(await _single_flight("takes", body, _SEQUENCE_EXECUTOR, takes.listing))
 
 
 async def timeline_use_take(request):
@@ -106,7 +204,7 @@ async def timeline_rate_take(request):
 async def audio_info(request):
     try:
         body = await _object(request) or {}
-        info = await asyncio.to_thread(audio_tracks.metadata, body.get("file"))
+        info = await _run(_FAST_EXECUTOR, audio_tracks.metadata, body.get("file"))
         return web.json_response(info)
     except (ValueError, OSError) as error:
         return web.json_response({"error": str(error)}, status=400)
@@ -116,7 +214,7 @@ async def patch_extract_frame(request):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": "H3 Timeline: frame extraction requires a JSON object"}, status=400)
-    result = await asyncio.to_thread(stills.extract_clip_frame, body)
+    result = await _run(_SEQUENCE_EXECUTOR, stills.extract_clip_frame, body)
     return web.json_response(result, status=200 if result["ok"] else 400)
 
 
@@ -129,7 +227,7 @@ async def still_import(request):
         if field is None or field.name != "image":
             raise ValueError("H3 Timeline: the import needs an image field")
         data = bytes(await field.read())
-        file = await asyncio.to_thread(stills.import_image, data)
+        file = await _run(_SEQUENCE_EXECUTOR, stills.import_image, data)
         return web.json_response({"ok": True, "file": file})
     except (ValueError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
@@ -138,18 +236,18 @@ async def still_import(request):
 async def still_pin(request):
     try:
         body = await _object(request) or {}
-        return web.json_response({'ok': True, **stills.pin_image(body['file'])})
+        return web.json_response({'ok': True, **(await _run(_FAST_EXECUTOR, stills.pin_image, body['file']))})
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({'ok': False, 'error': str(error)})
 
 
 async def still_sources(request):
-    result = await asyncio.to_thread(stills.sources, await _object(request))
+    result = await _run(_FAST_EXECUTOR, stills.sources, await _object(request))
     return web.json_response(result, status=200 if result['ok'] else 400)
 
 
 async def still_result(request):
-    result = await asyncio.to_thread(stills.result, await _object(request))
+    result = await _run(_SEQUENCE_EXECUTOR, stills.result, await _object(request))
     return web.json_response(result, status=200 if result['ok'] else 400)
 
 
@@ -158,10 +256,10 @@ async def still_prepare(request):
     if isinstance(body, dict) and body.get('continuity') != 'off' and not body.get('vl_summary'):
         workflow = body.get('workflow') or body.get('prompt')
         from . import image_descriptions
-        if image_descriptions.has_continuity_vision(workflow):
+        if await _run(_FAST_EXECUTOR, image_descriptions.has_continuity_vision, workflow):
             try:
-                plan, folder, prev_prompt, target_prompt = await asyncio.to_thread(
-                    stills.resolve_continuity_context, body
+                plan, folder, prev_prompt, target_prompt = await _run(
+                    _SEQUENCE_EXECUTOR, stills.resolve_continuity_context, body
                 )
                 if plan and plan.get('active') and plan.get('sources'):
                     vl_result = await image_descriptions.describe_continuity(
@@ -181,7 +279,7 @@ async def still_prepare(request):
                         body = dict(body, vl_summary=facts, vl_conflicting_phrases=conflicts)
             except (ValueError, OSError, TypeError, KeyError, RuntimeError):
                 pass
-    result = await asyncio.to_thread(stills.prepare, body)
+    result = await _run(_SEQUENCE_EXECUTOR, stills.prepare, body)
     return web.json_response(result, status=200 if result['ok'] else 400)
 
 
@@ -189,7 +287,7 @@ async def reference_catalog(request):
     try:
         body = await _object(request)
         document = json.loads(body['timeline'])
-        assets = await asyncio.to_thread(reference_assets.catalog, document, body)
+        assets = await _run(_SEQUENCE_EXECUTOR, reference_assets.catalog, document, body)
         return web.json_response({'ok': True, 'assets': assets})
     except (ValueError, KeyError, TypeError) as error:
         return web.json_response({'ok': False, 'error': str(error)}, status=400)
@@ -199,7 +297,7 @@ async def scene_map_preview(request):
     try:
         body = await _object(request)
         from . import scene_maps
-        result = await asyncio.to_thread(scene_maps.preview, body['timeline'], body['box'])
+        result = await _run(_SEQUENCE_EXECUTOR, scene_maps.preview, body['timeline'], body['box'])
         return web.json_response({'ok': True, **result})
     except (ValueError, KeyError, TypeError) as error:
         return web.json_response({'ok': False, 'error': str(error)}, status=400)
@@ -208,20 +306,20 @@ async def scene_map_preview(request):
 async def reference_approve(request):
     try:
         body = await _object(request)
-        timeline = await asyncio.to_thread(reference_assets.approve, json.loads(body['timeline']),
-                                           body['asset_key'], body['candidate_id'], body['expected_revision'], body)
+        timeline = await _run(_SEQUENCE_EXECUTOR, reference_assets.approve, json.loads(body['timeline']),
+                              body['asset_key'], body['candidate_id'], body['expected_revision'], body)
         return web.json_response({'ok': True, 'timeline': timeline})
     except (ValueError, KeyError, TypeError, OSError) as error:
         return web.json_response({'ok': False, 'error': str(error)}, status=400)
 
 
 async def reference_prepare(request):
-    result = await asyncio.to_thread(reference_assets.prepare, await _object(request))
+    result = await _run(_SEQUENCE_EXECUTOR, reference_assets.prepare, await _object(request))
     return web.json_response(result, status=200 if result['ok'] else 400)
 
 
 async def reference_result(request):
-    result = await asyncio.to_thread(reference_assets.result, await _object(request))
+    result = await _run(_SEQUENCE_EXECUTOR, reference_assets.result, await _object(request))
     return web.json_response(result, status=200 if result['ok'] else 400)
 
 
@@ -238,31 +336,34 @@ async def image_description(request):
 
 async def timeline_prepare(request):
     body = await _object(request)
-    result = await asyncio.to_thread(preparation.prepare, body)
+    result = await _run(_SEQUENCE_EXECUTOR, preparation.prepare, body)
     return web.json_response(result, status=200 if result["ok"] else 400)
 
 
 async def timeline_bible(request):
     body = await _object(request)
-    result = await asyncio.to_thread(story_bible.handle, body)
+    result = await _run(_FAST_EXECUTOR, story_bible.handle, body)
     return web.json_response(result, status=200 if result["ok"] else 400)
 
 
 async def timeline_instructions(request):
-    return web.json_response(await asyncio.to_thread(preparation.instructions))
+    return web.json_response(await _run(_FAST_EXECUTOR, preparation.instructions))
 
 
 async def refmod_library(request):
     try:
-        return web.json_response({"entries": refmods.library()})
+        return web.json_response({"entries": await _run(_FAST_EXECUTOR, refmods.library)})
     except (ValueError, OSError) as error:
         return web.json_response({"entries": [], "error": str(error)}, status=400)
 
 
 async def refmod_thumbnail(request):
-    try:
+    def _find(name):
         pack, _ = refmods.backend()
-        path = refmods.thumbnail(pack._find_mod_path(request.query.get("name", "")))
+        return refmods.thumbnail(pack._find_mod_path(name))
+
+    try:
+        path = await _run(_FAST_EXECUTOR, _find, request.query.get("name", ""))
         if path:
             return web.FileResponse(path)
     except (ValueError, OSError):
@@ -315,8 +416,8 @@ async def story_chunk_edit(request):
         return web.json_response({"ok": False, "error": "The chunk edit request is not a JSON object."}, status=400)
     try:
         _validate_optional_sequence(body)
-        tl, sequence = await asyncio.to_thread(story_writer._resolve_timeline_from_body, body)
-        snapshot = await asyncio.to_thread(story_writer._resolve_snapshot_from_body, body)
+        tl, sequence = await _run(_FAST_EXECUTOR, story_writer._resolve_timeline_from_body, body)
+        snapshot = await _run(_FAST_EXECUTOR, story_writer._resolve_snapshot_from_body, body)
         raw_ctx = body.get("context_frames")
         if raw_ctx is None:
             context_frames = 39
@@ -362,8 +463,8 @@ async def story_bridge_draft(request):
         return web.json_response({"ok": False, "error": "The bridge draft request is not a JSON object."}, status=400)
     try:
         _validate_optional_sequence(body)
-        tl, sequence = await asyncio.to_thread(story_writer._resolve_timeline_from_body, body)
-        snapshot = await asyncio.to_thread(story_writer._resolve_snapshot_from_body, body)
+        tl, sequence = await _run(_FAST_EXECUTOR, story_writer._resolve_timeline_from_body, body)
+        snapshot = await _run(_FAST_EXECUTOR, story_writer._resolve_snapshot_from_body, body)
         raw_frames = body.get("bridge_frames")
         if raw_frames is None:
             bridge_frames = None
@@ -436,14 +537,14 @@ async def story_key(request):
     if body is None:
         return web.json_response({"ok": False, "error": "The key request is not a JSON object."})
     try:
-        hosts = story_keys.save(str(body.get("base_url") or ""), str(body.get("key") or ""))
+        hosts = await _run(_FAST_EXECUTOR, story_keys.save, str(body.get("base_url") or ""), str(body.get("key") or ""))
     except ValueError as error:
         return web.json_response({"ok": False, "error": str(error)})
     return web.json_response({"ok": True, "hosts": hosts})
 
 
 async def story_hosts(request):
-    return web.json_response({"ok": True, "hosts": story_keys.hosts()})
+    return web.json_response({"ok": True, "hosts": await _run(_FAST_EXECUTOR, story_keys.hosts)})
 
 
 _STORY_SETTINGS_KEYS = ("base_url", "model", "pictures", "thinking", "preferred_backend", "chunk_media_mode")
@@ -482,15 +583,16 @@ def _story_settings_payload(settings, snapshot=None, timeline_id=None):
 
 async def story_settings_view(request):
     try:
-        settings = await asyncio.to_thread(story_backend.load_ai_settings)
+        settings = await _run(_FAST_EXECUTOR, story_backend.load_ai_settings)
         snapshot = None
         project_id = request.query.get("project_id")
         if project_id:
-            snap_record = await asyncio.to_thread(project_store.load_workflow_snapshot, project_id)
+            snap_record = await _run(_FAST_EXECUTOR, project_store.load_workflow_snapshot, project_id)
             if isinstance(snap_record, dict) and isinstance(snap_record.get("workflow_api"), dict):
                 snapshot = snap_record["workflow_api"]
         timeline_id = request.query.get("timeline_id")
-        return web.json_response(_story_settings_payload(settings, snapshot=snapshot, timeline_id=timeline_id))
+        payload = await _run(_FAST_EXECUTOR, _story_settings_payload, settings, snapshot=snapshot, timeline_id=timeline_id)
+        return web.json_response(payload)
     except (ValueError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -508,31 +610,32 @@ async def story_settings_save(request):
         else:
             updates = {key: body[key] for key in _STORY_SETTINGS_KEYS if key in body}
         if updates:
-            settings = await asyncio.to_thread(story_backend.save_ai_settings, updates)
+            settings = await _run(_FAST_EXECUTOR, story_backend.save_ai_settings, updates)
         else:
-            settings = await asyncio.to_thread(story_backend.load_ai_settings)
+            settings = await _run(_FAST_EXECUTOR, story_backend.load_ai_settings)
         snapshot = body.get("snapshot") if isinstance(body.get("snapshot"), dict) else body.get("prompt")
         if not isinstance(snapshot, dict):
             snapshot = None
         if snapshot is None:
             project_id = body.get("project_id") or request.query.get("project_id")
             if project_id:
-                snap_record = await asyncio.to_thread(project_store.load_workflow_snapshot, project_id)
+                snap_record = await _run(_FAST_EXECUTOR, project_store.load_workflow_snapshot, project_id)
                 if isinstance(snap_record, dict) and isinstance(snap_record.get("workflow_api"), dict):
                     snapshot = snap_record["workflow_api"]
         timeline_id = body.get("timeline_id") or request.query.get("timeline_id")
-        return web.json_response(_story_settings_payload(settings, snapshot=snapshot, timeline_id=timeline_id))
+        payload = await _run(_FAST_EXECUTOR, _story_settings_payload, settings, snapshot=snapshot, timeline_id=timeline_id)
+        return web.json_response(payload)
     except (ValueError, OSError, TypeError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
 async def story_templates_view(request):
-    return web.json_response(await asyncio.to_thread(story_templates.listing))
+    return web.json_response(await _run(_FAST_EXECUTOR, story_templates.listing))
 
 
 async def projects_list(request):
     try:
-        return web.json_response({"projects": await asyncio.to_thread(project_store.list_projects)})
+        return web.json_response({"projects": await _run(_FAST_EXECUTOR, project_store.list_projects)})
     except (ValueError, OSError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -542,15 +645,15 @@ async def project_load(request):
         pid = request.match_info["id"]
         query = getattr(request, "query", None) or {}
         if str(query.get("meta", "")).lower() in ("1", "true", "yes"):
-            meta = await asyncio.to_thread(project_store.load_current_meta, pid)
+            meta = await _run(_FAST_EXECUTOR, project_store.load_current_meta, pid)
             if meta is None:
                 return web.json_response({"error": f"Project {pid!r} not found."}, status=404)
             return web.json_response(meta)
-        project = await asyncio.to_thread(project_store.load_current, pid)
+        project = await _run(_FAST_EXECUTOR, project_store.load_current, pid)
         if project is None:
             return web.json_response({"error": f"Project {pid!r} not found."}, status=404)
-        checkpoints = await asyncio.to_thread(project_store.list_checkpoints, pid)
-        snapshot = await asyncio.to_thread(project_store.load_workflow_snapshot, pid)
+        checkpoints = await _run(_FAST_EXECUTOR, project_store.list_checkpoints, pid)
+        snapshot = await _run(_FAST_EXECUTOR, project_store.load_workflow_snapshot, pid)
         payload = {"project": project, "checkpoints": checkpoints}
         if snapshot is not None:
             payload["workflow_snapshot"] = snapshot
@@ -567,9 +670,10 @@ async def project_save(request):
             raise ValueError("Project save request must be a JSON object.")
         sequence = body.get("sequence")
         if sequence is None:
-            existing = await asyncio.to_thread(project_store.load_current, pid)
+            existing = await _run(_FAST_EXECUTOR, project_store.load_current, pid)
             sequence = (existing.get("sequence") if existing else None) or "timeline"
-        result = await asyncio.to_thread(
+        result = await _run(
+            _FAST_EXECUTOR,
             project_store.save_current,
             pid,
             title=body.get("title"),
@@ -590,7 +694,8 @@ async def project_snapshot(request):
         body = await _object(request)
         if body is None:
             raise ValueError("Workflow snapshot request must be a JSON object.")
-        result = await asyncio.to_thread(
+        result = await _run(
+            _FAST_EXECUTOR,
             project_store.save_workflow_snapshot,
             pid,
             body.get("workflow_ui"),
@@ -610,13 +715,14 @@ async def project_checkpoint_save(request):
         timeline = body.get("timeline")
         sequence = body.get("sequence")
         if timeline is None or sequence is None:
-            current = await asyncio.to_thread(project_store.load_current, pid)
+            current = await _run(_FAST_EXECUTOR, project_store.load_current, pid)
             if current is not None:
                 if timeline is None:
                     timeline = current.get("timeline")
                 if sequence is None:
                     sequence = current.get("sequence")
-        checkpoint = await asyncio.to_thread(
+        checkpoint = await _run(
+            _FAST_EXECUTOR,
             project_store.save_checkpoint,
             pid,
             body.get("name"),
@@ -633,7 +739,8 @@ async def project_checkpoint_restore(request):
         pid = request.match_info["id"]
         cid = request.match_info["cid"]
         body = await _object(request) or {}
-        result = await asyncio.to_thread(
+        result = await _run(
+            _FAST_EXECUTOR,
             project_store.restore_checkpoint,
             pid,
             cid,
@@ -648,7 +755,7 @@ async def project_checkpoint_delete(request):
     try:
         pid = request.match_info["id"]
         cid = request.match_info["cid"]
-        result = await asyncio.to_thread(project_store.delete_checkpoint, pid, cid)
+        result = await _run(_FAST_EXECUTOR, project_store.delete_checkpoint, pid, cid)
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
@@ -658,7 +765,7 @@ async def project_duplicate(request):
     try:
         pid = request.match_info["id"]
         body = await _object(request) or {}
-        project = await asyncio.to_thread(project_store.duplicate_project, pid, body.get("title"))
+        project = await _run(_FAST_EXECUTOR, project_store.duplicate_project, pid, body.get("title"))
         return web.json_response({"project": project})
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
@@ -667,7 +774,7 @@ async def project_duplicate(request):
 async def project_delete(request):
     try:
         pid = request.match_info["id"]
-        result = await asyncio.to_thread(project_store.delete_project, pid)
+        result = await _run(_FAST_EXECUTOR, project_store.delete_project, pid)
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
@@ -676,7 +783,7 @@ async def project_delete(request):
 async def project_export(request):
     try:
         pid = request.match_info["id"]
-        archive = await asyncio.to_thread(project_store.export_json, pid)
+        archive = await _run(_FAST_EXECUTOR, project_store.export_json, pid)
         return web.json_response(archive)
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
@@ -687,7 +794,7 @@ async def project_import(request):
         body = await _object(request)
         if body is None:
             raise ValueError("Project import request must be a JSON object.")
-        project = await asyncio.to_thread(project_store.import_json, body)
+        project = await _run(_FAST_EXECUTOR, project_store.import_json, body)
         return web.json_response({"project": project})
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
@@ -695,7 +802,7 @@ async def project_import(request):
 
 async def projects_migrate_legacy(request):
     try:
-        imported = await asyncio.to_thread(project_store.import_legacy_h3c_state)
+        imported = await _run(_FAST_EXECUTOR, project_store.import_legacy_h3c_state)
         return web.json_response({"imported": imported})
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)

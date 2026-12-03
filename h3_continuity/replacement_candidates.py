@@ -71,11 +71,11 @@ def candidate_state(folder, entry, region, known):
     return "current" if current else "stale"
 
 
-def states(folder, timeline, manifest, done, known, context):
+def states(folder, timeline, manifest, done, known, context, *, current_takes=None):
     """Each replacement's State in Timeline order; `done` holds the indices of the boxes that are done. The first
     pending replacement is next once every box is done."""
     segments = {entry["index"]: entry for entry in manifest["segments"]}
-    current_takes = takes(folder, timeline, manifest)
+    current_takes = takes(folder, timeline, manifest) if current_takes is None else current_takes
     found = []
     for bridge in timeline.replacements:
         index = replacement.position(timeline, bridge)
@@ -148,14 +148,14 @@ def _listed(entry, state, recipe, view):
                 "frames": preview["frames"], "region": preview["region"], "fps": preview["fps"]}}
 
 
-def item(state, timeline, context, view, takes=None):
+def item(state, timeline, context, view, takes=None, *, projected=None):
     """What the Studio shows for replacement `state`: its exact region, what protects footage near it, the coverage
     the region may take instead, its candidates, and the take each endpoint box is on, which an observed protection
     names. `view(filename, version)` gives a candidate file's /view dict; `takes` maps box ids to their take identity,
     as in `replacement.check`."""
     bridge = state.bridge
     ends = (timeline.boxes[rules.previous_index(timeline,state.index)].id, bridge["before"])
-    projected = dialogue.projected(timeline)
+    projected = dialogue.projected(timeline) if projected is None else projected
     choices = replacement.options(timeline, state.index, context, takes, projected)
     proposal = replacement.proposal(timeline, state.index, context, takes, choices)
     found = {"box": bridge["before"], "mode": "replace", "status": state.status,
