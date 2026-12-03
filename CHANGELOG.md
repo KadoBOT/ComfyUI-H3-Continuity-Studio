@@ -2,6 +2,15 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.0-rc.2] - 2026-12-03
+
+> Pre-release candidate built from `feat/timeline-video-editing` (synced with `main` / `v1.7.0`; stacked on #112 / #113, not yet merged to `main`).
+
+### Added
+
+- **Synced `v1.7.0` video-to-still continuity inheritance and VL grounding (#115).** Brings full `v1.7.0` frame-still continuity inheritance (`continue`, `scene`, `scene_tail`, `selected`, `cast`), VL continuity notes with prompt conflict scrubbing (adapted to the unified `project_store` / `story_writer` backend), and the per-target **Video continuity** switch (`still_continuity: "off"`) into the `2.0.0` release candidate while preserving `patch_frame` (`Fix Still Frame`) `<Picture 1>` anchoring.
+- **Editing skill and documentation updates.** Adds the `h3-continuity-editing` agent skill (8 skills total) and updates the README and user guide for non-destructive video editing, range patches, and standalone `Generate Text` workflows.
+
 ## [2.0.0-rc.1] - 2026-11-30
 
 > Pre-release candidate built from `feat/timeline-video-editing` (stacked on #112 / #113; not yet merged to `main`).
