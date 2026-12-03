@@ -1945,9 +1945,6 @@ class H3C_Timeline(io.ComfyNode):
                     or (record.get("mode") != "ref2va" and box.slots.mode != "ref2va"))
 
         # Render renders the boxes without a saved take; an outdated box is rendered again only when selected.
-        next_index = (parsed.render_box - 1 if parsed.render_box is not None
-                      else rules.next_box(len(parsed.boxes), by_index,
-                                          lambda index, entry: store.has_segment_latents(folder, entry), order=rules.render_order(parsed)))
         known = bridges.settings(width, height, context, carry_audio, audio_context_frames=audio_context_frames)
         taken = {i for i in range(len(parsed.boxes)) if i + 1 in by_index and store.has_segment_latents(folder, by_index[i + 1])}
         for i in range(len(parsed.boxes)):
@@ -1956,6 +1953,8 @@ class H3C_Timeline(io.ComfyNode):
                 res = stacks._resolve_base_entry(folder, parsed, manifest, i)
                 if res is not None and res[1].get("video") and os.path.isfile(os.path.join(res[0], res[1]["video"]["file"])):
                     taken.add(i)
+        next_index = (parsed.render_box - 1 if parsed.render_box is not None
+                      else next((i for i in rules.render_order(parsed) if i not in taken), None))
         if render_patch is not None:
             if not isinstance(render_patch, str) or not render_patch.strip():
                 raise ValueError("H3 Timeline: render_patch must be a nonempty patch id")

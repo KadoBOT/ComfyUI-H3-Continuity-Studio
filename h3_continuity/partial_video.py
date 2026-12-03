@@ -293,7 +293,7 @@ def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_
                     discard = False
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
-                        check_manifest = restack(folder, latest) if callable(restack) else latest
+                        check_manifest = restack(folder, latest, crf, make=False) if callable(restack) else latest
                         _, _, _, current_fp, _ = _prepare(folder, parsed, check_manifest, snap_done, snap_soundtrack,
                                                           blend_seams=blend_seams)
                         if current_fp == fingerprint:

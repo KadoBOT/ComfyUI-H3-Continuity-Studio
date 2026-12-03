@@ -578,10 +578,8 @@ class H3C_SaveSegment(io.ComfyNode):
             return cls.save_flatten(segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate,
                                     description, notes, color_space, codec)
         if "patch" in (segment.timeline or {}):
-            with sequence_lock(sequence.folder):
-                manifest = store.load_manifest(sequence.folder)
-                return cls.save_patch(sequence.folder, manifest, segment, latent, images, audio, fps, crf=crf,
-                                      description=description, color_space=color_space, codec=codec, notes=notes)
+            return cls.save_patch(sequence.folder, None, segment, latent, images, audio, fps, crf=crf,
+                                  description=description, color_space=color_space, codec=codec, notes=notes)
         if "bridge" in (segment.timeline or {}):
             return cls.save_bridge(segment, video, audio_latent, frames, fps, crf, images, waveform, sample_rate,
                                    description, notes, color_space, codec)
@@ -827,7 +825,8 @@ class H3C_SaveSegment(io.ComfyNode):
                     earlier,
                 )
             else:
-                manifest.pop("full_video", None)
+                for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                    manifest.pop(key, None)
                 if segment.box_order is not None:
                     store.align(manifest, segment.box_order)
                 if earlier is not None:
@@ -1144,7 +1143,8 @@ class H3C_SaveSegment(io.ComfyNode):
 
         # All validation, decoding, splicing, and stream-copy muxing succeeded; now archive prior take and persist.
         try:
-            manifest.pop("full_video", None)
+            for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                manifest.pop(key, None)
             if segment.box_order is not None:
                 store.align(manifest, segment.box_order)
             if earlier is not None:
@@ -1204,7 +1204,8 @@ class H3C_SaveSegment(io.ComfyNode):
             os.makedirs(folder, exist_ok=True)
             manifest = store.load_manifest(folder)
             now, created = unique_created(folder, manifest)
-            manifest.pop("full_video", None)
+            for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                manifest.pop(key, None)
             if segment.box_order is not None:
                 store.align(manifest, segment.box_order)
 

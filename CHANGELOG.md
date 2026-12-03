@@ -2,6 +2,29 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] - 2026-12-03
+
+> Major release bringing non-destructive video editing, unified SQLite Studio persistence & Story authoring, Prompt Field AI Assist, and full parity with `v1.7.0`–`v1.9.0`.
+
+### Added
+
+- **Non-destructive video editing, range patches, and NLE timeline controls (#113).** Mark any `[In, Out]` span on a rendered clip for Arm A visual chunk regeneration, instant CPU `Mute`/`Duck` or Arm D AI audio regeneration, and keyframe-first `Fix Still Frame` (`keyframe_chunk`), alongside non-destructive trim/slip/slide, razor split (`S`), Branch-from-Frame, Freeze Frame, ruler markers (`M`), multi-take batching (`1..6` seeds), DAW-style take comping, two-tier Instant CPU vs GPU Flatten, unblocked Insertion Bridges with **AI Draft Bridge**, and a persistent Stage transport bar (`<Space>`, `J`/`K`/`L`, `I`/`O`, `←`/`→`).
+- **Prompt Field AI Assist (Generate, Enhance & Refine, #122).** Per-field wand/sparkles buttons across all 44 eligible fields in the Clip Prompt Form **Sections** tab (`POST /h3c/prompt/field-assist`), backed by wired ComfyUI `Generate Text` or OpenAI-compatible HTTP endpoints, with inline steering, **Refine**, **Try again**, atomic `Ctrl+Z` undo, and full clip/shot/Cast context.
+- **Standalone native ComfyUI `Generate Text` multimodal routing & unified Studio Story (#112, #113).** Wire ComfyUI's native `TextGenerateV2` / LLM node directly to `H3C_Timeline.text_generator` (`examples/h3c_timeline_generate_text_editing.json`) with zero `H3C_Story` node required; includes `H3C_ChunkMediaSource` automatic model-family media routing (`Qwen 3.5/3.8`, `Gemma 4`, keyframe fallback), unified `studio.sqlite3` project & checkpoint persistence, Projects Library Manager (`Ctrl/Cmd+K`), live external update sync, and a pure Entity Registry Cast panel.
+- **Synced `v1.9.0` on-demand full video joining and `#120` still workflow detection.** Full video, Video so far, Partial video, and Track output build on demand via `POST /h3c/timeline/video/build` (`draft` packet-copy preview + explicit `Export master` seam-blended encode), with full support for edited, split, frozen, and multi-layer clips and switch/combo/renamed-subgraph still-workflow discovery.
+
+### Fixed
+
+- **Upgrade migration safety across `v1.7.x -> 2.0`, `v1.8.0 -> 2.0`, and `2.0.0-rc.x -> 2.0`.** Restored automatic one-time `h3c_state/*.json` and `h3c_agent/projects/*.json` import on direct `v1.7.x` upgrades; preserved `timeline.story` fields (`premise`, `rules`, `template`, `idea_images`, `continuity_notes`, box `beat`), `story_names` aliases, cached `image-descriptions`, `agent_projects` (`workflow_api` + standalone MCP registrations), and `v1.8.0` independent-sequence checkpoint organization; deduplicated `2.0.0-rc.x` legacy imports; and marked migrated legacy checkpoints timeline-only (`active_takes = null`) so restoring them never displaces active rendered clips.
+- **Persistence, sync, locking, and rendering hardening.** Guarded `shouldSyncProjectEvent` against cross-tab sequence hijacking on shared/default sequence names; awaited `saved.ready` before `migrateLegacyStoryOnce`; preserved loaded project titles on first edit and duplicate/import; passed `client_id` through Library Manager metadata updates; moved `"Before restore"` checkpoint creation after Phase 1 validation; checked cross-project checkpoints before deleting sequence media; switched `flatten`, `project_store`, and `partial_video` to per-sequence `sequence_lock(folder)` with unique `mkstemp` staging files; skipped `source_take` / `freeze` clips in `H3C_Timeline.execute()` next-box selection; fixed `partial_video.start_build` `restack` commit on edited/layered `video_slices` projects; restored `v1.7.2` Vue `Proxy` `cloneJSON` in `h3c_timeline.js` and `v1.7.3` perf paths (`flush({ifDirty: true})`, $O(N \log N)$ `visibleSpans`, `TakesPanel.askPatch` dedupe/abort, `_FAST_EXECUTOR` route offloading); hardened "+ New project" conflict/typing flushes; restricted `<Space>` playback to non-Focus pages; and enabled 64-bit `BigInt` patch seeds and canonical-JSON mismatch checks.
+
+### Breaking Changes
+
+- **Legacy HTTP routes removed:** `/h3c/state`, `/h3c/stories/*`, `/h3c/story/{write,current,taken}`, and `/h3c/generations/*` are replaced by `/h3c/projects/*`, `/h3c/library/*`, and `/h3c/story/{outline,expand,ripple,chunk-edit,bridge-draft,settings}`.
+- **MCP adapter lockstep upgrade:** Native agent targets now require `project_id` instead of legacy `graph` / `story_node`. Update `mcp_adapter` alongside the ComfyUI node pack.
+- **`H3C_Story` deprecated:** Existing workflows with `H3C_Story` load cleanly as a one-way migration shim into Studio (`timeline.story`), after which the node can be removed.
+- **Existing `tracks` (non-sequential) and `video_slices` takes:** Due to `layout_key` updates (`video_slices` hashing and `tracks` start decoupling), previously rendered takes in those two modes may display as outdated after upgrade while remaining playable as kept takes.
+
 ## [2.0.0-rc.4] - 2026-12-03
 
 > Pre-release candidate built from `feat/h3-story-rewrite-magnetic-cut` (synced with `main` / `v1.8.0` and `v1.7.3`; not yet merged to `main`).

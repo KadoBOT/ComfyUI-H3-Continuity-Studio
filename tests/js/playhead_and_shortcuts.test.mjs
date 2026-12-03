@@ -1875,3 +1875,48 @@ test('Final Review I6: TimelineHost.editStory wires standalone Generate Text exp
 
   editor.destroy();
 });
+
+test('Space play/pause is restricted to non-Focus Timeline views and passes through on Focus pages', async () => {
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 124, cut: true, prompt: 'Clip.', seed: 1 }],
+  };
+  const { studio } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      full_video: { file: { filename: 'full.mp4', subfolder: '', type: 'output' } },
+      full_video_clock: [[0, 124, 0, 1]],
+      boxes: [{ id: 'a', status: 'done' }],
+    },
+  });
+  const video = document.createElement('video');
+  video.dataset.view = 'full';
+  video.duration = 124 / 24;
+  video.currentTime = 1.0;
+  video.paused = true;
+  studio.screen.replaceChildren(video);
+  document.activeElement = studio.root;
+  assert.equal(studio.activeVideo(), video);
+
+  // On every Focus page (Story, Cast, Assets, Project settings), Space passes through without playing hidden video
+  for (const focus of ['story', 'cast', 'assets', 'settings']) {
+    video.paused = true;
+    studio.focusPage = focus;
+    const ev = makeKeyEvent(' ', studio.root);
+    studio.key(ev);
+    assert.equal(ev.defaultPrevented, false, `Space must pass through on Focus page '${focus}'`);
+    assert.equal(video.paused, true, `Hidden video must stay paused on Focus page '${focus}'`);
+  }
+
+  // Back on Timeline view (focusPage === null), Space still toggles playback
+  studio.focusPage = null;
+  const playEv = makeKeyEvent(' ', studio.root);
+  studio.key(playEv);
+  assert.equal(playEv.defaultPrevented, true, 'Space must be handled on Timeline view');
+  assert.equal(video.paused, false, 'Space starts playback on Timeline view');
+
+  const pauseEv = makeKeyEvent(' ', studio.root);
+  studio.key(pauseEv);
+  assert.equal(pauseEv.defaultPrevented, true);
+  assert.equal(video.paused, true, 'Space pauses playback on Timeline view');
+});

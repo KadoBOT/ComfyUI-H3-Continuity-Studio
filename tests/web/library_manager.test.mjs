@@ -766,3 +766,127 @@ test('RC Studio renders ONE header project trigger (no duplicate select), wires 
     FakeElementProto.style = prevSetProp;
   }
 });
+
+test('LibraryManager passes client_id on /meta mutations and Studio syncs active host title & revision cleanly on rename', async () => {
+  const renamed = [];
+  const calls = [];
+  const manager = new LibraryManager({
+    mount: document.body,
+    request: async (path, body) => {
+      calls.push({path, body});
+      if (path.startsWith('/h3c/library/projects?')) {
+        return {ok: true, projects: sampleProjects(), folders: [{name: 'Album', count: 1}], counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 2, empty: 0, all: 4}};
+      }
+      if (path === '/h3c/library/projects/p1/meta') {
+        return {ok: true, project: {id: 'p1', title: body.title, display_title: body.title, revision: 8, disk_sig: 'sig-8'}};
+      }
+      return {ok: true};
+    },
+    currentId: () => 'p1',
+    clientId: () => 'studio-tab-99',
+    onCurrentRenamed: async (title, proj) => { renamed.push({title, proj}); },
+    onMutated: () => {},
+    searchDebounceMs: 0,
+  });
+
+  await manager.open();
+  await manager.commitRename(sampleProjects()[0], 'Renamed Current Film');
+  await manager.commitRename(sampleProjects()[1], 'Renamed Other Film');
+  await manager.togglePin(sampleProjects()[1]);
+  await manager.moveProject('p2', 'Album');
+  await manager.setArchived('p2', true);
+
+  const metaCalls = calls.filter((c) => c.path.endsWith('/meta'));
+  assert.equal(metaCalls.length, 5);
+  for (const call of metaCalls) {
+    assert.equal(call.body.client_id, 'studio-tab-99', `meta call ${call.path} must include client_id`);
+  }
+  assert.equal(renamed.length, 1, 'onCurrentRenamed fires only for currently open project');
+  assert.equal(renamed[0].title, 'Renamed Current Film');
+  assert.equal(renamed[0].proj.revision, 8);
+  manager.destroy();
+
+  // Verify Studio.openLibrary wires clientId and onCurrentRenamed to update active host without false external conflict
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const prevDocAdd = document.addEventListener;
+  const prevDocRemove = document.removeEventListener;
+  const prevWindow = globalThis.window;
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevMutationObserver = globalThis.MutationObserver;
+  const origCreate = document.createElement.bind(document);
+  try {
+    document.addEventListener = () => {};
+    document.removeEventListener = () => {};
+    globalThis.window = globalThis;
+    globalThis.matchMedia = () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+    globalThis.localStorage = {getItem: () => null, setItem() {}};
+    globalThis.MutationObserver = class { observe() {} disconnect() {} };
+    document.createElement = (tag) => {
+      const node = origCreate(tag);
+      node.style.setProperty ??= function (k, v) { this[k] = v; };
+      node.style.removeProperty ??= function (k) { delete this[k]; };
+      return node;
+    };
+
+    const studioInstance = new Studio();
+    const widget = {value: JSON.stringify({version: 1, story: {title: 'Before Rename', premise: 'Keep'}, boxes: []})};
+    let editorLoaded = 0;
+    const storeCalls = [];
+    const host = {
+      project: null,
+      removed: false,
+      projectId: 'p1',
+      node: {properties: {h3c_project_revision: 5}, setDirtyCanvas() {}},
+      widget,
+      writeTimeline(text) { widget.value = text; },
+      title() { return JSON.parse(widget.value).story?.title || 'seq'; },
+      sequenceName: () => 'seq',
+      editor: {
+        state: JSON.parse(widget.value),
+        host: {projectAttached: false, read: () => widget.value},
+        flushTyping() {},
+        load() { editorLoaded += 1; this.state = JSON.parse(widget.value); },
+      },
+      projectStore: {
+        projectId: 'p1',
+        clientId: 'tab-studio-7',
+        revision: 5,
+        diskSig: 'sig-5',
+        lastLoaded: {id: 'p1', title: 'Before Rename', revision: 5, disk_sig: 'sig-5', timeline: {version: 1, story: {title: 'Before Rename'}, boxes: []}},
+        pollMeta: async () => ({ok: true, revision: 6, disk_sig: 'sig-6'}),
+      },
+      libraryRequest: async (path, body) => {
+        storeCalls.push({path, body});
+        if (path.startsWith('/h3c/library/projects?')) {
+          return {ok: true, projects: sampleProjects(), folders: [], counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 2, empty: 0, all: 4}};
+        }
+        return {ok: true, project: {id: 'p1', title: body.title, display_title: body.title}};
+      },
+    };
+    studioInstance.host = host;
+    await studioInstance.openLibrary();
+    assert.equal(studioInstance.libraryManager.adapter.clientId(), 'tab-studio-7');
+
+    await studioInstance.libraryManager.commitRename(sampleProjects()[0], 'After Rename');
+    const renamePost = storeCalls.find((c) => c.path === '/h3c/library/projects/p1/meta');
+    assert.deepEqual(renamePost?.body, {title: 'After Rename', client_id: 'tab-studio-7'});
+    assert.equal(JSON.parse(widget.value).story.title, 'After Rename');
+    assert.equal(JSON.parse(widget.value).story.premise, 'Keep');
+    assert.equal(editorLoaded, 1);
+    assert.equal(host.projectStore.revision, 6);
+    assert.equal(host.projectStore.diskSig, 'sig-6');
+    assert.equal(host.projectStore.lastLoaded.title, 'After Rename');
+    assert.equal(host.node.properties.h3c_project_revision, 6);
+    assert.equal(studioInstance.nameLabel.textContent, 'After Rename');
+    studioInstance.libraryManager.destroy();
+  } finally {
+    document.createElement = origCreate;
+    document.addEventListener = prevDocAdd;
+    document.removeEventListener = prevDocRemove;
+    globalThis.window = prevWindow;
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.MutationObserver = prevMutationObserver;
+  }
+});

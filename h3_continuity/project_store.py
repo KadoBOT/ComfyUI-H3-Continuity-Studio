@@ -1,5 +1,6 @@
 """Unified Studio project store backed by studio_db (studio.sqlite3) and lightweight checkpoints."""
 
+import contextlib
 import copy
 import datetime
 import hashlib
@@ -10,6 +11,7 @@ import shutil
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -294,6 +296,7 @@ def _upsert_meta_and_fts_in_tx(
     clear_custom_title: bool = False,
     default_origin: str = "studio",
     force_archived: bool | None = None,
+    default_custom_title: str = "",
 ) -> dict:
     boxes = timeline.get("boxes") if isinstance(timeline, dict) and isinstance(timeline.get("boxes"), list) else []
     content_hash = studio_db.compute_content_hash(title, sequence, boxes)
@@ -305,7 +308,7 @@ def _upsert_meta_and_fts_in_tx(
         pinned = int(existing_meta["pinned"])
         archived = int(bool(force_archived)) if force_archived is not None else int(existing_meta["archived"])
         trashed_at = existing_meta["trashed_at"]
-        custom_title = "" if clear_custom_title else existing_meta["custom_title"]
+        custom_title = "" if clear_custom_title else (existing_meta["custom_title"] or default_custom_title)
         origin = existing_meta["origin"] or default_origin
         final_created = float(existing_meta["created"])
     else:
@@ -313,7 +316,7 @@ def _upsert_meta_and_fts_in_tx(
         pinned = 0
         archived = int(bool(force_archived)) if force_archived is not None else 0
         trashed_at = None
-        custom_title = ""
+        custom_title = default_custom_title
         origin = default_origin
         final_created = float(created if created is not None else updated)
 
@@ -914,9 +917,9 @@ def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
     clean_name = name.strip()
     seq = _validate_sequence(sequence)
     tl = _normalize_timeline(timeline)
+    folder = store.sequence_dir(nodes.sequences_root(), seq)
 
-    with nodes.SEQUENCE_LOCK, LOCK:
-        folder = store.sequence_dir(nodes.sequences_root(), seq)
+    with nodes.sequence_lock(folder), LOCK:
         manifest = store.load_manifest(folder) if os.path.isdir(folder) else store.empty_manifest(seq)
         active_takes = {}
         for _, key, entry in _manifest_entries(manifest):
@@ -999,8 +1002,12 @@ def list_checkpoints(project_id) -> list[dict]:
             except ValueError:
                 tl = {}
             try:
-                active = json.loads(row["active_takes_json"] or "{}")
-                if not isinstance(active, dict):
+                raw_active = row["active_takes_json"]
+                if raw_active is None or raw_active == "":
+                    active = {}
+                else:
+                    active = json.loads(raw_active)
+                if active is not None and not isinstance(active, dict):
                     active = {}
             except ValueError:
                 active = {}
@@ -1029,13 +1036,18 @@ def _load_checkpoint_row(project_id: str, checkpoint_id: str) -> dict | None:
         ).fetchone()
         if row is None:
             return None
+        raw_active = row["active_takes_json"]
+        if raw_active is None or raw_active == "":
+            active_takes = {}
+        else:
+            active_takes = json.loads(raw_active)
         return {
             "id": row["id"],
             "project_id": row["project_id"],
             "name": row["name"],
             "sequence": row["sequence"],
             "timeline": json.loads(row["timeline_json"] or "{}"),
-            "active_takes": json.loads(row["active_takes_json"] or "{}"),
+            "active_takes": active_takes,
             "created": _format_checkpoint_ts(row["created"]),
         }
 
@@ -1045,184 +1057,231 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
     pid = _validate_id(project_id, "project_id")
     cid = _validate_id(checkpoint_id, "checkpoint_id")
 
-    with nodes.SEQUENCE_LOCK, LOCK:
-        cp = _load_checkpoint_row(pid, cid)
-        if not isinstance(cp, dict):
-            raise ValueError(f"Checkpoint {cid!r} not found.")
-        seq = _validate_sequence(cp.get("sequence"))
-        folder = store.sequence_dir(nodes.sequences_root(), seq)
-        if takes.busy(folder):
-            raise ValueError(takes.BUSY)
-
-        current = load_current(pid)
-        safety_seq = (current.get("sequence") if current and current.get("sequence") else seq)
-        safety_timeline = (current.get("timeline") if current else {})
-        safety_checkpoint = save_checkpoint(pid, "Before restore", timeline=safety_timeline, sequence=safety_seq)
-
-        wanted = cp.get("active_takes") or {}
-        if not isinstance(wanted, dict):
-            raise ValueError("Checkpoint active_takes must be a JSON object.")
-
-        folder_exists = os.path.isdir(folder)
-        manifest = store.load_manifest(folder) if folder_exists else store.empty_manifest(seq)
-        archived_list = takes.saved_takes(folder) if folder_exists else []
-
-        active_items = _manifest_entries(manifest)
-        active_by_key = {key: (kind, entry) for kind, key, entry in active_items}
-        active_by_created = {
-            entry["created"]: (kind, key, entry)
-            for kind, key, entry in active_items
-            if isinstance(entry.get("created"), str) and entry["created"]
-        }
-        archived_by_created = {}
-        for take in archived_list:
-            entry = take.get("entry")
-            if isinstance(entry, dict) and isinstance(entry.get("created"), str) and entry["created"]:
-                archived_by_created.setdefault(entry["created"], take)
-
-        # Phase 1: Pre-validate every required take BEFORE moving any file on disk.
-        kept_entries = {}
-        to_restore = []
-        required_stems = {}
-
-        for key, created_id in wanted.items():
-            kind, _ = _key_kind(key)
-            if not isinstance(created_id, str) or not created_id:
-                raise ValueError(f"Checkpoint {cid!r} has an invalid take id for {key!r}.")
-
-            if key in active_by_key and active_by_key[key][1].get("created") == created_id:
-                entry = active_by_key[key][1]
-                if not folder_exists or not _entry_files_present(folder, entry):
-                    raise ValueError(f"Active take {created_id!r} for {key!r} is missing its files on disk.")
-                stem = entry["stem"]
-                if stem in required_stems:
-                    raise ValueError(f"Checkpoint {cid!r} has conflicting stem {stem!r}.")
-                required_stems[stem] = key
-                kept_entries[key] = (kind, copy.deepcopy(entry))
-                continue
-
-            if created_id in active_by_created:
-                _, _, entry = active_by_created[created_id]
-                if not folder_exists or not _entry_files_present(folder, entry):
-                    raise ValueError(f"Active take {created_id!r} for {key!r} is missing its files on disk.")
-                stem = entry["stem"]
-                if stem in required_stems:
-                    raise ValueError(f"Checkpoint {cid!r} has conflicting stem {stem!r}.")
-                required_stems[stem] = key
-                kept_entries[key] = (kind, copy.deepcopy(entry))
-                continue
-
-            take = archived_by_created.get(created_id)
-            if take is None:
-                raise ValueError(f"Checkpoint {cid!r} references missing take {created_id!r} for {key!r}.")
-            entry = take["entry"]
-            take_dir = os.path.join(folder, take["folder"])
-            if not _entry_files_present(take_dir, entry):
-                raise ValueError(f"Archived take {created_id!r} for {key!r} is missing its files on disk.")
-            stem = entry["stem"]
-            if stem in required_stems:
-                raise ValueError(f"Checkpoint {cid!r} has conflicting stem {stem!r}.")
-            required_stems[stem] = key
-            to_restore.append((key, kind, take))
-
-        kept_created = {entry["created"] for _, entry in kept_entries.values() if entry.get("created")}
-        displaced = [
-            (kind, key, entry)
-            for kind, key, entry in active_items
-            if entry.get("created") not in kept_created
-        ]
-        restore_stems = {take["entry"]["stem"] for _, _, take in to_restore}
-        displaced_by_stem = {entry["stem"]: (kind, entry) for kind, _, entry in displaced if entry.get("stem")}
-
-        # Phase 2: Perform swaps/archives with full rollback tracking.
-        now = datetime.datetime.now()
-        all_moves = []
-        created_archives = []
-        changed = bool(to_restore or displaced)
-
-        if changed:
-            new_manifest = copy.deepcopy(manifest)
-            new_takes = list(new_manifest.get("takes", []))
-            restored_entries = {}
+    while True:
+        with LOCK:
+            cp_peek = _load_checkpoint_row(pid, cid)
+            if not isinstance(cp_peek, dict):
+                raise ValueError(f"Checkpoint {cid!r} not found.")
+            peek_seq = _validate_sequence(cp_peek.get("sequence"))
+            cur_peek = load_current(pid)
+            peek_safety_seq = (
+                cur_peek.get("sequence")
+                if cur_peek and cur_peek.get("sequence")
+                else peek_seq
+            )
             try:
-                for kind, _, entry in displaced:
-                    stem = entry.get("stem")
-                    if not stem or stem in restore_stems:
-                        continue
-                    rel = _archive_stem_tracked(folder, stem, now, all_moves, created_archives)
-                    if rel:
-                        new_takes.append(_archive_record(kind, entry, rel, now))
+                peek_safety_seq = _validate_sequence(peek_safety_seq)
+            except ValueError:
+                peek_safety_seq = peek_seq
 
-                for key, kind, take in to_restore:
-                    entry = copy.deepcopy(take["entry"])
-                    stem = entry["stem"]
-                    archived, moves = store.put_back_take(folder, stem, take["folder"], now)
-                    all_moves.extend(moves)
-                    if archived:
-                        created_archives.append(archived)
-                        disp_kind, disp_entry = displaced_by_stem.get(stem, (kind, entry))
-                        new_takes.append(_archive_record(disp_kind, disp_entry, archived, now))
-                    new_takes = [item for item in new_takes if item.get("folder") != take["folder"]]
-                    restored_entries[key] = (kind, entry)
-
-                combined = {**kept_entries, **restored_entries}
-                new_segments, new_bridges, new_layers, new_patches = [], [], [], []
-                for key in wanted:
-                    kind, entry = combined[key]
-                    if kind == "bridge":
-                        new_bridges.append(entry)
-                    elif kind == "layer":
-                        new_layers.append(entry)
-                    elif kind == "patch":
-                        new_patches.append(entry)
-                    else:
-                        new_segments.append(entry)
-                new_segments.sort(key=lambda e: e.get("index", 0))
-                new_manifest["segments"] = new_segments
-                if new_bridges or "bridges" in new_manifest:
-                    new_manifest["bridges"] = new_bridges
-                if new_layers or "layers" in new_manifest:
-                    new_manifest["layers"] = new_layers
-                if new_patches or "patches" in new_manifest:
-                    new_manifest["patches"] = new_patches
-                new_manifest["takes"] = new_takes
-
-                boxes = (cp.get("timeline") or {}).get("boxes")
-                if isinstance(boxes, list):
-                    box_ids = [b["id"] for b in boxes if isinstance(b, dict) and b.get("id")]
-                    if box_ids:
-                        store.align(new_manifest, box_ids)
-
-                new_manifest.pop("full_video", None)
-                new_manifest.pop("preview_video", None)
-                new_manifest.pop("partial_video", None)
-                store.write_manifest(folder, new_manifest)
-            except Exception:
-                store.undo_moves(folder, all_moves, None)
-                for rel in reversed(created_archives):
-                    path = os.path.join(folder, rel)
-                    if os.path.isdir(path) and not os.listdir(path):
-                        os.rmdir(path)
-                raise
-
-        # Phase 3: Update current project to the restored checkpoint's timeline & sequence.
-        title = (current.get("title") if current else None) or cp.get("name") or "Untitled project"
-        story_settings = (current.get("story_settings") if current else {}) or {}
-        save_current(
-            pid,
-            title=title,
-            sequence=seq,
-            timeline=cp.get("timeline") or {},
-            story_settings=story_settings,
-            client_id=client_id,
-            _notify=False,
+        folder = store.sequence_dir(nodes.sequences_root(), peek_seq)
+        safety_folder = store.sequence_dir(nodes.sequences_root(), peek_safety_seq)
+        lock_folders = sorted(
+            {os.path.normcase(os.path.abspath(f)): f for f in (folder, safety_folder)}.items(),
+            key=lambda item: item[0],
         )
-        updated_project = load_current(pid)
-        result = {
-            "project": updated_project,
-            "safety_checkpoint": safety_checkpoint,
-            "checkpoints": list_checkpoints(pid),
-        }
+
+        with contextlib.ExitStack() as stack:
+            for _, lock_folder in lock_folders:
+                stack.enter_context(nodes.sequence_lock(lock_folder))
+            stack.enter_context(LOCK)
+
+            cp = _load_checkpoint_row(pid, cid)
+            if not isinstance(cp, dict):
+                raise ValueError(f"Checkpoint {cid!r} not found.")
+            seq = _validate_sequence(cp.get("sequence"))
+            current = load_current(pid)
+            safety_seq = (
+                current.get("sequence")
+                if current and current.get("sequence")
+                else seq
+            )
+            try:
+                safety_seq = _validate_sequence(safety_seq)
+            except ValueError:
+                safety_seq = seq
+
+            if seq != peek_seq or safety_seq != peek_safety_seq:
+                continue
+
+            if takes.busy(folder):
+                raise ValueError(takes.BUSY)
+
+            safety_timeline = current.get("timeline") if current else {}
+            raw_wanted = cp.get("active_takes")
+            if raw_wanted is not None and not isinstance(raw_wanted, dict):
+                raise ValueError("Checkpoint active_takes must be a JSON object.")
+
+            if raw_wanted is not None:
+                wanted = raw_wanted
+                folder_exists = os.path.isdir(folder)
+                manifest = store.load_manifest(folder) if folder_exists else store.empty_manifest(seq)
+                archived_list = takes.saved_takes(folder) if folder_exists else []
+
+                active_items = _manifest_entries(manifest)
+                active_by_key = {key: (kind, entry) for kind, key, entry in active_items}
+                active_by_created = {
+                    entry["created"]: (kind, key, entry)
+                    for kind, key, entry in active_items
+                    if isinstance(entry.get("created"), str) and entry["created"]
+                }
+                archived_by_created = {}
+                for take in archived_list:
+                    entry = take.get("entry")
+                    if isinstance(entry, dict) and isinstance(entry.get("created"), str) and entry["created"]:
+                        archived_by_created.setdefault(entry["created"], take)
+
+                # Phase 1: Pre-validate every required take BEFORE saving "Before restore" or moving any file on disk.
+                kept_entries = {}
+                to_restore = []
+                required_stems = {}
+
+                for key, created_id in wanted.items():
+                    kind, _ = _key_kind(key)
+                    if not isinstance(created_id, str) or not created_id:
+                        raise ValueError(f"Checkpoint {cid!r} has an invalid take id for {key!r}.")
+
+                    if key in active_by_key and active_by_key[key][1].get("created") == created_id:
+                        entry = active_by_key[key][1]
+                        if not folder_exists or not _entry_files_present(folder, entry):
+                            raise ValueError(f"Active take {created_id!r} for {key!r} is missing its files on disk.")
+                        stem = entry["stem"]
+                        if stem in required_stems:
+                            raise ValueError(f"Checkpoint {cid!r} has conflicting stem {stem!r}.")
+                        required_stems[stem] = key
+                        kept_entries[key] = (kind, copy.deepcopy(entry))
+                        continue
+
+                    if created_id in active_by_created:
+                        _, _, entry = active_by_created[created_id]
+                        if not folder_exists or not _entry_files_present(folder, entry):
+                            raise ValueError(f"Active take {created_id!r} for {key!r} is missing its files on disk.")
+                        stem = entry["stem"]
+                        if stem in required_stems:
+                            raise ValueError(f"Checkpoint {cid!r} has conflicting stem {stem!r}.")
+                        required_stems[stem] = key
+                        kept_entries[key] = (kind, copy.deepcopy(entry))
+                        continue
+
+                    take = archived_by_created.get(created_id)
+                    if take is None:
+                        raise ValueError(f"Checkpoint {cid!r} references missing take {created_id!r} for {key!r}.")
+                    entry = take["entry"]
+                    take_dir = os.path.join(folder, take["folder"])
+                    if not _entry_files_present(take_dir, entry):
+                        raise ValueError(f"Archived take {created_id!r} for {key!r} is missing its files on disk.")
+                    stem = entry["stem"]
+                    if stem in required_stems:
+                        raise ValueError(f"Checkpoint {cid!r} has conflicting stem {stem!r}.")
+                    required_stems[stem] = key
+                    to_restore.append((key, kind, take))
+
+                kept_created = {entry["created"] for _, entry in kept_entries.values() if entry.get("created")}
+                displaced = [
+                    (kind, key, entry)
+                    for kind, key, entry in active_items
+                    if entry.get("created") not in kept_created
+                ]
+                restore_stems = {take["entry"]["stem"] for _, _, take in to_restore}
+                displaced_by_stem = {entry["stem"]: (kind, entry) for kind, _, entry in displaced if entry.get("stem")}
+
+                # Phase 1 succeeded: capture safety checkpoint right before Phase 2 file/manifest mutations.
+                safety_checkpoint = save_checkpoint(pid, "Before restore", timeline=safety_timeline, sequence=safety_seq)
+
+                # Phase 2: Perform swaps/archives with full rollback tracking.
+                now = datetime.datetime.now()
+                all_moves = []
+                created_archives = []
+                changed = bool(to_restore or displaced)
+
+                if changed:
+                    new_manifest = copy.deepcopy(manifest)
+                    new_takes = list(new_manifest.get("takes", []))
+                    restored_entries = {}
+                    try:
+                        for kind, _, entry in displaced:
+                            stem = entry.get("stem")
+                            if not stem or stem in restore_stems:
+                                continue
+                            rel = _archive_stem_tracked(folder, stem, now, all_moves, created_archives)
+                            if rel:
+                                new_takes.append(_archive_record(kind, entry, rel, now))
+
+                        for key, kind, take in to_restore:
+                            entry = copy.deepcopy(take["entry"])
+                            stem = entry["stem"]
+                            archived, moves = store.put_back_take(folder, stem, take["folder"], now)
+                            all_moves.extend(moves)
+                            if archived:
+                                created_archives.append(archived)
+                                disp_kind, disp_entry = displaced_by_stem.get(stem, (kind, entry))
+                                new_takes.append(_archive_record(disp_kind, disp_entry, archived, now))
+                            new_takes = [item for item in new_takes if item.get("folder") != take["folder"]]
+                            restored_entries[key] = (kind, entry)
+
+                        combined = {**kept_entries, **restored_entries}
+                        new_segments, new_bridges, new_layers, new_patches = [], [], [], []
+                        for key in wanted:
+                            kind, entry = combined[key]
+                            if kind == "bridge":
+                                new_bridges.append(entry)
+                            elif kind == "layer":
+                                new_layers.append(entry)
+                            elif kind == "patch":
+                                new_patches.append(entry)
+                            else:
+                                new_segments.append(entry)
+                        new_segments.sort(key=lambda e: e.get("index", 0))
+                        new_manifest["segments"] = new_segments
+                        if new_bridges or "bridges" in new_manifest:
+                            new_manifest["bridges"] = new_bridges
+                        if new_layers or "layers" in new_manifest:
+                            new_manifest["layers"] = new_layers
+                        if new_patches or "patches" in new_manifest:
+                            new_manifest["patches"] = new_patches
+                        new_manifest["takes"] = new_takes
+
+                        boxes = (cp.get("timeline") or {}).get("boxes")
+                        if isinstance(boxes, list):
+                            box_ids = [b["id"] for b in boxes if isinstance(b, dict) and b.get("id")]
+                            if box_ids:
+                                store.align(new_manifest, box_ids)
+
+                        new_manifest.pop("full_video", None)
+                        new_manifest.pop("preview_video", None)
+                        new_manifest.pop("partial_video", None)
+                        store.write_manifest(folder, new_manifest)
+                    except Exception:
+                        store.undo_moves(folder, all_moves, None)
+                        for rel in reversed(created_archives):
+                            path = os.path.join(folder, rel)
+                            if os.path.isdir(path) and not os.listdir(path):
+                                os.rmdir(path)
+                        raise
+            else:
+                # Timeline-only checkpoint (e.g. migrated legacy checkpoint with active_takes=None):
+                # skip Phase 1/2 take swaps completely so active renders are never displaced or wiped.
+                safety_checkpoint = save_checkpoint(pid, "Before restore", timeline=safety_timeline, sequence=safety_seq)
+
+            # Phase 3: Update current project to the restored checkpoint's timeline & sequence.
+            title = (current.get("title") if current else None) or cp.get("name") or "Untitled project"
+            story_settings = (current.get("story_settings") if current else {}) or {}
+            save_current(
+                pid,
+                title=title,
+                sequence=seq,
+                timeline=cp.get("timeline") or {},
+                story_settings=story_settings,
+                client_id=client_id,
+                _notify=False,
+            )
+            updated_project = load_current(pid)
+            result = {
+                "project": updated_project,
+                "safety_checkpoint": safety_checkpoint,
+                "checkpoints": list_checkpoints(pid),
+            }
+            break
 
     _notify_project_updated(
         pid,
@@ -1349,11 +1408,15 @@ def _evaluate_media_deletion(pid: str, seq: str) -> tuple[str | None, str | None
 
     target_norm = os.path.normcase(validated)
 
-    # 1. Check all other projects in studio.sqlite3.
+    # 1. Check all other projects (and their checkpoints) in studio.sqlite3.
     with studio_db.connect() as db:
         other_rows = db.execute(
-            "SELECT sequence FROM projects WHERE id != ? AND revision > 0 AND sequence != ''",
-            (pid,),
+            """
+            SELECT sequence FROM projects WHERE id != ? AND revision > 0 AND sequence != ''
+            UNION
+            SELECT sequence FROM project_checkpoints WHERE project_id != ? AND sequence != ''
+            """,
+            (pid, pid),
         ).fetchall()
     for row in other_rows:
         other_seq = row["sequence"]
@@ -1408,8 +1471,9 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
     symlinks, and the sequence is not busy.
     """
     pid = _validate_id(project_id, "project_id")
-    with nodes.SEQUENCE_LOCK, LOCK:
-        with studio_db.connect() as db:
+
+    while True:
+        with LOCK, studio_db.connect() as db:
             row = db.execute(
                 "SELECT id, sequence, revision, workflow_snapshot_json FROM projects WHERE id = ?",
                 (pid,),
@@ -1417,91 +1481,137 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
         if row is None or (int(row["revision"]) == 0 and not row["workflow_snapshot_json"]):
             raise ValueError(f"Project {pid!r} not found.")
 
-        seq = row["sequence"] or ""
-        if seq:
+        peek_seq = row["sequence"] or ""
+        folder = None
+        if peek_seq:
             try:
-                folder = store.sequence_dir(nodes.sequences_root(), seq)
+                folder = store.sequence_dir(nodes.sequences_root(), peek_seq)
             except ValueError:
                 folder = None
+
+        with contextlib.ExitStack() as stack:
+            if folder:
+                stack.enter_context(nodes.sequence_lock(folder))
+            stack.enter_context(LOCK)
+
+            with studio_db.connect() as db:
+                row = db.execute(
+                    "SELECT id, sequence, revision, workflow_snapshot_json FROM projects WHERE id = ?",
+                    (pid,),
+                ).fetchone()
+            if row is None or (int(row["revision"]) == 0 and not row["workflow_snapshot_json"]):
+                raise ValueError(f"Project {pid!r} not found.")
+
+            seq = row["sequence"] or ""
+            if seq != peek_seq:
+                continue
+
             if folder and takes.busy(folder):
                 raise ValueError(takes.BUSY)
 
-        media_target: str | None = None
-        media_kept_reason: str | None = None
-        if delete_media:
-            media_target, media_kept_reason = _evaluate_media_deletion(pid, seq)
+            media_target: str | None = None
+            media_kept_reason: str | None = None
+            if delete_media:
+                media_target, media_kept_reason = _evaluate_media_deletion(pid, seq)
 
-        with studio_db.transaction() as db:
-            cp_rows = db.execute(
-                "SELECT id FROM project_checkpoints WHERE project_id = ?", (pid,)
-            ).fetchall()
-            cp_ids = [r["id"] for r in cp_rows]
-            db.execute(
-                "DELETE FROM project_take_refs WHERE owner_kind = 'project' AND owner_id = ?",
-                (pid,),
-            )
-            if cp_ids:
-                placeholders = ",".join("?" for _ in cp_ids)
+            with studio_db.transaction() as db:
+                cp_rows = db.execute(
+                    "SELECT id FROM project_checkpoints WHERE project_id = ?", (pid,)
+                ).fetchall()
+                cp_ids = [r["id"] for r in cp_rows]
                 db.execute(
-                    f"DELETE FROM project_take_refs WHERE owner_kind = 'checkpoint' AND owner_id IN ({placeholders})",
-                    cp_ids,
+                    "DELETE FROM project_take_refs WHERE owner_kind = 'project' AND owner_id = ?",
+                    (pid,),
                 )
-            db.execute("DELETE FROM projects WHERE id = ?", (pid,))
-            db.execute("DELETE FROM library_meta WHERE project_key = ?", (pid,))
-            db.execute("DELETE FROM projects_fts WHERE project_key = ?", (pid,))
+                if cp_ids:
+                    placeholders = ",".join("?" for _ in cp_ids)
+                    db.execute(
+                        f"DELETE FROM project_take_refs WHERE owner_kind = 'checkpoint' AND owner_id IN ({placeholders})",
+                        cp_ids,
+                    )
+                db.execute("DELETE FROM projects WHERE id = ?", (pid,))
+                db.execute("DELETE FROM library_meta WHERE project_key = ?", (pid,))
+                db.execute("DELETE FROM projects_fts WHERE project_key = ?", (pid,))
 
-        media_deleted = False
-        if delete_media and media_target and os.path.isdir(media_target):
-            shutil.rmtree(media_target)
-            media_deleted = True
+            media_deleted = False
+            if delete_media and media_target and os.path.isdir(media_target):
+                shutil.rmtree(media_target)
+                media_deleted = True
 
-        result = {"ok": True, "id": pid, "media_deleted": media_deleted}
-        if delete_media and not media_deleted and media_kept_reason:
-            result["media_kept_reason"] = media_kept_reason
-        return result
+            result = {"ok": True, "id": pid, "media_deleted": media_deleted}
+            if delete_media and not media_deleted and media_kept_reason:
+                result["media_kept_reason"] = media_kept_reason
+            return result
 
 
 def duplicate_project(project_id, new_title=None) -> dict:
     """Explicitly duplicate a project into a new project_id and independent sequence folder."""
     pid = _validate_id(project_id, "project_id")
-    with nodes.SEQUENCE_LOCK, LOCK:
-        source = load_current(pid)
+
+    while True:
+        with LOCK:
+            source = load_current(pid)
         if source is None:
             raise ValueError(f"Project {pid!r} not found.")
-        default_title = f"{source.get('title') or 'Untitled project'} (copy)"[:_MAX_TITLE]
-        title = _normalize_title(new_title, default=default_title)
-        old_seq = source.get("sequence") or "timeline"
-        new_seq = _unique_sequence_name(old_seq, "copy")
-        new_id = uuid.uuid4().hex[:16]
+        peek_seq = source.get("sequence") or "timeline"
+        src_folder = store.sequence_dir(nodes.sequences_root(), peek_seq)
 
-        src_folder = store.sequence_dir(nodes.sequences_root(), old_seq)
-        dst_folder = store.sequence_dir(nodes.sequences_root(), new_seq)
-        copied_dir = False
-        if os.path.isdir(src_folder):
-            if takes.busy(src_folder):
-                raise ValueError(takes.BUSY)
-            os.makedirs(os.path.dirname(dst_folder), exist_ok=True)
-            shutil.copytree(src_folder, dst_folder)
-            copied_dir = True
-            manifest_path = os.path.join(dst_folder, store.MANIFEST)
-            if os.path.isfile(manifest_path):
-                manifest = store.load_manifest(dst_folder)
-                manifest["name"] = new_seq
-                store.write_manifest(dst_folder, manifest)
+        with nodes.sequence_lock(src_folder), LOCK:
+            source = load_current(pid)
+            if source is None:
+                raise ValueError(f"Project {pid!r} not found.")
+            old_seq = source.get("sequence") or "timeline"
+            if old_seq != peek_seq:
+                continue
 
-        try:
-            save_current(
-                new_id,
-                title=title,
-                sequence=new_seq,
-                timeline=copy.deepcopy(source.get("timeline") or {}),
-                story_settings=copy.deepcopy(source.get("story_settings") or {}),
-            )
-        except Exception:
-            if copied_dir and os.path.isdir(dst_folder):
-                shutil.rmtree(dst_folder, ignore_errors=True)
-            raise
-        return load_current(new_id)
+            default_title = f"{source.get('title') or 'Untitled project'} (copy)"[:_MAX_TITLE]
+            title = _normalize_title(new_title, default=default_title)
+            new_seq = _unique_sequence_name(old_seq, "copy")
+            new_id = uuid.uuid4().hex[:16]
+
+            dst_folder = store.sequence_dir(nodes.sequences_root(), new_seq)
+            copied_dir = False
+            if os.path.isdir(src_folder):
+                if takes.busy(src_folder):
+                    raise ValueError(takes.BUSY)
+                os.makedirs(os.path.dirname(dst_folder), exist_ok=True)
+                shutil.copytree(src_folder, dst_folder)
+                copied_dir = True
+                manifest_path = os.path.join(dst_folder, store.MANIFEST)
+                if os.path.isfile(manifest_path):
+                    manifest = store.load_manifest(dst_folder)
+                    manifest["name"] = new_seq
+                    store.write_manifest(dst_folder, manifest)
+
+            copied_tl = copy.deepcopy(source.get("timeline") or {})
+            if isinstance(copied_tl.get("story"), dict):
+                copied_tl["story"]["title"] = title
+            elif "story" in copied_tl and title:
+                copied_tl["story"] = {"title": title}
+
+            try:
+                save_current(
+                    new_id,
+                    title=title,
+                    sequence=new_seq,
+                    timeline=copied_tl,
+                    story_settings=copy.deepcopy(source.get("story_settings") or {}),
+                    _notify=False,
+                )
+            except Exception:
+                if copied_dir and os.path.isdir(dst_folder):
+                    shutil.rmtree(dst_folder, ignore_errors=True)
+                raise
+            created = load_current(new_id)
+            break
+
+    _notify_project_updated(
+        new_id,
+        revision=created["revision"],
+        sequence=new_seq,
+        title=created.get("title") or title,
+    )
+    return created
 
 
 def export_json(project_id) -> dict:
@@ -1543,6 +1653,10 @@ def import_json(payload) -> dict:
     title = _normalize_title(meta.get("title") or payload.get("title"), default="Imported project")
     raw_seq = meta.get("sequence") or payload.get("sequence") or "timeline"
     tl = _normalize_timeline(payload.get("timeline") or {})
+    if isinstance(tl.get("story"), dict):
+        tl["story"]["title"] = title
+    elif "story" in tl and title:
+        tl["story"] = {"title": title}
     bible = payload.get("bible")
     if isinstance(bible, dict) and bible and "bible" not in tl:
         tl["bible"] = copy.deepcopy(bible)
@@ -1609,10 +1723,27 @@ def _legacy_overlay(workflow: dict, fields: dict) -> dict:
     return wf
 
 
+_LEGACY_REVISION_TAG_RE = re.compile(r"(?:\s*[·•]\s*r\d+)+$", re.IGNORECASE)
+
+
+def _legacy_story_group_keys(title: str) -> list[str]:
+    raw = str(title or "").strip()
+    if not raw:
+        return []
+    basic = re.sub(r"\s+", " ", raw).lower()
+    keys = [basic]
+    norm = " ".join(unicodedata.normalize("NFKC", raw).split())
+    stripped = (_LEGACY_REVISION_TAG_RE.sub("", norm).strip() or norm).lower()
+    if stripped not in keys:
+        keys.append(stripped)
+    return keys
+
+
 def _extract_legacy_project_fields(
     value: dict,
     *,
     overlay_fields: dict | None = None,
+    timeline_node_id: str = "",
 ) -> tuple[str, str, dict, dict, dict | None]:
     """Extract (title, sequence, timeline, story_settings, workflow) from an h3-library value dict."""
     workflow = value.get("workflow") if isinstance(value.get("workflow"), dict) else None
@@ -1638,7 +1769,7 @@ def _extract_legacy_project_fields(
         if not isinstance(story_state, dict):
             story_state = {}
 
-        tl_id = str(story_state.get("timeline") or "")
+        tl_id = str(story_state.get("timeline") or timeline_node_id or "")
         tl_node = next(
             (n for n in workflow["nodes"] if isinstance(n, dict) and n.get("type") == "H3C_Timeline" and str(n.get("id")) == tl_id),
             None,
@@ -1661,13 +1792,71 @@ def _extract_legacy_project_fields(
         sequence = "timeline"
 
     job_result = ((value.get("job") or {}).get("view") or {}).get("result") or {}
+    tl_story_title = (
+        (timeline.get("story") or {}).get("title")
+        if isinstance(timeline.get("story"), dict)
+        else None
+    )
     title = _normalize_title(
         story_state.get("title")
         or (job_result.get("title") if isinstance(job_result, dict) else None)
         or value.get("title")
+        or tl_story_title
         or sequence,
         default="Untitled project",
     )
+
+    # Preserve Story metadata inside timeline["story"] without clobbering existing keys.
+    story_block = dict(timeline["story"]) if isinstance(timeline.get("story"), dict) else {}
+    if title and not story_block.get("title"):
+        story_block["title"] = title
+    idea = story_widgets.get("idea")
+    if isinstance(idea, str) and idea.strip() and not story_block.get("premise"):
+        story_block["premise"] = idea
+    guide = story_widgets.get("guide")
+    if isinstance(guide, str) and guide.strip() and not story_block.get("rules"):
+        story_block["rules"] = guide
+    template = story_widgets.get("template")
+    if isinstance(template, str) and template.strip() and not story_block.get("template"):
+        story_block["template"] = template
+    raw_idea_images = story_widgets.get("idea_images")
+    parsed_idea_images = None
+    if isinstance(raw_idea_images, list):
+        parsed_idea_images = raw_idea_images
+    elif isinstance(raw_idea_images, str) and raw_idea_images.strip():
+        try:
+            decoded_images = json.loads(raw_idea_images)
+            if isinstance(decoded_images, list):
+                parsed_idea_images = decoded_images
+        except ValueError:
+            parsed_idea_images = None
+    if parsed_idea_images and not story_block.get("idea_images"):
+        story_block["idea_images"] = copy.deepcopy(parsed_idea_images)
+    sheet = story_state.get("sheet")
+    if isinstance(sheet, str) and sheet.strip() and not story_block.get("continuity_notes"):
+        story_block["continuity_notes"] = sheet
+    if story_block:
+        timeline["story"] = story_block
+
+    # Carry per-box beat from story_state["outline"] into matching timeline["boxes"] when box lacks beat.
+    outline = story_state.get("outline")
+    boxes = timeline.get("boxes")
+    if isinstance(outline, list) and isinstance(boxes, list):
+        beats_by_id: dict[str, str] = {}
+        for item in outline:
+            if not isinstance(item, dict):
+                continue
+            bid = item.get("box") or item.get("id")
+            beat = item.get("beat")
+            if isinstance(bid, str) and bid and isinstance(beat, str) and beat.strip():
+                beats_by_id[bid] = beat
+        if beats_by_id:
+            for box_item in boxes:
+                if not isinstance(box_item, dict):
+                    continue
+                bid = box_item.get("id")
+                if isinstance(bid, str) and bid in beats_by_id and not box_item.get("beat"):
+                    box_item["beat"] = beats_by_id[bid]
 
     story_settings = {}
     for field in ("idea", "guide", "idea_images", "template", "base_url", "model", "descriptions"):
@@ -1705,6 +1894,7 @@ def _insert_migrated_project_in_tx(
     updated: float,
     default_origin: str = "studio",
     force_archived: bool | None = None,
+    default_custom_title: str = "",
 ) -> bool:
     tl_json = _encode_json(timeline)
     ss_json = _encode_json(story_settings)
@@ -1753,6 +1943,7 @@ def _insert_migrated_project_in_tx(
         created=created,
         default_origin=default_origin,
         force_archived=force_archived,
+        default_custom_title=default_custom_title,
     )
     return True
 
@@ -1935,11 +2126,12 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                                 cp_tl = _normalize_timeline(cp.get("timeline"))
                             except ValueError:
                                 cp_tl = {}
-                            active_takes = (
-                                cp.get("active_takes")
-                                if isinstance(cp.get("active_takes"), dict)
-                                else {}
-                            )
+                            if "active_takes" in cp and cp["active_takes"] is None:
+                                active_takes = None
+                            elif isinstance(cp.get("active_takes"), dict):
+                                active_takes = cp["active_takes"]
+                            else:
+                                active_takes = {}
                             try:
                                 cp_mtime = os.path.getmtime(cp_path)
                             except OSError:
@@ -1981,6 +2173,78 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                                     active_takes=active_takes,
                                 )
 
+            # 3b) Migrate legacy image-descriptions cache from kv_state if studio_settings has none yet
+            if (
+                db.execute(
+                    "SELECT 1 FROM studio_settings WHERE key = 'image_descriptions'"
+                ).fetchone()
+                is None
+            ):
+                img_desc_hash = studio_db.key_hash("workflow", "image-descriptions", "cache")
+                img_row = db.execute(
+                    "SELECT revision, value_json, updated FROM kv_state WHERE key_hash = ?",
+                    (img_desc_hash,),
+                ).fetchone()
+                if img_row is not None:
+                    try:
+                        parsed_desc = json.loads(img_row["value_json"])
+                        if isinstance(parsed_desc, dict):
+                            desc_payload = {
+                                "version": 1,
+                                "revision": int(img_row["revision"]) if int(img_row["revision"]) > 0 else 1,
+                                "items": parsed_desc,
+                            }
+                            db.execute(
+                                """
+                                INSERT OR IGNORE INTO studio_settings (key, value_json, updated)
+                                VALUES ('image_descriptions', ?, ?)
+                                """,
+                                (_encode_json(desc_payload), float(img_row["updated"] or time.time())),
+                            )
+                    except (ValueError, TypeError):
+                        pass
+
+            # 3c) Collect existing projects & legacy_source_id values (e.g. imported in Step 2) to avoid duplicates
+            existing_legacy_sources: set[str] = set()
+            parent_by_sequence: dict[str, str] = {}
+            parent_by_graph: dict[str, str] = {}
+            parent_sequence_by_pid: dict[str, str] = {}
+            for existing_p in db.execute(
+                "SELECT id, sequence, story_settings_json FROM projects WHERE revision > 0"
+            ).fetchall():
+                existing_legacy_sources.add(existing_p["id"])
+                if existing_p["sequence"]:
+                    seq_norm = os.path.normcase(existing_p["sequence"])
+                    parent_by_sequence.setdefault(seq_norm, existing_p["id"])
+                    parent_sequence_by_pid[existing_p["id"]] = seq_norm
+                try:
+                    ess = json.loads(existing_p["story_settings_json"] or "{}")
+                    if isinstance(ess, dict):
+                        if ess.get("legacy_source_id"):
+                            existing_legacy_sources.add(str(ess["legacy_source_id"]))
+                        if ess.get("legacy_graph"):
+                            parent_by_graph.setdefault(str(ess["legacy_graph"]), existing_p["id"])
+                except ValueError:
+                    pass
+
+            # 3a) Read legacy story_names aliases from kv_state (kind='names')
+            story_names_map: dict[str, str] = {}
+            for name_row in db.execute(
+                "SELECT value_json FROM kv_state WHERE kind = 'names'"
+            ).fetchall():
+                try:
+                    nval = json.loads(name_row["value_json"])
+                except ValueError:
+                    continue
+                if (
+                    isinstance(nval, dict)
+                    and nval.get("format") == "h3-names"
+                    and isinstance(nval.get("names"), dict)
+                ):
+                    for gkey, alias_val in nval["names"].items():
+                        if isinstance(gkey, str) and isinstance(alias_val, str) and alias_val.strip():
+                            story_names_map[gkey] = " ".join(alias_val.split())[:_MAX_TITLE]
+
             # 3) Migrate Phase-1 (main) stories from kv_state (kind='library')
             kv_rows = db.execute(
                 """
@@ -1996,6 +2260,8 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                 checkpoint_entries: list[tuple[str, dict, float, int]] = []
 
                 for row in kv_rows:
+                    if row["key_hash"] in existing_legacy_sources:
+                        continue
                     try:
                         val = json.loads(row["value_json"])
                     except ValueError:
@@ -2021,13 +2287,6 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                     else:
                         regular_entries.append((row["key_hash"], val, ts, rev))
 
-                parent_by_sequence: dict[str, str] = {}
-                parent_by_graph: dict[str, str] = {}
-                for existing_p in db.execute(
-                    "SELECT id, sequence FROM projects WHERE revision > 0 AND sequence != ''"
-                ).fetchall():
-                    parent_by_sequence.setdefault(os.path.normcase(existing_p["sequence"]), existing_p["id"])
-
                 for key_hash, val, ts, rev in regular_entries:
                     graph = str(val.get("graph") or "")
                     overlay_fields = None
@@ -2049,6 +2308,35 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                         )
                     except (ValueError, TypeError, KeyError):
                         continue
+
+                    # Apply story_names alias when library_meta has no custom_title yet.
+                    default_custom_title = ""
+                    if story_names_map:
+                        alias = ""
+                        for gkey in _legacy_story_group_keys(title):
+                            if gkey in story_names_map:
+                                alias = story_names_map[gkey]
+                                break
+                        if alias:
+                            existing_meta_row = db.execute(
+                                "SELECT custom_title FROM library_meta WHERE project_key = ?",
+                                (key_hash,),
+                            ).fetchone()
+                            existing_custom = (
+                                (existing_meta_row["custom_title"] or "").strip()
+                                if existing_meta_row is not None
+                                else ""
+                            )
+                            if not existing_custom:
+                                default_custom_title = alias
+                                title = _normalize_title(alias, default=title)
+                                story_block = (
+                                    dict(timeline["story"])
+                                    if isinstance(timeline.get("story"), dict)
+                                    else {}
+                                )
+                                story_block["title"] = title
+                                timeline["story"] = story_block
 
                     story_settings["legacy_source_id"] = key_hash
                     snap = (
@@ -2075,24 +2363,41 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                         created=ts,
                         updated=ts,
                         default_origin="studio",
+                        default_custom_title=default_custom_title,
                     ):
                         imported += 1
-                    parent_by_sequence.setdefault(os.path.normcase(sequence), key_hash)
+                        existing_legacy_sources.add(key_hash)
+                    seq_norm = os.path.normcase(sequence)
+                    parent_by_sequence.setdefault(seq_norm, key_hash)
+                    parent_sequence_by_pid[key_hash] = seq_norm
                     if graph:
                         parent_by_graph[graph] = key_hash
 
+                # 3d) Migrate legacy checkpoints (preserving v1.8 standalone checkpoints & existing library_meta)
                 for key_hash, val, ts, rev in checkpoint_entries:
                     try:
                         title, sequence, timeline, story_settings, workflow = _extract_legacy_project_fields(val)
                     except (ValueError, TypeError, KeyError):
                         continue
                     cp_name = str(val.get("checkpoint_name") or title).strip()[:_MAX_TITLE] or "Checkpoint"
-                    parent_graph = str(val.get("parent_graph") or "")
+                    parent_graph = str(val.get("source_graph") or val.get("parent_graph") or "")
                     parent_pid = (
                         parent_by_graph.get(parent_graph)
                         or parent_by_sequence.get(os.path.normcase(sequence))
                     )
-                    if parent_pid is not None:
+                    has_existing_meta = (
+                        db.execute(
+                            "SELECT 1 FROM library_meta WHERE project_key = ?", (key_hash,)
+                        ).fetchone()
+                        is not None
+                    )
+                    parent_seq_norm = parent_sequence_by_pid.get(parent_pid, "") if parent_pid is not None else ""
+                    shares_parent_sequence = bool(
+                        parent_pid is not None
+                        and parent_seq_norm
+                        and parent_seq_norm == os.path.normcase(sequence)
+                    )
+                    if shares_parent_sequence and not has_existing_meta:
                         cid = f"cp_legacy_{key_hash[:24]}"
                         cur = db.execute(
                             """
@@ -2106,7 +2411,7 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                                 cp_name,
                                 sequence,
                                 _encode_json(timeline),
-                                "{}",
+                                "null",
                                 ts,
                             ),
                         )
@@ -2133,10 +2438,16 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                             if isinstance(workflow, dict)
                             else None
                         )
+                        cp_title = (
+                            _normalize_title(f"{title} ({cp_name})"[:_MAX_TITLE], default=title)
+                            if cp_name != title
+                            else title
+                        )
+                        force_archived = True if (not has_existing_meta and parent_pid is None) else None
                         if _insert_migrated_project_in_tx(
                             db,
                             pid=key_hash,
-                            title=_normalize_title(f"{title} ({cp_name})"[:_MAX_TITLE], default=title),
+                            title=cp_title,
                             sequence=sequence,
                             revision=rev,
                             timeline=timeline,
@@ -2145,9 +2456,208 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                             created=ts,
                             updated=ts,
                             default_origin="legacy",
-                            force_archived=True,
+                            force_archived=force_archived,
                         ):
                             imported += 1
+                            existing_legacy_sources.add(key_hash)
+
+            # 3e) Migrate agent_projects (merge workflow_api into matching library project or insert standalone)
+            agent_rows = db.execute(
+                """
+                SELECT graph_hash, graph, value_json, updated
+                FROM agent_projects
+                ORDER BY updated DESC, graph_hash ASC
+                """
+            ).fetchall()
+
+            for arow in agent_rows:
+                try:
+                    agent_val = json.loads(arow["value_json"])
+                except ValueError:
+                    continue
+                if not isinstance(agent_val, dict):
+                    continue
+                target_info = agent_val.get("target") if isinstance(agent_val.get("target"), dict) else {}
+                graph = str(target_info.get("graph") or arow["graph"] or "")
+                timeline_node_id = str(target_info.get("timeline_node") or "")
+                story_node_id = str(target_info.get("story_node") or "")
+                agent_ui = agent_val.get("workflow_ui") if isinstance(agent_val.get("workflow_ui"), dict) else None
+                agent_api = agent_val.get("workflow_api") if isinstance(agent_val.get("workflow_api"), dict) else None
+                agent_ts = float(arow["updated"] or time.time())
+                agent_rev = (
+                    int(agent_val["revision"])
+                    if isinstance(agent_val.get("revision"), int) and agent_val["revision"] > 0
+                    else 1
+                )
+
+                matched_row = None
+                if graph and len(graph) <= 256:
+                    try:
+                        lib_hash = studio_db.key_hash("library", graph, "library")
+                        matched_row = db.execute(
+                            "SELECT id, workflow_snapshot_json FROM projects WHERE id = ? AND revision > 0",
+                            (lib_hash,),
+                        ).fetchone()
+                    except ValueError:
+                        matched_row = None
+                if matched_row is None and graph and graph in parent_by_graph:
+                    matched_row = db.execute(
+                        "SELECT id, workflow_snapshot_json FROM projects WHERE id = ? AND revision > 0",
+                        (parent_by_graph[graph],),
+                    ).fetchone()
+                if matched_row is None:
+                    matched_row = db.execute(
+                        "SELECT id, workflow_snapshot_json FROM projects WHERE id = ? AND revision > 0",
+                        (arow["graph_hash"],),
+                    ).fetchone()
+
+                if matched_row is not None:
+                    matched_pid = matched_row["id"]
+                    existing_snap = None
+                    if matched_row["workflow_snapshot_json"]:
+                        try:
+                            parsed_snap = json.loads(matched_row["workflow_snapshot_json"])
+                            if isinstance(parsed_snap, dict):
+                                existing_snap = parsed_snap
+                        except ValueError:
+                            existing_snap = None
+
+                    if existing_snap is None:
+                        if agent_ui is None and agent_api is None:
+                            continue
+                        merged_snap = {
+                            "version": 1,
+                            "id": matched_pid,
+                            "revision": agent_rev,
+                            "updated": agent_ts,
+                            "workflow_ui": agent_ui,
+                            "workflow_api": agent_api,
+                        }
+                        if timeline_node_id:
+                            merged_snap["timeline_node"] = timeline_node_id
+                        if isinstance(agent_val.get("document_extra"), dict):
+                            merged_snap["document_extra"] = agent_val["document_extra"]
+                        if isinstance(agent_val.get("execution_error"), str) and agent_val["execution_error"]:
+                            merged_snap["execution_error"] = agent_val["execution_error"]
+                        db.execute(
+                            "UPDATE projects SET workflow_snapshot_json = ? WHERE id = ?",
+                            (_encode_json(merged_snap), matched_pid),
+                        )
+                    else:
+                        changed = False
+                        if not isinstance(existing_snap.get("workflow_api"), dict) and agent_api is not None:
+                            existing_snap["workflow_api"] = agent_api
+                            if agent_ui is not None:
+                                existing_snap["workflow_ui"] = agent_ui
+                            changed = True
+                        elif not isinstance(existing_snap.get("workflow_ui"), dict) and agent_ui is not None:
+                            existing_snap["workflow_ui"] = agent_ui
+                            changed = True
+                        if timeline_node_id and not existing_snap.get("timeline_node"):
+                            existing_snap["timeline_node"] = timeline_node_id
+                            changed = True
+                        if (
+                            isinstance(agent_val.get("document_extra"), dict)
+                            and not existing_snap.get("document_extra")
+                        ):
+                            existing_snap["document_extra"] = agent_val["document_extra"]
+                            changed = True
+                        if (
+                            isinstance(agent_val.get("execution_error"), str)
+                            and agent_val["execution_error"]
+                            and not existing_snap.get("execution_error")
+                        ):
+                            existing_snap["execution_error"] = agent_val["execution_error"]
+                            changed = True
+                        if changed:
+                            db.execute(
+                                "UPDATE projects SET workflow_snapshot_json = ? WHERE id = ?",
+                                (_encode_json(existing_snap), matched_pid),
+                            )
+                else:
+                    if graph and len(graph) <= 256:
+                        try:
+                            del_hash = studio_db.key_hash("deleted", graph, "library")
+                            if (
+                                db.execute(
+                                    "SELECT 1 FROM kv_state WHERE key_hash = ?", (del_hash,)
+                                ).fetchone()
+                                is not None
+                            ):
+                                continue
+                        except ValueError:
+                            pass
+                    try:
+                        pid = _validate_id(str(arow["graph_hash"]), "project_id")
+                    except ValueError:
+                        continue
+                    if pid in existing_legacy_sources:
+                        continue
+                    seed_val: dict = {
+                        "graph": graph,
+                        "story": story_node_id,
+                        "workflow": agent_ui,
+                    }
+                    if agent_ui is None and isinstance(agent_api, dict):
+                        api_node = (
+                            agent_api.get(timeline_node_id)
+                            if timeline_node_id
+                            else next(
+                                (
+                                    n
+                                    for n in agent_api.values()
+                                    if isinstance(n, dict) and n.get("class_type") == "H3C_Timeline"
+                                ),
+                                None,
+                            )
+                        )
+                        if isinstance(api_node, dict) and isinstance(api_node.get("inputs"), dict):
+                            api_inputs = api_node["inputs"]
+                            if isinstance(api_inputs.get("name"), str) and api_inputs["name"]:
+                                seed_val["sequence"] = api_inputs["name"]
+                            if "timeline" in api_inputs:
+                                seed_val["timeline"] = api_inputs["timeline"]
+                    try:
+                        title, sequence, timeline, story_settings, _ = _extract_legacy_project_fields(
+                            seed_val, timeline_node_id=timeline_node_id
+                        )
+                    except (ValueError, TypeError, KeyError):
+                        continue
+                    story_settings["legacy_source_id"] = pid
+                    snap = (
+                        {
+                            "version": 1,
+                            "id": pid,
+                            "revision": agent_rev,
+                            "updated": agent_ts,
+                            "workflow_ui": agent_ui,
+                            "workflow_api": agent_api,
+                        }
+                        if (agent_ui is not None or agent_api is not None)
+                        else None
+                    )
+                    if snap is not None:
+                        if timeline_node_id:
+                            snap["timeline_node"] = timeline_node_id
+                        if isinstance(agent_val.get("document_extra"), dict):
+                            snap["document_extra"] = agent_val["document_extra"]
+                        if isinstance(agent_val.get("execution_error"), str) and agent_val["execution_error"]:
+                            snap["execution_error"] = agent_val["execution_error"]
+                    if _insert_migrated_project_in_tx(
+                        db,
+                        pid=pid,
+                        title=title,
+                        sequence=sequence,
+                        revision=1,
+                        timeline=timeline,
+                        story_settings=story_settings,
+                        workflow_snapshot=snap,
+                        created=agent_ts,
+                        updated=agent_ts,
+                        default_origin="agent",
+                    ):
+                        imported += 1
+                        existing_legacy_sources.add(pid)
 
             db.execute(
                 "INSERT OR REPLACE INTO studio_meta (key, value) VALUES ('h3c_projects_migrated_v1', '1')"
@@ -2280,7 +2790,7 @@ def import_legacy_h3c_state() -> list[dict]:
                                 cp_name,
                                 sequence,
                                 _encode_json(timeline),
-                                "{}",
+                                "null",
                                 ts or time.time(),
                             ),
                         )

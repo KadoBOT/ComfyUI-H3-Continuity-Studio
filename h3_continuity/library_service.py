@@ -326,6 +326,7 @@ def update_meta(
     folder: str | None = None,
     pinned: bool | None = None,
     archived: bool | None = None,
+    client_id: str = "",
 ) -> dict[str, Any]:
     pid = project_store._validate_id(project_id, "project_id")
     custom_title: str | None = None
@@ -399,6 +400,7 @@ def update_meta(
             revision=notify_payload["revision"],
             sequence=notify_payload["sequence"],
             title=notify_payload["title"],
+            client_id=str(client_id or ""),
         )
     return {"ok": True, "project": _get_item(pid)}
 

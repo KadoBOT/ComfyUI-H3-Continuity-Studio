@@ -3,26 +3,26 @@ import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} fro
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=5452ec283a5a';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=b5db1d8c3052';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=e048bdf55f47';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject } from './h3c_project_switch.mjs?v=59ac380236ac';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=a246eccdc0a7';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=5d05bc1d5ff5';
 import { StoryClient } from './h3c_story_client.mjs?v=ba7aa014c548';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=f66a728a71eb';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=b3ea73d52459';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=e172f1969c98';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=298d75ab8ff5';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=f0a17c85744a';
-import { pictureRefs } from './h3c_pictures.mjs?v=e0923c684c71';
-import { voiceRefs } from './h3c_voices.mjs?v=9c2efd827f2a';
+import { studio } from './h3c_studio.mjs?v=499e6a3a4ef6';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=9d555bb4d0bf';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=28c194e3c3a5';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=afa1d9404313';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=172c3d2a3c6c';
+import { pictureRefs } from './h3c_pictures.mjs?v=2fbe0569400f';
+import { voiceRefs } from './h3c_voices.mjs?v=1b6a191ce83b';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=b73a479d9ba3';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=a19472ec9b2a';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=9b7fc1242b29';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=35d93fd8c97d';
-import { TakesClient } from './h3c_takes.mjs?v=b2476d1e4844';
+import { TakesClient } from './h3c_takes.mjs?v=17526e9b2af6';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=7b463a843b43';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -402,7 +402,9 @@ export class TimelineHost {
       this.projectIdWidget = findWidget(node, 'project_id');
       if (this.projectIdWidget) hide(this.projectIdWidget);
       if (!this.project) this.saved.sync?.();
-      this.migrateLegacyStoryOnce();
+      Promise.resolve(this.saved?.ready).then(() => {
+        if (!this.removed) return this.migrateLegacyStoryOnce();
+      }).catch(() => {});
       editor.load();
       this.schedule(0);
       this.fit();
@@ -477,6 +479,8 @@ export class TimelineHost {
     const storyObj = this.editor?.state?.story ?? this.readState()?.story;
     const storyTitle = String(storyObj?.title || '').trim();
     if (storyTitle) return storyTitle;
+    const loadedTitle = String(this.projectStore?.lastLoaded?.title || '').trim();
+    if (loadedTitle) return loadedTitle;
     const name = this.sequenceName();
     return name || this.node.title || 'Timeline';
   }
@@ -537,7 +541,11 @@ export class TimelineHost {
 
   projectPayload() {
     const state = this.readState();
-    const title = String(state?.story?.title || this.sequenceName() || this.node.title || 'Untitled project').trim();
+    const title = String(state?.story?.title || '').trim()
+      || String(this.projectStore?.lastLoaded?.title || '').trim()
+      || String(this.sequenceName() || '').trim()
+      || String(this.node.title || '').trim()
+      || 'Untitled project';
     const sequence = String(this.sequenceName() || 'timeline').trim() || 'timeline';
     let timeline = {};
     try { timeline = parseJSON(this.widget.value || '{}'); } catch { timeline = {}; }
@@ -935,6 +943,7 @@ export class TimelineHost {
       get ready() { return ready; },
       get hasConflict() { return Boolean(mismatchProject); },
       get isDirty() { return isLocallyDirty(); },
+      hasUnsavedChanges: () => isLocallyDirty(),
       hasPersistedProject,
       syncPolling: () => {
         if (isStudioOpenForHost()) schedulePoll();
@@ -1142,9 +1151,31 @@ export class TimelineHost {
     }
   }
 
-  migrateLegacyStoryOnce() {
+  async migrateLegacyStoryOnce() {
+    if (this.removed) return false;
+    let readyPromise = this.saved?.ready;
+    while (readyPromise) {
+      try { await readyPromise; } catch { return false; }
+      if (this.removed) return false;
+      if (this.saved?.ready === readyPromise) break;
+      readyPromise = this.saved?.ready;
+    }
+    if (this.saved?.hasConflict) return false;
     const legacy = this.story();
     if (!legacy?.extractLegacy || legacy.node?.properties?.h3c_story_migrated) return false;
+    const hasStoryValues = (story) => Boolean(
+      story && typeof story === 'object' && (
+        ['title', 'premise', 'rules', 'template', 'continuity_notes'].some((k) => String(story[k] || '').trim())
+        || (Array.isArray(story.idea_images) && story.idea_images.length > 0)
+      ),
+    );
+    if (hasStoryValues(this.projectStore?.lastLoaded?.timeline?.story)) {
+      if (legacy.configured) {
+        legacy.node.properties ??= {};
+        legacy.node.properties.h3c_story_migrated = true;
+      }
+      return false;
+    }
     const extracted = legacy.extractLegacy();
     if (!extracted) return false;
     let doc;
@@ -1236,9 +1267,18 @@ export class TimelineHost {
     };
     check();
     freshProject(this.widget.value, cleanTitle);
+    if (this.saved?.hasConflict) {
+      this.saved?.syncConflictBanner?.();
+      throw new Error('Resolve the saved draft conflict before creating a new project.');
+    }
     this.projectLoading = true;
     try {
-      await this.saved.flush({ifDirty: true}).catch(() => {});
+      flushActiveEdits(this);
+      await this.saved.flush({ifDirty: true, throwOnConflict: true});
+      if (this.saved?.hasConflict) {
+        this.saved?.syncConflictBanner?.();
+        throw new Error('Resolve the saved draft conflict before creating a new project.');
+      }
       check();
       const fresh = freshProject(this.widget.value, cleanTitle);
       recordStep();
@@ -1258,6 +1298,7 @@ export class TimelineHost {
       findWidget(this.node, 'name').value = fresh.name;
       this.widget.value = fresh.timeline;
       this.configureProject();
+      resetEditorForProject(this.editor);
       this.editor.load();
       this.history.reset(this.historyState());
       this.editor.markStale();
@@ -2268,7 +2309,7 @@ export class TimelineHost {
     const controller = this.preflightAbort = new AbortController();
     const run = (async () => {
       if(this.project) await this.project.save();
-      else if(this.saved.hasUnsavedChanges?.() !== false) await this.saved.flush();
+      else await this.saved.flush({ifDirty: true});
       controller.signal.throwIfAborted();
       const id=this.editor.state.boxes[box-1]?.id;
       const body=this.project?{name:this.project.project.sequence,
@@ -2615,7 +2656,7 @@ export class TimelineHost {
         for (const name of SETTINGS) if (findWidget(node, name) && value.settings?.[name] != null)
           findWidget(node, name).value = value.settings[name];
         if (value.sequence) findWidget(node, 'name').value = value.sequence;
-        node.properties.h3c_asset_bindings = structuredClone(value.assets ?? []);
+        node.properties.h3c_asset_bindings = cloneJSON(value.assets ?? []);
         this.editor.load(); node.setDirtyCanvas?.(true, true);
       },
       status: (message, conflict = false) => { updateManagedStatus(message, conflict); },
@@ -2713,7 +2754,7 @@ export class TimelineHost {
       binding.kind==='guide' ? binding.target ?? (binding.shot===1?{kind:'first'}:{kind:'shot',shot:binding.shot}) : null,
       binding.request_id,binding.prompt_id,binding.batch_index]);
     const desired = [...new Map(targets(line).map(item=>[identity(item.binding),item])).values()], prior = targets(old);
-    let bindings = structuredClone(body.assets ?? []);
+    let bindings = cloneJSON(body.assets ?? []);
     for (const target of desired) {
       const was = prior.find(item => identity(item.binding) === identity(target.binding));
       const registered = bindings.some(asset => asset.bindings.some(binding => identity(binding) === identity(target.binding)));

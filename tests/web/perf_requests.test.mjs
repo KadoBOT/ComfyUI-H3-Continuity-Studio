@@ -121,9 +121,14 @@ function makeHostStub(timelineObj) {
     saved: {
       ready: Promise.resolve(),
       flushed: 0,
+      flushCalls: [],
       dirty: false,
       hasUnsavedChanges() { return this.dirty; },
-      async flush() { this.flushed += 1; },
+      async flush(opts = {}) {
+        this.flushCalls.push(opts);
+        if (opts?.ifDirty && !this.dirty) return;
+        this.flushed += 1;
+      },
     },
     history: {capture() {}},
     editor: {
@@ -468,12 +473,26 @@ test('prepareRegeneration skips saved.flush when clean, dedupes concurrent prefl
   const p1 = host.prepareRegeneration(1, 1, false);
   const p2 = host.prepareRegeneration(1, 1, false);
   await Promise.resolve();
-  assert.equal(host.saved.flushed, 0, 'skips saved.flush when hasUnsavedChanges() is false');
+  assert.deepEqual(host.saved.flushCalls, [{ifDirty: true}], 'prepareRegeneration passes {ifDirty: true} to saved.flush');
+  assert.equal(host.saved.flushed, 0, 'skips saved.flush when clean');
   assert.equal(calls.length, 1, 'concurrent prepareRegeneration calls deduplicate');
   assert.ok(calls[0].signal instanceof AbortSignal, 'threads AbortSignal into regeneration fetch');
   d.resolve({ok: true, status: 200, text: async () => JSON.stringify({ok: true, needs_rebuild: false})});
   assert.deepEqual(await p1, {cancelled: false, receipt: null});
   assert.deepEqual(await p2, {cancelled: false, receipt: null});
+
+  // When dirty, prepareRegeneration flushes before preflight fetch
+  host.saved.dirty = true;
+  const d2 = deferred();
+  comfyMock.fetchHandler = (url, options) => {
+    calls.push({url, signal: options.signal});
+    return d2.promise;
+  };
+  const p3 = host.prepareRegeneration(1, 1, false);
+  await Promise.resolve();
+  assert.equal(host.saved.flushed, 1, 'flushes when dirty');
+  d2.resolve({ok: true, status: 200, text: async () => JSON.stringify({ok: true, needs_rebuild: false})});
+  await p3;
 
   // Direct confirmRegeneration respects aborted signal.
   const ac = new AbortController();
@@ -564,4 +583,273 @@ test('Studio.open with remembered snapshot refreshes Cast at most once', () => {
   studio.page = 'cast';
   studio.open(host, undefined, {link: false});
   assert.equal(castRefreshes, 1, 'Studio.open with remembered snapshot and no page refreshes cast once');
+});
+
+test('TimelineHost.title and projectPayload preserve projectStore.lastLoaded.title when timeline.story.title is unset', () => {
+  const {host} = makeHostStub({version: 1, prompt: '', boxes: [{id: 'a', frames: 48, prompt: 'A.'}]});
+  host.projectStore = {lastLoaded: {id: 'p1', title: 'Custom Library Title', sequence: 'seq_perf'}};
+
+  assert.equal(host.title(), 'Custom Library Title');
+  assert.equal(host.projectPayload().title, 'Custom Library Title');
+
+  // Explicit timeline.story.title takes precedence over lastLoaded.title
+  host.widget.value = JSON.stringify({
+    version: 1, prompt: '', story: {title: 'Explicit Story Title'}, boxes: [{id: 'a', frames: 48, prompt: 'A.'}],
+  });
+  host.editor.state = model.parseState(host.widget.value);
+  assert.equal(host.title(), 'Explicit Story Title');
+  assert.equal(host.projectPayload().title, 'Explicit Story Title');
+
+  // Falls back to sequenceName when neither story.title nor lastLoaded.title is set
+  host.widget.value = JSON.stringify({version: 1, prompt: '', boxes: [{id: 'a', frames: 48, prompt: 'A.'}]});
+  host.editor.state = model.parseState(host.widget.value);
+  host.projectStore = {lastLoaded: {id: 'p1', title: '   ', sequence: 'seq_perf'}};
+  assert.equal(host.title(), 'seq_perf');
+  assert.equal(host.projectPayload().title, 'seq_perf');
+});
+
+test('TimelineHost.migrateLegacyStoryOnce waits for saved.ready and skips on conflict, removal, or loaded DB story', async () => {
+  const makeLegacy = (story) => ({
+    configured: true,
+    node: {properties: {}},
+    extractLegacy: () => ({story}),
+  });
+
+  // 1. Waits for saved.ready before running; when DB already populated timeline.story, skips migration
+  const ready1 = deferred();
+  const {host: h1} = makeHostStub({version: 1, prompt: '', boxes: [{id: 'a', frames: 48, prompt: 'A.'}]});
+  const legacy1 = makeLegacy({title: 'Old Node Title', premise: 'Old premise'});
+  let savedChanged1 = 0;
+  h1.saved = {ready: ready1.promise, hasConflict: false, changed() { savedChanged1 += 1; }};
+  h1.story = () => legacy1;
+  h1.projectStore = {lastLoaded: null};
+  h1.editor.load = () => {};
+  h1.schedule = () => {};
+  const m1 = h1.migrateLegacyStoryOnce();
+  await Promise.resolve();
+  // Still waiting for saved.ready -> must NOT have mutated widget or migrated yet
+  assert.equal(JSON.parse(h1.widget.value).story, undefined);
+  assert.equal(legacy1.node.properties.h3c_story_migrated, undefined);
+  // DB finishes loading with story already populated
+  h1.projectStore.lastLoaded = {id: 'p1', timeline: {story: {title: 'DB Title', premise: 'DB premise'}}};
+  ready1.resolve();
+  assert.equal(await m1, false);
+  assert.equal(savedChanged1, 0, 'must not overwrite DB-populated story with legacy H3C_Story fields');
+  assert.equal(legacy1.node.properties.h3c_story_migrated, true);
+
+  // 2. Skips cleanly when saved.hasConflict is true after saved.ready settles
+  const ready2 = deferred();
+  const {host: h2} = makeHostStub({version: 1, prompt: '', boxes: [{id: 'a', frames: 48, prompt: 'A.'}]});
+  const legacy2 = makeLegacy({title: 'Legacy Title', premise: 'Legacy premise'});
+  h2.saved = {ready: ready2.promise, hasConflict: false, changed() { assert.fail('must not save on conflict'); }};
+  h2.story = () => legacy2;
+  h2.projectStore = {lastLoaded: null};
+  const m2 = h2.migrateLegacyStoryOnce();
+  h2.saved.hasConflict = true;
+  ready2.resolve();
+  assert.equal(await m2, false);
+  assert.equal(legacy2.node.properties.h3c_story_migrated, undefined);
+
+  // 3. Migrates cleanly after saved.ready resolves when DB has no story and no conflict
+  const ready3 = deferred();
+  const {host: h3} = makeHostStub({version: 1, prompt: '', boxes: [{id: 'a', frames: 48, prompt: 'A.'}]});
+  const legacy3 = makeLegacy({title: 'Upgraded Story', premise: 'A long journey'});
+  let savedChanged3 = 0;
+  let editorLoaded3 = 0;
+  h3.saved = {ready: ready3.promise, hasConflict: false, changed() { savedChanged3 += 1; }};
+  h3.story = () => legacy3;
+  h3.projectStore = {lastLoaded: {id: 'p3', timeline: {boxes: [{id: 'a'}]}}};
+  h3.editor.load = () => { editorLoaded3 += 1; };
+  h3.schedule = () => {};
+  const m3 = h3.migrateLegacyStoryOnce();
+  ready3.resolve();
+  assert.equal(await m3, true);
+  assert.equal(JSON.parse(h3.widget.value).story.title, 'Upgraded Story');
+  assert.equal(JSON.parse(h3.widget.value).story.premise, 'A long journey');
+  assert.equal(savedChanged3, 1);
+  assert.equal(editorLoaded3, 1);
+  assert.equal(legacy3.node.properties.h3c_story_migrated, true);
+});
+
+test('TakesPanel patch mode uses statusKey to skip unrelated status updates and aborts superseded askPatch', async () => {
+  const calls = [];
+  const state = {boxes: [{id: 'a', patches: [{id: 'p1'}, {id: 'p2'}]}, {id: 'b', patches: []}], bible: null};
+  const status1 = {
+    ok: true,
+    busy: false,
+    boxes: [
+      {id: 'a', status: 'done', patches: [{id: 'p1', status: 'done', created: 't1'}, {id: 'p2', status: 'next'}]},
+      {id: 'b', status: 'next'},
+    ],
+  };
+  const editor = {
+    state, selected: 0, stale: false, activeTab: 'prompt', status: status1,
+    box() { return this.state.boxes[this.selected]; },
+    statusOf(box) { return this.status?.boxes?.find(item => item.id === box?.id); },
+    bridgeStatusOf() { return null; },
+    host: {
+      projectAttached: false,
+      takes(action, body, {signal} = {}) {
+        const d = deferred();
+        const rec = {action, body, signal, aborted: false, resolve: d.resolve};
+        signal?.addEventListener('abort', () => { rec.aborted = true; d.resolve({ok: false, aborted: true}); });
+        calls.push(rec);
+        return d.promise;
+      },
+    },
+  };
+  const panel = new TakesPanel(editor, {target: 'patch'});
+
+  panel.renderPatch('a', 'p1');
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].signal instanceof AbortSignal, 'askPatch threads AbortSignal');
+  calls[0].resolve({ok: true, patch: {in_use: null, takes: []}});
+  await Promise.resolve();
+
+  // New status object where ONLY unrelated box 'b' changed -> box 'a' statusKey unchanged -> skips redundant fetch
+  editor.status = {
+    ok: true,
+    busy: false,
+    boxes: [
+      {id: 'a', status: 'done', patches: [{id: 'p1', status: 'done', created: 't1'}, {id: 'p2', status: 'next'}]},
+      {id: 'b', status: 'done'},
+    ],
+  };
+  panel.renderPatch('a', 'p1');
+  assert.equal(calls.length, 1, 'unrelated clip status change must not re-fetch patch takes');
+
+  // Patch status on box 'a' actually changes -> fetches fresh patch takes
+  editor.status = {
+    ok: true,
+    busy: false,
+    boxes: [
+      {id: 'a', status: 'done', patches: [{id: 'p1', status: 'done', created: 't2'}, {id: 'p2', status: 'next'}]},
+      {id: 'b', status: 'done'},
+    ],
+  };
+  panel.renderPatch('a', 'p1');
+  assert.equal(calls.length, 2);
+
+  // Switching to patch 'p2' while 'p1' is still in flight aborts 'p1'
+  panel.renderPatch('a', 'p2');
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].aborted, true, 'switching patches aborts superseded askPatch request');
+  assert.equal(calls[2].aborted, false);
+});
+
+test('TimelineHost.newProject flushes active typing, aborts on conflict or flush error, and resets editor state', async () => {
+  comfyMock.reset();
+  const initialDoc = {version: 1, prompt: '', boxes: [{id: 'a', frames: 48, prompt: 'Keep me safe'}]};
+  const {host, graph} = makeHostStub(initialDoc);
+  comfyMock.rootGraph = graph;
+  const events = [];
+  host.newProjectBusy = () => null;
+  host.projectStore = {bind(id, rev) { events.push(['bind', id, rev]); }};
+  host.configureProject = () => {};
+  host.historyState = () => ({});
+  host.history = {reset() { events.push(['historyReset']); }};
+  host.schedule = () => {};
+  host.showProgress = () => {};
+  host.openStudio = () => {};
+  host.isAutosaveEnabled = () => true;
+  host._projectStatus = () => {};
+  host.editor.flushTyping = () => { events.push(['flushTyping']); };
+  host.editor.load = () => { events.push(['editorLoad']); };
+  host.editor.selected = 3;
+  host.editor.selectedShot = 2;
+  host.editor.picked = 'a_l1';
+  host.editor.lastGoodStatus = {ok: true};
+  host.editor.takes = {ticket: 1, list: {box: 'a'}, asked: {box: 'a'}, shownBox: 'a'};
+
+  // 1. Existing conflict aborts without touching widget
+  let syncedConflict = 0;
+  host.saved = {
+    hasConflict: true,
+    syncConflictBanner() { syncedConflict += 1; },
+    async flush() { assert.fail('must not flush when already conflicted'); },
+    cancelPending() {},
+  };
+  await assert.rejects(() => host.newProject(), /conflict/i);
+  assert.equal(syncedConflict, 1);
+  assert.equal(JSON.parse(host.widget.value).boxes.length, 1);
+
+  // 2. Flush failure aborts and surfaces error without resetting timeline
+  events.length = 0;
+  host.saved = {
+    hasConflict: false,
+    syncConflictBanner() {},
+    async flush(opts) {
+      events.push(['flush', opts]);
+      throw new Error('Disk full');
+    },
+    cancelPending() {},
+  };
+  await assert.rejects(() => host.newProject(), /Disk full/);
+  assert.deepEqual(events[0], ['flushTyping']);
+  assert.deepEqual(events[1], ['flush', {ifDirty: true, throwOnConflict: true}]);
+  assert.equal(JSON.parse(host.widget.value).boxes.length, 1, 'failed flush must preserve current timeline');
+
+  // 3. Clean flush succeeds and resets editor state via resetEditorForProject
+  events.length = 0;
+  host.saved = {
+    hasConflict: false,
+    syncConflictBanner() {},
+    async flush(opts) { events.push(['flush', opts]); },
+    cancelPending() { events.push(['cancelPending']); },
+    changed() { events.push(['savedChanged']); },
+  };
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevMutationObserver = globalThis.MutationObserver;
+  const prevWindow = globalThis.window;
+  const prevInnerWidth = globalThis.innerWidth;
+  const prevInnerHeight = globalThis.innerHeight;
+  const prevWinAdd = globalThis.addEventListener;
+  const prevWinRemove = globalThis.removeEventListener;
+  const prevBody = document.body;
+  const prevDocAdd = document.addEventListener;
+  const prevDocRemove = document.removeEventListener;
+  const origCreate = document.createElement.bind(document);
+  try {
+    globalThis.window ??= globalThis;
+    globalThis.innerWidth ??= 1440;
+    globalThis.innerHeight ??= 900;
+    globalThis.addEventListener ??= () => {};
+    globalThis.removeEventListener ??= () => {};
+    globalThis.matchMedia ??= () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+    globalThis.localStorage ??= {getItem: () => null, setItem() {}};
+    globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+    document.createElement = (tag) => {
+      const node = origCreate(tag);
+      node.style.setProperty ??= function (k, v) { this[k] = v; };
+      node.style.removeProperty ??= function (k) { delete this[k]; };
+      return node;
+    };
+    document.body ??= document.createElement('body');
+    document.addEventListener ??= () => {};
+    document.removeEventListener ??= () => {};
+    await host.newProject();
+  } finally {
+    document.createElement = origCreate;
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.MutationObserver = prevMutationObserver;
+    globalThis.window = prevWindow;
+    globalThis.innerWidth = prevInnerWidth;
+    globalThis.innerHeight = prevInnerHeight;
+    globalThis.addEventListener = prevWinAdd;
+    globalThis.removeEventListener = prevWinRemove;
+    document.body = prevBody;
+    document.addEventListener = prevDocAdd;
+    document.removeEventListener = prevDocRemove;
+  }
+  assert.deepEqual(events[0], ['flushTyping']);
+  assert.deepEqual(events[1], ['flush', {ifDirty: true, throwOnConflict: true}]);
+  assert.equal(host.editor.selected, 0);
+  assert.equal(host.editor.selectedShot, 1);
+  assert.equal(host.editor.picked, null);
+  assert.equal(host.editor.lastGoodStatus, null);
+  assert.equal(host.editor.takes.list, null);
+  assert.equal(host.editor.takes.asked, null);
+  assert.equal(JSON.parse(host.widget.value).boxes.length, 0);
 });

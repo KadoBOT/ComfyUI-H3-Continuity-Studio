@@ -269,8 +269,8 @@ class LibraryServiceTest(unittest.TestCase):
 
         p1 = self._save_project("r1", "Original Title", "Seq-R1", rendered_count=1)
         with mock.patch.dict(sys.modules, {"server": fake_server_mod}):
-            # Direction 1: Library Manager rename updates custom_title, projects.title, timeline.story.title, revision, FTS, WS.
-            res = library_service.update_meta(p1, title="Director Cut")
+            # Direction 1: Library Manager rename updates custom_title, projects.title, timeline.story.title, revision, FTS, WS (forwarding client_id).
+            res = library_service.update_meta(p1, title="Director Cut", client_id="tab-meta-1")
             self.assertEqual(res["project"]["display_title"], "Director Cut")
             self.assertEqual(res["project"]["title"], "Director Cut")
 
@@ -284,6 +284,7 @@ class LibraryServiceTest(unittest.TestCase):
             self.assertEqual(emitted[0][0], "h3c-project-updated")
             self.assertEqual(emitted[0][1]["title"], "Director Cut")
             self.assertEqual(emitted[0][1]["revision"], 2)
+            self.assertEqual(emitted[0][1]["client_id"], "tab-meta-1")
 
             # Direction 2: Editing Story -> Brief Title via save_current clears/syncs custom_title immediately!
             tl2 = dict(loaded["timeline"])

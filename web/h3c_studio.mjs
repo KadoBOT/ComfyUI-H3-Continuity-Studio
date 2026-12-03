@@ -1,20 +1,20 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=007b8ed1efe6';
-import {LibraryManager} from './h3c_library_manager.mjs?v=e5deeb919cb8';
+import {LibraryManager} from './h3c_library_manager.mjs?v=a7a855524ab7';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=298d75ab8ff5';
-import * as tracks from './h3c_tracks.mjs?v=62215a4c482e';
+import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=afa1d9404313';
+import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
 
-import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=c9af25a6f165';
+import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=38b5746842b4';
 import {historyShortcut} from './h3c_history.mjs?v=7b463a843b43';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=44ec764c4004';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=8734f78c7d34';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=9cbb6888c0ea';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -1125,6 +1125,77 @@ export class Studio {
         openProject: async (proj) => { await this.host?.switchProject?.(proj.id); },
         createProject: async () => { this.libraryManager?.close(); this.openNewProject(); },
         onCurrentRemoved: async (ids, action) => { await this.host?.handleCurrentProjectRemoved?.(ids, action); },
+        clientId: () => this.host?.projectStore?.clientId ?? null,
+        onCurrentRenamed: async (title, updatedProject) => {
+          const host = this.host;
+          if (!host || host.removed || host.project) return;
+          const store = host.projectStore;
+          const cleanTitle = String(updatedProject?.display_title || updatedProject?.title || title || '').trim();
+          if (cleanTitle) {
+            try {
+              host.editor?.flushTyping?.();
+              const raw = host.widget?.value ?? host.editor?.host?.read?.() ?? '{}';
+              const doc = parseJSON(raw || '{}');
+              if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
+                doc.story = {...(doc.story && typeof doc.story === 'object' ? doc.story : {}), title: cleanTitle};
+                if (typeof host.writeTimeline === 'function') {
+                  host.writeTimeline(stringifyJSON(doc), false, true);
+                } else if (host.widget) {
+                  host.widget.value = stringifyJSON(doc);
+                }
+                host.editor?.load?.();
+                host.node?.setDirtyCanvas?.(true, true);
+              }
+            } catch {
+              // ignore unparseable timeline JSON
+            }
+          }
+          if (store) {
+            let nextRev = typeof updatedProject?.revision === 'number' ? updatedProject.revision : null;
+            let nextDiskSig = typeof updatedProject?.disk_sig === 'string' && updatedProject.disk_sig ? updatedProject.disk_sig : null;
+            if ((nextRev == null || !nextDiskSig) && store.projectId && typeof store.pollMeta === 'function') {
+              try {
+                const meta = await store.pollMeta(store.projectId);
+                if (typeof meta?.revision === 'number') nextRev = meta.revision;
+                if (typeof meta?.disk_sig === 'string' && meta.disk_sig) nextDiskSig = meta.disk_sig;
+              } catch {
+                // fall back to local revision increment below
+              }
+            }
+            if (nextRev == null && typeof store.revision === 'number') {
+              nextRev = store.revision + 1;
+            }
+            if (nextRev != null) {
+              store.revision = nextRev;
+              if (host.node) {
+                host.node.properties ??= {};
+                host.node.properties.h3c_project_revision = nextRev;
+              }
+            }
+            if (nextDiskSig) store.diskSig = nextDiskSig;
+            if (store.lastLoaded && typeof store.lastLoaded === 'object') {
+              const nextTimeline = store.lastLoaded.timeline && typeof store.lastLoaded.timeline === 'object'
+                ? {
+                    ...store.lastLoaded.timeline,
+                    story: {
+                      ...(store.lastLoaded.timeline.story && typeof store.lastLoaded.timeline.story === 'object'
+                        ? store.lastLoaded.timeline.story : {}),
+                      ...(cleanTitle ? {title: cleanTitle} : {}),
+                    },
+                  }
+                : store.lastLoaded.timeline;
+              store.lastLoaded = {
+                ...store.lastLoaded,
+                ...(cleanTitle ? {title: cleanTitle} : {}),
+                ...(nextRev != null ? {revision: nextRev} : {}),
+                ...(nextDiskSig ? {disk_sig: nextDiskSig} : {}),
+                timeline: nextTimeline,
+              };
+            }
+          }
+          this.refreshProjectTrigger();
+          this.refresh?.();
+        },
         onMutated: () => {
           this.refreshProjectTrigger();
           this.refresh?.();
@@ -2291,15 +2362,15 @@ export class Studio {
     }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
-      if (!event.ctrlKey && !event.metaKey && !event.altKey
-        && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
-        && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.togglePlayback();
-        return;
-      }
       if (!this.focusPage) {
+        if (!event.ctrlKey && !event.metaKey && !event.altKey
+          && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
+          && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.togglePlayback();
+          return;
+        }
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
         if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
           event.preventDefault();

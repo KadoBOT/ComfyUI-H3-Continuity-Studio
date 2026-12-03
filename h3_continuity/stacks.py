@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from fractions import Fraction
 
 import av
@@ -854,7 +855,6 @@ def build(
     main_fps = main_entry["video"].get("fps") or FPS
     name = stem(clip_id)
     path = os.path.join(folder, name + ".mp4")
-    temporary = os.path.join(folder, name + ".tmp.mp4")
 
     patch_spans = [{"patch": p, "entry": pe, "dir": pd} for p, pd, pe in active_patches]
     if freeze is not None:
@@ -987,6 +987,8 @@ def build(
         held_frame = None
 
     align = (switch or {}).get("align", {})
+    fd, temporary = tempfile.mkstemp(dir=folder, prefix=f".{name}.", suffix=".tmp.mp4")
+    os.close(fd)
     try:
         with av.open(temporary, mode="w") as container:
             stream = media._add_video_stream(
@@ -1024,11 +1026,11 @@ def build(
             container.mux(stream.encode(None))
             if audio_stream is not None:
                 media._mux_audio(container, audio_stream, *sound)
-        os.replace(temporary, path)
-    except BaseException:
-        if os.path.exists(temporary):
+        media._replace_with_retry(temporary, path)
+        temporary = None
+    finally:
+        if temporary and os.path.exists(temporary):
             os.remove(temporary)
-        raise
 
     out_entry = {
         "stack": clip_id,

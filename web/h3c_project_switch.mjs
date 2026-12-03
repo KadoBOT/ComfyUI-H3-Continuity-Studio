@@ -364,9 +364,18 @@ export async function resolveUnboundWorkflowProject(host, sequence, {
 export function canonicalJson(value) {
   if (typeof value === 'bigint') return value.toString();
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => {
+      const encoded = canonicalJson(item);
+      return encoded === undefined ? 'null' : encoded;
+    }).join(',')}]`;
+  }
+  const entries = [];
+  for (const k of Object.keys(value).sort()) {
+    const encoded = canonicalJson(value[k]);
+    if (encoded !== undefined) entries.push(`${JSON.stringify(k)}:${encoded}`);
+  }
+  return `{${entries.join(',')}}`;
 }
 
 export const EXTERNAL_SYNC_NOTICE_MS = 8000;
@@ -520,7 +529,17 @@ export function shouldSyncProjectEvent(detail, store, hostSequence = '') {
   if (store?.projectId && eventPid && eventPid === store.projectId) return true;
   const eventSeq = String(detail.sequence ?? '').trim();
   const localSeq = String(hostSequence ?? '').trim();
-  if (eventPid && eventSeq && localSeq && eventSeq === localSeq) return true;
+  const hasPersistedProject = Boolean(store?.lastLoaded) || (typeof store?.revision === 'number' && store.revision > 0);
+  if (
+    eventPid
+    && eventSeq
+    && localSeq
+    && eventSeq === localSeq
+    && isMatchableWorkflowSequence(localSeq)
+    && !hasPersistedProject
+  ) {
+    return true;
+  }
   return false;
 }
 

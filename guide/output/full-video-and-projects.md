@@ -2,7 +2,11 @@
 
 ## The full video
 
-When every clip has a saved take, H3 Continuity assembles one MP4 from the saved clip videos in Timeline order. It is built in the background: the Studio keeps showing every clip while it works, says *Building the full video in the background…*, and shows the links when it is ready. The Stage's **Full video** plays it; **Open in new tab** opens the file and **Download** in the top bar saves it. It is stored under `output/h3_sequences/<name>/`.
+Full video joining is **on demand** so individual clip renders and timeline edits stay fast:
+
+- Click **Full video** (or **Video so far** / **Partial video**) in the Stage to build a fast **draft** preview on demand (`<name>_draft.mp4`, `<name>_sofar.mp4`, or `<name>_partial.mp4`) via packet stream-copy where formats match, skipping continuation seam blending so you can review timing quickly.
+- When all clips are rendered and continuation seams need blending, click **Export master** to run full continuation seam blending, exposure smoothing, and master encoding into `<name>_full.mp4`. Zero-seam timelines that packet-copy cleanly promote directly to master.
+- Builds run in the background while Studio keeps playing individual clips; **Open in new tab** and **Download** save the assembled MP4 from `output/h3_sequences/<name>/`.
 
 While the video plays, a **playhead** follows it along the ruler, the clips and the audio lanes; it holds still at a cut while an [inserted bridge](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer) plays. Click or drag the ruler to move it: the selected clip's take seeks there while the moment is inside that clip, otherwise the video so far (or the full video) plays from there.
 
@@ -17,11 +21,12 @@ While the video plays, a **playhead** follows it along the ruler, the clips and 
 
 ## Checkpoints and autosave
 
-Studio persists every project under `user/h3c_projects/<project_id>/current.json` using debounced autosave (no polling loop, no heavy version folders):
+Studio persists every project in a shared local SQLite database at `user/__system/h3c_projects/studio.sqlite3` (WAL mode + FTS5 full-text search) with debounced autosave and automatic non-destructive migration from earlier `h3c_state/*.json`, `h3c_agent/projects/*.json`, and flat `h3c_projects/` files:
 
-- **Non-blocking conflict banner:** If a saved draft on disk differs from the timeline embedded in an opened ComfyUI workflow, Studio displays a non-blocking banner below the header with **Keep saved draft** and **Load from workflow** so neither copy is silently overwritten.
-- **Lightweight JSON checkpoints:** Click **Saved · Checkpoints ▾** in the header and choose **Save checkpoint…** to capture a named KB-sized JSON snapshot of your timeline, story, and active take IDs (`created` timestamps). Zero videos or latents are copied on disk.
-- **Safe restore & cleanup protection:** Restoring a checkpoint automatically saves a `"Before restore"` safety checkpoint first, then atomically restores the timeline and active takes. Takes referenced by any saved checkpoint are automatically protected from take deletion.
+- **Projects Library Manager (`<title> ▾` or `Ctrl/Cmd+K`):** Search, sort, pin, organize into folders, duplicate, archive, soft-delete to Trash, or clean up empty/duplicate drafts without cluttering your library with untouched blank projects.
+- **Non-blocking conflict banner:** If a saved draft in SQLite differs from the timeline embedded in an opened ComfyUI workflow, Studio displays a non-blocking banner below the header with **Keep saved draft** and **Load from workflow** so neither copy is silently overwritten.
+- **Lightweight checkpoints:** Open **Story → Checkpoints** (or **Project settings → Save checkpoint…**) to capture a named snapshot of your timeline, story, and active take IDs (`created` timestamps). Zero videos or latents are copied on disk.
+- **Safe restore & cleanup protection:** Restoring a checkpoint validates required takes first, saves a `"Before restore"` safety checkpoint, and then atomically restores the timeline and active takes. Takes referenced by any saved checkpoint or active edit are automatically protected from take deletion.
 
 ## Projects
 
@@ -51,18 +56,19 @@ Timeline clips, Cast, Story beats and selected references are cleared. Uploaded 
 ## Folder layout
 
 ```text
-user/h3c_projects/<project_id>/
-  current.json          # debounced autosave of timeline, story, and metadata
-  checkpoints/          # lightweight KB-sized JSON checkpoints (zero media copied)
-  workflow_snapshot.json
+user/__system/h3c_projects/
+  studio.sqlite3        # unified SQLite store (projects, checkpoints, library metadata, FTS5 search, AI settings)
 
 output/h3_sequences/<name>/
   seg_0001.mp4          # a clip's video, without carried context
   seg_0001.safetensors  # its original audio+video latents
   seg_0001_last.png     # its last frame
+  patch@<id>.mp4        # a non-destructive range patch take (plus .safetensors)
+  stack@<id>.mp4        # cached PyAV composite for edited or multi-layer clips
   bridge@<id>.mp4       # a bridge's new frames (plus .safetensors, _last.png)
   replace@<id>-<n>.mp4  # a replacement candidate (plus _preview.mp4, _original.mp4)
-  <name>_full.mp4       # the full video
+  <name>_draft.mp4      # fast on-demand packet-copy preview
+  <name>_full.mp4       # exported master full video
   manifest.json
   checks.json           # only if you ran the continuity check
   takes/                # earlier renders, one folder each

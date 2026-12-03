@@ -646,3 +646,122 @@ test('test_unbound_workflow_deduplication_reuses_existing_non_trashed_project_by
   assert.equal(unmatchedId, 'minted-1');
   assert.equal(minted, 1);
 });
+
+test('test_shouldSyncProjectEvent_never_hijacks_unrelated_tabs_sharing_sequence', async () => {
+  const {shouldSyncProjectEvent} = await import('../../web/h3c_project_switch.mjs');
+
+  // Two tabs sharing default sequence "timeline" with distinct persisted project IDs never overwrite each other
+  const tabAStore = {
+    projectId: 'proj-A',
+    clientId: 'tab-A',
+    revision: 3,
+    lastLoaded: {id: 'proj-A', sequence: 'timeline', revision: 3},
+  };
+  const tabBStore = {
+    projectId: 'proj-B',
+    clientId: 'tab-B',
+    revision: 2,
+    lastLoaded: {id: 'proj-B', sequence: 'timeline', revision: 2},
+  };
+  assert.equal(
+    shouldSyncProjectEvent({project_id: 'proj-B', sequence: 'timeline', client_id: 'tab-B'}, tabAStore, 'timeline'),
+    false,
+    'tab A on "timeline" must reject event for distinct project proj-B',
+  );
+  assert.equal(
+    shouldSyncProjectEvent({project_id: 'proj-A', sequence: 'timeline', client_id: 'tab-A'}, tabBStore, 'timeline'),
+    false,
+    'tab B on "timeline" must reject event for distinct project proj-A',
+  );
+  // Even an unpersisted draft on "timeline" must not match by sequence
+  assert.equal(
+    shouldSyncProjectEvent(
+      {project_id: 'proj-B', sequence: 'timeline', client_id: 'tab-B'},
+      {projectId: 'draft-local', clientId: 'tab-A', revision: 0, lastLoaded: null},
+      'timeline',
+    ),
+    false,
+  );
+
+  // Two tabs sharing a custom sequence with distinct persisted project IDs (either lastLoaded or revision > 0)
+  assert.equal(
+    shouldSyncProjectEvent(
+      {project_id: 'proj-other', sequence: 'shared_film', client_id: 'tab-B'},
+      {projectId: 'proj-A', clientId: 'tab-A', revision: 0, lastLoaded: {id: 'proj-A', sequence: 'shared_film'}},
+      'shared_film',
+    ),
+    false,
+    'tab with lastLoaded persisted project must not be hijacked by another project on same sequence',
+  );
+  assert.equal(
+    shouldSyncProjectEvent(
+      {project_id: 'proj-other', sequence: 'shared_film', client_id: 'tab-B'},
+      {projectId: 'proj-A', clientId: 'tab-A', revision: 2, lastLoaded: null},
+      'shared_film',
+    ),
+    false,
+    'tab with revision > 0 must not be hijacked by another project on same sequence',
+  );
+
+  // Same project_id from another client still syncs even on "timeline" with revision > 0
+  assert.equal(
+    shouldSyncProjectEvent({project_id: 'proj-A', sequence: 'timeline', client_id: 'tab-B'}, tabAStore, 'timeline'),
+    true,
+  );
+
+  // Unpersisted local workflow on a matchable custom sequence still syncs by sequence
+  assert.equal(
+    shouldSyncProjectEvent(
+      {project_id: 'legacy_1234', sequence: 'custom_film', client_id: 'mcp-agent'},
+      {projectId: 'temp-local', clientId: 'tab-A', revision: 0, lastLoaded: null},
+      'custom_film',
+    ),
+    true,
+  );
+});
+
+test('test_canonicalJson_json_undefined_semantics_and_checkMismatch_ignores_key_order', async () => {
+  const {canonicalJson} = await import('../../web/h3c_project_switch.mjs');
+
+  // canonicalJson omits undefined object properties and maps undefined array items to null
+  assert.equal(
+    canonicalJson({b: 2, a: 1, dropped: undefined, nested: {z: undefined, y: 'ok'}}),
+    '{"a":1,"b":2,"nested":{"y":"ok"}}',
+  );
+  assert.equal(
+    canonicalJson([1, undefined, 2, {k: undefined, v: 3}]),
+    '[1,null,2,{"v":3}]',
+  );
+  assert.equal(canonicalJson(undefined), undefined);
+
+  // checkMismatch uses canonicalJson so reordered keys or omitted undefined props do not cause false mismatch
+  const client = new ProjectStoreClient({fetchImpl: async () => ({ok: true, status: 200, text: async () => '{}'})});
+  const serverProject = {
+    id: 'p-canon',
+    revision: 4,
+    timeline: {
+      boxes: [{prompt: 'Shot 1', id: 'b1', seed: 18446744073709551615n}],
+      prompt: 'Shared',
+      version: 1,
+    },
+  };
+  const reorderedCanvas = {
+    version: 1,
+    prompt: 'Shared',
+    extraUndef: undefined,
+    boxes: [{id: 'b1', seed: 18446744073709551615n, prompt: 'Shot 1', beat: undefined}],
+  };
+  assert.equal(client.checkMismatch(reorderedCanvas, null, serverProject).mismatch, false);
+  assert.equal(
+    client.checkMismatch('{"version":1,"prompt":"Shared","boxes":[{"id":"b1","seed":18446744073709551615,"prompt":"Shot 1"}]}', null, serverProject).mismatch,
+    false,
+  );
+
+  // Genuine difference (e.g. 64-bit seed changed by 1) still flags mismatch
+  const changedCanvas = {
+    version: 1,
+    prompt: 'Shared',
+    boxes: [{id: 'b1', seed: 18446744073709551614n, prompt: 'Shot 1'}],
+  };
+  assert.equal(client.checkMismatch(changedCanvas, null, serverProject).mismatch, true);
+});

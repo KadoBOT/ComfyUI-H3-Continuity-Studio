@@ -3,6 +3,8 @@
 import datetime
 import math
 import os
+import tempfile
+import time
 from fractions import Fraction
 
 import av
@@ -504,7 +506,12 @@ def stream_copy_video_with_audio(
     parent = os.path.dirname(output_path)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    temporary = output_path + ".tmp.mp4"
+    fd, temporary = tempfile.mkstemp(
+        dir=parent or ".",
+        prefix=f".{os.path.basename(output_path)}.",
+        suffix=".tmp.mp4",
+    )
+    os.close(fd)
     frames = 0
     has_audio = audio is not None and audio[0] is not None and audio[0].shape[-1] > 0 and bool(audio[1])
     try:
@@ -531,11 +538,11 @@ def stream_copy_video_with_audio(
                 frames += 1
             if audio_stream is not None:
                 _mux_audio(dst_container, audio_stream, *audio)
-        os.replace(temporary, output_path)
-    except BaseException:
-        if os.path.exists(temporary):
+        _replace_with_retry(temporary, output_path)
+        temporary = None
+    finally:
+        if temporary and os.path.exists(temporary):
             os.remove(temporary)
-        raise
     fps_val = float(rate) if rate is not None else 24.0
     return {
         "file": os.path.basename(output_path),
@@ -554,6 +561,17 @@ def _signature(path):
         context = stream.codec_context
         return (context.name, bytes(context.extradata or b""), context.width, context.height, stream.average_rate,
                 video_stream_color_space(stream) or "sRGB")
+
+
+def _replace_with_retry(src, dst, attempts=5, delay=0.02):
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= attempts:
+                raise
+            time.sleep(delay * (attempt + 1))
 
 
 def _replace(temporary, path):
@@ -739,7 +757,16 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     copy = formats_match and not has_seams
     k_mult = _fps_multiplier(float(rate))
     decay_len = max(1, round(OVERLAP_EXPOSURE_DECAY_SECONDS * float(rate)))
-    temporary = temporary or path + ".tmp.mp4"
+    if temporary is None:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(
+            dir=parent or ".",
+            prefix=f".{os.path.basename(path)}.",
+            suffix=".tmp.mp4",
+        )
+        os.close(fd)
     converted = set()
     blended_seams = 0
     try:
@@ -848,11 +875,11 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                 container.mux(video_stream.encode(None))
             if audio_stream is not None:
                 _mux_audio(container, audio_stream, *audio)
-    except BaseException:
-        if os.path.exists(temporary):
+        written, note = _replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary and os.path.exists(temporary):
             os.remove(temporary)
-        raise
-    written, note = _replace(temporary, path)
     if isinstance(report, dict):
         report["copy"] = bool(copy)
         report["blended_seams"] = int(blended_seams)

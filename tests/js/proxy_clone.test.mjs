@@ -50,3 +50,28 @@ test('captureStillBody handles Vue Proxy values in snapshot.output and snapshot.
   assert.deepEqual(body.workflow.ui.extra.nested, {flag: true});
   assert.equal(body.seed, 1844674407370955161n);
 });
+
+test('cloneJSON clones Vue Proxy asset bindings with BigInt and h3c_timeline.js uses cloneJSON for assets', async () => {
+  const fs = await import('node:fs');
+  const {fileURLToPath} = await import('node:url');
+  const {cloneJSON} = await import('../../web/h3c_project.mjs');
+
+  const assets = reactive([
+    reactive({
+      asset_id: 'a1',
+      bindings: reactive([reactive({kind: 'picture', slot: 'image1', seed: 18446744073709551615n})]),
+    }),
+  ]);
+  assert.throws(() => structuredClone(assets), /could not be cloned|Proxy/i);
+  const cloned = cloneJSON(assets);
+  assert.deepEqual(cloned, [
+    {asset_id: 'a1', bindings: [{kind: 'picture', slot: 'image1', seed: 18446744073709551615n}]},
+  ]);
+  cloned[0].bindings[0].slot = 'image2';
+  assert.equal(assets[0].bindings[0].slot, 'image1');
+
+  const timelineSrc = fs.readFileSync(fileURLToPath(new URL('../../web/h3c_timeline.js', import.meta.url)), 'utf8');
+  assert.match(timelineSrc, /node\.properties\.h3c_asset_bindings\s*=\s*cloneJSON\(value\.assets\s*\?\?\s*\[\]\)/);
+  assert.match(timelineSrc, /let\s+bindings\s*=\s*cloneJSON\(body\.assets\s*\?\?\s*\[\]\)/);
+  assert.doesNotMatch(timelineSrc, /structuredClone\((?:value|body)\.assets\s*\?\?\s*\[\]\)/);
+});
