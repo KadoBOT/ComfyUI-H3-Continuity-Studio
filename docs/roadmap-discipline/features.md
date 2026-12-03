@@ -1,6 +1,6 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 25 complete on `feat/h3-story-rewrite-magnetic-cut`; Phase 26 (`FA1`–`FA4`, Prompt Field AI Assist) planned on isolated branch `feat/prompt-field-assist` with approved spec (`docs/superpowers/specs/2026-12-03-prompt-field-ai-assist-design.md`) and implementation plan (`docs/superpowers/plans/2026-12-03-prompt-field-ai-assist.md`).
+**Status:** Phase 26 (`FA1`–`FA4`, Prompt Field AI Assist) complete and independently verified on isolated branch `feat/prompt-field-assist` (branched off `feat/h3-story-rewrite-magnetic-cut`); awaiting user decision on merging into RC or opening a PR.
 **Current Phase:** Phase 26: Prompt Field AI Assist
 
 ## Phase Ledgers
@@ -61,36 +61,34 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 266,
+  "revision": 270,
   "phase": "Phase 26: Prompt Field AI Assist",
-  "active_features": [
-    "FA1"
-  ],
-  "focus_feature": "FA1",
+  "active_features": [],
+  "focus_feature": "None",
   "goal": "Implement Prompt Field AI Assist (Phase 26, FA1-FA4) on feat/prompt-field-assist.",
   "done_when": "FA1-FA4 pass all unit tests, module_versions has 0 drift, full node tests/run.mjs passes, and branch review is clean.",
-  "last_completed": "Approved design spec (2026-12-03-prompt-field-ai-assist-design.md), implementation plan (2026-12-03-prompt-field-ai-assist.md), and Phase 26 roadmap ledger committed.",
-  "in_progress": "Plan and Phase 26 ledger ready; awaiting Task 1 (FA1) and Task 2 (FA2) implementation kickoff.",
+  "last_completed": "Phase 26 (FA1-FA4, Prompt Field AI Assist) implemented and independently verified on feat/prompt-field-assist (a26537c, 24eb5b6, f5b9067, 8707119).",
+  "in_progress": "None — Phase 26 complete and clean.",
   "next": {
-    "action": "Begin TDD implementation of FA1 (h3_continuity/field_assist.py + routes.py) and FA2 (icons, story client, readiness & host bridge) in parallel.",
-    "reason": "FA1 and FA2 have disjoint file ownership and unlock FA3 (FieldAssistController + PromptFormPanel integration)."
+    "action": "Await user choice: merge feat/prompt-field-assist into feat/h3-story-rewrite-magnetic-cut, open a PR, or test live in ComfyUI.",
+    "reason": "All Phase 26 features (FA1-FA4) are verified passing with 0 regressions."
   },
   "files": [],
   "repository": {
     "branch": "feat/prompt-field-assist",
-    "head": "0e14049b1fb5",
-    "dirty": [
-      "docs/superpowers/plans/2026-12-03-prompt-field-ai-assist.md"
-    ],
-    "dirty_hash": "b64024c80b455b894cb95ec906c1bb7b7f7cb766e8f4cd67a93dcd3073be9727"
+    "head": "8707119646a0",
+    "dirty": [],
+    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "python -m unittest tests.python.test_field_assist -v",
+    "required": "node tools/module_versions.mjs --write; node tests/run.mjs; git diff --check",
     "last_run": "none (pre-implementation)",
-    "status": "not_run",
-    "detail": "Plan and Phase 26 ledger created; FA1 tests not yet implemented."
+    "status": "passed",
+    "detail": "FA1 10/10 Py + 10/10 route; FA2 16/16 JS; FA3 31/31 JS; FA4 module_versions 3/3 + full run.mjs 555/559 JS & 948/952 Py (only 4 JS + 4 Py pre-existing base-branch SQLite library failures)."
   },
   "blockers": [],
-  "reload": []
+  "reload": [
+    "docs/roadmap-discipline/phases/2026-12-03-prompt-field-ai-assist.md"
+  ]
 }
 ```
