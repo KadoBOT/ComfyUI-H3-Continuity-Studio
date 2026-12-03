@@ -8,7 +8,7 @@ import { templateRow } from './h3c_templates.mjs?v=ff7103cdcba7';
 import { soundtrackLine, soundtrackSlots } from './h3c_timeline_model.mjs?v=d7d80ca027c4';
 
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=990e7177d821';
-import { partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoSeconds } from './h3c_partial_video.mjs?v=201bf0f48645';
+import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoButtonLabel, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=201bf0f48645';
 import {historyShortcut} from './h3c_history.mjs?v=e72e7507a277';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
@@ -467,7 +467,10 @@ export class Studio {
     this.notice = el('div', 'h3cx-notice');
 
     const views = el('div', 'h3cx-switch');
-    this.fullButton = button('Full video', 'Play the whole Timeline', () => this.setView('full'));
+    this.fullButton = button('Full video', 'Play the whole Timeline', () => this.openFullView());
+    this.exportMasterButton = button('Export master',
+      'Blend continuation seams and write the final full MP4 for download', () => this.requestExportMaster());
+    this.exportMasterButton.hidden = true;
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     this.switchButton = button('Compare with active take', '', () => this.switchTake());
     this.fullLinks = el('span', 'h3cx-links');
@@ -481,7 +484,7 @@ export class Studio {
     this.takeLinks.append(this.takeOpen, this.takeDownload, this.pinButton);
     this.pinMenu = el('span', 'h3cx-links h3cx-pin-menu');
     this.pinMenu.hidden = true;
-    views.append(this.fullButton, this.takeButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
+    views.append(this.fullButton, this.exportMasterButton, this.takeButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
     this.exportStatus = el('div', 'h3cx-export-status');
     this.exportStatus.setAttribute('role', 'status');
     this.exportProgress = el('progress');
@@ -1209,9 +1212,38 @@ export class Studio {
   }
 
   setView(view) {
+    if (view !== 'full') {
+      this.pendingFullPlay = false;
+      this.pendingRegion = null;
+    }
     this.view = view;
     if (this.mobileMedia.matches) this.backToViewer();
     this.refresh();
+  }
+
+  openFullView() {
+    const editor = this.host?.editor;
+    if (!editor) return;
+    const exportState = videoExport(editor.status);
+    const fullUrl = editor.fullLink.hidden ? null : editor.fullLink.getAttribute('href');
+    const attached = editor.host?.projectAttached === true;
+    if (fullUrl && exportState?.ready !== false) {
+      this.setView('full');
+      return;
+    }
+    if (exportState?.can_build && !attached) {
+      this.pendingFullPlay = true;
+      this.setView('full');
+      this.host.buildVideo?.('draft');
+      return;
+    }
+    if (fullUrl) this.setView('full');
+  }
+
+  requestExportMaster() {
+    const editor = this.host?.editor;
+    if (!editor || editor.host?.projectAttached === true) return;
+    this.host.buildVideo?.('master');
   }
 
   refresh() {
@@ -1230,10 +1262,15 @@ export class Studio {
     const full = host.editor.fullLink.hidden ? null : host.editor.fullLink.getAttribute('href');
     const partial = full ? host.editor.partialVideo : null;
     const soFar = full ? host.editor.previewVideo : null;
+    const exportState = videoExport(host.editor.status);
+    const isDraftFull = !partial && !soFar && exportState?.quality === 'draft' && exportState?.needs_master;
     this.downloadVideo.disabled = !full;
     this.downloadVideo.title = partial ? `Download the partial video: ${partialTitle(partial)}`
       : soFar ? `Download the ${previewBadge(soFar).toLowerCase()}`
-      : full ? 'Download the existing assembled full video' : 'No assembled full video is available yet.';
+      : isDraftFull ? 'Download the fast draft full video (click Export master for blended seams)'
+      : full ? 'Download the assembled full video'
+      : exportState?.can_build ? 'Click Full video or Export master to build a downloadable video first.'
+      : 'No assembled full video is available yet.';
     this.downloadVideo.dataset.file = full ? host.editor.fullDownloadLink.download : '';
     const cancel = this.story?.panel?.cancelButton;
     if (cancel) {
@@ -1560,9 +1597,22 @@ export class Studio {
       [item.video, item.preview?.file, item.preview?.original].some(same));
   }
 
-  // The full video from `start` to `end` seconds: a replacement's region with a second either side.
+  // The full video from `start` to `end` seconds: a replacement's region or clip join preview.
   playRegion({start, end} = {}) {
     if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+    const editor = this.host?.editor;
+    const exportState = videoExport(editor?.status);
+    const fullUrl = editor && !editor.fullLink.hidden ? editor.fullLink.getAttribute('href') : null;
+    const attached = editor?.host?.projectAttached === true;
+    if (!fullUrl || exportState?.ready === false) {
+      if (exportState?.can_build && !attached) {
+        this.pendingRegion = {start, end};
+        this.pendingFullPlay = true;
+        this.setView('full');
+        this.host.buildVideo?.('draft');
+      }
+      return;
+    }
     this.setView('full');
     const video = this.screen.querySelector('video:not(.h3cx-live)');
     if (!video) return;
@@ -1611,34 +1661,48 @@ export class Studio {
     const partial = fullUrl ? editor.partialVideo : null;
     // The video so far plays once asked for; the take of the selected clip stays the default while clips render.
     const soFar = fullUrl ? editor.previewVideo : null;
-    const building = !!(editor.status?.preview_video_building || editor.status?.full_video_building);
-    const exportError = editor.status?.preview_error || editor.status?.export_error || '';
-    const previewPending = !!(editor.status?.preview_video_building || editor.status?.preview_error);
-    const exportName = previewPending ? 'video so far' : 'full video';
-    setText(this.exportMessage, building ? `${fullUrl ? 'Updating' : 'Building'} the ${exportName}…`
+    const exportState = videoExport(editor.status);
+    const attached = editor.host?.projectAttached === true;
+    const building = !!(exportState?.building || editor.status?.preview_video_building || editor.status?.full_video_building);
+    const exportError = exportState?.error || editor.status?.preview_error || editor.status?.export_error || '';
+    const previewPending = !!(editor.status?.preview_video_building || editor.status?.preview_error || exportState?.mode === 'so_far');
+    const buildingMaster = building && exportState?.building_quality === 'master';
+    const exportName = exportState?.mode === 'partial' ? 'partial video'
+      : previewPending ? 'video so far'
+      : buildingMaster ? 'master full video'
+      : exportState?.building_quality === 'draft' ? 'fast preview' : 'full video';
+    setText(this.exportMessage, building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
       : exportError);
     this.exportProgress.hidden = !building;
     this.exportStatus.hidden = !this.exportMessage.textContent;
-    const view = this.view ?? (fullUrl && !soFar ? 'full' : 'take');
+    const view = this.view ?? 'take';
     this.fullButton.setAttribute('aria-pressed', String(view === 'full'));
     this.takeButton.setAttribute('aria-pressed', String(view === 'take'));
     setText(this.takeButton, layer ? `Video ${editor.pickedLabel()} · take` : box?.layers?.length
       ? `Clip ${editor.selected + 1} · videos together` : box ? `Clip ${editor.selected + 1} · active take` : 'Clip take');
-    this.fullButton.disabled = !fullUrl;
-    this.fullButton.setAttribute('aria-busy', String(building));
-    setText(this.fullButton, soFar ? previewLabel(soFar) : previewPending
-      ? `Video so far · ${building ? 'building…' : 'unavailable'}` : 'Full video');
+    const canClickFull = !!(fullUrl || (exportState?.can_build && !attached));
+    this.fullButton.disabled = !canClickFull;
+    this.fullButton.setAttribute('aria-busy', String(building && !buildingMaster));
+    setText(this.fullButton, soFar ? previewLabel(soFar) : videoButtonLabel(editor.status));
     this.fullButton.title = partial ? `Play the partial video: ${partialTitle(partial)}`
       : soFar ? previewTitle(soFar)
       : fullUrl ? 'Play the whole Timeline'
+      : canClickFull ? 'Build a fast preview and play the Timeline'
       : this.exportMessage.textContent || 'No video yet: render the first clip to watch the video so far.';
+    if (this.exportMasterButton) {
+      const showMaster = !attached && exportState?.mode === 'full' && !!exportState?.needs_master;
+      this.exportMasterButton.hidden = !showMaster;
+      this.exportMasterButton.disabled = !showMaster || buildingMaster;
+      this.exportMasterButton.setAttribute('aria-busy', String(buildingMaster));
+      setText(this.exportMasterButton, buildingMaster ? 'Exporting master…' : 'Export master');
+    }
     this.takeButton.disabled = !box;
     const inUse = chosen?.bridge ? editor.bridgeStatusOf(chosen.box) : chosen ? editor.statusOf(box) : null;
     this.switchButton.hidden = !inUse?.video || !['chosen', chosen.bridge ? 'bridge' : 'take'].includes(view);
     setText(this.switchButton, view === 'chosen' ? 'Compare with active take' : 'Back to selected take');
     this.switchButton.title = view === 'chosen' ? 'Play the take in use from the same moment'
       : 'Play the chosen take from the same moment';
-    this.fullLinks.hidden = view !== 'full';
+    this.fullLinks.hidden = view !== 'full' || !fullUrl;
     this.takeLinks.hidden = view === 'full' || !takeUrl;
     for (const node of [this.takeOpen, this.takeDownload]) {
       if (takeUrl) node.href = takeUrl;
@@ -1675,16 +1739,31 @@ export class Studio {
       if (view === 'full' && src && !this.resumeAt && playing?.dataset.view === 'full' && playing.getAttribute('src') !== src) {
         this.resumeAt = {time: playing.currentTime, playing: !playing.paused};
       }
-      if (src) this.showVideo(src, {view, box: view === 'bridge' ? this.bridgeBox : box?.id ?? ''});
-      else this.showMessage(view === 'full' ? (this.exportMessage.textContent
-        || 'No video yet: render the first clip to watch the video so far.') : 'Not rendered yet');
+      if (view === 'full' && src && exportState?.ready !== false) {
+        const region = this.pendingRegion;
+        const autoPlay = this.pendingFullPlay;
+        this.pendingRegion = null;
+        this.pendingFullPlay = false;
+        if (autoPlay && !region && !this.resumeAt) this.resumeAt = {time: 0, playing: true};
+        this.showVideo(src, {view, box: box?.id ?? ''});
+        if (region) this.playRegion(region);
+      } else if (src) {
+        this.showVideo(src, {view, box: view === 'bridge' ? this.bridgeBox : box?.id ?? ''});
+      } else {
+        this.showMessage(view === 'full' ? (this.exportMessage.textContent
+          || (canClickFull ? 'Timeline changed — click Full video to build a fast preview.'
+            : 'No video yet: render the first clip to watch the video so far.')) : 'Not rendered yet');
+      }
+      const isDraftFull = view === 'full' && !partial && !soFar && !!src
+        && exportState?.quality === 'draft' && !!exportState?.needs_master;
       setText(this.badge, view === 'chosen' ? this.chosenLabel(chosen) : view === 'candidate' ? this.candidate.label
         : view === 'bridge'
         ? `Bridge before clip ${editor.selected + 1}${!entry || entry.status === 'done' ? '' : ' · older take'}`
         : view === 'take' && takeUrl && (layer ? layerEntry : entry).status !== 'done'
         ? (!layer && entry?.reason ? `Outdated take — ${entry.reason}` : OLDER_TAKE)
         : view === 'full' && partial ? partialBadge(partial)
-        : view === 'full' && soFar ? previewBadge(soFar) : '');
+        : view === 'full' && soFar ? previewBadge(soFar)
+        : isDraftFull ? draftBadge() : '');
     }
     this.badge.hidden = !this.badge.textContent;
   }
