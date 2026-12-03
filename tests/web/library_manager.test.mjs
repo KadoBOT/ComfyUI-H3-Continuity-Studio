@@ -6,6 +6,11 @@ installDom();
 
 // Extend FakeElement with minimal dialog & selector helpers needed by LibraryManager.
 const FakeElementProto = Object.getPrototypeOf(document.createElement('div'));
+const origDispatchEvent = FakeElementProto.dispatchEvent;
+FakeElementProto.dispatchEvent = function (event) {
+  event.target ??= this;
+  return origDispatchEvent.call(this, event);
+};
 FakeElementProto.focus ??= function () { document.activeElement = this; };
 FakeElementProto.blur ??= function () { if (document.activeElement === this) document.activeElement = null; };
 FakeElementProto.select ??= () => {};
@@ -338,7 +343,10 @@ test('pin toggle, move to folder, duplicate, archive, trash, restore, and perman
   assert.deepEqual(h.removed, [{ids: ['p1'], action: 'trash'}]);
 
   // Switch to Trash view: Restore & Delete permanently with opt-in delete_media checkbox (unchecked by default)
-  h.setProjects([{...sampleProjects()[1], trashed_at: ts(60)}]);
+  h.setProjects([
+    {...sampleProjects()[1], trashed_at: ts(60)},
+    {...sampleProjects()[2], trashed_at: ts(90)},
+  ]);
   findAll(h.manager.dialog, (n) => n.dataset.view === 'trash')[0].click();
   await flush();
 
@@ -346,15 +354,49 @@ test('pin toggle, move to folder, duplicate, archive, trash, restore, and perman
   await flush();
   assert.ok(h.calls.some((c) => c.path === '/h3c/library/projects/p2/restore'));
 
+  // Single delete with default unchecked checkbox -> delete_media: false
   buttonNamed(row2(), 'Delete permanently').click();
-  const deleteMediaCb = h.manager.confirmBar.querySelector('input[type="checkbox"]');
+  let deleteMediaCb = h.manager.confirmBar.querySelector('input[type="checkbox"]');
   assert.ok(deleteMediaCb, 'RC mode renders opt-in delete_media checkbox');
   assert.equal(deleteMediaCb.checked, false, 'delete_media checkbox is unchecked by default');
   assert.match(h.manager.confirmBar.textContent, /Also delete unreferenced rendered videos & takes from disk/);
+  buttonNamed(h.manager.confirmBar, 'Delete permanently').click();
+  await flush();
+  assert.deepEqual(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/delete').at(-1)?.body, {delete_media: false});
+
+  // Single delete with checkbox checked -> delete_media: true
+  buttonNamed(row2(), 'Delete permanently').click();
+  deleteMediaCb = h.manager.confirmBar.querySelector('input[type="checkbox"]');
+  assert.equal(deleteMediaCb.checked, false, 'checkbox resets to unchecked on next confirm');
   deleteMediaCb.checked = true;
   buttonNamed(h.manager.confirmBar, 'Delete permanently').click();
   await flush();
-  assert.deepEqual(h.calls.find((c) => c.path === '/h3c/library/projects/p2/delete')?.body, {delete_media: true});
+  assert.deepEqual(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/delete').at(-1)?.body, {delete_media: true});
+
+  // Bulk delete in Trash: unchecked sends delete_media: false, checked sends delete_media: true
+  const trashCbs = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-check'));
+  for (const cb of trashCbs) { cb.checked = true; cb.fire('change'); }
+  buttonNamed(h.manager.bulkBar, 'Delete permanently').click();
+  let bulkCb = h.manager.confirmBar.querySelector('input[type="checkbox"]');
+  assert.ok(bulkCb, 'RC bulk permanent delete shows delete_media checkbox');
+  assert.equal(bulkCb.checked, false, 'RC bulk delete_media checkbox is unchecked by default');
+  buttonNamed(h.manager.confirmBar, 'Delete permanently').click();
+  await flush();
+  assert.deepEqual(
+    h.calls.filter((c) => c.path === '/h3c/library/bulk').at(-1)?.body,
+    {ids: ['p2', 'p3'], action: 'delete', delete_media: false},
+  );
+
+  for (const cb of findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-check'))) { cb.checked = true; cb.fire('change'); }
+  buttonNamed(h.manager.bulkBar, 'Delete permanently').click();
+  bulkCb = h.manager.confirmBar.querySelector('input[type="checkbox"]');
+  bulkCb.checked = true;
+  buttonNamed(h.manager.confirmBar, 'Delete permanently').click();
+  await flush();
+  assert.deepEqual(
+    h.calls.filter((c) => c.path === '/h3c/library/bulk').at(-1)?.body,
+    {ids: ['p2', 'p3'], action: 'delete', delete_media: true},
+  );
   h.manager.destroy();
 
   // Main mode (supportsDeleteMediaOption === false) omits checkbox
@@ -514,108 +556,213 @@ test('folder create, rename, and delete work inline without window.prompt or win
   h.manager.destroy();
 });
 
-test('Studio.key guards shortcuts while Library Manager is open and opens library on Ctrl/Cmd+K', async () => {
+test('Studio.key guards ALL NLE shortcuts while Library Manager is open and opens library on Ctrl/Cmd+K', async () => {
+  document.activeElement = document.body;
   const {Studio} = await import('../../web/h3c_studio.mjs');
   const calls = [];
   const mockStudio = {
-    host: {undo: () => calls.push('undo'), project: null},
+    host: {
+      undo: () => calls.push('undo'),
+      project: null,
+      editor: {
+        setRangeIn: () => calls.push('in'),
+        setRangeOut: () => calls.push('out'),
+        clearRange: () => calls.push('clearRange'),
+        deleteSelected: () => calls.push('delete'),
+      },
+    },
     libraryManager: {isOpen: true},
     openLibrary: () => calls.push('openLibrary'),
+    togglePlayback: () => calls.push('play'),
+    shuttle: (d) => calls.push(`shuttle:${d}`),
+    splitAtPlayhead: () => calls.push('split'),
+    addOrEditMarkerAtPlayhead: () => calls.push('marker'),
+    close: () => calls.push('close'),
+    currentPlayheadFrame: () => 0,
   };
 
-  // While LibraryManager is open, Ctrl+Z and Escape do not reach Studio
-  const ctrlZ = keyEvent('z', {ctrlKey: true, target: {closest: () => null}});
-  Studio.prototype.key.call(mockStudio, ctrlZ);
-  assert.equal(ctrlZ.stopped, true);
-  assert.deepEqual(calls, []);
+  // While LibraryManager is open, NO shortcuts leak to Studio or timeline
+  const leakedKeys = [
+    [' ', {code: 'Space'}],
+    ['j', {}],
+    ['k', {}],
+    ['l', {}],
+    ['i', {}],
+    ['o', {}],
+    ['s', {}],
+    ['m', {}],
+    ['Delete', {}],
+    ['Backspace', {}],
+    ['Escape', {}],
+    ['z', {ctrlKey: true}],
+  ];
+  for (const [k, extra] of leakedKeys) {
+    const ev = keyEvent(k, {target: document.body, ...extra});
+    Studio.prototype.key.call(mockStudio, ev);
+    assert.equal(ev.stopped, true, `key ${k} must stop propagation while LibraryManager is open`);
+  }
+  assert.deepEqual(calls, [], 'no NLE or Studio actions should fire while LibraryManager is open');
 
   // When closed, Ctrl+K opens the library
   mockStudio.libraryManager.isOpen = false;
-  const ctrlK = keyEvent('k', {ctrlKey: true, target: {closest: () => null}});
+  const ctrlK = keyEvent('k', {ctrlKey: true, target: document.body});
   Studio.prototype.key.call(mockStudio, ctrlK);
   assert.equal(ctrlK.prevented, true);
   assert.equal(ctrlK.stopped, true);
   assert.deepEqual(calls, ['openLibrary']);
 
-  // When attached to a Managed API project, Ctrl+K does NOT open local library
+  // Inside an editable input, Ctrl+K does NOT steal focus to open library
+  calls.length = 0;
+  const textInput = document.createElement('input');
+  Studio.prototype.key.call(mockStudio, keyEvent('k', {ctrlKey: true, target: textInput}));
+  assert.deepEqual(calls, []);
+
+  // When attached to a Managed API project, Ctrl/Cmd+K does NOT open local library
   calls.length = 0;
   mockStudio.host.project = {mode: 'attached', id: 'managed-1'};
-  Studio.prototype.key.call(mockStudio, keyEvent('k', {metaKey: true, target: {closest: () => null}}));
+  Studio.prototype.key.call(mockStudio, keyEvent('k', {metaKey: true, target: document.body}));
   assert.deepEqual(calls, []);
 });
 
-test('StoryPanel renders Manage library button inside Saved stories while keeping legacy controls', async () => {
-  const {StoryPanel} = await import('../../web/h3c_story_panel.mjs');
-  let opened = 0;
-  const panel = new StoryPanel({
-    write() {}, rewrite() {}, checkAll() {}, cancel() {}, undo() {}, saveKey() {}, forgetKey() {},
-    listStories: async () => ({rows: [], names: {}}),
-    openSavedStory() {},
-    deleteSavedStory() {},
-    renameSavedStory() {},
-    deleteSavedStoryGroup() {},
-    openLibrary: () => { opened += 1; },
-  });
-  const manageBtn = buttonNamed(panel.libraryEl, 'Manage library…');
-  manageBtn.click();
-  assert.equal(opened, 1);
-  assert.ok(panel.libraryGroup);
-  assert.ok(panel.librarySelect);
-  assert.ok(panel.libraryOpen);
-});
-
-test('mountSavedState cancelPending and skipAutoSave prevent resurrecting removed or blank draft projects', async (t) => {
-  t.mock.timers.enable({apis: ['setTimeout', 'setInterval', 'Date']});
-  const listeners = {};
-  const prevAdd = document.addEventListener;
-  const prevRemove = document.removeEventListener;
-  const prevHidden = document.hidden;
+test('RC Studio renders ONE header project trigger (no duplicate select), wires LibraryManager with delete_media, removes + New story, and refreshes title on Brief edit', async () => {
   const prevWindow = globalThis.window;
-  document.hidden = false;
-  document.addEventListener = (type, fn) => (listeners[type] ??= new Set()).add(fn);
-  document.removeEventListener = (type, fn) => listeners[type]?.delete(fn);
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevInnerWidth = globalThis.innerWidth;
+  const prevInnerHeight = globalThis.innerHeight;
+  const prevMutationObserver = globalThis.MutationObserver;
+  const prevDocAdd = document.addEventListener;
+  const prevDocRemove = document.removeEventListener;
+  const prevSetProp = FakeElementProto.style;
+
   globalThis.window = {
-    addEventListener: (type, fn) => (listeners[type] ??= new Set()).add(fn),
-    removeEventListener: (type, fn) => listeners[type]?.delete(fn),
+    addEventListener() {},
+    removeEventListener() {},
+    visualViewport: null,
+  };
+  globalThis.matchMedia = () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+  globalThis.localStorage = {getItem: () => null, setItem() {}};
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  document.addEventListener = () => {};
+  document.removeEventListener = () => {};
+
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = origCreate(tag);
+    node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+    node.style.removeProperty ??= (k) => { delete node.style[k]; };
+    return node;
   };
 
   try {
-    const {mountSavedState} = await import('../../web/h3c_saved_state.mjs');
-    let unsavedDraft = false;
-    const writes = [];
-    const widget = {name: 'timeline', value: '{"version":1,"boxes":[{"id":"b1"}]}'};
-    const graph = {id: 'g-current', extra: {h3c_story_id: 'story-current'}, _nodes: []};
-    const node = {id: 1, type: 'H3C_Timeline', graph, widgets: [widget], properties: {}, setDirtyCanvas() {}};
-    graph._nodes.push(node);
-    const app = {rootGraph: graph, ui: {settings: {getSettingValue: () => true}}};
-    const api = {
-      async fetchApi(url, options) {
-        if (options?.method === 'POST') writes.push(JSON.parse(options.body));
-        return {ok: true, status: 200, json: async () => ({revision: 1 + writes.length, value: null})};
+    const {Studio} = await import('../../web/h3c_studio.mjs');
+    const studioInstance = new Studio();
+
+    // Header has ONE project trigger button and ZERO story-switcher <select>
+    assert.equal(studioInstance.bar.querySelectorAll('.h3cx-story-switcher').length, 0);
+    assert.equal(studioInstance.bar.querySelectorAll('select').length, 0);
+    const triggers = studioInstance.bar.querySelectorAll('.h3cx-project-trigger');
+    assert.equal(triggers.length, 1);
+    assert.equal(triggers[0].tagName, 'BUTTON');
+    assert.equal(studioInstance.nameEl, triggers[0]);
+
+    const libRequests = [];
+    const switched = [];
+    const removed = [];
+    let newProjectArgs = null;
+    const editorState = {story: {title: 'Stellar Cut'}, boxes: []};
+    const host = {
+      project: null,
+      projectId: 'proj-rc-1',
+      title() { return editorState.story.title || 'stellar_cut'; },
+      sequenceName: () => 'stellar_cut',
+      editor: {
+        state: editorState,
+        host: {projectAttached: false},
+        typed() {},
+        commit() {},
       },
+      projectStore: {
+        projectId: 'proj-rc-1',
+        loadProject: async () => ({project: {id: 'proj-rc-1'}, checkpoints: []}),
+      },
+      libraryRequest: async (path, body) => {
+        libRequests.push({path, body});
+        return {
+          ok: true,
+          projects: sampleProjects(),
+          folders: [],
+          counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 2, empty: 0, all: 4},
+        };
+      },
+      switchProject: async (id) => { switched.push(id); },
+      handleCurrentProjectRemoved: async (ids, action) => { removed.push({ids, action}); },
+      newProject: async (opts) => { newProjectArgs = opts; },
     };
-    const root = document.createElement('div');
-    const saved = mountSavedState(node, root, {app, api, loaded() {}, skipAutoSave: () => unsavedDraft});
-    t.mock.timers.tick(10);
-    await flush();
-    const writesBefore = writes.length;
+    studioInstance.host = host;
+    studioInstance.refreshProjectTrigger();
 
-    // User makes an edit (schedules debounced autosave), then immediately trashes/deletes current project
-    widget.value = '{"version":1,"boxes":[{"id":"b1","prompt":"edited"}]}';
-    saved.changed();
-    saved.cancelPending();
-    unsavedDraft = true;
-    graph.extra.h3c_story_id = 'story-blank-draft';
+    assert.equal(studioInstance.nameLabel.textContent, 'Stellar Cut');
+    assert.equal(studioInstance.nameEl.disabled, false);
+    assert.equal(studioInstance.nameEl.title, 'Open project library (Ctrl/Cmd+K)');
+    assert.equal(studioInstance.nameChevron.hidden, false);
 
-    // Advance well past AUTOSAVE_IDLE_MS and 1s poll intervals: must NOT resurrect old story or persist blank draft
-    t.mock.timers.tick(5000);
+    // Editing Story -> Brief title immediately refreshes the header project trigger
+    studioInstance._updateStoryField('title', 'Stellar Cut Final', {typing: true});
+    assert.equal(studioInstance.nameLabel.textContent, 'Stellar Cut Final');
+
+    // Clicking the header project trigger opens LibraryManager configured for RC (canOpen=true, supportsDeleteMediaOption=true)
+    studioInstance.nameEl.click();
     await flush();
-    assert.equal(writes.length, writesBefore, 'cancelled pending autosave and blank draft must not write to server');
-    saved.destroy();
+    assert.ok(studioInstance.libraryManager);
+    assert.equal(studioInstance.libraryManager.isOpen, true);
+    assert.equal(studioInstance.libraryManager.canOpen(), true);
+    assert.equal(studioInstance.libraryManager.supportsDeleteMediaOption(), true);
+    assert.equal(studioInstance.libraryManager.adapter.currentId(), 'proj-rc-1');
+    assert.ok(libRequests.some((r) => r.path.startsWith('/h3c/library/projects?')));
+
+    // Adapter hooks route to RC host
+    await studioInstance.libraryManager.adapter.openProject({id: 'p2'});
+    assert.deepEqual(switched, ['p2']);
+    await studioInstance.libraryManager.adapter.onCurrentRemoved(['proj-rc-1'], 'trash');
+    assert.deepEqual(removed, [{ids: ['proj-rc-1'], action: 'trash'}]);
+
+    // + New project inside LibraryManager closes manager and opens unified New project dialog with optional title input
+    await studioInstance.libraryManager.adapter.createProject();
+    assert.equal(studioInstance.libraryManager.isOpen, false);
+    assert.ok(studioInstance.newProjectDialog?.open, 'unified New project dialog opens');
+    const titleInput = studioInstance.newProjectDialog.querySelector('input');
+    assert.ok(titleInput, 'New project dialog includes optional title input');
+    titleInput.value = 'Fresh Draft';
+    buttonNamed(studioInstance.newProjectDialog, 'Create project').click();
+    await flush();
+    assert.deepEqual(newProjectArgs, {title: 'Fresh Draft'});
+
+    // Project settings omits redundant "+ New story" and includes "Manage library…"
+    await studioInstance.refreshProjectActions();
+    const settingButtons = findAll(studioInstance.projectFiles, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
+    assert.ok(!settingButtons.includes('+ New story'), 'redundant + New story button removed');
+    assert.ok(settingButtons.includes('Manage library…'), 'Manage library button present in Project settings');
+
+    // Managed API attached project makes header trigger plain/disabled
+    host.project = {mode: 'attached', project: {name: 'Managed Film'}};
+    studioInstance.refreshProjectTrigger();
+    assert.equal(studioInstance.nameEl.disabled, true);
+    assert.equal(studioInstance.nameEl.classList.contains('h3cx-name-plain'), true);
+    assert.equal(studioInstance.nameChevron.hidden, true);
+    studioInstance.libraryManager.destroy();
   } finally {
-    document.addEventListener = prevAdd;
-    document.removeEventListener = prevRemove;
-    document.hidden = prevHidden;
+    document.createElement = origCreate;
+    document.addEventListener = prevDocAdd;
+    document.removeEventListener = prevDocRemove;
     globalThis.window = prevWindow;
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.innerWidth = prevInnerWidth;
+    globalThis.innerHeight = prevInnerHeight;
+    globalThis.MutationObserver = prevMutationObserver;
+    FakeElementProto.style = prevSetProp;
   }
 });

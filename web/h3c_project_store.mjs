@@ -87,6 +87,10 @@ export class ProjectStoreClient {
     this._cancelPendingSaves();
   }
 
+  cancelPending() {
+    this._cancelPendingSaves();
+  }
+
   bind(projectId, revision, diskSig) {
     const nextId = projectId || null;
     if (this.projectId !== nextId) {
@@ -108,8 +112,22 @@ export class ProjectStoreClient {
     return this;
   }
 
-  async listProjects() {
-    return this._request('');
+  async listProjects({sequence} = {}) {
+    const seq = typeof sequence === 'string' ? sequence.trim() : '';
+    const query = seq ? `?${new URLSearchParams({sequence: seq})}` : '';
+    return this._request(query);
+  }
+
+  async findProjectBySequence(sequence) {
+    const seq = String(sequence ?? '').trim();
+    if (!seq) return null;
+    const data = await this.listProjects({sequence: seq});
+    if (typeof data?.project_id === 'string' && data.project_id.trim()) {
+      return data.project_id.trim();
+    }
+    const list = Array.isArray(data?.projects) ? data.projects : [];
+    const match = list.find((p) => p && p.trashed_at == null && String(p.sequence ?? '').trim() === seq);
+    return match?.id ? String(match.id).trim() : null;
   }
 
   async loadProject(id = this.projectId, {bind = true} = {}) {
