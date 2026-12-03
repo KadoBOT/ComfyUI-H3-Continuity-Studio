@@ -292,8 +292,12 @@ def latent_overlap_mismatch(previous, current, carried_tokens, *, threshold=STAL
         return {**base, "reason": "No carried tokens to compare."}
     if previous is None or current is None:
         return {**base, "reason": "Both video latents are required."}
-    prev = previous.detach().cpu().float()
-    curr = current.detach().cpu().float()
+    prev = previous.detach()
+    if prev.device.type != "cpu" or prev.dtype != torch.float32:
+        prev = prev.to(device="cpu", dtype=torch.float32)
+    curr = current.detach()
+    if curr.device.type != "cpu" or curr.dtype != torch.float32:
+        curr = curr.to(device="cpu", dtype=torch.float32)
     if prev.ndim != 5 or curr.ndim != 5 or prev.shape[1] != curr.shape[1] or prev.shape[3:] != curr.shape[3:]:
         return {**base, "reason": "Latent geometry differs across this continuation."}
     if prev.shape[2] < tokens or curr.shape[2] < tokens:

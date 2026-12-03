@@ -33,7 +33,9 @@ export class ImageJobClient {
   }
   async readResults() {
     const context=this.context?.();
-    const receipts=structuredClone(this.receipts()??[]);
+    const raw=this.receipts()??[];
+    if(!raw.some(receipt=>!terminal.has(receipt.state)&&!this.active.has(receipt.prompt_id))) return 0;
+    const receipts=structuredClone(raw);
     let changed=0;
     for(const receipt of receipts) {
       if(terminal.has(receipt.state) || this.active.has(receipt.prompt_id)) continue;

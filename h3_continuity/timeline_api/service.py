@@ -6,7 +6,9 @@ import logging
 import os
 import re
 import secrets
+import threading
 import uuid
+from collections import OrderedDict
 
 from .. import timing
 from .contracts import APIError, digest, schemas, validate
@@ -14,6 +16,27 @@ from .assets import contained, file_hash
 
 _records_provider = None
 LOGGER = logging.getLogger(__name__)
+
+_FILE_HASH_CACHE = OrderedDict()
+_FILE_HASH_LOCK = threading.Lock()
+_FILE_HASH_MAX = 4096
+
+
+def _cached_file_hash(path):
+    st = os.stat(path)
+    key = (os.path.normcase(os.path.abspath(os.fspath(path))), st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
+    with _FILE_HASH_LOCK:
+        cached = _FILE_HASH_CACHE.get(key)
+        if cached is not None:
+            _FILE_HASH_CACHE.move_to_end(key)
+            return cached
+    value = file_hash(path)
+    with _FILE_HASH_LOCK:
+        _FILE_HASH_CACHE[key] = value
+        _FILE_HASH_CACHE.move_to_end(key)
+        if len(_FILE_HASH_CACHE) > _FILE_HASH_MAX:
+            _FILE_HASH_CACHE.popitem(last=False)
+    return value
 
 
 def _native_body(project, box=None):
@@ -23,7 +46,7 @@ def _native_body(project, box=None):
 
 def _take_identity(folder, entry):
     filenames = [entry["stem"]+".safetensors",entry["stem"]+"_last.png",entry["video"]["file"]]
-    return {"entry":entry,"files":{name:file_hash(contained(folder,folder/name)) for name in filenames}}
+    return {"entry":entry,"files":{name:_cached_file_hash(contained(folder,folder/name)) for name in filenames}}
 
 
 def sequence_owner(cls):
@@ -197,22 +220,31 @@ class TimelineAPI:
         return await self.jobs.abandon(job_id, body)
 
     def list_takes(self, project_id, box_id):
-        from .. import nodes, takes
+        from .. import nodes, takes, timeline_node
         project = self.records.get_project(project_id)
         if not isinstance(box_id,str) or box_id not in {box["id"] for box in project["timeline"]["boxes"]}:
             raise APIError("invalid_selection","Specify an existing box ID.",path="/box")
-        with nodes.SEQUENCE_LOCK:
-            sequence = takes._Sequence(_native_body(project,box_id))
+        body = _native_body(project, box_id)
+        try:
+            parsed, seq_folder, known, context = timeline_node.read_request(body)
+        except takes.ERRORS:
+            raise APIError("invalid_selection","Native takes cannot be listed for this box.",status=409) from None
+        with nodes.sequence_read_lock(seq_folder):
+            sequence = takes._Sequence(body, parsed=parsed, folder=seq_folder, known=known, context=context)
             folder = contained(self.assets.roots["output"],sequence.folder)
-            listing = takes.listing(_native_body(project,box_id))
+            try:
+                listing = takes.listing_for_sequence(sequence, box_id)
+            except takes.ERRORS:
+                listing = {"ok": False}
             if not listing.get("ok"): raise APIError("invalid_selection","Native takes cannot be listed for this box.",status=409)
+            saved_by_folder = {take["folder"]: take for take in sequence.saved}
             result = {"api_version":1,"project_id":project_id,"revision":project["revision"],"busy":bool(project["lease"]) or listing["busy"],"box":None,"bridge":None}
             for kind in ("box","bridge"):
                 group = listing.get(kind)
                 if group is None: continue
                 items = []
                 for item in group["takes"]:
-                    native = next(take for take in sequence.saved if take["folder"] == item["folder"])
+                    native = saved_by_folder[item["folder"]]
                     directory = contained(folder,folder/item["folder"])
                     try: proof = _take_identity(directory,native["entry"])
                     except (OSError,KeyError,TypeError): continue
@@ -252,7 +284,9 @@ class TimelineAPI:
         profile = self.profiles.get(project["profile"],project["profile_sha256"])
         prepared = self._prepare(profile,project["sequence"],authored)
         updated = {**project,"authored":authored,"prepared":prepared}
-        with nodes.SEQUENCE_LOCK:
+        from .. import store
+        seq_folder = store.sequence_dir(nodes.sequences_root(), project["sequence"])
+        with nodes.sequence_lock(seq_folder):
             sequence = takes._Sequence(_native_body(updated,body["box"]))
             folder = contained(self.assets.roots["output"],sequence.folder)
             try: proof = _take_identity(contained(folder,folder/chosen["folder"]),chosen["proof"]["entry"])
@@ -282,8 +316,9 @@ class TimelineAPI:
         chosen = intent["chosen"]
         uncertain = APIError("take_needs_reconciliation","Take files and project revision need reconciliation; the project remains reserved.",status=409,
                              details={"operation_id":operation["id"]})
-        with nodes.SEQUENCE_LOCK:
-            folder = contained(self.assets.roots["output"],store.sequence_dir(nodes.sequences_root(),project["sequence"]))
+        seq_folder = store.sequence_dir(nodes.sequences_root(), project["sequence"])
+        with nodes.sequence_lock(seq_folder):
+            folder = contained(self.assets.roots["output"],seq_folder)
             def matches():
                 sequence = takes._Sequence(_native_body(updated,chosen["box_id"]))
                 entry = sequence.in_use(chosen["kind"],chosen["box_id"])

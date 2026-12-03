@@ -5,27 +5,27 @@ import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=e453e48952a9';
 import * as tracks from './h3c_tracks.mjs';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=183017440a4d';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=7f9a8d7ac447';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel} from './h3c_prompt_form.mjs?v=38a968f5f679';
-import * as model from './h3c_timeline_model.mjs?v=e97147f82a79';
-import * as videoLayers from './h3c_layers.mjs?v=e97147f82a79';
+import {PromptFormPanel} from './h3c_prompt_form.mjs?v=c82a912f51ba';
+import * as model from './h3c_timeline_model.mjs?v=d7d80ca027c4';
+import * as videoLayers from './h3c_layers.mjs?v=d7d80ca027c4';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=ad93d281f9f5';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=e97147f82a79';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=fe95a89625d0';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=89798f6f2112';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=f673733c20a1';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=d7d80ca027c4';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=8f1627d88cce';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=749e1400e71a';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=cd9c8ea744cf';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=0127b5eb9232';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=d85b464bcab2';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=bdfd07ef8d4b';
+import { CastPage } from './h3c_cast.mjs?v=60d6c287a37f';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=be8de7a53ceb';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=e094466f59ac';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=924592fdc5e7';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=6abd453a3fc9';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=a3073a835e2d';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=b88ab2186f77';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=201bf0f48645';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=858486f94e42';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=365bf5cf0113';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 
 const STYLE_ID = 'h3ct-style';
@@ -835,9 +835,10 @@ export class TimelineEditor {
     this.renderRefmods();
   }
 
-  setTab(key) {
+  setTab(key, {activate = true} = {}) {
     if (key === 'references') { key = 'prompt'; this.promptReferencesDetails.open = true; }
     if (!this.tabButtons[key]) return;
+    const wasStill = this.activeTab === 'still';
     this.activeTab = key;
     for (const name of ['prompt', 'still', 'takes', 'box']) {
       const selected = name === key, tab = this.tabButtons[name];
@@ -845,6 +846,7 @@ export class TimelineEditor {
       tab.tabIndex = selected?0:-1;
       this.tabPanels[name].hidden = !selected;
     }
+    if (activate && key === 'still' && !wasStill) this.frameImages?.onTabActivated?.();
     this.takes?.render();
     this.syncTakesEmpty();
   }
@@ -904,8 +906,8 @@ export class TimelineEditor {
   }
 
   // Clip `index` as describeBox sees it, with the problems of its other videos named by their labels.
-  describe(index, connected = this.connectedSets(), context = this.host.context()) {
-    const info = model.describeBox(this.state, index, connected, context);
+  describe(index, connected = this.connectedSets(), context = this.host.context(), renderIndex = null) {
+    const info = model.describeBox(this.state, index, connected, context, renderIndex);
     for (const video of videoLayers.videosOf(this.state, index).slice(1)) {
       const view = videoLayers.layerView(this.state, index, video.id);
       for (const problem of model.describeBox(view, index, connected, context).problems) {
@@ -939,13 +941,13 @@ export class TimelineEditor {
     return {start: Math.max(0, Number((at - 1.75).toFixed(3))), end: Number((at + 1.75).toFixed(3))};
   }
 
-  pickedInfo(connected = this.connectedSets(), context = this.host.context()) {
+  pickedInfo(connected = this.connectedSets(), context = this.host.context(), renderIndex = null) {
     const layer = this.pickedLayer();
-    if (!layer) return model.describeBox(this.state, this.selected, connected, context);
+    if (!layer) return model.describeBox(this.state, this.selected, connected, context, renderIndex);
     const info = model.describeBox(videoLayers.layerView(this.state, this.selected, layer.id), this.selected, connected,
       context);
     if (!videoLayers.switchFits(this.state, this.selected)) info.problems.push(videoLayers.SWAPS_DONT_FIT);
-    info.warnings = model.swapWarnings(this.state, this.selected);
+    info.warnings = model.swapWarnings(this.state, this.selected, renderIndex);
     return info;
   }
 
@@ -965,8 +967,7 @@ export class TimelineEditor {
     this.cast.destroy();
   }
 
-  connectedSets() {
-    const connected = this.host.connected();
+  connectedSets(connected = this.host.connected()) {
     return {
       images: new Set(connected.images.filter(ref=>!ref.problem).map((ref) => ref.name)),
       audios: new Set(connected.audios.filter(ref=>!ref.problem).map((ref) => ref.name)),
@@ -1059,7 +1060,7 @@ export class TimelineEditor {
   uploadFrame(end) {
     const box = this.box();
     if (!box) return;
-    this.frameImages.open(box.id, {kind:end});
+    this.frameImages.open(box.id, {kind:end}, {active: this.activeTab === 'still'});
     this.frameImages.chooseUpload();
   }
 
@@ -1068,7 +1069,7 @@ export class TimelineEditor {
     const box = this.box();
     if (!box) return;
     target = typeof target === 'string' ? {kind: target} : target;
-    this.frameImages.open(box.id, target);
+    this.frameImages.open(box.id, target, {active: this.activeTab === 'still'});
     this.frameImages.upload(file, box.id, target).catch(error => this.frameImages.note(error.message));
   }
 
@@ -1264,14 +1265,14 @@ export class TimelineEditor {
 
   async queue() {
     if(this.promptDraftsReady?.()===false)return;
-    await this.host.refresh?.();
+    if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
     const remaining = this.remaining();
     if (remaining > 0) await this.submit(remaining);
   }
 
   async queueNext() {
     if(this.promptDraftsReady?.()===false)return;
-    await this.host.refresh?.();
+    if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
     if (this.remaining() > 0) await this.submit(1);
   }
 
@@ -1284,6 +1285,7 @@ export class TimelineEditor {
     const same = () => this.state.boxes[index]?.id === id && this.box()?.id === id
       && (this.pickedLayer()?.id ?? null) === layer;
     this.queueBatch = true;
+    if (this.boxRenderButton) this.boxRenderButton.disabled = true;
     try {
       // A clip's other videos have no continuation to replace.
       const approval = await this.host.preflight?.(index + 1, count, rebuild && !layer);
@@ -1308,7 +1310,7 @@ export class TimelineEditor {
     } catch (error) {
       this.setStatus({ok:false,error:error?.message??String(error)});
       return outcome;
-    } finally { this.queueBatch = false; this.renderHead(); }
+    } finally { this.queueBatch = false; this.renderHead(); this.renderPanelInfo(); }
   }
 
   generateLabel() {
@@ -1697,8 +1699,8 @@ export class TimelineEditor {
     this.hintEl.classList.toggle('problem', !!error);
   }
 
-  referenceOptions() {
-    const refs = this.host.connected();
+  referenceOptions(refs = null) {
+    refs ??= this.host.connected();
     const connected = [...refs.images, ...refs.audios, ...(refs.videos ?? []), ...(refs.video_audios ?? [])];
     return [...connected, ...(this.state.refmods ?? []).filter(ref => !connected.some(source => source.name === ref.slot))
       .map(ref => ({name: ref.slot, title: ref.name, refmod: true}))];
@@ -1714,17 +1716,21 @@ export class TimelineEditor {
 
   renderTrack() {
     const context = this.host.context();
-    const connected = this.connectedSets();
+    const renderIndex = model.buildAudioIndex(this.state);
+    const trackIndex = renderIndex.trackIndex;
+    const connectedObj = this.host.connected();
+    const connected = this.connectedSets(connectedObj);
     const span = this.span ?? this.defaultSpan();
     // Measured before drawing: a size read after the track is redrawn restyles the whole ComfyUI page once more.
     const stillsWidth = this.stillsWidth(), laneWidth = this.audioLanes.width();
     const nodes = [];
     let start = 0;
     const starts = [];
+    const described = new Array(this.state.boxes.length);
     this.state.boxes.forEach((box, index) => {
-      start=tracks.startFrame(this.state,box.id);
+      start = trackIndex.startById.get(box.id) ?? 0;
       starts.push(start);
-      const info = this.describe(index, connected, context);
+      const info = described[index] = this.describe(index, connected, context, renderIndex);
       const status = this.statusOf(box);
       const seamWarnings = (this.stale ? null : status?.seam_warnings) ?? [];
       const checkIssue = !this.stale && hasCheckIssue(status?.check);
@@ -1781,7 +1787,7 @@ export class TimelineEditor {
       start += box.frames;
     });
     for (const bridge of model.keptBridges(this.state)) {
-      const index = this.state.boxes.findIndex((box) => box.id === bridge.before);
+      const index = trackIndex.indexById.get(bridge.before) ?? -1;
       const status = this.bridgeStatusOf(bridge.before);
       const replacing = model.isReplacement(bridge);
       const line = bridgeLine(status, model.bridgeProblem(this.state, index));
@@ -1824,12 +1830,13 @@ export class TimelineEditor {
     }
     // Clips' and bridges' listeners use only their place, which their label names.
     replaceChanged(this.trackEl, [...nodes, this.playheads[1]], (node) => node.getAttribute('aria-label'));
-    this.renderStack(span);
+    const cache = {connected: connectedObj, connectedSets: connected, renderIndex, described};
+    this.renderStack(span, cache);
     this.renderRuler(span);
-    this.renderStills(span, stillsWidth);
+    this.renderStills(span, stillsWidth, cache);
     // AudioLanes guards typing by state/clip identity, including after its settings root is borrowed.
     this.audioLanes.render(span, laneWidth);
-    this.trackEditor.render(span);
+    this.trackEditor.render(span, cache);
     this.trackEditor.decorateAudio();
     if (this.audioLanes.lanes.lastChild !== this.playheads[2]) this.audioLanes.lanes.append(this.playheads[2]);
     this.placePlayhead(span);
@@ -1867,7 +1874,7 @@ export class TimelineEditor {
 
   // The selected clip's videos, one row each inside the clip's own time: the main video's on-screen bars, then each
   // other video's First and Last tiles, heading, bars, Shot guides and the swaps into it. Hidden for one video.
-  renderStack(span) {
+  renderStack(span, cache = null) {
     const index = this.selected, box = this.state.boxes[index];
     const show = !!box?.layers?.length;
     if (this.stackEl.hidden !== !show) this.stackEl.hidden = !show;
@@ -1877,6 +1884,7 @@ export class TimelineEditor {
     }
     const start = this.state.boxes.slice(0, index).reduce((sum, item) => sum + item.frames, 0);
     const bars = videoLayers.onScreenBars(box, this.played(index)), status = this.statusOf(box);
+    const images = cache?.connected?.images ?? this.host.connected().images;
     const rows = el('div', 'h3ct-stack-rows');
     rows.style.marginLeft = percent(start / span);
     rows.style.width = percent(box.frames / span);
@@ -1890,7 +1898,7 @@ export class TimelineEditor {
       else {
         const layer = box.layers[number - 1];
         const take = status?.videos?.find((item) => item.id === video.id);
-        row.append(this.edgeTile(layer, video, 'first'), this.edgeTile(layer, video, 'last'), el('span',
+        row.append(this.edgeTile(layer, video, 'first', images), this.edgeTile(layer, video, 'last', images), el('span',
           'h3ct-stack-heading', hasTake(take) ? `${video.label} ✓ seed ${layer.seed}` : `${video.label} not rendered`));
         for (const preview of layer.previews ?? []) {
           if (preview.target?.kind !== 'shot' || !preview.guide || !Number.isFinite(preview.frame)) continue;
@@ -1921,10 +1929,10 @@ export class TimelineEditor {
     this.stackRows = this.stackEl.lastChild;
   }
 
-  edgeTile(layer, video, kind) {
+  edgeTile(layer, video, kind, images = this.host.connected().images) {
     const name = kind === 'first' ? 'First' : 'Last';
     const tile = button('', `${video.label} ${name}`, () => {}, `h3ct-still h3ct-edge ${kind}`);
-    this.fillStill(tile, layer, {kind}, `${video.label} · ${name}`, this.host.connected().images);
+    this.fillStill(tile, layer, {kind}, `${video.label} · ${name}`, images);
     return tile;
   }
 
@@ -2069,10 +2077,14 @@ export class TimelineEditor {
     if (!box) return;
     const video = this.video(), layer = this.pickedLayer();
     this.renderCastChips();
+    const renderIndex = model.buildAudioIndex(this.state);
+    const trackIndex = renderIndex.trackIndex;
     const connected = this.host.connected();
-    this.renderPrompt();
-    this.renderPlates();
-    this.renderReferenceOverview();
+    const connectedSets = this.connectedSets(connected);
+    const cache = {connected, connectedSets, renderIndex};
+    this.renderPrompt(cache);
+    this.renderPlates(cache);
+    this.renderReferenceOverview(cache);
     this.renderMemory();
     const frames = connected.images.filter(ref => !ref.refmod);
     fillPicturePicker(this.firstPicker, {value: video.first, refs: frames, label: 'First frame'}, (value) => {
@@ -2083,11 +2095,11 @@ export class TimelineEditor {
       this.video().last = value;
       this.commit();
     });
-    this.firstField.hidden = !layer && !model.isFresh(this.state, this.selected);
+    this.firstField.hidden = !layer && !model.isFresh(this.state, this.selected, trackIndex);
     if (layer) this.firstNote.hidden = this.lastNote.hidden = true;
     else {
-      this.fillEndpointNote(this.firstNote, this.selected, 'first');
-      this.fillEndpointNote(this.lastNote, this.selected, 'last');
+      this.fillEndpointNote(this.firstNote, this.selected, 'first', cache);
+      this.fillEndpointNote(this.lastNote, this.selected, 'last', cache);
     }
     const bible = !!this.state.bible, locked = this.readOnly.length > 0, kind = model.joinKind(box);
     const framesKey = `frames:${video.id}`;
@@ -2110,7 +2122,7 @@ export class TimelineEditor {
     this.framesField.hidden = false;
     this.lengthSettings.set(!!box.exact, {disabled: locked,
       state: box.exact ? `${box.frames} frames` : `${model.seconds(box.frames)} s on H3’s frame grid`});
-    this.framesInput.max = String(model.limits(model.isFresh(this.state, this.selected), this.host.context(),
+    this.framesInput.max = String(model.limits(model.isFresh(this.state, this.selected, trackIndex), this.host.context(),
       model.maxFrames(this.state)).max);
     this.framesInput.value = String(box.frames);
     this.seedInput.setCustomValidity('');
@@ -2128,7 +2140,7 @@ export class TimelineEditor {
     this.rightButton.disabled = this.selected >= this.state.boxes.length - 1;
     this.renderChips(connected);
     this.renderVideoSettings();
-    this.renderPanelInfo();
+    this.renderPanelInfo(cache);
   }
 
   // One button per video of the selected clip, and + Video; a clip with one video shows none.
@@ -2385,16 +2397,16 @@ export class TimelineEditor {
     return player;
   }
 
-  renderPromptReferences() {
+  renderPromptReferences(connected = null) {
     const box = this.box();
     const names = box ? [box.prompt, this.state.prompt].flatMap(text => model.mentions(text ?? '').map(ref => ref.name)) : [];
-    const refs = mentionedReferences(names, this.referenceOptions());
+    const refs = mentionedReferences(names, this.referenceOptions(connected));
     replaceChanged(this.promptRefsEl, refs.map(ref => referenceChip(ref)));
     this.promptRefsEl.hidden = !refs.length;
   }
 
-  renderReferenceOverview() {
-    this.renderPromptReferences();
+  renderReferenceOverview(cache = null) {
+    this.renderPromptReferences(cache?.connected ?? null);
     const root = this.referenceOverviewEl;
     const box = this.box();
     if (!box) {
@@ -2403,14 +2415,15 @@ export class TimelineEditor {
       return;
     }
     const used = new Set([box.prompt,this.state.prompt].flatMap(text=>model.mentions(text??'').map(ref=>ref.name)));
-    const connected = this.host.connected().images.filter(ref=>used.has(ref.name));
+    const connected = (cache?.connected ?? this.host.connected()).images.filter(ref=>used.has(ref.name));
     const byName = new Map(connected.map(ref => [ref.name, ref]));
     const sections = promptSections(box.prompt) ?? [];
     const definitions = sections.find(section => section.key === 'subject_definitions')?.fields ?? [];
-    const shot = shotFrames(this.state, this.selected, this.host.context()).find(item => item.shot === this.selectedShot);
+    const renderIndex = cache?.renderIndex ?? null;
+    const shot = shotFrames(this.state, this.selected, this.host.context(), renderIndex?.trackIndex).find(item => item.shot === this.selectedShot);
     let plates = {};
     if (shot) {
-      try { plates = model.effectivePlates(this.state, this.selected, box.previews?.find(p => p.shot === shot.shot)?.target_frame ?? shot.frame ?? 0); }
+      try { plates = model.effectivePlates(this.state, this.selected, box.previews?.find(p => p.shot === shot.shot)?.target_frame ?? shot.frame ?? 0, renderIndex); }
       catch { /* show connected originals if an accepted plate is missing */ }
     }
     const previewFor = name => plates[name]?.image ? this.host.viewUrl(plates[name].image) : byName.get(name)?.preview;
@@ -2455,35 +2468,50 @@ export class TimelineEditor {
     root.append(grid);
   }
 
-  renderPrompt() {
+  renderPrompt(cache = null) {
     this.card.hide();
     for (const marks of this.sectionMarks) marks.destroy();
     this.sectionMarks = [];
     if(!this.promptForm)this.structureEl.replaceChildren();
-    // Keep still controls connected so a refresh cannot cancel a mouse click or blur an edit.
-    for(const child of [...this.previewsEl.children]) if(child!==this.frameImages.root) child.remove();
-    const shots = shotFrames(this.state, this.selected, this.host.context());
+    if (!this.stripEl) {
+      this.stripEl = el('div', 'h3ct-targets h3ct-filmstrip');
+      this.stripEl.setAttribute('aria-label', 'Frames in this clip');
+    }
+    // Keep still controls and filmstrip connected so a refresh cannot cancel a mouse click, blur an edit, or GC images.
+    for(const child of [...this.previewsEl.children]) if(child!==this.frameImages.root && child!==this.stripEl) child.remove();
+    const context = this.host.context();
+    const renderIndex = cache?.renderIndex ?? null;
+    const trackIndex = renderIndex?.trackIndex ?? null;
+    const shots = shotFrames(this.state, this.selected, context, trackIndex);
     const selected = shots.find(s => s.shot === this.selectedShot) ?? shots[0];
     this.selectedShot = selected.shot;
-    this.frameImages.open(this.box().id, this.frameImages.boxId === this.box().id
-      ? this.frameImages.target : {kind:'shot',shot:selected.shot});
-    const strip=el('div','h3ct-targets h3ct-filmstrip');
-    const images=this.host.connected().images;
-    strip.setAttribute('aria-label','Frames in this clip');
+    const boxObj = this.box();
+    if (!this._skipFrameImagesOpen) {
+      this.frameImages.open(boxObj.id, this.frameImages.boxId === boxObj.id
+        ? this.frameImages.target : {kind:'shot',shot:selected.shot}, {active: this.activeTab === 'still'});
+    }
+    const images = cache?.connected?.images ?? this.host.connected().images;
+    const connectedSets = cache?.connectedSets ?? (cache?.connected ? this.connectedSets(cache.connected) : null);
+    const flfMode = this.runsFlf(this.selected, connectedSets, renderIndex);
     const order=({target,frame})=>target.kind==='first'?-1:target.kind==='last'?Infinity:frame;
-    for(const {target,frame} of frameTargets(this.state,this.selected,this.host.context()).sort((a,b)=>order(a)-order(b))) {
+    const picks = [];
+    for(const {target,frame} of frameTargets(this.state,this.selected,context,trackIndex).sort((a,b)=>order(a)-order(b))) {
       const pick=button('',`${targetLabel(target)}, frame ${frame}`,()=>{
-        this.selectedShot=target.shot??1;this.frameImages.open(this.box().id,target);this.renderTrack();this.renderPanel();
+        this.selectedShot=target.shot??1;
+        this.frameImages.open(this.box().id,target,{active:this.activeTab==='still'});
+        this.renderTrack();
+        try { this._skipFrameImagesOpen = true; this.renderPanel(); } finally { this._skipFrameImagesOpen = false; }
       },'h3ct-target');
+      pick.dataset.box=boxObj.id;
       pick.dataset.target=target.kind==='shot'?`shot:${target.shot}`:target.kind;
       pick.setAttribute('aria-label',`${targetLabel(target)} image`);
       pick.setAttribute('aria-pressed',String(this.frameImages.target.kind===target.kind&&this.frameImages.target.shot===target.shot));
-      this.fillStill(pick,this.box(),target,targetLabel(target),images);
-      showImages(pick);
+      this.fillStill(pick,boxObj,target,targetLabel(target),images,{index:this.selected,trackIndex,flfMode});
       imageDrop(pick,file=>{pick.click();this.dropGuide(file,target);});
-      strip.append(pick);
+      picks.push(pick);
     }
-    this.previewsEl.prepend(strip);
+    replaceChanged(this.stripEl, picks, node => [node.dataset.box, node.dataset.target].join('|'));
+    if (this.previewsEl.firstChild !== this.stripEl) this.previewsEl.prepend(this.stripEl);
     if(this.frameImages.root.parentNode!==this.previewsEl) this.previewsEl.append(this.frameImages.root);
     this.previewsEl.append(this.shotSplit(selected),this.savedStills(shots));
     const box = this.video();
@@ -2538,9 +2566,11 @@ export class TimelineEditor {
 
   // A clip converted to FLF2VA + cached RefMods uses its First and Last stills as the real start and end frames of the
   // video, not as guides, so they are named that way.
-  runsFlf(index) {
+  runsFlf(index, connectedSets = null, renderIndex = null, info = null) {
     const box=this.state.boxes[index];
-    return !!box?.flf_refmods&&model.describeBox(this.state,index,this.connectedSets(),this.host.context()).mode==='FLF2VA';
+    if (!box?.flf_refmods) return false;
+    if (info) return info.mode === 'FLF2VA';
+    return model.describeBox(this.state,index,connectedSets ?? this.connectedSets(),this.host.context(),renderIndex).mode==='FLF2VA';
   }
 
   stillName(index,target) {
@@ -2548,25 +2578,35 @@ export class TimelineEditor {
   }
 
   // Under FLF2VA the accepted First/Last still is the Settings frame; say so where the picker reads None.
-  fillEndpointNote(note,index,kind) {
-    const guide=this.runsFlf(index)?endpointGuide(this.state,index,this.host.context(),kind)?.guide:null;
+  fillEndpointNote(note,index,kind,cache=null) {
+    const renderIndex = cache?.renderIndex ?? null;
+    const trackIndex = renderIndex?.trackIndex ?? null;
+    const guide=this.runsFlf(index, cache?.connectedSets ?? null, renderIndex)?endpointGuide(this.state,index,this.host.context(),kind,trackIndex)?.guide:null;
+    const url = guide ? this.host.viewUrl(guide) : '';
+    const key = url ? `${kind}:${url}` : '';
+    if (note._endpointKey === key) {
+      note.hidden = !guide;
+      return;
+    }
+    note._endpointKey = key;
     note.replaceChildren();
     note.hidden=!guide;
     if(!guide) return;
-    const img=el('img');img.src=this.host.viewUrl(guide);img.alt='';img.draggable=false;
+    const img=el('img');img.src=url;img.alt='';img.draggable=false;
     img.style.cssText='height:32px;width:auto;vertical-align:middle;margin-right:6px;border-radius:3px';
     note.append(img,`The accepted ${kind} still is this clip's ${kind} frame. Change it in the Shots tab.`);
   }
 
-  fillStill(mark,box,target,label,images) {
-    const index=this.state.boxes.indexOf(box),endpoint=target.kind!=='shot'&&index>=0;
+  fillStill(mark,box,target,label,images,ctx=null) {
+    const index=ctx?.index ?? this.state.boxes.indexOf(box),endpoint=target.kind!=='shot'&&index>=0;
+    const trackIndex=ctx?.trackIndex ?? null;
     const saved=box.previews?.find(p=>p.target
       ? (p.target.kind==='shot'&&p.target.shot===1?target.kind==='first':p.target.kind===target.kind&&p.target.shot===target.shot)
       : (p.shot===1?target.kind==='first':target.kind==='shot'&&p.shot===target.shot));
-    const inherited=endpoint&&!saved?.guide?endpointGuide(this.state,index,this.host.context(),target.kind):null;
+    const inherited=endpoint&&!saved?.guide?endpointGuide(this.state,index,this.host.context(),target.kind,trackIndex):null;
     const guide=saved?.guide??inherited?.guide;
-    const reference=!guide&&endpoint?endpointReference(this.state,index,target.kind,images??this.host.connected().images):null;
-    const frameMode=endpoint&&this.runsFlf(index);
+    const reference=!guide&&endpoint?endpointReference(this.state,index,target.kind,images??this.host.connected().images,trackIndex):null;
+    const frameMode=endpoint&&(ctx?.flfMode !== undefined ? ctx.flfMode : this.runsFlf(index));
     if(frameMode) label=label.replace(/(First|Last)$/,'$1 frame');
     const file=guide??reference?.mediaFile??saved?.images?.[0]?.file??saved?.image;
     const url=reference?.preview??(file?this.host.viewUrl(file):null);
@@ -2583,15 +2623,21 @@ export class TimelineEditor {
     return this.stillsEl.clientWidth||this.trackEl.clientWidth||800;
   }
 
-  renderStills(span = this.span ?? this.defaultSpan(), width = this.stillsWidth()) {
+  renderStills(span = this.span ?? this.defaultSpan(), width = this.stillsWidth(), cache = null) {
     const marks=[];
-    const images=this.host.connected().images;
+    const context = this.host.context();
+    const renderIndex = cache?.renderIndex ?? model.buildAudioIndex(this.state);
+    const trackIndex = renderIndex.trackIndex;
+    const images = cache?.connected?.images ?? this.host.connected().images;
+    const connectedSets = cache?.connectedSets ?? (cache?.connected ? this.connectedSets(cache.connected) : null);
+    const described = cache?.described ?? null;
     let start=0;
     const clips=this.state.boxes.map((box,index)=>{
       const left=start/span*width+2,right=(start+box.frames)/span*width-2;
-      const targets=frameTargets(this.state,index,this.host.context());
+      const targets=frameTargets(this.state,index,context,trackIndex);
       const shots=targets.filter(item=>item.target.kind==='shot').sort((a,b)=>a.movieFrame-b.movieFrame);
-      const clip={box,index,start,left,right,targets,shots};start+=box.frames;return clip;
+      const flfMode = this.runsFlf(index, connectedSets, renderIndex, described?.[index]);
+      const clip={box,index,start,left,right,targets,shots,flfMode};start+=box.frames;return clip;
     });
     const gap=Math.min(4,...clips.filter(clip=>clip.shots.length>1).map(clip=>(clip.right-clip.left)/(2*clip.shots.length-1)));
     let shotWidth=Infinity;
@@ -2604,7 +2650,7 @@ export class TimelineEditor {
       }
     }
     shotWidth=Math.max(0,shotWidth);
-    for(const {box,index,start,left,right,targets,shots} of clips) {
+    for(const {box,index,start,left,right,targets,shots,flfMode} of clips) {
       const positions=new Map(),widths=new Map();let next=left;
       // Natural layout: each shot spans from its own start to the next shot (or clip end).
       const natural=new Map(),minNatural=24;
@@ -2620,12 +2666,16 @@ export class TimelineEditor {
         const position=Math.min(latest,Math.max(next,shot.movieFrame/span*width));
         positions.set(shot.target.shot,position);widths.set(shot.target.shot,shotWidth);next=position+shotWidth+gap;
       });
+      const fillCtx = {index, trackIndex, flfMode};
       for (const {target, movieFrame} of targets) {
         const label = targetLabel(target), name = target.kind === 'shot' ? `shot:${target.shot}` : target.kind;
         const mark = button('', `Clip ${index+1}, ${label}, movie frame ${movieFrame}`, () => {
           if(this.promptDraftsReady?.()===false)return;
           this.selected=index;this.selectedShot=target.shot??1;
-          this.frameImages.open(box.id,target);this.setTab('still');this.renderTrack();this.renderPanel();
+          this.setTab('still',{activate:false});
+          this.frameImages.open(box.id,target,{active:true});
+          this.renderTrack();
+          try { this._skipFrameImagesOpen = true; this.renderPanel(); } finally { this._skipFrameImagesOpen = false; }
           this.trackEl.dispatchEvent(new CustomEvent('h3c-show-page',{bubbles:true,detail:{page:'box'}}));
           this.inspect({kind:'clip',box:box.id});
         }, 'h3ct-still');
@@ -2646,7 +2696,7 @@ export class TimelineEditor {
         });
         mark.classList.toggle('selected',this.frameImages.boxId===box.id
           && this.frameImages.target.kind===target.kind && this.frameImages.target.shot===target.shot);
-        this.fillStill(mark,box,target,`${index+1} · ${targetLabel(target)}`,images);
+        this.fillStill(mark,box,target,`${index+1} · ${targetLabel(target)}`,images,fillCtx);
         if(target.kind==='last'&&box.layers?.length) this.markClosing(mark,index);
         imageDrop(mark,file=>{mark.click();this.dropGuide(file,target);});
         marks.push(mark);
@@ -2668,7 +2718,7 @@ export class TimelineEditor {
     mark.title += ` · ${video.label} is on screen at the end of the clip`;
   }
 
-  renderPlates() {
+  renderPlates(cache = null) {
     this.platesEl.replaceChildren();
     const box = this.box();
     for (const change of box.plate_changes ?? []) {
@@ -2678,12 +2728,13 @@ export class TimelineEditor {
       }));
       this.platesEl.append(row);
     }
-    const shot = shotFrames(this.state, this.selected, this.host.context()).find(s => s.shot === this.selectedShot);
+    const renderIndex = cache?.renderIndex ?? null;
+    const shot = shotFrames(this.state, this.selected, this.host.context(), renderIndex?.trackIndex).find(s => s.shot === this.selectedShot);
     const frame = box.previews?.find(p => p.shot === shot?.shot)?.target_frame ?? shot?.frame;
     let active = {};
-    try { if (Number.isInteger(frame)) active = model.effectivePlates(this.state, this.selected, frame); }
+    try { if (Number.isInteger(frame)) active = model.effectivePlates(this.state, this.selected, frame, renderIndex); }
     catch (error) { this.platesEl.append(el('p', 'h3ct-hint problem', error.message)); }
-    for (const ref of this.host.connected().images) {
+    for (const ref of (cache?.connected ?? this.host.connected()).images) {
       const used = active[ref.name];
       if (!used) continue;
       const card = el('div', 'h3ct-plate'), images = el('div', 'h3ct-plate-images');
@@ -2831,14 +2882,17 @@ export class TimelineEditor {
     }
   }
 
-  renderPanelInfo() {
+  renderPanelInfo(cache = null) {
     const box = this.box();
     if (!box) return;
     const context = this.host.context();
+    const renderIndex = cache?.renderIndex ?? model.buildAudioIndex(this.state);
+    const trackIndex = renderIndex.trackIndex;
+    const connectedSets = cache?.connectedSets ?? this.connectedSets();
     setText(this.titleEl, `Clip ${this.selected + 1} · ${model.lengthLabel(this.state, this.selected, context)}`);
     this.clipActions.setAttribute('aria-label',`Clip ${this.selected+1} actions`);
     const layer = this.pickedLayer(), label = this.pickedLabel();
-    const info = this.pickedInfo(this.connectedSets(), context);
+    const info = this.pickedInfo(connectedSets, context, renderIndex);
     const joinRegion = this.clipActions.closest?.('.h3cs') ? this.joinPreviewRegion() : null;
     this.playJoinButton.hidden = !joinRegion;
     if (joinRegion) {
@@ -2858,8 +2912,8 @@ export class TimelineEditor {
     // The continuity check's Retake shows this too, without the Generate button's modifier hint.
     this.generateTitle = layer ? `Render only video ${label} of this clip, keeping the clip’s other videos`
       : 'Render only this clip using its seed mode, keeping its saved prompt and neighboring videos';
-    const following = layer ? null : tracks.followingIndex(this.state, this.selected);
-    const keptEnding = following != null && !model.isFresh(this.state, following)
+    const following = layer ? null : tracks.followingIndex(this.state, this.selected, trackIndex);
+    const keptEnding = following != null && !model.isFresh(this.state, following, trackIndex)
       && hasTake(this.statusOf(this.state.boxes[following]));
     this.boxRenderButton.title = keptEnding ? `${this.generateTitle}. Clip ${following + 1} continues from this clip, so `
       + 'the ending stays. Ctrl+click (⌘+click on Mac) to make a new ending.' : this.generateTitle;
@@ -2869,7 +2923,7 @@ export class TimelineEditor {
       + 'in the takes folder.' : '');
     this.layerShotsNote.hidden = this.layerTakesNote.hidden = !layer;
     this.clipShotsEl.hidden = this.clipTakesEl.hidden = !!layer;
-    this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || blocking.length > 0
+    this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || this.queueBatch || blocking.length > 0
       || !this.seedInput.validity.valid || this.readOnly.length > 0;
     const tags = info.tags.map((item) => `${item.tag} = ${item.name}`).join(', ');
     const guides = info.guides.map((item) => ` · ${item.name} guides the ${item.frame} frame`).join('');
@@ -2879,7 +2933,7 @@ export class TimelineEditor {
     const carry = !info.fresh ? ` · ${this.host.context()} carried frames` : '';
     setText(this.modeEl, `${layer ? `Video ${label} runs` : 'Runs'} as ${mode}${carry}${tags ? `: ${tags}` : ''}${guides}${problems}${reason ? ` · Renders again: ${reason}` : ''}`);
     this.modeEl.classList.toggle('problem', info.problems.length > 0);
-    const conversion = !layer && info.mode === 'REF2VA' ? model.flfConversion(this.state, this.selected, this.connectedSets(), context) : null;
+    const conversion = !layer && info.mode === 'REF2VA' ? model.flfConversion(this.state, this.selected, connectedSets, context, renderIndex) : null;
     this.convertRow.hidden = !conversion;
     if (conversion) {
       this.convertButton.disabled = !conversion.ok;

@@ -14,31 +14,139 @@ export function placements(state, duration = length) {
     return {id: box.id, track: box.track ?? 'legacy', start, end: start + count};
   });
 }
-export const durationFrames = (state, duration) => Math.max(0, ...placements(state, duration).map(p => p.end));
-export const startFrame = (state, id) => placements(state).find(p=>p.id===id)?.start ?? 0;
-export function trackIndices(state,index) {
+export function buildIndex(state, duration = length) {
+  const isTracks = enabled(state);
+  const boxes = state.boxes;
+  const n = boxes.length;
+  const list = new Array(n);
+  const placementById = new Map();
+  const startById = new Map();
+  const indexById = new Map();
+  const byTrack = new Map();
+  const posInTrack = new Array(n);
+  const prevIndex = new Array(n).fill(null);
+  const prevAnyIndex = new Array(n).fill(null);
+  const nextIndex = new Array(n).fill(null);
+  const prevById = new Map();
+  const nextById = new Map();
+  let cursor = 0;
+  let maxEnd = 0;
+  for (let i = 0; i < n; i++) {
+    const box = boxes[i];
+    const start = isTracks ? box.start : cursor;
+    const count = duration(box, i);
+    const end = start + count;
+    cursor = end;
+    if (end > maxEnd) maxEnd = end;
+    const track = box.track ?? 'legacy';
+    const item = {id: box.id, track, start, end};
+    list[i] = item;
+    placementById.set(box.id, item);
+    startById.set(box.id, start);
+    indexById.set(box.id, i);
+    const groupKey = isTracks ? box.track : 'legacy';
+    let group = byTrack.get(groupKey);
+    if (!group) { group = []; byTrack.set(groupKey, group); }
+    group.push(i);
+  }
+  if (!isTracks) {
+    for (let i = 0; i < n; i++) {
+      posInTrack[i] = i;
+      const before = i > 0 ? i - 1 : null;
+      const after = i + 1 < n ? i + 1 : null;
+      prevIndex[i] = before;
+      prevAnyIndex[i] = before;
+      nextIndex[i] = after;
+      prevById.set(boxes[i].id, before != null ? boxes[before].id : null);
+      nextById.set(boxes[i].id, after != null ? boxes[after].id : null);
+    }
+  } else {
+    for (const group of byTrack.values()) {
+      group.sort((a, b) => boxes[a].start - boxes[b].start);
+      for (let p = 0; p < group.length; p++) {
+        const i = group[p];
+        posInTrack[i] = p;
+        const before = p > 0 ? group[p - 1] : null;
+        const after = p + 1 < group.length ? group[p + 1] : null;
+        prevAnyIndex[i] = before;
+        const adjBefore = before != null && boxes[before].start + boxes[before].frames === boxes[i].start ? before : null;
+        const adjAfter = after != null && boxes[i].start + boxes[i].frames === boxes[after].start ? after : null;
+        prevIndex[i] = adjBefore;
+        nextIndex[i] = adjAfter;
+        prevById.set(boxes[i].id, adjBefore != null ? boxes[adjBefore].id : null);
+        nextById.set(boxes[i].id, adjAfter != null ? boxes[adjAfter].id : null);
+      }
+    }
+  }
+  return {placements: list, placementById, startById, indexById, byTrack, posInTrack, prevIndex, prevAnyIndex, nextIndex, prevById, nextById, durationFrames: maxEnd};
+}
+export function durationFrames(state, duration, trackIndex = null) {
+  if (!duration && trackIndex) return trackIndex.durationFrames;
+  let maxEnd = 0;
+  for (const p of placements(state, duration)) if (p.end > maxEnd) maxEnd = p.end;
+  return maxEnd;
+}
+export function startFrame(state, id, trackIndex = null) {
+  if (trackIndex?.startById) return trackIndex.startById.get(id) ?? 0;
+  if (enabled(state)) return state.boxes.find(b => b.id === id)?.start ?? 0;
+  let cursor = 0;
+  for (const box of state.boxes) {
+    if (box.id === id) return cursor;
+    cursor += box.frames;
+  }
+  return 0;
+}
+export function trackIndices(state, index, trackIndex = null) {
+  if (trackIndex?.byTrack) return trackIndex.byTrack.get(enabled(state) ? state.boxes[index]?.track : 'legacy') ?? [];
   if (!enabled(state)) return state.boxes.map((_,i)=>i);
   return state.boxes.map((_,i)=>i).filter(i=>state.boxes[i].track===state.boxes[index].track).sort((a,b)=>state.boxes[a].start-state.boxes[b].start);
 }
-export function previousIndex(state,index,adjacent=true) {
+export function previousIndex(state, index, adjacent = true, trackIndex = null) {
+  if (trackIndex) return (adjacent ? trackIndex.prevIndex[index] : trackIndex.prevAnyIndex[index]) ?? null;
   if (!enabled(state)) return index ? index-1 : null;
-  const indices=trackIndices(state,index), position=indices.indexOf(index), before=indices[position-1];
-  return position>0 && (!adjacent || state.boxes[before].start+state.boxes[before].frames===state.boxes[index].start) ? before : null;
+  const boxes = state.boxes, box = boxes[index];
+  if (!box) return null;
+  const track = box.track, targetStart = box.start;
+  let before = -1, bestStart = -Infinity;
+  for (let i = 0; i < boxes.length; i++) {
+    const other = boxes[i];
+    if (other.track !== track) continue;
+    const s = other.start;
+    if (s < targetStart || (s === targetStart && i < index)) {
+      if (s > bestStart || (s === bestStart && i > before)) { before = i; bestStart = s; }
+    }
+  }
+  if (before < 0) return null;
+  return !adjacent || boxes[before].start + boxes[before].frames === targetStart ? before : null;
 }
-export function followingIndex(state,index) {
+export function followingIndex(state, index, trackIndex = null) {
+  if (trackIndex) return trackIndex.nextIndex[index] ?? null;
   if (!enabled(state)) return index+1<state.boxes.length ? index+1 : null;
-  const indices=trackIndices(state,index), after=indices[indices.indexOf(index)+1];
-  return after!==undefined && state.boxes[index].start+state.boxes[index].frames===state.boxes[after].start ? after : null;
+  const boxes = state.boxes, box = boxes[index];
+  if (!box) return null;
+  const track = box.track, targetStart = box.start;
+  let after = -1, bestStart = Infinity;
+  for (let i = 0; i < boxes.length; i++) {
+    const other = boxes[i];
+    if (other.track !== track) continue;
+    const s = other.start;
+    if (s > targetStart || (s === targetStart && i > index)) {
+      if (s < bestStart || (s === bestStart && i < after)) { after = i; bestStart = s; }
+    }
+  }
+  if (after < 0) return null;
+  return targetStart + box.frames === boxes[after].start ? after : null;
 }
-export function outputSpans(state) {
-  const events=(state.bridges??[]).filter(b=>b.mode!=='replace').map(b=>({at:startFrame(state,b.before),frames:b.frames,id:b.before})).sort((a,b)=>a.at-b.at);
+export function outputSpans(state, trackIndex = null) {
+  const idx = trackIndex ?? buildIndex(state);
+  const events=(state.bridges??[]).filter(b=>b.mode!=='replace').map(b=>({at:startFrame(state,b.before,idx),frames:b.frames,id:b.before})).sort((a,b)=>a.at-b.at);
   const result=[]; let frame=0, output=0;
   for (const event of events) {
     if (event.at>frame) { result.push({start:frame,end:event.at,outputStart:output,outputEnd:output+event.at-frame,bridgeId:null}); output+=event.at-frame; }
     result.push({start:event.at,end:event.at,outputStart:output,outputEnd:output+event.frames,bridgeId:event.id});
     output+=event.frames; frame=event.at;
   }
-  const end=durationFrames(state);
+  const end=idx.durationFrames;
   if (end>frame) result.push({start:frame,end,outputStart:output,outputEnd:output+end-frame,bridgeId:null});
   return result;
 }
@@ -71,8 +179,16 @@ export function validate(state, duration = length) {
     for (const layer of box.layers ?? []) identity(layer.id);
   }
   const spans = placements(state, duration);
-  for (const track of state.tracks.filter(t => t.type === 'video')) {
-    const sorted = spans.filter(p => p.track === track.id).sort((a,b) => a.start-b.start);
+  const byTrack = new Map(), byId = new Map();
+  for (const p of spans) {
+    byId.set(p.id, p);
+    let list = byTrack.get(p.track);
+    if (!list) { list = []; byTrack.set(p.track, list); }
+    list.push(p);
+  }
+  for (const track of state.tracks) {
+    if (track.type !== 'video') continue;
+    const sorted = (byTrack.get(track.id) ?? []).sort((a,b) => a.start-b.start);
     for (let i=1;i<sorted.length;i++) if (sorted[i].start < sorted[i-1].end) fail(`clips overlap on ${track.name}`);
   }
   const occupied = new Set();
@@ -85,7 +201,7 @@ export function validate(state, duration = length) {
   const windows = [];
   for (const sw of list(state.overlap_switches ?? [])) {
     identity(sw.id);
-    const a=spans.find(p=>p.id===sw.from), b=spans.find(p=>p.id===sw.to);
+    const a=byId.get(sw.from), b=byId.get(sw.to);
     if (!a || !b || a.track===b.track) fail('switch needs clips on different video tracks');
     const start=Math.max(a.start,b.start), end=Math.min(a.end,b.end);
     if (!Number.isInteger(sw.at) || !Number.isInteger(sw.fade) || sw.fade<0 || sw.fade>12
