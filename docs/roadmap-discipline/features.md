@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 26 (`FA1`–`FA4`, Prompt Field AI Assist) complete and independently verified on isolated branch `feat/prompt-field-assist` (branched off `feat/h3-story-rewrite-magnetic-cut`); awaiting user decision on merging into RC or opening a PR.
-**Current Phase:** Phase 26: Prompt Field AI Assist
+**Status:** Phase 27 (`SV1`–`SV4`, Smart Local AI VRAM Retention & Auto-Fit Unload) planned on isolated branch `feat/smart-local-vram`; ready to implement `SV1` (`h3_continuity/vram_fit.py`).
+**Current Phase:** Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload
 
 ## Phase Ledgers
+
+- [Smart Local AI VRAM Retention & Auto-Fit Unload](phases/2026-12-03-smart-local-ai-vram.md)
 
 - [Prompt Field AI Assist](phases/2026-12-03-prompt-field-ai-assist.md)
 
@@ -61,34 +63,36 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 270,
-  "phase": "Phase 26: Prompt Field AI Assist",
-  "active_features": [],
-  "focus_feature": "None",
-  "goal": "Implement Prompt Field AI Assist (Phase 26, FA1-FA4) on feat/prompt-field-assist.",
-  "done_when": "FA1-FA4 pass all unit tests, module_versions has 0 drift, full node tests/run.mjs passes, and branch review is clean.",
-  "last_completed": "Phase 26 (FA1-FA4, Prompt Field AI Assist) implemented and independently verified on feat/prompt-field-assist (a26537c, 24eb5b6, f5b9067, 8707119).",
-  "in_progress": "None — Phase 26 complete and clean.",
+  "revision": 271,
+  "phase": "Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload",
+  "active_features": [
+    "SV1"
+  ],
+  "focus_feature": "SV1",
+  "goal": "Implement Phase 27 Smart Local AI VRAM Retention & Auto-Fit Unload (SV1-SV4) on feat/smart-local-vram.",
+  "done_when": "SV1-SV4 pass all targeted and full regression tests (node tests/run.mjs), module_versions has 0 drift, git diff --check is clean, and whole-branch review passes.",
+  "last_completed": "Approved design spec (ee93f7e, b5e9ca6), implementation plan (docs/superpowers/plans/2026-12-03-smart-local-ai-vram.md), and Phase 27 roadmap ledger created.",
+  "in_progress": "SV1 active (pre-implementation): ready to implement h3_continuity/vram_fit.py and tests/python/test_vram_fit.py via TDD.",
   "next": {
-    "action": "Await user choice: merge feat/prompt-field-assist into feat/h3-story-rewrite-magnetic-cut, open a PR, or test live in ComfyUI.",
-    "reason": "All Phase 26 features (FA1-FA4) are verified passing with 0 regressions."
+    "action": "Write failing unit tests in tests/python/test_vram_fit.py and implement h3_continuity/vram_fit.py (Task 1 / SV1).",
+    "reason": "SV1 produces the GPU telemetry, prompt graph estimator, and fit-decision interfaces consumed by SV2 and SV3."
   },
   "files": [],
   "repository": {
-    "branch": "feat/prompt-field-assist",
-    "head": "8707119646a0",
-    "dirty": [],
-    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
+    "branch": "feat/smart-local-vram",
+    "head": "b5e9ca63be73",
+    "dirty": [
+      "docs/superpowers/plans/2026-12-03-smart-local-ai-vram.md"
+    ],
+    "dirty_hash": "356a14962ccdc9b4b8602ae41e61f5cafcb085722dbb046e3edf14e8643208b6"
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --write; node tests/run.mjs; git diff --check",
+    "required": "COMFY_ROOT=C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe -m unittest discover -s tests/python -t . -p \"test_vram_fit.py\" -v",
     "last_run": "none (pre-implementation)",
-    "status": "passed",
-    "detail": "FA1 10/10 Py + 10/10 route; FA2 16/16 JS; FA3 31/31 JS; FA4 module_versions 3/3 + full run.mjs 555/559 JS & 948/952 Py (only 4 JS + 4 Py pre-existing base-branch SQLite library failures)."
+    "status": "not_run",
+    "detail": "Plan and Phase 27 ledger authored; ready to start SV1 TDD."
   },
   "blockers": [],
-  "reload": [
-    "docs/roadmap-discipline/phases/2026-12-03-prompt-field-ai-assist.md"
-  ]
+  "reload": []
 }
 ```
