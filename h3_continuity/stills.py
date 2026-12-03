@@ -19,7 +19,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from . import timeline as rules
 from . import image_recipe, scene_map, still_scene
 from .image_recipe import _link, _scalar, _ancestry
-from . import nodes as continuity, store, takes, visual_memory, media, reference_replacements, refmods, timeline_prepare, story_bible, image_descriptions
+from . import nodes as continuity, store, takes, visual_memory, media, reference_replacements, refmods, timeline_prepare, story_bible, image_descriptions, layers
 
 REFERENCE_PORT = re.compile(r"ref_(images|videos|video_audios|audios)\.ref_(image|video|video_audio|audio)_(\d+)")
 
@@ -127,6 +127,30 @@ def _file(folder, entry, pixels=False):
     return path
 
 
+def _last_frame_path(folder, entry):
+    stem = entry.get('stem')
+    if not isinstance(stem, str) or not stem or os.path.basename(stem) != stem or '/' in stem or '\\' in stem:
+        return None
+    path = _contained(folder, stem + '_last.png')
+    return path if os.path.isfile(path) else None
+
+
+def _last_frame_stamp(folder, entry):
+    path = _last_frame_path(folder, entry)
+    if path is None:
+        raise ValueError('H3 still source last frame file is missing')
+    stat = os.stat(path)
+    return [stat.st_mtime_ns, stat.st_size]
+
+
+def _pixel_source_path(folder, entry, pin):
+    if isinstance(pin, dict) and pin.get('closing'):
+        last_png = _last_frame_path(folder, entry)
+        if last_png is not None:
+            return last_png, True
+    return _file(folder, entry, True), False
+
+
 def _stamp(folder, entry, pixels=False):
     path = _file(folder, entry, pixels)
     if not pixels:
@@ -149,6 +173,17 @@ def _entries(folder):
     for saved in takes.saved_takes(folder):
         directory = _contained(folder, saved['folder'])
         if saved['entry']:
+            yield directory, saved['entry']
+
+
+def _layer_entries(folder):
+    _contained(folder, store.MANIFEST)
+    for entry in store.load_manifest(folder).get('layers', []):
+        if isinstance(entry, dict) and entry.get('layer'):
+            yield folder, entry
+    for saved in takes.saved_takes(folder):
+        directory = _contained(folder, saved['folder'])
+        if saved['entry'] and saved['entry'].get('layer'):
             yield directory, saved['entry']
 
 
@@ -190,9 +225,26 @@ def sources(body):
                 pin['pixel_stamp'] = pixel_stamp
             choices.append(pin)
         suggested = next((pin for box in preferred for pin in choices if pin['box'] == box), None)
+        from . import still_continuity
+        context = int((body.get('settings') or {}).get('context_frames') or 39)
+        manifest = store.load_manifest(folder)
+        plan = still_continuity.resolve(
+            parsed, index, target, manifest=manifest, folder=folder,
+            continuity=body.get('continuity') or 'auto',
+            box_previews=parsed.boxes[index].previews,
+            explicit_source=body.get('source'),
+            context_frames=context,
+        )
+        workflow = body.get('workflow') or body.get('prompt')
+        if hasattr(image_descriptions, 'has_continuity_vision'):
+            vl_available = bool(image_descriptions.has_continuity_vision(workflow))
+        else:
+            vl_available = bool(workflow and hasattr(image_descriptions, 'has_vision_provider')
+                                and image_descriptions.has_vision_provider(workflow))
         return {'ok': True, 'choices': choices, 'suggested': suggested,
-                'guide_source': _previous_guide(parsed, index, frame,
-                    int((body.get('settings') or {}).get('context_frames') or 39))}
+                'source_prompt': None,
+                'guide_source': _previous_guide(parsed, index, frame, context),
+                'continuity': still_continuity.api_summary(plan, vl_available=vl_available)}
     except (ValueError, OSError, TypeError, KeyError) as error:
         return {'ok': False, 'error': str(error), 'choices': []}
 
@@ -205,24 +257,47 @@ def resolve_pin(body, pin):
     label = f"H3 still source {pin.get('box')!r}"
     if pin.get('sequence') != name or not any(box.id == pin.get('box') for box in parsed.boxes):
         raise ValueError(label + ' belongs to another sequence or missing box')
-    matched = [(directory, entry) for directory, entry in _entries(folder)
-               if (entry.get('timeline') or {}).get('box') == pin.get('box')
-               and entry.get('created') == pin.get('created')
-               and (entry.get('timeline') or {}).get('layout') == pin.get('layout') and _take(entry) == pin.get('take')]
+    video_id = pin.get('video_id') or pin.get('layer')
+    is_layer = bool(video_id) and video_id != pin.get('box')
+    if is_layer:
+        matched = [(directory, entry) for directory, entry in _layer_entries(folder)
+                   if entry.get('layer') == video_id
+                   and entry.get('created') == pin.get('created')
+                   and (entry.get('timeline') or {}).get('layout') == pin.get('layout')
+                   and _take(entry) == pin.get('take')]
+    else:
+        matched = [(directory, entry) for directory, entry in _entries(folder)
+                   if (entry.get('timeline') or {}).get('box') == pin.get('box')
+                   and entry.get('created') == pin.get('created')
+                   and (entry.get('timeline') or {}).get('layout') == pin.get('layout')
+                   and _take(entry) == pin.get('take')]
     if len(matched) != 1:
         raise ValueError(label + (' is ambiguous' if matched else ' is missing or changed'))
     directory, entry = matched[0]
     pixels = pin.get('latent_stamp') is None
     expected = pin.get('pixel_stamp') if pixels else pin.get('latent_stamp')
     try:
-        if expected is None or _stamp(directory, entry, pixels) != expected:
+        if expected is None:
+            raise ValueError(label + ' changed after selection')
+        if not pixels:
+            actual = _stamp(directory, entry, False)
+        else:
+            try:
+                actual = _stamp(directory, entry, True)
+            except ValueError:
+                if pin.get('closing'):
+                    actual = _last_frame_stamp(directory, entry)
+                else:
+                    raise
+        if actual != expected:
             raise ValueError(label + ' changed after selection')
     except ValueError as error:
         raise ValueError(label + ': ' + str(error)) from None
     moment = pin.get('moment')
     if type(moment) is not int or not 0 <= moment < store.played_frames(entry):
         raise ValueError(label + ' has an invalid delivered moment')
-    return {'folder': directory, 'entry': entry, 'frame': visual_memory.window_frame(entry, moment),
+    frame = visual_memory.window_frame(entry, moment) if 'frames' in entry else moment
+    return {'folder': directory, 'entry': entry, 'frame': frame,
             'conditioning': 'pixels' if pixels else 'original_latent'}
 
 
@@ -325,11 +400,8 @@ def _previous_guide(parsed, index, frame, context):
 
 def load_guide_source(body, guide):
     parsed, _, _ = _sequence(body)
-    index = next(i for i, box in enumerate(parsed.boxes) if box.id == body['box'])
-    context = int((body.get('settings') or {}).get('context_frames') or 39)
-    frame = _target_frame(parsed, index, body['target'], context)
-    selected = {key: value for key, value in guide.items() if key != 'sha256'}
-    if _previous_guide(parsed, index, frame, context) != selected:
+    target_box = next((box for box in parsed.boxes if box.id == guide.get('box')), None)
+    if target_box is None or not any(item.get('guide') == guide.get('file') for item in target_box.previews):
         raise ValueError('H3 still previous accepted guide changed after preparation')
     path = Path(file_path(guide['file']))
     if hashlib.sha256(path.read_bytes()).hexdigest() != guide.get('sha256'):
@@ -346,12 +418,28 @@ def load_source(body, pin):
     directory, entry = resolved['folder'], resolved['entry']
     # Recheck containment and stamps immediately before the actual loading boundary.
     pixels = resolved['conditioning'] == 'pixels'
-    path = _file(directory, entry, pixels)
-    if _stamp(directory, entry, pixels) != pin.get('pixel_stamp' if pixels else 'latent_stamp'):
-        raise ValueError(f"H3 still source {pin['box']!r} changed before loading")
     if pixels:
-        arrays = media.read_frames(path, [pin['moment']])
-        return resolved, torch.from_numpy(arrays[pin['moment']].copy()).float().unsqueeze(0) / 255
+        path, is_last_png = _pixel_source_path(directory, entry, pin)
+        if is_last_png:
+            try:
+                expected_stamp = _stamp(directory, entry, True)
+            except ValueError:
+                expected_stamp = _last_frame_stamp(directory, entry)
+            if expected_stamp != pin.get('pixel_stamp'):
+                raise ValueError(f"H3 still source {pin['box']!r} changed before loading")
+            frame_tensor = store.load_last_frame(directory, entry)
+            if frame_tensor is not None:
+                return resolved, frame_tensor
+            path = _file(directory, entry, True)
+        if _stamp(directory, entry, True) != pin.get('pixel_stamp'):
+            raise ValueError(f"H3 still source {pin['box']!r} changed before loading")
+        fps = (entry.get('video') or {}).get('fps') or pin.get('fps') or rules.FPS
+        video_frame = media.window_at_fps(pin['moment'], 1, fps)[0]
+        arrays = media.read_frames(path, [video_frame])
+        return resolved, torch.from_numpy(arrays[video_frame].copy()).float().unsqueeze(0) / 255
+    _file(directory, entry, False)
+    if _stamp(directory, entry, False) != pin.get('latent_stamp'):
+        raise ValueError(f"H3 still source {pin['box']!r} changed before loading")
     window = store.load_video_window(directory, entry, resolved['frame'] // 17 * 5, 2)
     if window.ndim != 5 or window.shape[1] != 24 or window.shape[2] != 2:
         raise ValueError(f"H3 still source {pin['box']!r} has an invalid original H3 window")
@@ -388,7 +476,7 @@ def prepare(body):
         reference_assets.require_ready(json.loads(body['timeline']), parsed.boxes[index].id, body)
         recipe = body['recipe']
         if recipe.get('version') == 2 and recipe.get('adapter') == 'pixels':
-            return _prepare_pixels(body, parsed, index, frame, name, reference_text, entities)
+            return _prepare_pixels(body, parsed, index, frame, name, reference_text, entities, folder=folder)
         if isinstance(body.get('target'), dict) and body['target'].get('kind') == 'patch_frame':
             raise ValueError('Fix Still Frame requires a pixel image generator (such as MiniMax H3 Image Still or a connected still_image workflow).')
         graph = copy.deepcopy(body['workflow']['api'])
@@ -422,11 +510,96 @@ def prepare(body):
             raise ValueError('H3 still recipe has duplicate reference ports')
         request_context = dict(name=name, timeline=body['timeline'], settings=body.get('settings') or {},
                                box=body['box'], target=body.get('target') or {'kind': 'first'})
+        owners, tags = _references(body, parsed, index, frame, graph, native, ports, reference_text)
+        native['prompt'] = rules.rewrite(native['prompt'], tags) if tags else native['prompt']
+        plan = _continuity_plan(body, parsed, index, folder)
+        vl_summary = str(body.get('vl_summary') or '').strip() if plan.get('active') else ''
+        vl_conflicts = list(body.get('vl_conflicting_phrases') or []) if plan.get('active') else []
+        stripped_conflicts = []
         source = None
         mode = None
         guide_source = None
-        owners, tags = _references(body, parsed, index, frame, graph, native, ports, reference_text)
-        native['prompt'] = rules.rewrite(native['prompt'], tags) if tags else native['prompt']
+        continuity_refs = []
+        continuity_skipped = []
+        primary_src = None
+        primary_label = None
+        if plan.get('active') and plan.get('sources'):
+            for idx_src, src in enumerate(plan['sources']):
+                if primary_src is not None:
+                    continuity_skipped.append({
+                        'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
+                        'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
+                        'reason': 'single_source_backend',
+                    })
+                    continue
+                if src['kind'] == 'video_frame' and src.get('pin'):
+                    cand_pin = copy.deepcopy(src['pin'])
+                    cand_pin.setdefault('sequence', name)
+                    try:
+                        resolved_pin = resolve_pin(request_context, cand_pin)
+                    except ValueError:
+                        continuity_skipped.append({
+                            'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
+                            'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
+                            'reason': 'unreadable',
+                        })
+                        continue
+                    source = cand_pin
+                    mode = resolved_pin['conditioning']
+                    primary_src = src
+                elif src['kind'] == 'guide' and isinstance(src.get('file'), dict):
+                    try:
+                        guide_path = Path(file_path(src['file']))
+                        guide_sha = hashlib.sha256(guide_path.read_bytes()).hexdigest()
+                    except (ValueError, OSError):
+                        continuity_skipped.append({
+                            'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
+                            'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
+                            'reason': 'unreadable',
+                        })
+                        continue
+                    guide_source = {
+                        'box': src['box_id'],
+                        'frame': src['frame'],
+                        'target': copy.deepcopy(src.get('target') or {'kind': 'first'}),
+                        'file': copy.deepcopy(src['file']),
+                        'sha256': guide_sha,
+                    }
+                    mode = 'accepted_guide'
+                    primary_src = src
+            if primary_src is not None:
+                if mode == 'original_latent':
+                    existing_videos = {port for port in native if port.startswith('ref_videos.')}
+                    existing_videos.update(owner['port'] for owner in owners if owner['kind'] == 'video')
+                    video_number = len(existing_videos) + 1
+                    primary_label = f'<Video {video_number}>'
+                    primary_slot = f'ref_videos.ref_video_{video_number - 1}'
+                else:
+                    existing_images = {port for port in native if port.startswith('ref_images.')}
+                    existing_images.update(owner['port'] for owner in owners if owner['kind'] == 'image')
+                    image_number = len(existing_images) + 1
+                    primary_label = f'<Picture {image_number}>'
+                    primary_slot = f'ref_images.ref_image_{image_number - 1}'
+                continuity_refs.append({
+                    'label': primary_label,
+                    'slot': primary_slot,
+                    'box': primary_src.get('box'),
+                    'box_id': primary_src.get('box_id'),
+                    'clip': primary_src.get('clip'),
+                    'frame': primary_src.get('frame'),
+                    'kind': primary_src.get('kind'),
+                })
+        if primary_src is not None or vl_summary:
+            from . import still_continuity
+            target_kind = (body.get('target') or {'kind': 'first'}).get('kind', 'first')
+            native['prompt'], stripped_conflicts = still_continuity.apply_prompt_continuity(
+                native['prompt'],
+                plan,
+                [(primary_label, primary_src)] if primary_src is not None else [],
+                target_kind=target_kind,
+                vl_summary=vl_summary,
+                conflicting_phrases=vl_conflicts,
+            )
         native['source_pin'] = json.dumps({'body': request_context, 'pin': source, 'references': owners,
                                          'guide_source': guide_source})
         graph[condition]['class_type'] = 'H3C_StillConditioning'
@@ -446,7 +619,16 @@ def prepare(body):
                           seed=_scalar(graph, graph[bindings['seed']['node']]['inputs'][bindings['seed']['input']]),
                           width=_scalar(graph, graph[bindings['size']['width'][-1]['node']]['inputs'][bindings['size']['width'][-1]['input']]),
                           height=_scalar(graph, graph[bindings['size']['height'][-1]['node']]['inputs'][bindings['size']['height'][-1]['input']]),
-                          references=owners)
+                          references=owners,
+                          continuity={
+                              'mode': plan.get('mode', 'off'),
+                              'applied': bool(continuity_refs or vl_summary),
+                              'refs': continuity_refs,
+                              'skipped': continuity_skipped,
+                              'vl_summary': vl_summary,
+                              'stripped_conflicts': stripped_conflicts,
+                              'superseded_sheets': [],
+                          })
         return {'ok': True, 'prompt_id': str(uuid.uuid4()), 'prompt': graph,
                 'outputs': ['h3c_still_output'], 'provenance': provenance}
     except (ValueError, OSError, TypeError, KeyError, IndexError) as error:
@@ -634,18 +816,22 @@ def pin_image(file):
 
 def load_pixel_source(source):
     """Invocation-only pixels. Never read a video latent or change original image bytes."""
+    entry = None
+    is_last_png = False
     if 'pin' in source:
         resolved = resolve_pin(source['body'], source['pin'])
-        path = _file(resolved['folder'], resolved['entry'], True)
+        entry = resolved['entry']
+        path, is_last_png = _pixel_source_path(resolved['folder'], entry, source['pin'])
     else:
         path = reference_replacements.file_path(source['file'], 'image')
     def check():
         if hashlib.sha256(Path(path).read_bytes()).hexdigest() != source['sha256']:
             raise ValueError('Still reference bytes changed after preparation')
     check()
-    if 'pin' in source:
-        moment = source['pin']['moment']
-        pixels = torch.from_numpy(media.read_frames(path, [moment])[moment].copy()).float().unsqueeze(0) / 255
+    if 'pin' in source and not is_last_png:
+        fps = (entry.get('video') or {}).get('fps') or source['pin'].get('fps') or rules.FPS
+        video_frame = media.window_at_fps(source['pin']['moment'], 1, fps)[0]
+        pixels = torch.from_numpy(media.read_frames(path, [video_frame])[video_frame].copy()).float().unsqueeze(0) / 255
     else:
         import numpy as np
         with Image.open(path) as image:
@@ -806,7 +992,148 @@ def _frame_reference_scope(body, parsed, index, frame, context):
     return text, entities
 
 
-def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entities=None):
+def _continuity_plan(body, parsed, index, folder):
+    from . import still_continuity
+    target = body.get('target') or {'kind': 'first'}
+    if isinstance(target, dict) and target.get('kind') == 'patch_frame':
+        return {'active': False, 'mode': 'off', 'sources': [], 'missing': [], 'new_scene': False}
+    context = int((body.get('settings') or {}).get('context_frames') or 39)
+    manifest = store.load_manifest(folder) if folder and os.path.isdir(folder) else None
+    return still_continuity.resolve(
+        parsed, index, target, manifest=manifest, folder=folder,
+        continuity=body.get('continuity') or 'auto',
+        box_previews=parsed.boxes[index].previews,
+        explicit_source=body.get('source'),
+        context_frames=context,
+    )
+
+
+def resolve_continuity_for_request(body):
+    """Resolve continuity plan and sequence folder for async route pre-steps (e.g. optional VL)."""
+    parsed, folder, _ = _sequence(body)
+    index = next((i for i, box in enumerate(parsed.boxes) if box.id == body.get('box')), None)
+    if index is None:
+        return None, folder
+    return _continuity_plan(body, parsed, index, folder), folder
+
+
+def resolve_continuity_context(body):
+    """Resolve `(plan, folder, previous_prompt, target_prompt)` for surgical VL continuity grounding."""
+    parsed, folder, _ = _sequence(body)
+    index = next((i for i, box in enumerate(parsed.boxes) if box.id == body.get('box')), None)
+    if index is None:
+        return None, folder, '', ''
+    plan = _continuity_plan(body, parsed, index, folder)
+    raw_prompt = body.get('prompt') if isinstance(body.get('prompt'), str) and body.get('prompt').strip() else parsed.boxes[index].prompt
+    prev_prompt = ''
+    for src in (plan or {}).get('sources') or ():
+        src_box = src.get('box')
+        if isinstance(src_box, int) and 0 <= src_box < len(parsed.boxes) and src_box != index:
+            prev_prompt = parsed.boxes[src_box].prompt or ''
+            break
+    return plan, folder, prev_prompt, raw_prompt or ''
+
+
+def _ref_role_kinds(ref):
+    return {str(role).split(':', 1)[0].strip().lower() for role in (ref.get('roles') or ())}
+
+
+def _explicit_prompt_slots(prompt):
+    normalized = re.sub(r'<image([1-9]\d*)>', r'@image\1', prompt or '', flags=re.I)
+    slots = {name.lower() for _, name in rules.mentions(normalized)}
+    slots.update(match.lower() for match in re.findall(r'@(still[1-9]\d*)\b', normalized, flags=re.I))
+    return slots
+
+
+def _is_superseded_location_sheet(ref, explicit_slots):
+    """True for auto-attached pre-viz location/scene_layout sheets superseded by rendered same-scene video."""
+    if ref.get('video_memory'):
+        return False
+    slot = str(ref.get('slot') or '').lower()
+    if slot and slot in explicit_slots:
+        return False
+    kinds = _ref_role_kinds(ref)
+    if not (kinds & {'location', 'scene_layout'}):
+        return False
+    if kinds & {'identity', 'additional identity', 'appearance', 'prop', 'blocking map'}:
+        return False
+    return True
+
+
+def _ref_dedup_key(ref):
+    return (
+        ref.get('sha256'),
+        tuple(ref['output']) if isinstance(ref.get('output'), list) else ref.get('output'),
+        ref.get('pin', {}).get('moment'),
+    )
+
+
+def _ph3_upsampler_enabled(recipe, graph):
+    if not isinstance(recipe, dict) or not isinstance(graph, dict):
+        return False
+    candidates = set()
+    output = recipe.get('output')
+    if _link(output):
+        candidates.add(output[0])
+    bindings = recipe.get('bindings') or {}
+    if isinstance(bindings.get('prompt'), dict) and bindings['prompt'].get('node'):
+        candidates.add(bindings['prompt']['node'])
+    for loc in bindings.get('references') or []:
+        if isinstance(loc, dict) and loc.get('node'):
+            candidates.add(loc['node'])
+    for node_id in candidates:
+        node = graph.get(node_id)
+        if isinstance(node, dict) and node.get('class_type') == 'H3C_PH3ImageStill':
+            try:
+                value = _scalar(graph, (node.get('inputs') or {}).get('prompt_upsampler', 'off'))
+            except ValueError:
+                return True
+            if value not in (None, '', 'off'):
+                return True
+    return False
+
+
+def _continuity_pixel_ref(src, body, name, folder):
+    if src['kind'] == 'guide' and isinstance(src.get('file'), dict):
+        pinned = pin_image(src['file'])
+        return {
+            'kind': 'image',
+            'roles': ['video continuity: ' + src['label']],
+            'title': f"Clip {src['clip']} · {src['label']}",
+            'video_memory': True,
+            'continuity_source': copy.deepcopy(src),
+            **pinned,
+        }
+    if src['kind'] == 'video_frame' and isinstance(src.get('pin'), dict):
+        pin = copy.deepcopy(src['pin'])
+        pin.setdefault('sequence', name)
+        pin.setdefault('box', src['box_id'])
+        pin.setdefault('moment', src['frame'])
+        pin.setdefault('closing', bool(src.get('closing')))
+        request_context = dict(
+            name=name,
+            timeline=body['timeline'],
+            settings=body.get('settings') or {},
+            box=body.get('box') or src['box_id'],
+            target=body.get('target') or {'kind': 'first'},
+        )
+        resolved = resolve_pin(request_context, pin)
+        path, _ = _pixel_source_path(resolved['folder'], resolved['entry'], pin)
+        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        return {
+            'kind': 'image',
+            'roles': ['video continuity: ' + src['label']],
+            'title': f"Clip {src['clip']} · {src['label']}",
+            'video_memory': True,
+            'continuity_source': copy.deepcopy(src),
+            'pin': pin,
+            'body': request_context,
+            'sha256': digest,
+        }
+    raise ValueError('Unsupported still continuity source')
+
+
+def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entities=None, folder=None):
     selection = dict(body, prompt=body['prompt'] if reference_text is None else reference_text)
     from . import reference_assets
     document = json.loads(body['timeline'])
@@ -851,4 +1178,96 @@ def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entit
             lines.append(line)
     if lines:
         body = dict(body, prompt=body['prompt'].rstrip() + '\n\n' + '\n'.join(lines))
-    return image_recipe.prepare(body['recipe'], body['workflow'], dict(body, frame=frame), refs)
+    if folder is None and name:
+        try:
+            folder = _contained(os.path.realpath(continuity.sequences_root()), store.validate_name(name))
+        except ValueError:
+            folder = None
+    plan = _continuity_plan(body, parsed, index, folder)
+    vl_summary = str(body.get('vl_summary') or '').strip() if plan.get('active') else ''
+    vl_conflicts = list(body.get('vl_conflicting_phrases') or []) if plan.get('active') else []
+    skipped = []
+    superseded_sheets = []
+    if plan.get('active') and plan.get('sources'):
+        recipe_cfg = body.get('recipe') or {}
+        graph = (body.get('workflow') or {}).get('api') or {}
+        upsampler = _ph3_upsampler_enabled(recipe_cfg, graph)
+        limit = recipe_cfg.get('reference_limit')
+        prepared_candidates = []
+        for src in plan['sources']:
+            skip_entry = {
+                'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
+                'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
+            }
+            if upsampler:
+                skipped.append({**skip_entry, 'reason': 'upsampler_enabled'})
+                continue
+            try:
+                ref = _continuity_pixel_ref(src, body, name, folder)
+            except (ValueError, OSError):
+                skipped.append({**skip_entry, 'reason': 'unreadable'})
+                continue
+            prepared_candidates.append((src, skip_entry, ref))
+
+        # On same-scene cuts with ready rendered video frames, rendered video supersedes redundant pre-viz
+        # location/scene_layout sheets (while keeping explicit @mentions, identity/cast, prop, and blocking maps).
+        has_same_scene_video = (
+            not plan.get('new_scene')
+            and (type(limit) is not int or limit > 0)
+            and any(
+                src.get('kind') == 'video_frame' and src.get('scope', 'full') != 'subject_only'
+                for src, _, _ in prepared_candidates
+            )
+        )
+        if has_same_scene_video:
+            explicit_slots = _explicit_prompt_slots(body.get('prompt', ''))
+            kept_refs, dropped_refs = [], []
+            for existing_ref in refs:
+                if _is_superseded_location_sheet(existing_ref, explicit_slots):
+                    dropped_refs.append(existing_ref)
+                else:
+                    kept_refs.append(existing_ref)
+            if dropped_refs:
+                kept_keys = {_ref_dedup_key(r) for r in kept_refs}
+                can_fit = (type(limit) is not int) or (limit - len(kept_keys) > 0)
+                if can_fit:
+                    refs = kept_refs
+                    for dropped in dropped_refs:
+                        entry = {
+                            'roles': list(dropped.get('roles') or []),
+                            'reason': 'superseded_by_video_continuity',
+                        }
+                        if dropped.get('slot'):
+                            entry['slot'] = dropped['slot']
+                        if dropped.get('asset_key'):
+                            entry['asset_key'] = dropped['asset_key']
+                        superseded_sheets.append(entry)
+
+        existing_keys = {_ref_dedup_key(ref) for ref in refs}
+        remaining = max(0, limit - len(existing_keys)) if type(limit) is int else 2
+        added = 0
+        for src, skip_entry, ref in prepared_candidates:
+            dedup_key = _ref_dedup_key(ref)
+            if dedup_key in existing_keys:
+                refs.append(ref)
+                continue
+            if added >= 2:
+                skipped.append({**skip_entry, 'reason': 'max_continuity_refs'})
+                continue
+            if added >= remaining:
+                skipped.append({**skip_entry, 'reason': 'capacity'})
+                continue
+            existing_keys.add(dedup_key)
+            refs.append(ref)
+            added += 1
+    target_kind = (body.get('target') or {'kind': 'first'}).get('kind', 'first')
+    request_payload = dict(body, frame=frame)
+    request_payload['_continuity'] = {
+        'plan': plan,
+        'vl_summary': vl_summary,
+        'conflicting_phrases': vl_conflicts,
+        'skipped': skipped,
+        'superseded_sheets': superseded_sheets,
+        'target_kind': target_kind,
+    }
+    return image_recipe.prepare(body['recipe'], body['workflow'], request_payload, refs)

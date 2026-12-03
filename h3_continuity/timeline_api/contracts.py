@@ -132,6 +132,7 @@ def _schemas():
                          "prompt": TEXT, "seed": SEED, "recipe_sha256": SHA, "source": source}, ("file",), extra=True)
     preview = _object({"shot": REVISION, "target": target, "frame": FRAME, "guide": FILE,
                        "still_source": source, "still_prompt": TEXT, "still_seed": SEED,
+                       "still_continuity": {"const": "off"},
                        "images": _array(candidate)}, ("frame",), extra=True)
     preview["oneOf"] = [{"required": ["target"], "not": {"required": ["shot"]}},
                          {"required": ["shot"], "not": {"required": ["target"]}}]

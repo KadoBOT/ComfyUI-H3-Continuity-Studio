@@ -236,6 +236,275 @@ class PrepareTest(unittest.TestCase):
             prepare(refs)
 
 
+class StillContinuityIntegrationTest(unittest.TestCase):
+    def _make_sequence(self, root, name="seq1", *, with_video=True, fps=24.0, with_last_png=True, with_layer=False):
+        import os
+        from pathlib import Path
+        from PIL import Image
+        import numpy as np
+        import torch
+        from h3_continuity import media, store
+
+        seq_dir = Path(root) / name
+        seq_dir.mkdir(parents=True, exist_ok=True)
+        seg_entry = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 48,
+            "played": 48,
+            "context_frames": 0,
+            "created": "2026-12-02T08:00:00",
+            "timeline": {"box": "b1", "layout": "layout-b1"},
+        }
+        if with_last_png:
+            # Distinct warm-amber RGB pixel for closing frame verification
+            Image.fromarray(np.full((16, 16, 3), [210, 140, 60], dtype=np.uint8)).save(seq_dir / "seg_0001_last.png")
+        if with_video:
+            # Create a small real MP4 with distinct frame colors across frames so FPS scaling is verified
+            frame_count = int(round(48 * fps / 24.0))
+            frames = torch.zeros(frame_count, 16, 16, 3)
+            for idx in range(frame_count):
+                frames[idx, :, :, 0] = min(1.0, idx / max(1, frame_count - 1))
+                frames[idx, :, :, 2] = 1.0 - min(1.0, idx / max(1, frame_count - 1))
+            media.write_segment_video(str(seq_dir / "seg_0001.mp4"), frames, fps=fps, crf=18)
+            seg_entry["video"] = {"file": "seg_0001.mp4", "fps": fps, "frames": frame_count}
+        manifest = {"version": 1, "name": name, "segments": [seg_entry], "takes": []}
+        if with_layer:
+            layer_entry = {
+                "layer": "layer_b",
+                "stem": "layer@layer_b",
+                "frames": 48,
+                "played": 48,
+                "context_frames": 0,
+                "created": "2026-12-02T08:01:00",
+                "timeline": {"box": "b1", "layout": "layout-layer-b"},
+            }
+            Image.fromarray(np.full((16, 16, 3), [40, 200, 110], dtype=np.uint8)).save(seq_dir / "layer@layer_b_last.png")
+            manifest["layers"] = [layer_entry]
+        store.write_manifest(str(seq_dir), manifest)
+        return str(seq_dir)
+
+    def _run_prepare(self, root, document, *, box="b2", target=None, prompt="Inside the brass elevator.",
+                     wf=None, rec=None, continuity=None, vl_summary=None):
+        saved = wf or workflow()
+        body = {
+            "name": "seq1",
+            "box": box,
+            "target": target or {"kind": "first"},
+            "prompt": prompt,
+            "timeline": json.dumps(document),
+            "workflow": saved,
+            "recipe": rec or recipe(),
+        }
+        if continuity is not None:
+            body["continuity"] = continuity
+        if vl_summary is not None:
+            body["vl_summary"] = vl_summary
+        with mock.patch("h3_continuity.nodes.sequences_root", return_value=root), \
+             mock.patch("folder_paths.get_filename_list", lambda folder: list(FILES.get(folder, []))), \
+             mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"H3C_PH3ImageStill": ph3.H3C_PH3ImageStill}):
+            return stills.prepare(body)
+
+    def test_cut_with_memory_off_keeps_clip_verbatim_and_zero_continuity_refs(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self._make_sequence(root)
+            doc = {"boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Man enters marble lobby."},
+                {"id": "b2", "frames": 48, "cut": True, "memory": "off", "prompt": "Inside the brass elevator."},
+            ]}
+            result = self._run_prepare(root, doc)
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(result["provenance"]["effective_prompt"], "Inside the brass elevator.")
+        self.assertEqual(result["provenance"]["references"], [])
+        self.assertEqual(result["provenance"]["continuity"]["mode"], "off")
+        self.assertFalse(result["provenance"]["continuity"]["applied"])
+        self.assertEqual(result["provenance"]["continuity"]["refs"], [])
+
+    def test_cut_with_scene_tail_injects_predecessor_frame_and_cut_safe_clause(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self._make_sequence(root)
+            doc = {"boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Curly-haired man in grey suit carries dark duffel into brass elevator."},
+                {"id": "b2", "frames": 48, "cut": True, "memory": "scene_tail", "prompt": "Inside the brass elevator."},
+            ]}
+            result = self._run_prepare(root, doc)
+            self.assertTrue(result.get("ok"), result)
+            prompt = result["provenance"]["effective_prompt"]
+            self.assertTrue(prompt.startswith("Inside the brass elevator."))
+            self.assertIn("<Picture 1>", prompt)
+            self.assertIn("new camera angle", prompt.lower())
+            self.assertIn("rather than copying", prompt.lower())
+            cont = result["provenance"]["continuity"]
+            self.assertTrue(cont["applied"])
+            self.assertEqual(cont["mode"], "scene_tail")
+            self.assertEqual(len(cont["refs"]), 2)
+            self.assertEqual(cont["refs"][0]["label"], "<Picture 1>")
+            self.assertEqual(cont["refs"][0]["box_id"], "b1")
+            self.assertEqual(cont["refs"][0]["frame"], int(48 * 0.40))
+            self.assertEqual(cont["refs"][1]["label"], "<Picture 2>")
+            self.assertEqual(cont["refs"][1]["box_id"], "b1")
+            self.assertEqual(cont["refs"][1]["frame"], 47)
+            # Load the closing H3C_StillImageSource node payload and verify it loads the closing _last.png pixels
+            src_node = result["prompt"]["h3c_still_source_1"]["inputs"]["source"]
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=root):
+                loaded = stills.load_pixel_source(json.loads(src_node))
+            self.assertEqual(tuple(loaded.shape), (1, 16, 16, 3))
+            self.assertAlmostEqual(float(loaded[0, 0, 0, 0]), 210 / 255.0, places=2)
+
+    def test_continuing_clip_with_memory_off_still_carries_predecessor_frames(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self._make_sequence(root)
+            doc = {"boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Man walks into lobby."},
+                {"id": "b2", "frames": 48, "cut": False, "memory": "off", "prompt": "He reaches the elevator."},
+            ]}
+            result = self._run_prepare(root, doc, prompt="He reaches the elevator.")
+        self.assertTrue(result.get("ok"), result)
+        cont = result["provenance"]["continuity"]
+        self.assertTrue(cont["applied"])
+        self.assertEqual(cont["mode"], "continue")
+        self.assertEqual(len(cont["refs"]), 2)
+        self.assertIn("Seamlessly continue from <Picture 1> and <Picture 2>", result["provenance"]["effective_prompt"])
+
+    def test_continuity_off_override_suppresses_injection(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self._make_sequence(root)
+            doc = {"boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Man enters lobby."},
+                {"id": "b2", "frames": 48, "cut": True, "memory": "scene_tail", "prompt": "Inside elevator."},
+            ]}
+            result = self._run_prepare(root, doc, continuity="off", prompt="Inside elevator.")
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(result["provenance"]["effective_prompt"], "Inside elevator.")
+        self.assertFalse(result["provenance"]["continuity"]["applied"])
+        self.assertEqual(result["provenance"]["references"], [])
+
+    def test_ph3_with_prompt_upsampler_skips_pixel_continuity_refs_without_error(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self._make_sequence(root)
+            doc = {"boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Lobby."},
+                {"id": "b2", "frames": 48, "cut": True, "memory": "scene_tail", "prompt": "Inside elevator."},
+            ]}
+            saved = workflow()
+            saved["api"][NODE]["inputs"]["prompt_upsampler"] = "p-h3-image_prompt_upsampler_bf16.safetensors"
+            result = self._run_prepare(root, doc, wf=saved, prompt="Inside elevator.",
+                                       vl_summary="Curly-haired man in grey suit with dark duffel in warm marble lobby.")
+        self.assertTrue(result.get("ok"), result)
+        node_inputs = result["prompt"][NODE]["inputs"]
+        self.assertFalse([k for k in node_inputs if k.startswith("images.")])
+        cont = result["provenance"]["continuity"]
+        self.assertEqual(cont["refs"], [])
+        self.assertEqual(len(cont["skipped"]), 2)
+        self.assertTrue(all(item["reason"] == "upsampler_enabled" for item in cont["skipped"]))
+        self.assertTrue(cont["applied"])
+        self.assertIn("Continuity details: Curly-haired man", result["provenance"]["effective_prompt"])
+
+    def test_load_pixel_source_scales_48fps_moment_and_resolves_stacked_layer(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self._make_sequence(root, fps=48.0, with_last_png=False, with_layer=True)
+            doc = {
+                "requires": ["video-layers-1"],
+                "boxes": [
+                    {
+                        "id": "b1", "frames": 48, "prompt": "Lobby.",
+                        "layers": [{
+                            "id": "layer_b", "prompt": "Alt angle.", "seed": 1,
+                            "first": "", "last": "", "previews": [], "memory": "off", "memories": [], "dialogue": "cues",
+                        }],
+                        "switch": {"fade": 0, "sound": "screen", "cuts": [{"at": 40, "to": "layer_b"}]},
+                    },
+                    {"id": "b2", "frames": 48, "cut": True, "memory": "selected",
+                     "memories": [{"box": "b1", "frame": 24, "label": "mid lobby"}],
+                     "prompt": "Close up."},
+                ],
+            }
+            result = self._run_prepare(root, doc, prompt="Close up.")
+            self.assertTrue(result.get("ok"), result)
+            cont = result["provenance"]["continuity"]
+            self.assertEqual(len(cont["refs"]), 2)
+            # First ref is closing stacked layer_b (_last.png -> green pixel [40, 200, 110])
+            src0 = json.loads(result["prompt"]["h3c_still_source_0"]["inputs"]["source"])
+            # Second ref is frame 24 (24fps -> frame 48 at 48fps) from seg_0001.mp4
+            src1 = json.loads(result["prompt"]["h3c_still_source_1"]["inputs"]["source"])
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=root):
+                img0 = stills.load_pixel_source(src0)
+                img1 = stills.load_pixel_source(src1)
+            self.assertEqual(src0["pin"].get("video_id"), "layer_b")
+            self.assertAlmostEqual(float(img0[0, 0, 0, 1]), 200 / 255.0, places=2)
+            # Frame 48 out of 96 frames has red channel ~ 48/95 (~0.505), whereas unscaled frame 24 would be ~0.25!
+            self.assertGreater(float(img1[0, 0, 0, 0]), 0.42)
+            self.assertLess(float(img1[0, 0, 0, 0]), 0.58)
+
+    def test_stills_sources_includes_continuity_summary(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self._make_sequence(root)
+            doc = {"boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Lobby."},
+                {"id": "b2", "frames": 48, "cut": True, "memory": "scene_tail", "prompt": "Elevator."},
+            ]}
+            body = {"name": "seq1", "box": "b2", "target": {"kind": "first"}, "timeline": json.dumps(doc)}
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=root):
+                res = stills.sources(body)
+        self.assertTrue(res.get("ok"), res)
+        self.assertIn("continuity", res)
+        self.assertTrue(res["continuity"]["active"])
+        self.assertEqual(res["continuity"]["mode"], "scene_tail")
+        self.assertEqual(len(res["continuity"]["sources"]), 2)
+        self.assertEqual(res["continuity"]["sources"][0]["clip"], 1)
+        self.assertEqual(res["continuity"]["sources"][0]["frame"], int(48 * 0.40))
+        self.assertEqual(res["continuity"]["sources"][1]["frame"], 47)
+
+    def test_fizgig_branch_wires_continuity_pin_and_respects_off(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self._make_sequence(root)
+            doc = {"boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Lobby."},
+                {"id": "b2", "frames": 48, "cut": True, "memory": "scene_tail", "prompt": "Inside elevator."},
+            ]}
+            fizgig_wf = {"api": {
+                "10": {"class_type": "MiniMaxH3ReferenceToVideo",
+                       "inputs": {"prompt": "", "width": 768, "height": 512, "length": 5}},
+                "11": {"class_type": "Sampler", "inputs": {"positive": ["10", 0], "seed": 7}},
+                "12": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0]}},
+            }}
+            fizgig_recipe = {
+                "version": 1, "output": ["12", 0],
+                "bindings": {
+                    "conditioning": {"node": "10", "output": 0},
+                    "prompt": {"node": "10", "input": "prompt"},
+                    "seed": {"node": "11", "input": "seed"},
+                    "size": {"width": [{"node": "10", "input": "width"}], "height": [{"node": "10", "input": "height"}]},
+                    "references": [{"node": "10", "input": "ref_images.ref_image_0"}],
+                },
+            }
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=root):
+                on = stills.prepare({"name": "seq1", "box": "b2", "target": {"kind": "first"},
+                                     "prompt": "Inside elevator.", "timeline": json.dumps(doc),
+                                     "workflow": fizgig_wf, "recipe": fizgig_recipe})
+                off = stills.prepare({"name": "seq1", "box": "b2", "target": {"kind": "first"},
+                                      "prompt": "Inside elevator.", "timeline": json.dumps(doc),
+                                      "workflow": fizgig_wf, "recipe": fizgig_recipe, "continuity": "off"})
+        self.assertTrue(on.get("ok"), on)
+        self.assertTrue(on["provenance"]["continuity"]["applied"])
+        pin_envelope = json.loads(on["prompt"]["10"]["inputs"]["source_pin"])
+        self.assertIsNotNone(pin_envelope["pin"])
+        self.assertEqual(pin_envelope["pin"]["box"], "b1")
+        self.assertIn("<Picture 1>", on["provenance"]["effective_prompt"])
+        self.assertTrue(off.get("ok"), off)
+        self.assertFalse(off["provenance"]["continuity"]["applied"])
+        self.assertIsNone(json.loads(off["prompt"]["10"]["inputs"]["source_pin"])["pin"])
+        self.assertEqual(off["provenance"]["effective_prompt"], "Inside elevator.")
+
+
 class RendererTest(unittest.TestCase):
     def prompt(self, link, **extra):
         return {"1": {"class_type": "H3C_Timeline", "inputs": {"still_recipe": link}},

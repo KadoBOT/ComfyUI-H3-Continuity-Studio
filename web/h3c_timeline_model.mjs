@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=0882b8a6265a';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=54cec697a063';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=3bd9b2a80895';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=54cec697a063';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=3bd9b2a80895';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -204,6 +204,17 @@ export function markDownstreamOutdated(state, changedBoxId, {allLater = false} =
   return flagged;
 }
 
+// Preview records omit default still_continuity; only an explicit opt-out ('off') is kept.
+function cleanPreview(preview, stripTransient = false) {
+  const copy = structuredClone(preview);
+  if (stripTransient) {
+    delete copy.pending;
+    delete copy.job;
+  }
+  if (copy.still_continuity !== 'off') delete copy.still_continuity;
+  return copy;
+}
+
 // A clip's other videos with only the fields a video has, and its switch plan; {} for a clip with one video.
 function parseLayers(box) {
   const items = Array.isArray(box.layers) ? box.layers.filter(record) : [];
@@ -213,7 +224,7 @@ function parseLayers(box) {
     layers: items.map((item) => Object.fromEntries(LAYER_FIELDS.filter((key) => Object.hasOwn(item, key)).map((key) => [
       key, key === 'first' || key === 'last' ? slotName(item[key]) : key === 'id' ? String(item.id)
         : key === 'previews' && Array.isArray(item.previews)
-          ? structuredClone(item.previews).filter(record).map(({pending, job, ...p}) => p)
+          ? item.previews.filter(record).map((p) => cleanPreview(p, true))
           : structuredClone(item[key])]))),
     switch: {
       cuts: Array.isArray(sw.cuts) ? structuredClone(sw.cuts).filter(record) : [],
@@ -520,8 +531,8 @@ export function parseState(text) {
       ...(Array.isArray(box.plate_changes) ? { plate_changes: structuredClone(box.plate_changes) } : {}),
       ...(Array.isArray(box.plate_edits) ? { plate_edits: structuredClone(box.plate_edits).map(({pending, job, ...p}) => p) } : {}),
       ...(Array.isArray(box.previews) && box.previews.length
-        ? { previews: structuredClone(box.previews).filter((p) => p && typeof p === 'object')
-          .map(({ pending, job, ...p }) => p) } : {}),
+        ? { previews: box.previews.filter((p) => p && typeof p === 'object')
+          .map((p) => cleanPreview(p, true)) } : {}),
       ...(record(box.cast) ? { cast: structuredClone(box.cast) } : {}),
       ...(record(box.schedule) ? { schedule: structuredClone(box.schedule) } : {}),
       ...(record(box.join) ? { join: structuredClone(box.join) } : {}),
@@ -584,7 +595,7 @@ export function serialize(state) {
       ...(box.memories ? { memories: box.memories } : {}),
       ...(box.plate_changes ? { plate_changes: box.plate_changes } : {}),
       ...(box.plate_edits ? { plate_edits: box.plate_edits } : {}),
-      ...(box.previews?.length ? { previews: box.previews } : {}),
+      ...(box.previews?.length ? { previews: box.previews.map((p) => cleanPreview(p)) } : {}),
       ...(box.cast ? { cast: box.cast } : {}),
       ...(box.schedule ? { schedule: box.schedule } : {}),
       ...(box.join ? { join: box.join } : {}),
@@ -596,7 +607,10 @@ export function serialize(state) {
       ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
       ...(box.scene_map ? { scene_map: box.scene_map } : {}),
       ...serializeClipEdits(box),
-      ...(box.layers?.length ? { layers: box.layers, switch: box.switch } : {}),
+      ...(box.layers?.length ? {
+        layers: box.layers.map((layer) => (layer.previews?.length ? { ...layer, previews: layer.previews.map((p) => cleanPreview(p)) } : layer)),
+        switch: box.switch,
+      } : {}),
     })),
   });
 }

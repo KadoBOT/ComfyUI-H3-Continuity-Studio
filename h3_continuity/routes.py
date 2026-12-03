@@ -154,7 +154,34 @@ async def still_result(request):
 
 
 async def still_prepare(request):
-    result = await asyncio.to_thread(stills.prepare, await _object(request))
+    body = await _object(request)
+    if isinstance(body, dict) and body.get('continuity') != 'off' and not body.get('vl_summary'):
+        workflow = body.get('workflow') or body.get('prompt')
+        from . import image_descriptions
+        if image_descriptions.has_continuity_vision(workflow):
+            try:
+                plan, folder, prev_prompt, target_prompt = await asyncio.to_thread(
+                    stills.resolve_continuity_context, body
+                )
+                if plan and plan.get('active') and plan.get('sources'):
+                    vl_result = await image_descriptions.describe_continuity(
+                        plan['sources'],
+                        folder,
+                        workflow,
+                        previous_prompt=prev_prompt,
+                        target_prompt=target_prompt,
+                    )
+                    if isinstance(vl_result, dict):
+                        facts = str(vl_result.get('facts') or '').strip()
+                        conflicts = list(vl_result.get('conflicting_phrases') or [])
+                    else:
+                        facts = str(vl_result or '').strip()
+                        conflicts = []
+                    if facts or conflicts:
+                        body = dict(body, vl_summary=facts, vl_conflicting_phrases=conflicts)
+            except (ValueError, OSError, TypeError, KeyError, RuntimeError):
+                pass
+    result = await asyncio.to_thread(stills.prepare, body)
     return web.json_response(result, status=200 if result['ok'] else 400)
 
 

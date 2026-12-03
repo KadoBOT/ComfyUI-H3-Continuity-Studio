@@ -315,6 +315,139 @@ class MiniMaxImageTest(unittest.TestCase):
             self.assertEqual(SEEN['sampler']['steps'], 6)
             self.assertEqual(tuple(SEEN['preview'].shape), (1, 8, 8, 3))
 
+    def test_minimax_video_continuity_is_never_panel_cropped_and_sits_after_location_views(self):
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        import numpy as np
+        from h3_continuity import store
+        from tests.python.test_reference_panels import picture
+
+        saved = {'api': {'5': {'class_type': 'H3C_MiniMaxH3ImageStill', 'inputs': {**ARGS}}}}
+        with tempfile.TemporaryDirectory() as root:
+            seq_dir = Path(root) / 'seq_mm'
+            seq_dir.mkdir(parents=True, exist_ok=True)
+            # Deliberately give the previous-video last frame grid-like lines to prove panel cropping is skipped for video_memory.
+            Image.fromarray(picture(640, 360, [(315, 325, 0, 360)], [(175, 185, 0, 640)])).save(seq_dir / 'seg_0001_last.png')
+            store.write_manifest(str(seq_dir), {
+                'version': 1, 'name': 'seq_mm', 'takes': [],
+                'segments': [{
+                    'index': 1, 'stem': 'seg_0001', 'frames': 48, 'played': 48, 'context_frames': 0,
+                    'created': '2026-12-02T08:00:00', 'timeline': {'box': 'b1', 'layout': 'l1'},
+                }],
+            })
+            doc = {'boxes': [
+                {'id': 'b1', 'frames': 48, 'prompt': 'Lobby.'},
+                {'id': 'b2', 'frames': 48, 'cut': True, 'memory': 'scene_tail', 'prompt': 'Inside elevator.'},
+            ]}
+            body = dict(name='seq_mm', box='b2', target={'kind': 'first'}, prompt='Inside elevator.',
+                        timeline=json.dumps(doc), workflow=saved, recipe={**recipe(), 'label': 'MiniMax H3 Image'})
+            with mock.patch('h3_continuity.nodes.sequences_root', return_value=root), \
+                 mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {'H3C_MiniMaxH3ImageStill': image.H3C_MiniMaxH3ImageStill}):
+                result = stills.prepare(body)
+            self.assertTrue(result.get('ok'), result)
+            self.assertFalse(any(n['class_type'] == 'ImageCrop' for n in result['prompt'].values()))
+            self.assertEqual(result['prompt']['5']['inputs']['images.image_1'], ['h3c_still_source_0', 0])
+            self.assertTrue(result['provenance']['continuity']['applied'])
+            self.assertEqual(result['provenance']['continuity']['refs'][0]['label'], '<Picture 1>')
+            self.assertIn('<Picture 1>', result['provenance']['effective_prompt'])
+            self.assertIn('new camera angle', result['provenance']['effective_prompt'].lower())
+
+            # On a same-scene cut with rendered video, rendered video supersedes redundant pre-viz location sheets
+            # and stays at <Picture 1> (never panel-cropped), while preserving character/identity sheets after it.
+            import hashlib
+            sheet_path = Path(root) / 'sheet.png'
+            Image.fromarray(picture(3000, 1600, [(1490, 1512, 0, 1600)], [(790, 810, 0, 3000)])).save(sheet_path)
+            sheet_sha = hashlib.sha256(sheet_path.read_bytes()).hexdigest()
+            loc_ref = reference('image20', ['location: Marble Lobby'], sheet_sha)
+            cast_ref = reference('image21', ['identity: Woman'], 'b' * 64)
+            with mock.patch('h3_continuity.nodes.sequences_root', return_value=root), \
+                 mock.patch('h3_continuity.reference_assets.references', return_value=[loc_ref, cast_ref]), \
+                 mock.patch('h3_continuity.reference_replacements.file_path', return_value=str(sheet_path)), \
+                 mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {'H3C_MiniMaxH3ImageStill': image.H3C_MiniMaxH3ImageStill}):
+                with_loc = stills.prepare(body)
+            self.assertTrue(with_loc.get('ok'), with_loc)
+            self.assertFalse(any(n['class_type'] == 'ImageCrop' for n in with_loc['prompt'].values()))
+            self.assertEqual(with_loc['provenance']['continuity']['refs'][0]['label'], '<Picture 1>')
+            self.assertEqual(len(with_loc['provenance']['continuity']['superseded_sheets']), 1)
+            self.assertEqual(with_loc['provenance']['continuity']['superseded_sheets'][0]['slot'], 'image20')
+            # Character sheet preserved right after video continuity at <Picture 2>
+            cast_out = [r for r in with_loc['provenance']['references'] if 'identity: Woman' in r.get('roles', [])]
+            self.assertEqual(len(cast_out), 1)
+            self.assertEqual(cast_out[0]['label'], '<Picture 2>')
+
+            # Explicit @image20 or <image20> mention in prompt keeps the location sheet instead of superseding it
+            for explicit_prompt in ('Inside elevator matching @image20.', 'Inside elevator matching <image20>.'):
+                explicit_body = dict(body, prompt=explicit_prompt)
+                with mock.patch('h3_continuity.nodes.sequences_root', return_value=root), \
+                     mock.patch('h3_continuity.reference_assets.references', return_value=[loc_ref]), \
+                     mock.patch('h3_continuity.reference_replacements.file_for', return_value=loc_ref['file']), \
+                     mock.patch('h3_continuity.reference_replacements.file_path', return_value=str(sheet_path)), \
+                     mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {'H3C_MiniMaxH3ImageStill': image.H3C_MiniMaxH3ImageStill}):
+                    with_explicit = stills.prepare(explicit_body)
+                self.assertTrue(with_explicit.get('ok'), with_explicit)
+                self.assertEqual(with_explicit['provenance']['continuity']['superseded_sheets'], [])
+                self.assertEqual(with_explicit['provenance']['continuity']['refs'][0]['label'], '<Picture 1>')
+                self.assertEqual(len(with_explicit['provenance']['references']), 2)
+
+            # On new_scene=True with subject_only selected continuity, the 2x2 location sheet stays at <Picture 1..4>
+            # (panel-cropped) and the subject_only video ref sits at <Picture 5>.
+            doc_new = {'boxes': [
+                {'id': 'b1', 'frames': 48, 'prompt': 'Lobby.'},
+                {'id': 'b2', 'frames': 48, 'cut': True, 'new_scene': True, 'memory': 'selected',
+                 'memories': [{'box': 'b1', 'frame': 47, 'label': 'man'}], 'prompt': 'Rooftop.'},
+            ]}
+            body_new = dict(body, prompt='Rooftop.', timeline=json.dumps(doc_new))
+            with mock.patch('h3_continuity.nodes.sequences_root', return_value=root), \
+                 mock.patch('h3_continuity.reference_assets.references', return_value=[loc_ref]), \
+                 mock.patch('h3_continuity.reference_replacements.file_path', return_value=str(sheet_path)), \
+                 mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {'H3C_MiniMaxH3ImageStill': image.H3C_MiniMaxH3ImageStill}):
+                new_scene_res = stills.prepare(body_new)
+            self.assertTrue(new_scene_res.get('ok'), new_scene_res)
+            self.assertEqual(new_scene_res['provenance']['continuity']['superseded_sheets'], [])
+            self.assertEqual(new_scene_res['provenance']['continuity']['refs'][0]['label'], '<Picture 5>')
+            self.assertIn('<Picture 5>', new_scene_res['provenance']['effective_prompt'])
+
+            # When predecessor is NOT rendered yet, the 2x2 location sheet is preserved untouched at <Picture 1..4>.
+            unrendered_dir = Path(root) / 'seq_unrendered'
+            unrendered_dir.mkdir(parents=True, exist_ok=True)
+            store.write_manifest(str(unrendered_dir), {'version': 1, 'name': 'seq_unrendered', 'takes': [], 'segments': []})
+            body_unrendered = dict(body, name='seq_unrendered')
+            with mock.patch('h3_continuity.nodes.sequences_root', return_value=root), \
+                 mock.patch('h3_continuity.reference_assets.references', return_value=[loc_ref]), \
+                 mock.patch('h3_continuity.reference_replacements.file_path', return_value=str(sheet_path)), \
+                 mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {'H3C_MiniMaxH3ImageStill': image.H3C_MiniMaxH3ImageStill}):
+                unrendered_res = stills.prepare(body_unrendered)
+            self.assertTrue(unrendered_res.get('ok'), unrendered_res)
+            self.assertEqual(unrendered_res['provenance']['continuity']['superseded_sheets'], [])
+            self.assertEqual(unrendered_res['provenance']['continuity']['refs'], [])
+            self.assertEqual(len([n for n in unrendered_res['prompt'].values() if n['class_type'] == 'ImageCrop']), 4)
+
+            # When predecessor is unrendered and falls back to an accepted guide, the 2x2 location sheet STILL stays
+            # panel-cropped at <Picture 1..4> and the guide continuity ref sits cleanly after it at <Picture 5>.
+            guide_path = Path(root) / 'guide.png'
+            Image.fromarray(picture(640, 360, [], [])).save(guide_path)
+            guide_file = {'type': 'output', 'subfolder': 'h3_previews', 'filename': 'guide.png'}
+            doc_guide = {'boxes': [
+                {'id': 'b1', 'frames': 48, 'prompt': 'Lobby.',
+                 'previews': [{'target': {'kind': 'first'}, 'frame': 0, 'guide': guide_file}]},
+                {'id': 'b2', 'frames': 48, 'cut': True, 'memory': 'scene_tail', 'prompt': 'Inside elevator.'},
+            ]}
+            body_guide = dict(body_unrendered, timeline=json.dumps(doc_guide))
+            def fake_path(file_ref, kind='image'):
+                return str(guide_path) if file_ref.get('filename') == 'guide.png' else str(sheet_path)
+            with mock.patch('h3_continuity.nodes.sequences_root', return_value=root), \
+                 mock.patch('h3_continuity.reference_assets.references', return_value=[loc_ref]), \
+                 mock.patch('h3_continuity.reference_replacements.file_path', side_effect=fake_path), \
+                 mock.patch('h3_continuity.stills.file_path', return_value=str(guide_path)), \
+                 mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {'H3C_MiniMaxH3ImageStill': image.H3C_MiniMaxH3ImageStill}):
+                guide_res = stills.prepare(body_guide)
+            self.assertTrue(guide_res.get('ok'), guide_res)
+            self.assertEqual(guide_res['provenance']['continuity']['superseded_sheets'], [])
+            self.assertEqual(len([n for n in guide_res['prompt'].values() if n['class_type'] == 'ImageCrop']), 4)
+            self.assertEqual(guide_res['provenance']['continuity']['refs'][0]['kind'], 'guide')
+            self.assertEqual(guide_res['provenance']['continuity']['refs'][0]['label'], '<Picture 5>')
+
 
 if __name__ == '__main__':
     unittest.main()

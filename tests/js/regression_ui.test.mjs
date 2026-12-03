@@ -333,7 +333,7 @@ test('FrameImages.loadSources does not auto-commit saveSource(null) on read-only
   fi.target = {kind: 'first'};
   await fi.loadSources();
   assert.equal(commits, 0, 'read-only loadSources() must never call editor.commit()');
-  assert.equal(editor.state.boxes[0].previews[0].still_source, null);
+  assert.equal(editor.state.boxes[0].previews, undefined, 'read-only loadSources() must not mutate box.previews');
 });
 
 test('Classic Studio & TimelineEditor non-UI fixes, story.format roundtrip, and ?v= hygiene', async () => {
