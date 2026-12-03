@@ -918,23 +918,30 @@ export class TimelineEditor {
   }
 
   // The picked video as describeBox sees it: what it renders as and what stops Generate.
-  // Region (~3.5 s) around the start of clip `index` on the active full/preview/partial movie clock, or null.
+  // Region (~3.5 s) around the start of clip `index` on the active or buildable movie clock, or null.
   joinPreviewRegion(index = this.selected) {
     const box = this.state.boxes[index];
     if (!box || this.pickedLayer()) return null;
     if (tracks.enabled(this.state) ? tracks.previousIndex(this.state, index, false) === null : index <= 0) return null;
-    const shown = this.status?.ok === true && !this.queuing ? exportedVideo(this.status) : null;
-    if (!shown?.file) return null;
+    if (this.status?.ok !== true || this.queuing) return null;
+    const shown = exportedVideo(this.status);
+    const ve = this.status.video_export;
+    if (!shown?.file && !ve?.can_build) return null;
     const seamFrame = tracks.startFrame(this.state, box.id);
     if (!(seamFrame > 0)) return null;
     let at;
-    if (this.videoClock?.length) {
+    if (shown?.file && this.videoClock?.length) {
       const covered = this.videoClock.reduce((most, [, count, start, moves]) => Math.max(most, moves ? start + count : start), 0);
       if (seamFrame >= covered) return null;
       at = videoSeconds(this.videoClock, seamFrame);
-    } else {
+    } else if (shown?.file) {
       const limit = shown.preview?.frames ?? model.totalFrames(this.state);
       if (seamFrame >= limit) return null;
+      at = seamFrame / model.FPS;
+    } else {
+      if (ve.mode === 'so_far' && !(index < ve.boxes)) return null;
+      if (ve.mode === 'partial' && (this.status.boxes?.[index]?.status !== 'done' && this.status.boxes?.[index - 1]?.status !== 'done')) return null;
+      if (seamFrame >= model.totalFrames(this.state)) return null;
       at = seamFrame / model.FPS;
     }
     if (at == null) return null;
@@ -1664,7 +1671,8 @@ export class TimelineEditor {
     this.previewVideo = shown?.preview ?? null;
     this.videoClock = shown?.clock ?? null;
     const fullUrl = full ? this.host.viewUrl(full) : null;
-    const which = this.partialVideo ? 'partial video' : this.previewVideo ? 'video so far' : 'full video';
+    const isDraftFull = !this.partialVideo && !this.previewVideo && this.status?.video_export?.quality === 'draft';
+    const which = this.partialVideo ? 'partial video' : this.previewVideo ? 'video so far' : isDraftFull ? 'draft full video' : 'full video';
     this.fullLink.title = `Open the ${which} in a new tab`;
     this.fullDownloadLink.title = `Download the ${which}`;
     for (const link of [this.fullLink, this.fullDownloadLink]) {
