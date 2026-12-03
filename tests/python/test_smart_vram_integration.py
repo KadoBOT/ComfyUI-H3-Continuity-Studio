@@ -113,6 +113,7 @@ class TestSmartVramIntegration(unittest.TestCase):
 
         with (
             mock.patch.dict("sys.modules", {"server": fake_server_mod}),
+            mock.patch.object(story_writer.WRITER_JOBS, "updated", story_writer.WRITER_JOBS.updated),
             mock.patch("h3_continuity.timeline_api.routes.runtime", side_effect=fake_runtime),
             mock.patch("h3_continuity.timeline_api.routes.register"),
             mock.patch("h3_continuity.agent_api.routes.register"),
