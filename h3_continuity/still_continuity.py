@@ -1,6 +1,7 @@
 """Resolve video continuity settings and visual memory into still-generation continuity references."""
 
 import copy
+import dataclasses
 import hashlib
 import io
 import json
@@ -118,8 +119,7 @@ def _box_played(parsed, index):
 
 
 def _target_frame(parsed, index, target, context_frames):
-    probe = copy.deepcopy(parsed)
-    probe.boxes[index].previews = [{"target": dict(target), "frame": 0}]
+    probe = rules.with_box(parsed, index, dataclasses.replace(parsed.boxes[index], previews=[{"target": dict(target), "frame": 0}]))
     try:
         resolved = rules.resolved_previews(probe, index, context_frames)
     except ValueError:
@@ -459,7 +459,7 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
     return []
 
 
-def _resolve_explicit_pin(parsed, pin, by_box, by_layer, folder, seq_name, new_scene):
+def _resolve_explicit_pin(parsed, pin, by_box, by_layer, folder, seq_name, new_scene, *, saved_takes=None):
     if not isinstance(pin, dict):
         return None
     box_id = pin.get("box")
@@ -480,8 +480,10 @@ def _resolve_explicit_pin(parsed, pin, by_box, by_layer, folder, seq_name, new_s
             candidates.append((folder, by_layer[video_id]))
         if box_id in by_box:
             candidates.append((folder, by_box[box_id]))
-        from . import takes
-        for saved in takes.saved_takes(folder):
+        if saved_takes is None:
+            from . import takes
+            saved_takes = takes.saved_takes(folder)
+        for saved in saved_takes:
             if saved.get("entry"):
                 candidates.append((os.path.join(folder, saved["folder"]), saved["entry"]))
         for directory, item in candidates:
@@ -595,6 +597,7 @@ def resolve(
     box_previews=None,
     explicit_source=None,
     context_frames=39,
+    saved_takes=None,
 ):
     """Resolve video continuity & visual memory settings into still continuity sources."""
     box = parsed.boxes[index]
@@ -619,7 +622,9 @@ def resolve(
     prev_idx = rules.previous_index(parsed, index, adjacent=not fresh)
     by_box, by_layer, seq_name = _manifest_entries(parsed, manifest, folder)
 
-    explicit = _resolve_explicit_pin(parsed, explicit_source, by_box, by_layer, folder, seq_name, new_scene)
+    explicit = _resolve_explicit_pin(
+        parsed, explicit_source, by_box, by_layer, folder, seq_name, new_scene, saved_takes=saved_takes
+    )
 
     if fresh and box.memory == "off" and explicit is None:
         return {

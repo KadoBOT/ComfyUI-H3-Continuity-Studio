@@ -1,10 +1,57 @@
 """Optional integration with the installed H3 RefMod numbered encoder."""
 
+import json
 import math
 import os
 import sys
+import threading
+from collections import OrderedDict
 
 from PIL import Image, UnidentifiedImageError
+
+_META_CACHE = OrderedDict()
+_META_CACHE_LOCK = threading.Lock()
+_META_CACHE_MAX = 256
+
+
+def _safe_stat(path):
+    try:
+        st = os.stat(path)
+        return (path, st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
+    except OSError:
+        return None
+
+
+def _hashable(value):
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return tuple(_hashable(item) for item in value)
+    return json.dumps(value, sort_keys=True, default=repr)
+
+
+def _read_meta_cached(path, pack):
+    disk = tuple(item for item in (
+        _safe_stat(path),
+        _safe_stat(path + ".safetensors"),
+        _safe_stat(path + ".json"),
+    ) if item is not None)
+    stamp = pack._file_stamp(path) if hasattr(pack, "_file_stamp") else None
+    if not disk and stamp is None:
+        return pack.read_refmod_meta(path), stamp
+    reader = getattr(pack.read_refmod_meta, "__func__", pack.read_refmod_meta)
+    key = (id(pack), id(reader), path, disk, _hashable(stamp))
+    with _META_CACHE_LOCK:
+        if key in _META_CACHE:
+            _META_CACHE.move_to_end(key)
+            return _META_CACHE[key], stamp
+    meta = pack.read_refmod_meta(path)
+    with _META_CACHE_LOCK:
+        _META_CACHE[key] = meta
+        _META_CACHE.move_to_end(key)
+        while len(_META_CACHE) > _META_CACHE_MAX:
+            _META_CACHE.popitem(last=False)
+    return meta, stamp
 
 
 def backend():
@@ -16,9 +63,9 @@ def backend():
     return sys.modules[loader.__module__], sys.modules[encoder.__module__]
 
 
-def metadata(ref, pack):
+def metadata(ref, pack, *, _with_stamp=False):
     path = pack._find_mod_path(ref["name"])
-    meta = pack.read_refmod_meta(path)
+    meta, stamp = _read_meta_cached(path, pack)
     member = ref.get("member", -1)
     if not isinstance(meta, dict):
         raise ValueError(f"H3 Timeline: RefMod {ref['name']} has no metadata")
@@ -31,7 +78,7 @@ def metadata(ref, pack):
         raise ValueError(f"H3 Timeline: RefMod {ref['name']} is no longer a bundle; select it again")
     if meta.get("kind") not in ("image", "video", "audio"):
         raise ValueError(f"H3 Timeline: unsupported RefMod type in {ref['name']}")
-    return path, meta
+    return (path, meta, stamp) if _with_stamp else (path, meta)
 
 
 def resolve(timeline, images=(), audios=()):
@@ -42,13 +89,15 @@ def resolve(timeline, images=(), audios=()):
     for ref in active:
         if ref["slot"] in images or ref["slot"] in audios:
             raise ValueError(f"H3 Timeline: {ref['slot']} has both an input and a RefMod; disconnect the input or remove the RefMod")
-        path, meta = metadata(ref, pack)
+        path, meta, stamp = metadata(ref, pack, _with_stamp=True)
         ref["kind"] = meta["kind"]
         if (meta["kind"] == "audio") != ref["slot"].startswith("audio"):
             raise ValueError(f"H3 Timeline: RefMod {ref['name']} has changed type; select a matching slot")
         ref["title"] = meta.get("name") or ref["name"]
         ref["saved_description"] = str(meta.get("description") or "")
-        ref["stamp"] = pack._file_stamp(path)
+        ref["stamp"] = stamp if stamp is not None else pack._file_stamp(path)
+    if hasattr(timeline, "clear_cache"):
+        timeline.clear_cache()
 
 
 def thumbnail(path):

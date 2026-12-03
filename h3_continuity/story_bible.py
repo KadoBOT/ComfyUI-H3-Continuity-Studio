@@ -151,10 +151,13 @@ def saved_join(kind, note):
     return {"kind": kind, "note": text} if kind == "transition" or text else None
 
 
-def look_at(entity, ids, index):
+def look_at(entity, ids, index, *, position=None):
     """0 for the entity's description, or k for looks[k-1]: its latest look starting at or before box `index` of the
     box ids `ids`. A look whose box is missing has no effect."""
-    position = {box: number for number, box in enumerate(ids)}
+    if not entity["looks"]:
+        return 0
+    if position is None:
+        position = {box: number for number, box in enumerate(ids)}
     chosen, start = 0, -1
     for number, look in enumerate(entity["looks"], 1):
         at = position.get(look["from"])
@@ -163,16 +166,19 @@ def look_at(entity, ids, index):
     return chosen
 
 
-def wording(entity, ids, index):
+def wording(entity, ids, index, *, position=None):
     """The entity's wording at box `index` of the box ids `ids`."""
-    look = look_at(entity, ids, index)
+    look = look_at(entity, ids, index, position=position)
     return entity["looks"][look - 1]["description"] if look else entity["description"]
 
 
-def pictures_at(entity, ids, index):
+def pictures_at(entity, ids, index, *, position=None):
     """The entity's pictures at box `index` of the box ids `ids`: those of its latest look starting at or before the
     box that has pictures, else its own. A look whose box is missing has no effect."""
-    position = {box: number for number, box in enumerate(ids)}
+    if not entity["looks"]:
+        return list(entity["pictures"])
+    if position is None:
+        position = {box: number for number, box in enumerate(ids)}
     chosen, start = entity["pictures"], -1
     for look in entity["looks"]:
         at = position.get(look["from"])
@@ -408,6 +414,9 @@ def status(timeline):
     items = boxes(timeline)
     known = {item["id"]: item for item in entities(timeline["bible"])} if timeline.get("bible") is not None else {}
     ids = [box["id"] for box in items]
+    position = {box: number for number, box in enumerate(ids)}
+    in_force = {name: [look_at(entity, ids, index, position=position) for index in range(len(items))]
+                for name, entity in known.items()}
     subjects, unlinked, sources = [], [], {}
     for index, box in enumerate(items):
         made = story_bible_write.compiled(box, timeline["bible"], ids, index) if known else None
@@ -424,12 +433,12 @@ def status(timeline):
             item = {"box": box["id"], "label": label, "entity": None, "look": None, "state": "unlinked",
                     "line": current, "text": text}
             if entity is not None:
-                look = look_at(entity, ids, index)
-                expected = line(label, wording(entity, ids, index), pictures_at(entity, ids, index))
+                look = in_force[entity["id"]][index]
+                entity_wording = entity["looks"][look - 1]["description"] if look else entity["description"]
+                expected = line(label, entity_wording, pictures_at(entity, ids, index, position=position))
                 in_step = sources.get(box["id"]) == "compiled" or expected is None or expected == current
                 item.update(entity=entity["id"], look=look, state="in_step" if in_step else "differs")
             subjects.append(item)
-    in_force = {name: [look_at(entity, ids, index) for index in range(len(items))] for name, entity in known.items()}
     return {"subjects": subjects, "unlinked_boxes": unlinked, "in_force": in_force, "sources": sources}
 
 
@@ -490,6 +499,7 @@ def apply(timeline, bible, links=None, force=(), merged=None):
     except (TypeError, ValueError):
         raise ValueError("Force must list [box id, label] pairs.") from None
     ids = [box["id"] for box in items]
+    position = {box: number for number, box in enumerate(ids)}
     removed = set(old) - set(known)
     voiced = lambda found: {item["id"]: item["voice_clip"] for item in found if item.get("voice_clip")}
     revoiced = voiced(old.values()) != voiced(known.values())
@@ -548,8 +558,8 @@ def apply(timeline, bible, links=None, force=(), merged=None):
             start, end, _ = found[label]
             current = box["prompt"][start:end]
             previous = old.get((box.get("cast") or {}).get(label))
-            before = line(label, wording(previous, ids, index), pictures_at(previous, ids, index)) if previous else None
-            after = line(label, wording(known[target], ids, index), pictures_at(known[target], ids, index))
+            before = line(label, wording(previous, ids, index, position=position), pictures_at(previous, ids, index, position=position)) if previous else None
+            after = line(label, wording(known[target], ids, index, position=position), pictures_at(known[target], ids, index, position=position))
             if after is None or after == current:
                 continue
             if current == before or (box["id"], label) in forced:
@@ -567,7 +577,7 @@ def apply(timeline, bible, links=None, force=(), merged=None):
         if previous is None:
             continue
         for index, box in enumerate(items):
-            before, after = wording(previous, ids, index), wording(entity, ids, index)
+            before, after = wording(previous, ids, index, position=position), wording(entity, ids, index, position=position)
             linked = entity["id"] in (casts.get(box["id"], box.get("cast")) or {}).values()
             if before != after and box["prompt"].strip() and (box["id"], entity["id"]) not in left and (
                     linked or entity["id"] in naming.get(box["id"], ())):

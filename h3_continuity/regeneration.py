@@ -1,10 +1,10 @@
 """Read-only join preflight and consent-scoped archival after a replacement has been written."""
 
 import copy
+import dataclasses
 import hashlib
 import json
 import os
-from dataclasses import asdict
 
 from safetensors import SafetensorError
 
@@ -62,13 +62,15 @@ def _reason(folder, parsed, known, index, following):
 
 
 def _fingerprint(folder, parsed, known, manifest, index, *, rebuild=False):
-    timeline = asdict(parsed)
+    timeline = {f.name: getattr(parsed, f.name) for f in dataclasses.fields(parsed)}
+    timeline["boxes"] = [
+        {bf.name: (0 if i == index and bf.name == "seed" else getattr(b, bf.name)) for bf in dataclasses.fields(b)}
+        for i, b in enumerate(parsed.boxes)
+    ]
     timeline["render_box"] = timeline["render_bridge"] = None
     timeline.pop("render_layer")
     if not timeline["layers"]:
         del timeline["layers"], timeline["switches"]
-    # The editor randomizes the requested take's seed after confirmation, before queueing.
-    timeline["boxes"][index]["seed"] = 0
     records = {key: manifest.get(key, []) for key in ("segments", "bridges", "replacements")}
     records.update({key: manifest[key] for key in ("layers", "stacks") if key in manifest})
     stamps = []
@@ -174,27 +176,32 @@ def _editor_fingerprint(editor, box_id):
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
-def request(body):
-    from . import nodes, timeline_node
+def request(body, *, cancelled=None):
+    from . import nodes, takes, timeline_node
     try:
-        with nodes.SEQUENCE_LOCK:
-            parsed, folder, known, _ = timeline_node.read_request(body)
-            known = dict(known)
-            graph = body.get("workflow") or {}
-            inputs = graph.get(str(body.get("timeline_node")), {}).get("inputs", {})
-            for key, value in known.items():
-                if value is None and key in inputs:
-                    from . import timeline_prepare
-                    try:
-                        known[key], _ = timeline_prepare.scalar(inputs[key], graph, "settings." + key)
-                    except ValueError:
-                        pass
+        takes._check_cancelled(cancelled)
+        parsed, folder, known, _ = timeline_node.read_request(body)
+        takes._check_cancelled(cancelled)
+        known = dict(known)
+        graph = body.get("workflow") or {}
+        inputs = graph.get(str(body.get("timeline_node")), {}).get("inputs", {})
+        for key, value in known.items():
+            if value is None and key in inputs:
+                from . import timeline_prepare
+                try:
+                    known[key], _ = timeline_prepare.scalar(inputs[key], graph, "settings." + key)
+                except ValueError:
+                    pass
+        takes._check_cancelled(cancelled)
+        with nodes.sequence_read_lock(folder):
+            takes._check_cancelled(cancelled)
             result = inspect(folder, parsed, known, body.get("box"), rebuild=body.get("rebuild") is True)
-            if result["receipt"] is not None and body.get("editor"):
-                editor = {key: body["editor"][key] for key in ("graph", "node")}
-                editor["fingerprint"] = _editor_fingerprint(editor, body["box"])
-                result["receipt"]["editor"] = editor
-            return result
+        if result["receipt"] is not None and body.get("editor"):
+            takes._check_cancelled(cancelled)
+            editor = {key: body["editor"][key] for key in ("graph", "node")}
+            editor["fingerprint"] = _editor_fingerprint(editor, body["box"])
+            result["receipt"]["editor"] = editor
+        return result
     except (ValueError, OSError) as error:
         return dict(ok=False, error=str(error))
 

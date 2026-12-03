@@ -4,9 +4,36 @@ made for: the manifest entry's layout key and render time."""
 import datetime
 import json
 import os
+import threading
+from collections import OrderedDict
 
 FILE = "checks.json"
 VERSION = 1
+
+_OVERLAP_CACHE = OrderedDict()
+_OVERLAP_CACHE_LOCK = threading.Lock()
+_OVERLAP_CACHE_MAX = 1024
+
+
+def _overlap_cache_get(key):
+    with _OVERLAP_CACHE_LOCK:
+        value = _OVERLAP_CACHE.get(key)
+        if value is not None:
+            _OVERLAP_CACHE.move_to_end(key)
+        return value
+
+
+def _overlap_cache_put(key, value):
+    with _OVERLAP_CACHE_LOCK:
+        _OVERLAP_CACHE[key] = value
+        _OVERLAP_CACHE.move_to_end(key)
+        if len(_OVERLAP_CACHE) > _OVERLAP_CACHE_MAX:
+            _OVERLAP_CACHE.popitem(last=False)
+
+
+def clear_overlap_cache():
+    with _OVERLAP_CACHE_LOCK:
+        _OVERLAP_CACHE.clear()
 
 
 def load(folder):
@@ -48,6 +75,40 @@ def record(entry, model, problems, drift, error=None, holds=None, seams=None):
     return made
 
 
+def _cached_overlap_check(src_dir, previous, entry, ctx_tok, seam_checks, store):
+    """Stat-keyed LRU cache for latent_overlap_mismatch using single-open edge reads."""
+    prev_path = store._latent_path(src_dir, previous)
+    curr_path = store._latent_path(src_dir, entry)
+    try:
+        prev_stat = os.stat(prev_path)
+        curr_stat = os.stat(curr_path)
+    except OSError:
+        return None
+    threshold = float(seam_checks.STALE_OVERLAP_MAD)
+    cache_key = (
+        os.path.normcase(os.path.abspath(prev_path)), prev_stat.st_mtime_ns, prev_stat.st_size, prev_stat.st_ctime_ns, prev_stat.st_ino,
+        os.path.normcase(os.path.abspath(curr_path)), curr_stat.st_mtime_ns, curr_stat.st_size, curr_stat.st_ctime_ns, curr_stat.st_ino,
+        ctx_tok, threshold,
+    )
+    cached = _overlap_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        prev_tok, prev_tail = store.load_video_edge(src_dir, previous, ctx_tok, first=False, return_total=True)
+        if prev_tok < ctx_tok:
+            result = ("short", None)
+        else:
+            curr_tok, curr_head = store.load_video_edge(src_dir, entry, ctx_tok, first=True, return_total=True)
+            if curr_tok < ctx_tok:
+                result = ("short", None)
+            else:
+                result = ("checked", seam_checks.latent_overlap_mismatch(prev_tail, curr_head, ctx_tok, threshold=threshold))
+    except (OSError, ValueError, RuntimeError):
+        return None
+    _overlap_cache_put(cache_key, result)
+    return result
+
+
 def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *, files=None):
     """Return a structured warning dict if continuing box `index` has a stale or mismatched carried overlap, else None."""
     from . import seam_checks, store, timeline as rules, timing
@@ -70,32 +131,25 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
     carried_from = entry.get("carried_from")
     prev_ending = int((previous.get("timeline") or {}).get("ending_context_frames") or 0)
 
-    if store.has_segment_latents(src_dir, previous) and store.has_segment_latents(src_dir, entry):
-        try:
-            ctx_tok = timing.tokens_for_frames(context)
-            prev_tok = store.video_tokens(src_dir, previous)
-            curr_tok = store.video_tokens(src_dir, entry)
-            if prev_tok >= ctx_tok and curr_tok >= ctx_tok:
-                prev_tail = store.load_video_window(src_dir, previous, prev_tok - ctx_tok, ctx_tok)
-                curr_head = store.load_video_window(src_dir, entry, 0, ctx_tok)
-                check = seam_checks.latent_overlap_mismatch(prev_tail, curr_head, ctx_tok)
-                if check["status"] == "ok":
-                    if not check["stale"]:
-                        return None
-                    if parsed.context_noise and carried_from and prev_created and carried_from == prev_created:
-                        return None
-                    return {
-                        "kind": "stale_continuation",
-                        "previous": prev_box,
-                        "previous_index": prev_idx + 1,
-                        "overlap_mad": round(check["overlap_mad"], 4),
-                        "previous_created": prev_created,
-                        "created": curr_created,
-                        "message": (f"Box {index + 1}'s carried overlap does not match box {prev_idx + 1} "
-                                    f"(latent MAD {check['overlap_mad']:.3f}); regenerate box {index + 1} to restore continuity."),
-                    }
-        except (OSError, ValueError, RuntimeError):
-            pass
+    ctx_tok = timing.tokens_for_frames(context)
+    cached = _cached_overlap_check(src_dir, previous, entry, ctx_tok, seam_checks, store)
+    if cached is not None and cached[0] == "checked":
+        check = cached[1]
+        if check["status"] == "ok":
+            if not check["stale"]:
+                return None
+            if parsed.context_noise and carried_from and prev_created and carried_from == prev_created:
+                return None
+            return {
+                "kind": "stale_continuation",
+                "previous": prev_box,
+                "previous_index": prev_idx + 1,
+                "overlap_mad": round(check["overlap_mad"], 4),
+                "previous_created": prev_created,
+                "created": curr_created,
+                "message": (f"Box {index + 1}'s carried overlap does not match box {prev_idx + 1} "
+                            f"(latent MAD {check['overlap_mad']:.3f}); regenerate box {index + 1} to restore continuity."),
+            }
 
     if prev_ending == context:
         return None
@@ -156,7 +210,7 @@ def _protection_subchain_root(parsed, index):
     return root
 
 
-def seam_warnings(folder, parsed, placed_by_index):
+def seam_warnings(folder, parsed, placed_by_index, *, stale_cache=None):
     """Inspect placed segments for stale continuations, mixed continuity protection, and missing guide_frames.
     Returns {box_index (0-based): [warning_dict, ...]} containing only boxes with warnings."""
     from . import store, timeline as rules
@@ -168,12 +222,14 @@ def seam_warnings(folder, parsed, placed_by_index):
 
     # Precompute which reset-bounded continuation sub-chains contain any protected box.
     subchain_has_protection = {}
+    subroot_by_index = {}
     for index in range(len(parsed.boxes)):
         entry = placed_by_index.get(index + 1)
         if not entry:
             continue
         if (entry.get("timeline") or {}).get("degradation_protection"):
             subroot = _protection_subchain_root(parsed, index)
+            subroot_by_index[index] = subroot
             subchain_has_protection[subroot] = True
 
     for index in range(len(parsed.boxes)):
@@ -184,11 +240,18 @@ def seam_warnings(folder, parsed, placed_by_index):
         previous = placed_by_index.get(prev_idx + 1) if prev_idx is not None else None
 
         if entry is not None:
-            stale = stale_continuation_problem(folder, parsed, index, entry, placed_by_index)
+            if stale_cache is not None and index in stale_cache:
+                stale = stale_cache[index]
+            else:
+                stale = stale_continuation_problem(folder, parsed, index, entry, placed_by_index)
+                if stale_cache is not None:
+                    stale_cache[index] = stale
             if stale is not None:
                 add(index, stale)
-            if not _is_protection_reset(parsed.boxes[index]):
-                subroot = _protection_subchain_root(parsed, index)
+            if not _is_protection_reset(parsed.boxes[index]) and subchain_has_protection:
+                subroot = subroot_by_index.get(index)
+                if subroot is None:
+                    subroot = _protection_subchain_root(parsed, index)
                 protected = bool((entry.get("timeline") or {}).get("degradation_protection"))
                 if not protected and subchain_has_protection.get(subroot):
                     add(index, {

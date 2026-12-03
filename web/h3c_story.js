@@ -9,17 +9,17 @@
 // ?v= tags come from node tools/module_versions.mjs --write, so cached .mjs files cannot mix frontend versions.
 import { app } from '../../scripts/app.js';
 import { api } from '../../scripts/api.js';
-import { mountSavedState, AUTOSAVE_SETTING, autosaveEnabled, userBusy } from './h3c_saved_state.mjs?v=633682c759bb';
+import { mountSavedState, AUTOSAVE_SETTING, autosaveEnabled, userBusy } from './h3c_saved_state.mjs?v=a24a66e114a4';
 import { migrateStoryDescriptionInputs, migrateSerializedStoryDescriptionInputs } from './h3c_story_inputs.mjs?v=46d6a455ab9a';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import * as story from './h3c_story_model.mjs?v=db04101d696d';
+import * as story from './h3c_story_model.mjs?v=c2d4f489e609';
 import { StoryPanel } from './h3c_story_panel.mjs?v=790aad382bc2';
-import { StoryLibrary, isWiringConflict, saveBeforeNewProject, savedStoryContent, recoverSavedStoryContent, independentStoryContent } from './h3c_story_library.mjs?v=6b1e4d1feed4';
+import { StoryLibrary, isWiringConflict, saveBeforeNewProject, savedStoryContent, recoverSavedStoryContent, independentStoryContent } from './h3c_story_library.mjs?v=b51335bef02b';
 import { exportStory, importStory, downloadStory } from './h3c_story_archive.mjs?v=c1d537c81ebe';
-import { parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=e97147f82a79';
+import { parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d7d80ca027c4';
 
-import {exportGeneration,importGeneration,downloadGeneration,generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=28ab6d5a78ff';
-import {captureRecipe,hasVideoOutput as compiledVideoOutput} from './h3c_stills.mjs?v=c85443cb4c62';
+import {exportGeneration,importGeneration,downloadGeneration,generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=ad49ec521517';
+import {captureRecipe,hasVideoOutput as compiledVideoOutput} from './h3c_stills.mjs?v=64181f98697a';
 import {cloneJSON,parseJSON,stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 
 const NODE_TYPE = 'H3C_Story';
@@ -50,6 +50,12 @@ const writtenUrls = new Map();
 const storyUrls = new Map();
 const visionUrls = new Map();
 const libraryRevisions = new Map();
+let pageActivity = 0;
+if (typeof document !== 'undefined') {
+  for (const type of ['input', 'change', 'pointerup', 'keyup']) {
+    document.addEventListener?.(type, () => { pageActivity = Date.now(); }, true);
+  }
+}
 
 function findWidget(node, name) {
   return node.widgets?.find((widget) => widget.name === name);
@@ -306,12 +312,25 @@ export class StoryHost {
     if(force&&await this.graphDeleted())return;
     if(this.savingLibrary){await this.savingLibrary;if(force)return this.saveLibrary(true);return;}
     if(!force&&(!this.state().title||this.starting||this.job))return;
+    const graph=this.node.graph;
+    if(!force&&this.librarySignature!=null) {
+      const version=graph?._version;
+      const versionMatch=Number.isFinite(version)&&version===this.libraryGraphVersion;
+      const revMatch=this.saved.revision!==undefined&&this.saved.revision===this.librarySavedRevision;
+      const clean=this.saved.hasUnsavedChanges?.()===false;
+      const idle=pageActivity<=(this.libraryCheckedAt??0);
+      if(versionMatch&&revMatch&&clean&&idle)return;
+    }
     const save=async()=>{
       await this.saved.flush();
       if(this.gone||this.libraryDeleted===this.graphId())return;
-      const graph=this.node.graph;graph.extra??={};graph.extra.h3c_story_id??=this.graphId();
+      graph.extra??={};graph.extra.h3c_story_id??=this.graphId();
       const workflow=cloneJSON(graph.serialize());
-      const signature=JSON.stringify(workflow);if(signature===this.librarySignature)return;
+      const signature=JSON.stringify(workflow);
+      if(signature===this.librarySignature) {
+        this.libraryGraphVersion=graph?._version;this.librarySavedRevision=this.saved.revision;this.libraryCheckedAt=Date.now();
+        return;
+      }
       const linked=this.timelines();if(linked.length!==1)throw Error('Connect this Story to one Timeline to save it in the library.');
       const captured=await app.graphToPrompt?.();
       if(!force&&!autosaveEnabled(app))return;
@@ -325,6 +344,7 @@ export class StoryHost {
       const savedNode=workflow.nodes.find(node=>String(node.id)===String(this.node.id));
       savedNode.properties??={};savedNode.properties.h3c_library_revision=this.libraryRevision;
       this.librarySignature=JSON.stringify(workflow);
+      this.libraryGraphVersion=graph?._version;this.librarySavedRevision=this.saved.revision;this.libraryCheckedAt=Date.now();
     };
     this.savingLibrary=save();
     try{await this.savingLibrary;}catch(error) {
