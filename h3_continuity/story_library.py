@@ -266,22 +266,29 @@ def checkpoint(graph, story, timeline, job, view):
         sync_index(studio_db.key_hash('library', graph, 'library'), value)
 
 
+def _load_value(identity, value, deleting=False):
+    if not isinstance(value, dict) or value.get('format') != 'h3-library' or saved_state.deleted(value['graph']) and not deleting:
+        raise ValueError('This saved story is no longer available.')
+    if not value.get('checkpoint_name'):
+        saved = saved_state.read('workflow', value['graph'], 'workflow')
+        value['workflow'] = _overlay(value['workflow'], saved.get('value') or {})
+    for node in value['workflow']['nodes']:
+        if node.get('type') == 'H3C_Story' and str(node['id']) == value['story']:
+            node.setdefault('properties', {})['h3c_library_revision'] = value.get('workflow_revision', 0)
+    value['id'] = identity
+    return value
+
+
 def load(identity, deleting=False):
     if not isinstance(identity, str) or not re.fullmatch('[a-f0-9]{64}', identity):
         raise ValueError('Choose a saved story.')
     with saved_state.LOCK:
         row = studio_db.kv_read_by_hash(identity)
         value = row['value'] if row is not None else None
-        if not isinstance(value, dict) or value.get('format') != 'h3-library' or saved_state.deleted(value['graph']) and not deleting:
-            raise ValueError('This saved story is no longer available.')
-        if not value.get('checkpoint_name'):
-            saved = saved_state.read('workflow', value['graph'], 'workflow')
-            value['workflow'] = _overlay(value['workflow'], saved.get('value') or {})
-        for node in value['workflow']['nodes']:
-            if node.get('type') == 'H3C_Story' and str(node['id']) == value['story']:
-                node.setdefault('properties', {})['h3c_library_revision'] = value.get('workflow_revision', 0)
-        value['id'] = identity
-        return value
+        return _load_value(identity, value, deleting=deleting)
+
+
+_LEGACY_SEEN = {}
 
 
 def _legacy():
@@ -289,9 +296,15 @@ def _legacy():
     user = Path(folder_paths.get_user_directory())
     for path in user.glob('*/workflows/**/*.json'):
         try:
+            st = path.stat()
+            cache_key = os.path.normcase(str(path))
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
+            if _LEGACY_SEEN.get(cache_key) == stamp:
+                continue
             workflow = _read_file(path)
             graph = workflow.get('extra', {}).get('h3c_story_id') or workflow.get('id')
             if not graph or saved_state.deleted(graph) or saved_state.read('library', graph, 'library')['value']:
+                _LEGACY_SEEN[cache_key] = stamp
                 continue
             saved = saved_state.read('workflow', graph, 'workflow')['value']
             if not saved:
@@ -304,16 +317,19 @@ def _legacy():
                           and (fields.get((str(node['id']), 'state'), {}).get('title')
                                or (jobs[str(node['id'])] or {}).get('view', {}).get('result', {}).get('title'))), None)
             if story is None:
+                _LEGACY_SEEN[cache_key] = stamp
                 continue
             state = fields.get((str(story['id']), 'state'), {})
             timeline = state.get('timeline') or next((str(node['id']) for node in workflow['nodes'] if node.get('type') == 'H3C_Timeline'), None)
             sequence = fields.get((timeline, 'name'))
             if not sequence:
+                _LEGACY_SEEN[cache_key] = stamp
                 continue
             save(graph, str(story['id']), workflow, sequence)
             job = jobs[str(story['id'])]
             if job:
                 checkpoint(graph, str(story['id']), job['timeline'], job['job'], job['view'])
+            _LEGACY_SEEN[cache_key] = stamp
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
 
@@ -339,7 +355,7 @@ def listing():
                 if not isinstance(raw, dict) or raw.get('format') != 'h3-library':
                     continue
                 identity = entry['key_hash']
-                value = load(identity, deleting=True)
+                value = _load_value(identity, raw, deleting=True)
                 details = _extract_details(value)
                 view = details['view']
                 rows.append({'id': identity, 'graph': value['graph'], 'title': details['title'],
@@ -438,7 +454,9 @@ def _native_usage(excluded_graph):
 
 
 def delete(identity):
-    with nodes.SEQUENCE_LOCK, saved_state.LOCK:
+    peek = load(identity, deleting=True)
+    seq_folder = store.sequence_dir(nodes.sequences_root(), peek['sequence'])
+    with nodes.sequence_lock(seq_folder), saved_state.LOCK:
         value = load(identity, deleting=True)
         from .timeline_api.service import authorize_sequence, sequence_identity
         authorize_sequence(value['sequence'], None, 'take_delete')

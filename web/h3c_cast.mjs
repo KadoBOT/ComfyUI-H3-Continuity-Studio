@@ -1,9 +1,9 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=419bfcd1b3d9';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=4c7a1a5a3744';
 // The Studio's Cast page: the Story bible's characters, places and props, and the boxes each appears in. Every change
 // goes through the bible route, which compiles the prompts, and lands as one Timeline edit.
-import * as model from './h3c_timeline_model.mjs?v=e97147f82a79';
+import * as model from './h3c_timeline_model.mjs?v=d7d80ca027c4';
 import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=1ae635b02b3e';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=b52d8d96876e';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
 
 export const BUILD_SENTENCE = 'Build bible links each clip’s subjects to characters, places and props. Nothing that renders changes.';
@@ -324,43 +324,82 @@ export class CastPage {
 
   destroy() {
     this.preparation?.destroy();
+    this.refreshAbort?.abort();
+    this.refreshAbort = null;
+    this.inFlight = null;
     clearTimeout(this.timer);
     this.timer = null;
     this.stopPlaying();
   }
 
+  bibleSignature(state = this.editor.state) {
+    return JSON.stringify([
+      state.bible ?? null,
+      state.prompt ?? '',
+      (state.boxes ?? []).map((box) => [box.id, box.prompt ?? '', box.cast ?? null, box.schedule ?? null,
+        box.source ?? null, !!box.cut, !!box.new_scene, box.join ?? null]),
+    ], (_k, v) => (typeof v === 'bigint' ? `${v}n` : v));
+  }
+
   // The status of the current Timeline, unless it changes before the answer comes. With `link`, boxes without a cast,
   // as Write leaves them, are linked first as one edit. Refreshes after a change or a load (ComfyUI's Undo) don't
   // link, or Undo could never get past a link.
-  async refresh({link = true} = {}) {
+  async refresh({link = true, force = false} = {}) {
     clearTimeout(this.timer);
     this.timer = null;
     if (!this.editor.state.bible) {
+      this.refreshAbort?.abort();
+      this.refreshAbort = null;
+      this.inFlight = null;
       this.view = null;
+      this.viewSignature = null;
       this.render();
       return;
     }
-    const text = model.serialize(this.editor.state);
+    const sig = this.bibleSignature(this.editor.state);
+    if (!force && this.view && this.viewSignature === sig) {
+      if (link && this.view.unlinked_boxes?.length && !this.busy) {
+        await this.change({action: 'link', plan: this.editor.host.storyPlan?.() ?? null, boxes: this.view.unlinked_boxes},
+          {link: true});
+      }
+      return;
+    }
+    if (!force && this.inFlight && this.inFlight.sig === sig && (!link || this.inFlight.link)) {
+      return this.inFlight.promise;
+    }
+    this.refreshAbort?.abort();
+    const controller = this.refreshAbort = new AbortController();
     const asked = ++this.asked;
     this.refreshing = true;
-    let answer;
-    try {
-      answer = await this.editor.host.bible({action: 'status', timeline: JSON.parse(text)});
-    } catch (error) {
-      answer = {ok: false, error: error.message};
-    }
-    if (asked !== this.asked) return;
-    this.refreshing = false;
-    if (!answer?.ok) this.note = answer?.error ?? 'The bible’s status could not be read.';
-    else if (model.serialize(this.editor.state) === text) {
-      this.view = answer;
-      if (link && answer.unlinked_boxes?.length && !this.busy) {
-        await this.change({action: 'link', plan: this.editor.host.storyPlan?.() ?? null, boxes: answer.unlinked_boxes},
-          {link: true});
-        return;
+    const run = (async () => {
+      let answer;
+      try {
+        answer = await this.editor.host.bible({action: 'status', timeline: this.editor.state}, {signal: controller.signal});
+      } catch (error) {
+        if (controller.signal.aborted || error?.name === 'AbortError') return;
+        answer = {ok: false, error: error.message};
       }
+      if (asked !== this.asked || controller.signal.aborted) return;
+      this.refreshing = false;
+      if (!answer?.ok) this.note = answer?.error ?? 'The bible’s status could not be read.';
+      else if (this.bibleSignature(this.editor.state) === sig) {
+        this.view = answer;
+        this.viewSignature = sig;
+        if (link && answer.unlinked_boxes?.length && !this.busy) {
+          await this.change({action: 'link', plan: this.editor.host.storyPlan?.() ?? null, boxes: answer.unlinked_boxes},
+            {link: true});
+          return;
+        }
+      }
+      this.render();
+    })();
+    const entry = {sig, link, promise: run};
+    this.inFlight = entry;
+    try { await run; } finally {
+      if (this.inFlight === entry) this.inFlight = null;
+      if (this.refreshAbort === controller) this.refreshAbort = null;
+      if (asked === this.asked) this.refreshing = false;
     }
-    this.render();
   }
 
   changed() {
@@ -370,9 +409,14 @@ export class CastPage {
     clearTimeout(this.timer);
     this.timer = null;
     if (!this.editor.state.bible) {
+      this.refreshAbort?.abort();
+      this.refreshAbort = null;
+      this.inFlight = null;
       this.view = null;
+      this.viewSignature = null;
       return;
     }
+    if (this.view && this.viewSignature === this.bibleSignature(this.editor.state)) return;
     this.timer = setTimeout(() => this.refresh({link: false}), 300);
   }
 
@@ -388,6 +432,9 @@ export class CastPage {
   // changed while it was computed. Returns whether it landed.
   async change(body, {build = false, link = false, clear = [], without = null, note = null} = {}) {
     if (this.busy || this.editor.readOnly?.length) return false;
+    this.refreshAbort?.abort();
+    this.refreshAbort = null;
+    this.inFlight = null;
     this.offer = null;
     const state = this.editor.state;
     const sentPrompts = new Map(state.boxes.map((box) => [box.id, box.prompt]));
@@ -443,6 +490,7 @@ export class CastPage {
         if (without) {
           for (const box of now.boxes) if (box.schedule) box.schedule = scheduleWithout(box.schedule, ...without);
         }
+        this.viewSignature = null;
         this.editor.commit();
         // A voice clip's card follows its character; the editor's commit() leaves the reference cards as they were.
         this.editor.renderRefmods();

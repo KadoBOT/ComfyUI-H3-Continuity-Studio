@@ -3,7 +3,22 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
 const sessions = new Map();
 const restorers = new WeakMap();
-const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+export function equal(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) return JSON.stringify(a) === JSON.stringify(b);
+  const keysA = Object.keys(a), keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const key = keysA[i];
+    if (!Object.hasOwn(b, key)) return false;
+    const va = a[key], vb = b[key];
+    if (va === vb) continue;
+    if (!va || !vb || typeof va !== 'object' || typeof vb !== 'object') return false;
+    if (JSON.stringify(va) !== JSON.stringify(vb)) return false;
+  }
+  return true;
+}
 
 export const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
 export const autosaveEnabled = app => app.ui?.settings?.getSettingValue?.(AUTOSAVE_SETTING) !== false;
@@ -29,7 +44,10 @@ export class SavedState {
     if (!force && !this.enabled()) {this.status(AUTOSAVE_OFF); return;}
     const session=this.session;
     if (this.gone||session.suspended) return;
-    while (session.pending) await session.pending;
+    if (session.pending) {
+      if (!force) return session.pending;
+      while (session.pending) await session.pending;
+    }
     if (this.gone||this.session!==session||session.suspended) return;
     if (!force && !this.enabled()) return;
     const pending = this.exchange(force);
@@ -37,6 +55,11 @@ export class SavedState {
     try { await pending; } finally {
       if (session.pending === pending) session.pending = null;
     }
+  }
+
+  hasUnsavedChanges() {
+    if (this.conflict || this.session.revision === undefined) return true;
+    return !equal(this.read(), this.session.base);
   }
 
   async suspend() {
@@ -194,9 +217,12 @@ export function mountSavedState(node, root, { app, api, loaded, skipAutoSave }) 
     return sync.sync().finally(() => { sync.session.synced = Date.now(); });
   };
   // Polling also catches widget edits, Undo and programmatic changes without patching ComfyUI's workflow manager.
-  // Every H3 node of a graph shares one session, so one of them polling each second is enough.
+  // Every H3 node of a graph shares one session, so one of them polling is enough; idle tabs poll every 5 s while
+  // unsaved local changes stay responsive at 1 s.
   const timer = setInterval(() => {
-    if (!document.hidden && Date.now() - (sync.session.synced ?? 0) >= 900) tick().catch(() => {});
+    if (document.hidden || sync.session.pending) return;
+    const interval = !sync.enabled() ? 4900 : (dirty || sync.hasUnsavedChanges() ? 900 : 4900);
+    if (Date.now() - (sync.session.synced ?? 0) >= interval) tick().catch(() => {});
   }, 1000);
   const ready = new Promise(resolve => setTimeout(resolve, 0)).then(() => tick(false)).catch(() => {});
   const wake = () => tick(false).catch(() => {});
@@ -214,6 +240,12 @@ export function mountSavedState(node, root, { app, api, loaded, skipAutoSave }) 
     bar,
     ready,
     get revision() { return sync.session.revision; },
+    hasUnsavedChanges() {
+      if (node.properties?.h3c_project?.mode === 'attached') return false;
+      const key = String(node.graph?.extra?.h3c_story_id ?? node.graph?.id ?? '');
+      if (sessions.has(key)) sync.session = sessions.get(key);
+      return dirty || sync.hasUnsavedChanges();
+    },
     async suspend() {
       const key=String(node.graph?.extra?.h3c_story_id??node.graph?.id??'');
       if(!sessions.has(key))sessions.set(key,{});

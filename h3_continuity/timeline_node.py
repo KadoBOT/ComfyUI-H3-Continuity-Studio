@@ -65,7 +65,7 @@ def _view(name, filename, version):
     return {"filename": filename, "subfolder": f"h3_sequences/{name}", "type": "output", "v": version}
 
 
-def replacement_states(folder, parsed, manifest, done, known):
+def replacement_states(folder, parsed, manifest, done, known, *, current_takes=None):
     """(each replacement's State, or None while context_frames is unknown; the candidates the full video plays;
     why the full video can't be checked, or "")."""
     if not parsed.replacements:
@@ -75,7 +75,7 @@ def replacement_states(folder, parsed, manifest, done, known):
         note = ("Full video not rebuilt: the node's context_frames is unknown, so the selected replacements can't be "
                 "checked." if any(item.get("selected") for item in parsed.replacements) else "")
         return None, [], note
-    found = replacement_candidates.states(folder, parsed, manifest, done, known, context)
+    found = replacement_candidates.states(folder, parsed, manifest, done, known, context, current_takes=current_takes)
     return found, list(replacement_candidates.active(found).values()), ""
 
 
@@ -164,13 +164,29 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
     return {"record": record, "boxes": count, "clock": _clock(parsed, joined, inside, kept)}, building, waiting
 
 
-def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=False, known=None, managed_owner=None):
+def _check_cancelled(cancelled):
+    if cancelled is not None and cancelled.is_set():
+        from .takes import RequestCancelled
+        raise RequestCancelled()
+
+
+def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=False, known=None, managed_owner=None,
+            *, stale_cache=None, cancelled=None, _lock_held=False):
     """`known` holds the node settings a bridge compares, None where they are unknown."""
-    with continuity.SEQUENCE_LOCK:
+    from contextlib import nullcontext
+    lock_ctx = nullcontext() if _lock_held else (
+        continuity.sequence_lock(folder) if materialize else continuity.sequence_read_lock(folder))
+    with lock_ctx:
+        _check_cancelled(cancelled)
         segments = manifest["segments"]
         count = len(parsed.boxes)
         placed = store.placed(manifest, count)
-        done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
+        done = set()
+        for entry in placed:
+            _check_cancelled(cancelled)
+            idx = entry["index"] - 1
+            if is_done(idx, entry):
+                done.add(idx)
         # A box with a saved take keeps it in the Timeline and the full video even when it is outdated; Render only
         # renders the boxes that have none.
         kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
@@ -178,7 +194,9 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         known = known or {}
         keys = bridges.splice(parsed, known)
         spliced = bridges.spliced(folder, manifest, keys) if keys else []
-        found_replacements, replaced, unchecked = replacement_states(folder, parsed, manifest, done, known)
+        current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
+        found_replacements, replaced, unchecked = replacement_states(
+            folder, parsed, manifest, done, known, current_takes=current_takes)
 
         def thumb(entry):
             filename = entry["stem"] + "_last.png"
@@ -322,10 +340,12 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                                                  "note": "the node's context_frames is unknown, so the region can't "
                                                          "be planned"}) for bridge in parsed.replacements)
             else:
-                current_takes = replacement_candidates.takes(folder, parsed, manifest)
+                if current_takes is None:
+                    current_takes = replacement_candidates.takes(folder, parsed, manifest)
+                projected = dialogue.projected(parsed) if found_replacements else None
                 items.update((state.bridge["before"], replacement_candidates.item(
                     state, parsed, known["context_frames"], lambda file, version: _view(name, file, version),
-                    current_takes)) for state in found_replacements)
+                    current_takes, projected=projected)) for state in found_replacements)
             status["bridges"] = [items[bridge["before"]] for bridge in parsed.all_bridges]
         if parsed.dialogue is not None:
             status["dialogue"] = {"cues": dialogue.summary(parsed)}
@@ -336,7 +356,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         checks = box_checks.load(folder)
         placed = {entry["index"]: entry for entry in store.placed(manifest, len(parsed.boxes))}
         shown = {entry["index"]: entry for entry in joined["segments"] if "stack" in entry}
-        seam_warns = box_checks.seam_warnings(folder, parsed, placed)
+        seam_warns = box_checks.seam_warnings(folder, parsed, placed, stale_cache=stale_cache)
         all_seam_warns = []
         for index, (item, box) in enumerate(zip(status["boxes"], parsed.boxes)):
             entry = placed.get(index + 1)
@@ -432,14 +452,15 @@ def read_request(body):
 def saved_manifest(folder, parsed, persist=False):
     """The sequence's manifest with every saved segment numbered by its box's place in `parsed` (store.align), so a
     box that moved keeps its take. With `persist`, a changed numbering is written back."""
-    with continuity.SEQUENCE_LOCK:
+    lock = continuity.sequence_lock(folder) if persist else continuity.sequence_read_lock(folder)
+    with lock:
         manifest = store.load_manifest(folder)
         if store.align(manifest, [box.id for box in parsed.boxes]) and persist and os.path.isdir(folder):
             store.write_manifest(folder, manifest)
         return manifest
 
 
-def box_problem(parsed, index, entry, folder, entries, known, context, is_done, files=None):
+def box_problem(parsed, index, entry, folder, entries, known, context, is_done, files=None, *, stale_cache=None):
     """Why saved box `entry` isn't box `index` of `parsed` now, as (kind, sentence), or None. The kinds are
     "context", "memory", "files", "sources", "layout", "settings" and "remembered", in the order they are checked.
     The latent is looked for in `files`, or in `folder`."""
@@ -472,6 +493,8 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
         source = next(item["index"] for old, item in zip(saved, memories) if old != item)
         return "remembered", f"Box {source}, which it remembers, was rendered again."
     stale = box_checks.stale_continuation_problem(folder, parsed, index, entry, entries, files=files)
+    if stale_cache is not None and files is None:
+        stale_cache[index] = stale
     if stale is not None:
         return "stale_continuation", stale["message"]
     return None
@@ -500,13 +523,13 @@ def resolve_continuation_guide(mode, folder, previous, *, box_mode=None):
     return True, None
 
 
-def status_test(parsed, folder, entries, known, context):
+def status_test(parsed, folder, entries, known, context, *, stale_cache=None):
     """(is_done(index, entry), reasons): the status's test for a saved box, kept per index, and why each isn't done."""
     checked, reasons = {}, {}
 
     def is_done(index, entry):
         if index not in checked:
-            problem = box_problem(parsed, index, entry, folder, entries, known, context, is_done)
+            problem = box_problem(parsed, index, entry, folder, entries, known, context, is_done, stale_cache=stale_cache)
             if problem:
                 reasons[index] = problem[1]
             checked[index] = problem is None
@@ -514,41 +537,142 @@ def status_test(parsed, folder, entries, known, context):
     return is_done, reasons
 
 
-def request_status(body, *, materialize=True, managed_owner=None):
+def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known):
+    """Check (read-only) whether a materializing status actually needs to write manifest.json or start a build."""
+    if aligned and os.path.isdir(folder):
+        return True
+    if parsed.layers or parsed.tracks is not None:
+        return True
+    count = len(parsed.boxes)
+    if not count:
+        return False
+    placed = store.placed(manifest, count)
+    done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
+    kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
+    next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept), None)
+    complete = len(placed) == count and next_index is None
+    keys = bridges.splice(parsed, bridge_known)
+    spliced = bridges.spliced(folder, manifest, keys) if keys else []
+    _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known)
+    if unchecked:
+        return False
+    try:
+        soundtrack = audio_tracks.marked(parsed, manifest.get("reference_audio"))
+        sources = audio_tracks.soundtrack_sources(soundtrack)
+    except ValueError:
+        return False
+    if complete:
+        joined = {**manifest, "segments": placed}
+        return store.current_full_video(folder, joined, [*spliced, *replaced], sources) is None
+    if parsed.video_slices and manifest.get("source"):
+        return True
+    playable = done | kept
+    so_far_count = next((i for i in range(count) if i not in playable), count)
+    if so_far_count < 1 or so_far_count == count:
+        return False
+    joined = {**manifest, "segments": store.placed(manifest, so_far_count)}
+    if len(joined["segments"]) != so_far_count or not all(entry.get("video") for entry in joined["segments"]):
+        return False
+    indices = {box.id: index for index, box in enumerate(parsed.boxes)}
+    inside = [entry for entry in spliced if indices.get(entry.get("box"), so_far_count) < so_far_count]
+    kept_r = [entry for entry in replaced if indices.get(entry.get("box"), so_far_count) < so_far_count]
+    return store.current_full_video(folder, joined, [*inside, *kept_r], sources, key="preview_video") is None
+
+
+def _finish_status_timed_text(status, parsed, context):
+    if parsed.timed_text is not None:
+        for index, item in enumerate(status["boxes"]):
+            item.update(text_window=None, effective_prompt=None)
+            if context is None:
+                item["text_note"] = "Current context_frames is unresolved; effective timed text cannot be projected."
+                continue
+            try:
+                window = rules.text_window(parsed, index, context)
+                slots = rules.box_slots(parsed, index, context)
+                prompt = rules.rewrite(rules.assemble_prompt(parsed, index), slots.tags)
+                item.update(text_window=window,
+                            effective_prompt=rules.timed_prompt(parsed, index, context, prompt, slots.mode, window))
+            except ValueError as error:
+                item["text_note"] = str(error)
+    return status
+
+
+def _request_status_prepared(body_name, parsed, folder, known, context, *, materialize=True, managed_owner=None,
+                             cancelled=None, preloaded=None):
+    """Build status from already-parsed Timeline. Uses shared read lock unless manifest/video writes are needed."""
+    _check_cancelled(cancelled)
+    if materialize:
+        from .timeline_api.service import authorize_sequence
+        authorize_sequence(body_name, managed_owner, "full_video")
+    name = os.path.basename(folder)
+    bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
+                                    known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0))
+    if not materialize:
+        with continuity.sequence_read_lock(folder):
+            _check_cancelled(cancelled)
+            use_preloaded = False
+            if preloaded is not None:
+                manifest, is_done, reasons, stale_cache, _aligned, stamp = preloaded
+                use_preloaded = (store.manifest_stamp(folder) == stamp)
+            if not use_preloaded:
+                manifest = store.load_manifest(folder)
+                store.align(manifest, [box.id for box in parsed.boxes])
+                entries = {entry["index"]: entry for entry in manifest["segments"]}
+                stale_cache = {}
+                is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
+            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
+                             managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
+                             cancelled=cancelled, _lock_held=True)
+        return _finish_status_timed_text(status, parsed, context)
+
+    # Optimistic shared read-lock path for materializing status when nothing needs writing/building.
+    need_write = False
+    with continuity.sequence_read_lock(folder):
+        _check_cancelled(cancelled)
+        use_preloaded = False
+        if preloaded is not None:
+            manifest, is_done, reasons, stale_cache, aligned, stamp = preloaded
+            use_preloaded = (store.manifest_stamp(folder) == stamp)
+        if not use_preloaded:
+            manifest = store.load_manifest(folder)
+            aligned = store.align(manifest, [box.id for box in parsed.boxes])
+            entries = {entry["index"]: entry for entry in manifest["segments"]}
+            stale_cache = {}
+            is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
+        need_write = _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known)
+        if not need_write:
+            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=True,
+                             managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
+                             cancelled=cancelled, _lock_held=True)
+            return _finish_status_timed_text(status, parsed, context)
+
+    # Exclusive per-sequence write lock only when manifest persistence or video/stack materialization is required.
+    with continuity.sequence_lock(folder):
+        _check_cancelled(cancelled)
+        manifest = store.load_manifest(folder)
+        if store.align(manifest, [box.id for box in parsed.boxes]) and os.path.isdir(folder):
+            store.write_manifest(folder, manifest)
+        entries = {entry["index"]: entry for entry in manifest["segments"]}
+        stale_cache = {}
+        is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
+        status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=True,
+                         managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
+                         cancelled=cancelled, _lock_held=True)
+    return _finish_status_timed_text(status, parsed, context)
+
+
+def request_status(body, *, materialize=True, managed_owner=None, cancelled=None):
     """Status for the editor from {"name", "timeline", "settings"}. Settings it could not read are None
     and not compared; the references are never compared."""
     if not isinstance(body, dict):
         return {"ok": False, "error": "H3 Timeline: the status request must be a JSON object"}
-    with continuity.SEQUENCE_LOCK:
-        try:
-            if materialize:
-                from .timeline_api.service import authorize_sequence
-                authorize_sequence(body.get("name"), managed_owner, "full_video")
-            parsed, folder, known, context = read_request(body)
-            name = os.path.basename(folder)
-            manifest = saved_manifest(folder, parsed, persist=materialize)
-            entries = {entry["index"]: entry for entry in manifest["segments"]}
-            is_done, reasons = status_test(parsed, folder, entries, known, context)
-            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=materialize, managed_owner=managed_owner,
-                             known=bridges.settings(known.get("width"), known.get("height"), context,
-                                                    known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0)))
-            if parsed.timed_text is not None:
-                for index, item in enumerate(status["boxes"]):
-                    item.update(text_window=None, effective_prompt=None)
-                    if context is None:
-                        item["text_note"] = "Current context_frames is unresolved; effective timed text cannot be projected."
-                        continue
-                    try:
-                        window = rules.text_window(parsed, index, context)
-                        slots = rules.box_slots(parsed, index, context)
-                        prompt = rules.rewrite(rules.assemble_prompt(parsed, index), slots.tags)
-                        item.update(text_window=window,
-                                    effective_prompt=rules.timed_prompt(parsed, index, context, prompt, slots.mode, window))
-                    except ValueError as error:
-                        item["text_note"] = str(error)
-            return status
-        except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
-            return {"ok": False, "error": str(error)}
+    try:
+        _check_cancelled(cancelled)
+        parsed, folder, known, context = read_request(body)
+        return _request_status_prepared(body.get("name"), parsed, folder, known, context,
+                                        materialize=materialize, managed_owner=managed_owner, cancelled=cancelled)
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
 
 
 def describe(plan, count, saved, preserve_following=False):
@@ -735,7 +859,7 @@ class H3C_Timeline(io.ComfyNode):
             known = dict(width=width, height=height, context_frames=context, carry_audio=carry_audio,
                          ref_image_size=ref_image_size, audio_context_frames=audio_context_frames)
             box_id = parsed.boxes[parsed.render_box - 1].id
-            with continuity.SEQUENCE_LOCK:
+            with continuity.sequence_read_lock(folder):
                 check = (regeneration.validate(folder, parsed, known, box_id, receipt) if receipt is not None
                          else regeneration.inspect(folder, parsed, known, box_id))
             if check["needs_rebuild"]:
@@ -745,7 +869,7 @@ class H3C_Timeline(io.ComfyNode):
                 recovery = dict(timeline=json.loads(timeline), settings=known, box=box_id, receipt=receipt)
         elif parsed.render_box is None and receipt is not None:
             raise ValueError("H3 Timeline: continuity recovery requires a selected clip")
-        with continuity.SEQUENCE_LOCK:
+        with continuity.sequence_lock(folder):
             records = manifest.get('reference_audio', {})
             if audio_tracks.snapshot_replacements(parsed, {**source_audios, **audios}, name,
                                                   records):
@@ -1141,7 +1265,7 @@ class H3C_Timeline(io.ComfyNode):
         """Every box has a saved take: move bridges the Timeline no longer has to takes/, start the full video in the
         background and block the sampling nodes. Takes of boxes the Timeline no longer has stay where they are, so
         the box finds its take again when it comes back."""
-        with continuity.SEQUENCE_LOCK:
+        with continuity.sequence_lock(folder):
             from .timeline_api.service import authorize_sequence, sequence_owner
             authorize_sequence(name, sequence_owner(cls), "conditioning")
             latest = store.load_manifest(folder)

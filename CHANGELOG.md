@@ -2,6 +2,22 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.8.0] - 2026-12-03
+
+### Added
+
+- **SQLite Studio store (`h3_continuity/studio_db.py`, `user/__system/h3c_projects/studio.sqlite3`).** Moves Studio structured persistence (`saved_state`, `story_library`, `story_names`, `story_checkpoints`, `agent_api/projects`, project organization metadata, single-level folders, and FTS5 full-text search) onto Python stdlib `sqlite3` in WAL mode with non-destructive automatic migration from existing `h3c_state/*.json` and `h3c_agent/projects/*.json` files. Sequence media folders (`output/h3_sequences/`), previews, API keys (`keys.json`), and Managed API records (`h3c_api/records.sqlite3`) remain separate.
+- **Minimal Projects Library Manager (`web/h3c_library_manager.mjs` + `/h3c/library/*`).** Replaces buried/flat project dropdowns with a compact header project trigger (`<title> ▾`, `Ctrl/Cmd+K`) and a keyboard-first `<dialog>` manager featuring instant search, sort (`Updated`, `Name`, `Clips`), pinning, flat single-level folders, Archive and Trash (soft-delete + restore), inline rename, duplicate, conditional **Duplicates** (with one-click **Select extras**) and **Empty** cleanup filters, multi-select bulk actions with partial-failure reporting, Timeline-only workflow guidance, and mobile `<= 600px` sheet support. Also prevents eager persistence of untouched 0-clip `Project-<hex>` drafts and cancels pending autosaves when trashing or deleting the active project.
+
+## [1.7.3] - 2026-12-03
+
+### Fixed
+
+- **Slow Studio requests, multi-second stalls, and cascading 60 s timeouts on large timelines.**
+  - **Backend reference/prompt & timeline derivations:** Added a pure-JSON fast path and per-`Timeline` memoization for `reference_assets.native_prompt()`, `timeline.assemble_prompt()`, `box_slots()`, `layout_key()`, `effective_plates()`, `guide_chain()`, `plate_chain()`, `text_chain()`, `memory_sources()`, `box_start()`, and `resolved_audio()` (with automatic invalidation on `Timeline`/`Box` mutation), plus stat-keyed caching in `stills.pin_image()`, `refmods.resolve()`, `image_descriptions.local_vision_models()`, and O(1) position maps in `story_bible.status()`.
+  - **Backend locking, latent/take I/O, and thread-pool isolation:** Replaced global `SEQUENCE_LOCK` contention with per-sequence reentrant reader-writer locks (`nodes.sequence_lock` / `sequence_read_lock`), unified `takes.status(follow=True)` into a single-pass flow with manifest-stamp validation, added single-open `store.load_video_edge()` + stat-keyed LRU caching for `stale_continuation_problem()` and `takes.saved_takes()`, short-circuited `takes.joins()` on `_parent()` with neighbor memoization, eliminated per-take `os.path.realpath()` overhead in `stills.sources()` while preserving symlink/reparse containment guards, deferred heavy full-video soundtrack audio work onto the background thread, and isolated heavy sequence routes (`_SEQUENCE_EXECUTOR`) from fast routes (`_FAST_EXECUTOR`) with event-loop offloading, cancellation propagation, and in-flight read-only coalescing (`_single_flight`) in `routes.py`.
+  - **Frontend request storms & UI algorithms:** Added single-flight coalescing and `AbortController` cancellation for `/h3c/timeline/status` and `/h3c/timeline/takes`, tab-gated `FrameImages.showEnding()` and `loadSources()` to the Still tab with lazy activation and fresh-status reuse in `readBoundary()`, fixed the `setStatus({ok:false})` -> `TakesPanel` failure cascade, deduplicated `CastPanel` bible refreshes and `StoryHost` idle saves, replaced `structuredClone(state)` in `flfConversion()` with a shallow copy, replaced `JSON.stringify` polling diffs in `h3c_saved_state.mjs` with shallow key checks, hoisted shared `tracks`/`audio` render indices across `TimelineEditor` and `TrackEditor` with sweep-line overlap/visibility passes, and refreshed content-hash `?v=` module tags.
+
 ## [1.7.2] - 2026-12-03
 
 ### Fixed

@@ -1,31 +1,31 @@
-import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=419bfcd1b3d9';
-import {generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=28ab6d5a78ff';
+import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=4c7a1a5a3744';
+import {generationControl,setGenerationControl} from './h3c_generation_archive.mjs?v=ad49ec521517';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=96adbc29f06d';
-import { saveBeforeNewProject } from './h3c_story_library.mjs?v=6b1e4d1feed4';
+import { saveBeforeNewProject } from './h3c_story_library.mjs?v=b51335bef02b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=06f9aa8b406b';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=225e79b60beb';
 import { api } from '../../scripts/api.js';
-import { mountSavedState, autosaveEnabled, AUTOSAVE_IDLE_MS, AUTOSAVE_OFF, userBusy, releaseUser } from './h3c_saved_state.mjs?v=3a1fcaf36f07';
+import { mountSavedState, autosaveEnabled, AUTOSAVE_IDLE_MS, AUTOSAVE_OFF, userBusy, releaseUser } from './h3c_saved_state.mjs?v=c6fddfb2f1aa';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, watchEvent } from './h3c_render_watch.mjs?v=7c8222569836';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=0c935cab4796';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=1aa79d65a643';
-import { TimelineEditor } from './h3c_timeline_editor.mjs?v=da1f2421c39d';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=e97147f82a79';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=7a6818f275f5';
-import { pictureRefs } from './h3c_pictures.mjs?v=bdfd07ef8d4b';
-import { voiceRefs } from './h3c_voices.mjs?v=1ae635b02b3e';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=c85443cb4c62';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=fe95a89625d0';
+import { studio } from './h3c_studio.mjs?v=57445c54a402';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=30db9fb62a31';
+import { TimelineEditor } from './h3c_timeline_editor.mjs?v=c4ca714840f9';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d7d80ca027c4';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=c4f0794983b7';
+import { pictureRefs } from './h3c_pictures.mjs?v=be8de7a53ceb';
+import { voiceRefs } from './h3c_voices.mjs?v=b52d8d96876e';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=64181f98697a';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=8f1627d88cce';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=9ea1bfd9b6b5';
-import { TakesClient } from './h3c_takes.mjs?v=858486f94e42';
+import { TakesClient } from './h3c_takes.mjs?v=365bf5cf0113';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=293fe5af834b';
-import {confirmRegeneration} from './h3c_regeneration.mjs?v=943010b9fd43';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=e72e7507a277';
+import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {startGeneration,useGeneration} from './h3c_generations.mjs?v=2ed8014b9ec0';
 
 const NODE_TYPE = 'H3C_Timeline';
@@ -172,7 +172,7 @@ export class TimelineHost {
       flush: () => { document.activeElement?.blur?.(); this.editor?.flushTyping(); },
       fresh: true,
     });
-    this.takesClient = new TakesClient(async (url, body) => {
+    this.takesClient = new TakesClient(async (url, body, {signal} = {}) => {
       if (this.project) {
         if (url.endsWith('/rate')) return {ok: false, error: 'Rate takes on the H3 Timeline node’s own sequence.'};
         const action = url.endsWith('/use') ? 'use' : url.endsWith('/delete') ? 'delete' : 'list';
@@ -184,10 +184,10 @@ export class TimelineHost {
         return found;
       }
       const response = await api.fetchApi(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: stringifyJSON({...this.requestBody(), ...body})});
+        signal, body: stringifyJSON({...this.requestBody(), ...body})});
       if (response.status === 404) throw new Error('Restart ComfyUI, then refresh this page.');
       return response.json();
-    });
+    }, {listKey: (body) => stringifyJSON([this.requestBody(), body])});
     const editor = new TimelineEditor({
       read: () => this.widget.value,
       write: (text, typing = false) => {
@@ -226,20 +226,20 @@ export class TimelineHost {
       generateStill: request => this.generateStill(request),
       openStillGenerator: () => this.openStillGenerator(),
       hasVideo: () => this.hasVideoOutput(),
-      readBoundary: boxId => this.readBoundary(boxId),
+      readBoundary: (boxId, options) => this.readBoundary(boxId, options),
       uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
       audioInfo: (file) => this.audioInfo(file),
       confirmAudioUnlock: () => this.confirmAudioUnlock(),
       queue: (count, box, bridge, receipt) => this.queue(count, box, bridge, receipt),
       preflight: (box, count, rebuild) => this.prepareRegeneration(box, count, rebuild),
       refresh: () => this.refresh(),
-      takes: (action, body) => this.takesClient.send(action, body),
+      takes: (action, body, options) => this.takesClient.send(action, body, options),
       viewUrl,
       changed: () => this.changed(),
       loaded: () => this.history.capture(true),
       story: () => this.story(),
-      bible: async (body) => (await api.fetchApi(BIBLE_URL, {method: 'POST',
-        headers: {'Content-Type': 'application/json'}, body: stringifyJSON(body)})).json(),
+      bible: async (body, {signal} = {}) => (await api.fetchApi(BIBLE_URL, {method: 'POST',
+        headers: {'Content-Type': 'application/json'}, signal, body: stringifyJSON(body)})).json(),
       storyPlan: () => {
         const state = this.story()?.state?.();
         return state && String(state.timeline) === String(this.node.id) ? state.plan ?? null : null;
@@ -307,18 +307,31 @@ export class TimelineHost {
       setTimeout(() => showOwnElement(node, face.root, '.h3ct-face', app.canvas?.graph), 0);
     });
     this.hook('onConnectionsChange', () => {
+      this.connectedCache = null;
       editor.render();
       this.changed();
     });
     this.hook('onExecuted', (message) => {
       const status = message?.h3c_timeline?.[0];
-      if (status) this.schedule(0);
+      if (status) {
+        this.executedAt = performance.now();
+        this.schedule(0, {force: true});
+      }
     });
     this.hook('onRemoved', () => {
       mounted.delete(this);
       clearTimeout(this.timer);
       clearTimeout(this.stillTimer);
       clearTimeout(this.referenceTimer);
+      if (this.progressFrame != null) {
+        (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout)(this.progressFrame);
+        this.progressFrame = null;
+      }
+      this.statusAbort?.abort();
+      this.statusAbort = null;
+      this.statusInFlight = null;
+      this.preflightAbort?.abort();
+      this.preflightAbort = null;
       this.referenceClient.stopAfterCurrent();
       this.removed = true;
       if (studio().host === this) this.handOver();
@@ -619,6 +632,10 @@ export class TimelineHost {
   }
 
   showProgress() {
+    if (this.progressFrame != null) {
+      (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout)(this.progressFrame);
+      this.progressFrame = null;
+    }
     syncImageOutputs(this.node, this.editor?.state, this.editor ? this.widget.value : undefined);
     if (!this.face) return;
     const editor = this.editor;
@@ -630,6 +647,16 @@ export class TimelineHost {
     });
     const shown = studio();
     if (shown.host === this) shown.refresh();
+  }
+
+  scheduleProgress() {
+    if (this.removed || this.progressFrame != null) return;
+    const run = () => {
+      this.progressFrame = null;
+      if (!this.removed) this.showProgress();
+    };
+    this.progressFrame = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(run) : setTimeout(run, 16);
   }
 
   // An undo or redo replaces this node with a new one of the same id. The Studio closes, then moves to the new node
@@ -661,8 +688,27 @@ export class TimelineHost {
   }
 
   connected() {
-    const state=this.editor?.state??parseJSON(this.widget.value);
-    return referencePools(state,this.referenceSources(),viewUrl);
+    const graphVersion = this.node.graph?._version;
+    const state = this.editor?.state;
+    const text = this.widget.value;
+    const rev = this.editor?.editRevision;
+    const refmods = this.refmodChoices;
+    const cached = this.connectedCache;
+    if (cached && cached.graphVersion === graphVersion && cached.state === state
+      && cached.text === text && cached.rev === rev && cached.refmods === refmods) {
+      return cached.value;
+    }
+    const resolvedState = state ?? parseJSON(text);
+    const value = referencePools(resolvedState, this.referenceSources(), viewUrl);
+    this.connectedCache = {graphVersion, state, text, rev, refmods, value};
+    if (!this.connectedFlushQueued) {
+      this.connectedFlushQueued = true;
+      queueMicrotask(() => {
+        this.connectedFlushQueued = false;
+        this.connectedCache = null;
+      });
+    }
+    return value;
   }
 
   referenceSources(includeInactive = false, stateOverride) {
@@ -715,13 +761,27 @@ export class TimelineHost {
     return parseJSON(await response.text());
   }
 
+  hasUnknownFeatures() {
+    const text = this.widget.value;
+    if (this.unknownCheck?.text === text) return this.unknownCheck.unknown;
+    const unknown = unknownFeatures(this.readState()).length > 0;
+    this.unknownCheck = {text, unknown};
+    return unknown;
+  }
+
   // A Timeline from a newer Studio is replaced only whole, by undo and redo: every other write is made from
   // parseState, which drops what this Studio doesn't know. Whether the text was written.
   writeTimeline(text,typing=false,whole=false) {
-    if(!whole&&text!==this.widget.value&&unknownFeatures(this.readState()).length)return false;
+    if(!whole&&text!==this.widget.value&&this.hasUnknownFeatures())return false;
     this.unsavedDraft=false;
     setGenerationControl(generationControl(this.node,'timeline'),text);
     this.widget.value=text;
+    if(!whole) {
+      this.unknownCheck={text,unknown:false};
+      if(this.editor?.state)this.parsed={text,state:this.editor.state};
+    } else {
+      this.unknownCheck=null;
+    }
     if(!typing)this.history.capture();
     return true;
   }
@@ -1013,8 +1073,22 @@ export class TimelineHost {
     return result.file;
   }
 
-  async readBoundary(boxId) {
+  awaitWithSignal(promise, signal) {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      signal.addEventListener('abort', onAbort, {once: true});
+      promise.then(
+        (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+        (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+      );
+    });
+  }
+
+  async readBoundary(boxId, {signal} = {}) {
     for (let attempt=0;attempt<3;attempt++) {
+      signal?.throwIfAborted();
       const body=this.requestBody(), snapshot=stringifyJSON(body), revision=this.project?.project?.revision;
       const state=parseJSON(body.timeline), index=state.boxes?.findIndex(box=>box.id===boxId);
       if (index==null || index<0) throw new Error('The target clip was removed.');
@@ -1022,15 +1096,24 @@ export class TimelineHost {
       let status;
       if (this.project) {
         const current=await this.project.refresh();
+        signal?.throwIfAborted();
         if (this.project.conflict) throw new Error('The attached project changed. Resolve its edits before accepting a guide.');
         status=current.status;
+      } else if (!this.editor.stale && this.editor.status?.ok && !this.editor.status.unavailable && this.statusSnapshot===snapshot) {
+        status=this.editor.status;
+      } else if (this.statusInFlight?.snapshot===snapshot) {
+        status=await this.awaitWithSignal(this.statusInFlight.promise, signal);
+        signal?.throwIfAborted();
       } else {
         const response=await api.fetchApi(STATUS_URL,{method:'POST',headers:{'Content-Type':'application/json'},
-          body:stringifyJSON({...body,follow:false})});
+          signal, body:stringifyJSON({...body,follow:false})});
+        signal?.throwIfAborted();
         status=await response.json();
       }
       if (!status?.ok) throw new Error(status?.error ?? 'Could not read saved boundary takes.');
-      const found=await Promise.all(ids.map(async id=>[id,await this.takesClient.send('list',{box:id})]));
+      const found=await Promise.all(ids.map(async id=>[id,await this.takesClient.send('list',{box:id},{signal})]));
+      signal?.throwIfAborted();
+      if (found.some(([,list])=>list?.aborted)) throw signal?.reason ?? new DOMException('Aborted', 'AbortError');
       if (snapshot!==stringifyJSON(this.requestBody()) || revision!==this.project?.project?.revision) continue;
       const failed=found.find(([,list])=>!list.ok);
       if (failed) throw new Error(failed[1].error ?? 'Could not read archived boundary takes.');
@@ -1101,6 +1184,7 @@ export class TimelineHost {
     if (!response.ok) throw new Error(result?.error || `Could not read the RefMod library (HTTP ${response.status}).`);
     if (!Array.isArray(result?.entries)) throw new Error('ComfyUI returned an invalid RefMod library.');
     this.refmodChoices = result.entries;
+    this.connectedCache = null;
     this.editor.renderRefmods();
     this.editor.render();
   }
@@ -1154,22 +1238,34 @@ export class TimelineHost {
   }
 
   async prepareRegeneration(box, count, rebuild) {
-    if(this.project) await this.project.save();
-    else await this.saved.flush();
-    const id=this.editor.state.boxes[box-1]?.id;
-    const body=this.project?{name:this.project.project.sequence,
-      timeline:stringifyJSON(this.project.project.inspection.timeline),settings:this.project.project.inspection.settings}:this.requestBody();
-    if(!this.project) {
-      body.editor={graph:String(this.node.graph?.extra?.h3c_story_id??this.node.graph?.id??''),node:String(this.node.id)};
-      if(Object.values(body.settings).some(value=>value==null)) {
-        const snapshot=await app.graphToPrompt();
-        body.workflow=snapshot.output;
-        body.timeline_node=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
+    if (this.preflightPromise) return this.preflightPromise;
+    const controller = this.preflightAbort = new AbortController();
+    const run = (async () => {
+      if(this.project) await this.project.save();
+      else if(this.saved.hasUnsavedChanges?.() !== false) await this.saved.flush();
+      controller.signal.throwIfAborted();
+      const id=this.editor.state.boxes[box-1]?.id;
+      const body=this.project?{name:this.project.project.sequence,
+        timeline:stringifyJSON(this.project.project.inspection.timeline),settings:this.project.project.inspection.settings}:this.requestBody();
+      if(!this.project) {
+        body.editor={graph:String(this.node.graph?.extra?.h3c_story_id??this.node.graph?.id??''),node:String(this.node.id)};
+        if(Object.values(body.settings).some(value=>value==null)) {
+          const snapshot=await app.graphToPrompt();
+          controller.signal.throwIfAborted();
+          body.workflow=snapshot.output;
+          body.timeline_node=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
+        }
       }
+      return confirmRegeneration({body,box:id,count,rebuild,signal:controller.signal,
+        snapshot:()=>stringifyJSON([this.requestBody(),this.project?.project?.revision]),
+        request:(url,payload,options)=>this.stillRequest(url,payload,options),
+        confirm:options=>app.extensionManager?.dialog?.confirm?.(options)??window.confirm(`${options.title}\n\n${options.message}`)});
+    })();
+    this.preflightPromise = run;
+    try { return await run; } finally {
+      if (this.preflightPromise === run) this.preflightPromise = null;
+      if (this.preflightAbort === controller) this.preflightAbort = null;
     }
-    return confirmRegeneration({body,box:id,count,rebuild,snapshot:()=>stringifyJSON([this.requestBody(),this.project?.project?.revision]),
-      request:(url,body)=>this.stillRequest(url,body),
-      confirm:options=>app.extensionManager?.dialog?.confirm?.(options)??window.confirm(`${options.title}\n\n${options.message}`)});
   }
 
   // `layer` renders one of a clip's other videos by its id instead of a box or bridge.
@@ -1262,10 +1358,15 @@ export class TimelineHost {
     this.showProgress();
   }
 
-  schedule(delay = 300) {
+  schedule(delay = 300, {force = false} = {}) {
     ++this.request;
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.refresh(), delay);
+    if (force) this.pendingForceRefresh = true;
+    this.timer = setTimeout(() => {
+      const forced = !!this.pendingForceRefresh;
+      this.pendingForceRefresh = false;
+      this.refresh({force: forced});
+    }, delay);
   }
 
   // The Timeline's name, text and render settings, as every status and takes request sends them.
@@ -1274,7 +1375,7 @@ export class TimelineHost {
       settings: Object.fromEntries(SETTINGS.map((key) => [key, widgetValue(this.node, key)])) };
   }
 
-  async refresh() {
+  async refresh({force = false} = {}) {
     await this.saved.ready;
     // Requests still waiting are checked by their own timers; an edit does not need to ask again.
     if(!this.stillTimer)this.recoverStills();
@@ -1289,12 +1390,26 @@ export class TimelineHost {
       return;
     }
     const name = widgetValue(this.node, 'name');
-    const request = ++this.request;
     if (!name) {
+      this.statusAbort?.abort();
+      this.statusAbort = null;
+      this.statusInFlight = null;
+      this.statusSnapshot = null;
+      ++this.request;
       this.editor.setStatus(null);
       return;
     }
     const body = this.requestBody();
+    const snapshot = stringifyJSON(body);
+    const payload = this.takesClient.statusBody(body);
+    if (!force && this.statusInFlight && this.statusInFlight.payload === payload && !this.statusAbort?.signal.aborted) {
+      this.statusInFlight.request = ++this.request;
+      return this.statusInFlight.promise;
+    }
+    const request = ++this.request;
+    this.statusAbort?.abort();
+    const controller = this.statusAbort = new AbortController();
+    const entry = {payload, snapshot, request, promise: null};
     // The Timeline text is compared as it is; serializing it again copies the whole Timeline.
     const unchanged = () => {
       const now = this.requestBody();
@@ -1302,22 +1417,37 @@ export class TimelineHost {
     };
     // A status for a Timeline that changed while it was asked for leaves the drawn one, now stale, until the next.
     const show = (status) => {
-      if (request !== this.request || this.removed) return;
-      if (unchanged()) this.editor.setStatus(status);
-      else this.editor.markStale();
+      if (entry.request !== this.request || this.removed) return;
+      if (unchanged()) {
+        if (status?.ok && !status.unavailable) this.statusSnapshot = snapshot;
+        this.editor.setStatus(status);
+      } else this.editor.markStale();
     };
-    try {
-      const status = await this.takesClient.watch(api.fetchApi(STATUS_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: this.takesClient.statusBody(body),
-      }).then((response) => response.json()));
-      show(status);
-      // While the full video or the video so far builds in the background, check again now and then in case its event is missed.
-      if ((status?.full_video_building || status?.preview_video_building) && request === this.request && !this.removed) this.schedule(15000);
-    } catch (error) {
-      show({ ok: false, error: `Status unavailable: ${error?.message ?? error}` });
-    }
+    const run = (async () => {
+      try {
+        const status = await this.takesClient.watch(api.fetchApi(STATUS_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: payload,
+        }).then((response) => response.json()));
+        if (controller.signal.aborted) return status;
+        show(status);
+        // While the full video or the video so far builds in the background, check again now and then in case its event is missed.
+        if ((status?.full_video_building || status?.preview_video_building) && entry.request === this.request && !this.removed) this.schedule(15000, {force: true});
+        return status;
+      } catch (error) {
+        if (controller.signal.aborted || error?.name === 'AbortError') return null;
+        show({ ok: false, error: `Status unavailable: ${error?.message ?? error}` });
+        return null;
+      } finally {
+        if (this.statusInFlight === entry) this.statusInFlight = null;
+        if (this.statusAbort === controller) this.statusAbort = null;
+      }
+    })();
+    entry.promise = run;
+    this.statusInFlight = entry;
+    return run;
   }
 
   configureProject({preserveLocal=false}={}) {
@@ -1503,24 +1633,31 @@ app.registerExtension({
       }
       return compileImageOutputs(await graphToPrompt.apply(this, args));
     };
+    const STREAM_EVENTS = new Set(['progress', 'progress_state', 'b_preview', 'b_preview_with_metadata']);
     for (const type of WATCH_EVENTS) {
       api.addEventListener(type, (event) => {
         watch = watchEvent(watch, type, event.detail);
+        const stream = STREAM_EVENTS.has(type);
         for (const host of mounted) {
           if (RUN_ENDS.has(type)) {
             host.requested = host.requestedBridge = null;
             host.recoverImageResult(event.detail?.prompt_id);
           }
-          host.showProgress();
+          if (stream) host.scheduleProgress();
+          else host.showProgress();
         }
       });
     }
     api.addEventListener('execution_success', () => {
-      for (const host of mounted) host.schedule(0);
+      const now = performance.now();
+      for (const host of mounted) {
+        const recent = host.executedAt != null && now - host.executedAt < 500;
+        host.schedule(0, {force: !recent});
+      }
     });
     // A full video built in the background is ready (or failed): ask for status again.
     api.addEventListener('h3c-full-video', (event) => {
-      for (const host of mounted) if (host.requestBody().name === event.detail?.name) host.schedule(0);
+      for (const host of mounted) if (host.requestBody().name === event.detail?.name) host.schedule(0, {force: true});
     });
   },
   beforeRegisterNodeDef(nodeType, nodeData) {
