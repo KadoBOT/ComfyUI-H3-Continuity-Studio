@@ -306,3 +306,47 @@ test('the saved ending of the clip before waits for edits to pause, and is not r
   await left;
   assert.deepEqual(read, ['b'], 'the clip was left before the pause');
 });
+
+test('still generation with continuity and 64-bit BigInt seed/stamps serializes and recovers cleanly', async () => {
+  const {StillClient} = await import('../../web/h3c_stills.mjs');
+  const {parseJSON, stringifyJSON} = await import('../../web/h3c_project.mjs');
+  const {frames, editor} = panel();
+  const bigSeed = '18446744073709551615';
+  const bigStampNs = '1796275296123456789';
+  editor.state.boxes[0].prompt = 'Inside the brass elevator.';
+  frames.refreshControls = () => {};
+  frames.seedEl.value = bigSeed;
+  const posted = [];
+  const stillClient = new StillClient({
+    context: () => 'g1',
+    read: () => editor.state,
+    write: async state => {
+      // Round-trip through serialize/parseState just like TimelineHost.writeStillState.
+      editor.state = model.parseState(model.serialize(state));
+    },
+    capture: async request => {
+      // Simulate server response parsed via parseJSON with 64-bit seed and 19-digit st_mtime_ns stamp.
+      const wire = `{"ok":true,"prompt_id":"00000000-0000-4000-8000-000000000001","prompt":{"5":{"class_type":"H3C_MiniMaxH3ImageStill","inputs":{"seed":${bigSeed}}}},"outputs":["h3c_still_output"],"provenance":{"request_id":"req-1","box":"a","target":{"kind":"first"},"frame":0,"prompt":"Inside the brass elevator.","seed":${bigSeed},"source":{"box":"prev","moment":174,"pixel_stamp":[${bigStampNs},123456]},"continuity":{"mode":"scene_tail","applied":true,"refs":[{"label":"<Picture 1>","clip":1,"frame":174,"kind":"video_frame"}]}}}`;
+      const prepared = parseJSON(wire);
+      return {...prepared, request: {...request, request_id: 'req-1', workflow: {ui: {nodes: []}}}};
+    },
+    request: async (url, body) => {
+      const jsonText = stringifyJSON(body);
+      posted.push({url, jsonText});
+      if (url === '/prompt') return parseJSON(`{"prompt_id":"00000000-0000-4000-8000-000000000001"}`);
+      return parseJSON(`{"ok":true,"state":"complete","images":[{"file":{"filename":"still_b2.png","subfolder":"h3_previews","type":"output"},"batch_index":0}]}`);
+    },
+  });
+  frames.host.generateStill = async request => {
+    const receipt = await stillClient.generate(request);
+    await stillClient.recover();
+    return receipt;
+  };
+  const receipt = await frames.generate();
+  assert.equal(receipt.state, 'queued');
+  assert.equal(posted.some(p => p.url === '/prompt' && p.jsonText.includes(bigSeed)), true);
+  assert.equal(editor.state.still_requests[0].state, 'complete');
+  assert.equal(editor.state.still_requests[0].provenance.seed, BigInt(bigSeed));
+  assert.equal(editor.state.boxes[0].previews[0].images[0].file.filename, 'still_b2.png');
+  assert.equal(editor.state.boxes[0].previews[0].images[0].seed, BigInt(bigSeed));
+});

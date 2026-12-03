@@ -1,4 +1,5 @@
 import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=8958ae1cee83';
+import {stringifyJSON} from './h3c_project.mjs?v=0882b8a6265a';
 import {referenceChip} from './h3c_reference_pictures.mjs?v=8198307be3fa';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
 
@@ -116,11 +117,11 @@ export class ReferenceReplacements {
   async describe(action,ref) {
     if(this.busy||!this.valid())return;
     this.readRevision++;
-    const operation=this.operation,state=this.state,slot=this.slot,original=JSON.stringify(state);
+    const operation=this.operation,state=this.state,slot=this.slot,original=stringifyJSON(state);
     this.busy=true;this.message.classList.remove('problem');this.message.textContent=action==='regenerate'?'Describing image…':'Saving description…';
     try {
       const result=await this.editor.host.describeImage(action,ref,this.descriptionInput.value);
-      if(operation!==this.operation||!this.valid()||JSON.stringify(state)!==original)return;
+      if(operation!==this.operation||!this.valid()||stringifyJSON(state)!==original)return;
       applyImageDescription(state,slot,result.description);
       this.editor.commit();this.editor.renderRefmods();this.editor.host.undoStep?.();
       this.descriptionInput.value=result.description?.text??'';
@@ -132,12 +133,12 @@ export class ReferenceReplacements {
   async clearAll() {
     if(this.busy||!this.editor.host.describeImage)return;
     this.readRevision++;
-    const state=this.editor.state,original=JSON.stringify(state);
+    const state=this.editor.state,original=stringifyJSON(state);
     const sources=JSON.stringify(this.editor.referenceOptions().filter(ref=>referenceType(ref.name)==='image').map(ref=>[ref.name,this.sourceSignature(ref.name)]));
     this.busy=true;
     try {
       const result=await this.editor.host.describeImage('clear_all');
-      if(this.editor.state!==state||JSON.stringify(state)!==original||sources!==JSON.stringify(this.editor.referenceOptions().filter(ref=>referenceType(ref.name)==='image').map(ref=>[ref.name,this.sourceSignature(ref.name)])))return;
+      if(this.editor.state!==state||stringifyJSON(state)!==original||sources!==JSON.stringify(this.editor.referenceOptions().filter(ref=>referenceType(ref.name)==='image').map(ref=>[ref.name,this.sourceSignature(ref.name)])))return;
       for(const ref of this.editor.referenceOptions().filter(ref=>referenceType(ref.name)==='image')) {
         const saved=state.reference_descriptions?.[ref.name];
         applyImageDescription(state,ref.name,result.descriptions?.[ref.name]??{source:saved?.source??'',text:'',format:'manual'});
@@ -151,12 +152,12 @@ export class ReferenceReplacements {
 
   async resolveDescription(slot) {
     if(referenceType(slot)!=='image'||!this.editor.host.describeImage)return;
-    const state=this.editor.state,original=JSON.stringify(state);
+    const state=this.editor.state,original=stringifyJSON(state);
     const source=this.sourceSignature(slot);
     const ref=this.editor.referenceOptions().find(ref=>ref.name===slot);
     try {
       const result=await this.editor.host.describeImage('resolve',ref);
-      if(this.editor.state!==state||JSON.stringify(state)!==original||this.sourceSignature(slot)!==source)return;
+      if(this.editor.state!==state||stringifyJSON(state)!==original||this.sourceSignature(slot)!==source)return;
       applyImageDescription(state,slot,result.description);
       this.editor.commit();this.editor.renderRefmods();this.editor.host.undoStep?.();
       this.editor.refmodMessage.textContent=result.notes?.join(' ')||'';

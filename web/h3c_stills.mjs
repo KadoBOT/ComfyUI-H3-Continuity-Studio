@@ -1,4 +1,4 @@
-import {ImageJobClient} from './h3c_image_jobs.mjs?v=c02f98fb5ed8';
+import {ImageJobClient} from './h3c_image_jobs.mjs?v=067f1171c9fc';
 // h3_continuity/ph3_image_nodes.py describes the same recipe; keep the two in step.
 export const SELF_RECIPE_CLASS = 'H3C_PH3ImageStill';
 const SELF_RECIPE = {version:2, adapter:'pixels', label:'P-H3-Image', reference_limit:8, reference_label:'<Picture {index}>'};
