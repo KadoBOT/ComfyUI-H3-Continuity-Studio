@@ -3,9 +3,9 @@
 // so the video keeps its length and recordings stay in place. Plain DOM without ComfyUI imports; the editor's host
 // queues the run, and Play asks the Studio to show a take or candidate. Every region, protection and choice comes from
 // the Timeline's status.
-import * as model from './h3c_timeline_model.mjs?v=4adb5e6443dd';
+import * as model from './h3c_timeline_model.mjs?v=3c49847ba416';
 import * as tracks from './h3c_tracks.mjs?v=a59b73d913fe';
-import {decorateIcon} from './h3c_icons.mjs?v=8051c876feca';
+import {decorateIcon} from './h3c_icons.mjs?v=007b8ed1efe6';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `

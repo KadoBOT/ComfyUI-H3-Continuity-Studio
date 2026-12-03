@@ -18,6 +18,7 @@ test('Studio, editor, and prompt form modules carry ?v= tags on every local ./h3
     'h3c_timeline_editor.mjs',
     'h3c_track_editor.mjs',
     'h3c_prompt_form.mjs',
+    'h3c_field_assist.mjs',
     'h3c_prompt_fields.mjs',
     'h3c_prompt_shots.mjs',
     'h3c_frame_images.mjs',
