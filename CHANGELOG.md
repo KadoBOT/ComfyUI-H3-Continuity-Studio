@@ -2,6 +2,15 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.0-rc.4] - 2026-12-03
+
+> Pre-release candidate built from `feat/h3-story-rewrite-magnetic-cut` (synced with `main` / `v1.8.0` and `v1.7.3`; not yet merged to `main`).
+
+### Added
+
+- **Prompt Field AI Assist (Generate, Enhance & Refine).** Adds per-field wand/sparkles buttons across all 44 eligible fields in the Clip Prompt Form **Sections** tab (`web/h3c_field_assist.mjs`, `web/h3c_prompt_form.mjs`), backed by unified ComfyUI `Generate Text` + OpenAI-compatible HTTP readiness (`POST /h3c/prompt/field-assist`, `h3_continuity/field_assist.py`). Includes an inline steering direction bar with editable preview, **Refine**-before-Accept, **Try again** (`seed_offset` variation), atomic `Ctrl+Z` undo, stale-edit/leave-guard protection, and full clip/shot/Cast context.
+- **Synced `v1.7.3` performance fixes and `v1.8.0` SQLite Studio store + Projects Library Manager.** Brings the upstream `v1.7.3` backend/frontend latency fixes and `v1.8.0` SQLite persistence (`studio.sqlite3`) + Projects Library Manager (`web/h3c_library_manager.mjs`, `/h3c/library/*`) from `origin/feat/h3-story-rewrite-magnetic-cut` into the `2.0.0` release candidate.
+
 ## [2.0.0-rc.3] - 2026-12-03
 
 > Pre-release candidate built from `feat/timeline-video-editing` (synced with `main` / `v1.7.1`; stacked on #112 / #113, not yet merged to `main`).
