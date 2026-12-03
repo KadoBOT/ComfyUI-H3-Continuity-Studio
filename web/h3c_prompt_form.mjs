@@ -10,8 +10,8 @@ const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analys
   detailed_description:'shots',overall_soundscape:'sound',non_diegetic_music:'audio'};
 // Advanced shot details, one tab each after Shots; every advanced SHOT_FIELDS key belongs to exactly one.
 const DETAIL_TABS=[
-  {key:'detail_action',title:'Action',icon:'motion',fields:['initial_state','trigger','contact','reaction','physical_response']},
-  {key:'detail_camera',title:'Camera',icon:'camera',fields:['shot_size','camera_position','camera_direction','camera_subject','focus','depth_of_field']},
+  {key:'detail_action',title:'Action',icon:'motion',fields:['initial_state','trigger','action','contact','reaction','physical_response']},
+  {key:'detail_camera',title:'Camera',icon:'camera',fields:['composition','shot_size','camera_position','camera_movement','camera_direction','camera_speed','camera_amplitude','camera_subject','focus','depth_of_field']},
   {key:'detail_effects',title:'Effects',icon:'effects',fields:['effect_trigger','effect','effect_motion','effect_response']},
   {key:'detail_lighting',title:'Lighting',icon:'light',fields:['lighting','light_direction','colour_contrast','reflections','atmosphere','materials']},
   {key:'detail_acting',title:'Acting',icon:'face',fields:['gaze','expression','breathing','posture','hands']},
@@ -36,8 +36,8 @@ export class PromptFormPanel {
   constructor(editor) {
     style();this.editor=editor;this.root=el('fieldset','h3pf');this.drafts=new Map();this.newRows=[];this.marks=[];
     this.section=null;this.controls=new Map();this.serial=++ids;this.message='';this.sectionStash=new Map();
-    this.advanced=false;this.newDetails=new Map();this.advancedPins=new Map();this.advancedKept=new Map();this.customRelationships=new Set();
-    this.effectSlots=new Map();
+    this.advanced=false;this.advancedPins=new Map();this.advancedKept=new Map();this.customRelationships=new Set();
+    this.effectSlots=new Map();this.actionSlots=new Map();
   }
   // As the Studio's Story Advanced: on while the clip has advanced details or after the user turns it on; off removes
   // them from the prompt, kept until it comes back on. A read-only Timeline only shows or hides them.
@@ -64,7 +64,7 @@ export class PromptFormPanel {
       this.source=next;
     }
     this.advancedPins.delete(id);
-    for(const [key,item] of this.newDetails)if(key.startsWith(id+':')&&SHOT_FIELDS.find(f=>f.key===item.value.key)?.advanced)this.newDetails.delete(key);
+    for(const slots of [this.effectSlots,this.actionSlots])for(const key of slots.keys())if(key.startsWith(id+':'))slots.delete(key);
     this.render();
   }
   restoreAdvanced(video,kept) {
@@ -114,16 +114,15 @@ export class PromptFormPanel {
     try {
       if(kind==='dialogue'&&this.editor.video().dialogue!=='manual')throw new Error('Switch to Typed in the prompt before editing manual dialogue.');
       if(value===null&&kind==='definition'&&this.editor.box()?.cast?.[entry.value.target])throw new Error('Unlink this subject from Cast before deleting its definition.');
-      const shot=entry?.shot??this.newRows.find(r=>r.key===key)?.shot??this.newDetails.get(key)?.shot??newShot;
+      const shot=entry?.shot??this.newRows.find(r=>r.key===key)?.shot??newShot;
       const next=writePromptField(source,{expectedSource:source,section,kind,shot,entry,value},{tags:this.tags()});
       if(index==null&&kind==='dialogue'&&value&&!value.text?.trim()) {
         const pending=this.newRows.find(r=>r.key===key);if(pending)pending.value=value;
         this.drafts.delete(key);this.draftMessage('');return;
       }
       const removedCue=(kind==='cue'||kind==='dialogue')&&!value?.text?.trim();
-      if(removedCue&&entry&&value) {
-        if(kind==='cue')this.newDetails.set(`${this.editor.video().id}:${entry.shot}:${value.key}:${value.index??0}`,{shot:entry.shot,value});
-        else this.newRows.push({section,kind:'dialogue',shot:entry.shot,key:'dialogue:new:'+ ++ids,value});
+      if(removedCue&&entry&&value&&kind==='dialogue') {
+        this.newRows.push({section,kind:'dialogue',shot:entry.shot,key:'dialogue:new:'+ ++ids,value});
       }
       if(this.editor.applyPrompt(source,next,{structural:index==null||value===null||removedCue})===false)throw new Error('This prompt is read-only or changed.');
       this.source=next;this.drafts.delete(key);this.message='';
@@ -195,18 +194,21 @@ export class PromptFormPanel {
       this.newShot=true;this.drafts.set('shot:new',{text:''});this.render();
     }));
   }
+  cueField(parent,section,shot,field,cues,texts,entries,{index=null,pinAdvanced=false}={}) {
+    const id=this.editor.video().id;
+    const prefix=field.prefix.includes(' N')?field.prefix.replace(' N',' '+index):field.repeatable&&index?`${field.prefix} ${index}`:field.prefix;
+    if(texts.some(text=>text.startsWith(prefix+':'))){parent.append(el('p','h3ct-hint',`${prefix} is written more than once in Shot ${shot}; edit it as Existing text on the Shots tab.`));return;}
+    const entry=cues.find(e=>e.value.key===field.key&&(e.value.index??null)===index),at=entry?entries.indexOf(entry):null;
+    const key=entry?section+':'+at:`${id}:${shot}:${field.key}:${index??0}`,value=entry?.value??{key:field.key,index,text:''};
+    this.field(parent,`Shot ${shot} ${prefix}`,this.drafts.get(key)?.value?.text??value.text,text=>{
+      if(pinAdvanced)this.advancedPins.set(id,true);
+      this.edit(section,at,key,'cue',{...value,text},shot);
+    },{area:!field.suggestions.length,suggestions:field.suggestions.length?field.suggestions:null});
+  }
   shotDetails(parent,shot,entries) {
-    const existing=entries.filter(e=>e.shot===shot&&e.kind==='cue');
-    const pending=[...this.newDetails.entries()].filter(([id,item])=>id.startsWith(this.editor.video().id+':')&&item.shot===shot
-      &&!existing.some(e=>e.value.key===item.value.key&&e.value.index===item.value.index));
-    const show=(value,entry,index,key)=>{
-      const field=SHOT_FIELDS.find(f=>f.key===value.key);if(!field||field.advanced)return;
-      const label=`Shot ${shot} ${field.prefix}${field.repeatable&&value.index?' '+value.index:''}`;
-      this.field(parent,label,value.text,text=>this.edit(this.section,index,key,'cue',{...value,text}),
-        {area:!field.suggestions.length,suggestions:field.suggestions.length?field.suggestions:null});
-    };
-    for(const entry of existing)show(entry.value,entry,entries.indexOf(entry),this.section+':'+entries.indexOf(entry));
-    for(const [id,item] of pending)show(item.value,null,null,id);
+    const cues=entries.filter(e=>e.shot===shot&&e.kind==='cue');
+    const texts=entries.filter(e=>e.shot===shot&&e.kind==='existing').map(e=>e.value.text);
+    this.cueField(parent,this.section,shot,SHOT_FIELDS.find(f=>f.key==='style'),cues,texts,entries);
     for(const entry of entries.filter(e=>e.shot===shot&&e.kind==='existing'))this.row(parent,this.section,entry,entries.indexOf(entry),this.section+':'+entries.indexOf(entry));
     const dialogues=entries.filter(e=>e.shot===shot&&e.kind==='dialogue');
     dialogues.forEach((entry,i)=>this.dialogueRow(parent,shot,entry,entries.indexOf(entry),this.section+':'+entries.indexOf(entry),i+1));
@@ -215,13 +217,17 @@ export class PromptFormPanel {
       this.newRows.push({section:this.section,kind:'dialogue',shot,key:'dialogue:new:'+ ++ids,
         value:{speakers:[],identity:'',language:'',text:'',index:null}});this.render();
     }));
-    const options=SHOT_FIELDS.filter(f=>f.key!=='dialogue'&&!f.advanced&&(f.repeatable||!existing.some(e=>e.value.key===f.key)));
-    this.field(parent,`Shot ${shot} add detail`,'',key=>{
-      if(!key)return;
-      const field=SHOT_FIELDS.find(f=>f.key===key);
-      const index=field.repeatable&&existing.some(e=>e.value.key===key)?Math.max(1,...existing.filter(e=>e.value.key===key).map(e=>e.value.index??1))+1:null;
-      const id=`${this.editor.video().id}:${shot}:${key}:${index??0}`;this.newDetails.set(id,{shot,value:{key,index,text:''}});this.render();
-    },{options:options.map(f=>[f.key,f.prefix])});
+  }
+  sceneSoundRows(parent,section,entries) {
+    const editor=this.editor;
+    const shots=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null).shots;
+    if(!shots.length)return;
+    const field=SHOT_FIELDS.find(f=>f.key==='scene_sound');
+    for(const {number:shot} of shots) {
+      const row=el('section','h3pf-row');row.setAttribute('aria-label',`Scene sound in Shot ${shot}`);row.append(el('strong',null,`Shot ${shot}`));parent.append(row);
+      const cues=entries.filter(e=>e.shot===shot&&e.kind==='cue'),texts=entries.filter(e=>e.shot===shot&&e.kind==='existing').map(e=>e.value.text);
+      this.cueField(row,section,shot,field,cues,texts,entries);
+    }
   }
   // An Advanced category tab: every shot with each of the category's fields, filled or empty; an empty field adds no text.
   detailTab(parent,tab,section,entries) {
@@ -234,13 +240,24 @@ export class PromptFormPanel {
       const cues=entries.filter(e=>e.shot===shot&&e.kind==='cue'),texts=entries.filter(e=>e.shot===shot&&e.kind==='existing').map(e=>e.value.text);
       const slot=`${id}:${shot}`,count=numbered?Math.max(1,this.effectSlots.get(slot)??0,...cues.filter(e=>tab.fields.includes(e.value.key)).map(e=>e.value.index??1)):1;
       for(let index=1;index<=count;index++)for(const field of fields) {
-        const n=field.prefix.includes(' N')?index:null,prefix=field.prefix.replace(' N',' '+n);
-        if(texts.some(text=>text.startsWith(prefix+':'))){row.append(el('p','h3ct-hint',`${prefix} is written more than once in Shot ${shot}; edit it as Existing text on the Shots tab.`));continue;}
-        const entry=cues.find(e=>e.value.key===field.key&&(e.value.index??null)===n),at=entry?entries.indexOf(entry):null;
-        const key=entry?section+':'+at:`${id}:${shot}:${field.key}:${n??0}`,value=entry?.value??{key:field.key,index:n,text:''};
-        this.field(row,`Shot ${shot} ${prefix}`,this.drafts.get(key)?.value?.text??value.text,text=>{
-          this.advancedPins.set(id,true);this.edit(section,at,key,'cue',{...value,text},shot);
-        },{area:!field.suggestions.length,suggestions:field.suggestions.length?field.suggestions:null});
+        if(field.repeatable&&!field.prefix.includes(' N')) {
+          const matched=cues.filter(e=>e.value.key===field.key),actionKey=`${slot}:${field.key}`;
+          const extra=this.actionSlots.get(actionKey)??0,nums=matched.map(e=>e.value.index).filter(n=>n!=null);
+          const hasSingleton=matched.some(e=>e.value.index===null),max=Math.max(extra,...nums);
+          const indices=nums.length||extra>1?(hasSingleton?[null,...Array.from({length:Math.max(max,2)-1},(_,i)=>i+2)]:Array.from({length:Math.max(max,1)},(_,i)=>i+1)):[null];
+          for(const n of indices)this.cueField(row,section,shot,field,cues,texts,entries,{index:n,pinAdvanced:true});
+          const seenDup=new Set();
+          for(const text of texts) {
+            const m=new RegExp(`^(${field.prefix} \\d+):`).exec(text);
+            if(m&&!indices.includes(Number(m[1].slice(field.prefix.length+1)))&&!seenDup.has(m[1])) {
+              seenDup.add(m[1]);
+              row.append(el('p','h3ct-hint',`${m[1]} is written more than once in Shot ${shot}; edit it as Existing text on the Shots tab.`));
+            }
+          }
+          row.append(button(`Add Shot ${shot} ${field.prefix.toLowerCase()}`,()=>{this.actionSlots.set(actionKey,Math.max(1,max)+1);this.render();}));
+          continue;
+        }
+        this.cueField(row,section,shot,field,cues,texts,entries,{index:field.prefix.includes(' N')?index:null,pinAdvanced:true});
       }
       if(numbered)row.append(button(`Add Shot ${shot} effect`,()=>{this.effectSlots.set(slot,count+1);this.render();}));
     }
@@ -332,13 +349,14 @@ export class PromptFormPanel {
     if(parsed.sections.some(s=>s.key==='existing'||s.key==='alignment'))keys.push('existing');
     this.section??=parsed.sections[0]?.key??visual;if(this.section==='alignment')this.section='existing';
     if(!keys.includes(this.section))this.section=visual;
+    const hasSceneSound=shotEntries.some(e=>e.kind==='cue'&&e.value.key==='scene_sound'&&e.value.text.trim());
     const tabs=el('div','h3pf-tabs h3ct-section-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Prompt sections');
     for(const name of keys) {
       const tab=button('',()=>{if(!this.canLeave())return;this.section=name;this.render();});
       const detail=DETAIL_TABS.find(t=>t.key===name);
       decorateIcon(tab,detail?.icon??SECTION_ICONS[name]??'text',titleOf(name),{text:true});
       tab.classList.toggle('empty',detail?!shotEntries.some(e=>e.kind==='cue'&&detail.fields.includes(e.value.key)&&e.value.text.trim())
-        :!parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim())));
+        :!(parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim()))||name==='overall_soundscape'&&hasSceneSound));
       tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(name===this.section));tab.tabIndex=name===this.section?0:-1;
       tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();
         const at=keys.indexOf(this.section),next=event.key==='Home'?0:event.key==='End'?keys.length-1:(at+(event.key==='ArrowRight'?1:-1)+keys.length)%keys.length;
@@ -351,7 +369,8 @@ export class PromptFormPanel {
     legend.append(advanced.root,tabs);this.root.append(legend);
     this.note=el('p','h3pf-error',this.message);this.note.setAttribute('role','status');this.root.append(this.note);
     this.discardButton=button('Discard draft',()=>this.discardDrafts());this.discardButton.hidden=!this.hasDrafts();this.root.append(this.discardButton);
-    let body=el('div');body.setAttribute('role','tabpanel');body.setAttribute('aria-label',titleOf(this.section));this.root.append(body);
+    const panel=el('div');panel.setAttribute('role','tabpanel');panel.setAttribute('aria-label',titleOf(this.section));this.root.append(panel);
+    let body=panel;
     const detail=DETAIL_TABS.find(t=>t.key===this.section);
     if(detail) {
       this.detailTab(body,detail,visual,shotEntries);
@@ -394,6 +413,7 @@ export class PromptFormPanel {
       const value=kind==='definition'?{target:`<Subject ${max+1}>`,description:'',sources:[]}:kind==='retention'?{target:'',shots:[],scope:'',relationship:'',detail:''}:kind==='summary'?{taskTypes:[],text:''}:{text:''};
       const draft={section:this.section,kind,key:'new:'+ ++ids,value};this.newRows.push(draft);this.drafts.set(draft.key,{value});this.render();
     }));
+    if(this.section==='overall_soundscape')this.sceneSoundRows(panel,visual,shotEntries);
     const restored=this.controls.get(key);if(restored){restored.focus?.();if(selection)restored.setSelectionRange?.(...selection);}
   }
 }

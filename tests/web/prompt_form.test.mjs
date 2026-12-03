@@ -64,14 +64,15 @@ const formField=(h,label)=>findAll(h.panel.root,n=>n.getAttribute?.('aria-label'
 const tabNames=h=>findAll(h.panel.root,n=>n.getAttribute?.('role')==='tab').map(n=>n.textContent);
 const openTab=(h,name)=>findAll(h.panel.root,n=>n.getAttribute?.('role')==='tab'&&n.textContent===name)[0].click();
 test('Advanced adds a tab per detail category, each listing every shot with all of its fields ready to fill',()=>{
-  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nComposition: Wide shot\n[Shot 2] At 00:03.000, the camera cuts to a doorway.';
+  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nStyle: Live-action\n[Shot 2] At 00:03.000, the camera cuts to a doorway.';
   const h=formHarness({prompt}),field=label=>formField(h,label);
   assert.deepEqual(tabNames(h),['Subjects & references','Summary','Reference retention','Shots','Soundscape','Background music']);
+  assert.equal(field('Shot 1 add detail'),undefined);
   advancedSwitch(h).click();
   assert.deepEqual(tabNames(h),['Subjects & references','Summary','Reference retention','Shots','Action','Camera','Effects','Lighting','Acting','Continuity','Soundscape','Background music']);
   assert.equal(h.stored().boxes[0].prompt,prompt);
   openTab(h,'Camera');
-  for(const shot of [1,2])for(const name of ['Shot size','Camera position','Camera direction','Camera subject','Focus','Depth of field'])
+  for(const shot of [1,2])for(const name of ['Composition','Shot size','Camera position','Camera movement','Camera direction','Camera speed','Camera amplitude','Camera subject','Focus','Depth of field'])
     assert.equal(field(`Shot ${shot} ${name}`).value,'',`Shot ${shot} ${name}`);
   assert.equal(field('Shot 1 Lighting'),undefined);
   h.input('Shot 2 Focus','Rack to the doorway');
@@ -85,8 +86,8 @@ test('Advanced adds a tab per detail category, each listing every shot with all 
   assert.ok(field('Shot 1 Effect 2 trigger'));
   openTab(h,'Shots');
   assert.equal(field('Shot 2 Focus'),undefined);
-  assert.equal(field('Shot 1 add detail').options.some(o=>o.value==='lighting'),false);
-  assert.ok(field('Shot 1 Composition'));
+  assert.equal(field('Shot 1 add detail'),undefined);
+  assert.equal(field('Shot 1 Style').value,'Live-action');
 });
 test('every advanced shot detail has a category tab',()=>{
   const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'});
@@ -99,7 +100,7 @@ test('every advanced shot detail has a category tab',()=>{
   assert.deepEqual(SHOT_FIELDS.filter(f=>f.advanced).map(f=>f.prefix).filter(p=>!shown.has(p)),[]);
 });
 test('Advanced is on while the clip has advanced details; off removes them after confirming until it is on again',()=>{
-  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nComposition: Wide shot\nLighting: Warm window light\nGaze: Down at the floor';
+  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nStyle: Live-action\nLighting: Warm window light\nGaze: Down at the floor';
   const h=formHarness({prompt}),advanced=()=>advancedSwitch(h),field=label=>formField(h,label);
   const legend=advanced().parentNode.parentNode;
   assert.equal(legend.tagName,'LEGEND');assert.equal(h.panel.root.childNodes.find(n=>n.tagName==='LEGEND'),legend);
@@ -113,10 +114,10 @@ test('Advanced is on while the clip has advanced details; off removes them after
   globalThis.confirm=()=>true;
   advanced().click();
   assert.equal(advanced().getAttribute('aria-checked'),'false');
-  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nComposition: Wide shot');
+  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nStyle: Live-action');
   assert.deepEqual(tabNames(h).filter(n=>['Lighting','Acting'].includes(n)),[]);
-  assert.equal(field('Shot 1 Gaze'),undefined);assert.ok(field('Shot 1 Composition'));
-  assert.equal(field('Shot 1 add detail').options.some(o=>o.value==='atmosphere'),false);
+  assert.equal(field('Shot 1 Gaze'),undefined);assert.equal(field('Shot 1 Style').value,'Live-action');
+  assert.equal(field('Shot 1 add detail'),undefined);
   advanced().click();
   assert.equal(h.stored().boxes[0].prompt,prompt);
   openTab(h,'Lighting');assert.equal(field('Shot 1 Lighting').value,'Warm window light');
@@ -124,11 +125,11 @@ test('Advanced is on while the clip has advanced details; off removes them after
   delete globalThis.confirm;
 });
 test('Advanced brings removed details back into their shot after other edits, and an empty clip turns it on without changing text',()=>{
-  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nComposition: Wide shot\nLighting: Warm window light';
+  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nStyle: Live-action\nLighting: Warm window light';
   const h=formHarness({prompt}),advanced=()=>advancedSwitch(h),field=label=>formField(h,label);
   globalThis.confirm=()=>true;
-  advanced().click();h.input('Shot 1 Composition','Close-up');advanced().click();
-  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nComposition: Close-up\nLighting: Warm window light');
+  advanced().click();h.input('Shot 1 Style','3D CG');advanced().click();
+  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nStyle: 3D CG\nLighting: Warm window light');
   delete globalThis.confirm;
   const basic=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'});
   assert.equal(advancedSwitch(basic).getAttribute('aria-checked'),'false');
@@ -193,8 +194,74 @@ test('dialogue metadata can be filled one field at a time before spoken text is 
   assert.ok(h.stored().boxes[0].prompt.includes('<Subject 1> (S1) says: <d>[English] Hello.</d>'));
   assert.equal(h.panel.hasDrafts(),false);
 });
-test('an optional camera field chosen from the form writes to its own shot',()=>{
+test('an optional camera field on the Camera tab writes to its own shot',()=>{
   const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] She waits.'});
-  h.input('Shot 1 add detail','camera_movement');h.input('Shot 1 Camera movement','A slow orbit');
+  advancedSwitch(h).click();openTab(h,'Camera');
+  h.input('Shot 1 Camera movement','A slow orbit');
   assert.match(h.stored().boxes[0].prompt,/\[Shot 1\] She waits\.\nCamera movement: A slow orbit/);
+});
+test('existing prompts with Camera movement, Composition, or Action auto-enable Advanced and populate their tabs',()=>{
+  const prompt='integrated_multimodal_description:\n[Shot 1] She waits.\nComposition: Wide shot\nAction: She steps forward\nCamera movement: Push In';
+  const h=formHarness({prompt}),field=label=>formField(h,label);
+  assert.equal(advancedSwitch(h).getAttribute('aria-checked'),'true');
+  assert.equal(h.stored().boxes[0].prompt,prompt);
+  openTab(h,'Camera');
+  assert.equal(field('Shot 1 Composition').value,'Wide shot');
+  assert.equal(field('Shot 1 Camera movement').value,'Push In');
+  openTab(h,'Action');
+  assert.equal(field('Shot 1 Action').value,'She steps forward');
+});
+test('Action tab supports adding repeatable actions and survives clearing Action 1 while Action 2 remains',()=>{
+  const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'}),field=label=>formField(h,label);
+  advancedSwitch(h).click();openTab(h,'Action');
+  h.input('Shot 1 Action','She lifts the cup');
+  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nAction: She lifts the cup');
+  buttonNamed(h.panel.root,'Add Shot 1 action').click();
+  h.input('Shot 1 Action 2','She sets it down');
+  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nAction 1: She lifts the cup\nAction 2: She sets it down');
+  h.input('Shot 1 Action 1','');
+  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\n\nAction 2: She sets it down');
+  assert.equal(field('Shot 1 Action 2').value,'She sets it down');
+  h.input('Shot 1 Action 2','She sets it gently down');
+  assert.match(h.stored().boxes[0].prompt,/Action 2: She sets it gently down/);
+});
+test('Soundscape tab edits per-shot Scene sound independently of Include in prompt and updates empty state',()=>{
+  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\n\noverall_soundscape: Rain.';
+  const h=formHarness({prompt}),field=label=>formField(h,label);
+  openTab(h,'Soundscape');
+  h.input('Shot 1 Scene sound','Footsteps on gravel');
+  assert.match(h.stored().boxes[0].prompt,/\[Shot 1\] A room\.\nScene sound: Footsteps on gravel/);
+  const include=findAll(h.panel.root,n=>n.getAttribute?.('role')==='switch'&&/^Include in prompt/.test(n.textContent))[0];
+  include.click();
+  assert.match(h.stored().boxes[0].prompt,/Scene sound: Footsteps on gravel/);
+  assert.doesNotMatch(h.stored().boxes[0].prompt,/Rain\./);
+  assert.equal(field('Shot 1 Scene sound').value,'Footsteps on gravel');
+  const soundTab=findAll(h.panel.root,n=>n.getAttribute?.('role')==='tab'&&n.textContent==='Soundscape')[0];
+  assert.equal(soundTab.classList.contains('empty'),false);
+});
+test('duplicate Style, Scene sound, and Action cues show the Existing text hint on their owning tabs',()=>{
+  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nStyle: A\nStyle: B\nAction: One\nAction: Two\nScene sound: Hum\nScene sound: Buzz';
+  const h=formHarness({prompt}),field=label=>formField(h,label);
+  assert.equal(field('Shot 1 Style'),undefined);
+  assert.match(h.panel.root.textContent,/Style is written more than once in Shot 1/);
+  openTab(h,'Soundscape');
+  assert.equal(field('Shot 1 Scene sound'),undefined);
+  assert.match(h.panel.root.textContent,/Scene sound is written more than once in Shot 1/);
+  advancedSwitch(h).click();openTab(h,'Action');
+  assert.equal(field('Shot 1 Action'),undefined);
+  assert.match(h.panel.root.textContent,/Action is written more than once in Shot 1/);
+});
+test('on a read-only Timeline Style and Scene sound stay visible with Advanced off while Camera movement is hidden and counted',()=>{
+  const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nStyle: Live-action\nCamera movement: Pan Left\nScene sound: Distant traffic';
+  const h=formHarness({prompt}),field=label=>formField(h,label);
+  Object.defineProperty(h.editor,'readOnly',{value:['scene-map-1']});h.panel.render();
+  assert.equal(advancedSwitch(h).getAttribute('aria-checked'),'true');
+  advancedSwitch(h).click();
+  assert.equal(advancedSwitch(h).getAttribute('aria-checked'),'false');
+  assert.match(advancedSwitch(h).textContent,/1 hidden/);
+  assert.ok(!tabNames(h).includes('Camera'));
+  assert.equal(field('Shot 1 Style').value,'Live-action');
+  openTab(h,'Soundscape');
+  assert.equal(field('Shot 1 Scene sound').value,'Distant traffic');
+  assert.equal(h.stored().boxes[0].prompt,prompt);
 });
