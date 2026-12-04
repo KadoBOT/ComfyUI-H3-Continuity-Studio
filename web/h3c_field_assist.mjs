@@ -47,7 +47,7 @@ const style = () => {
 .h3fa-bar{display:flex;flex-direction:column;gap:6px;margin-top:4px;padding:8px 10px;border:1px solid #3c485c;border-radius:6px;background:#1b2029}
 .h3fa-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .h3fa-input{flex:1 1 180px}
-.h3fa-style{flex:0 0 auto;width:auto}
+.h3fa-bar select.h3fa-style{flex:0 0 auto;width:auto}
 .h3fa-proposal{width:100%;min-width:0;resize:vertical}
 .h3fa-status{margin:0;font-size:12px;color:var(--h3b-muted,#aab2bf)}
 .h3fa-error{margin:0;font-size:12px}

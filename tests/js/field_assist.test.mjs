@@ -929,4 +929,9 @@ test('writing-style dropdown placement, Preview switching, re-render retention, 
   buttonNamed(h.region(), 'Discard').click();
   h.trigger('Shot 1 Atmosphere').click();
   assert.equal(findAll(h.region(), (n) => n.tagName === 'SELECT')[0].value, 'detailed');
+
+  // CSS specificity must beat .h3pf :is(input,select,textarea) and .h3cx-inspector select (0,1,1)
+  const styleTag = document.getElementById('h3fa-style');
+  assert.ok(styleTag, '#h3fa-style stylesheet is mounted');
+  assert.match(styleTag.textContent, /\.h3fa-bar\s+select\.h3fa-style\{[^}]*width:auto/);
 });

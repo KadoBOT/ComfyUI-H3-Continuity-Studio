@@ -54,7 +54,7 @@ STYLE_SCALE_GUIDANCE: dict[str, dict[str, str]] = {
     "elaborate": {
         "token": (
             "Elaborate (token field): return 1 evocative single-line canonical + qualifier phrase (about 12–18 words) "
-            "that strengthens this shot and resolves any mismatch with the surrounding shot context. Stay single-line."
+            "that strengthens this shot and resolves any mismatch with the surrounding shot context—never prose sentences."
         ),
         "cue": (
             "Elaborate (cue field): return 2–3 focused sentences (about 35–70 words) expanding the idea into a "
@@ -371,8 +371,8 @@ FIELD_INSTRUCTIONS: dict[str, dict] = {
     "dialogue_delivery": _spec(
         "Dialogue delivery",
         None,
-        "Return a short vocal delivery phrase (1–4 words) that fits '(<speakers>), <delivery>, says:', preferring a "
-        "canonical H3 delivery cue or tight equivalent.",
+        "Return a vocal delivery phrase that fits '(<speakers>), <delivery>, says:', using a canonical H3 delivery "
+        "cue or equivalent matching the writing style.",
         ("Quietly", "Whispering", "Shouting", "Breathless", "Measured"),
     ),
     # Clip-level sections (5)
@@ -386,8 +386,8 @@ FIELD_INSTRUCTIONS: dict[str, dict] = {
     "summary": _spec(
         "Summary",
         None,
-        "Write 1–2 concise self-contained sentences summarizing the clip's overall event and visual arc. Do not include "
-        "'[task + type]' bracket prefixes.",
+        "Summarize the clip's overall event and visual arc in self-contained prose matching the writing style. "
+        "Do not include '[task + type]' bracket prefixes.",
         scale="narrative",
     ),
     "retention_details": _spec(
@@ -482,7 +482,9 @@ def build_prompts(
     ]
     if field_key == "dialogue_words":
         sys_parts.append(
-            "Duration limit: Keep the spoken or sung line short enough to fit comfortably within the shot's playable duration."
+            "Duration limit: Playable shot duration strictly overrides and caps the writing style's word/sentence "
+            "target—keep the spoken or sung line short enough to deliver naturally within the shot's playable duration "
+            "(roughly ~2.5 spoken words per second when duration is given)."
         )
     if field_key == "action" and item_index is not None:
         sys_parts.append(
@@ -496,10 +498,11 @@ def build_prompts(
         sys_parts.append(f"Target subject/reference item: {item_label}")
     suggestions = entry.get("suggestions")
     if suggestions:
-        sys_parts.append(
-            "Canonical H3 options (prefer one verbatim, or a tight concise phrase in the same vocabulary—never a full paragraph): "
-            + ", ".join(suggestions)
-        )
+        if style == "short":
+            opt_lead = "Canonical H3 options (prefer one verbatim, or a tight 1–3 word phrase in the same vocabulary—never prose sentences): "
+        else:
+            opt_lead = "Canonical H3 options (use one as the base term and qualify it concisely per the writing style—never prose sentences): "
+        sys_parts.append(opt_lead + ", ".join(suggestions))
     sys_parts.append(
         "Output contract: Return ONLY the plain text value for this single field. "
         "No markdown, no code fences, no explanations, no surrounding quotation marks, and no echoed field prefix "

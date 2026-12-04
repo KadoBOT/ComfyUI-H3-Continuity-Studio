@@ -416,6 +416,39 @@ class FieldAssistCatalogAndPromptsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             field_assist.build_prompts("lighting", "generate", style="dense")
 
+    def test_detailed_and_elaborate_have_no_competing_short_length_instructions(self):
+        # summary must not hardcode 1-2 sentences when Detailed/Elaborate requests more
+        for st in ("detailed", "elaborate"):
+            sys_sum, _ = field_assist.build_prompts("summary", "generate", style=st, context={"prompt": "[Shot 1] Hall."})
+            self.assertNotIn("1–2 concise self-contained sentences", sys_sum, st)
+
+        # dialogue_delivery must not hardcode (1-4 words) when Detailed/Elaborate requests longer phrases
+        for st in ("detailed", "elaborate"):
+            sys_del, _ = field_assist.build_prompts(
+                "dialogue_delivery", "generate", style=st, shot_number=1, context={"prompt": "[Shot 1] Hall."}
+            )
+            self.assertNotIn("1–4 words", sys_del, st)
+
+        # Canonical H3 options says "prefer one verbatim" only in short, not detailed/elaborate
+        sys_short_cam, _ = field_assist.build_prompts(
+            "camera_movement", "generate", style="short", shot_number=1, context={"prompt": "[Shot 1] Hall."}
+        )
+        self.assertIn("prefer one verbatim", sys_short_cam)
+        for st in ("detailed", "elaborate"):
+            sys_cam, _ = field_assist.build_prompts(
+                "camera_movement", "generate", style=st, shot_number=1, context={"prompt": "[Shot 1] Hall."}
+            )
+            self.assertNotIn("prefer one verbatim", sys_cam, st)
+            self.assertIn("never prose sentences", sys_cam.lower(), st)
+
+        # dialogue_words explicitly states playable duration overrides/caps the writing style length target
+        for st in field_assist.WRITING_STYLES:
+            sys_dlg, _ = field_assist.build_prompts(
+                "dialogue_words", "generate", style=st, shot_number=1,
+                context={"prompt": "[Shot 1] Mara turns.", "shot_timing": {"number": 1, "duration": 2.5}},
+            )
+            self.assertIn("overrides", sys_dlg.lower(), st)
+
 
 class FieldAssistRouteTest(unittest.TestCase):
     def test_route_registered(self):
