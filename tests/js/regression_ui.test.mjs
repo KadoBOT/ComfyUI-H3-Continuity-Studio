@@ -380,6 +380,9 @@ test('Classic Studio & TimelineEditor non-UI fixes, story.format roundtrip, and 
   assert.match(editorSrc, /get hasPendingTyping\(\)/);
   assert.match(editorSrc, /cancelPendingTyping\(\)/);
   assert.match(editorSrc, /Revise clip with AI/);
+  assert.match(editorSrc, /advanced:\s*this\.isPromptAdvanced\(box\)/);
+  assert.match(studioSrc, /const advanced = Boolean\(detail\.advanced\);[\s\S]*?runStoryExpand\?\.\(boxId,\s*\{[\s\S]*?advanced,/);
+  assert.match(timelineSrc, /runStoryExpand\(boxId,\s*\{[^}]*advanced = false[\s\S]*?if \(advanced\) body\.advanced = true;/);
   assert.match(editorSrc, /this\.duplicateButton\.disabled = locked/);
   assert.match(editorSrc, /this\.rollSeedButton\.disabled = locked/);
 

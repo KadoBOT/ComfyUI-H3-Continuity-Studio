@@ -1,7 +1,7 @@
-import {decorateIcon} from './h3c_icons.mjs?v=007b8ed1efe6';
+import {decorateIcon} from './h3c_icons.mjs?v=2123dfc8c97d';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {shotTiming} from './h3c_prompt_shots.mjs?v=6c6e0b6aa8b2';
-import {lookAt} from './h3c_timeline_model.mjs?v=afa1d9404313';
+import {shotTiming} from './h3c_prompt_shots.mjs?v=89320a8e402f';
+import {lookAt} from './h3c_timeline_model.mjs?v=e6b9bc6c3213';
 
 export const ACTIVE_ASSIST_MESSAGE = 'Finish, discard, or cancel the active AI suggestion first.';
 export const LEAVE_ASSIST_MESSAGE = 'Accept, discard, or cancel the active AI suggestion before leaving this clip.';
@@ -37,6 +37,11 @@ const style = () => {
 .h3fa-trigger{padding:2px 5px;min-height:22px;line-height:1;opacity:.85;flex:none}
 .h3fa-trigger:hover,.h3fa-trigger[aria-expanded=true]{opacity:1;border-color:#5b8fe8}
 .h3fa-trigger svg{width:14px;height:14px}
+.h3fa-has-trigger{position:relative;min-width:0}
+.h3fa-has-trigger>input,.h3fa-has-trigger>textarea,.h3fa-has-trigger>.h3cm-wrap>textarea{padding-right:32px}
+.h3fa-has-trigger>.h3fa-trigger{position:absolute;top:4px;right:4px;z-index:2;width:24px;height:24px;padding:3px!important;display:inline-flex;align-items:center;justify-content:center;border-radius:4px;opacity:.78;background:rgba(24,28,36,.75)}
+.h3fa-has-trigger:not(.h3fa-has-trigger-area)>.h3fa-trigger{top:50%;transform:translateY(-50%)}
+.h3fa-has-trigger>.h3fa-trigger:hover,.h3fa-has-trigger>.h3fa-trigger:focus-visible,.h3fa-has-trigger>.h3fa-trigger[aria-expanded=true]{opacity:1;border-color:#5b8fe8;background:#242c3a}
 .h3fa-bar{display:flex;flex-direction:column;gap:6px;margin-top:4px;padding:8px 10px;border:1px solid #3c485c;border-radius:6px;background:#1b2029}
 .h3fa-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .h3fa-input{flex:1 1 180px}
@@ -55,6 +60,12 @@ export class FieldAssistController {
     this.fields = new Map();
     this.bar = null;
     this.requestSeq = 0;
+    this._observers = [];
+  }
+
+  _disconnectObservers() {
+    for (const obs of this._observers) obs.disconnect();
+    this._observers = [];
   }
 
   canAssist() {
@@ -63,6 +74,7 @@ export class FieldAssistController {
   }
 
   beginRender(videoId) {
+    this._disconnectObservers();
     this.syncVideo(videoId);
     if (this.session && !this.canAssist()) this.reset();
     this.fields.clear();
@@ -102,11 +114,12 @@ export class FieldAssistController {
   }
 
   dispose() {
+    this._disconnectObservers();
     this.reset();
     this.fields.clear();
   }
 
-  attach(wrap, labelRow, input, meta) {
+  attach(wrap, labelRow, input, meta, inputWrap = null) {
     if (!meta || !this.canAssist()) return null;
     const trigger = el('button', 'h3ct-button h3fa-trigger');
     trigger.type = 'button';
@@ -142,14 +155,40 @@ export class FieldAssistController {
     };
     this.fields.set(meta.id, entry);
 
-    input.addEventListener('input', () => entry.syncIcon());
+    const isArea = input.tagName === 'TEXTAREA';
+    const syncScrollbar = () => {
+      if (!inputWrap || !isArea) return;
+      const offsetW = Number(input.offsetWidth || 0);
+      const clientW = Number(input.clientWidth || 0);
+      const sb = offsetW > 0 && clientW > 0 ? Math.max(0, offsetW - clientW - 2) : 0;
+      trigger.style.right = sb > 0 ? `${4 + sb}px` : '';
+    };
+
+    input.addEventListener('input', () => {
+      entry.syncIcon();
+      syncScrollbar();
+    });
     trigger.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
       this._onTriggerClick(entry);
     });
 
-    labelRow.append(trigger);
+    if (inputWrap) {
+      inputWrap.classList.add('h3fa-has-trigger');
+      if (isArea) inputWrap.classList.add('h3fa-has-trigger-area');
+      inputWrap.append(trigger);
+      if (isArea) {
+        syncScrollbar();
+        if (typeof ResizeObserver === 'function') {
+          const obs = new ResizeObserver(syncScrollbar);
+          obs.observe(input);
+          this._observers.push(obs);
+        }
+      }
+    } else {
+      labelRow.append(trigger);
+    }
 
     if (isActive) {
       if (this.session.state === 'preview' && this.panel.editor.video?.()?.prompt !== this.session.expectedSource) {

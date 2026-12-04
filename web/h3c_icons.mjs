@@ -32,6 +32,7 @@ const paths={
  promote:'M7 17L17 7 M9 7h8v8 M4 20h16',
  layers:'M12 3l9 4.5-9 4.5-9-4.5z M3 12l9 4.5 9-4.5 M3 16.5L12 21l9-4.5',
  pin:'M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z',folder:'M3 6h6l2 2h10v11H3z',archive:'M3 5h18v4H3z M5 9v10h14V9 M10 13h4',chevron:'M6 9l6 6 6-6',restore:'M4 12a8 8 0 1 0 2.3-5.7L4 8.5 M4 4v4.5h4.5',
+ addSource:'M3 6h11v13H3z M3 15l4-4 3 3 2-2 2 2 M18 3v6 M15 6h6',unlink:'M15 7l2-2a4 4 0 0 1 5.66 5.66l-2 2 M9 17l-2 2a4 4 0 0 1-5.66-5.66l2-2 M8 2v3 M2 8h3 M16 22v-3 M22 16h-3',
 };
 export function icon(name) {
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');

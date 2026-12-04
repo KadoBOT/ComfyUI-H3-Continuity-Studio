@@ -1,10 +1,10 @@
-import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=36a7aea36f1c';
+import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=9d7b95a367db';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {MentionLayer} from './h3c_mentions.mjs?v=0c94f2c16f9b';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=6c6e0b6aa8b2';
-import {decorateIcon} from './h3c_icons.mjs?v=007b8ed1efe6';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=fb97ac2ee369';
+import {MentionLayer} from './h3c_mentions.mjs?v=93b72a7a16f3';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=89320a8e402f';
+import {decorateIcon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=8d1c957fbb63';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',integrated_multimodal_description:'shots',
@@ -19,6 +19,8 @@ const DETAIL_TABS=[
   {key:'detail_continuity',title:'Continuity',icon:'link',fields:['continuity','recovery','end_state']},
 ];
 const titleOf=name=>SECTION_TITLES[name]??DETAIL_TABS.find(t=>t.key===name)?.title??'Existing text';
+export const hasAdvancedCues=(source,{tags=[]}={})=>readPromptFields(source,{tags}).sections
+  .some(s=>s.entries.some(e=>e.kind==='cue'&&SHOT_FIELDS.find(f=>f.key===e.value.key)?.advanced&&e.value.text.trim()));
 let ids=0;
 const style=()=>{
   if(document.getElementById('h3pf-style'))return;
@@ -28,6 +30,14 @@ const style=()=>{
 .h3pf-row{padding:10px 0;border-bottom:1px solid #343a46;min-width:0}.h3pf-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px}
 .h3pf-field{display:flex;flex-direction:column;gap:4px;margin:6px 0;min-width:0}.h3pf-field>span,.h3pf-label-row>label{font-size:12px;color:var(--h3b-muted,#aab2bf)}
 .h3pf-label-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.h3pf-input-wrap{position:relative;min-width:0}
+.h3pf-row-actions{display:inline-flex;align-items:center;gap:2px;flex:none}
+.h3pf-icon-btn{padding:2px 5px;min-height:22px;line-height:1;opacity:.82;flex:none}
+.h3pf-icon-btn:hover,.h3pf-icon-btn:focus-visible{opacity:1;border-color:#5b8fe8}
+.h3pf-icon-btn svg{width:14px;height:14px}
+.h3pf-section-footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px;padding:10px;border:1px dashed #3e4656;border-radius:6px;background:rgba(255,255,255,.025)}
+.h3pf-section-footer>select{flex:1 1 180px;width:auto}
+.h3pf-section-footer>button{flex:none}
 .h3pf :is(input,select,textarea){box-sizing:border-box;width:100%;min-width:0;max-width:100%}.h3pf textarea{resize:vertical}
 .h3pf-actions{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.h3pf-error{color:#ffc2bb;white-space:pre-wrap;overflow-wrap:anywhere}
 .h3pf :is(input,textarea,select,button):focus-visible{outline:2px solid #8fbcff;outline-offset:2px}.h3pf input[type=checkbox]{width:auto}
@@ -93,11 +103,12 @@ export class PromptFormPanel {
   destroy(){for(const mark of this.marks)mark.destroy();this.marks=[];}
   dispose(){this.assist.dispose();this.destroy();}
   focusSubject(label){this.section='subject_definitions';this.editor.setTab?.('prompt');this.render();this.controls.get(`${label} description`)?.focus?.();}
-  field(parent,label,value,onChange,{options=null,multiple=false,area=false,suggestions=null,assist=null}={}) {
+  field(parent,label,value,onChange,{options=null,multiple=false,area=false,suggestions=null,assist=null,actions=null}={}) {
     const wrap=el('div','h3pf-field'),labelRow=el('div','h3pf-label-row'),name=el('label',null,label);
     const input=el(options?'select':area?'textarea':'input',options?'h3ct-select':'h3ct-text');
     input.setAttribute('aria-label',label);input.id=`h3pf-${this.serial}-${this.controls.size}`;input.dataset.key=label;
     name.htmlFor=input.id;name.setAttribute('for',input.id);labelRow.append(name);
+    if(actions?.length){const bar=el('div','h3pf-row-actions');bar.append(...actions);labelRow.append(bar);}
     if(options) {
       input.multiple=multiple;
       if(!multiple)options=[['','Choose…'],...options];
@@ -108,10 +119,12 @@ export class PromptFormPanel {
       .map(o=>options.map(item=>Array.isArray(item)?item[0]:item).find(key=>String(key)===o.value)):input.value));
     wrap.append(labelRow);
     if(suggestions){const list=el('datalist');list.id=input.id+'-options';for(const s of suggestions){const o=el('option');o.value=s;list.append(o);}input.setAttribute('list',list.id);wrap.append(list);}
-    if(area&&this.editor.mentionHooks){const mark=new MentionLayer(input,this.editor.mentionHooks());this.marks.push(mark);wrap.append(mark.root);}
-    else wrap.append(input);
+    const inputWrap=el('div','h3pf-input-wrap');
+    if(area&&this.editor.mentionHooks){const mark=new MentionLayer(input,this.editor.mentionHooks());this.marks.push(mark);inputWrap.append(mark.root);}
+    else inputWrap.append(input);
+    wrap.append(inputWrap);
     input.addEventListener('focus',()=>{this.editor.activePromptEl=input;});
-    if(assist)this.assist.attach(wrap,labelRow,input,assist);
+    if(assist)this.assist.attach(wrap,labelRow,input,assist,inputWrap);
     parent.append(wrap);this.controls.set(label,input);return input;
   }
   edit(section,index,key,kind,patch,newShot=null,{structural=false}={}) {
@@ -238,8 +251,8 @@ export class PromptFormPanel {
   }
   sceneSoundRows(parent,section,entries) {
     const editor=this.editor;
-    const shots=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null).shots;
-    if(!shots.length)return;
+    const rawShots=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null).shots;
+    const shots=rawShots.length?rawShots:[{number:1}];
     const field=SHOT_FIELDS.find(f=>f.key==='scene_sound');
     for(const {number:shot} of shots) {
       const row=el('section','h3pf-row');row.setAttribute('aria-label',`Scene sound in Shot ${shot}`);row.append(el('strong',null,`Shot ${shot}`));parent.append(row);
@@ -248,10 +261,11 @@ export class PromptFormPanel {
     }
   }
   // An Advanced category tab: every shot with each of the category's fields, filled or empty; an empty field adds no text.
+  // When no shot exists yet, Shot 1 is still shown ready to fill and scaffolds [Shot 1] on first edit.
   detailTab(parent,tab,section,entries) {
     const editor=this.editor,id=editor.video().id;
-    const shots=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null).shots;
-    if(!shots.length){parent.append(el('p','h3ct-hint','Add a shot on the Shots tab first.'));return;}
+    const rawShots=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null).shots;
+    const shots=rawShots.length?rawShots:[{number:1}];
     const fields=tab.fields.map(key=>SHOT_FIELDS.find(f=>f.key===key)),numbered=fields.some(f=>f.prefix.includes(' N'));
     for(const {number:shot} of shots) {
       const row=el('section','h3pf-row');row.setAttribute('aria-label',`${tab.title} in Shot ${shot}`);row.append(el('strong',null,`Shot ${shot}`));parent.append(row);
@@ -327,7 +341,15 @@ export class PromptFormPanel {
       }
       row.append(el('strong',null,value.target));
       const descLabel=`${value.target} description`;
-      this.field(row,descLabel,value.description,description=>edit({description}),{area:true,
+      const defIcon=(iconName,label,action)=>{const b=iconButton(iconName,label,action);b.classList.add('h3pf-icon-btn');return b;};
+      const defActions=[
+        defIcon('addSource','Add source',()=>{this.drafts.set(key,{value:{...value,sources:[...(value.sources??[]),{slot:'',role:''}]}});this.render();}),
+        ...(this.editor.box()?.cast?.[value.target]?[defIcon('unlink','Unlink from Cast',async()=>{
+          await this.editor.cast.change({action:'apply',bible:this.editor.state.bible,links:{[this.editor.box().id]:{[value.target]:null}}});
+        })]:[]),
+        defIcon('trash','Remove entry',()=>edit(null)),
+      ];
+      this.field(row,descLabel,value.description,description=>edit({description}),{area:true,actions:defActions,
         assist:{id:`${videoId}:${section}:${key}:subject_description`,fieldKey:'subject_description',label:descLabel,
           shotNumber:null,itemIndex:null,itemLabel:()=>(this.drafts.get(key)?.value??entry.value).target||'',suggestions:null,
           onAccept:description=>this.edit(section,index,key,kind,{description},null,{structural:true})}});
@@ -336,10 +358,6 @@ export class PromptFormPanel {
         this.field(row,`${value.target} source ${at+1}`,source.slot,slot=>update({slot}),{options:(this.editor.referenceOptions?.()??[]).map(r=>[r.name,r.title||r.name])});
         this.field(row,`${value.target} source ${at+1} role`,source.role,role=>update({role}),{suggestions:['appearance','environment','clothing','style','object','pose']});
       }
-      row.append(button('Add source',()=>{this.drafts.set(key,{value:{...value,sources:[...(value.sources??[]),{slot:'',role:''}]}});this.render();}));
-      if(this.editor.box()?.cast?.[value.target])row.append(button('Unlink from Cast',async()=>{
-        await this.editor.cast.change({action:'apply',bible:this.editor.state.bible,links:{[this.editor.box().id]:{[value.target]:null}}});
-      }));
     } else if(kind==='retention') {
       const targets=[...new Set([...(readPromptFields(this.source).sections.find(s=>s.key==='subject_definitions')?.entries??[]).filter(e=>e.kind==='definition').map(e=>e.value.target),
         ...(this.editor.referenceOptions?.()??[]).map(r=>'@'+r.name),value.target].filter(Boolean))];
@@ -377,7 +395,7 @@ export class PromptFormPanel {
           shotNumber:null,itemIndex:null,itemLabel:'',suggestions:null,
           onAccept:text=>this.edit(section,index,key,kind,{text},null,{structural:true})}:null});
     }
-    if(kind!=='narrative')row.append(button('Remove entry',()=>edit(null)));
+    if(kind!=='narrative'&&kind!=='definition')row.append(button('Remove entry',()=>edit(null)));
   }
   render() {
     this.destroy();const video=this.editor.video?.();if(!video){this.assist.reset();return;}
@@ -393,7 +411,10 @@ export class PromptFormPanel {
       .filter(({entry})=>entry.kind==='cue'&&SHOT_FIELDS.find(f=>f.key===entry.value.key)?.advanced&&entry.value.text.trim());
     const pin=this.advancedPins.get(video.id);
     this.advanced=this.editor.readOnly?.length&&pin!==undefined?pin:cues.length>0||pin===true;
-    const visual=parsed.sections.some(s=>s.key==='detailed_description')?'detailed_description':'integrated_multimodal_description';
+    const visual=parsed.sections.some(s=>s.key==='detailed_description')
+      ||(parsed.sections.some(s=>['subject_definitions','summary','retention_analysis'].includes(s.key))
+        &&!parsed.sections.some(s=>s.key==='integrated_multimodal_description'))
+      ?'detailed_description':'integrated_multimodal_description';
     const shotEntries=parsed.sections.filter(s=>s.key===visual).flatMap(s=>s.entries);
     const keys=['subject_definitions','summary','retention_analysis',visual,...this.advanced?DETAIL_TABS.map(t=>t.key):[],'overall_soundscape','non_diegetic_music'];
     if(parsed.sections.some(s=>s.key==='existing'||s.key==='alignment'))keys.push('existing');
@@ -454,16 +475,22 @@ export class PromptFormPanel {
     }
     for(const draft of this.newRows.filter(r=>r.section===this.section)){this.row(body,draft.section,draft,null,draft.key);shown++;}
     if(!shown)body.append(el('p','h3ct-hint','Empty. Add only the fields this clip needs.'));
+    const footer=el('div','h3pf-section-footer');
     if(this.section==='subject_definitions') {
-      if(this.editor.state.bible&&this.editor.cast)body.append(this.editor.cast.scheduleAdd(this.editor.box()));
-      else body.append(button('Open Cast',()=>this.editor.cast?.open?.(null)));
+      if(this.editor.state.bible&&this.editor.cast)footer.append(this.editor.cast.scheduleAdd(this.editor.box()));
+      else footer.append(button('Open Cast',()=>this.editor.cast?.open?.(null)));
     }
     const kind=this.section==='subject_definitions'?'definition':this.section==='retention_analysis'?'retention':this.section==='summary'?'summary':'existing';
-    if(this.section!=='existing')body.append(button(kind==='definition'?'Add definition':kind==='retention'?'Add retention':kind==='summary'?'Add summary':'Add text',()=>{
-      const max=Math.max(0,...[...`${this.source} ${this.editor.state.prompt??''}`.matchAll(/<Subject (\d+)>/g)].map(m=>Number(m[1])));
-      const value=kind==='definition'?{target:`<Subject ${max+1}>`,description:'',sources:[]}:kind==='retention'?{target:'',shots:[],scope:'',relationship:'',detail:''}:kind==='summary'?{taskTypes:[],text:''}:{text:''};
-      const draft={section:this.section,kind,key:'new:'+ ++ids,value};this.newRows.push(draft);this.drafts.set(draft.key,{value});this.render();
-    }));
+    if(this.section!=='existing') {
+      const addBtn=button(kind==='definition'?'Add subject / reference':kind==='retention'?'Add retention':kind==='summary'?'Add summary':'Add text',()=>{
+        const max=Math.max(0,...[...`${this.source} ${this.editor.state.prompt??''}`.matchAll(/<Subject (\d+)>/g)].map(m=>Number(m[1])));
+        const value=kind==='definition'?{target:`<Subject ${max+1}>`,description:'',sources:[]}:kind==='retention'?{target:'',shots:[],scope:'',relationship:'',detail:''}:kind==='summary'?{taskTypes:[],text:''}:{text:''};
+        const draft={section:this.section,kind,key:'new:'+ ++ids,value};this.newRows.push(draft);this.drafts.set(draft.key,{value});this.render();
+      });
+      if(kind==='definition')addBtn.title='Add a new Subject, Picture, Video, or Audio definition to subject_definitions';
+      footer.append(addBtn);
+    }
+    if(footer.childNodes.length)body.append(footer);
     if(this.section==='overall_soundscape')this.sceneSoundRows(panel,visual,shotEntries);
     finish();
   }

@@ -1,8 +1,8 @@
 import {promptSections,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {withoutDialogue,readPromptFields,writePromptField} from './h3c_prompt_fields.mjs?v=36a7aea36f1c';
-import {FPS,isFresh,playedFrames} from './h3c_timeline_model.mjs?v=afa1d9404313';
-import {layerView} from './h3c_layers.mjs?v=afa1d9404313';
-import {acceptedGuideFrames,frameTargets} from './h3c_shot_preview.mjs?v=afa1d9404313';
+import {withoutDialogue,readPromptFields,writePromptField} from './h3c_prompt_fields.mjs?v=9d7b95a367db';
+import {FPS,isFresh,playedFrames} from './h3c_timeline_model.mjs?v=e6b9bc6c3213';
+import {layerView} from './h3c_layers.mjs?v=e6b9bc6c3213';
+import {acceptedGuideFrames,frameTargets} from './h3c_shot_preview.mjs?v=e6b9bc6c3213';
 
 export const promptClock=ms=>{
   ms=Math.round(ms);return `${String(Math.floor(ms/60000)).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}.${String(ms%1000).padStart(3,'0')}`;
@@ -66,9 +66,21 @@ export function editPromptShot(state,index,change,context,videoId=null) {
       const opening=number>1?`At ${promptClock(nativeMs)}, `:'';
       const transition=change.cut===true?'the camera cuts to a new shot. ':change.cut===false?'the view continues without a cut. ':'';
       const text=`[Shot ${number}] ${opening}${transition}${change.text??''}`.trimEnd();
-      const section=promptSections(source)?.find(s=>['integrated_multimodal_description','detailed_description'].includes(s.key));
-      const end=section?.end??source.length,insert=source.slice(0,end).trimEnd().length;
-      next=replacePromptRanges(source,[{start:insert,end:insert,before:'',text:(insert?'\n':'')+text}]);
+      const sections=promptSections(source);
+      const section=sections?.find(s=>['integrated_multimodal_description','detailed_description'].includes(s.key));
+      if(section||!sections) {
+        const end=section?.end??source.length,insert=source.slice(0,end).trimEnd().length;
+        next=replacePromptRanges(source,[{start:insert,end:insert,before:'',text:(insert?'\n':'')+text}]);
+      } else {
+        const key=sections.some(s=>['subject_definitions','summary','retention_analysis'].includes(s.key))
+          ?'detailed_description':'integrated_multimodal_description';
+        const after=sections.find(s=>['overall_soundscape','non_diegetic_music'].includes(s.key));
+        const at=after?after.headerStart:source.length;
+        const trimmed=source.slice(0,at).trimEnd().length;
+        const lead=trimmed?'\n\n':'';
+        const tail=after?'\n\n':'';
+        next=replacePromptRanges(source,[{start:trimmed,end:at,before:source.slice(trimmed,at),text:`${lead}${key}:\n${text}${tail}`}]);
+      }
     }
   } else if(change.kind==='set-cut') {
     if(at<=0)throw new Error('Choose a shot after Shot 1.');

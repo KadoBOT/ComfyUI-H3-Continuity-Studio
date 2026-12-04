@@ -167,12 +167,19 @@ function addSection(source,key,text) {
   if(!sections&&source.trim()) {
     const visual=['subject_definitions','summary','retention_analysis'].includes(key)?'detailed_description':'integrated_multimodal_description';
     source=`${visual}:\n${source}`;
+  } else if(sections&&['subject_definitions','summary','retention_analysis'].includes(key)
+    &&sections.some(s=>s.key==='integrated_multimodal_description')&&!sections.some(s=>s.key==='detailed_description')) {
+    const imd=sections.find(s=>s.key==='integrated_multimodal_description');
+    source=source.slice(0,imd.headerStart)+source.slice(imd.headerStart).replace(/^([ \t]*)integrated_multimodal_description([ \t]*:)/,'$1detailed_description$2');
   }
   const parsed=promptSections(source)??[];
   if(new RegExp(`^\\s*${key}:`,'m').test(withoutDialogue(source)))throw new Error('Resolve duplicate or ambiguous sections in Existing text first.');
   const next=parsed.find(s=>ORDER.indexOf(s.key)>ORDER.indexOf(key)&&ORDER.includes(s.key));
   const at=next?.headerStart??source.length;
-  return source.slice(0,at)+(at&&source[at-1]!=='\n'?'\n\n':'')+`${key}:\n${text}`+(at<source.length?'\n\n':'')+source.slice(at);
+  const trimmed=source.slice(0,at).trimEnd().length;
+  const lead=trimmed?'\n\n':'';
+  const tail=next?'\n\n':'';
+  return source.slice(0,trimmed)+lead+`${key}:\n${text}`+tail+source.slice(at);
 }
 
 export function writePromptField(source,edit,{tags=[]}={}) {
@@ -201,7 +208,21 @@ export function writePromptField(source,edit,{tags=[]}={}) {
     const tail=entry?/^[ \t]*/.exec(source.slice(entry.range.end))[0]:'';
     if(entry)return replacePromptRanges(source,[{start:entry.range.start,end:entry.range.end+tail.length,before:entry.range.before+tail,text}]);
     const entries=readPromptFields(source,{tags}).sections.find(s=>s.key===section)?.entries.filter(e=>e.shot===edit.shot)??[];
-    if(!entries.length)throw new Error('Add a shot before adding details.');
+    if(!entries.length) {
+      if(edit.shot!==1)throw new Error('Add a shot before adding details.');
+      const parsed=promptSections(source);
+      if(!parsed) {
+        const prose=source.trim();
+        return `${section}:\n[Shot 1]${prose?' '+prose:''}\n${text}`;
+      }
+      const existing=parsed.find(s=>s.key==='detailed_description'||s.key==='integrated_multimodal_description');
+      if(existing) {
+        const end=existing.end??source.length,at=source.slice(0,end).trimEnd().length;
+        return replacePromptRanges(source,[{start:at,end:at,before:'',text:(source[at-1]==='\n'?'':'\n')+`[Shot 1]\n${text}`}]);
+      }
+      const visual=parsed.some(s=>['subject_definitions','summary','retention_analysis'].includes(s.key))?'detailed_description':'integrated_multimodal_description';
+      return addSection(source,visual,`[Shot 1]\n${text}`);
+    }
     const cues=entries.filter(e=>e.kind==='cue'||e.kind==='dialogue'),singleton=cues.find(e=>e.value.key===value.key&&e.value.index===null);
     const patches=[];
     if(field.repeatable&&value.index&&singleton&&!cues.some(e=>e.value.key===value.key&&e.value.index===1))patches.push({...singleton.range,text:singleton.range.before.replace(new RegExp('^'+escape(field.prefix)+':[ \\t]*'),field.prefix+' 1: ')});
@@ -224,7 +245,10 @@ export function writePromptField(source,edit,{tags=[]}={}) {
       // Existing shot labels and their original boundary remain owned by the shot editor.
       const label=/^\[Shot \d+\]\s*/.exec(entry.range.before);
       const clock=/^At \d+:[0-5]\d\.\d{3},\s*/i.exec(entry.range.before.slice(label?.[0].length??0));
-      if(label)text=label[0]+(clock?(clock[0].endsWith(',')?clock[0]+' ':clock[0]):'')+text;
+      if(label) {
+        const lead=text&&!/\s$/.test(label[0])?label[0]+' ':label[0];
+        text=lead+(clock?(clock[0].endsWith(',')?clock[0]+' ':clock[0]):'')+text;
+      }
     }
     return replacePromptRanges(source,[{...entry.range,text}]);
   }
