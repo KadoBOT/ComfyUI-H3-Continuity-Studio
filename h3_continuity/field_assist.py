@@ -10,6 +10,67 @@ MAX_FEEDBACK_CHARS = 2000
 BUSY_MESSAGE = "Another AI prompt request is already running. Wait or cancel it first."
 EMPTY_OUTPUT_MESSAGE = "The AI returned an empty suggestion. Try again."
 
+WRITING_STYLES: tuple[str, ...] = ("short", "detailed", "elaborate")
+DEFAULT_WRITING_STYLE: str = "short"
+FIELD_SCALES: tuple[str, ...] = ("token", "cue", "narrative")
+
+COMPACT_H3_RULES = (
+    "Write self-contained local scene phrasing for this clip alone—never point outside the clip or use words "
+    "that assume an earlier moment ('continues', 'resumes', 'again', 'as before', 'previous', 'already').\n"
+    "Describe concrete observable mechanics rather than vague adjectives or filler.\n"
+    "Keep a clean full-frame image with even exposure; never add unsolicited vignette, film grain, lens flares, "
+    "letterboxing, or overlays."
+)
+
+STYLE_SCALE_GUIDANCE: dict[str, dict[str, str]] = {
+    "short": {
+        "token": (
+            "Short (token field): return 1 canonical H3 option or 1–3 words on a single line. "
+            "Never write a full sentence or extra commentary."
+        ),
+        "cue": (
+            "Short (cue field): return 1 concise phrase or short sentence (about 8–20 words). "
+            "Include only the core observable cue with zero filler."
+        ),
+        "narrative": (
+            "Short (narrative field): return 1–2 concise sentences (about 20–45 words). "
+            "Cover only the essential who/what/where/action beat—no walls of text."
+        ),
+    },
+    "detailed": {
+        "token": (
+            "Detailed (token field): return 1 tight single-line phrase (about 6–12 words) combining a canonical "
+            "term with concise concrete qualification. Stay strictly faithful to the user's idea—never a paragraph."
+        ),
+        "cue": (
+            "Detailed (cue field): return 1–2 concrete sentences (about 20–45 words) with fuller observable "
+            "mechanics or texture. Stay strictly faithful to the user's idea without inventing contradicting beats."
+        ),
+        "narrative": (
+            "Detailed (narrative field): return 2–4 crisp sentences (about 45–90 words) with concrete visual and "
+            "physical mechanics, framing, motion, and timing. Stay strictly faithful to the user's stated idea."
+        ),
+    },
+    "elaborate": {
+        "token": (
+            "Elaborate (token field): return 1 evocative single-line canonical + qualifier phrase (about 12–18 words) "
+            "that strengthens this shot and resolves any mismatch with the surrounding shot context—never prose sentences."
+        ),
+        "cue": (
+            "Elaborate (cue field): return 2–3 focused sentences (about 35–70 words) expanding the idea into a "
+            "stronger, playable H3 cue. Actively resolve physical or continuity contradictions within this cue "
+            "against the surrounding shot/clip context without spilling into sibling cues."
+        ),
+        "narrative": (
+            "Elaborate (narrative field): return 3–5 focused sentences (about 70–130 words) expanding the idea into "
+            "a vivid, physically coherent, playable H3 beat. Actively resolve impossible or contradictory details "
+            "within this field against the surrounding shot/clip context while staying focused rather than rambling."
+        ),
+    },
+}
+
+_STYLE_TITLES = {"short": "Short", "detailed": "Detailed", "elaborate": "Elaborate"}
+
 
 class FieldAssistBusyError(RuntimeError):
     """Raised when another AI prompt or Story Writer request is already running."""
@@ -19,8 +80,16 @@ class FieldAssistError(RuntimeError):
     """Raised on upstream model failures or empty/invalid generated field text."""
 
 
-def _spec(label: str, prefix: str | None, guidance: str, suggestions: tuple[str, ...] = ()) -> dict:
-    entry = {"label": label, "prefix": prefix, "guidance": guidance}
+def _spec(
+    label: str,
+    prefix: str | None,
+    guidance: str,
+    suggestions: tuple[str, ...] = (),
+    *,
+    scale: str | None = None,
+) -> dict:
+    resolved_scale = scale or ("token" if suggestions else "cue")
+    entry = {"label": label, "prefix": prefix, "guidance": guidance, "scale": resolved_scale}
     if suggestions:
         entry["suggestions"] = suggestions
     return entry
@@ -34,6 +103,7 @@ FIELD_INSTRUCTIONS: dict[str, dict] = {
         "Write a concise, self-contained narrative of what happens in this shot: who acts, on what, where, visible "
         "mechanics, and timing within the shot. Preserve existing <Subject N> and @slot references. Do not repeat "
         "explicit cue prefixes (Lighting:, Camera movement:, etc.) or invent dialogue tags unless already integral.",
+        scale="narrative",
     ),
     # Basic shot cues (7)
     "style": _spec(
@@ -301,8 +371,8 @@ FIELD_INSTRUCTIONS: dict[str, dict] = {
     "dialogue_delivery": _spec(
         "Dialogue delivery",
         None,
-        "Return a short vocal delivery phrase (1–4 words) that fits '(<speakers>), <delivery>, says:', preferring a "
-        "canonical H3 delivery cue or tight equivalent.",
+        "Return a vocal delivery phrase that fits '(<speakers>), <delivery>, says:', using a canonical H3 delivery "
+        "cue or equivalent matching the writing style.",
         ("Quietly", "Whispering", "Shouting", "Breathless", "Measured"),
     ),
     # Clip-level sections (5)
@@ -311,12 +381,14 @@ FIELD_INSTRUCTIONS: dict[str, dict] = {
         None,
         "Write concise visible traits for the target subject/reference consistent with assigned Cast info and the "
         "clip's shots. Do not repeat '<Subject N> is ' or '; reference: @...' clauses.",
+        scale="narrative",
     ),
     "summary": _spec(
         "Summary",
         None,
-        "Write 1–2 concise self-contained sentences summarizing the clip's overall event and visual arc. Do not include "
-        "'[task + type]' bracket prefixes.",
+        "Summarize the clip's overall event and visual arc in self-contained prose matching the writing style. "
+        "Do not include '[task + type]' bracket prefixes.",
+        scale="narrative",
     ),
     "retention_details": _spec(
         "Retention details",
@@ -380,6 +452,7 @@ def build_prompts(
     field_key: str,
     mode: str,
     *,
+    style: str = DEFAULT_WRITING_STYLE,
     current_value: str = "",
     feedback: str = "",
     shot_number: int | None = None,
@@ -392,16 +465,27 @@ def build_prompts(
         raise ValueError(f"Unknown prompt field '{field_key}'.")
     if mode not in ("generate", "enhance"):
         raise ValueError("mode must be 'generate' or 'enhance'.")
+    if not isinstance(style, str) or style not in WRITING_STYLES:
+        raise ValueError("style must be 'short', 'detailed', or 'elaborate'.")
 
     entry = FIELD_INSTRUCTIONS[field_key]
+    scale = entry["scale"]
     label = _display_label(field_key, item_index)
     ctx = context if isinstance(context, dict) else {}
+    h3_rules = COMPACT_H3_RULES if style == "short" else prompt_guidance.H3_WRITING_RULES
 
     sys_parts = [
         "You are a concise MiniMax H3 single-field prompt assistant.",
-        "Follow these core H3 authoring rules:\n" + prompt_guidance.H3_WRITING_RULES,
+        "Follow these core H3 authoring rules:\n" + h3_rules,
         f"Target field: {label} ({field_key})\nField guidance: {entry['guidance']}",
+        f"Writing style: {_STYLE_TITLES[style]}\n{STYLE_SCALE_GUIDANCE[style][scale]}",
     ]
+    if field_key == "dialogue_words":
+        sys_parts.append(
+            "Duration limit: Playable shot duration strictly overrides and caps the writing style's word/sentence "
+            "target—keep the spoken or sung line short enough to deliver naturally within the shot's playable duration "
+            "(roughly ~2.5 spoken words per second when duration is given)."
+        )
     if field_key == "action" and item_index is not None:
         sys_parts.append(
             f"Focus strictly on Action {item_index} as a distinct beat; do not duplicate sibling Action lines."
@@ -414,10 +498,11 @@ def build_prompts(
         sys_parts.append(f"Target subject/reference item: {item_label}")
     suggestions = entry.get("suggestions")
     if suggestions:
-        sys_parts.append(
-            "Canonical H3 options (prefer one verbatim, or a tight concise phrase in the same vocabulary—never a full paragraph): "
-            + ", ".join(suggestions)
-        )
+        if style == "short":
+            opt_lead = "Canonical H3 options (prefer one verbatim, or a tight 1–3 word phrase in the same vocabulary—never prose sentences): "
+        else:
+            opt_lead = "Canonical H3 options (use one as the base term and qualify it concisely per the writing style—never prose sentences): "
+        sys_parts.append(opt_lead + ", ".join(suggestions))
     sys_parts.append(
         "Output contract: Return ONLY the plain text value for this single field. "
         "No markdown, no code fences, no explanations, no surrounding quotation marks, and no echoed field prefix "
@@ -517,14 +602,33 @@ def build_prompts(
         sections.append(f"## User Steering Feedback\n{clean_feedback}")
 
     if mode == "generate":
-        task = f"Write a value for {label} that fits this shot and clip."
+        if style == "short":
+            task = f"Write a concise Short value for {label} that fits this shot and clip."
+        elif style == "detailed":
+            task = f"Write a Detailed value for {label} with concrete visible mechanics that fits this shot and clip."
+        else:
+            task = (
+                f"Write an Elaborate value for {label} that expands the scene idea into a strong, playable H3 beat "
+                "and resolves any physical or continuity contradictions within this field against the shot and clip."
+            )
         if clean_feedback:
             task += " Incorporate the user feedback."
     else:
-        task = (
-            f"Enhance and tighten the current value of {label} while preserving its core intent "
-            "and fitting this shot and clip."
-        )
+        if style == "short":
+            task = (
+                f"Enhance and tighten the current value of {label} into a concise Short version while preserving its "
+                "core intent and fitting this shot and clip."
+            )
+        elif style == "detailed":
+            task = (
+                f"Enhance the current value of {label} into a Detailed version with fuller concrete mechanics while "
+                "staying strictly faithful to its core intent and fitting this shot and clip."
+            )
+        else:
+            task = (
+                f"Enhance and expand the current value of {label} into an Elaborate, playable H3 version, resolving "
+                "any impossible or contradictory details within this field against this shot and clip."
+            )
         if clean_feedback:
             task += " Apply the user feedback."
     sections.append(f"## Task\n{task}")
@@ -662,6 +766,14 @@ async def assist_field(body: dict, *, comfy=None) -> dict:
     if mode not in ("generate", "enhance"):
         raise ValueError("mode must be 'generate' or 'enhance'.")
 
+    raw_style = body.get("style", DEFAULT_WRITING_STYLE)
+    if raw_style is None:
+        style = DEFAULT_WRITING_STYLE
+    elif isinstance(raw_style, str) and raw_style in WRITING_STYLES:
+        style = raw_style
+    else:
+        raise ValueError("style must be 'short', 'detailed', or 'elaborate'.")
+
     raw_current = body.get("current_value", "")
     if raw_current is None:
         current_value = ""
@@ -716,6 +828,7 @@ async def assist_field(body: dict, *, comfy=None) -> dict:
     system_prompt, user_prompt = build_prompts(
         field_key,
         mode,
+        style=style,
         current_value=current_value,
         feedback=feedback,
         shot_number=shot_number,
