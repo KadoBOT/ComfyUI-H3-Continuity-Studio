@@ -3,12 +3,15 @@
 import asyncio
 import re
 
-from . import llm, prompt_guidance, story_backend, story_keys, story_writer
+from . import h3_prompt_ir, llm, prompt_guidance, story_backend, story_keys, story_writer
 
 FIELD_ASSIST_LOCK = asyncio.Lock()
 MAX_FEEDBACK_CHARS = 2000
+MAX_BLOCK_FIELDS = 80
+NON_CLEARABLE_FIELDS: frozenset[str] = frozenset({"subject_description", "shot_description", "dialogue_words"})
 BUSY_MESSAGE = "Another AI prompt request is already running. Wait or cancel it first."
 EMPTY_OUTPUT_MESSAGE = "The AI returned an empty suggestion. Try again."
+NO_BLOCK_CHANGES_MESSAGE = "The AI returned no usable changes for this block. Try again."
 
 WRITING_STYLES: tuple[str, ...] = ("short", "detailed", "elaborate")
 DEFAULT_WRITING_STYLE: str = "short"
@@ -872,3 +875,622 @@ async def assist_field(body: dict, *, comfy=None) -> dict:
 
     cleaned = clean_field_output(raw, field_key, item_index=item_index, item_label=item_label)
     return {"ok": True, "text": cleaned, "backend": backend}
+
+
+BLOCK_INSTRUCTIONS: dict[str, dict] = {
+    "subject_definitions": {
+        "label": "Subjects & references",
+        "guidance": (
+            "Rewrite the listed subject and reference descriptions so wardrobe, visual traits, scale, and tone stay "
+            "internally consistent across the clip without duplicating details across subjects or echoing '<Subject N> is '."
+        ),
+    },
+    "retention_analysis": {
+        "label": "Reference retention",
+        "guidance": (
+            "Coordinate the listed retention detail notes so preserved and adapted visual/audio traits align cleanly "
+            "across the referenced shots without contradicting each other."
+        ),
+    },
+    "shots": {
+        "label": "Shots",
+        "guidance": (
+            "Coordinate shot narratives, visual styles, and dialogue lines so pacing, physical continuity, and tone "
+            "flow naturally across the targeted shot(s). Preserve existing <Subject N> and @slot references."
+        ),
+    },
+    "detail_action": {
+        "label": "Action",
+        "guidance": (
+            "Coordinate initial state, trigger, action beat(s), contact, reaction, and physical follow-through into "
+            "one physically causal, playable sequence."
+        ),
+    },
+    "detail_camera": {
+        "label": "Camera",
+        "guidance": (
+            "Coordinate framing/shot size, camera position, movement, direction, speed, amplitude, tracked subject, "
+            "focus, and depth of field into one physically coherent camera setup (clear conflicting cues such as "
+            "speed/direction/amplitude if switching to a Static Shot)."
+        ),
+    },
+    "detail_effects": {
+        "label": "Effects",
+        "guidance": (
+            "Coordinate each numbered effect's trigger, element, motion trajectory, and environmental/character "
+            "response into one cohesive physical effect chain."
+        ),
+    },
+    "detail_lighting": {
+        "label": "Lighting",
+        "guidance": (
+            "Coordinate primary light quality, source direction, colour/contrast, specular reflections, atmosphere, "
+            "and material texture response under one consistent lighting setup."
+        ),
+    },
+    "detail_acting": {
+        "label": "Acting",
+        "guidance": (
+            "Coordinate gaze, facial expression, breathing, posture, and hand behavior into one unified, observable "
+            "performance beat."
+        ),
+    },
+    "detail_continuity": {
+        "label": "Continuity",
+        "guidance": (
+            "Coordinate preserved continuity details, recovery out of peak action, and settled end state into one "
+            "consistent end-of-shot trajectory."
+        ),
+    },
+    "overall_soundscape": {
+        "label": "Soundscape",
+        "guidance": (
+            "Coordinate the clip-wide diegetic ambient soundscape with per-shot scene sounds so room tone and foley "
+            "belong to the same physical acoustic space without adding non-diegetic music or spoken dialogue."
+        ),
+    },
+}
+
+
+def _slot_base_key(item: dict, *, scope: str) -> str:
+    field_key = item["field_key"]
+    if field_key == "subject_description":
+        base = "subject"
+    elif field_key == "retention_details":
+        base = "retention"
+    elif field_key == "overall_soundscape":
+        base = "soundscape"
+    else:
+        base = field_key
+    item_index = item.get("item_index")
+    if item_index is not None:
+        base = f"{base}_{item_index}"
+    shot_number = item.get("shot_number")
+    if scope == "tab" and shot_number is not None:
+        base = f"shot_{shot_number}_{base}"
+    return base
+
+
+def _assign_slot_keys(fields: list[dict], *, scope: str) -> list[tuple[str, dict]]:
+    bases = [_slot_base_key(item, scope=scope) for item in fields]
+    counts: dict[str, int] = {}
+    for b in bases:
+        counts[b] = counts.get(b, 0) + 1
+    seen: dict[str, int] = {}
+    used: set[str] = set()
+    slots: list[tuple[str, dict]] = []
+    for base, item in zip(bases, fields):
+        if counts[base] > 1 or base in used:
+            n = seen.get(base, 0) + 1
+            while f"{base}_{n}" in used:
+                n += 1
+            seen[base] = n
+            key = f"{base}_{n}"
+        else:
+            key = base
+        used.add(key)
+        slots.append((key, item))
+    return slots
+
+
+def _normalize_block_fields(raw_fields) -> list[dict]:
+    if not isinstance(raw_fields, list) or not raw_fields:
+        raise ValueError("fields must be a non-empty list.")
+    if len(raw_fields) > MAX_BLOCK_FIELDS:
+        raise ValueError(f"fields cannot exceed {MAX_BLOCK_FIELDS} items.")
+    seen_ids: set[str] = set()
+    normalized: list[dict] = []
+    for raw in raw_fields:
+        if not isinstance(raw, dict):
+            raise ValueError("Each entry in fields must be a JSON object.")
+        fid = raw.get("id")
+        if not isinstance(fid, str) or not fid.strip():
+            raise ValueError("Each field entry requires a non-empty string id.")
+        if fid in seen_ids:
+            raise ValueError(f"Duplicate field id '{fid}'.")
+        seen_ids.add(fid)
+
+        field_key = raw.get("field_key")
+        if not isinstance(field_key, str) or field_key not in FIELD_INSTRUCTIONS:
+            raise ValueError(f"Unknown prompt field '{field_key}'.")
+
+        shot_number = _validate_positive_int(raw.get("shot_number"), "field.shot_number")
+        item_index = _validate_positive_int(raw.get("item_index"), "field.item_index")
+
+        raw_item_label = raw.get("item_label", "")
+        if raw_item_label is None:
+            item_label = ""
+        elif isinstance(raw_item_label, str):
+            item_label = raw_item_label.strip()
+        else:
+            raise ValueError("field.item_label must be a string.")
+
+        raw_label = raw.get("label")
+        if raw_label is None or (isinstance(raw_label, str) and not raw_label.strip()):
+            label = _display_label(field_key, item_index)
+        elif isinstance(raw_label, str):
+            label = raw_label.strip()
+        else:
+            raise ValueError("field.label must be a string.")
+
+        raw_current = raw.get("current_value", "")
+        if raw_current is None:
+            current_value = ""
+        elif isinstance(raw_current, str):
+            current_value = raw_current
+        else:
+            raise ValueError("field.current_value must be a string.")
+
+        raw_clearable = raw.get("clearable")
+        if raw_clearable is None:
+            clearable = field_key not in NON_CLEARABLE_FIELDS
+        elif isinstance(raw_clearable, bool):
+            clearable = False if field_key in NON_CLEARABLE_FIELDS else raw_clearable
+        else:
+            raise ValueError("field.clearable must be a boolean.")
+
+        entry = {
+            "id": fid,
+            "field_key": field_key,
+            "label": label,
+            "shot_number": shot_number,
+            "item_index": item_index,
+            "item_label": item_label,
+            "current_value": current_value,
+            "clearable": clearable,
+        }
+        dialogue_meta = raw.get("dialogue_meta")
+        if isinstance(dialogue_meta, dict):
+            entry["dialogue_meta"] = dialogue_meta
+        normalized.append(entry)
+    return normalized
+
+
+def build_block_response_format(slot_entries: list[tuple[str, dict]]) -> dict:
+    slot_keys = [key for key, _ in slot_entries]
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "h3_prompt_block_assist",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "fields": {
+                        "type": "object",
+                        "properties": {k: {"type": "string"} for k in slot_keys},
+                        "required": slot_keys,
+                        "additionalProperties": False,
+                    }
+                },
+                "required": ["fields"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def _format_timing_lines(ctx: dict) -> list[str]:
+    timing_lines: list[str] = []
+    clip_duration = ctx.get("clip_duration")
+    if clip_duration is not None and not isinstance(clip_duration, bool):
+        timing_lines.append(f"- Clip duration: {clip_duration}s")
+    carry_frames = ctx.get("carry_frames")
+    if isinstance(carry_frames, (int, float)) and not isinstance(carry_frames, bool) and carry_frames > 0:
+        timing_lines.append(f"- Replay carry frames: {int(carry_frames)}")
+    shots_timing = ctx.get("shots_timing")
+    if isinstance(shots_timing, list) and shots_timing:
+        for st in shots_timing:
+            if not isinstance(st, dict):
+                continue
+            st_parts = []
+            if st.get("number") is not None:
+                st_parts.append(f"Shot {st['number']}")
+            if st.get("seconds") is not None:
+                st_parts.append(f"starts at {st['seconds']}s")
+            if st.get("duration") is not None:
+                st_parts.append(f"duration ~{st['duration']}s")
+            if "cut" in st:
+                st_parts.append("hard cut" if st["cut"] else "continuous")
+            if st_parts:
+                timing_lines.append("- " + ", ".join(st_parts))
+    else:
+        shot_timing = ctx.get("shot_timing")
+        if isinstance(shot_timing, dict):
+            st_parts = []
+            if shot_timing.get("number") is not None:
+                st_parts.append(f"Shot {shot_timing['number']}")
+            if shot_timing.get("seconds") is not None:
+                st_parts.append(f"starts at {shot_timing['seconds']}s")
+            if shot_timing.get("duration") is not None:
+                st_parts.append(f"duration ~{shot_timing['duration']}s")
+            if "cut" in shot_timing:
+                st_parts.append("hard cut" if shot_timing["cut"] else "continuous")
+            if st_parts:
+                timing_lines.append("- Shot timing: " + ", ".join(st_parts))
+    return timing_lines
+
+
+def _format_cast_lines(ctx: dict) -> list[str]:
+    cast = ctx.get("cast")
+    if not isinstance(cast, list):
+        return []
+    cast_lines: list[str] = []
+    for item in cast:
+        if not isinstance(item, dict):
+            continue
+        c_label = str(item.get("label") or "").strip()
+        c_name = str(item.get("name") or "").strip()
+        c_kind = str(item.get("kind") or "").strip()
+        c_desc = str(item.get("description") or "").strip()
+        c_look = str(item.get("look") or "").strip()
+        head = " — ".join(p for p in (c_label, c_name) if p) or "Entity"
+        if c_kind:
+            head += f" ({c_kind})"
+        detail = c_look if c_look else c_desc
+        if c_look and c_desc and c_look != c_desc:
+            detail = f"{c_look} (Base: {c_desc})"
+        cast_lines.append(f"- {head}: {detail}" if detail else f"- {head}")
+    return cast_lines
+
+
+def build_block_prompts(
+    block_key: str,
+    scope: str,
+    mode: str,
+    fields: list[dict],
+    *,
+    style: str = DEFAULT_WRITING_STYLE,
+    feedback: str = "",
+    shot_number: int | None = None,
+    context: dict | None = None,
+) -> tuple[str, str, list[tuple[str, dict]], dict]:
+    """Assemble (system_prompt, user_prompt, slot_entries, response_format) for a multi-field H3 block."""
+    if not isinstance(block_key, str) or block_key not in BLOCK_INSTRUCTIONS:
+        raise ValueError(f"Unknown prompt block '{block_key}'.")
+    if scope not in ("shot", "tab"):
+        raise ValueError("scope must be 'shot' or 'tab'.")
+    if scope == "shot":
+        shot_number = _validate_positive_int(shot_number, "shot_number")
+        if shot_number is None:
+            raise ValueError("shot_number is required when scope is 'shot'.")
+    else:
+        shot_number = _validate_positive_int(shot_number, "shot_number")
+    if mode not in ("generate", "enhance"):
+        raise ValueError("mode must be 'generate' or 'enhance'.")
+    if not isinstance(style, str) or style not in WRITING_STYLES:
+        raise ValueError("style must be 'short', 'detailed', or 'elaborate'.")
+
+    normalized = _normalize_block_fields(fields)
+    slot_entries = _assign_slot_keys(normalized, scope=scope)
+    response_format = build_block_response_format(slot_entries)
+    block_spec = BLOCK_INSTRUCTIONS[block_key]
+    block_label = block_spec["label"]
+    ctx = context if isinstance(context, dict) else {}
+    h3_rules = COMPACT_H3_RULES if style == "short" else prompt_guidance.H3_WRITING_RULES
+
+    present_scales: list[str] = []
+    distinct_keys: list[str] = []
+    for _, item in slot_entries:
+        fk = item["field_key"]
+        if fk not in distinct_keys:
+            distinct_keys.append(fk)
+        sc = FIELD_INSTRUCTIONS[fk]["scale"]
+        if sc not in present_scales:
+            present_scales.append(sc)
+
+    scale_lines = [STYLE_SCALE_GUIDANCE[style][sc] for sc in present_scales]
+    field_guide_lines: list[str] = []
+    for fk in distinct_keys:
+        spec = FIELD_INSTRUCTIONS[fk]
+        line = f"- {fk} ({spec['label']}): {spec['guidance']}"
+        suggestions = spec.get("suggestions")
+        if suggestions:
+            line += f" Canonical options: {', '.join(suggestions)}."
+        field_guide_lines.append(line)
+
+    sys_parts = [
+        f"You are a concise MiniMax H3 prompt block assistant rewriting the '{block_label}' block into one internally consistent set of fields.",
+        "Follow these core H3 authoring rules:\n" + h3_rules,
+        f"Block cohesion guidance ({block_label}):\n{block_spec['guidance']}",
+        f"Writing style: {_STYLE_TITLES[style]}\n" + "\n".join(scale_lines),
+    ]
+    if "dialogue_words" in distinct_keys:
+        sys_parts.append(
+            "Duration limit: Playable shot duration strictly overrides and caps the writing style's word/sentence "
+            "target for dialogue_words—keep spoken or sung lines short enough to deliver naturally within the shot's "
+            "playable duration (roughly ~2.5 spoken words per second when duration is given)."
+        )
+    sys_parts.append("Per-field authoring guidance:\n" + "\n".join(field_guide_lines))
+    sys_parts.append(
+        "Consistency & clearing rules:\n"
+        "- Make all fields in the block mutually consistent with the clip and user direction.\n"
+        "- Populate only fields that genuinely serve the direction/scene; leave unneeded optional cues as empty string \"\".\n"
+        "- Set any existing optional/clearable cue that conflicts with the new direction to \"\" so stale cues are cleared.\n"
+        "- Never return \"\" for fields marked required; keep them populated.\n"
+        "- For each field value, return plain text only—no markdown, no echoed cue prefix (such as 'Camera movement:'), "
+        "no surrounding quotes, and no dialogue <d>/[Language] wrappers."
+    )
+    sys_parts.append(
+        'Output contract: Return ONLY a single valid JSON object of the form {"fields": {<slot_key>: "<value>", ...}} '
+        "using the exact slot keys listed in Target Block. No prose or explanations outside the JSON object."
+    )
+    system_prompt = "\n\n".join(sys_parts)
+
+    sections: list[str] = []
+    scope_desc = f"Shot {shot_number}" if scope == "shot" else ("All shots" if any(i["shot_number"] is not None for _, i in slot_entries) else "Clip-wide")
+    target_lines = [
+        f"- Block: {block_label} ({block_key})",
+        f"- Scope: {scope_desc}",
+        "- Target slots:",
+    ]
+    for slot_key, item in slot_entries:
+        flags = ["optional/clearable" if item["clearable"] else "required"]
+        if item["item_label"]:
+            flags.append(f"item={item['item_label']}")
+        dm = item.get("dialogue_meta")
+        if isinstance(dm, dict) and item["field_key"] in ("dialogue_words", "dialogue_delivery"):
+            sp = dm.get("speakers")
+            if isinstance(sp, list) and sp:
+                flags.append("speakers=" + ",".join(str(s) for s in sp if s))
+            if dm.get("identity"):
+                flags.append(f"identity={str(dm['identity']).strip()}")
+            if dm.get("language"):
+                flags.append(f"language={str(dm['language']).strip()}")
+            if dm.get("voiceover"):
+                flags.append("voiceover")
+            elif dm.get("singing"):
+                flags.append("singing")
+        cur_val = item["current_value"].strip() or "(empty)"
+        target_lines.append(f"  - {slot_key} ({item['label']}; {', '.join(flags)}): {cur_val}")
+    sections.append("## Target Block\n" + "\n".join(target_lines))
+
+    timing_lines = _format_timing_lines(ctx)
+    if timing_lines:
+        sections.append("## Clip & Shot Timing\n" + "\n".join(timing_lines))
+
+    shared_prompt = str(ctx.get("shared_prompt") or "").strip()
+    if shared_prompt:
+        sections.append(f"## Shared Prompt\n{shared_prompt}")
+
+    cast_lines = _format_cast_lines(ctx)
+    if cast_lines:
+        sections.append("## Assigned Cast\n" + "\n".join(cast_lines))
+
+    if scope == "shot" and shot_number is not None:
+        marker = f"<<< TARGET BLOCK: Shot {shot_number} — {block_label} >>>"
+    elif scope_desc == "All shots":
+        marker = f"<<< TARGET BLOCK: {block_label} (All shots) >>>"
+    else:
+        marker = f"<<< TARGET BLOCK: {block_label} >>>"
+    prompt_body = str(ctx.get("prompt") or "")
+    marked_prompt = _insert_target_marker(prompt_body, marker, shot_number if scope == "shot" else None)
+    sections.append(f"## Current Clip Prompt\n{marked_prompt}")
+
+    clean_feedback = feedback.strip()
+    if clean_feedback:
+        sections.append(f"## User Steering Feedback\n{clean_feedback}")
+
+    if mode == "generate":
+        if style == "short":
+            task = f"Generate a cohesive, concise Short set of values for {block_label} ({scope_desc}) that fits this clip."
+        elif style == "detailed":
+            task = f"Generate a cohesive Detailed set of values for {block_label} ({scope_desc}) with concrete visible mechanics."
+        else:
+            task = f"Generate a cohesive Elaborate set of values for {block_label} ({scope_desc}) expanding into a strong, playable H3 setup."
+        if clean_feedback:
+            task += " Incorporate the user feedback."
+    else:
+        if style == "short":
+            task = f"Enhance and align {block_label} ({scope_desc}) into a concise, consistent Short set of fields, clearing any conflicting optional cues."
+        elif style == "detailed":
+            task = f"Enhance and align {block_label} ({scope_desc}) into a Detailed, consistent set of fields with fuller concrete mechanics, clearing any conflicting optional cues."
+        else:
+            task = f"Enhance and expand {block_label} ({scope_desc}) into an Elaborate, physically coherent H3 setup, resolving contradictions and clearing conflicting optional cues."
+        if clean_feedback:
+            task += " Apply the user feedback."
+    sections.append(f"## Task\n{task}")
+
+    return system_prompt, "\n\n".join(sections), slot_entries, response_format
+
+
+def clean_block_output(
+    raw: str,
+    slot_entries: list[tuple[str, dict]],
+    *,
+    mode: str,
+) -> dict[str, str]:
+    """Parse JSON block reply, sanitize each field via clean_field_output, and enforce clearable rules."""
+    try:
+        parsed = h3_prompt_ir.parse_json(str(raw or ""))
+    except ValueError as err:
+        raise FieldAssistError("The AI did not return a valid JSON block response. Try again.") from err
+
+    if not isinstance(parsed, dict):
+        raise FieldAssistError("The AI did not return a valid JSON block response. Try again.")
+
+    if isinstance(parsed.get("fields"), dict):
+        raw_map = parsed["fields"]
+    else:
+        raw_map = parsed
+
+    known_slots = {slot_key for slot_key, _ in slot_entries}
+    matched_keys = [k for k in raw_map.keys() if k in known_slots]
+    if not matched_keys:
+        raise FieldAssistError(NO_BLOCK_CHANGES_MESSAGE)
+
+    result: dict[str, str] = {}
+    any_non_empty = False
+    any_changed = False
+
+    for slot_key, item in slot_entries:
+        fid = item["id"]
+        current = item["current_value"]
+        clearable = bool(item["clearable"]) and item["field_key"] not in NON_CLEARABLE_FIELDS
+
+        if slot_key not in raw_map:
+            cleaned = current
+        else:
+            raw_val = raw_map[slot_key]
+            if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
+                cleaned = "" if clearable else current
+            else:
+                if isinstance(raw_val, (dict, list, bool)):
+                    raise FieldAssistError(f"The AI returned an invalid value for '{slot_key}'. Try again.")
+                text_val = str(raw_val)
+                try:
+                    cleaned = clean_field_output(
+                        text_val,
+                        item["field_key"],
+                        item_index=item.get("item_index"),
+                        item_label=item.get("item_label", ""),
+                    )
+                except FieldAssistError as err:
+                    if str(err) == EMPTY_OUTPUT_MESSAGE:
+                        cleaned = "" if clearable else current
+                    else:
+                        raise
+
+        result[fid] = cleaned
+        if cleaned.strip():
+            any_non_empty = True
+        if cleaned != current:
+            any_changed = True
+
+    if mode == "generate" and not any_non_empty:
+        raise FieldAssistError(NO_BLOCK_CHANGES_MESSAGE)
+    if mode == "enhance" and not any_changed:
+        raise FieldAssistError(NO_BLOCK_CHANGES_MESSAGE)
+    return result
+
+
+async def assist_block(body: dict, *, comfy=None) -> dict:
+    """Validate block assist request, guard concurrency, invoke story_backend.generate_text, and return cleaned field map."""
+    if not isinstance(body, dict):
+        raise ValueError("The block assist request is not a JSON object.")
+
+    block_key = body.get("block_key")
+    if not isinstance(block_key, str) or block_key not in BLOCK_INSTRUCTIONS:
+        raise ValueError(f"Unknown prompt block '{block_key}'.")
+
+    scope = body.get("scope")
+    if scope not in ("shot", "tab"):
+        raise ValueError("scope must be 'shot' or 'tab'.")
+
+    shot_number = _validate_positive_int(body.get("shot_number"), "shot_number")
+    if scope == "shot" and shot_number is None:
+        raise ValueError("shot_number is required when scope is 'shot'.")
+
+    mode = body.get("mode")
+    if mode not in ("generate", "enhance"):
+        raise ValueError("mode must be 'generate' or 'enhance'.")
+
+    raw_style = body.get("style", DEFAULT_WRITING_STYLE)
+    if raw_style is None:
+        style = DEFAULT_WRITING_STYLE
+    elif isinstance(raw_style, str) and raw_style in WRITING_STYLES:
+        style = raw_style
+    else:
+        raise ValueError("style must be 'short', 'detailed', or 'elaborate'.")
+
+    raw_feedback = body.get("feedback", "")
+    if raw_feedback is None:
+        feedback = ""
+    elif isinstance(raw_feedback, str):
+        feedback = raw_feedback.strip()[:MAX_FEEDBACK_CHARS]
+    else:
+        raise ValueError("feedback must be a string.")
+
+    raw_attempt = body.get("attempt", 0)
+    if raw_attempt is None:
+        attempt = 0
+    elif isinstance(raw_attempt, bool) or not isinstance(raw_attempt, int) or raw_attempt < 0:
+        raise ValueError("attempt must be a non-negative integer.")
+    else:
+        attempt = raw_attempt
+
+    fields = _normalize_block_fields(body.get("fields"))
+    if mode == "enhance" and not any(item["current_value"].strip() for item in fields):
+        raise ValueError("At least one field must have a current_value when mode is 'enhance'.")
+
+    context = body.get("context")
+    if not isinstance(context, dict):
+        raise ValueError("context must be a JSON object.")
+    if "prompt" in context and context["prompt"] is not None and not isinstance(context["prompt"], str):
+        raise ValueError("context.prompt must be a string.")
+
+    if story_writer.WRITER_JOBS.busy() or FIELD_ASSIST_LOCK.locked():
+        raise FieldAssistBusyError(BUSY_MESSAGE)
+
+    timeline_id = body.get("timeline_id")
+    snapshot = await asyncio.to_thread(story_writer._resolve_snapshot_from_body, body)
+    effective_settings = await asyncio.to_thread(story_backend.load_ai_settings)
+    backend = story_backend.resolve_backend(snapshot, timeline_id, effective_settings)
+
+    system_prompt, user_prompt, slot_entries, response_format = build_block_prompts(
+        block_key,
+        scope,
+        mode,
+        fields,
+        style=style,
+        feedback=feedback,
+        shot_number=shot_number,
+        context=context,
+    )
+    min_max_length = min(4096, max(1536, 1024 + 128 * len(fields)))
+
+    # Re-check immediately before lock acquisition (no awaits in between) so we never queue.
+    if story_writer.WRITER_JOBS.busy() or FIELD_ASSIST_LOCK.locked():
+        raise FieldAssistBusyError(BUSY_MESSAGE)
+
+    async with FIELD_ASSIST_LOCK:
+        try:
+            raw = await story_backend.generate_text(
+                system_prompt,
+                user_prompt,
+                images=(),
+                snapshot=snapshot,
+                timeline_id=timeline_id,
+                settings=effective_settings,
+                comfy=comfy,
+                job=None,
+                response_format=response_format,
+                min_max_length=min_max_length,
+                seed_offset=attempt,
+                require_vision=False,
+                chunk_media=None,
+            )
+        except llm.ChatError as err:
+            scrubbed = llm.scrub(str(err), _safe_key_for(effective_settings))
+            raise FieldAssistError(f"Could not generate suggestion: {scrubbed}") from err
+        except (OSError, RuntimeError) as err:
+            scrubbed = llm.scrub(str(err), _safe_key_for(effective_settings))
+            raise FieldAssistError(f"Could not generate suggestion: {scrubbed}") from err
+        except ValueError as err:
+            if backend == "comfy_node":
+                scrubbed = llm.scrub(str(err), _safe_key_for(effective_settings))
+                raise FieldAssistError(f"Could not generate suggestion: {scrubbed}") from err
+            raise
+
+    cleaned = clean_block_output(raw, slot_entries, mode=mode)
+    return {"ok": True, "fields": cleaned, "backend": backend}

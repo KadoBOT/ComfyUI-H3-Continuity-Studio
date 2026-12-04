@@ -667,5 +667,325 @@ class FieldAssistRouteTest(unittest.TestCase):
         asyncio.run(run_invalid())
 
 
+def _base_block_payload(**overrides):
+    payload = {
+        "block_key": "detail_camera",
+        "scope": "shot",
+        "shot_number": 1,
+        "mode": "enhance",
+        "style": "short",
+        "feedback": "low handheld push-in starting wide and ending tight on her hands",
+        "attempt": 1,
+        "fields": [
+            {
+                "id": "a:detail_camera:shot-1:0:composition",
+                "field_key": "composition",
+                "label": "Shot 1 Composition",
+                "shot_number": 1,
+                "item_index": None,
+                "item_label": "",
+                "current_value": "",
+                "clearable": True,
+            },
+            {
+                "id": "a:detail_camera:shot-1:0:camera_movement",
+                "field_key": "camera_movement",
+                "label": "Shot 1 Camera movement",
+                "shot_number": 1,
+                "item_index": None,
+                "item_label": "",
+                "current_value": "Static Shot",
+                "clearable": True,
+            },
+            {
+                "id": "a:detail_camera:shot-1:0:camera_speed",
+                "field_key": "camera_speed",
+                "label": "Shot 1 Camera speed",
+                "shot_number": 1,
+                "item_index": None,
+                "item_label": "",
+                "current_value": "Fast",
+                "clearable": True,
+            },
+        ],
+        "context": {
+            "prompt": (
+                "detailed_description:\n"
+                "[Shot 1] <Subject 1> opens the door.\n"
+                "Camera movement: Static Shot\n"
+                "Camera speed: Fast"
+            ),
+            "shared_prompt": "Naturalistic thriller",
+            "clip_duration": 5.0,
+            "carry_frames": 0,
+            "shot_timing": {"number": 1, "seconds": 0, "duration": 5.0},
+            "shots_timing": [{"number": 1, "seconds": 0, "duration": 5.0}],
+            "cast": [
+                {
+                    "label": "<Subject 1>",
+                    "name": "Elena",
+                    "kind": "character",
+                    "description": "Woman in olive jacket.",
+                    "look": "",
+                }
+            ],
+        },
+        "snapshot": None,
+        "timeline_id": "12",
+    }
+    payload.update(overrides)
+    return payload
+
+
+class BlockAssistCatalogAndPromptsTest(unittest.TestCase):
+    def test_block_catalog_has_all_10_blocks(self):
+        expected = {
+            "subject_definitions",
+            "retention_analysis",
+            "shots",
+            "detail_action",
+            "detail_camera",
+            "detail_effects",
+            "detail_lighting",
+            "detail_acting",
+            "detail_continuity",
+            "overall_soundscape",
+        }
+        self.assertEqual(set(field_assist.BLOCK_INSTRUCTIONS), expected)
+        for key, spec in field_assist.BLOCK_INSTRUCTIONS.items():
+            self.assertTrue(spec.get("label", "").strip(), key)
+            self.assertTrue(spec.get("guidance", "").strip(), key)
+
+    def test_build_block_prompts_schema_and_slot_uniqueness(self):
+        fields = [
+            {
+                "id": "s1a",
+                "field_key": "action",
+                "label": "Shot 1 Action 1",
+                "shot_number": 1,
+                "item_index": 1,
+                "item_label": "",
+                "current_value": "",
+                "clearable": True,
+            },
+            {
+                "id": "s1b",
+                "field_key": "action",
+                "label": "Shot 1 Action 2",
+                "shot_number": 1,
+                "item_index": 2,
+                "item_label": "",
+                "current_value": "",
+                "clearable": True,
+            },
+            {
+                "id": "s2a",
+                "field_key": "action",
+                "label": "Shot 2 Action",
+                "shot_number": 2,
+                "item_index": None,
+                "item_label": "",
+                "current_value": "",
+                "clearable": True,
+            },
+        ]
+        sys_p, user_p, slots, fmt = field_assist.build_block_prompts(
+            "detail_action",
+            "tab",
+            "generate",
+            fields,
+            style="detailed",
+            feedback="tighter pacing",
+            context={
+                "prompt": "detailed_description:\n[Shot 1] A\n[Shot 2] B",
+                "shots_timing": [
+                    {"number": 1, "seconds": 0, "duration": 2.5},
+                    {"number": 2, "seconds": 2.5, "duration": 2.5, "cut": True},
+                ],
+            },
+        )
+        slot_keys = [k for k, _ in slots]
+        self.assertEqual(len(slot_keys), len(set(slot_keys)))
+        self.assertIn("Detailed", sys_p)
+        self.assertIn("<<< TARGET BLOCK: Action (All shots) >>>", user_p)
+        self.assertIn("tighter pacing", user_p)
+        schema = fmt["json_schema"]["schema"]
+        self.assertEqual(schema["required"], ["fields"])
+        self.assertEqual(set(schema["properties"]["fields"]["required"]), set(slot_keys))
+        self.assertFalse(schema["properties"]["fields"]["additionalProperties"])
+
+    def test_dialogue_words_duration_guard_included_in_shots_block(self):
+        fields = [
+            {
+                "id": "d1w",
+                "field_key": "dialogue_words",
+                "label": "Shot 1 dialogue 1 words",
+                "shot_number": 1,
+                "item_index": 1,
+                "item_label": "",
+                "current_value": "Hello",
+                "clearable": False,
+                "dialogue_meta": {
+                    "speakers": ["S1"],
+                    "identity": "<Subject 1>",
+                    "language": "English",
+                    "voiceover": False,
+                    "singing": False,
+                },
+            },
+            {
+                "id": "d1d",
+                "field_key": "dialogue_delivery",
+                "label": "Shot 1 dialogue 1 delivery",
+                "shot_number": 1,
+                "item_index": 1,
+                "item_label": "",
+                "current_value": "",
+                "clearable": True,
+            },
+        ]
+        sys_p, user_p, _, _ = field_assist.build_block_prompts(
+            "shots",
+            "shot",
+            "enhance",
+            fields,
+            shot_number=1,
+            context={"prompt": "[Shot 1] Test"},
+        )
+        self.assertIn("Duration limit", sys_p)
+        self.assertIn("English", user_p)
+
+
+class BlockAssistSanitizerTest(unittest.TestCase):
+    def test_parses_think_wrapped_and_flat_json_and_sanitizes_fields(self):
+        slots = [
+            ("composition", {"id": "c1", "field_key": "composition", "item_index": None, "item_label": "", "current_value": "", "clearable": True}),
+            ("camera_movement", {"id": "c2", "field_key": "camera_movement", "item_index": None, "item_label": "", "current_value": "Static Shot", "clearable": True}),
+            ("camera_speed", {"id": "c3", "field_key": "camera_speed", "item_index": None, "item_label": "", "current_value": "Fast", "clearable": True}),
+        ]
+        raw = '<think>plan</think>\n```json\n{"fields": {"composition": "Composition: Close-up", "camera_movement": "Push In", "camera_speed": ""}}\n```'
+        out = field_assist.clean_block_output(raw, slots, mode="enhance")
+        self.assertEqual(out, {"c1": "Close-up", "c2": "Push In", "c3": ""})
+
+        flat = '<think>ok</think> {"composition": "Wide shot"}'
+        out_flat = field_assist.clean_block_output(flat, slots, mode="enhance")
+        self.assertEqual(out_flat, {"c1": "Wide shot", "c2": "Static Shot", "c3": "Fast"})
+
+    def test_non_clearable_field_never_blanked_and_noop_rejected(self):
+        slots = [
+            ("subject_1", {"id": "sub1", "field_key": "subject_description", "item_index": None, "item_label": "<Subject 1>", "current_value": "Woman in olive coat", "clearable": False}),
+            ("subject_2", {"id": "sub2", "field_key": "subject_description", "item_index": None, "item_label": "<Subject 2>", "current_value": "Tall man", "clearable": False}),
+        ]
+        out = field_assist.clean_block_output(
+            '{"fields": {"subject_1": "", "subject_2": "<Subject 2> is Tall man in rain"}}',
+            slots,
+            mode="enhance",
+        )
+        self.assertEqual(out["sub1"], "Woman in olive coat")
+        self.assertEqual(out["sub2"], "Tall man in rain")
+
+        with self.assertRaises(field_assist.FieldAssistError):
+            field_assist.clean_block_output('{"fields": {"subject_1": "", "subject_2": "Tall man"}}', slots, mode="enhance")
+        with self.assertRaises(field_assist.FieldAssistError):
+            field_assist.clean_block_output('{"fields": {"unknown_key": "x"}}', slots, mode="enhance")
+        with self.assertRaises(field_assist.FieldAssistError):
+            field_assist.clean_block_output("not json at all", slots, mode="enhance")
+
+        gen_slots = [
+            ("composition", {"id": "g1", "field_key": "composition", "item_index": None, "item_label": "", "current_value": "", "clearable": True}),
+        ]
+        with self.assertRaises(field_assist.FieldAssistError):
+            field_assist.clean_block_output('{"fields": {"composition": ""}}', gen_slots, mode="generate")
+
+
+class BlockAssistRouteTest(unittest.TestCase):
+    def _run(self, coro):
+        return asyncio.run(coro)
+
+    def test_route_200_http_and_comfy_with_scaled_min_max_length(self):
+        captured = {}
+
+        async def fake_gen(system, user, **kwargs):
+            captured.update(kwargs)
+            return json.dumps({"fields": {"composition": "Wide shot", "camera_movement": "Push In", "camera_speed": ""}})
+
+        with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=False), \
+             mock.patch.object(story_writer, "_resolve_snapshot_from_body", return_value=None), \
+             mock.patch.object(story_backend, "load_ai_settings", return_value={"base_url": "http://localhost:11434/v1", "model": "qwen"}), \
+             mock.patch.object(story_backend, "resolve_backend", return_value="http"), \
+             mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+            resp = self._run(routes.prompt_block_assist(_FakeRequest(_base_block_payload())))
+        self.assertEqual(resp.status, 200)
+        body = json.loads(resp.text)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["backend"], "http")
+        self.assertEqual(body["fields"]["a:detail_camera:shot-1:0:camera_movement"], "Push In")
+        self.assertEqual(body["fields"]["a:detail_camera:shot-1:0:camera_speed"], "")
+        self.assertIsNotNone(captured["response_format"])
+        self.assertEqual(captured["min_max_length"], 1536)
+        self.assertEqual(captured["seed_offset"], 1)
+        self.assertFalse(captured["require_vision"])
+
+        # Server enforces NON_CLEARABLE_FIELDS even when client passes clearable=True
+        sub_payload = _base_block_payload(
+            block_key="subject_definitions",
+            scope="tab",
+            shot_number=None,
+            fields=[
+                {"id": "sub1", "field_key": "subject_description", "label": "<Subject 1> description", "item_label": "<Subject 1>", "current_value": "Original Elena", "clearable": True},
+                {"id": "sub2", "field_key": "subject_description", "label": "<Subject 2> description", "item_label": "<Subject 2>", "current_value": "Original Marcus", "clearable": True},
+            ],
+        )
+        async def fake_comfy(system, user, **kwargs):
+            return '<think>hmm</think> {"subject_1": "", "subject_2": "Updated Marcus"}'
+
+        with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=False), \
+             mock.patch.object(story_writer, "_resolve_snapshot_from_body", return_value={"1": {}}), \
+             mock.patch.object(story_backend, "load_ai_settings", return_value=story_backend._default_settings()), \
+             mock.patch.object(story_backend, "resolve_backend", return_value="comfy_node"), \
+             mock.patch.object(story_backend, "generate_text", side_effect=fake_comfy):
+            resp2 = self._run(routes.prompt_block_assist(_FakeRequest(sub_payload)))
+        self.assertEqual(resp2.status, 200)
+        body2 = json.loads(resp2.text)
+        self.assertEqual(body2["backend"], "comfy_node")
+        self.assertEqual(body2["fields"]["sub1"], "Original Elena")
+        self.assertEqual(body2["fields"]["sub2"], "Updated Marcus")
+
+    def test_route_400_409_500_and_cancel_releases_lock(self):
+        self.assertEqual(self._run(routes.prompt_block_assist(_FakeRequest(None))).status, 400)
+        self.assertEqual(self._run(routes.prompt_block_assist(_FakeRequest(_base_block_payload(block_key="bogus")))).status, 400)
+        self.assertEqual(self._run(routes.prompt_block_assist(_FakeRequest(_base_block_payload(fields=[])))).status, 400)
+        self.assertEqual(self._run(routes.prompt_block_assist(_FakeRequest(_base_block_payload(scope="shot", shot_number=None)))).status, 400)
+        self.assertEqual(self._run(routes.prompt_block_assist(_FakeRequest(_base_block_payload(mode="enhance", fields=[{"id": "x", "field_key": "composition", "current_value": ""}])))).status, 400)
+
+        with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=True):
+            self.assertEqual(self._run(routes.prompt_block_assist(_FakeRequest(_base_block_payload()))).status, 409)
+
+        async def cancel_gen(*_args, **_kwargs):
+            raise asyncio.CancelledError()
+
+        async def run_cancel():
+            with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=False), \
+                 mock.patch.object(story_writer, "_resolve_snapshot_from_body", return_value=None), \
+                 mock.patch.object(story_backend, "load_ai_settings", return_value={"base_url": "http://localhost:11434/v1", "model": "qwen"}), \
+                 mock.patch.object(story_backend, "resolve_backend", return_value="http"), \
+                 mock.patch.object(story_backend, "generate_text", side_effect=cancel_gen):
+                with self.assertRaises(asyncio.CancelledError):
+                    await routes.prompt_block_assist(_FakeRequest(_base_block_payload()))
+            self.assertFalse(field_assist.FIELD_ASSIST_LOCK.locked())
+
+        self._run(run_cancel())
+
+        with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=False), \
+             mock.patch.object(story_writer, "_resolve_snapshot_from_body", return_value=None), \
+             mock.patch.object(story_backend, "load_ai_settings", return_value={"base_url": "http://localhost:11434/v1", "model": "qwen"}), \
+             mock.patch.object(story_backend, "resolve_backend", return_value="http"), \
+             mock.patch.object(story_keys, "key_for", return_value="sk-secret-999"), \
+             mock.patch.object(story_backend, "generate_text", side_effect=llm.ChatError("failed sk-secret-999")):
+            resp_err = self._run(routes.prompt_block_assist(_FakeRequest(_base_block_payload())))
+        self.assertEqual(resp_err.status, 500)
+        self.assertNotIn("sk-secret-999", resp_err.text)
+
+
 if __name__ == "__main__":
     unittest.main()
