@@ -1920,3 +1920,60 @@ test('Space play/pause is restricted to non-Focus Timeline views and passes thro
   assert.equal(pauseEv.defaultPrevented, true);
   assert.equal(video.paused, true, 'Space pauses playback on Timeline view');
 });
+
+test('Trimmed/split clip inspector shows visible length and queueBatchTarget commits visible frames & clears source_take (restoring on preflight cancel)', async () => {
+  setupDom();
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const model = await import('../../web/h3c_timeline_model.mjs');
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 150, exact: true, cut: true, trim_out: 75, seed: 10, prompt: 'Left half.' },
+      { id: 'b2', frames: 150, exact: true, cut: true, trim_in: 75, source_take: '2026-12-04T07:00:00', source_box: 'b1', seed: 10, prompt: 'Right half.' },
+    ],
+  };
+  let cancelPreflight = true;
+  const queuedTimelines = [];
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+    preflight: async () => ({ cancelled: cancelPreflight, receipt: null }),
+    queue: async () => { queuedTimelines.push(JSON.parse(host.text)); },
+  };
+  const editor = new TimelineEditor(host);
+
+  // Inspector header & Settings frames input reflect trimmed 75 frames (3.13 s), not untrimmed 150 (6.25 s)
+  assert.match(editor.titleEl.textContent, /3\.13 s · 75 frames/);
+  assert.equal(editor.framesInput.value, '75');
+
+  // Cancelling preflight restores non-destructive trim intact
+  await editor.queueBatchTarget({ count: 1, boxIndex: 0 });
+  assert.equal(queuedTimelines.length, 0);
+  assert.equal(editor.state.boxes[0].frames, 150);
+  assert.equal(editor.state.boxes[0].trim_out, 75);
+
+  // Confirming preflight commits visible 75 frames for left half and clears trim_out
+  cancelPreflight = false;
+  await editor.queueBatchTarget({ count: 1, boxIndex: 0 });
+  assert.equal(queuedTimelines.length, 1);
+  assert.equal(queuedTimelines[0].boxes[0].frames, 75);
+  assert.equal(queuedTimelines[0].boxes[0].exact, true);
+  assert.equal(queuedTimelines[0].boxes[0].trim_out, undefined);
+
+  // Confirming preflight on split right half commits 75 frames and clears trim_in & source_take so new render plays
+  editor.select(1);
+  assert.match(editor.titleEl.textContent, /3\.13 s · 75 frames/);
+  await editor.queueBatchTarget({ count: 1, boxIndex: 1 });
+  assert.equal(queuedTimelines.length, 2);
+  assert.equal(queuedTimelines[1].boxes[1].frames, 75);
+  assert.equal(queuedTimelines[1].boxes[1].trim_in, undefined);
+  assert.equal(queuedTimelines[1].boxes[1].source_take, undefined);
+  assert.equal(queuedTimelines[1].boxes[1].source_box, undefined);
+  assert.equal(model.visibleFrames(editor.state, 1), 75);
+});
