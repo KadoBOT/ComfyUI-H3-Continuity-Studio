@@ -755,7 +755,11 @@ test('accepting proposal on incomplete definition row keeps accepted description
     prompt,
     assistImpl: () => Promise.resolve({ok: true, text: 'Tall courier in a weathered coat.', backend: 'http'}),
   });
-  buttonNamed(h.panel.root, 'Add definition').click();
+  buttonNamed(h.panel.root, 'Add subject / reference').click();
+  // Verify AI trigger sits inside the input wrapper rather than the label row
+  const trigger = h.trigger('<Subject 1> description');
+  assert.ok(trigger.parentNode.classList.contains('h3pf-input-wrap'));
+  assert.ok(trigger.parentNode.classList.contains('h3fa-has-trigger'));
   // Add an empty source slot to force writePromptField validation failure on Accept
   const addSourceBtns = findAll(h.panel.root, (n) => n.tagName === 'BUTTON' && n.textContent === 'Add source');
   addSourceBtns.at(-1).click();

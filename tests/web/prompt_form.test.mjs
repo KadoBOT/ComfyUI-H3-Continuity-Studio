@@ -9,7 +9,7 @@ test('opening and redrawing an empty form does not invent prompt content or hist
 });
 test('new definition rows expose a type selector and source picker',()=>{
   const h=formHarness({prompt:'subject_definitions:\n<Subject 1> is Mara.'});
-  buttonNamed(h.panel.root,'Add definition').click();
+  buttonNamed(h.panel.root,'Add subject / reference').click();
   const types=findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Definition type')[0];
   assert.ok(types);
   assert.deepEqual(types.options.map(o=>o.value).filter(Boolean),['subject','image','video','audio']);
@@ -279,6 +279,62 @@ test('Action tab keeps duplicate singleton hints alongside numbered actions and 
   buttonNamed(h2.panel.root,'Add Shot 1 action').click();
   h2.input('Shot 1 Action 2','Second');
   assert.equal(h2.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nAction: First\nAction 1: Numbered\nAction 2: Second');
+});
+test('Add shot creates detailed_description in canonical order when only subject_definitions exists',()=>{
+  const h=formHarness({prompt:'subject_definitions:\n<Subject 1> is Mara.\n\noverall_soundscape:\nSoft rain.'});
+  openTab(h,'Shots');
+  buttonNamed(h.panel.root,'Add shot').click();
+  assert.equal(h.stored().boxes[0].prompt,'subject_definitions:\n<Subject 1> is Mara.\n\ndetailed_description:\n[Shot 1]\n\noverall_soundscape:\nSoft rain.');
+  assert.ok(formField(h,'Shot 1 description'));
+  h.input('Shot 1 description','Mara stands by the window.');
+  assert.equal(h.stored().boxes[0].prompt,'subject_definitions:\n<Subject 1> is Mara.\n\ndetailed_description:\n[Shot 1] Mara stands by the window.\n\noverall_soundscape:\nSoft rain.');
+});
+test('Advanced tabs and Scene sound work before any shot exists and scaffold Shot 1 in canonical order',()=>{
+  const h=formHarness({prompt:'subject_definitions:\n<Subject 1> is Mara.'});
+  advancedSwitch(h).click();
+  openTab(h,'Camera');
+  assert.doesNotMatch(h.panel.root.textContent,/Add a shot on the Shots tab first/);
+  assert.equal(formField(h,'Shot 1 Camera movement').value,'');
+  // Simply viewing the tab must not mutate the prompt
+  assert.equal(h.stored().boxes[0].prompt,'subject_definitions:\n<Subject 1> is Mara.');
+  h.input('Shot 1 Camera movement','Push In');
+  assert.equal(h.stored().boxes[0].prompt,'subject_definitions:\n<Subject 1> is Mara.\n\ndetailed_description:\n[Shot 1]\nCamera movement: Push In');
+  openTab(h,'Soundscape');
+  h.input('Shot 1 Scene sound','Distant footsteps');
+  assert.equal(h.stored().boxes[0].prompt,'subject_definitions:\n<Subject 1> is Mara.\n\ndetailed_description:\n[Shot 1]\nCamera movement: Push In\nScene sound: Distant footsteps');
+  openTab(h,'Shots');
+  h.input('Shot 1 description','Mara watches the door.');
+  assert.equal(h.stored().boxes[0].prompt,'subject_definitions:\n<Subject 1> is Mara.\n\ndetailed_description:\n[Shot 1] Mara watches the door.\nCamera movement: Push In\nScene sound: Distant footsteps');
+});
+test('filling Camera first on an empty clip then adding a subject upgrades to detailed_description in canonical order',()=>{
+  const h=formHarness({prompt:''});
+  advancedSwitch(h).click();
+  openTab(h,'Camera');
+  h.input('Shot 1 Camera movement','Static Shot');
+  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1]\nCamera movement: Static Shot');
+  openTab(h,'Subjects & references');
+  buttonNamed(h.panel.root,'Add subject / reference').click();
+  h.input('<Subject 1> description','Mara in a trench coat.');
+  assert.equal(h.stored().boxes[0].prompt,'subject_definitions:\n<Subject 1> is Mara in a trench coat.\n\ndetailed_description:\n[Shot 1]\nCamera movement: Static Shot');
+});
+test('subject rows place icon actions in the label row and isolate Add controls in a section footer',()=>{
+  const h=formHarness({prompt:'subject_definitions:\n<Subject 1> is Mara.'});
+  h.editor.box().cast={'<Subject 1>':'e1'};
+  h.panel.render();
+  const labelRows=findAll(h.panel.root,n=>n.className==='h3pf-label-row');
+  const actionBars=findAll(labelRows[0],n=>n.className==='h3pf-row-actions');
+  assert.equal(actionBars.length,1);
+  const icons=findAll(actionBars[0],n=>n.tagName==='BUTTON');
+  assert.deepEqual(icons.map(b=>b.getAttribute('aria-label')),['Add source','Unlink from Cast','Remove entry']);
+  for(const btn of icons)assert.ok(btn.classList.contains('h3pf-icon-btn'));
+  // No duplicate Remove entry button outside the label row for definition rows
+  assert.equal(findAll(h.panel.root,n=>n.tagName==='BUTTON'&&n.textContent==='Remove entry').length,1);
+  // Section footer wraps Add subject / reference cleanly outside .h3pf-row
+  const footers=findAll(h.panel.root,n=>n.className==='h3pf-section-footer');
+  assert.equal(footers.length,1);
+  assert.ok(buttonNamed(footers[0],'Add subject / reference'));
+  const rows=findAll(h.panel.root,n=>n.className==='h3pf-row');
+  assert.equal(findAll(rows[0],n=>n.className==='h3pf-section-footer').length,0);
 });
 test('isPromptAdvanced tracks Advanced toggle, existing advanced cues, and per-clip pins',()=>{
   const h=formHarness({prompt:'A plain prose prompt.'});

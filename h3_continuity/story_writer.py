@@ -38,24 +38,8 @@ from .prompt_guidance import SELF_CONTAINED
 from .timing import FPS
 
 OUTLINE_MIN_MAX_LENGTH = 2048
+STRUCTURED_CLIP_MIN_MAX_LENGTH = 1536
 ADVANCED_CLIP_MIN_MAX_LENGTH = 2048
-ADVANCED_PROMPT_INSTRUCTIONS = """Advanced prompt mode is ON: the user expects a rich, structured MiniMax H3 prompt with per-shot detail fields.
-Structure:
-- Put shot descriptions under `integrated_multimodal_description:` (preserve `detailed_description:` and any existing `subject_definitions:`, `summary:`, `retention_analysis:`, `overall_soundscape:`, or `non_diegetic_music:` sections if already present).
-- Start each shot on its own line with `[Shot 1]` (preserving existing multi-shot `[Shot N]` labels and timestamps unless the instruction asks to change shots), followed by a concise shot narrative.
-- Under each shot, write cue lines at column 0 in exact `Prefix: value` form (no bullets, no markdown bold, no indentation, no duplicate singleton prefixes in the same shot).
-- Every field is optional — omit any field that does not genuinely apply to the shot — but because Advanced mode is ON, actively fill many meaningful fields across the categories below rather than leaving bare prose.
-
-Available per-shot field prefixes (exact case-sensitive spelling):
-- Action: `Initial state:`, `Trigger:`, `Action:` (or `Action 1:`, `Action 2:` for multiple beats), `Contact:`, `Reaction:`, `Physical response:`
-- Camera: `Composition:` (Wide shot / Medium shot / Close-up / Extreme close-up), `Shot size:` (Wide / Medium / Close-up / Extreme close-up), `Camera position:`, `Camera movement:` (e.g. Static Shot, Push In, Pull Out, Pan Left, Pan Right, Truck Left, Truck Right, Tilt Up, Tilt Down, Tracking Shot, Arc Shot, Orbit, Handheld, POV, Shake Slightly), `Camera direction:`, `Camera speed:` (Slow / Normal / Fast), `Camera amplitude:` (Small / Normal / Large), `Camera subject:`, `Focus:`, `Depth of field:`
-- Effects (include only when a real visual/physical effect happens): `Effect 1 trigger:`, `Effect 1:` (e.g. Sparks, Smoke, Dust, Debris, Water, Energy, Explosion, Lightning), `Effect 1 motion:`, `Effect 1 response:` (increment number for additional effects)
-- Lighting: `Lighting:` (e.g. Natural daylight, Warm tungsten, Cool overcast, Side light, Backlight, Soft even key), `Light direction:`, `Colour and contrast:`, `Reflections:`, `Atmosphere:`, `Materials:`
-- Acting: `Gaze:`, `Expression:`, `Breathing:`, `Posture:`, `Hands:`
-- Continuity: `Continuity:`, `Recovery:`, `End state:`
-- Optional basic shot cues: `Style:`, `Scene sound:` (diegetic shot foley/ambience; put clip-wide ambience in `overall_soundscape:` if used)
-
-Keep framing clean and full-frame: do not add unsolicited vignette, film grain, lens flare, or letterboxing unless requested."""
 KEEP_SECONDS = 600
 BUSY = "A story writer job is already running. Cancel it or wait."
 
@@ -267,6 +251,172 @@ CLIP_REVISION_PREMISE_FORMAT = {
         },
     },
 }
+
+
+def _strict_obj(properties: dict) -> dict:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+def _build_clip_structured_format(
+    name: str,
+    *,
+    revision: bool = False,
+    update_premise: bool = False,
+    advanced: bool = False,
+) -> dict:
+    dialogue_schema = _strict_obj({
+        "speakers": {"type": "array", "items": {"type": "string"}},
+        "identity": {"type": "string"},
+        "language": {"type": "string"},
+        "text": {"type": "string"},
+        "delivery": {"type": "string"},
+        "voiceover": {"type": "boolean"},
+        "singing": {"type": "boolean"},
+        "from_previous": {"type": "boolean"},
+        "to_next": {"type": "boolean"},
+        "cutoff": {"type": "boolean"},
+    })
+    shot_props = {
+        "number": {"type": "integer"},
+        "start_seconds": {"type": "number"},
+        "transition": {"type": "string"},
+        "description": {"type": "string"},
+        "style": {"type": "string"},
+        "dialogue": {"type": "array", "items": dialogue_schema},
+        "scene_sound": {"type": "string"},
+    }
+    if advanced:
+        shot_props.update({
+            "action": _strict_obj({
+                "initial_state": {"type": "string"},
+                "trigger": {"type": "string"},
+                "actions": {"type": "array", "items": {"type": "string"}},
+                "contact": {"type": "string"},
+                "reaction": {"type": "string"},
+                "physical_response": {"type": "string"},
+            }),
+            "camera": _strict_obj({
+                "composition": {"type": "string"},
+                "shot_size": {"type": "string"},
+                "camera_position": {"type": "string"},
+                "camera_movement": {"type": "string"},
+                "camera_direction": {"type": "string"},
+                "camera_speed": {"type": "string"},
+                "camera_amplitude": {"type": "string"},
+                "camera_subject": {"type": "string"},
+                "focus": {"type": "string"},
+                "depth_of_field": {"type": "string"},
+            }),
+            "effects": {
+                "type": "array",
+                "items": _strict_obj({
+                    "trigger": {"type": "string"},
+                    "effect": {"type": "string"},
+                    "motion": {"type": "string"},
+                    "response": {"type": "string"},
+                }),
+            },
+            "lighting": _strict_obj({
+                "lighting": {"type": "string"},
+                "light_direction": {"type": "string"},
+                "colour_contrast": {"type": "string"},
+                "reflections": {"type": "string"},
+                "atmosphere": {"type": "string"},
+                "materials": {"type": "string"},
+            }),
+            "acting": _strict_obj({
+                "gaze": {"type": "string"},
+                "expression": {"type": "string"},
+                "breathing": {"type": "string"},
+                "posture": {"type": "string"},
+                "hands": {"type": "string"},
+            }),
+            "continuity": _strict_obj({
+                "continuity": {"type": "string"},
+                "recovery": {"type": "string"},
+                "end_state": {"type": "string"},
+            }),
+        })
+    props = {
+        "subject_definitions": {
+            "type": "array",
+            "items": _strict_obj({
+                "label": {"type": "string"},
+                "description": {"type": "string"},
+            }),
+        },
+        "summary": _strict_obj({
+            "task_types": {"type": "array", "items": {"type": "string"}},
+            "text": {"type": "string"},
+        }),
+        "retention_analysis": {
+            "type": "array",
+            "items": _strict_obj({
+                "target": {"type": "string"},
+                "shots": {"type": "array", "items": {"type": "integer"}},
+                "scope": {"type": "string"},
+                "relationship": {"type": "string"},
+                "detail": {"type": "string"},
+            }),
+        },
+        "style": {"type": "string"},
+        "shots": {"type": "array", "items": _strict_obj(shot_props)},
+        "overall_soundscape": {"type": "string"},
+        "non_diegetic_music": {"type": "string"},
+        "ending_summary": {"type": "string"},
+        "cast": {"type": "array", "items": {"type": "string"}},
+        "place": {"type": "string"},
+        "sound_note": {"type": "string"},
+    }
+    if revision:
+        props["beat"] = {"type": "string"}
+    if update_premise:
+        props["premise"] = {"type": "string"}
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": name,
+            "strict": True,
+            "schema": _strict_obj(props),
+        },
+    }
+
+
+CLIP_STRUCTURED_RESPONSE_FORMAT = _build_clip_structured_format("h3_story_clip_structured")
+CLIP_STRUCTURED_REVISION_FORMAT = _build_clip_structured_format("h3_story_clip_structured_revision", revision=True)
+CLIP_STRUCTURED_REVISION_PREMISE_FORMAT = _build_clip_structured_format(
+    "h3_story_clip_structured_revision_premise", revision=True, update_premise=True
+)
+CLIP_ADVANCED_RESPONSE_FORMAT = _build_clip_structured_format("h3_story_clip_advanced", advanced=True)
+CLIP_ADVANCED_REVISION_FORMAT = _build_clip_structured_format(
+    "h3_story_clip_advanced_revision", revision=True, advanced=True
+)
+CLIP_ADVANCED_REVISION_PREMISE_FORMAT = _build_clip_structured_format(
+    "h3_story_clip_advanced_revision_premise", revision=True, update_premise=True, advanced=True
+)
+
+STRUCTURED_PROMPT_INSTRUCTIONS = """Structured MiniMax H3 JSON output:
+- Fill the JSON fields cleanly — the studio compiles your JSON into canonical MiniMax H3 prompt sections automatically.
+- `subject_definitions`: keep existing `<Subject N>` / `@imageN` / `@audioN` / `@videoN` entries unless the revision asks to change them (or leave `[]` if none are needed; Cast references will be bound automatically).
+- `summary` & `retention_analysis`: fill when using Full-Reference mode (`subject_definitions` present), or leave `summary.text` empty and `retention_analysis` `[]` if not needed.
+- `style`: concise overall visual style sentence (e.g. live-action cinematography, practical lighting, texture, depth of field). Keep framing clean and full-frame: do not add unsolicited vignette, film grain, lens flare, or letterboxing unless requested.
+- `shots`: 1 or more shots in playback order. Shot 1 has `start_seconds: 0` (no timestamp). Later shots have strictly increasing `start_seconds` within the clip duration and `transition` (`"cut"`, `"continue"`, or `""`).
+- Put each shot's main visual narrative in `description`, optional shot-only style in `style`, diegetic shot foley in `scene_sound`, and any spoken lines in `dialogue` (with stable speaker IDs like `["S1"]`, `language` like `"English"`, verbatim `text`).
+- `overall_soundscape`: 1-4 sentences summarizing clip-wide ambient & physical sound (do not repeat dialogue here).
+- `non_diegetic_music`: audience-only background music description (instrumentation, tempo, dynamics), or `""` / `"N/A"` if none."""
+
+ADVANCED_PROMPT_INSTRUCTIONS = """Advanced prompt mode is ON: populate all meaningful optional per-shot fields across `action`, `camera`, `effects`, `lighting`, `acting`, and `continuity` inside each shot object (leave inapplicable fields as `""` or `[]`):
+- `action`: `initial_state`, `trigger`, `actions` (causal continuous beats as a list of strings), `contact`, `reaction`, `physical_response`.
+- `camera`: `composition` (Wide shot / Medium shot / Close-up / Extreme close-up), `shot_size` (Wide / Medium / Close-up / Extreme close-up), `camera_position`, `camera_movement` (e.g. Static Shot, Push In, Pull Out, Pan Left, Pan Right, Truck Left, Truck Right, Tilt Up, Tilt Down, Tracking Shot, Arc Shot, Orbit, Handheld, POV, Shake Slightly), `camera_direction`, `camera_speed` (Slow / Normal / Fast), `camera_amplitude` (Small / Normal / Large), `camera_subject`, `focus`, `depth_of_field`.
+- `effects`: include entries `{trigger, effect, motion, response}` ONLY when a real visual/physical effect happens (Sparks, Smoke, Dust, Debris, Water, Energy, Explosion, Lightning); otherwise `[]`.
+- `lighting`: `lighting` (e.g. Natural daylight, Warm tungsten, Cool overcast, Side light, Backlight, Soft even key), `light_direction`, `colour_contrast`, `reflections`, `atmosphere`, `materials`.
+- `acting`: observable micro-actions — `gaze`, `expression`, `breathing`, `posture`, `hands`.
+- `continuity`: `continuity`, `recovery`, `end_state`."""
 
 CHUNK_EDIT_RESPONSE_FORMAT = {
     "type": "json_schema",
@@ -670,7 +820,8 @@ def _apply_cast_bindings(
         }
 
     if "subject_definitions:" in prompt:
-        return prompt, dict(box.get("cast") or {}), schedule
+        repaired = _ensure_canonical_h3_structure(prompt)
+        return repaired, dict(box.get("cast") or {}), schedule
 
     boxes = timeline_dict.get("boxes") or []
     used_images = set(shared.get("image") or ()) | {
@@ -702,7 +853,19 @@ def _apply_cast_bindings(
         return prompt, {}, schedule
 
     header = "subject_definitions:\n" + "\n".join(subject_lines)
-    return f"{header}\n\n{prompt}", cast_map, schedule
+    body = prompt.strip()
+    if not body:
+        return header, cast_map, schedule
+    parsed_sections = prompt_fields.sections(body)
+    if parsed_sections is None:
+        return f"{header}\n\ndetailed_description:\n{body}", cast_map, schedule
+    body = re.sub(
+        r"(?m)^([ \t]*)integrated_multimodal_description([ \t]*:)",
+        r"\1detailed_description\2",
+        body,
+        count=1,
+    )
+    return _ensure_canonical_h3_structure(f"{header}\n\n{body}"), cast_map, schedule
 
 
 def _segment_box_id(seg: dict) -> str | None:
@@ -1149,21 +1312,402 @@ async def outline(
     }
 
 
-def _parse_clip_reply(reply: str) -> dict | None:
+_SHOT_CLOCK_RE = re.compile(r"^At\s+\d+:[0-5]\d\.\d{3},\s*", re.IGNORECASE)
+_SHOT_TRANSITION_RE = re.compile(
+    r"^(?:the camera cuts to|the shot (?:cuts|transitions|changes|switches) to|the view continues without a cut\.)\s*",
+    re.IGNORECASE,
+)
+_DEF_LINE_START_RE = re.compile(
+    r"^[ \t]*(?:<(?:Subject|Picture|Video|Audio)\s+[1-9]\d*>|@(?:image|video_audio|video|audio)[1-9]\d*)\b"
+)
+_BARE_SOUND_LINE_RE = re.compile(r"(?m)^[ \t]*Sound:[ \t]*([^\n]+(?:\n(?![A-Za-z_]+:|\[Shot \d+\])[^\n]+)*)$")
+
+
+def _clean_single_line(text) -> str:
+    if not isinstance(text, str):
+        return ""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _cue_indent(text: str) -> str:
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    parts = re.split(r"(<d>[\s\S]*?(?:</d>|\Z))", cleaned)
+    return "".join(
+        p if p.startswith("<d>") else re.sub(r"\r?\n", "\n  ", p)
+        for p in parts
+    )
+
+
+def _format_clock_ms(ms: int) -> str:
+    ms = max(0, int(round(ms)))
+    return f"{ms // 60000:02d}:{(ms // 1000) % 60:02d}.{ms % 1000:03d}"
+
+
+def _format_dialogue_line(item: dict) -> str:
+    if not isinstance(item, dict):
+        return ""
+    text = str(item.get("text") or "").strip()
+    if not text:
+        return ""
+    raw_speakers = item.get("speakers")
+    if isinstance(raw_speakers, str):
+        raw_speakers = re.split(r"[,\s]+", raw_speakers.strip())
+    speakers = [s.strip().upper() for s in (raw_speakers or []) if isinstance(s, str) and re.fullmatch(r"S[1-9]\d*", s.strip(), re.I)]
+    if not speakers:
+        speakers = ["S1"]
+    language = re.sub(r"[\[\]\r\n<>]", "", str(item.get("language") or "English")).strip() or "English"
+    identity = _clean_single_line(item.get("identity") or "")
+    delivery = _clean_single_line(item.get("delivery") or "").rstrip(".")
+    voiceover = bool(item.get("voiceover"))
+    singing = bool(item.get("singing")) and not voiceover
+    from_prev = bool(item.get("from_previous"))
+    to_next = bool(item.get("to_next"))
+    cutoff = bool(item.get("cutoff")) and not to_next
+    words = text
+    if from_prev and not words.startswith("<scenetrans>"):
+        words = "<scenetrans>" + words
+    if to_next and not words.endswith("<scenetrans>"):
+        words += "<scenetrans>"
+    elif cutoff and not words.endswith("<cutoff>"):
+        words += "<cutoff>"
+    action = "says in an off-screen voiceover" if voiceover else ("sings" if singing else "says")
+    lead = f"{identity} " if identity else ""
+    deliv = f", {delivery}," if delivery else ""
+    spoken = f"{lead}({','.join(speakers)}){deliv} {action}: <d>[{language}] {words}</d>"
+    if voiceover:
+        spoken += " while the corresponding on-screen characters' lips remain completely closed."
+    if from_prev or to_next:
+        spoken += " The audio continues seamlessly across the cut."
+    return spoken
+
+
+def compile_structured_clip_prompt(data: dict, *, duration_s: float | None = None) -> str:
+    """Deterministically compile a structured clip JSON object into canonical MiniMax H3 prompt text."""
+    if not isinstance(data, dict):
+        return ""
+
+    # 1. subject_definitions
+    def_lines = []
+    raw_defs = data.get("subject_definitions")
+    if isinstance(raw_defs, list):
+        auto_num = 1
+        for item in raw_defs:
+            if isinstance(item, str):
+                line = _clean_single_line(item)
+                if line:
+                    def_lines.append(line)
+                continue
+            if not isinstance(item, dict):
+                continue
+            desc = _clean_single_line(item.get("description") or "")
+            if not desc:
+                continue
+            label = _clean_single_line(item.get("label") or "")
+            if not label:
+                label = f"<Subject {auto_num}>"
+                auto_num += 1
+            elif not (label.startswith("<") or label.startswith("@")):
+                label = f"<Subject {auto_num}>"
+                auto_num += 1
+            desc = re.sub(r"^is\s+", "", desc, flags=re.IGNORECASE)
+            def_lines.append(f"{label} is {desc}")
+
+    # 2. summary
+    summary_text = ""
+    raw_summary = data.get("summary")
+    if isinstance(raw_summary, str):
+        summary_text = _clean_single_line(raw_summary)
+    elif isinstance(raw_summary, dict):
+        stext = _clean_single_line(raw_summary.get("text") or "")
+        if stext:
+            raw_tasks = raw_summary.get("task_types")
+            tasks = [_clean_single_line(t) for t in (raw_tasks or []) if isinstance(t, str) and _clean_single_line(t)]
+            prefix = f"[{' + '.join(tasks)}] " if tasks else ""
+            summary_text = f"{prefix}{stext}"
+
+    # 3. retention_analysis
+    ret_lines = []
+    raw_ret = data.get("retention_analysis")
+    if isinstance(raw_ret, list):
+        for item in raw_ret:
+            if not isinstance(item, dict):
+                continue
+            target = _clean_single_line(item.get("target") or "")
+            rel = _clean_single_line(item.get("relationship") or "")
+            if not target or not rel:
+                continue
+            raw_shots = item.get("shots") if isinstance(item.get("shots"), list) else []
+            shot_nums = sorted({int(n) for n in raw_shots if isinstance(n, (int, float)) and int(n) >= 1})
+            scope = _clean_single_line(item.get("scope") or "")
+            detail = _clean_single_line(item.get("detail") or "")
+            shots_str = ", ".join(f"[Shot {n}]" for n in shot_nums)
+            if shots_str:
+                where = f"{'appears in ' if target.startswith('<Subject ') else ''}{shots_str}{' ' + scope if scope else ''}".strip()
+            else:
+                where = scope
+            where_part = f" ({where})" if where else ""
+            detail_part = f" - {detail}" if detail else ""
+            ret_lines.append(f"{target}{where_part}: {rel}{detail_part}")
+
+    is_full_ref = bool(def_lines or summary_text or ret_lines)
+    visual_key = "detailed_description" if is_full_ref else "integrated_multimodal_description"
+    clip_style = _clean_single_line(data.get("style") or "")
+
+    # 4. shots (detailed_description / integrated_multimodal_description)
+    raw_shots = data.get("shots") if isinstance(data.get("shots"), list) else []
+    shot_blocks = []
+    prev_ms = 0
+    for idx, raw_shot in enumerate(raw_shots, 1):
+        if not isinstance(raw_shot, dict):
+            continue
+        desc = _clean_single_line(raw_shot.get("description") or raw_shot.get("narrative") or "")
+        desc = re.sub(r"^\[Shot\s+\d+\]\s*", "", desc, flags=re.IGNORECASE)
+        if idx == 1:
+            desc = _SHOT_CLOCK_RE.sub("", desc)
+            head = f"[Shot 1] {desc}".rstrip()
+        else:
+            start_val = raw_shot.get("start_seconds")
+            try:
+                sec = float(start_val) if start_val is not None else 0.0
+            except (TypeError, ValueError):
+                sec = 0.0
+            ms = round(sec * 1000)
+            if duration_s is not None and duration_s > 0:
+                max_ms = max(prev_ms + 100, round(duration_s * 1000) - 100)
+                if ms <= prev_ms:
+                    ms = min(prev_ms + 1000, max_ms)
+                elif ms >= round(duration_s * 1000):
+                    ms = max_ms
+            elif ms <= prev_ms:
+                ms = prev_ms + 1000
+            prev_ms = ms
+            body = _SHOT_CLOCK_RE.sub("", desc)
+            trans = _clean_single_line(raw_shot.get("transition") or "").lower()
+            if trans == "cut" and not _SHOT_TRANSITION_RE.match(body):
+                body = f"the camera cuts to a new shot. {body}".strip()
+            elif trans == "continue" and not _SHOT_TRANSITION_RE.match(body):
+                body = f"the view continues without a cut. {body}".strip()
+            head = f"[Shot {idx}] At {_format_clock_ms(ms)}, {body}".rstrip()
+
+        lines = [head]
+        action_obj = raw_shot.get("action") if isinstance(raw_shot.get("action"), dict) else {}
+        camera_obj = raw_shot.get("camera") if isinstance(raw_shot.get("camera"), dict) else {}
+        lighting_obj = raw_shot.get("lighting") if isinstance(raw_shot.get("lighting"), dict) else {}
+        acting_obj = raw_shot.get("acting") if isinstance(raw_shot.get("acting"), dict) else {}
+        continuity_obj = raw_shot.get("continuity") if isinstance(raw_shot.get("continuity"), dict) else {}
+
+        def _val(obj: dict, key: str) -> str:
+            raw = obj.get(key) if isinstance(obj, dict) else None
+            if raw is None:
+                raw = raw_shot.get(key)
+            return str(raw).strip() if isinstance(raw, str) else ""
+
+        def _emit(prefix: str, text: str) -> None:
+            indented = _cue_indent(text)
+            if indented:
+                lines.append(f"{prefix}: {indented}")
+
+        # Emit per-shot cues in exact SHOT_FIELDS canonical rank order.
+        shot_style = _val(raw_shot, "style")
+        if not shot_style and idx == 1 and clip_style and not is_full_ref:
+            shot_style = clip_style
+        _emit("Style", shot_style)
+        _emit("Composition", _val(camera_obj, "composition"))
+        _emit("Initial state", _val(action_obj, "initial_state"))
+        _emit("Trigger", _val(action_obj, "trigger"))
+
+        raw_actions = action_obj.get("actions") if isinstance(action_obj.get("actions"), list) else raw_shot.get("actions")
+        if isinstance(raw_actions, str) and raw_actions.strip():
+            raw_actions = [raw_actions.strip()]
+        actions_clean = [str(a).strip() for a in (raw_actions or []) if isinstance(a, str) and str(a).strip()]
+        if len(actions_clean) == 1:
+            _emit("Action", actions_clean[0])
+        elif len(actions_clean) > 1:
+            for a_idx, act in enumerate(actions_clean, 1):
+                _emit(f"Action {a_idx}", act)
+
+        _emit("Contact", _val(action_obj, "contact"))
+        _emit("Reaction", _val(action_obj, "reaction"))
+        _emit("Shot size", _val(camera_obj, "shot_size"))
+        _emit("Camera position", _val(camera_obj, "camera_position"))
+        _emit("Camera movement", _val(camera_obj, "camera_movement"))
+        _emit("Camera direction", _val(camera_obj, "camera_direction"))
+        _emit("Camera speed", _val(camera_obj, "camera_speed"))
+        _emit("Camera amplitude", _val(camera_obj, "camera_amplitude"))
+        _emit("Camera subject", _val(camera_obj, "camera_subject"))
+        _emit("Focus", _val(camera_obj, "focus"))
+
+        raw_effects = raw_shot.get("effects") if isinstance(raw_shot.get("effects"), list) else []
+        eff_num = 1
+        for eff in raw_effects:
+            if not isinstance(eff, dict):
+                continue
+            trig = str(eff.get("trigger") or "").strip()
+            name = str(eff.get("effect") or "").strip()
+            mot = str(eff.get("motion") or "").strip()
+            resp = str(eff.get("response") or "").strip()
+            if not (trig or name or mot or resp):
+                continue
+            _emit(f"Effect {eff_num} trigger", trig)
+            _emit(f"Effect {eff_num}", name)
+            _emit(f"Effect {eff_num} motion", mot)
+            _emit(f"Effect {eff_num} response", resp)
+            eff_num += 1
+
+        _emit("Physical response", _val(action_obj, "physical_response"))
+        _emit("Lighting", _val(lighting_obj, "lighting"))
+        _emit("Light direction", _val(lighting_obj, "light_direction"))
+        _emit("Colour and contrast", _val(lighting_obj, "colour_contrast"))
+        _emit("Reflections", _val(lighting_obj, "reflections"))
+        _emit("Atmosphere", _val(lighting_obj, "atmosphere"))
+        _emit("Materials", _val(lighting_obj, "materials"))
+        _emit("Depth of field", _val(camera_obj, "depth_of_field"))
+        _emit("Gaze", _val(acting_obj, "gaze"))
+        _emit("Expression", _val(acting_obj, "expression"))
+        _emit("Breathing", _val(acting_obj, "breathing"))
+        _emit("Posture", _val(acting_obj, "posture"))
+        _emit("Hands", _val(acting_obj, "hands"))
+        _emit("Continuity", _val(continuity_obj, "continuity"))
+        _emit("Recovery", _val(continuity_obj, "recovery"))
+        _emit("End state", _val(continuity_obj, "end_state"))
+
+        raw_dialogues = raw_shot.get("dialogue") if isinstance(raw_shot.get("dialogue"), list) else []
+        dlg_lines = [line for line in (_format_dialogue_line(d) for d in raw_dialogues) if line]
+        if len(dlg_lines) == 1:
+            _emit("Dialogue", dlg_lines[0])
+        elif len(dlg_lines) > 1:
+            for d_idx, dl in enumerate(dlg_lines, 1):
+                _emit(f"Dialogue {d_idx}", dl)
+
+        _emit("Scene sound", _val(raw_shot, "scene_sound"))
+        shot_blocks.append("\n".join(lines))
+
+    if not shot_blocks:
+        return ""
+
+    visual_body_parts = []
+    if is_full_ref and clip_style:
+        visual_body_parts.append(clip_style)
+    visual_body_parts.extend(shot_blocks)
+
+    sections = []
+    if def_lines:
+        sections.append("subject_definitions:\n" + "\n".join(def_lines))
+    if summary_text:
+        sections.append("summary:\n" + summary_text)
+    if ret_lines:
+        sections.append("retention_analysis:\n" + "\n".join(ret_lines))
+    sections.append(f"{visual_key}:\n" + "\n".join(visual_body_parts))
+
+    soundscape = _clean_single_line(data.get("overall_soundscape") or "")
+    if not soundscape:
+        soundscape = _clean_single_line(data.get("sound_note") or "")
+    if soundscape:
+        sections.append("overall_soundscape:\n" + soundscape)
+
+    music = _clean_single_line(data.get("non_diegetic_music") or "")
+    if music:
+        sections.append("non_diegetic_music:\n" + music)
+
+    return "\n\n".join(sections)
+
+
+def _ensure_canonical_h3_structure(prompt: str, *, sound_note: str = "", advanced: bool = False) -> str:
+    """Guarantee structured prompts never leak shots/prose into subject_definitions or use bare Sound:."""
+    text = str(prompt or "").strip()
+    if not text:
+        return text
+
+    parsed = prompt_fields.sections(text)
+    # Repair malformed subject_definitions that swallowed prose or [Shot 1] without a visual section header.
+    if parsed is not None:
+        has_visual = any(s["key"] in prompt_fields.SHOTS for s in parsed)
+        has_ref = any(s["key"] in ("subject_definitions", "summary", "retention_analysis") for s in parsed)
+        if has_ref and any(s["key"] == "integrated_multimodal_description" for s in parsed) and not any(
+            s["key"] == "detailed_description" for s in parsed
+        ):
+            text = re.sub(
+                r"(?m)^([ \t]*)integrated_multimodal_description([ \t]*:)",
+                r"\1detailed_description\2",
+                text,
+                count=1,
+            )
+            parsed = prompt_fields.sections(text)
+        if not has_visual and parsed is not None:
+            sub_sec = next((s for s in parsed if s["key"] == "subject_definitions"), None)
+            if sub_sec is not None:
+                sec_body = text[sub_sec["bodyStart"]:sub_sec["end"]]
+                # Split at the first blank line followed by non-definition text (or a [Shot N] marker).
+                split_match = re.search(
+                    r"\n[ \t]*\n(?=[ \t]*(?!<(?:Subject|Picture|Video|Audio)\s+[1-9]\d*>|@(?:image|video_audio|video|audio)[1-9]\d*\s+is\b)\S)",
+                    sec_body,
+                )
+                shot_match = prompt_fields.SHOT.search(prompt_fields.without_dialogue(sec_body))
+                cut_at = None
+                if split_match is not None and (shot_match is None or split_match.start() <= shot_match.start()):
+                    cut_at = sub_sec["bodyStart"] + split_match.start()
+                    body_start = sub_sec["bodyStart"] + split_match.end()
+                elif shot_match is not None:
+                    cut_at = sub_sec["bodyStart"] + shot_match.start()
+                    body_start = cut_at
+                if cut_at is not None:
+                    before = text[:cut_at].rstrip()
+                    after = text[body_start:].lstrip()
+                    text = f"{before}\n\ndetailed_description:\n{after}"
+                    parsed = prompt_fields.sections(text)
+
+    if advanced and parsed is None and prompt_fields.SHOT.search(prompt_fields.without_dialogue(text)):
+        text = f"integrated_multimodal_description:\n{text}"
+        parsed = prompt_fields.sections(text)
+
+    # Convert trailing unstructured `Sound: ...` into `overall_soundscape:` whenever structured sections exist.
+    if parsed is not None and "overall_soundscape:" not in prompt_fields.without_dialogue(text):
+        sound_match = _BARE_SOUND_LINE_RE.search(text)
+        if sound_match and sound_match.end() == len(text):
+            extracted = sound_match.group(1).strip()
+            before = text[:sound_match.start()].rstrip()
+            if extracted:
+                text = f"{before}\n\noverall_soundscape:\n{extracted}"
+                parsed = prompt_fields.sections(text)
+
+    clean_sound = str(sound_note or "").strip()
+    if clean_sound and clean_sound.casefold() not in text.casefold() and "overall_soundscape:" not in text:
+        if parsed is not None:
+            if not re.search(r"(?m)^Scene sound:[ \t]*", prompt_fields.without_dialogue(text)):
+                text = f"{text}\n\noverall_soundscape:\n{clean_sound}"
+        else:
+            text = f"{text}\n\nSound: {clean_sound}"
+
+    return text
+
+
+def _parse_clip_reply(reply: str, *, duration_s: float | None = None) -> dict | None:
     data = _extract_json(reply)
     if not isinstance(data, dict):
         return None
-    prompt = data.get("prompt")
-    if not isinstance(prompt, str) or not prompt.strip():
-        return None
+    structured = False
+    prompt = ""
+    if isinstance(data.get("shots"), list) and data["shots"]:
+        compiled = compile_structured_clip_prompt(data, duration_s=duration_s)
+        if compiled:
+            prompt = compiled
+            structured = True
+    if not prompt:
+        raw_prompt = data.get("prompt")
+        if not isinstance(raw_prompt, str) or not raw_prompt.strip():
+            return None
+        prompt = raw_prompt.strip()
     ending = data.get("ending_summary")
     cast = data.get("cast")
     place = data.get("place")
-    sound = data.get("sound_note")
+    sound = data.get("sound_note") or data.get("overall_soundscape")
     beat = data.get("beat")
     premise = data.get("premise")
     return {
-        "prompt": prompt.strip(),
+        "prompt": prompt,
+        "structured": structured,
         "beat": beat.strip() if isinstance(beat, str) else "",
         "premise": premise.strip() if isinstance(premise, str) else "",
         "ending_summary": ending.strip() if isinstance(ending, str) else "",
@@ -1231,21 +1775,65 @@ async def expand_clip(
         is_fresh = rules.is_fresh(parsed, idx)
 
     template_block = story_templates.load_prompt_block(story["template"])
-    if update_premise:
-        response_format = CLIP_REVISION_PREMISE_FORMAT
-        json_example = (
-            '{"prompt": "...", "beat": "...", "premise": "...", "ending_summary": "...", '
-            '"cast": ["..."], "place": "...", "sound_note": "..."}'
-        )
-    elif clean_instruction:
-        response_format = CLIP_REVISION_RESPONSE_FORMAT
-        json_example = (
-            '{"prompt": "...", "beat": "...", "ending_summary": "...", '
-            '"cast": ["..."], "place": "...", "sound_note": "..."}'
-        )
+    if advanced:
+        if update_premise:
+            response_format = CLIP_ADVANCED_REVISION_PREMISE_FORMAT
+            json_example = (
+                '{"subject_definitions": [], "summary": {"task_types": [], "text": ""}, "retention_analysis": [], '
+                '"style": "...", "shots": [{"number": 1, "start_seconds": 0, "transition": "", "description": "...", '
+                '"style": "", "action": {"initial_state": "...", "trigger": "", "actions": ["..."], "contact": "", '
+                '"reaction": "", "physical_response": ""}, "camera": {"composition": "", "shot_size": "", '
+                '"camera_position": "", "camera_movement": "", "camera_direction": "", "camera_speed": "", '
+                '"camera_amplitude": "", "camera_subject": "", "focus": "", "depth_of_field": ""}, "effects": [], '
+                '"lighting": {"lighting": "", "light_direction": "", "colour_contrast": "", "reflections": "", '
+                '"atmosphere": "", "materials": ""}, "acting": {"gaze": "", "expression": "", "breathing": "", '
+                '"posture": "", "hands": ""}, "continuity": {"continuity": "", "recovery": "", "end_state": ""}, '
+                '"dialogue": [], "scene_sound": ""}], "overall_soundscape": "...", "non_diegetic_music": "", '
+                '"beat": "...", "premise": "...", "ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."}'
+            )
+        elif clean_instruction:
+            response_format = CLIP_ADVANCED_REVISION_FORMAT
+            json_example = (
+                '{"subject_definitions": [], "summary": {"task_types": [], "text": ""}, "retention_analysis": [], '
+                '"style": "...", "shots": [{"number": 1, "start_seconds": 0, "transition": "", "description": "...", '
+                '"style": "", "action": {...}, "camera": {...}, "effects": [], "lighting": {...}, "acting": {...}, '
+                '"continuity": {...}, "dialogue": [], "scene_sound": ""}], "overall_soundscape": "...", '
+                '"non_diegetic_music": "", "beat": "...", "ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."}'
+            )
+        else:
+            response_format = CLIP_ADVANCED_RESPONSE_FORMAT
+            json_example = (
+                '{"subject_definitions": [], "summary": {"task_types": [], "text": ""}, "retention_analysis": [], '
+                '"style": "...", "shots": [{"number": 1, "start_seconds": 0, "transition": "", "description": "...", '
+                '"style": "", "action": {...}, "camera": {...}, "effects": [], "lighting": {...}, "acting": {...}, '
+                '"continuity": {...}, "dialogue": [], "scene_sound": ""}], "overall_soundscape": "...", '
+                '"non_diegetic_music": "", "ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."}'
+            )
     else:
-        response_format = CLIP_RESPONSE_FORMAT
-        json_example = '{"prompt": "...", "ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."}'
+        if update_premise:
+            response_format = CLIP_STRUCTURED_REVISION_PREMISE_FORMAT
+            json_example = (
+                '{"subject_definitions": [], "summary": {"task_types": [], "text": ""}, "retention_analysis": [], '
+                '"style": "...", "shots": [{"number": 1, "start_seconds": 0, "transition": "", "description": "...", '
+                '"style": "", "dialogue": [], "scene_sound": ""}], "overall_soundscape": "...", "non_diegetic_music": "", '
+                '"beat": "...", "premise": "...", "ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."}'
+            )
+        elif clean_instruction:
+            response_format = CLIP_STRUCTURED_REVISION_FORMAT
+            json_example = (
+                '{"subject_definitions": [], "summary": {"task_types": [], "text": ""}, "retention_analysis": [], '
+                '"style": "...", "shots": [{"number": 1, "start_seconds": 0, "transition": "", "description": "...", '
+                '"style": "", "dialogue": [], "scene_sound": ""}], "overall_soundscape": "...", "non_diegetic_music": "", '
+                '"beat": "...", "ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."}'
+            )
+        else:
+            response_format = CLIP_STRUCTURED_RESPONSE_FORMAT
+            json_example = (
+                '{"subject_definitions": [], "summary": {"task_types": [], "text": ""}, "retention_analysis": [], '
+                '"style": "...", "shots": [{"number": 1, "start_seconds": 0, "transition": "", "description": "...", '
+                '"style": "", "dialogue": [], "scene_sound": ""}], "overall_soundscape": "...", "non_diegetic_music": "", '
+                '"ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."}'
+            )
 
     prompt_style_rule = (
         "Write a complete, structured MiniMax H3 clip prompt in 'prompt' using section headers, '[Shot N]' blocks, "
@@ -1263,15 +1851,18 @@ async def expand_clip(
         "override the original Story Premise, continuity notes, and earlier drafts. Never refuse or push back on a "
         "requested change — apply it directly.",
         SELF_CONTAINED,
-        f"Reply with a single flat JSON object: {json_example}.",
-        prompt_style_rule,
+        f"Reply with a single valid JSON object matching this structure: {json_example}.",
+        "Always return the COMPLETE ready-to-render clip in structured JSON (never a partial diff or snippet). "
+        "Use exact @imageN/@audioN/@videoN mentions only for provided slots, and put spoken lines in each shot's "
+        "'dialogue' array (or wrap inline dialogue in <d>[Language] spoken words</d>).",
+        STRUCTURED_PROMPT_INSTRUCTIONS,
     ]
     if advanced:
         system_parts.append(ADVANCED_PROMPT_INSTRUCTIONS)
     if clean_instruction:
         system_parts.append(
-            "In-place revision: integrate the user's requested change into the clip's current prompt and return the "
-            "complete rewritten prompt in 'prompt' and an updated 1-line summary in 'beat'."
+            "In-place revision: integrate the user's requested change into the clip's current prompt, return the "
+            "complete rewritten structured clip, and return an updated 1-line summary in 'beat'."
         )
     if update_premise:
         system_parts.append(
@@ -1353,8 +1944,8 @@ async def expand_clip(
             clip_lines.append("Update the 'premise' field so the Story Premise matches this revised direction.")
     if advanced:
         clip_lines.append(
-            "Advanced mode is ON: return a structured H3 prompt with [Shot N] blocks and populate all meaningful "
-            "optional advanced shot fields for each shot."
+            "Advanced mode is ON: populate all meaningful optional per-shot fields (action, camera, effects, lighting, "
+            "acting, continuity) inside each shot object."
         )
     if box.get("first"):
         clip_lines.append(f"First frame reference: @{box['first']}")
@@ -1373,7 +1964,7 @@ async def expand_clip(
         if prev_frame is not None:
             images.append(prev_frame)
 
-    min_max_length = ADVANCED_CLIP_MIN_MAX_LENGTH if advanced else None
+    min_max_length = ADVANCED_CLIP_MIN_MAX_LENGTH if advanced else STRUCTURED_CLIP_MIN_MAX_LENGTH
     user = "\n\n".join(user_parts)
     first_reply = await _call_backend(
         system,
@@ -1384,7 +1975,7 @@ async def expand_clip(
         min_max_length=min_max_length,
         seed_offset=0,
     )
-    parsed_clip = _parse_clip_reply(first_reply)
+    parsed_clip = _parse_clip_reply(first_reply, duration_s=dur_s)
     used_prose_fallback = False
 
     if parsed_clip is None:
@@ -1398,7 +1989,7 @@ async def expand_clip(
             min_max_length=min_max_length,
             seed_offset=1,
         )
-        parsed_clip = _parse_clip_reply(retry_reply)
+        parsed_clip = _parse_clip_reply(retry_reply, duration_s=dur_s)
         if parsed_clip is None:
             prose = _clean_prose(retry_reply) or _clean_prose(first_reply)
             if not prose or (prose.lstrip().startswith(("{", "[")) and isinstance(_extract_json(prose), (dict, list))):
@@ -1407,6 +1998,7 @@ async def expand_clip(
             notes.append("Model returned plain prose after retry; accepted directly as clip prompt.")
             parsed_clip = {
                 "prompt": prose,
+                "structured": False,
                 "beat": "",
                 "premise": "",
                 "ending_summary": "",
@@ -1416,16 +2008,12 @@ async def expand_clip(
             }
 
     allowed, shared = _allowed_slots(working, box, backend_ctx)
-    raw_prompt = parsed_clip["prompt"]
-    if advanced and prompt_fields.sections(raw_prompt) is None and prompt_fields.SHOT.search(prompt_fields.without_dialogue(raw_prompt)):
-        raw_prompt = f"integrated_multimodal_description:\n{raw_prompt}"
     sound_note = parsed_clip["sound_note"]
-    if sound_note and sound_note.casefold() not in raw_prompt.casefold() and "overall_soundscape:" not in raw_prompt:
-        if prompt_fields.sections(raw_prompt) is not None:
-            if not re.search(r"(?m)^Scene sound:[ \t]*", prompt_fields.without_dialogue(raw_prompt)):
-                raw_prompt = f"{raw_prompt}\n\noverall_soundscape:\n{sound_note}"
-        else:
-            raw_prompt = f"{raw_prompt}\n\nSound: {sound_note}"
+    raw_prompt = _ensure_canonical_h3_structure(
+        parsed_clip["prompt"],
+        sound_note=sound_note,
+        advanced=advanced,
+    )
     prompt_text = _sanitize_mentions(raw_prompt, allowed, shared, notes=notes)
 
     final_prompt, cast_map, schedule = _apply_cast_bindings(
@@ -1438,6 +2026,7 @@ async def expand_clip(
         allowed,
         shared,
     )
+    final_prompt = _ensure_canonical_h3_structure(final_prompt, sound_note=sound_note, advanced=advanced)
 
     ending_summary = parsed_clip["ending_summary"]
     box["prompt"] = final_prompt

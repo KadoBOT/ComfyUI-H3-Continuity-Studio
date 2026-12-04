@@ -98,3 +98,14 @@ test('typing a detail one character at a time leaves no stray spaces in the prom
   }
   assert.equal(source,'integrated_multimodal_description:\n[Shot 1] A room.\nLighting: Warm side light\n\noverall_soundscape: Rain.');
 });
+test('adding a Shot 1 cue scaffolds the visual section cleanly in any order and preserves narrative spacing',()=>{
+  const fromEmpty=writePromptField('',{expectedSource:'',section:'integrated_multimodal_description',kind:'cue',shot:1,entry:null,value:{key:'lighting',index:null,text:'Warm tungsten'}});
+  assert.equal(fromEmpty,'integrated_multimodal_description:\n[Shot 1]\nLighting: Warm tungsten');
+  const fromProse=writePromptField('A quiet hallway.',{expectedSource:'A quiet hallway.',section:'integrated_multimodal_description',kind:'cue',shot:1,entry:null,value:{key:'lighting',index:null,text:'Warm tungsten'}});
+  assert.equal(fromProse,'integrated_multimodal_description:\n[Shot 1] A quiet hallway.\nLighting: Warm tungsten');
+  const fromDefs=writePromptField('subject_definitions:\n<Subject 1> is Mara.',{expectedSource:'subject_definitions:\n<Subject 1> is Mara.',section:'detailed_description',kind:'cue',shot:1,entry:null,value:{key:'camera_movement',index:null,text:'Push In'}});
+  assert.equal(fromDefs,'subject_definitions:\n<Subject 1> is Mara.\n\ndetailed_description:\n[Shot 1]\nCamera movement: Push In');
+  const entry=readPromptFields(fromDefs).sections.find(s=>s.key==='detailed_description').entries.find(e=>e.kind==='narrative'&&e.shot===1);
+  const withNarr=writePromptField(fromDefs,{expectedSource:fromDefs,section:'detailed_description',kind:'narrative',entry,value:{text:'Mara opens the brass door.'}});
+  assert.equal(withNarr,'subject_definitions:\n<Subject 1> is Mara.\n\ndetailed_description:\n[Shot 1] Mara opens the brass door.\nCamera movement: Push In');
+});

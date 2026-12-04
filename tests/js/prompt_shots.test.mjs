@@ -55,3 +55,14 @@ test('the first appended shot starts at zero without a timestamp and untouched s
   const state=fixture();state.boxes[0].prompt=state.boxes[0].prompt.replace('[Shot 1] A room.','[Shot 1]\n  A room.');
   assert.match(editPromptShot(state,0,{kind:'remove',shot:2},39).boxes[0].prompt,/\[Shot 1\]\n  A room\./);
 });
+test('appending a shot when other H3 sections exist inserts the canonical visual section header',()=>{
+  const defsOnly=fixture();defsOnly.boxes[0].prompt='subject_definitions:\n<Subject 1> is Mara.';
+  assert.equal(editPromptShot(defsOnly,0,{kind:'append',seconds:0,text:''},39).boxes[0].prompt,
+    'subject_definitions:\n<Subject 1> is Mara.\n\ndetailed_description:\n[Shot 1]');
+  const withSound=fixture();withSound.boxes[0].prompt='subject_definitions:\n<Subject 1> is Mara.\n\noverall_soundscape:\nRain.';
+  assert.equal(editPromptShot(withSound,0,{kind:'append',seconds:0,text:''},39).boxes[0].prompt,
+    'subject_definitions:\n<Subject 1> is Mara.\n\ndetailed_description:\n[Shot 1]\n\noverall_soundscape:\nRain.');
+  const soundOnly=fixture();soundOnly.boxes[0].prompt='overall_soundscape:\nRain.';
+  assert.equal(editPromptShot(soundOnly,0,{kind:'append',seconds:0,text:''},39).boxes[0].prompt,
+    'integrated_multimodal_description:\n[Shot 1]\n\noverall_soundscape:\nRain.');
+});

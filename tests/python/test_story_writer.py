@@ -790,106 +790,169 @@ class StoryWriterTest(unittest.TestCase):
 
         asyncio.run(route_scenario())
 
-    def test_expand_clip_advanced_mode_requests_structured_advanced_fields_and_forwards_route(self):
+    def test_expand_clip_uses_structured_json_schema_and_compiles_canonical_h3(self):
         from h3_continuity import prompt_fields
 
         calls = []
-        structured_reply = (
-            "[Shot 1] Elena grips the brass handle and slams the porch door in pouring night rain.\n"
-            "Initial state: Elena stands inside the open doorway with one hand on the timber edge.\n"
-            "Trigger: A sudden gust drives rain across the threshold.\n"
-            "Action: Elena wrenches the door inward until it latches hard.\n"
-            "Physical response: Rainwater sprays off the wet frame and her dark coat hem snaps back.\n"
-            "Composition: Close-up\n"
-            "Shot size: Close-up\n"
-            "Camera position: Low eye-level just inside the hallway angled toward the doorway.\n"
-            "Camera movement: Push In\n"
-            "Camera speed: Slow\n"
-            "Lighting: Cool overcast\n"
-            "Light direction: Cool storm moonlight from behind her, warm hallway practical on her cheek.\n"
-            "Atmosphere: Driving night rain and windblown mist across the porch.\n"
-            "Gaze: Locked fiercely toward the dark storm outside.\n"
-            "Expression: Furrowed brow, clenched jaw, wet strands stuck to her forehead.\n"
-            "End state: The door is bolted shut and Elena stands tense beside the frame."
-        )
+        structured_payload = {
+            "subject_definitions": [
+                {"label": "<Subject 1>", "description": "Woman in an olive-green trench coat (@image1)."},
+                {"label": "<Subject 2>", "description": "Man in a rumpled charcoal-grey suit (@image2)."},
+                {"label": "<Subject 3>", "description": "Brass Elevator Interior (@image3, brushed-brass office elevator car)."},
+            ],
+            "summary": {
+                "task_types": ["reference generation"],
+                "text": "<Subject 1> waits inside <Subject 3> while <Subject 2> runs down the corridor toward the closing doors.",
+            },
+            "retention_analysis": [
+                {
+                    "target": "<Subject 1>",
+                    "shots": [1],
+                    "scope": "",
+                    "relationship": "fully_preserved",
+                    "detail": "Olive trench coat and curly auburn hair stay consistent.",
+                },
+            ],
+            "style": "Live-action cinema photography with practical lighting and shallow depth of field.",
+            "shots": [
+                {
+                    "number": 1,
+                    "start_seconds": 0,
+                    "transition": "",
+                    "description": "Inside <Subject 3>, <Subject 1> stands at frame left beside the button panel while <Subject 2> runs toward the closing brass doors.",
+                    "style": "",
+                    "action": {
+                        "initial_state": "Only <Subject 1> is inside the car; <Subject 2> is mid-stride down the corridor.",
+                        "trigger": "The brass front doors begin sliding inward.",
+                        "actions": [
+                            "<Subject 2> sprints toward the doorway with his laptop bag swinging.",
+                            "The brass doors close inward before he reaches the threshold.",
+                        ],
+                        "contact": "",
+                        "reaction": "<Subject 1> keeps her eyes fixed on the narrowing gap.",
+                        "physical_response": "Tie lifts with each stride.",
+                    },
+                    "camera": {
+                        "composition": "Medium shot",
+                        "shot_size": "Medium",
+                        "camera_position": "Centered at the interior back wall at chest height facing out through the doors.",
+                        "camera_movement": "Static Shot",
+                        "camera_direction": "",
+                        "camera_speed": "",
+                        "camera_amplitude": "",
+                        "camera_subject": "<Subject 1> and <Subject 2>",
+                        "focus": "Sharp on <Subject 1>, softly blurred corridor beyond.",
+                        "depth_of_field": "Shallow",
+                    },
+                    "effects": [],
+                    "lighting": {
+                        "lighting": "Warm tungsten",
+                        "light_direction": "Warm recessed ceiling light inside car, cooler dim marble corridor beyond.",
+                        "colour_contrast": "",
+                        "reflections": "Soft highlights on brushed brass walls.",
+                        "atmosphere": "",
+                        "materials": "Brushed brass, wool coat, marble corridor.",
+                    },
+                    "acting": {
+                        "gaze": "Fixed toward the gap between the closing doors.",
+                        "expression": "Composed, lips closed.",
+                        "breathing": "Lips remain closed throughout.",
+                        "posture": "Still beside the button panel.",
+                        "hands": "Holding a white-lidded paper coffee cup at chest height.",
+                    },
+                    "continuity": {
+                        "continuity": "Keep <Subject 2> well short of the doorway.",
+                        "recovery": "",
+                        "end_state": "Doors nearly shut with <Subject 2> still down the corridor.",
+                    },
+                    "dialogue": [],
+                    "scene_sound": "Soft pneumatic hush of brass doors closing and faint footsteps on marble.",
+                }
+            ],
+            "overall_soundscape": "Quiet mechanical elevator hum and distant marble corridor ambience.",
+            "non_diegetic_music": "N/A",
+            "beat": "The man sprints for the closing brass elevator doors as the woman watches.",
+            "ending_summary": "Brass doors nearly closed; man still midway down the corridor.",
+            "cast": ["Woman", "Man"],
+            "place": "Brass Elevator Interior",
+            "sound_note": "Quiet elevator hum and footsteps.",
+        }
 
         async def fake_gen(system, user, images=(), **kwargs):
             calls.append({"system": system, "user": user, "kwargs": kwargs})
-            return json.dumps({
-                "prompt": structured_reply,
-                "beat": "Elena slams the porch door shut in pouring night rain.",
-                "ending_summary": "Door shut tight; Elena tense in hallway.",
-                "cast": ["Elena"],
-                "place": "Porch",
-                "sound_note": "Heavy night rain drumming on timber and distant thunder.",
-            })
+            return json.dumps(structured_payload)
 
         tl = _base_timeline(
             [{
                 "id": "b1",
                 "frames": 107,
-                "prompt": "Warm sunny morning shot of Elena smiling calmly on the porch.",
+                "prompt": "Old prompt.",
                 "seed": 7,
                 "cut": False,
                 "first": "",
                 "last": "",
-                "beat": "Elena greets the sunny morning calmly.",
+                "beat": "Man runs for elevator.",
                 "prompt_origin": "manual",
             }],
             story={
-                "title": "Porch Light",
-                "premise": "Elena enjoys a peaceful sunny morning on her porch.",
-                "rules": "35mm cinematic lighting.",
+                "title": "Elevator",
+                "premise": "Two strangers miss an elevator.",
+                "rules": "Clean full-frame image.",
                 "template": "",
                 "idea_images": [],
-                "continuity_notes": "Calm daytime mood.",
+                "continuity_notes": "",
             },
         )
 
-        # Default (advanced=False) keeps natural prose instruction and default max_length
-        with mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
-            asyncio.run(
-                story_writer.expand_clip(
-                    tl,
-                    "b1",
-                    backend_ctx={},
-                    instruction="make her angry, switch to night rain",
-                )
-            )
-        self.assertIn("Write natural visual prose in 'prompt'.", calls[0]["system"])
-        self.assertNotIn("Advanced prompt mode is ON", calls[0]["system"])
-        self.assertNotIn("Advanced mode is ON", calls[0]["user"])
-        self.assertIsNone(calls[0]["kwargs"].get("min_max_length"))
-
-        # Advanced mode ON instructs structured H3 prompt with optional advanced fields and higher token budget
-        calls.clear()
+        # Advanced mode sends strict structured advanced JSON schema and compiles canonical H3 with zero unstructured text
         with mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
             res = asyncio.run(
                 story_writer.expand_clip(
                     tl,
                     "b1",
-                    backend_ctx={},
-                    instruction="make her angry, switch to night rain",
+                    backend_ctx={"references": ["image1", "image2", "image3"]},
+                    instruction="keep man farther from the doors",
                     advanced=True,
                 )
             )
         self.assertEqual(len(calls), 1)
-        self.assertNotIn("Write natural visual prose in 'prompt'.", calls[0]["system"])
-        self.assertIn("Advanced prompt mode is ON", calls[0]["system"])
-        self.assertIn("Every field is optional", calls[0]["system"])
-        for prefix in ("Initial state:", "Camera movement:", "Effect 1:", "Lighting:", "Expression:", "End state:"):
-            self.assertIn(prefix, calls[0]["system"])
-        self.assertIn("Advanced mode is ON", calls[0]["user"])
+        self.assertEqual(calls[0]["kwargs"].get("response_format"), story_writer.CLIP_ADVANCED_REVISION_FORMAT)
         self.assertEqual(calls[0]["kwargs"].get("min_max_length"), story_writer.ADVANCED_CLIP_MIN_MAX_LENGTH)
-
-        # Bare [Shot 1] is normalized under integrated_multimodal_description: and sound_note uses overall_soundscape:
-        self.assertTrue(res["prompt"].startswith("integrated_multimodal_description:\n[Shot 1]"))
-        self.assertIn("\n\noverall_soundscape:\nHeavy night rain drumming on timber", res["prompt"])
-        self.assertNotIn("\n\nSound:", res["prompt"])
-        inspected = prompt_fields.inspect(res["prompt"])
+        self.assertIn("Advanced prompt mode is ON", calls[0]["system"])
+        prompt = res["prompt"]
+        # Verify exact MiniMax H3 Full-Reference section order
+        order = [
+            prompt.index("subject_definitions:"),
+            prompt.index("summary:"),
+            prompt.index("retention_analysis:"),
+            prompt.index("detailed_description:"),
+            prompt.index("overall_soundscape:"),
+            prompt.index("non_diegetic_music:"),
+        ]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("Action 1:", prompt)
+        self.assertIn("Action 2:", prompt)
+        self.assertNotIn("\nSound:", prompt)
+        inspected = prompt_fields.inspect(prompt)
         self.assertTrue(inspected["structured"])
+        self.assertEqual(inspected["summary"]["shots"], 1)
         self.assertGreaterEqual(inspected["summary"]["advanced_cues"], 10)
         self.assertEqual(inspected["summary"]["unstructured_text"], 0)
+
+        # Basic mode (advanced=False) also uses structured schema (without advanced cue objects)
+        calls.clear()
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+            asyncio.run(
+                story_writer.expand_clip(
+                    tl,
+                    "b1",
+                    backend_ctx={"references": ["image1", "image2", "image3"]},
+                    instruction="keep man farther from the doors",
+                    advanced=False,
+                )
+            )
+        self.assertEqual(calls[0]["kwargs"].get("response_format"), story_writer.CLIP_STRUCTURED_REVISION_FORMAT)
+        self.assertEqual(calls[0]["kwargs"].get("min_max_length"), story_writer.STRUCTURED_CLIP_MIN_MAX_LENGTH)
 
         # Verify POST /h3c/story/expand forwards advanced=True through WriterJobs.start_expand
         calls.clear()
@@ -899,7 +962,7 @@ class StoryWriterTest(unittest.TestCase):
                 started_resp = await routes.story_expand(_FakeRequest({
                     "timeline": tl,
                     "box_id": "b1",
-                    "instruction": "make her angry, switch to night rain",
+                    "instruction": "keep man farther from the doors",
                     "advanced": True,
                 }))
                 started = json.loads(started_resp.text)
@@ -912,10 +975,76 @@ class StoryWriterTest(unittest.TestCase):
                     await asyncio.sleep(0.01)
                 self.assertEqual(view["state"], "done")
                 self.assertEqual(len(calls), 1)
-                self.assertIn("Advanced prompt mode is ON", calls[0]["system"])
+                self.assertEqual(calls[0]["kwargs"].get("response_format"), story_writer.CLIP_ADVANCED_REVISION_FORMAT)
 
         asyncio.run(route_scenario())
 
+    def test_cast_binding_and_fallback_repair_never_swallow_shots_into_subject_definitions(self):
+        from h3_continuity import prompt_fields
+
+        # Case 1: Legacy flat prompt with Cast binding must insert detailed_description: (never leak prose into Subject 1)
+        tl = _base_timeline(
+            [{"id": "b1", "frames": 107, "prompt": "", "seed": 1, "cut": False, "first": "", "last": "",
+              "beat": "Elena enters the elevator."}],
+            bible={
+                "entities": [
+                    {"id": "e1", "kind": "character", "name": "Elena", "description": "Olive coat",
+                     "pictures": ["image1"], "looks": []},
+                ],
+                "next": 2,
+            },
+        )
+
+        async def fake_legacy_gen(system, user, images=(), **kwargs):
+            return json.dumps({
+                "prompt": "[Shot 1] Elena steps into the brass elevator car.",
+                "ending_summary": "Elena stands inside.",
+                "cast": ["Elena"],
+                "place": "",
+                "sound_note": "Soft elevator hum.",
+            })
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_legacy_gen):
+            res = asyncio.run(story_writer.expand_clip(tl, "b1", backend_ctx={"references": ["image1"]}))
+
+        prompt = res["prompt"]
+        self.assertIn("subject_definitions:\n<Subject 1> is Elena", prompt)
+        self.assertIn("\n\ndetailed_description:\n[Shot 1]", prompt)
+        self.assertIn("\n\noverall_soundscape:\nSoft elevator hum.", prompt)
+        self.assertNotIn("\nSound:", prompt)
+        inspected = prompt_fields.inspect(prompt)
+        self.assertEqual(inspected["summary"]["shots"], 1)
+        self.assertEqual(inspected["summary"]["unstructured_text"], 0)
+
+        # Case 2: Malformed fallback reply where subject_definitions has no detailed_description header + bare Sound:
+        broken_reply = (
+            "subject_definitions:\n"
+            "<Subject 1> is Brass Elevator Interior (@image1, brushed-brass car).\n\n"
+            "Live-action cinema photography.\n"
+            "[Shot 1] Inside the elevator car, the doors begin to close.\n\n"
+            "Sound: Soft pneumatic hush of the brass doors."
+        )
+
+        async def fake_broken_gen(system, user, images=(), **kwargs):
+            return json.dumps({
+                "prompt": broken_reply,
+                "ending_summary": "Doors closing.",
+                "cast": [],
+                "place": "",
+                "sound_note": "",
+            })
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_broken_gen):
+            repaired = asyncio.run(story_writer.expand_clip(tl, "b1", backend_ctx={"references": ["image1"]}))["prompt"]
+
+        self.assertIn("\n\ndetailed_description:\nLive-action cinema photography.\n[Shot 1]", repaired)
+        self.assertIn("\n\noverall_soundscape:\nSoft pneumatic hush of the brass doors.", repaired)
+        self.assertNotIn("\nSound:", repaired)
+        repaired_inspected = prompt_fields.inspect(repaired)
+        self.assertEqual(repaired_inspected["summary"]["shots"], 1)
+        sub_entries = next(s["entries"] for s in repaired_inspected["sections"] if s["key"] == "subject_definitions")
+        self.assertEqual(len(sub_entries), 1)
+        self.assertNotIn("[Shot 1]", sub_entries[0]["value"]["description"])
 
 if __name__ == "__main__":
     unittest.main()
