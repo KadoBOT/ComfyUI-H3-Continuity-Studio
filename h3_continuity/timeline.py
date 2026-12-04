@@ -1345,13 +1345,17 @@ def carry_conflict(timeline, index, context):
     """The problem when box `index` continues a box that plays fewer frames than it carries, or "". Only rendering
     refuses it; the Studio shows it on the box."""
     previous=previous_index(timeline,index)
-    if is_fresh(timeline,index) or previous is None or not is_fresh(timeline,previous):
+    if is_fresh(timeline,index) or previous is None:
         return ""
-    before = played_frames(timeline, previous)
+    freeze = timeline.freeze[previous] if previous < len(getattr(timeline, "freeze", ())) else None
+    trim_in = timeline.trim_in[previous] if previous < len(getattr(timeline, "trim_in", ())) else 0
+    if not is_fresh(timeline, previous) and freeze is None and not trim_in:
+        return ""
+    before = visible_frames(timeline, previous)
     if before >= context:
         return ""
-    return (f"box {index + 1} continues box {index}, which plays {before} frames, fewer than the {context} it carries: "
-            f"make box {index + 1} a cut, or give box {index} at least {context} frames, which moves every later box")
+    return (f"box {index + 1} continues box {previous + 1}, which plays {before} frames, fewer than the {context} it carries: "
+            f"make box {index + 1} a cut, or give box {previous + 1} at least {context} frames, which moves every later box")
 
 
 def assemble_prompt(timeline, index):
