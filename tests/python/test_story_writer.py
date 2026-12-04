@@ -1046,6 +1046,5 @@ class StoryWriterTest(unittest.TestCase):
         self.assertEqual(len(sub_entries), 1)
         self.assertNotIn("[Shot 1]", sub_entries[0]["value"]["description"])
 
-
 if __name__ == "__main__":
     unittest.main()

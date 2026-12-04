@@ -19,10 +19,14 @@ def window_frame(entry, moment):
 def records(timeline, index, folder, entries, is_done, width=None, height=None, layer_entries=None):
     """The memory windows of box `index`. A moment of a clip with several videos reads the video on screen then, and
     the whole-video replay reads the closing one, from `layer_entries` (the up-to-date layer renders, by layer id)."""
+    from . import stacks
     result = []
+    manifest = None
     for number, (source, frame, label) in enumerate(rules.memory_sources(timeline, index)):
         whole = number == 0 and rules.replays_previous(timeline, index)
         video = layers.closing(timeline, source) if whole else layers.on_screen(timeline, source, frame)
+        entry_dir = folder
+        pinned_source = None
         if video != timeline.boxes[source].id:
             entry = (layer_entries or {}).get(video)
             if (entry is None or (entry.get("timeline") or {}).get("layer") != video
@@ -31,26 +35,43 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
                                  f"{layers.label(timeline, source, video)} needs rendering first, "
                                  f"or set box {index + 1}'s Visual memory to Off")
         else:
-            entry = entries.get(source + 1)
-            if (entry is None or (entry.get("timeline") or {}).get("box") != timeline.boxes[source].id
-                    or not store.has_segment_latents(folder, entry) or not is_done(source, entry)):
-                raise ValueError(f"H3 Timeline: memory source box {source + 1} needs rendering first, "
-                                 f"or set box {index + 1}'s Visual memory to Off")
+            pinned_source = stacks._box_source_take(timeline, source)
+            if pinned_source is not None:
+                if manifest is None:
+                    manifest = store.load_manifest(folder)
+                resolved = stacks._find_take_by_created(folder, manifest, pinned_source)
+                if resolved is None or not store.has_segment_latents(resolved[0], resolved[1]):
+                    raise ValueError(f"H3 Timeline: memory source box {source + 1} needs rendering first, "
+                                     f"or set box {index + 1}'s Visual memory to Off")
+                entry_dir, entry = resolved
+            else:
+                entry = entries.get(source + 1)
+                if (entry is None or (entry.get("timeline") or {}).get("box") != timeline.boxes[source].id
+                        or not store.has_segment_latents(folder, entry) or not is_done(source, entry)):
+                    raise ValueError(f"H3 Timeline: memory source box {source + 1} needs rendering first, "
+                                     f"or set box {index + 1}'s Visual memory to Off")
         if ((width is not None and entry.get("latent_width") != width)
                 or (height is not None and entry.get("latent_height") != height)):
             raise ValueError(f"H3 Timeline: memory source box {source + 1} has a different resolution; render it again")
+        trim_in, trim_end, base_frames = stacks._box_trim(timeline, source)
+        clamped_frame = frame
+        if trim_in > 0 or trim_end < base_frames:
+            clamped_frame = max(trim_in, min(frame, max(trim_in, trim_end - 5)))
         # Two tokens are five frames. Starting on a full 17-frame cycle preserves H3's temporal phase; the first
         # cycle after the carried frames keeps the window on the source box's own frames.
-        raw = window_frame(entry, frame)
+        raw = window_frame(entry, clamped_frame)
         record = {"box": timeline.boxes[source].id, "index": source + 1, "frame": raw, "label": label,
                   "created": entry.get("created"), "layout": (entry.get("timeline") or {}).get("layout"),
-                  "file_stamp": store.latent_stamp(folder, entry)}
+                  "file_stamp": store.latent_stamp(entry_dir, entry)}
+        if pinned_source is not None:
+            record["source_take"] = pinned_source
         if video != timeline.boxes[source].id:
             record["layer"] = video
         if whole:
             # Retain replay to preserve the original phase and the group containing the played endpoint.
             # That last group can encode up to three padding frames; CLIP presentation stops at delivered.
-            delivered = entry.get("context_frames", 0) + store.played_frames(entry)
+            effective_played = min(store.played_frames(entry), trim_end) if trim_end < base_frames else store.played_frames(entry)
+            delivered = entry.get("context_frames", 0) + max(1, effective_played)
             tokens = next(t for t in range(1, timing.tokens_for_frames(entry["frames"]) + 1)
                           if timing.frames_for_tokens(t) >= delivered)
             record.update(frame=0, tokens=tokens, frames=delivered, whole=True,
@@ -64,11 +85,24 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
 
 def load(folder, entries, records, layer_entries=None):
     """Read just the selected slices; no full video/audio load or VAE re-encode."""
+    from . import stacks
     windows = []
+    manifest = None
     for record in records:
         tokens = record.get("tokens", 2)
-        entry = layer_entries[record["layer"]] if "layer" in record else entries[record["index"]]
-        video = store.load_video_window(folder, entry, record["frame"] // 17 * 5, tokens)
+        entry_dir = folder
+        if "layer" in record:
+            entry = layer_entries[record["layer"]]
+        elif record.get("source_take"):
+            if manifest is None:
+                manifest = store.load_manifest(folder)
+            resolved = stacks._find_take_by_created(folder, manifest, record["source_take"])
+            if resolved is None:
+                raise ValueError(f"H3 Timeline: memory source box {record['index']} pinned take is missing")
+            entry_dir, entry = resolved
+        else:
+            entry = entries[record["index"]]
+        video = store.load_video_window(entry_dir, entry, record["frame"] // 17 * 5, tokens)
         if video.ndim != 5 or video.shape[1] != 24 or video.shape[2] != tokens:
             raise ValueError(f"H3 Timeline: memory source box {record['index']} has an invalid H3 latent window")
         windows.append(video)

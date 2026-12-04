@@ -93,6 +93,19 @@ def _fit_frames(seconds, fresh, context, total_seconds):
     return frames
 
 
+def _box_visible_frames(box: dict) -> int:
+    """Visible 24fps frame count of a raw Timeline box dict, honoring freeze hold and trim_in/trim_out."""
+    freeze = box.get("freeze")
+    if isinstance(freeze, dict) and type(freeze.get("frames")) is int and freeze["frames"] > 0:
+        rendered = freeze["frames"]
+    else:
+        rendered = max(1, int(box.get("frames") or 107))
+    t_in = int(box["trim_in"]) if type(box.get("trim_in")) is int and box["trim_in"] > 0 else 0
+    raw_out = box.get("trim_out")
+    t_out = min(rendered, int(raw_out)) if type(raw_out) is int else rendered
+    return max(1, t_out - t_in)
+
+
 def _slow_note(frames, fresh, context):
     clips = (length + (0 if new else context) for length, new in zip(frames, fresh))
     slow = [(number, clip / FPS) for number, clip in enumerate(clips, 1) if clip > SOFT_MAX_FRAMES]
@@ -1161,7 +1174,7 @@ async def outline(
     else:
         lines = [f"Populate one beat for each of the {len(boxes)} existing clips in order:"]
         for i, box in enumerate(boxes, 1):
-            dur = round(float(box.get("frames") or 107) / FPS, 1)
+            dur = round(_box_visible_frames(box) / FPS, 1)
             kind = "new scene" if box.get("new_scene") else ("cut" if box.get("cut") else ("opening" if i == 1 else "continue"))
             existing = f" (current beat: {box['beat']})" if box.get("beat") else ""
             lines.append(f"- Clip {i} ({dur}s, {kind}){existing}")
@@ -1822,6 +1835,16 @@ async def expand_clip(
                 '"ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."}'
             )
 
+    prompt_style_rule = (
+        "Write a complete, structured MiniMax H3 clip prompt in 'prompt' using section headers, '[Shot N]' blocks, "
+        "and per-shot 'Prefix: value' cue lines. Always return the COMPLETE ready-to-render clip prompt (never a "
+        "partial diff or snippet). Use exact @imageN/@audioN/@videoN mentions only for provided slots, "
+        "and wrap any spoken dialogue in <d>[Language] spoken words</d>."
+        if advanced
+        else "Write natural visual prose in 'prompt'. Always return the COMPLETE ready-to-render clip prompt (never a "
+        "partial diff or snippet). Use exact @imageN/@audioN/@videoN mentions only for provided slots, "
+        "and wrap any spoken dialogue in <d>[Language] spoken words</d>."
+    )
     system_parts = [
         "You write one self-contained MiniMax H3 video clip prompt from the clip's beat and live scene context.",
         "Authority rule: the clip's current Beat, live preceding clips, and any user revision instruction ALWAYS "
@@ -1892,7 +1915,7 @@ async def expand_clip(
             prev_lines.append(" | ".join(pieces))
         user_parts.append("\n".join(prev_lines))
 
-    frames = int(box.get("frames") or 107)
+    frames = _box_visible_frames(box)
     dur_s = round(frames / FPS, 2)
     transition_desc = (
         "Starts a new scene" if box.get("new_scene")

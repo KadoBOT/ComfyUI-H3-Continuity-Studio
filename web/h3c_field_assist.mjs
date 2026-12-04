@@ -1,10 +1,17 @@
 import {decorateIcon} from './h3c_icons.mjs?v=2123dfc8c97d';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {shotTiming} from './h3c_prompt_shots.mjs?v=89320a8e402f';
-import {lookAt} from './h3c_timeline_model.mjs?v=e6b9bc6c3213';
+import {shotTiming} from './h3c_prompt_shots.mjs?v=21409e6830a3';
+import {lookAt} from './h3c_timeline_model.mjs?v=377a04c22a76';
 
 export const ACTIVE_ASSIST_MESSAGE = 'Finish, discard, or cancel the active AI suggestion first.';
 export const LEAVE_ASSIST_MESSAGE = 'Accept, discard, or cancel the active AI suggestion before leaving this clip.';
+export const DEFAULT_WRITING_STYLE = 'short';
+export const WRITING_STYLES = Object.freeze([
+  Object.freeze({value: 'short', label: 'Short'}),
+  Object.freeze({value: 'detailed', label: 'Detailed'}),
+  Object.freeze({value: 'elaborate', label: 'Elaborate'}),
+]);
+const WRITING_STYLE_VALUES = new Set(WRITING_STYLES.map((item) => item.value));
 const STALE_WARNING = 'The clip prompt changed while generating. Copy this text or Discard and run again.';
 const PLACEHOLDER_GENERATE = 'Optional direction (e.g. tense mood, handheld push-in)\u2026';
 const PLACEHOLDER_ENHANCE = 'Optional direction (e.g. make tighter, more concrete)\u2026';
@@ -45,6 +52,7 @@ const style = () => {
 .h3fa-bar{display:flex;flex-direction:column;gap:6px;margin-top:4px;padding:8px 10px;border:1px solid #3c485c;border-radius:6px;background:#1b2029}
 .h3fa-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .h3fa-input{flex:1 1 180px}
+.h3fa-bar select.h3fa-style{flex:0 0 auto;width:auto}
 .h3fa-proposal{width:100%;min-width:0;resize:vertical}
 .h3fa-status{margin:0;font-size:12px;color:var(--h3b-muted,#aab2bf)}
 .h3fa-error{margin:0;font-size:12px}
@@ -61,11 +69,27 @@ export class FieldAssistController {
     this.bar = null;
     this.requestSeq = 0;
     this._observers = [];
+    this.selectedStyle = DEFAULT_WRITING_STYLE;
   }
 
   _disconnectObservers() {
     for (const obs of this._observers) obs.disconnect();
     this._observers = [];
+  }
+
+  _styleSelect(entry) {
+    const select = el('select', 'h3ct-select h3fa-style');
+    select.setAttribute('aria-label', `Writing style for ${entry.meta.label}`);
+    for (const item of WRITING_STYLES) {
+      const opt = el('option', null, item.label);
+      opt.value = item.value;
+      select.append(opt);
+    }
+    select.value = this.selectedStyle;
+    select.addEventListener('change', () => {
+      if (WRITING_STYLE_VALUES.has(select.value)) this.selectedStyle = select.value;
+    });
+    return select;
   }
 
   canAssist() {
@@ -412,7 +436,7 @@ export class FieldAssistController {
       entry.composeInput = steer;
 
       const row = el('div', 'h3fa-row');
-      row.append(steer, submitBtn, cancelBtn);
+      row.append(steer, this._styleSelect(entry), submitBtn, cancelBtn);
       bar.append(row);
       focusTarget = steer;
     } else if (session.state === 'running') {
@@ -480,7 +504,7 @@ export class FieldAssistController {
       const discardBtn = btn('Discard', () => this._clearSession({restoreFocus: true}));
 
       const followRow = el('div', 'h3fa-row');
-      followRow.append(followUp);
+      followRow.append(followUp, this._styleSelect(entry));
       const actions = el('div', 'h3fa-row');
       actions.append(acceptBtn, refineBtn, tryAgainBtn, discardBtn);
       bar.append(area, followRow, actions);
@@ -606,6 +630,7 @@ export class FieldAssistController {
     const payload = {
       field_key: entry.meta.fieldKey,
       mode,
+      style: this.selectedStyle,
       current_value: mode === 'enhance' ? currentValue : '',
       feedback,
       attempt,

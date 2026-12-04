@@ -223,12 +223,26 @@ def read(prompt, story_id=None, boxes=None, *, timeline_id=None, settings=None, 
         prompt, tl_inputs.get("name", ""), "Timeline name"
     )
     folder = store.sequence_dir(continuity.sequences_root(), name)
+    from . import stacks
     with continuity.SEQUENCE_LOCK:
-        segments = store.load_manifest(folder)["segments"]
+        manifest = store.load_manifest(folder)
+    segments = manifest["segments"]
     first = {}
     for entry in segments:
         first.setdefault((entry.get("timeline") or {}).get("box"), entry)
-    rendered = {box.id: first[box.id] for box in parsed.boxes if (first.get(box.id) or {}).get("video")}
+    rendered = {}
+    for idx, box in enumerate(parsed.boxes):
+        if stacks.has_clip_edits(parsed, idx):
+            res = stacks._resolve_base_entry(folder, parsed, manifest, idx)
+            if res is not None and res[1].get("video"):
+                entry_dir, base_entry = res
+                stack_entry = stacks.current(folder, parsed, idx, base_entry, manifest=manifest, base_dir=entry_dir)
+                if stack_entry is not None:
+                    rendered[box.id] = stack_entry
+                else:
+                    rendered[box.id] = {**base_entry, "_entry_dir": entry_dir} if entry_dir != folder else base_entry
+        elif (first.get(box.id) or {}).get("video"):
+            rendered[box.id] = first[box.id]
     ids = [box.id for box in parsed.boxes]
     if boxes is None:
         if not rendered:
@@ -473,10 +487,31 @@ def summary(tally, vision):
     return f"Checked {'1 box' if count == 1 else f'{count} boxes'}: {said}."
 
 
+def _entry_dir(ctx, entry):
+    return entry.get("_entry_dir") or ctx.folder
+
+
+def _visible_range(ctx, index, entry):
+    """Clip-local `(trim_in, trim_end)` frame bounds for `entry` (0..played for already-sliced stacks)."""
+    played = store.played_frames(entry)
+    if entry.get("stack"):
+        return 0, played
+    from . import stacks
+    trim_in, trim_end, _ = stacks._box_trim(ctx.timeline, index)
+    trim_in = max(0, min(trim_in, max(0, played - 1)))
+    trim_end = max(trim_in + 1, min(trim_end, played)) if played > 0 else 0
+    return trim_in, trim_end
+
+
 def frame_picks(ctx, index, entry):
     """The frames the check reads from box `index`'s saved render: only the frames the movie plays."""
     carried = entry.get("context_frames", 0)
-    return check_frames.picks(ctx.raw[index].get("source"), carried + store.played_frames(entry), carried)
+    trim_in, trim_end = _visible_range(ctx, index, entry)
+    if trim_in == 0 and trim_end == store.played_frames(entry):
+        return check_frames.picks(ctx.raw[index].get("source"), carried + trim_end, carried)
+    visible = max(1, trim_end - trim_in)
+    picks = check_frames.picks(ctx.raw[index].get("source"), carried + visible, carried)
+    return [(shot, frame + trim_in) for shot, frame in picks]
 
 
 def _drift(ctx, index, frames, firsts):
@@ -493,7 +528,7 @@ def _drift(ctx, index, frames, firsts):
         if entry is not None:
             picks = frame_picks(ctx, start, entry)
             try:
-                first = check_frames.read(ctx.folder, entry, picks)
+                first = check_frames.read(_entry_dir(ctx, entry), entry, picks)
                 firsts[start] = check_frames.lab_mean(first), check_frames.texture_mean(first)
             except ValueError:
                 pass
@@ -505,15 +540,25 @@ def _drift(ctx, index, frames, firsts):
             "texture": ratios}
 
 
-def _native_edge_frames(ctx, entry, *, tail=False, count=10):
+def _native_edge_frames(ctx, entry, *, tail=False, count=10, index=None):
     """Read up to `count` frames from the start or end of `entry`'s segment video at its native FPS."""
     video = entry["video"]
     total = video.get("frames") or 0
     if total <= 0:
         return []
-    n = min(count, total)
-    indices = list(range(total - n, total)) if tail else list(range(n))
-    found = media.read_frames(os.path.join(ctx.folder, video["file"]), indices)
+    start_i, end_i = 0, total
+    if index is not None and not entry.get("stack"):
+        trim_in, trim_end = _visible_range(ctx, index, entry)
+        played = store.played_frames(entry)
+        if trim_in > 0 or trim_end < played:
+            fps = video.get("fps") or rules.FPS
+            start_i, span = media.window_at_fps(trim_in, max(1, trim_end - trim_in), fps)
+            start_i = max(0, min(start_i, total - 1))
+            end_i = max(start_i + 1, min(total, start_i + span))
+    avail = end_i - start_i
+    n = min(count, avail)
+    indices = list(range(end_i - n, end_i)) if tail else list(range(start_i, start_i + n))
+    found = media.read_frames(os.path.join(_entry_dir(ctx, entry), video["file"]), indices)
     return [found[idx] for idx in indices]
 
 
@@ -534,8 +579,8 @@ def _continuity_metrics(ctx, index, entry, frames):
     same_scene = not (ctx.timeline.boxes[index].cut and ctx.timeline.boxes[index].new_scene)
     continuous = not rules.is_fresh(ctx.timeline, index)
     try:
-        before_tail = _native_edge_frames(ctx, before, tail=True, count=10)
-        after_head = _native_edge_frames(ctx, entry, tail=False, count=10)
+        before_tail = _native_edge_frames(ctx, before, tail=True, count=10, index=prev_index)
+        after_head = _native_edge_frames(ctx, entry, tail=False, count=10, index=index)
     except (ValueError, OSError, av.error.FFmpegError):
         return metrics
     if not before_tail or not after_head:
@@ -593,24 +638,26 @@ def _holds(ctx, index, entry):
         video = item["video"]
         fps = video.get("fps") or rules.FPS
         at = {number: media.window_at_fps(number, 1, fps)[0] for number in wanted}
-        found = media.read_frames(os.path.join(ctx.folder, video["file"]), sorted(set(at.values())))
+        found = media.read_frames(os.path.join(_entry_dir(ctx, item), video["file"]), sorted(set(at.values())))
         return [found[at[number]] for number in wanted]
 
     try:
-        frames = frames_of(entry, list(range(store.played_frames(entry))))
+        trim_in, trim_end = _visible_range(ctx, index, entry)
+        frames = frames_of(entry, list(range(trim_in, trim_end)))
         prev_index = rules.previous_index(ctx.timeline, index)
         before = ctx.rendered.get(ctx.timeline.boxes[prev_index].id) if prev_index is not None else None
         joined = bool(entry.get("context_frames")) and before is not None
         prepended = False
         if joined:
-            prev_last = frames_of(before, [store.played_frames(before) - 1])
+            _, prev_end = _visible_range(ctx, prev_index, before)
+            prev_last = frames_of(before, [max(0, prev_end - 1)])
             if prev_last and frames and prev_last[0].shape[:2] == frames[0].shape[:2]:
                 frames = prev_last + frames
                 prepended = True
         records = check_frames.hold_records(check_frames.holds(frames), prepended)
         if joined and not any(item.get("join") for item in records):
-            before_tail = _native_edge_frames(ctx, before, tail=True, count=6)
-            after_head = _native_edge_frames(ctx, entry, tail=False, count=6)
+            before_tail = _native_edge_frames(ctx, before, tail=True, count=6, index=prev_index)
+            after_head = _native_edge_frames(ctx, entry, tail=False, count=6, index=index)
             freeze = check_frames.seam_freeze(
                 before_tail, after_head,
                 before_fps=before["video"].get("fps") or rules.FPS,
@@ -699,7 +746,7 @@ async def _check(job, tally):
         entry = ctx.rendered[box_id]
         picks = frame_picks(ctx, index, entry)
         try:
-            frames = await asyncio.to_thread(check_frames.read, ctx.folder, entry, picks)
+            frames = await asyncio.to_thread(check_frames.read, _entry_dir(ctx, entry), entry, picks)
         except ValueError:
             job.notes.append(SKIPPED.format(number=index + 1))
             if check_frames.scene_start(ctx.timeline, index) == index:
@@ -712,7 +759,7 @@ async def _check(job, tally):
         if ctx.vision_model:
             prev_index = rules.previous_index(ctx.timeline, index)
             before = ctx.rendered.get(ids[prev_index]) if prev_index is not None else None
-            previous = os.path.join(ctx.folder, before["stem"] + "_last.png") if before else None
+            previous = os.path.join(_entry_dir(ctx, before), before["stem"] + "_last.png") if before else None
             messages, reply_format, allowed, shots = await asyncio.to_thread(request, ctx, index, picks, frames, previous)
             reply = await _ask(job, messages, reply_format)
             try:

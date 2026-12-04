@@ -337,6 +337,118 @@ class FieldAssistCatalogAndPromptsTest(unittest.TestCase):
             field_assist.clean_field_output("<think>only thought</think>", "lighting")
         self.assertEqual(str(ctx.exception), "The AI returned an empty suggestion. Try again.")
 
+    def test_catalog_scales_cover_all_44_fields(self):
+        self.assertEqual(field_assist.WRITING_STYLES, ("short", "detailed", "elaborate"))
+        self.assertEqual(field_assist.DEFAULT_WRITING_STYLE, "short")
+        self.assertEqual(field_assist.FIELD_SCALES, ("token", "cue", "narrative"))
+
+        by_scale = {s: set() for s in field_assist.FIELD_SCALES}
+        for key, entry in field_assist.FIELD_INSTRUCTIONS.items():
+            scale = entry.get("scale")
+            self.assertIn(scale, by_scale, key)
+            by_scale[scale].add(key)
+
+        expected_tokens = {
+            "style", "composition", "camera_movement", "camera_speed",
+            "camera_amplitude", "shot_size", "effect", "lighting", "dialogue_delivery",
+        }
+        expected_narratives = {"shot_description", "subject_description", "summary"}
+        self.assertEqual(by_scale["token"], expected_tokens)
+        self.assertEqual(by_scale["narrative"], expected_narratives)
+        self.assertEqual(len(by_scale["cue"]), 32)
+        self.assertEqual(sum(len(v) for v in by_scale.values()), 44)
+
+    def test_build_prompts_writing_styles_and_field_scale_boundaries(self):
+        # Short uses compact H3 rules (not the full 400-word H3_WRITING_RULES) and proportional bounds per tier
+        sys_short_tok, _ = field_assist.build_prompts(
+            "camera_movement", "generate", style="short", shot_number=1, context={"prompt": "[Shot 1] Hall."}
+        )
+        sys_short_cue, _ = field_assist.build_prompts(
+            "overall_soundscape", "generate", style="short", context={"prompt": "[Shot 1] Hall."}
+        )
+        sys_short_nar, _ = field_assist.build_prompts(
+            "shot_description", "generate", style="short", shot_number=1, context={"prompt": "[Shot 1] Hall."}
+        )
+        for sys_p in (sys_short_tok, sys_short_cue, sys_short_nar):
+            self.assertNotIn("Intended effects have a trigger, source, form, motion/decay", sys_p)
+            self.assertIn("Short", sys_p)
+        self.assertIn("1–3 words", sys_short_tok)
+        self.assertIn("8–20 words", sys_short_cue)
+        self.assertIn("20–45 words", sys_short_nar)
+        self.assertNotIn("20–45 words", sys_short_tok)
+
+        # Detailed uses full H3_WRITING_RULES + faithful framing
+        sys_det_nar, user_det_nar = field_assist.build_prompts(
+            "shot_description", "enhance", style="detailed", current_value="Elena waits.",
+            shot_number=1, context={"prompt": "[Shot 1] Elena waits."}
+        )
+        self.assertIn("Intended effects have a trigger, source, form, motion/decay", sys_det_nar)
+        self.assertIn("45–90 words", sys_det_nar)
+        self.assertIn("faithful", (sys_det_nar + user_det_nar).lower())
+        self.assertIn("Enhance", user_det_nar)
+
+        # Elaborate allows creative expansion + contradiction repair; token fields stay single-line & compact
+        sys_elab_tok, user_elab_tok = field_assist.build_prompts(
+            "camera_movement", "enhance", style="elaborate", current_value="Zoom In",
+            shot_number=1, context={"prompt": "[Shot 1] Elena stands still."}
+        )
+        self.assertIn("12–18 words", sys_elab_tok)
+        self.assertIn("single-line", sys_elab_tok.lower())
+        self.assertNotIn("70–130 words", sys_elab_tok)
+        self.assertIn("Enhance", user_elab_tok)
+
+        sys_elab_nar, user_elab_nar = field_assist.build_prompts(
+            "shot_description", "enhance", style="elaborate", current_value="She sits still while sprinting.",
+            shot_number=1, context={"prompt": "[Shot 1] She sits still while sprinting."}
+        )
+        self.assertIn("70–130 words", sys_elab_nar)
+        self.assertIn("contradict", (sys_elab_nar + user_elab_nar).lower())
+
+        # dialogue_words always includes playable duration guard across styles
+        for st in field_assist.WRITING_STYLES:
+            sys_dlg, _ = field_assist.build_prompts(
+                "dialogue_words", "generate", style=st, shot_number=1,
+                context={"prompt": "[Shot 1] Mara turns.", "shot_timing": {"number": 1, "duration": 2.5}},
+            )
+            self.assertIn("playable duration", sys_dlg.lower(), st)
+
+        # Unknown style raises ValueError
+        with self.assertRaises(ValueError):
+            field_assist.build_prompts("lighting", "generate", style="dense")
+
+    def test_detailed_and_elaborate_have_no_competing_short_length_instructions(self):
+        # summary must not hardcode 1-2 sentences when Detailed/Elaborate requests more
+        for st in ("detailed", "elaborate"):
+            sys_sum, _ = field_assist.build_prompts("summary", "generate", style=st, context={"prompt": "[Shot 1] Hall."})
+            self.assertNotIn("1–2 concise self-contained sentences", sys_sum, st)
+
+        # dialogue_delivery must not hardcode (1-4 words) when Detailed/Elaborate requests longer phrases
+        for st in ("detailed", "elaborate"):
+            sys_del, _ = field_assist.build_prompts(
+                "dialogue_delivery", "generate", style=st, shot_number=1, context={"prompt": "[Shot 1] Hall."}
+            )
+            self.assertNotIn("1–4 words", sys_del, st)
+
+        # Canonical H3 options says "prefer one verbatim" only in short, not detailed/elaborate
+        sys_short_cam, _ = field_assist.build_prompts(
+            "camera_movement", "generate", style="short", shot_number=1, context={"prompt": "[Shot 1] Hall."}
+        )
+        self.assertIn("prefer one verbatim", sys_short_cam)
+        for st in ("detailed", "elaborate"):
+            sys_cam, _ = field_assist.build_prompts(
+                "camera_movement", "generate", style=st, shot_number=1, context={"prompt": "[Shot 1] Hall."}
+            )
+            self.assertNotIn("prefer one verbatim", sys_cam, st)
+            self.assertIn("never prose sentences", sys_cam.lower(), st)
+
+        # dialogue_words explicitly states playable duration overrides/caps the writing style length target
+        for st in field_assist.WRITING_STYLES:
+            sys_dlg, _ = field_assist.build_prompts(
+                "dialogue_words", "generate", style=st, shot_number=1,
+                context={"prompt": "[Shot 1] Mara turns.", "shot_timing": {"number": 1, "duration": 2.5}},
+            )
+            self.assertIn("overrides", sys_dlg.lower(), st)
+
 
 class FieldAssistRouteTest(unittest.TestCase):
     def test_route_registered(self):
@@ -521,6 +633,38 @@ class FieldAssistRouteTest(unittest.TestCase):
             self.assertFalse(field_assist.FIELD_ASSIST_LOCK.locked())
 
         asyncio.run(run_cancel())
+
+    def test_route_style_defaulting_forwarding_and_validation(self):
+        seen = []
+
+        async def fake_gen(system, user, images=(), **kwargs):
+            seen.append({"system": system, "user": user, "kwargs": kwargs})
+            return "Slow push in toward hands"
+
+        # Omitted style and style=None both default to "short"; explicit style="elaborate" forwards cleanly
+        for override in ({}, {"style": None}, {"style": "elaborate"}):
+            payload = _base_payload(field_key="shot_description", **override)
+            with mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None), \
+                 mock.patch.object(story_writer, "_resolve_snapshot_from_body", return_value=None), \
+                 mock.patch.object(story_backend, "load_ai_settings", return_value={"base_url": "https://api.example/v1", "model": "gpt"}), \
+                 mock.patch.object(story_backend, "resolve_backend", return_value="http"), \
+                 mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+                resp = asyncio.run(routes.prompt_field_assist(_FakeRequest(payload)))
+            self.assertEqual(resp.status, 200, override)
+
+        self.assertIn("20–45 words", seen[0]["system"])
+        self.assertIn("20–45 words", seen[1]["system"])
+        self.assertIn("70–130 words", seen[2]["system"])
+        self.assertEqual(seen[0]["kwargs"]["min_max_length"], 1024)
+
+        # Invalid style returns 400 even while FIELD_ASSIST_LOCK is held (validated before lock/busy check)
+        async def run_invalid():
+            async with field_assist.FIELD_ASSIST_LOCK:
+                for bad_style in ("", "dense", "SHORT", 123, True, []):
+                    r = await routes.prompt_field_assist(_FakeRequest(_base_payload(style=bad_style)))
+                    self.assertEqual(r.status, 400, f"style={bad_style!r}")
+
+        asyncio.run(run_invalid())
 
 
 if __name__ == "__main__":

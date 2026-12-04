@@ -1,7 +1,7 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=e6b9bc6c3213';
+import * as model from './h3c_timeline_model.mjs?v=377a04c22a76';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
 
@@ -573,6 +573,11 @@ export class TakesPanel {
     if (!postedTarget) return;
     postedTarget.seed = take.seed;
     if (section.patch) delete postedTarget.active_take;
+    else if (!section.bridge) {
+      delete postedTarget.source_take;
+      delete postedTarget.source_box;
+      delete postedTarget.freeze;
+    }
     section.confirm = null;
     // The Studio keeps plain keys from ComfyUI, so a Use pressed from the keyboard comes with no click that records the
     // edits before it, such as Render box's new seed. Unless they are recorded first, the Use's Undo also undoes them.
@@ -586,6 +591,11 @@ export class TakesPanel {
       if (live) {
         live.seed = take.seed;
         if (section.patch) delete live.active_take;
+        else if (!section.bridge) {
+          delete live.source_take;
+          delete live.source_box;
+          delete live.freeze;
+        }
       }
       editor.commit();
       editor.host.undoStep?.();

@@ -342,12 +342,16 @@ test('isPromptAdvanced tracks Advanced toggle, existing advanced cues, and per-c
   assert.equal(h.editor.isPromptAdvanced(),false);
   advancedSwitch(h).click();
   assert.equal(h.editor.isPromptAdvanced(),true);
+  // Switching to another clip without Advanced pinned or advanced cues reports false
   h.editor.selected=1;
   assert.equal(h.editor.isPromptAdvanced(),false);
+  // Returning to the pinned clip still reports true even before re-rendering the form
   h.editor.selected=0;
   assert.equal(h.editor.isPromptAdvanced(),true);
+  // Toggling Advanced back off clears the pin
   advancedSwitch(h).click();
   assert.equal(h.editor.isPromptAdvanced(),false);
+  // A clip that already has advanced cues reports true even without a promptForm instance
   h.editor.state.boxes[1].prompt='integrated_multimodal_description:\n[Shot 1] Rainy street.\nLighting: Cool overcast';
   h.editor.promptForm=null;
   h.editor.selected=1;

@@ -1,8 +1,8 @@
 import {promptSections,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {withoutDialogue,readPromptFields,writePromptField} from './h3c_prompt_fields.mjs?v=9d7b95a367db';
-import {FPS,isFresh,playedFrames} from './h3c_timeline_model.mjs?v=e6b9bc6c3213';
-import {layerView} from './h3c_layers.mjs?v=e6b9bc6c3213';
-import {acceptedGuideFrames,frameTargets} from './h3c_shot_preview.mjs?v=e6b9bc6c3213';
+import {FPS,isFresh,visibleFrames} from './h3c_timeline_model.mjs?v=377a04c22a76';
+import {layerView} from './h3c_layers.mjs?v=377a04c22a76';
+import {acceptedGuideFrames,frameTargets} from './h3c_shot_preview.mjs?v=377a04c22a76';
 
 export const promptClock=ms=>{
   ms=Math.round(ms);return `${String(Math.floor(ms/60000)).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}.${String(ms%1000).padStart(3,'0')}`;
@@ -28,7 +28,7 @@ export function shotSpans(source) {
 
 export function shotTiming(state,index,context,videoId=null) {
   const view=videoId?layerView(state,index,videoId):state,box=view.boxes[index];
-  const carry=isFresh(view,index)?0:context,duration=playedFrames(box.frames,box.exact,isFresh(view,index))/FPS;
+  const carry=isFresh(view,index)?0:context,duration=visibleFrames(view,index)/FPS;
   return {duration,carry,shots:shotSpans(box.prompt).map((span,i)=>{
     const nativeMs=i?milliseconds(span.body):0;
     const seconds=i&&nativeMs!==null?Math.round((nativeMs/1000-carry/FPS)*1000)/1000:0;
