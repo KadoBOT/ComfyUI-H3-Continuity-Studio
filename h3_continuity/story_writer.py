@@ -24,6 +24,7 @@ from . import (
     nodes,
     patches,
     project_store,
+    prompt_fields,
     stacks,
     still_prompt_preparation,
     store,
@@ -37,6 +38,24 @@ from .prompt_guidance import SELF_CONTAINED
 from .timing import FPS
 
 OUTLINE_MIN_MAX_LENGTH = 2048
+ADVANCED_CLIP_MIN_MAX_LENGTH = 2048
+ADVANCED_PROMPT_INSTRUCTIONS = """Advanced prompt mode is ON: the user expects a rich, structured MiniMax H3 prompt with per-shot detail fields.
+Structure:
+- Put shot descriptions under `integrated_multimodal_description:` (preserve `detailed_description:` and any existing `subject_definitions:`, `summary:`, `retention_analysis:`, `overall_soundscape:`, or `non_diegetic_music:` sections if already present).
+- Start each shot on its own line with `[Shot 1]` (preserving existing multi-shot `[Shot N]` labels and timestamps unless the instruction asks to change shots), followed by a concise shot narrative.
+- Under each shot, write cue lines at column 0 in exact `Prefix: value` form (no bullets, no markdown bold, no indentation, no duplicate singleton prefixes in the same shot).
+- Every field is optional — omit any field that does not genuinely apply to the shot — but because Advanced mode is ON, actively fill many meaningful fields across the categories below rather than leaving bare prose.
+
+Available per-shot field prefixes (exact case-sensitive spelling):
+- Action: `Initial state:`, `Trigger:`, `Action:` (or `Action 1:`, `Action 2:` for multiple beats), `Contact:`, `Reaction:`, `Physical response:`
+- Camera: `Composition:` (Wide shot / Medium shot / Close-up / Extreme close-up), `Shot size:` (Wide / Medium / Close-up / Extreme close-up), `Camera position:`, `Camera movement:` (e.g. Static Shot, Push In, Pull Out, Pan Left, Pan Right, Truck Left, Truck Right, Tilt Up, Tilt Down, Tracking Shot, Arc Shot, Orbit, Handheld, POV, Shake Slightly), `Camera direction:`, `Camera speed:` (Slow / Normal / Fast), `Camera amplitude:` (Small / Normal / Large), `Camera subject:`, `Focus:`, `Depth of field:`
+- Effects (include only when a real visual/physical effect happens): `Effect 1 trigger:`, `Effect 1:` (e.g. Sparks, Smoke, Dust, Debris, Water, Energy, Explosion, Lightning), `Effect 1 motion:`, `Effect 1 response:` (increment number for additional effects)
+- Lighting: `Lighting:` (e.g. Natural daylight, Warm tungsten, Cool overcast, Side light, Backlight, Soft even key), `Light direction:`, `Colour and contrast:`, `Reflections:`, `Atmosphere:`, `Materials:`
+- Acting: `Gaze:`, `Expression:`, `Breathing:`, `Posture:`, `Hands:`
+- Continuity: `Continuity:`, `Recovery:`, `End state:`
+- Optional basic shot cues: `Style:`, `Scene sound:` (diegetic shot foley/ambience; put clip-wide ambience in `overall_soundscape:` if used)
+
+Keep framing clean and full-frame: do not add unsolicited vignette, film grain, lens flare, or letterboxing unless requested."""
 KEEP_SECONDS = 600
 BUSY = "A story writer job is already running. Cancel it or wait."
 
@@ -1162,6 +1181,7 @@ async def expand_clip(
     force: bool = False,
     instruction: str = "",
     update_premise: bool = False,
+    advanced: bool = False,
 ) -> dict:
     """Expand or revise a single clip into a complete, renderable MiniMax H3 prompt using live preceding track clips."""
     working = copy.deepcopy(timeline_dict if isinstance(timeline_dict, dict) else {"version": 1, "prompt": "", "boxes": []})
@@ -1227,6 +1247,16 @@ async def expand_clip(
         response_format = CLIP_RESPONSE_FORMAT
         json_example = '{"prompt": "...", "ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."}'
 
+    prompt_style_rule = (
+        "Write a complete, structured MiniMax H3 clip prompt in 'prompt' using section headers, '[Shot N]' blocks, "
+        "and per-shot 'Prefix: value' cue lines. Always return the COMPLETE ready-to-render clip prompt (never a "
+        "partial diff or snippet). Use exact @imageN/@audioN/@videoN mentions only for provided slots, "
+        "and wrap any spoken dialogue in <d>[Language] spoken words</d>."
+        if advanced
+        else "Write natural visual prose in 'prompt'. Always return the COMPLETE ready-to-render clip prompt (never a "
+        "partial diff or snippet). Use exact @imageN/@audioN/@videoN mentions only for provided slots, "
+        "and wrap any spoken dialogue in <d>[Language] spoken words</d>."
+    )
     system_parts = [
         "You write one self-contained MiniMax H3 video clip prompt from the clip's beat and live scene context.",
         "Authority rule: the clip's current Beat, live preceding clips, and any user revision instruction ALWAYS "
@@ -1234,10 +1264,10 @@ async def expand_clip(
         "requested change — apply it directly.",
         SELF_CONTAINED,
         f"Reply with a single flat JSON object: {json_example}.",
-        "Write natural visual prose in 'prompt'. Always return the COMPLETE ready-to-render clip prompt (never a "
-        "partial diff or snippet). Use exact @imageN/@audioN/@videoN mentions only for provided slots, "
-        "and wrap any spoken dialogue in <d>[Language] spoken words</d>.",
+        prompt_style_rule,
     ]
+    if advanced:
+        system_parts.append(ADVANCED_PROMPT_INSTRUCTIONS)
     if clean_instruction:
         system_parts.append(
             "In-place revision: integrate the user's requested change into the clip's current prompt and return the "
@@ -1321,6 +1351,11 @@ async def expand_clip(
         )
         if update_premise:
             clip_lines.append("Update the 'premise' field so the Story Premise matches this revised direction.")
+    if advanced:
+        clip_lines.append(
+            "Advanced mode is ON: return a structured H3 prompt with [Shot N] blocks and populate all meaningful "
+            "optional advanced shot fields for each shot."
+        )
     if box.get("first"):
         clip_lines.append(f"First frame reference: @{box['first']}")
     if box.get("last"):
@@ -1338,6 +1373,7 @@ async def expand_clip(
         if prev_frame is not None:
             images.append(prev_frame)
 
+    min_max_length = ADVANCED_CLIP_MIN_MAX_LENGTH if advanced else None
     user = "\n\n".join(user_parts)
     first_reply = await _call_backend(
         system,
@@ -1345,6 +1381,7 @@ async def expand_clip(
         images,
         ctx=backend_ctx,
         response_format=response_format,
+        min_max_length=min_max_length,
         seed_offset=0,
     )
     parsed_clip = _parse_clip_reply(first_reply)
@@ -1358,6 +1395,7 @@ async def expand_clip(
             images,
             ctx=backend_ctx,
             response_format=response_format,
+            min_max_length=min_max_length,
             seed_offset=1,
         )
         parsed_clip = _parse_clip_reply(retry_reply)
@@ -1379,9 +1417,15 @@ async def expand_clip(
 
     allowed, shared = _allowed_slots(working, box, backend_ctx)
     raw_prompt = parsed_clip["prompt"]
+    if advanced and prompt_fields.sections(raw_prompt) is None and prompt_fields.SHOT.search(prompt_fields.without_dialogue(raw_prompt)):
+        raw_prompt = f"integrated_multimodal_description:\n{raw_prompt}"
     sound_note = parsed_clip["sound_note"]
     if sound_note and sound_note.casefold() not in raw_prompt.casefold() and "overall_soundscape:" not in raw_prompt:
-        raw_prompt = f"{raw_prompt}\n\nSound: {sound_note}"
+        if prompt_fields.sections(raw_prompt) is not None:
+            if not re.search(r"(?m)^Scene sound:[ \t]*", prompt_fields.without_dialogue(raw_prompt)):
+                raw_prompt = f"{raw_prompt}\n\noverall_soundscape:\n{sound_note}"
+        else:
+            raw_prompt = f"{raw_prompt}\n\nSound: {sound_note}"
     prompt_text = _sanitize_mentions(raw_prompt, allowed, shared, notes=notes)
 
     final_prompt, cast_map, schedule = _apply_cast_bindings(
@@ -2683,6 +2727,7 @@ class WriterJobs:
             force = bool(body.get("force", False))
             instruction = str(body.get("instruction") or "").strip()
             update_premise = bool(body.get("update_premise", False))
+            advanced = bool(body.get("advanced", False))
         except (ValueError, TypeError) as err:
             return {"ok": False, "error": str(err)}
         project_id = str(body.get("project_id") or "").strip()
@@ -2696,6 +2741,7 @@ class WriterJobs:
                 force=force,
                 instruction=instruction,
                 update_premise=update_premise,
+                advanced=advanced,
             ),
             request_id=body.get("request_id"),
             client=str(body.get("client") or ""),

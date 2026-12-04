@@ -7,7 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=e84b155c5c0f';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel} from './h3c_prompt_form.mjs?v=2237bc7b7217';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=8e8518a49549';
 import * as model from './h3c_timeline_model.mjs?v=eb6c2c9f5291';
 import * as videoLayers from './h3c_layers.mjs?v=eb6c2c9f5291';
 import {audioSourceLocked} from './h3c_audio_windows.mjs?v=1fba81786b1d';
@@ -618,7 +618,7 @@ export class TimelineEditor {
     this.feedbackInput.addEventListener('input', () => this.renderFeedback());
     this.editMessage = el('div', 'h3ct-hint');
     this.feedbackButton = button('Apply feedback', 'Keep the existing story while incorporating this suggestion',
-      () => this.editStory({kind: 'feedback', text: this.feedbackInput.value, box: this.box()?.id}));
+      () => this.editStory({kind: 'feedback', text: this.feedbackInput.value, box: this.box()?.id, advanced: this.isPromptAdvanced()}));
     this.feedbackSection.body.append(this.feedbackInput, this.feedbackButton, this.editMessage);
 
     const lane = this.laneEl = el('div', 'h3ct-lane');
@@ -988,6 +988,7 @@ export class TimelineEditor {
           index: this.selected,
           instruction,
           updatePremise: !!this.revisePremiseCheckbox.checked,
+          advanced: this.isPromptAdvanced(box),
           onDone: () => { this.reviseInput.value = ''; },
         },
       }));
@@ -4797,6 +4798,13 @@ export class TimelineEditor {
     this.promptForm ??= new PromptFormPanel(this);
     if(this.promptForm.root.parentNode!==this.structureEl)this.structureEl.append(this.promptForm.root);
     this.promptForm.render();
+  }
+
+  isPromptAdvanced(box = this.box()) {
+    if (!box) return false;
+    const pin = this.promptForm?.advancedPins?.get(box.id);
+    if (this.readOnly?.length && pin !== undefined) return pin;
+    return pin === true || hasAdvancedCues(box.prompt ?? '', {tags: this.pickedInfo?.().tags ?? []});
   }
 
   async editStory(edit) {

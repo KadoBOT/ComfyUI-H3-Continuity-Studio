@@ -19,6 +19,8 @@ const DETAIL_TABS=[
   {key:'detail_continuity',title:'Continuity',icon:'link',fields:['continuity','recovery','end_state']},
 ];
 const titleOf=name=>SECTION_TITLES[name]??DETAIL_TABS.find(t=>t.key===name)?.title??'Existing text';
+export const hasAdvancedCues=(source,{tags=[]}={})=>readPromptFields(source,{tags}).sections
+  .some(s=>s.entries.some(e=>e.kind==='cue'&&SHOT_FIELDS.find(f=>f.key===e.value.key)?.advanced&&e.value.text.trim()));
 let ids=0;
 const style=()=>{
   if(document.getElementById('h3pf-style'))return;

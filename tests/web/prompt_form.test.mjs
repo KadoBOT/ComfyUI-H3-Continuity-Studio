@@ -280,3 +280,24 @@ test('Action tab keeps duplicate singleton hints alongside numbered actions and 
   h2.input('Shot 1 Action 2','Second');
   assert.equal(h2.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nAction: First\nAction 1: Numbered\nAction 2: Second');
 });
+test('isPromptAdvanced tracks Advanced toggle, existing advanced cues, and per-clip pins',()=>{
+  const h=formHarness({prompt:'A plain prose prompt.'});
+  h.editor.state.boxes.push({...h.editor.state.boxes[0],id:'b',prompt:'Another plain clip.'});
+  assert.equal(h.editor.isPromptAdvanced(),false);
+  advancedSwitch(h).click();
+  assert.equal(h.editor.isPromptAdvanced(),true);
+  // Switching to another clip without Advanced pinned or advanced cues reports false
+  h.editor.selected=1;
+  assert.equal(h.editor.isPromptAdvanced(),false);
+  // Returning to the pinned clip still reports true even before re-rendering the form
+  h.editor.selected=0;
+  assert.equal(h.editor.isPromptAdvanced(),true);
+  // Toggling Advanced back off clears the pin
+  advancedSwitch(h).click();
+  assert.equal(h.editor.isPromptAdvanced(),false);
+  // A clip that already has advanced cues reports true even without a promptForm instance
+  h.editor.state.boxes[1].prompt='integrated_multimodal_description:\n[Shot 1] Rainy street.\nLighting: Cool overcast';
+  h.editor.promptForm=null;
+  h.editor.selected=1;
+  assert.equal(h.editor.isPromptAdvanced(),true);
+});

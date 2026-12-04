@@ -1261,12 +1261,14 @@ export class Studio {
       } else if (action === 'revise') {
         const instruction = String(detail.instruction ?? '').trim();
         const updatePremise = Boolean(detail.updatePremise);
+        const advanced = Boolean(detail.advanced);
         if (!instruction) return;
         this.showActivity({text: `Revising clip ${num} with AI…`, onStop});
         await host.runStoryExpand?.(boxId, {
           force: true,
           instruction,
           updatePremise,
+          advanced,
           onProgress: (v) => this.showActivity({text: v?.progress || `Revising clip ${num}…`, onStop}),
         });
         detail.onDone?.();

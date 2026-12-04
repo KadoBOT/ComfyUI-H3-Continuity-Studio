@@ -790,6 +790,132 @@ class StoryWriterTest(unittest.TestCase):
 
         asyncio.run(route_scenario())
 
+    def test_expand_clip_advanced_mode_requests_structured_advanced_fields_and_forwards_route(self):
+        from h3_continuity import prompt_fields
+
+        calls = []
+        structured_reply = (
+            "[Shot 1] Elena grips the brass handle and slams the porch door in pouring night rain.\n"
+            "Initial state: Elena stands inside the open doorway with one hand on the timber edge.\n"
+            "Trigger: A sudden gust drives rain across the threshold.\n"
+            "Action: Elena wrenches the door inward until it latches hard.\n"
+            "Physical response: Rainwater sprays off the wet frame and her dark coat hem snaps back.\n"
+            "Composition: Close-up\n"
+            "Shot size: Close-up\n"
+            "Camera position: Low eye-level just inside the hallway angled toward the doorway.\n"
+            "Camera movement: Push In\n"
+            "Camera speed: Slow\n"
+            "Lighting: Cool overcast\n"
+            "Light direction: Cool storm moonlight from behind her, warm hallway practical on her cheek.\n"
+            "Atmosphere: Driving night rain and windblown mist across the porch.\n"
+            "Gaze: Locked fiercely toward the dark storm outside.\n"
+            "Expression: Furrowed brow, clenched jaw, wet strands stuck to her forehead.\n"
+            "End state: The door is bolted shut and Elena stands tense beside the frame."
+        )
+
+        async def fake_gen(system, user, images=(), **kwargs):
+            calls.append({"system": system, "user": user, "kwargs": kwargs})
+            return json.dumps({
+                "prompt": structured_reply,
+                "beat": "Elena slams the porch door shut in pouring night rain.",
+                "ending_summary": "Door shut tight; Elena tense in hallway.",
+                "cast": ["Elena"],
+                "place": "Porch",
+                "sound_note": "Heavy night rain drumming on timber and distant thunder.",
+            })
+
+        tl = _base_timeline(
+            [{
+                "id": "b1",
+                "frames": 107,
+                "prompt": "Warm sunny morning shot of Elena smiling calmly on the porch.",
+                "seed": 7,
+                "cut": False,
+                "first": "",
+                "last": "",
+                "beat": "Elena greets the sunny morning calmly.",
+                "prompt_origin": "manual",
+            }],
+            story={
+                "title": "Porch Light",
+                "premise": "Elena enjoys a peaceful sunny morning on her porch.",
+                "rules": "35mm cinematic lighting.",
+                "template": "",
+                "idea_images": [],
+                "continuity_notes": "Calm daytime mood.",
+            },
+        )
+
+        # Default (advanced=False) keeps natural prose instruction and default max_length
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+            asyncio.run(
+                story_writer.expand_clip(
+                    tl,
+                    "b1",
+                    backend_ctx={},
+                    instruction="make her angry, switch to night rain",
+                )
+            )
+        self.assertIn("Write natural visual prose in 'prompt'.", calls[0]["system"])
+        self.assertNotIn("Advanced prompt mode is ON", calls[0]["system"])
+        self.assertNotIn("Advanced mode is ON", calls[0]["user"])
+        self.assertIsNone(calls[0]["kwargs"].get("min_max_length"))
+
+        # Advanced mode ON instructs structured H3 prompt with optional advanced fields and higher token budget
+        calls.clear()
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+            res = asyncio.run(
+                story_writer.expand_clip(
+                    tl,
+                    "b1",
+                    backend_ctx={},
+                    instruction="make her angry, switch to night rain",
+                    advanced=True,
+                )
+            )
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("Write natural visual prose in 'prompt'.", calls[0]["system"])
+        self.assertIn("Advanced prompt mode is ON", calls[0]["system"])
+        self.assertIn("Every field is optional", calls[0]["system"])
+        for prefix in ("Initial state:", "Camera movement:", "Effect 1:", "Lighting:", "Expression:", "End state:"):
+            self.assertIn(prefix, calls[0]["system"])
+        self.assertIn("Advanced mode is ON", calls[0]["user"])
+        self.assertEqual(calls[0]["kwargs"].get("min_max_length"), story_writer.ADVANCED_CLIP_MIN_MAX_LENGTH)
+
+        # Bare [Shot 1] is normalized under integrated_multimodal_description: and sound_note uses overall_soundscape:
+        self.assertTrue(res["prompt"].startswith("integrated_multimodal_description:\n[Shot 1]"))
+        self.assertIn("\n\noverall_soundscape:\nHeavy night rain drumming on timber", res["prompt"])
+        self.assertNotIn("\n\nSound:", res["prompt"])
+        inspected = prompt_fields.inspect(res["prompt"])
+        self.assertTrue(inspected["structured"])
+        self.assertGreaterEqual(inspected["summary"]["advanced_cues"], 10)
+        self.assertEqual(inspected["summary"]["unstructured_text"], 0)
+
+        # Verify POST /h3c/story/expand forwards advanced=True through WriterJobs.start_expand
+        calls.clear()
+
+        async def route_scenario():
+            with mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+                started_resp = await routes.story_expand(_FakeRequest({
+                    "timeline": tl,
+                    "box_id": "b1",
+                    "instruction": "make her angry, switch to night rain",
+                    "advanced": True,
+                }))
+                started = json.loads(started_resp.text)
+                self.assertTrue(started["ok"])
+                job_id = started["job"]
+                for _ in range(50):
+                    view = story_writer.WRITER_JOBS.poll(job_id)
+                    if view and view["state"] != "running":
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertEqual(view["state"], "done")
+                self.assertEqual(len(calls), 1)
+                self.assertIn("Advanced prompt mode is ON", calls[0]["system"])
+
+        asyncio.run(route_scenario())
+
 
 if __name__ == "__main__":
     unittest.main()
