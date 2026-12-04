@@ -2,6 +2,26 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.1.0] - 2026-12-04
+
+> Structured MiniMax H3 AI clip output, Prompt Field AI Assist writing styles, deduplicated shot detail tabs, trimmed/split clip-length accuracy, and multi-browser reference/still sync fixes.
+
+### Added
+
+- **Prompt Field AI Assist writing styles & 3-tier field length boundaries (#129).** Added a session-persistent **Short** (default) / **Detailed** / **Elaborate** writing-style selector to Prompt Field AI Assist in both Compose and Preview (**Try again** & **Refine**), backed by 3-tier per-field length boundaries (`token` / `cue` / `narrative`) across all 44 eligible fields and compact core H3 rules for **Short** mode (`POST /h3c/prompt/field-assist` remains backwards-compatible).
+- **Advanced-mode AI clip revision & structured MiniMax H3 JSON output (#128, #131).** **Revise clip with AI** and **Apply feedback** now forward the clip's **Advanced** mode state (`advanced: true` when toggled on or when advanced cues exist) and raise the token budget so local models never truncate mid-JSON. `expand_clip` now requests strict structured JSON schemas (`CLIP_STRUCTURED_*` / `CLIP_ADVANCED_*`) compiled deterministically into canonical MiniMax H3 section order (`subject_definitions` → `summary` → `retention_analysis` → `detailed_description` / `integrated_multimodal_description` → `overall_soundscape` → `non_diegetic_music`) with column-0 `SHOT_FIELDS` cues and native dialogue/timestamp formatting.
+- **Deduplicated Shot Detail tabs (#126).** Moved per-shot camera, action, and scene-sound cues out of the **Shots** tab into dedicated **Action**, **Camera**, and **Soundscape** tabs (alongside **Effects**, **Lighting**, **Acting**, and **Continuity** under **Advanced**), preserving duplicate `Action` hints and avoiding `Action 1` numbering collisions.
+
+### Fixed
+
+- **Structured prompt form authoring, `[Add shot]`, and Cast binding integrity (#131).**
+  - Fixed `_apply_cast_bindings` and added canonical H3 structure repair so shots, style text, and `Sound:` lines can never leak into `subject_definitions:` / `<Subject N>` definitions (always emitting `detailed_description:` and `overall_soundscape:`).
+  - Fixed `[Add shot]` doing nothing (and appending `[Shot 1]` inside the last `<Subject N>`) when other H3 sections existed without a visual section; it now inserts `detailed_description:` or `integrated_multimodal_description:` at the canonical section position.
+  - Enabled filling any **Advanced** tab or **Scene sound** field without creating a shot first; Shot 1 fields render immediately and scaffold `[Shot 1]` in canonical section order on first edit (upgrading `integrated_multimodal_description:` → `detailed_description:` if subjects are added later).
+  - Polished Prompt Form UI: moved the AI sparkle/wand button inside the input box (top-right, scrollbar-aware), converted subject row actions (`Add source`, `Unlink from Cast`, `Remove entry`) into compact icon buttons in the description label row, visually separated section-level add controls in `.h3pf-section-footer`, and renamed `Add definition` → **Add subject / reference**.
+- **Honor visible trimmed/split clip length across inspector, generation, and downstream tools (#130).** Inspector length labels, Settings (`Exact length` / `Frames`), node face, whole-clip generation (`commitClipEditsForRender`), carry-conflict checks, `shotTiming`, dialogue/audio windows, `visual_memory`, `story_check`, and `story_writer` now consistently use visible trimmed/split/freeze frame lengths instead of raw untrimmed `box.frames`.
+- **Reference preparation & multi-browser sync conflicts (#125, #127).** Prevented `writeTimeline` cache poisoning, recovered orphaned reference preparation candidates, and stopped false external sync conflicts across multiple browser tabs during reference and still generation.
+
 ## [2.0.0] - 2026-12-03
 
 > Major release bringing non-destructive video editing, unified SQLite Studio persistence & Story authoring, Prompt Field AI Assist, and full parity with `v1.7.0`–`v1.9.0`.
