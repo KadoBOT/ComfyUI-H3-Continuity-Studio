@@ -349,6 +349,7 @@ export class TimelineHost {
       refreshTextAiStatus: () => this.refreshTextAiStatus(),
       aiSettingsChecked: () => this._aiSettingsChecked,
       assistPromptField: (payload, opts) => this.assistPromptField(payload, opts),
+      assistPromptBlock: (payload, opts) => this.assistPromptBlock(payload, opts),
       storyBusy: () => Boolean(this.storyJob || this.checkJob),
       bible: async (body, {signal} = {}) => (await api.fetchApi(BIBLE_URL, {method: 'POST',
         headers: {'Content-Type': 'application/json'}, signal, body: stringifyJSON(body)})).json(),
@@ -1505,6 +1506,24 @@ export class TimelineHost {
     const { snapshot, timelineId } = await this.captureSnapshotForStory();
     if (signal?.aborted) throw abortErr();
     return this.storyClient.assistPromptField({
+      ...payload,
+      snapshot,
+      timeline_id: timelineId,
+      ...(this.projectId ? { project_id: this.projectId } : {}),
+    }, { signal });
+  }
+
+  async assistPromptBlock(payload = {}, { signal } = {}) {
+    const abortErr = () => {
+      if (signal?.reason instanceof Error || signal?.reason?.name === 'AbortError') return signal.reason;
+      const err = new Error('Block assist request aborted.');
+      err.name = 'AbortError';
+      return err;
+    };
+    if (signal?.aborted) throw abortErr();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    if (signal?.aborted) throw abortErr();
+    return this.storyClient.assistPromptBlock({
       ...payload,
       snapshot,
       timeline_id: timelineId,

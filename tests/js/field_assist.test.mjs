@@ -939,3 +939,26 @@ test('writing-style dropdown placement, Preview switching, re-render retention, 
   assert.ok(styleTag, '#h3fa-style stylesheet is mounted');
   assert.match(styleTag.textContent, /\.h3fa-bar\s+select\.h3fa-style\{[^}]*width:auto/);
 });
+
+test('assistPromptBlock POSTs to /h3c/prompt/block-assist with AbortSignal', async () => {
+  const {assistPromptBlock, StoryClient} = await import('../../web/h3c_story_client.mjs');
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({url, init});
+    return {ok: true, status: 200, text: async () => JSON.stringify({ok: true, fields: {f1: 'Push In'}, backend: 'http'})};
+  };
+  try {
+    const ac = new AbortController();
+    const client = new StoryClient();
+    const res = await client.assistPromptBlock({block_key: 'detail_camera'}, {signal: ac.signal});
+    assert.equal(res.fields.f1, 'Push In');
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /\/h3c\/prompt\/block-assist$/);
+    assert.equal(calls[0].init.method, 'POST');
+    assert.equal(calls[0].init.signal, ac.signal);
+    assert.equal(typeof assistPromptBlock, 'function');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
