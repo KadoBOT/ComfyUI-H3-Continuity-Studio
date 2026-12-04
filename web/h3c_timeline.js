@@ -7,14 +7,14 @@ import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
-import { StoryClient } from './h3c_story_client.mjs?v=cf674746e62c';
+import { StoryClient } from './h3c_story_client.mjs?v=9e3a4df26d80';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
 import { studio } from './h3c_studio.mjs?v=ac7a4da81f19';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=67ee3b541406';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=a233307c4194';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=5e9444784bc4';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=377a04c22a76';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=f9f3189d0598';
 import { pictureRefs } from './h3c_pictures.mjs?v=95a4f28315e3';

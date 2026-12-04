@@ -578,7 +578,7 @@ test('multiple retention rows keep distinct assist sessions across re-render', a
   });
   h.openTab('Reference retention');
 
-  const triggers = h.allTriggers();
+  const triggers = h.allTriggers().filter((b) => /Retention details/.test(b.getAttribute('aria-label')));
   assert.equal(triggers.length, 2, 'both retention rows have Retention details trigger');
 
   // Open assist on row 2
@@ -1188,4 +1188,241 @@ test('FieldAssistController block mode: mutual exclusion with field assist, onAc
   buttonNamed(findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0], 'Accept').click();
   assert.equal(ctrl.session.stale, true);
   assert.equal(buttonNamed(findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0], 'Accept').disabled, true);
+});
+
+test('PromptFormPanel block triggers: per-shot, whole-tab on >=2 shots, clip-wide tabs, and exclusions', () => {
+  // 1-shot clip on Camera tab -> only Shot 1 Camera trigger (no All shots — Camera)
+  const h1 = makeHarness({
+    prompt: 'subject_definitions:\n<Subject 1> is Elena.\n\nsummary:\nA quiet pause.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Coat.\n\ndetailed_description:\n[Shot 1] Elena pauses.\n\nnon_diegetic_music:\nLow strings.',
+  });
+  h1.advancedSwitch().click();
+  h1.openTab('Camera');
+  assert.ok(h1.trigger('Shot 1 Camera block'));
+  assert.equal(h1.trigger('All shots — Camera'), undefined);
+
+  // Clip-wide tabs with entries -> triggers present
+  h1.openTab('Subjects & references');
+  assert.ok(h1.trigger('Subjects & references'));
+  h1.openTab('Reference retention');
+  assert.ok(h1.trigger('Reference retention'));
+  h1.openTab('Soundscape');
+  assert.ok(h1.trigger('Soundscape block'));
+
+  // Single-field tabs -> no block triggers (only the single field trigger)
+  h1.openTab('Summary');
+  assert.equal(findAll(h1.panel.root, (n) => n.classList?.contains('h3pf-block-head')).length, 0);
+  h1.openTab('Background music');
+  assert.equal(findAll(h1.panel.root, (n) => n.classList?.contains('h3pf-block-head')).length, 0);
+
+  // 2-shot clip -> both All shots and per-Shot N triggers on Shots and detail tabs
+  const h2 = makeHarness({
+    prompt: 'detailed_description:\n[Shot 1] Elena opens door.\n[Shot 2] At 00:02.000, Marcus looks up.',
+  });
+  h2.advancedSwitch().click();
+  h2.openTab('Shots');
+  assert.ok(h2.trigger('All shots — Shots'));
+  assert.ok(h2.trigger('Shot 1 block'));
+  assert.ok(h2.trigger('Shot 2 block'));
+
+  h2.openTab('Camera');
+  assert.ok(h2.trigger('All shots — Camera'));
+  assert.ok(h2.trigger('Shot 1 Camera block'));
+  assert.ok(h2.trigger('Shot 2 Camera block'));
+
+  // Empty structured tabs -> no block triggers
+  h2.openTab('Subjects & references');
+  assert.equal(h2.trigger('Subjects & references'), undefined);
+  h2.openTab('Reference retention');
+  assert.equal(h2.trigger('Reference retention'), undefined);
+
+  // Read-only or no AI -> no block triggers
+  h2.openTab('Camera');
+  h2.setReadOnly(['Locked']);
+  assert.equal(h2.trigger('All shots — Camera'), undefined);
+  assert.equal(h2.trigger('Shot 1 Camera block'), undefined);
+  h2.setReadOnly([]);
+  h2.setTextAi(false);
+  assert.equal(h2.trigger('Shot 1 Camera block'), undefined);
+});
+
+test('PromptFormPanel atomic Camera block Accept adds, updates, clears cues in 1-step Undo and pins Advanced', async () => {
+  const initial = 'detailed_description:\n[Shot 1] Elena pauses at the doorway.\nCamera movement: Static Shot\nCamera speed: Fast';
+  const h = makeHarness({
+    prompt: initial,
+    assistBlockImpl: (payload) => {
+      const byKey = (fk) => payload.fields.find((f) => f.field_key === fk).id;
+      return Promise.resolve({
+        ok: true,
+        fields: {
+          [byKey('composition')]: 'Close-up',
+          [byKey('camera_position')]: 'Low eye-level beside the doorframe',
+          [byKey('camera_movement')]: 'Push In',
+          [byKey('camera_speed')]: '',
+        },
+        backend: 'http',
+      });
+    },
+  });
+  h.advancedSwitch().click();
+  h.openTab('Camera');
+  h.trigger('Shot 1 Camera block').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  buttonNamed(h.region(), 'Accept').click();
+  assert.equal(h.applyCalls.length, 1);
+  assert.equal(h.applyCalls[0].structural, true);
+  const next = h.editor.video().prompt;
+  assert.match(next, /Composition: Close-up/);
+  assert.match(next, /Camera position: Low eye-level beside the doorframe/);
+  assert.match(next, /Camera movement: Push In/);
+  assert.doesNotMatch(next, /Camera speed:/);
+  assert.equal(h.panel.advanced, true);
+
+  // 1-step Undo: exactly one history entry added on top of initial state
+  assert.equal(h.flushCalls(), 1);
+  assert.ok(h.undoSteps() >= 2);
+  assert.equal(h.history.entries.length, 2);
+  assert.equal(JSON.parse(h.history.entries[0].value).timeline.boxes[0].prompt, initial);
+});
+
+test('PromptFormPanel atomic Action block Accept handles repeatable Action singleton promotion and clearing', async () => {
+  const h = makeHarness({
+    prompt: 'detailed_description:\n[Shot 1] Elena reaches.\nAction: Reaches for the latch.',
+    assistBlockImpl: (payload) => {
+      const actions = payload.fields.filter((f) => f.field_key === 'action');
+      assert.equal(actions.length, 2);
+      return Promise.resolve({
+        ok: true,
+        fields: {
+          [actions[0].id]: 'Grabs the iron latch firmly',
+          [actions[1].id]: 'Pulls the heavy door inward',
+        },
+        backend: 'http',
+      });
+    },
+  });
+  h.advancedSwitch().click();
+  h.openTab('Action');
+  buttonNamed(h.panel.root, 'Add Shot 1 action').click();
+  h.trigger('Shot 1 Action block').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  buttonNamed(h.region(), 'Accept').click();
+  assert.equal(h.applyCalls.length, 1);
+  const next = h.editor.video().prompt;
+  assert.match(next, /Action 1: Grabs the iron latch firmly/);
+  assert.match(next, /Action 2: Pulls the heavy door inward/);
+});
+
+test('PromptFormPanel atomic Shots block Accept updates narrative, style, dialogue words & delivery preserving metadata', async () => {
+  const h = makeHarness({
+    prompt: 'detailed_description:\n[Shot 1] At 00:00.000, Elena stands still.\nStyle: Live-action\nDialogue: <Subject 1> (S1), Quietly, says: <d>[English] Wait here.</d>',
+    dialogue: 'manual',
+    assistBlockImpl: (payload) => {
+      const byKey = (fk) => payload.fields.find((f) => f.field_key === fk).id;
+      return Promise.resolve({
+        ok: true,
+        fields: {
+          [byKey('shot_description')]: 'Elena leans forward and checks the hallway.',
+          [byKey('style')]: 'Modern digital',
+          [byKey('dialogue_words')]: 'Stay right behind me.',
+          [byKey('dialogue_delivery')]: 'Whispering',
+        },
+        backend: 'http',
+      });
+    },
+  });
+  h.openTab('Shots');
+  h.trigger('Shot 1 block').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  buttonNamed(h.region(), 'Accept').click();
+  assert.equal(h.applyCalls.length, 1);
+  const next = h.editor.video().prompt;
+  assert.match(next, /\[Shot 1\] At 00:00\.000, Elena leans forward and checks the hallway\./);
+  assert.match(next, /Style: Modern digital/);
+  assert.match(next, /<Subject 1> \(S1\), Whispering, says: <d>\[English\] Stay right behind me\.<\/d>/);
+
+  // Non-manual dialogue mode excludes dialogue fields from block payload
+  h.editor.video().dialogue = 'recording';
+  h.panel.render();
+  h.trigger('Shot 1 block').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  const keysSent = h.blockAssistCalls.at(-1).payload.fields.map((f) => f.field_key);
+  assert.equal(keysSent.includes('dialogue_words'), false);
+  assert.equal(keysSent.includes('dialogue_delivery'), false);
+});
+
+test('PromptFormPanel Subjects, Retention, and Soundscape (virtual + Include toggle) block Accepts preserve bindings', async () => {
+  const h = makeHarness({
+    prompt: 'subject_definitions:\n<Subject 1> is Woman in olive coat; appearance reference: @image1\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1] wardrobe): fully_preserved - Coat only.\n\ndetailed_description:\n[Shot 1] Elena walks down the hall.',
+    assistBlockImpl: (payload) => {
+      if (payload.block_key === 'subject_definitions') {
+        return Promise.resolve({
+          ok: true,
+          fields: Object.fromEntries(payload.fields.map((f, i) => [f.id, i === 0 ? 'Woman in rain-soaked olive coat' : 'Tall man carrying brass lantern'])),
+          backend: 'http',
+        });
+      }
+      if (payload.block_key === 'retention_analysis') {
+        return Promise.resolve({
+          ok: true,
+          fields: {[payload.fields[0].id]: 'Preserve wet olive coat fabric and shoulder seam.'},
+          backend: 'http',
+        });
+      }
+      if (payload.block_key === 'overall_soundscape') {
+        const byKey = (fk) => payload.fields.find((f) => f.field_key === fk).id;
+        return Promise.resolve({
+          ok: true,
+          fields: {
+            [byKey('overall_soundscape')]: 'Distant rain tapping against narrow corridor glass.',
+            [byKey('scene_sound')]: 'Soft wet footsteps echoing on stone tiles.',
+          },
+          backend: 'http',
+        });
+      }
+      return Promise.resolve({ok: true, fields: {}, backend: 'http'});
+    },
+  });
+
+  // Subjects & references: existing with @image1 + freshly added complete <Subject 2> draft row
+  h.openTab('Subjects & references');
+  buttonNamed(h.panel.root, 'Add subject / reference').click();
+  h.trigger('Subjects & references').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+  buttonNamed(h.region(), 'Accept').click();
+  assert.match(h.editor.video().prompt, /<Subject 1> is Woman in rain-soaked olive coat; appearance reference: @image1/);
+  assert.match(h.editor.video().prompt, /<Subject 2> is Tall man carrying brass lantern/);
+  assert.equal(h.panel.newRows.length, 0);
+
+  // Reference retention: preserves target, shots, scope, relationship
+  h.openTab('Reference retention');
+  h.trigger('Reference retention').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+  buttonNamed(h.region(), 'Accept').click();
+  assert.match(h.editor.video().prompt, /<Subject 1> \(appears in \[Shot 1\] wardrobe\): fully_preserved - Preserve wet olive coat fabric and shoulder seam\./);
+
+  // Soundscape (no overall_soundscape section yet, Include in prompt ON) -> creates overall_soundscape + Shot 1 Scene sound atomically
+  h.openTab('Soundscape');
+  h.trigger('Soundscape block').click();
+  buttonNamed(h.region(), 'Generate').click();
+  await new Promise((r) => setTimeout(r, 0));
+  buttonNamed(h.region(), 'Accept').click();
+  assert.match(h.editor.video().prompt, /overall_soundscape:\nDistant rain tapping against narrow corridor glass\./);
+  assert.match(h.editor.video().prompt, /Scene sound: Soft wet footsteps echoing on stone tiles\./);
+
+  // Toggle Include in prompt OFF on Soundscape -> clip-wide overall_soundscape excluded from block payload
+  const includeSwitch = findAll(h.panel.root, (n) => n.getAttribute?.('role') === 'switch' && /Include in prompt/.test(n.textContent))[0];
+  includeSwitch.click();
+  h.trigger('Soundscape block').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  const soundKeys = h.blockAssistCalls.at(-1).payload.fields.map((f) => f.field_key);
+  assert.equal(soundKeys.includes('overall_soundscape'), false);
+  assert.deepEqual(soundKeys, ['scene_sound']);
 });
