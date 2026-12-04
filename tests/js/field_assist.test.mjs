@@ -849,3 +849,89 @@ test('losing AI readiness, entering readOnly, or removing active row resets assi
   assert.equal(h.panel.canLeave(), true);
   assert.equal(h.region(), undefined);
 });
+
+test('writing-style dropdown placement, Preview switching, re-render retention, and session persistence', async () => {
+  const prompt = 'integrated_multimodal_description:\n[Shot 1] Mara waits by the door.';
+  let pending = deferred();
+  const h = makeHarness({prompt, assistImpl: () => pending.promise});
+  h.advancedSwitch().click();
+  h.openTab('Lighting');
+
+  // Compose row order: [steer input, style select, submit button, cancel button]
+  h.trigger('Shot 1 Lighting').click();
+  let region = h.region();
+  const composeRow = findAll(region, (n) => n.classList.contains('h3fa-row'))[0];
+  assert.equal(composeRow.children.length, 4);
+  assert.equal(composeRow.children[0].tagName, 'INPUT');
+  const styleSelect = composeRow.children[1];
+  assert.equal(styleSelect.tagName, 'SELECT');
+  assert.ok(styleSelect.classList.contains('h3ct-select'));
+  assert.ok(styleSelect.classList.contains('h3fa-style'));
+  assert.equal(styleSelect.value, 'short');
+  assert.deepEqual(
+    styleSelect.options.map((o) => [o.value, o.textContent]),
+    [['short', 'Short'], ['detailed', 'Detailed'], ['elaborate', 'Elaborate']],
+  );
+  assert.equal(composeRow.children[2].textContent, 'Generate');
+  assert.equal(composeRow.children[3].textContent, 'Cancel');
+
+  // Re-render during Compose preserves chosen style
+  styleSelect.value = 'detailed';
+  styleSelect.fire('change');
+  h.panel.render();
+  assert.equal(findAll(h.region(), (n) => n.tagName === 'SELECT')[0].value, 'detailed');
+
+  // Reset to short and submit -> sends style: 'short'
+  const composeSel2 = findAll(h.region(), (n) => n.tagName === 'SELECT')[0];
+  composeSel2.value = 'short';
+  composeSel2.fire('change');
+  buttonNamed(h.region(), 'Generate').click();
+  assert.equal(h.assistCalls.at(-1).payload.style, 'short');
+
+  pending.resolve({ok: true, text: 'Warm tungsten', backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Preview mounts mirrored style dropdown beside follow-up input
+  region = h.region();
+  const previewSelect = findAll(region, (n) => n.tagName === 'SELECT')[0];
+  assert.ok(previewSelect);
+  assert.equal(previewSelect.value, 'short');
+
+  // Switch to elaborate in Preview -> Try again sends elaborate + attempt 1
+  previewSelect.value = 'elaborate';
+  previewSelect.fire('change');
+  h.panel.render();
+  assert.equal(findAll(h.region(), (n) => n.tagName === 'SELECT')[0].value, 'elaborate');
+
+  pending = deferred();
+  buttonNamed(h.region(), 'Try again').click();
+  assert.equal(h.assistCalls.at(-1).payload.style, 'elaborate');
+  assert.equal(h.assistCalls.at(-1).payload.mode, 'generate');
+  assert.equal(h.assistCalls.at(-1).payload.attempt, 1);
+  pending.resolve({ok: true, text: 'Warm tungsten practical from left doorway', backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Switch to detailed in Preview -> Refine sends detailed + current proposal
+  const previewSelect2 = findAll(h.region(), (n) => n.tagName === 'SELECT')[0];
+  previewSelect2.value = 'detailed';
+  previewSelect2.fire('change');
+  const followUp = findAll(h.region(), (n) => n.tagName === 'INPUT')[0];
+  followUp.value = 'cooler rim';
+  followUp.fire('input');
+  pending = deferred();
+  buttonNamed(h.region(), 'Refine').click();
+  assert.equal(h.assistCalls.at(-1).payload.style, 'detailed');
+  assert.equal(h.assistCalls.at(-1).payload.mode, 'enhance');
+  assert.equal(h.assistCalls.at(-1).payload.current_value, 'Warm tungsten practical from left doorway');
+
+  // Cancel during running + Discard preserves selectedStyle ('detailed') when opening another field
+  buttonNamed(h.region(), 'Cancel').click();
+  buttonNamed(h.region(), 'Discard').click();
+  h.trigger('Shot 1 Atmosphere').click();
+  assert.equal(findAll(h.region(), (n) => n.tagName === 'SELECT')[0].value, 'detailed');
+
+  // CSS specificity must beat .h3pf :is(input,select,textarea) and .h3cx-inspector select (0,1,1)
+  const styleTag = document.getElementById('h3fa-style');
+  assert.ok(styleTag, '#h3fa-style stylesheet is mounted');
+  assert.match(styleTag.textContent, /\.h3fa-bar\s+select\.h3fa-style\{[^}]*width:auto/);
+});

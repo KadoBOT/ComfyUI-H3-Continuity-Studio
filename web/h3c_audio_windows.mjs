@@ -115,10 +115,20 @@ export function equivalentWindows(left,right) {
   return left.length===right.length && left.every((a,i)=>keys.every(key=>Math.abs(a[key]-right[i][key])<1e-9));
 }
 
+function visibleBoxFrames(box) {
+  if (!box) return 0;
+  const rendered = box.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : (Number(box.frames) || 0);
+  const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  return Math.max(0, trimOut - trimIn);
+}
+
 export function timelineAudioParts(state) {
   return state.boxes.flatMap((box,index)=>{
     const bridge=index>0 && box.cut ? (state.bridges??[]).find(b=>b.before===box.id && b.mode!=='replace') : null;
-    return [...(bridge?[{frames:bridge.frames,coverage:[]}]:[]),{frames:box.frames,coverage:[{box:box.id,first:0,frames:box.frames}]}];
+    const vis = visibleBoxFrames(box);
+    const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    return [...(bridge?[{frames:bridge.frames,coverage:[]}]:[]),{frames:vis,coverage:[{box:box.id,first:tIn,frames:vis}]}];
   });
 }
 
@@ -150,7 +160,7 @@ export function audioSourceLocked(state, slot) {
 export function lockEligibility(state, clip) {
   if(!state.boxes.length)return {ok:false,conflicts:['Add boxes before locking their audio ranges.']};
   const parts=timelineAudioParts(state);let start=0;
-  const boxes=state.boxes.map(box=>{const span={id:box.id,start,duration:box.frames/24};start+=span.duration;return span;});
+  const boxes=state.boxes.map(box=>{const vis=visibleBoxFrames(box);const span={id:box.id,start,duration:vis/24};start+=span.duration;return span;});
   const candidate={...clip,box_windows:captureWindows(clip,boxes,sourceOrigin(state,clip))};
   const conflicts=[];
   if(clip.in_full_video && !equivalentWindows(outputWindows(clip,resolveWindows(clip,boxes),parts),outputWindows(candidate,resolveWindows(candidate,boxes),parts))) {

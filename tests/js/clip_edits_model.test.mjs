@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as tracks from '../../web/h3c_tracks.mjs';
 import * as partialVideo from '../../web/h3c_partial_video.mjs';
+import * as dialogue from '../../web/h3c_dialogue.mjs';
+import * as audioWindows from '../../web/h3c_audio_windows.mjs';
+import * as promptShots from '../../web/h3c_prompt_shots.mjs';
 import { EditHistory } from '../../web/h3c_history.mjs';
 import { Studio } from '../../web/h3c_studio.mjs';
 
@@ -832,4 +835,151 @@ test('Fix #3: unrendered splitClipAt preserves visible span on pre-trimmed clips
     }
   }
   tracks.validate(s, (b, i) => model.visibleFrames(s, i));
+});
+
+test('lengthLabel reflects visible trimmed/split/freeze duration and leaves untrimmed clips unchanged', () => {
+  const s = model.parseState(makeDoc([
+    { id: 'a', frames: 150, exact: true, cut: true, prompt: 'Elevator.', seed: 1 },
+  ]));
+  assert.equal(model.lengthLabel(s, 0, 39), '6.25 s · 150 frames · H3 generates 158');
+
+  model.splitClipAt(s, 0, 75, '2026-12-04T07:00:00');
+  const leftLabel = model.lengthLabel(s, 0, 39);
+  const rightLabel = model.lengthLabel(s, 1, 39);
+  assert.equal(leftLabel, '3.13 s · 75 frames · H3 generates 90 (trimmed from 6.25 s)');
+  assert.equal(rightLabel, '3.13 s · 75 frames · H3 generates 90 (trimmed from 6.25 s)');
+
+  const freezeState = model.parseState(makeDoc([
+    { id: 'f', frames: 48, exact: true, cut: true, freeze: { source_take: 'T1', source_frame: 5, frames: 48 }, prompt: 'Hold.', seed: 2 },
+  ]));
+  assert.equal(model.lengthLabel(freezeState, 0, 39), '2.00 s · 48 frames · freeze');
+});
+
+test('commitClipEditsForRender bakes trimmed/split/freeze visible length, clears source_take, and rebases metadata', () => {
+  const s = model.parseState(trackedDoc([
+    {
+      id: 'a', track: 'v1', start: 0, frames: 150, exact: true, cut: true, prompt: 'Elevator.', seed: 1,
+      previews: [{ shot: 1, frame: 10 }, { shot: 2, frame: 90 }],
+      plate_changes: [{ slot: 'image1', frame: 20, revision: 'r1' }, { slot: 'image2', frame: 100, revision: 'r2' }],
+    },
+  ]));
+  model.addPatch(s, 0, { id: 'p_left', kind: 'audio_patch', audio_mode: 'mute', in_frame: 10, out_frame: 50 });
+  model.addPatch(s, 0, { id: 'p_right', kind: 'audio_patch', audio_mode: 'mute', in_frame: 85, out_frame: 120 });
+  model.splitClipAt(s, 0, 75, '2026-12-04T07:00:00');
+
+  assert.equal(model.hasRenderableClipEdits(s, 0), true);
+  assert.equal(model.hasRenderableClipEdits(s, 1), true);
+
+  // Left half commits to 75 frames exact, drops trim_out and out-of-range previews/plate_changes
+  assert.equal(model.commitClipEditsForRender(s, 0, 39), true);
+  assert.equal(s.boxes[0].frames, 75);
+  assert.equal(s.boxes[0].exact, true);
+  assert.equal(s.boxes[0].trim_in, undefined);
+  assert.equal(s.boxes[0].trim_out, undefined);
+  assert.equal(s.boxes[0].start, 0);
+  assert.deepEqual(s.boxes[0].previews.map((p) => p.frame), [10]);
+  assert.deepEqual(s.boxes[0].plate_changes.map((c) => c.frame), [20]);
+  assert.deepEqual(s.boxes[0].patches.map((p) => [p.in_frame, p.out_frame]), [[10, 50]]);
+
+  // Right half commits to 75 frames exact, clears trim_in/source_take/source_box, preserves start=75, rebases patch by -75
+  assert.equal(model.commitClipEditsForRender(s, 1, 39), true);
+  assert.equal(s.boxes[1].frames, 75);
+  assert.equal(s.boxes[1].exact, true);
+  assert.equal(s.boxes[1].start, 75);
+  assert.equal(s.boxes[1].trim_in, undefined);
+  assert.equal(s.boxes[1].trim_out, undefined);
+  assert.equal(s.boxes[1].source_take, undefined);
+  assert.equal(s.boxes[1].source_box, undefined);
+  assert.deepEqual(s.boxes[1].patches.map((p) => [p.in_frame, p.out_frame]), [[10, 45]]);
+  assert.equal(model.hasRenderableClipEdits(s, 1), false);
+
+  // Trimmed clip followed by Continue snaps to grid so dropConflict does not block generation
+  const cont = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, trim_out: 79, prompt: 'One.', seed: 1 },
+    { id: 'b', frames: 85, cut: false, prompt: 'Two.', seed: 2 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  assert.equal(model.commitClipEditsForRender(cont, 0, 39), true);
+  assert.equal(cont.boxes[0].exact, undefined);
+  assert.equal(cont.boxes[0].frames, 73);
+  assert.equal(model.dropConflict(cont, 0, 39), '');
+});
+
+test('setFrames and setExact on trimmed/split clips commit edits cleanly without collapsing visibleFrames to 0', () => {
+  const s = model.parseState(makeDoc([
+    { id: 'a', frames: 150, exact: true, cut: true, trim_in: 75, source_take: 'T1', prompt: 'Right half.', seed: 1 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  model.setFrames(s, 0, 50, 39);
+  assert.equal(s.boxes[0].frames, 50);
+  assert.equal(s.boxes[0].trim_in, undefined);
+  assert.equal(s.boxes[0].source_take, undefined);
+  assert.equal(model.visibleFrames(s, 0), 50);
+
+  const s2 = model.parseState(makeDoc([
+    { id: 'a', frames: 150, exact: true, cut: true, trim_out: 75, prompt: 'Left half.', seed: 1 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  model.setExact(s2, 0, false, 39);
+  assert.equal(s2.boxes[0].exact, undefined);
+  assert.equal(s2.boxes[0].frames, 73);
+  assert.equal(s2.boxes[0].trim_out, undefined);
+});
+
+test('carryConflict, dialogue/speaks, audio windows, and shotTiming honor visibleFrames on trimmed clips', () => {
+  // carryConflict flags trimmed fresh clip shorter than context
+  const shortFresh = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, trim_out: 24, prompt: 'Short.', seed: 1 },
+    { id: 'b', frames: 85, cut: false, prompt: 'Cont.', seed: 2 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  assert.match(model.carryConflict(shortFresh, 1, 39), /plays 24 frames, fewer than the 39/);
+
+  // carryConflict flags left-trimmed continuing clip shorter than context, allows right-trimmed continuing clip
+  const shortContLeft = model.parseState(makeDoc([
+    { id: 'a', frames: 90, cut: true, prompt: 'One.', seed: 1 },
+    { id: 'b', frames: 85, cut: false, trim_in: 65, prompt: 'Two.', seed: 2 },
+    { id: 'c', frames: 85, cut: false, prompt: 'Three.', seed: 3 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  assert.match(model.carryConflict(shortContLeft, 2, 39), /plays 20 frames, fewer than the 39/);
+
+  const shortContRight = model.parseState(makeDoc([
+    { id: 'a', frames: 90, cut: true, prompt: 'One.', seed: 1 },
+    { id: 'b', frames: 85, cut: false, trim_out: 20, prompt: 'Two.', seed: 2 },
+    { id: 'c', frames: 85, cut: false, prompt: 'Three.', seed: 3 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  assert.equal(model.carryConflict(shortContRight, 2, 39), '');
+
+  // speaks() uses visible timeline start after trimmed clip 1 (clip 1 visible=48f=2s, clip 2 starts at 2s)
+  const wav = { type: 'input', filename: 'd.wav', subfolder: '' };
+  const dlgState = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, trim_out: 48, prompt: 'Silent intro.', seed: 1 },
+    { id: 'b', frames: 90, cut: true, prompt: 'Second clip.', seed: 2 },
+  ], {
+    requires: [model.CLIP_EDITS_FEATURE, 'dialogue-cues-1'],
+    audio_clips: [{ slot: 'audio1', start: 0, source_start: 0, duration: 10, file: wav }],
+    dialogue: {
+      version: 1,
+      cues: [{ id: 'c1', recording: { slot: 'audio1', file: wav }, start: 2.5, end: 3.5, text: 'Hi.', speaker: 'A', portrayal: 'on_screen' }],
+    },
+  }));
+  const renderIdx = model.buildAudioIndex(dlgState);
+  assert.equal(model.speaks(dlgState, 1, renderIdx), true);
+  assert.equal(model.speaks(dlgState, 1), true);
+
+  // cuesFromStory places Clip 2's prompt line starting at 2.0s (48f), NOT 5.17s (124f)
+  const storyDlg = {
+    boxes: [
+      { id: 'a', frames: 124, cut: true, trim_out: 48, prompt: 'Silent.' },
+      { id: 'b', frames: 96, cut: true, trim_out: 48, prompt: 'Mara says: <d>Hello.</d>' },
+    ],
+  };
+  const imported = dialogue.cuesFromStory(storyDlg, { slot: 'audio1', start: 0, source_start: 0, duration: 10, file: wav }, [], 39);
+  assert.equal(imported.cues.length, 1);
+  assert.equal(imported.cues[0].start, 2);
+  assert.equal(imported.cues[0].end, 4);
+
+  // audioWindows timelineAudioParts honors visible frames and trim_in
+  const parts = audioWindows.timelineAudioParts(storyDlg);
+  assert.deepEqual(parts.map((p) => p.frames), [48, 48]);
+
+  // shotTiming reports visible trimmed duration (2.0s), not untrimmed 5.17s
+  const shots = promptShots.shotTiming(dlgState, 0, 39);
+  assert.equal(shots.duration, 2);
 });
