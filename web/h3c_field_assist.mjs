@@ -56,6 +56,16 @@ const style = () => {
 .h3fa-proposal{width:100%;min-width:0;resize:vertical}
 .h3fa-status{margin:0;font-size:12px;color:var(--h3b-muted,#aab2bf)}
 .h3fa-error{margin:0;font-size:12px}
+.h3fa-block-preview{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto;padding-right:2px}
+.h3fa-block-item{display:flex;flex-direction:column;gap:4px;padding:6px 8px;border:1px solid #2e3748;border-radius:5px;background:rgba(0,0,0,.18)}
+.h3fa-block-item-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}
+.h3fa-block-item-label{color:#d7dde8;font-weight:500;margin-right:auto}
+.h3fa-badge{font-size:10px;line-height:1.2;padding:1px 6px;border-radius:9px;font-weight:600;text-transform:uppercase;letter-spacing:.03em}
+.h3fa-badge-new{background:rgba(102,188,144,.18);color:#8be0b2;border:1px solid rgba(102,188,144,.4)}
+.h3fa-badge-updated{background:rgba(122,162,247,.18);color:#a4c2ff;border:1px solid rgba(122,162,247,.4)}
+.h3fa-badge-cleared{background:rgba(240,180,90,.16);color:#f3c37a;border:1px solid rgba(240,180,90,.4)}
+.h3fa-cleared-val{font-size:12px;color:#8e97a8;text-decoration:line-through;white-space:pre-wrap;overflow-wrap:anywhere}
+.h3fa-kept-note{font-style:italic}
 `;
   document.head.append(node);
 };
@@ -66,6 +76,7 @@ export class FieldAssistController {
     this.panel = panel;
     this.session = null;
     this.fields = new Map();
+    this.blocks = new Map();
     this.bar = null;
     this.requestSeq = 0;
     this._observers = [];
@@ -102,13 +113,16 @@ export class FieldAssistController {
     this.syncVideo(videoId);
     if (this.session && !this.canAssist()) this.reset();
     this.fields.clear();
+    this.blocks.clear();
     this.bar = null;
   }
 
   endRender() {
-    if (this.session && !this.fields.has(this.session.fieldId)) {
-      this.reset();
-    }
+    if (!this.session) return;
+    const alive = this.session.kind === 'block'
+      ? this.blocks.has(this.session.blockId)
+      : this.fields.has(this.session.fieldId);
+    if (!alive) this.reset();
   }
 
   syncVideo(videoId) {
@@ -141,6 +155,7 @@ export class FieldAssistController {
     this._disconnectObservers();
     this.reset();
     this.fields.clear();
+    this.blocks.clear();
   }
 
   attach(wrap, labelRow, input, meta, inputWrap = null) {
@@ -154,7 +169,7 @@ export class FieldAssistController {
     };
     applyIcon(lastNonEmpty);
 
-    const isActive = this.session?.fieldId === meta.id;
+    const isActive = this.session?.kind !== 'block' && this.session?.fieldId === meta.id;
     trigger.setAttribute('aria-expanded', String(isActive));
     if (isActive && this.session.state === 'running') trigger.disabled = true;
 
@@ -171,7 +186,7 @@ export class FieldAssistController {
           lastNonEmpty = nonEmpty;
           applyIcon(nonEmpty);
         }
-        if (this.session?.fieldId === meta.id && this.session.state === 'compose') {
+        if (this.session?.kind !== 'block' && this.session?.fieldId === meta.id && this.session.state === 'compose') {
           if (entry.composeSubmit) setText(entry.composeSubmit, nonEmpty ? 'Enhance' : 'Generate');
           if (entry.composeInput) entry.composeInput.placeholder = nonEmpty ? PLACEHOLDER_ENHANCE : PLACEHOLDER_GENERATE;
         }
@@ -191,6 +206,7 @@ export class FieldAssistController {
     input.addEventListener('input', () => {
       entry.syncIcon();
       syncScrollbar();
+      this.syncBlockIcons();
     });
     trigger.addEventListener('click', (event) => {
       event.preventDefault();
@@ -221,6 +237,86 @@ export class FieldAssistController {
       this._mountBar(entry, {focus: false});
     }
     return trigger;
+  }
+
+  syncBlockIcons() {
+    for (const block of this.blocks.values()) block.syncIcon();
+  }
+
+  attachBlock(container, anchor, meta) {
+    if (!meta || !Array.isArray(meta.fields) || !meta.fields.length || !this.canAssist()) return null;
+    const trigger = el('button', 'h3ct-button h3fa-trigger');
+    trigger.type = 'button';
+    const hasContent = () => meta.fields.some((f) => String(f.getValue?.() ?? '').trim() !== '');
+    let lastNonEmpty = hasContent();
+    const applyIcon = (nonEmpty) => {
+      const {icon: name, aria} = triggerMeta(meta.label, nonEmpty);
+      decorateIcon(trigger, name, aria);
+    };
+    applyIcon(lastNonEmpty);
+
+    const isActive = this.session?.kind === 'block' && this.session.blockId === meta.id;
+    trigger.setAttribute('aria-expanded', String(isActive));
+    if (isActive && this.session.state === 'running') trigger.disabled = true;
+
+    const entry = {
+      container,
+      anchor,
+      button: trigger,
+      meta,
+      composeSubmit: null,
+      composeInput: null,
+      syncIcon: () => {
+        const nonEmpty = hasContent();
+        if (nonEmpty !== lastNonEmpty) {
+          lastNonEmpty = nonEmpty;
+          applyIcon(nonEmpty);
+        }
+        if (this.session?.kind === 'block' && this.session.blockId === meta.id && this.session.state === 'compose') {
+          if (entry.composeSubmit) setText(entry.composeSubmit, nonEmpty ? 'Enhance' : 'Generate');
+          if (entry.composeInput) entry.composeInput.placeholder = nonEmpty ? PLACEHOLDER_ENHANCE : PLACEHOLDER_GENERATE;
+        }
+      },
+    };
+    this.blocks.set(meta.id, entry);
+
+    trigger.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this._onBlockTriggerClick(entry);
+    });
+    anchor.append(trigger);
+
+    if (isActive) {
+      if (this.session.state === 'preview' && this.panel.editor.video?.()?.prompt !== this.session.expectedSource) {
+        this.session.stale = true;
+      }
+      this._mountBlockBar(entry, {focus: false});
+    }
+    return trigger;
+  }
+
+  buildBlockContext(meta) {
+    const ctx = this.buildContext({shotNumber: meta.shotNumber ?? null});
+    const editor = this.panel.editor;
+    const timing = shotTiming(editor.state, editor.selected, editor.host?.context?.() ?? 39, editor.pickedLayer?.()?.id ?? null);
+    if (timing.shots.length) {
+      ctx.shots_timing = timing.shots.map((shot, idx) => {
+        const nextShot = timing.shots[idx + 1] ?? null;
+        let duration = null;
+        if (shot.seconds != null) {
+          const end = nextShot?.seconds != null ? nextShot.seconds : timing.duration;
+          duration = Math.max(0, Math.round((end - shot.seconds) * 1000) / 1000);
+        }
+        return {
+          number: shot.number,
+          seconds: shot.seconds,
+          duration,
+          ...(shot.cut != null ? {cut: shot.cut} : {}),
+        };
+      });
+    }
+    return ctx;
   }
 
   buildContext(meta) {
@@ -307,7 +403,7 @@ export class FieldAssistController {
   _onTriggerClick(entry) {
     if (!this.canAssist()) return;
     if (this.session) {
-      if (this.session.fieldId === entry.meta.id) {
+      if (this.session.kind !== 'block' && this.session.fieldId === entry.meta.id) {
         if (this.session.state === 'compose' || this.session.state === 'error') {
           this._clearSession({restoreFocus: true});
         }
@@ -324,6 +420,7 @@ export class FieldAssistController {
     if (!video) return;
     const box = this.panel.editor.box?.();
     this.session = {
+      kind: 'field',
       fieldId: entry.meta.id,
       videoId: video.id,
       boxId: box?.id ?? video.id,
@@ -373,13 +470,24 @@ export class FieldAssistController {
     this.session = null;
     this._removeBar();
     if (prev) {
-      const entry = this.fields.get(prev.fieldId);
-      if (entry) {
-        entry.button.setAttribute('aria-expanded', 'false');
-        entry.button.disabled = false;
-        entry.composeSubmit = null;
-        entry.composeInput = null;
-        if (restoreFocus) entry.input.focus?.();
+      if (prev.kind === 'block') {
+        const block = this.blocks.get(prev.blockId);
+        if (block) {
+          block.button.setAttribute('aria-expanded', 'false');
+          block.button.disabled = false;
+          block.composeSubmit = null;
+          block.composeInput = null;
+          if (restoreFocus) block.button.focus?.();
+        }
+      } else {
+        const entry = this.fields.get(prev.fieldId);
+        if (entry) {
+          entry.button.setAttribute('aria-expanded', 'false');
+          entry.button.disabled = false;
+          entry.composeSubmit = null;
+          entry.composeInput = null;
+          if (restoreFocus) entry.input.focus?.();
+        }
       }
     }
     this._clearAssistNotice();
@@ -732,5 +840,485 @@ export class FieldAssistController {
 
     const target = this.fields.get(fieldId)?.input ?? this.panel.controls.get(fieldLabel);
     target?.focus?.();
+  }
+
+  _onBlockTriggerClick(entry) {
+    if (!this.canAssist()) return;
+    if (this.session) {
+      if (this.session.kind === 'block' && this.session.blockId === entry.meta.id) {
+        if (this.session.state === 'compose' || this.session.state === 'error') {
+          this._clearSession({restoreFocus: true});
+        }
+        return;
+      }
+      if (this.session.state === 'compose' || this.session.state === 'error') {
+        this._clearSession({restoreFocus: false});
+      } else {
+        this.panel.draftMessage?.(ACTIVE_ASSIST_MESSAGE);
+        return;
+      }
+    }
+    const video = this.panel.editor.video?.();
+    if (!video) return;
+    const box = this.panel.editor.box?.();
+    const origMap = new Map(entry.meta.fields.map((f) => [f.id, String(f.getValue?.() ?? '')]));
+    const nonEmpty = [...origMap.values()].some((v) => v.trim() !== '');
+    this.session = {
+      kind: 'block',
+      blockId: entry.meta.id,
+      videoId: video.id,
+      boxId: box?.id ?? video.id,
+      blockKey: entry.meta.blockKey,
+      label: entry.meta.label,
+      state: 'compose',
+      expectedSource: null,
+      originalValues: origMap,
+      initialMode: nonEmpty ? 'enhance' : 'generate',
+      initialFeedback: '',
+      feedback: '',
+      followUp: '',
+      proposals: new Map(),
+      hasProposal: false,
+      attempt: 0,
+      runningKind: null,
+      error: '',
+      stale: false,
+      requestSeq: 0,
+      controller: null,
+    };
+    entry.button.setAttribute('aria-expanded', 'true');
+    this._mountBlockBar(entry, {focus: true});
+  }
+
+  _mountBlockBar(entry, {focus = false} = {}) {
+    this._removeBar();
+    const session = this.session;
+    if (!session || session.kind !== 'block' || session.blockId !== entry.meta.id) return;
+
+    entry.composeSubmit = null;
+    entry.composeInput = null;
+    entry.button.setAttribute('aria-expanded', 'true');
+    entry.button.disabled = session.state === 'running';
+
+    const bar = el('div', 'h3fa-bar');
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', `AI assist for ${entry.meta.label}`);
+
+    bar.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (session.state === 'running') {
+        this._cancelBlockRunning(entry);
+      } else {
+        this._clearSession({restoreFocus: true});
+      }
+    });
+
+    let focusTarget = null;
+
+    if (session.state === 'compose') {
+      const nonEmpty = entry.meta.fields.some((f) => String(f.getValue?.() ?? '').trim() !== '');
+      const steer = el('input', 'h3ct-text h3fa-input');
+      steer.type = 'text';
+      steer.value = session.feedback;
+      steer.placeholder = nonEmpty ? PLACEHOLDER_ENHANCE : PLACEHOLDER_GENERATE;
+      steer.setAttribute('aria-label', `Steering feedback for ${entry.meta.label}`);
+      steer.addEventListener('input', () => { session.feedback = steer.value; });
+      steer.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          event.stopPropagation();
+          this._submitBlockCompose(entry);
+        }
+      });
+
+      const submitBtn = btn(nonEmpty ? 'Enhance' : 'Generate', () => this._submitBlockCompose(entry), 'h3ct-primary');
+      const cancelBtn = btn('Cancel', () => this._clearSession({restoreFocus: true}));
+      entry.composeSubmit = submitBtn;
+      entry.composeInput = steer;
+
+      const row = el('div', 'h3fa-row');
+      row.append(steer, this._styleSelect(entry), submitBtn, cancelBtn);
+      bar.append(row);
+      focusTarget = steer;
+    } else if (session.state === 'running') {
+      const verb = session.runningKind === 'refine' ? 'Refining'
+        : session.runningKind === 'enhance' ? 'Enhancing' : 'Generating';
+      const status = el('p', 'h3fa-status', `${verb} ${entry.meta.label}\u2026`);
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      const cancelBtn = btn('Cancel', () => this._cancelBlockRunning(entry));
+      const row = el('div', 'h3fa-row');
+      row.append(status, cancelBtn);
+      bar.append(row);
+      focusTarget = cancelBtn;
+    } else if (session.state === 'preview') {
+      if (session.stale) {
+        const warn = el('p', 'h3pf-error h3fa-error', STALE_WARNING);
+        warn.setAttribute('role', 'status');
+        warn.setAttribute('aria-live', 'polite');
+        bar.append(warn);
+      }
+      if (session.error) {
+        const err = el('p', 'h3pf-error h3fa-error', session.error);
+        err.setAttribute('role', 'status');
+        err.setAttribute('aria-live', 'polite');
+        bar.append(err);
+      }
+
+      const list = el('div', 'h3fa-block-preview');
+      let changedCount = 0;
+      let unchangedKept = 0;
+
+      for (const f of entry.meta.fields) {
+        const orig = session.originalValues.get(f.id) ?? '';
+        const prop = session.proposals.has(f.id) ? session.proposals.get(f.id) : orig;
+        if (prop === orig) {
+          if (orig.trim() !== '') unchangedKept += 1;
+          continue;
+        }
+        changedCount += 1;
+        const item = el('div', 'h3fa-block-item');
+        const head = el('div', 'h3fa-block-item-head');
+        const kind = !orig.trim() && prop.trim() ? 'new' : (!prop.trim() && orig.trim() ? 'cleared' : 'updated');
+        const badgeText = kind === 'new' ? 'New' : kind === 'cleared' ? 'Cleared' : 'Updated';
+        head.append(
+          el('span', 'h3fa-block-item-label', f.label),
+          el('span', `h3fa-badge h3fa-badge-${kind}`, badgeText),
+        );
+        if (kind === 'cleared') {
+          head.append(btn('Keep', () => {
+            session.proposals.set(f.id, orig);
+            this._mountBlockBar(entry, {focus: false});
+          }));
+          item.append(head, el('div', 'h3fa-cleared-val', orig));
+        } else {
+          const isSingle = Boolean(f.suggestions?.length);
+          const ctrl = el(isSingle ? 'input' : 'textarea', isSingle ? 'h3ct-text' : 'h3ct-text h3fa-proposal');
+          if (isSingle) {
+            ctrl.type = 'text';
+            const listId = `h3fa-dl-${this.requestSeq}-${changedCount}`;
+            const dl = el('datalist');
+            dl.id = listId;
+            for (const s of f.suggestions) {
+              const o = el('option');
+              o.value = s;
+              dl.append(o);
+            }
+            ctrl.setAttribute('list', listId);
+            item.append(dl);
+          } else {
+            ctrl.rows = 2;
+          }
+          ctrl.value = prop;
+          ctrl.setAttribute('aria-label', `Proposed ${f.label}`);
+          ctrl.addEventListener('input', () => {
+            session.proposals.set(f.id, ctrl.value);
+          });
+          if (!focusTarget) focusTarget = ctrl;
+          item.append(head, ctrl);
+        }
+        list.append(item);
+      }
+
+      if (changedCount === 0) {
+        list.append(el('p', 'h3fa-status h3fa-kept-note', 'No changes to apply.'));
+      }
+      if (unchangedKept > 0) {
+        list.append(el('p', 'h3fa-status h3fa-kept-note', `${unchangedKept} unchanged field${unchangedKept === 1 ? '' : 's'} kept`));
+      }
+
+      const followUp = el('input', 'h3ct-text h3fa-input');
+      followUp.type = 'text';
+      followUp.value = session.followUp;
+      followUp.placeholder = PLACEHOLDER_FOLLOWUP;
+      followUp.setAttribute('aria-label', `Follow-up feedback for ${entry.meta.label}`);
+
+      const acceptBtn = btn('Accept', () => this._acceptBlock(entry), 'h3ct-primary');
+      acceptBtn.disabled = Boolean(session.stale || this.panel.editor.readOnly?.length);
+
+      const refineBtn = btn('Refine', () => this._submitBlockRefine(entry));
+      const syncRefine = () => {
+        refineBtn.disabled = !session.followUp.trim();
+      };
+      syncRefine();
+
+      followUp.addEventListener('input', () => {
+        session.followUp = followUp.value;
+        syncRefine();
+      });
+      followUp.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!refineBtn.disabled) this._submitBlockRefine(entry);
+        }
+      });
+
+      const tryAgainBtn = btn('Try again', () => this._submitBlockTryAgain(entry));
+      const discardBtn = btn('Discard', () => this._clearSession({restoreFocus: true}));
+
+      const followRow = el('div', 'h3fa-row');
+      followRow.append(followUp, this._styleSelect(entry));
+      const actions = el('div', 'h3fa-row');
+      actions.append(acceptBtn, refineBtn, tryAgainBtn, discardBtn);
+      bar.append(list, followRow, actions);
+      if (!focusTarget) focusTarget = acceptBtn;
+    } else if (session.state === 'error') {
+      const err = el('p', 'h3pf-error h3fa-error', session.error);
+      err.setAttribute('role', 'status');
+      err.setAttribute('aria-live', 'polite');
+      const retryBtn = btn('Retry', () => this._submitBlockRetry(entry), 'h3ct-primary');
+      const cancelBtn = btn('Cancel', () => this._clearSession({restoreFocus: true}));
+      const actions = el('div', 'h3fa-row');
+      actions.append(retryBtn, cancelBtn);
+      bar.append(err, actions);
+      focusTarget = retryBtn;
+    }
+
+    entry.anchor.after(bar);
+    this.bar = bar;
+    if (focus) focusTarget?.focus?.();
+  }
+
+  _submitBlockCompose(entry) {
+    const session = this.session;
+    if (!session || session.kind !== 'block' || session.blockId !== entry.meta.id || session.state !== 'compose' || !this.canAssist()) return;
+    const editor = this.panel.editor;
+    const video = editor.video?.();
+    if (!video) return;
+
+    const origMap = new Map(entry.meta.fields.map((f) => [f.id, String(f.getValue?.() ?? '')]));
+    const nonEmpty = [...origMap.values()].some((v) => v.trim() !== '');
+    session.boxId = editor.box?.()?.id ?? video.id;
+    session.videoId = video.id;
+    session.expectedSource = video.prompt;
+    session.originalValues = origMap;
+    session.initialMode = nonEmpty ? 'enhance' : 'generate';
+    session.initialFeedback = session.feedback.trim();
+    session.attempt = 0;
+    session.error = '';
+    session.stale = false;
+
+    this._runBlockRequest(entry, {
+      mode: session.initialMode,
+      valuesMap: origMap,
+      feedback: session.initialFeedback,
+      attempt: 0,
+      runningKind: session.initialMode,
+    });
+  }
+
+  _submitBlockRefine(entry) {
+    const session = this.session;
+    if (!session || session.kind !== 'block' || session.blockId !== entry.meta.id || session.state !== 'preview' || !this.canAssist()) return;
+    const followUp = session.followUp.trim();
+    if (!followUp) return;
+    session.error = '';
+    const valuesMap = new Map(entry.meta.fields.map((f) => {
+      const orig = session.originalValues.get(f.id) ?? '';
+      return [f.id, session.proposals.has(f.id) ? session.proposals.get(f.id) : orig];
+    }));
+    const anyNonEmpty = [...valuesMap.values()].some((v) => v.trim() !== '');
+    this._runBlockRequest(entry, {
+      mode: anyNonEmpty ? 'enhance' : 'generate',
+      valuesMap,
+      feedback: followUp,
+      attempt: 0,
+      runningKind: 'refine',
+    });
+  }
+
+  _submitBlockTryAgain(entry) {
+    const session = this.session;
+    if (!session || session.kind !== 'block' || session.blockId !== entry.meta.id || session.state !== 'preview' || !this.canAssist()) return;
+    session.error = '';
+    session.attempt += 1;
+    this._runBlockRequest(entry, {
+      mode: session.initialMode,
+      valuesMap: session.originalValues,
+      feedback: session.initialFeedback,
+      attempt: session.attempt,
+      runningKind: session.initialMode,
+    });
+  }
+
+  _submitBlockRetry(entry) {
+    const session = this.session;
+    if (!session || session.kind !== 'block' || session.blockId !== entry.meta.id || session.state !== 'error' || !this.canAssist()) return;
+    session.error = '';
+    this._runBlockRequest(entry, {
+      mode: session.initialMode,
+      valuesMap: session.originalValues,
+      feedback: session.initialFeedback,
+      attempt: session.attempt,
+      runningKind: session.initialMode,
+    });
+  }
+
+  _cancelBlockRunning(entry) {
+    const session = this.session;
+    if (!session || session.kind !== 'block' || session.state !== 'running') return;
+    const ctrl = session.controller;
+    session.controller = null;
+    session.requestSeq = ++this.requestSeq;
+    session.runningKind = null;
+    session.state = session.hasProposal ? 'preview' : 'compose';
+    ctrl?.abort();
+    const current = this.blocks.get(session.blockId) ?? entry;
+    this._clearAssistNotice();
+    this._syncDiscardButton();
+    if (current) this._mountBlockBar(current, {focus: true});
+  }
+
+  async _runBlockRequest(entry, {mode, valuesMap, feedback, attempt, runningKind}) {
+    const session = this.session;
+    if (!session || session.kind !== 'block') return;
+    const seq = ++this.requestSeq;
+    const controller = new AbortController();
+    session.requestSeq = seq;
+    session.controller = controller;
+    session.state = 'running';
+    session.runningKind = runningKind;
+    session.error = '';
+
+    this._syncDiscardButton();
+    this._mountBlockBar(entry, {focus: false});
+
+    const fieldsPayload = entry.meta.fields.map((f) => {
+      const itemLabel = typeof f.itemLabel === 'function' ? f.itemLabel() : (f.itemLabel ?? '');
+      const dm = typeof f.dialogueMeta === 'function' ? f.dialogueMeta() : f.dialogueMeta;
+      return {
+        id: f.id,
+        field_key: f.fieldKey,
+        label: f.label,
+        shot_number: f.shotNumber ?? null,
+        item_index: f.itemIndex ?? null,
+        item_label: itemLabel,
+        current_value: valuesMap.get(f.id) ?? '',
+        clearable: Boolean(f.clearable),
+        ...(dm ? {dialogue_meta: dm} : {}),
+      };
+    });
+
+    const payload = {
+      block_key: entry.meta.blockKey,
+      scope: entry.meta.scope,
+      shot_number: entry.meta.shotNumber ?? null,
+      mode,
+      style: this.selectedStyle,
+      feedback,
+      attempt,
+      fields: fieldsPayload,
+      context: this.buildBlockContext(entry.meta),
+    };
+
+    try {
+      const res = await this.panel.editor.host.assistPromptBlock(payload, {signal: controller.signal});
+      if (this.session !== session || session.requestSeq !== seq || controller.signal.aborted) return;
+      const video = this.panel.editor.video?.();
+      if (!video || video.id !== session.videoId) {
+        this.reset();
+        return;
+      }
+      const fieldMap = res?.fields;
+      if (!fieldMap || typeof fieldMap !== 'object') {
+        throw new Error('The AI returned an invalid block suggestion. Try again.');
+      }
+
+      session.controller = null;
+      session.runningKind = null;
+      session.proposals = new Map(entry.meta.fields.map((f) => {
+        const orig = session.originalValues.get(f.id) ?? '';
+        const nextVal = Object.hasOwn(fieldMap, f.id) && typeof fieldMap[f.id] === 'string' ? fieldMap[f.id] : orig;
+        return [f.id, nextVal];
+      }));
+      session.hasProposal = true;
+      session.followUp = '';
+      session.error = '';
+      session.stale = video.prompt !== session.expectedSource;
+      session.state = 'preview';
+
+      this._syncDiscardButton();
+      const liveEntry = this.blocks.get(session.blockId) ?? entry;
+      if (liveEntry) this._mountBlockBar(liveEntry, {focus: true});
+    } catch (err) {
+      if (this.session !== session || session.requestSeq !== seq) return;
+      session.controller = null;
+      session.runningKind = null;
+      if (controller.signal.aborted || err?.name === 'AbortError') {
+        session.state = session.hasProposal ? 'preview' : 'compose';
+        this._syncDiscardButton();
+        const liveEntry = this.blocks.get(session.blockId) ?? entry;
+        if (liveEntry) this._mountBlockBar(liveEntry, {focus: true});
+        return;
+      }
+      const video = this.panel.editor.video?.();
+      if (!video || video.id !== session.videoId) {
+        this.reset();
+        return;
+      }
+      const message = String(err?.message || err || 'Could not generate suggestion.');
+      session.error = message;
+      if (session.hasProposal) {
+        session.stale = video.prompt !== session.expectedSource;
+        session.state = 'preview';
+      } else {
+        session.state = 'error';
+      }
+      this._syncDiscardButton();
+      const liveEntry = this.blocks.get(session.blockId) ?? entry;
+      if (liveEntry) this._mountBlockBar(liveEntry, {focus: true});
+    }
+  }
+
+  _acceptBlock(entry) {
+    const session = this.session;
+    if (!session || session.kind !== 'block' || session.blockId !== entry.meta.id || session.state !== 'preview') return;
+    const editor = this.panel.editor;
+    const video = editor.video?.();
+    if (!video || video.id !== session.videoId) {
+      this.reset();
+      return;
+    }
+    const liveEntry = this.blocks.get(session.blockId) ?? entry;
+    if (video.prompt !== session.expectedSource || editor.readOnly?.length) {
+      session.stale = true;
+      if (liveEntry) this._mountBlockBar(liveEntry, {focus: false});
+      return;
+    }
+
+    const hasDiff = liveEntry.meta.fields.some((f) => {
+      const orig = session.originalValues.get(f.id) ?? '';
+      const prop = session.proposals.has(f.id) ? session.proposals.get(f.id) : orig;
+      return prop !== orig;
+    });
+    if (!hasDiff) {
+      this._clearSession({restoreFocus: true});
+      return;
+    }
+
+    const proposalsCopy = new Map(session.proposals);
+    const blockId = session.blockId;
+    const result = liveEntry.meta.onAccept(proposalsCopy);
+    if (result && result.ok === false) {
+      session.error = result.error || 'Could not apply block changes.';
+      const current = this.blocks.get(blockId) ?? liveEntry;
+      if (current) this._mountBlockBar(current, {focus: false});
+      return;
+    }
+
+    this.session = null;
+    this._removeBar();
+    this._clearAssistNotice();
+    const restored = this.blocks.get(blockId) ?? liveEntry;
+    if (restored) {
+      restored.button.setAttribute('aria-expanded', 'false');
+      restored.button.disabled = false;
+      restored.syncIcon();
+    }
+    this._syncDiscardButton();
+    restored?.button?.focus?.();
   }
 }

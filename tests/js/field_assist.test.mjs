@@ -29,6 +29,7 @@ function makeHarness({
   readOnly = [],
   dialogue = 'manual',
   assistImpl = null,
+  assistBlockImpl = null,
 } = {}) {
   let textAi = hasTextAi;
   let checked = aiSettingsChecked;
@@ -38,6 +39,7 @@ function makeHarness({
   let undoSteps = 0;
   const applyCalls = [];
   const assistCalls = [];
+  const blockAssistCalls = [];
   const rawBoxes = boxes ?? [{id: 'a', frames: 192, exact: true, seed: 1, prompt, dialogue}];
   const state = model.parseState(JSON.stringify({
     prompt: sharedPrompt,
@@ -66,6 +68,13 @@ function makeHarness({
       assistCalls.push({payload: structuredClone(payload), signal: opts.signal});
       if (assistImpl) return assistImpl(payload, opts);
       return Promise.resolve({ok: true, text: 'Warm golden-hour rim light', backend: 'http'});
+    },
+    assistPromptBlock: (payload, opts = {}) => {
+      blockAssistCalls.push({payload: structuredClone(payload), signal: opts.signal});
+      if (assistBlockImpl) return assistBlockImpl(payload, opts);
+      const out = {};
+      for (const f of payload.fields ?? []) out[f.id] = f.current_value || 'Suggested value';
+      return Promise.resolve({ok: true, fields: out, backend: 'http'});
     },
   };
 
@@ -110,6 +119,7 @@ function makeHarness({
     host,
     history,
     assistCalls,
+    blockAssistCalls,
     applyCalls,
     refreshCalls: () => refreshCalls,
     flushCalls: () => flushCalls,
@@ -961,4 +971,221 @@ test('assistPromptBlock POSTs to /h3c/prompt/block-assist with AbortSignal', asy
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('FieldAssistController block mode: wand/sparkles sync, Preview New/Updated/Cleared, Keep restore, Refine, Try again, and no-op Accept', async () => {
+  let pending = null;
+  const h = makeHarness({
+    prompt: 'detailed_description:\n[Shot 1] Elena pauses.\nCamera movement: Static Shot\nCamera speed: Fast',
+    assistBlockImpl: () => {
+      pending = deferred();
+      return pending.promise;
+    },
+  });
+  const ctrl = h.panel.assist;
+
+  // Build standalone block container + anchor + 3 member inputs registered on ctrl
+  const container = document.createElement('section');
+  const anchor = document.createElement('div');
+  container.append(anchor);
+  const f1Input = document.createElement('input');
+  f1Input.value = '';
+  const f2Input = document.createElement('input');
+  f2Input.value = 'Static Shot';
+  const f3Input = document.createElement('input');
+  f3Input.value = 'Fast';
+  const f4Input = document.createElement('input');
+  f4Input.value = 'Close-up';
+
+  const makeWrap = (input) => {
+    const w = document.createElement('div');
+    const lr = document.createElement('div');
+    const iw = document.createElement('div');
+    iw.append(input);
+    w.append(lr, iw);
+    container.append(w);
+    return {w, lr, iw};
+  };
+  const w1 = makeWrap(f1Input);
+  const w2 = makeWrap(f2Input);
+  const w3 = makeWrap(f3Input);
+  const w4 = makeWrap(f4Input);
+
+  ctrl.beginRender('a');
+  ctrl.attach(w1.w, w1.lr, f1Input, {id: 'f1', fieldKey: 'camera_position', label: 'Shot 1 Camera position', shotNumber: 1, itemIndex: null, itemLabel: '', suggestions: null, onAccept() {}}, w1.iw);
+  ctrl.attach(w2.w, w2.lr, f2Input, {id: 'f2', fieldKey: 'camera_movement', label: 'Shot 1 Camera movement', shotNumber: 1, itemIndex: null, itemLabel: '', suggestions: ['Push In', 'Static Shot'], onAccept() {}}, w2.iw);
+  ctrl.attach(w3.w, w3.lr, f3Input, {id: 'f3', fieldKey: 'camera_speed', label: 'Shot 1 Camera speed', shotNumber: 1, itemIndex: null, itemLabel: '', suggestions: ['Slow', 'Normal', 'Fast'], onAccept() {}}, w3.iw);
+  ctrl.attach(w4.w, w4.lr, f4Input, {id: 'f4', fieldKey: 'composition', label: 'Shot 1 Composition', shotNumber: 1, itemIndex: null, itemLabel: '', suggestions: ['Close-up', 'Wide shot'], onAccept() {}}, w4.iw);
+
+  const acceptedCalls = [];
+  let acceptResult = {ok: true};
+  const blockMeta = {
+    id: 'a:block:detail_camera:shot-1',
+    blockKey: 'detail_camera',
+    scope: 'shot',
+    shotNumber: 1,
+    label: 'Shot 1 Camera',
+    fields: [
+      {id: 'f1', fieldKey: 'camera_position', label: 'Shot 1 Camera position', shotNumber: 1, itemIndex: null, itemLabel: '', clearable: true, suggestions: null, getValue: () => f1Input.value},
+      {id: 'f2', fieldKey: 'camera_movement', label: 'Shot 1 Camera movement', shotNumber: 1, itemIndex: null, itemLabel: '', clearable: true, suggestions: ['Push In', 'Static Shot'], getValue: () => f2Input.value},
+      {id: 'f3', fieldKey: 'camera_speed', label: 'Shot 1 Camera speed', shotNumber: 1, itemIndex: null, itemLabel: '', clearable: true, suggestions: ['Slow', 'Normal', 'Fast'], getValue: () => f3Input.value},
+      {id: 'f4', fieldKey: 'composition', label: 'Shot 1 Composition', shotNumber: 1, itemIndex: null, itemLabel: '', clearable: true, suggestions: ['Close-up', 'Wide shot'], getValue: () => f4Input.value},
+    ],
+    onAccept: (proposals) => {
+      acceptedCalls.push(Object.fromEntries(proposals));
+      return acceptResult;
+    },
+  };
+  const trigger = ctrl.attachBlock(container, anchor, blockMeta);
+  ctrl.endRender();
+
+  // Starts non-empty -> sparkles / Enhance
+  assert.equal(trigger.getAttribute('aria-label'), 'Enhance Shot 1 Camera with AI');
+
+  // Empty all inputs -> live sync swaps to wand / Generate
+  f2Input.value = ''; f2Input.fire('input');
+  f3Input.value = ''; f3Input.fire('input');
+  f4Input.value = ''; f4Input.fire('input');
+  assert.equal(trigger.getAttribute('aria-label'), 'Generate Shot 1 Camera with AI');
+
+  // Restore values -> live sync swaps back to Enhance
+  f2Input.value = 'Static Shot'; f2Input.fire('input');
+  f3Input.value = 'Fast'; f3Input.fire('input');
+  f4Input.value = 'Close-up'; f4Input.fire('input');
+  assert.equal(trigger.getAttribute('aria-label'), 'Enhance Shot 1 Camera with AI');
+
+  // Open compose bar (mounted right after anchor)
+  trigger.click();
+  assert.equal(container.children[1].classList.contains('h3fa-bar'), true);
+  assert.equal(ctrl.blocksLeave(), false);
+
+  const steer = findAll(container, (n) => n.tagName === 'INPUT' && n.classList.contains('h3fa-input'))[0];
+  steer.value = 'low push in';
+  steer.fire('input');
+  buttonNamed(container, 'Enhance').click();
+
+  assert.equal(ctrl.blocksLeave(), true);
+  assert.equal(h.blockAssistCalls.length, 1);
+  assert.equal(h.blockAssistCalls[0].payload.block_key, 'detail_camera');
+  assert.equal(h.blockAssistCalls[0].payload.scope, 'shot');
+  assert.equal(h.blockAssistCalls[0].payload.shot_number, 1);
+  assert.equal(h.blockAssistCalls[0].payload.mode, 'enhance');
+  assert.equal(h.blockAssistCalls[0].payload.feedback, 'low push in');
+  assert.equal(h.blockAssistCalls[0].payload.fields.length, 4);
+
+  // Resolve with New (f1), Updated (f2), Cleared (f3), Unchanged (f4)
+  pending.resolve({ok: true, fields: {f1: 'Low beside door', f2: 'Push In', f3: '', f4: 'Close-up'}, backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  const bar = findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0];
+  const badges = findAll(bar, (n) => n.classList?.contains('h3fa-badge')).map((n) => n.textContent);
+  assert.deepEqual(badges, ['New', 'Updated', 'Cleared']);
+  assert.match(bar.textContent, /1 unchanged field kept/);
+
+  // Click Keep on Cleared f3 -> restores 'Fast' in proposals, only New + Updated remain
+  buttonNamed(bar, 'Keep').click();
+  const bar2 = findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0];
+  const badges2 = findAll(bar2, (n) => n.classList?.contains('h3fa-badge')).map((n) => n.textContent);
+  assert.deepEqual(badges2, ['New', 'Updated']);
+  assert.match(bar2.textContent, /2 unchanged fields kept/);
+
+  // Edit f1 in preview and click Refine -> sends live edited/kept proposals as current_value
+  const f1Preview = findAll(bar2, (n) => n.getAttribute?.('aria-label') === 'Proposed Shot 1 Camera position')[0];
+  f1Preview.value = 'Low ankle height beside door';
+  f1Preview.fire('input');
+  const followUp = findAll(bar2, (n) => n.classList?.contains('h3fa-input'))[0];
+  followUp.value = 'make smoother';
+  followUp.fire('input');
+  buttonNamed(bar2, 'Refine').click();
+
+  const refineCall = h.blockAssistCalls.at(-1).payload;
+  assert.equal(refineCall.mode, 'enhance');
+  assert.equal(refineCall.attempt, 0);
+  assert.equal(refineCall.feedback, 'make smoother');
+  assert.equal(refineCall.fields.find((f) => f.id === 'f1').current_value, 'Low ankle height beside door');
+  assert.equal(refineCall.fields.find((f) => f.id === 'f3').current_value, 'Fast');
+
+  // Refine failure preserves preview + shows inline error
+  pending.reject(new Error('Upstream timeout'));
+  await new Promise((r) => setTimeout(r, 0));
+  const barErr = findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0];
+  assert.match(barErr.textContent, /Upstream timeout/);
+  assert.equal(findAll(barErr, (n) => n.getAttribute?.('aria-label') === 'Proposed Shot 1 Camera position')[0].value, 'Low ankle height beside door');
+
+  // Try again re-runs from originalValues with initialFeedback and attempt=1
+  buttonNamed(barErr, 'Try again').click();
+  const tryCall = h.blockAssistCalls.at(-1).payload;
+  assert.equal(tryCall.attempt, 1);
+  assert.equal(tryCall.feedback, 'low push in');
+  assert.equal(tryCall.fields.find((f) => f.id === 'f1').current_value, '');
+  assert.equal(tryCall.fields.find((f) => f.id === 'f2').current_value, 'Static Shot');
+  pending.resolve({ok: true, fields: {f1: '', f2: 'Static Shot', f3: 'Fast', f4: 'Close-up'}, backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  // No-op Accept (all values equal originals) closes cleanly without calling onAccept
+  const barNoop = findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0];
+  buttonNamed(barNoop, 'Accept').click();
+  assert.equal(acceptedCalls.length, 0);
+  assert.equal(ctrl.session, null);
+});
+
+test('FieldAssistController block mode: mutual exclusion with field assist, onAccept error preservation, and stale guard', async () => {
+  let pending = null;
+  const h = makeHarness({
+    prompt: 'detailed_description:\n[Shot 1] Elena pauses.\nCamera movement: Static Shot',
+    assistBlockImpl: () => {
+      pending = deferred();
+      return pending.promise;
+    },
+  });
+  const ctrl = h.panel.assist;
+  const container = document.createElement('section');
+  const anchor = document.createElement('div');
+  container.append(anchor);
+  const f1Input = document.createElement('input');
+  f1Input.value = 'Static Shot';
+  const w1 = document.createElement('div'), lr1 = document.createElement('div'), iw1 = document.createElement('div');
+  iw1.append(f1Input); w1.append(lr1, iw1); container.append(w1);
+
+  ctrl.beginRender('a');
+  const fieldTrigger = ctrl.attach(w1, lr1, f1Input, {id: 'f1', fieldKey: 'camera_movement', label: 'Shot 1 Camera movement', shotNumber: 1, itemIndex: null, itemLabel: '', suggestions: ['Push In', 'Static Shot'], onAccept() {}}, iw1);
+  let onAcceptResult = {ok: false, error: 'Validation boom'};
+  const blockTrigger = ctrl.attachBlock(container, anchor, {
+    id: 'a:block:detail_camera:shot-1',
+    blockKey: 'detail_camera',
+    scope: 'shot',
+    shotNumber: 1,
+    label: 'Shot 1 Camera',
+    fields: [{id: 'f1', fieldKey: 'camera_movement', label: 'Shot 1 Camera movement', shotNumber: 1, itemIndex: null, itemLabel: '', clearable: true, suggestions: ['Push In', 'Static Shot'], getValue: () => f1Input.value}],
+    onAccept: () => onAcceptResult,
+  });
+  ctrl.endRender();
+
+  // Opening block while field is in compose auto-closes field
+  fieldTrigger.click();
+  assert.equal(ctrl.session.fieldId, 'f1');
+  blockTrigger.click();
+  assert.equal(ctrl.session.kind, 'block');
+  assert.equal(ctrl.session.blockId, 'a:block:detail_camera:shot-1');
+
+  // Running block blocks opening field assist
+  buttonNamed(container, 'Enhance').click();
+  fieldTrigger.click();
+  assert.equal(ctrl.session.kind, 'block');
+  assert.match(h.panel.message, /Finish, discard, or cancel/);
+
+  // Preview onAccept error keeps preview open with error message
+  pending.resolve({ok: true, fields: {f1: 'Push In'}, backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+  const bar = findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0];
+  buttonNamed(bar, 'Accept').click();
+  assert.equal(ctrl.session.state, 'preview');
+  assert.match(findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0].textContent, /Validation boom/);
+
+  // Stale prompt change disables Accept on retry/re-check
+  h.editor.video().prompt += '\nLighting: Warm tungsten';
+  onAcceptResult = {ok: true};
+  buttonNamed(findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0], 'Accept').click();
+  assert.equal(ctrl.session.stale, true);
+  assert.equal(buttonNamed(findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0], 'Accept').disabled, true);
 });
