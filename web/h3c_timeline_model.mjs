@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=afa1d9404313';
-import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=cdefbd77b246';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=afa1d9404313';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=eb6c2c9f5291';
+import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=1fba81786b1d';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=eb6c2c9f5291';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -106,16 +106,127 @@ function hasTrimOutOrPatches(state, index) {
   return hasTrimOut || (Array.isArray(box.patches) && box.patches.length > 0);
 }
 
+export function hasRenderableClipEdits(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) return false;
+  if (box.freeze) return true;
+  if (typeof box.source_take === 'string' && box.source_take.trim()) return true;
+  const rendered = renderedFrames(state, index);
+  const hasTrimIn = Number.isInteger(box.trim_in) && box.trim_in > 0;
+  const hasTrimOut = Number.isInteger(box.trim_out) && box.trim_out < rendered;
+  return hasTrimIn || hasTrimOut;
+}
+
+function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
+  const maxLocal = Math.max(0, newFrames - (fresh ? 1 : 0));
+  if (Array.isArray(box.patches)) {
+    const kept = [];
+    for (const raw of box.patches) {
+      if (raw.kind === 'take') continue;
+      const inF = Math.max(0, raw.in_frame - tIn);
+      const outF = Math.min(newFrames, raw.out_frame - tIn);
+      if (inF >= outF) continue;
+      const copy = { ...raw, in_frame: inF, out_frame: outF, snapped_start: null, snapped_end: null };
+      if (copy.guide_frame != null) {
+        const gf = copy.guide_frame - tIn;
+        if (gf >= inF && gf < outF) copy.guide_frame = gf;
+        else delete copy.guide_frame;
+      }
+      kept.push(copy);
+    }
+    if (kept.length) box.patches = kept;
+    else delete box.patches;
+  }
+  if (Array.isArray(box.previews)) {
+    const kept = [];
+    for (const item of box.previews) {
+      if (typeof item.frame === 'number') {
+        const nextFrame = item.frame - tIn;
+        if (nextFrame < 0 || nextFrame > maxLocal) continue;
+        kept.push({ ...item, frame: nextFrame });
+      } else {
+        kept.push(item);
+      }
+    }
+    if (kept.length) box.previews = kept;
+    else delete box.previews;
+  }
+  if (Array.isArray(box.plate_changes)) {
+    const atZero = new Map();
+    const later = [];
+    for (const change of [...box.plate_changes].sort((a, b) => a.frame - b.frame)) {
+      const nextFrame = change.frame - tIn;
+      if (nextFrame <= 0) atZero.set(change.slot, { ...change, frame: 0 });
+      else if (nextFrame <= maxLocal) later.push({ ...change, frame: nextFrame });
+    }
+    const kept = [...atZero.values(), ...later].sort((a, b) => a.frame - b.frame);
+    if (kept.length) box.plate_changes = kept;
+    else delete box.plate_changes;
+  }
+  if (box.switch && Array.isArray(box.switch.cuts)) {
+    box.switch.cuts = box.switch.cuts
+      .map((cut) => ({ ...cut, at: cut.at - tIn }))
+      .filter((cut) => cut.at > 0 && cut.at < newFrames);
+  }
+}
+
+// Bake non-destructive trim_in/trim_out/source_take/freeze into `box.frames` before whole-clip regeneration
+// or explicit length editing so H3 generates the clip's visible length and plays the newly rendered take.
+export function commitClipEditsForRender(state, index, context) {
+  const box = state?.boxes?.[index];
+  if (!box || !hasRenderableClipEdits(state, index)) return false;
+  const rendered = renderedFrames(state, index);
+  const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const visible = Math.max(1, tOut - tIn);
+  const fresh = isFresh(state, index);
+  const most = maxFrames(state);
+  const wasTrimmed = tIn > 0 || tOut < rendered || Boolean(box.freeze);
+  const following = tracks.followingIndex(state, index);
+  const hasContinuingFollower = following != null && !isFresh(state, following);
+
+  let nextFrames = fitExact(visible, fresh, context, most);
+  if (hasContinuingFollower && nextFrames !== playedFrames(nextFrames, false, fresh)) {
+    let snapped = snapFrames(nextFrames, fresh, context, most);
+    const { min } = limits(fresh, context, most);
+    if (tracks.enabled(state)) {
+      const nextBox = state.boxes[following];
+      while (nextBox && box.start + snapped > nextBox.start && snapped - GRID >= min) {
+        snapped -= GRID;
+      }
+    }
+    nextFrames = snapped;
+    delete box.exact;
+  } else if (nextFrames !== playedFrames(nextFrames, false, fresh)) {
+    box.exact = true;
+  } else if (wasTrimmed) {
+    delete box.exact;
+  }
+
+  box.frames = nextFrames;
+  delete box.trim_in;
+  delete box.trim_out;
+  delete box.source_take;
+  delete box.source_box;
+  delete box.freeze;
+  if (wasTrimmed) rebaseAfterLengthChange(box, tIn, nextFrames, fresh);
+  return true;
+}
+
 export function setExact(state, index, exact, context) {
+  if (hasRenderableClipEdits(state, index)) commitClipEditsForRender(state, index, context);
   if (exact) state.boxes[index].exact = true;
   else delete state.boxes[index].exact;
   normalize(state, context);
 }
 
 export function setFrames(state, index, frames, context) {
+  const hadEdits = hasRenderableClipEdits(state, index);
+  if (hadEdits) commitClipEditsForRender(state, index, context);
   const box = state.boxes[index], fresh = isFresh(state, index);
   const most = maxFrames(state);
   box.frames = box.exact ? fitExact(frames, fresh, context, most) : snapFrames(frames, fresh, context, most);
+  if (hadEdits) rebaseAfterLengthChange(box, 0, box.frames, fresh);
 }
 
 // The problem when box `index` drops generated frames and the next box continues it, or box `index` continues
@@ -141,12 +252,14 @@ export function dropConflict(state, index, context) {
 export function carryConflict(state, index, context) {
   const previous=tracks.previousIndex(state,index);
   if (tracks.enabled(state) && !state.boxes[index].cut && previous===null) return 'Continue requires an adjacent preceding clip on this track; choose Cut or New scene.';
-  if (isFresh(state,index) || previous===null || !isFresh(state,previous)) return '';
+  if (isFresh(state,index) || previous===null) return '';
   const box=state.boxes[previous];
-  const played = box.exact ? box.frames : snapFrames(box.frames, true, context);
+  const hasLeftTrim = Number.isInteger(box.trim_in) && box.trim_in > 0;
+  if (!isFresh(state,previous) && !box.freeze && !hasLeftTrim) return '';
+  const played = visibleFrames(state, previous);
   if (!(played < context)) return '';
-  return `Box ${index + 1} continues box ${index}, which plays ${played} frames, fewer than the ${context} it carries: `
-    + `make box ${index + 1} a cut, or give box ${index} at least ${context} frames, which moves every later box.`;
+  return `Box ${index + 1} continues box ${previous + 1}, which plays ${played} frames, fewer than the ${context} it carries: `
+    + `make box ${index + 1} a cut, or give box ${previous + 1} at least ${context} frames, which moves every later box.`;
 }
 
 export function newSeed() {
@@ -848,12 +961,7 @@ export function buildAudioIndex(state, trackIndex = null) {
 
 function getLinearStarts(state, renderIndex) {
   if (!renderIndex.linearStarts) {
-    let sum = 0;
-    renderIndex.linearStarts = state.boxes.map((item) => {
-      const at = sum;
-      sum += item.frames;
-      return at;
-    });
+    renderIndex.linearStarts = state.boxes.map((_, i) => baseStartFrame(state, i, renderIndex.trackIndex));
   }
   return renderIndex.linearStarts;
 }
@@ -1170,10 +1278,9 @@ export function speaks(state, index, renderIndex = null) {
   if (box.dialogue === 'manual') return false;
   const cues = state.dialogue?.cues ?? [];
   if (!cues.length) return false;
-  let start = 0;
-  if (renderIndex) start = getLinearStarts(state, renderIndex)[index];
-  else for (let i = 0; i < index; i++) start += state.boxes[i].frames;
-  const end = start + box.frames;
+  const start = renderIndex ? getLinearStarts(state, renderIndex)[index] : baseStartFrame(state, index);
+  const rendered = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
+  const end = start + rendered;
   const allCueFrames = renderIndex ? getCueFrames(state, renderIndex) : null;
   let lazySpans = null;
   for (let i = 0; i < cues.length; i++) {
@@ -1197,9 +1304,7 @@ export function swapWarnings(state, index, renderIndex = null) {
   if (!sw || (sw.sound ?? 'screen') !== 'screen') return [];
   const cues = state.dialogue?.cues ?? [];
   if (!cues.length) return [];
-  let start = 0;
-  if (renderIndex) start = getLinearStarts(state, renderIndex)[index];
-  else for (let i = 0; i < index; i++) start += state.boxes[i].frames;
+  const start = renderIndex ? getLinearStarts(state, renderIndex)[index] : baseStartFrame(state, index);
   let lines;
   if (renderIndex) lines = getCueFrames(state, renderIndex).flat();
   else {
@@ -2008,11 +2113,30 @@ export function seconds(frames) {
 }
 
 export function lengthLabel(state, index, context) {
-  const { frames } = state.boxes[index];
+  const box = state.boxes[index];
+  const rendered = renderedFrames(state, index);
+  const visible = visibleFrames(state, index);
+  const fresh = isFresh(state, index);
+  if (box.freeze) {
+    const time = `${(visible / FPS).toFixed(2)} s`;
+    const suffix = visible < rendered ? ` · freeze (trimmed from ${(rendered / FPS).toFixed(2)} s)` : ' · freeze';
+    return `${time} · ${visible} frame${visible === 1 ? '' : 's'}${suffix}`;
+  }
+  if (visible < rendered) {
+    const time = `${(visible / FPS).toFixed(2)} s`;
+    const following = tracks.followingIndex(state, index);
+    const hasContinuingFollower = following != null && !isFresh(state, following);
+    const trimDropped = hasContinuingFollower ? 0 : generatedFrames(visible, fresh) - visible;
+    const generates = trimDropped ? ` · H3 generates ${visible + trimDropped}` : '';
+    const trimmedNote = ` (trimmed from ${(rendered / FPS).toFixed(2)} s)`;
+    if (fresh) return `${time} · ${visible} frame${visible === 1 ? '' : 's'}${generates}${trimmedNote}`;
+    return `${time} · ${visible} new + ${context} carried = ${visible + context} frames${generates}${trimmedNote}`;
+  }
+  const { frames } = box;
   const time = `${(frames / FPS).toFixed(2)} s`;
   const dropped = droppedFrames(state, index);
   const generates = dropped ? ` · H3 generates ${frames + dropped}` : '';
-  if (isFresh(state, index)) return `${time} · ${frames} frame${frames === 1 ? '' : 's'}${generates}`;
+  if (fresh) return `${time} · ${frames} frame${frames === 1 ? '' : 's'}${generates}`;
   return `${time} · ${frames} new + ${context} carried = ${frames + context} frames${generates}`;
 }
 

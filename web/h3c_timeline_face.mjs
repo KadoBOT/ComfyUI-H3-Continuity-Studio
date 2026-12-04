@@ -1,5 +1,5 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
-import {joinKind} from './h3c_timeline_model.mjs?v=afa1d9404313';
+import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=eb6c2c9f5291';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 export const FACE_HEIGHT = 120;
 const STYLE_ID = 'h3ct-face-style';
@@ -110,7 +110,7 @@ export class TimelineFace {
     if (!box) return;
     if (!this.seedError) widgets.h3c_clip_seed.value = String(box.seed ?? '');
     widgets.h3c_clip_seed_mode.value = box.seed_mode === 'randomize' ? 'Randomize' : 'Fixed';
-    widgets.h3c_clip_frames.value = box.frames; widgets.h3c_clip_frames.options.max = Number(editor.framesInput.max);
+    widgets.h3c_clip_frames.value = visibleFrames(editor.state, editor.selected); widgets.h3c_clip_frames.options.max = Number(editor.framesInput.max);
     widgets.h3c_clip_exact.value = !!box.exact;
     widgets.h3c_clip_join.value = this.joins[joinKind(box)];
     widgets.h3c_clip_join.disabled = editor.selected === 0; widgets.h3c_clip_join.options.disabled = editor.selected === 0;

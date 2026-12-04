@@ -1,8 +1,9 @@
 // Dialogue cues: a recording's exact words at its own source times, mirroring h3_continuity/dialogue.py. Boxes speak
 // them as <d> lines, and replacement bridges keep the footage where someone speaks on screen. The pure helpers seed
 // cues from a transcript or a Story and compute the check key; DialoguePanel edits them on the Audio page.
-import * as model from './h3c_timeline_model.mjs?v=afa1d9404313';
-import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=cdefbd77b246';
+import * as model from './h3c_timeline_model.mjs?v=eb6c2c9f5291';
+import {visibleLength} from './h3c_tracks.mjs?v=f4bfd3343f50';
+import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=1fba81786b1d';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
@@ -175,6 +176,7 @@ export function cuesFromStory(state, clip, existing, context) {
   const names = new Map((state.bible?.entities ?? []).map((entity) => [entity.id, entity.name]));
   let skipped = 0, start = 0;
   state.boxes.forEach((box, index) => {
+    const visible = visibleLength(box);
     const legacyShots = box.source?.reply?.shots ?? [];
     const hasLegacy = legacyShots.some((shot) => shot.dialogue?.length);
     if (hasLegacy) {
@@ -199,7 +201,7 @@ export function cuesFromStory(state, clip, existing, context) {
       const promptLines = promptDialogueLines(box.prompt);
       if (promptLines.length) {
         const boxStart = start / model.FPS;
-        const boxDur = (box.frames || 0) / model.FPS;
+        const boxDur = visible / model.FPS;
         const slice = boxDur / promptLines.length;
         promptLines.forEach((line, i) => {
           const first = boxStart + i * slice;
@@ -221,7 +223,7 @@ export function cuesFromStory(state, clip, existing, context) {
         });
       }
     }
-    start += box.frames;
+    start += visible;
   });
   return {cues, skipped};
 }
