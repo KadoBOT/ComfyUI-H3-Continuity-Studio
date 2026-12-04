@@ -14,7 +14,7 @@ import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } f
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
 import { studio } from './h3c_studio.mjs?v=ac7a4da81f19';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=67ee3b541406';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=5e9444784bc4';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=148c2f53e060';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=377a04c22a76';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=f9f3189d0598';
 import { pictureRefs } from './h3c_pictures.mjs?v=95a4f28315e3';

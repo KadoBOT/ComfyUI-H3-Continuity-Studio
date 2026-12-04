@@ -249,10 +249,18 @@ export class PromptFormPanel {
             .filter((e) => e.kind === 'dialogue' && e.shot === d.shotNumber);
           const ord = d.draftKey && insertedOrdinals.has(d.draftKey) ? insertedOrdinals.get(d.draftKey) : d.entryOrdinal;
           const entry = ord != null ? (shotDialogues[ord] ?? null) : null;
+          if (d.fieldKey === 'dialogue_words' && entry && !proposed.trim()) {
+            throw new Error('Dialogue words cannot be empty. Keep the existing words or remove the dialogue row directly.');
+          }
           const base = entry?.value ?? d.draftValue ?? {};
           const patchKey = d.fieldKey === 'dialogue_words' ? 'text' : 'delivery';
           const value = {...base, [patchKey]: proposed};
-          if (!entry && !value.text?.trim()) continue;
+          if (!entry && !value.text?.trim()) {
+            if (d.fieldKey === 'dialogue_delivery' && proposed.trim()) {
+              throw new Error('Add dialogue words before applying dialogue delivery.');
+            }
+            continue;
+          }
           next = writePromptField(next, {
             expectedSource: next, section: secKey, kind: 'dialogue', shot: d.shotNumber,
             entry, value,
@@ -261,6 +269,7 @@ export class PromptFormPanel {
             committedDraftKeys.add(d.draftKey);
             if (!insertedOrdinals.has(d.draftKey)) insertedOrdinals.set(d.draftKey, shotDialogues.length);
           }
+          if (d.rowKey) committedDraftKeys.add(d.rowKey);
         } else if (d.kind === 'definition') {
           const defs = parsed.sections.filter((s) => s.key === 'subject_definitions').flatMap((s) => s.entries)
             .filter((e) => e.kind === 'definition');
@@ -271,6 +280,7 @@ export class PromptFormPanel {
             entry, value: {...base, description: proposed},
           }, {tags});
           if (d.draftKey) committedDraftKeys.add(d.draftKey);
+          if (d.rowKey) committedDraftKeys.add(d.rowKey);
         } else if (d.kind === 'retention') {
           const rets = parsed.sections.filter((s) => s.key === 'retention_analysis').flatMap((s) => s.entries)
             .filter((e) => e.kind === 'retention');
@@ -281,6 +291,7 @@ export class PromptFormPanel {
             entry, value: {...base, detail: proposed},
           }, {tags});
           if (d.draftKey) committedDraftKeys.add(d.draftKey);
+          if (d.rowKey) committedDraftKeys.add(d.rowKey);
         } else if (d.kind === 'existing') {
           if (d.virtualSoundscape && !proposed.trim()) continue;
           const existingEntries = parsed.sections.filter((s) => s.key === d.section).flatMap((s) => s.entries);
@@ -290,6 +301,7 @@ export class PromptFormPanel {
             entry, value: {text: proposed},
           }, {tags});
           if (d.draftKey) committedDraftKeys.add(d.draftKey);
+          if (d.rowKey) committedDraftKeys.add(d.rowKey);
         }
       }
     } catch (error) {
@@ -492,7 +504,7 @@ export class PromptFormPanel {
         onAccept:delivery=>this.edit(this.section,index,key,'dialogue',{delivery},null,{structural:true})}:null});
     if(collector&&manual&&(index!=null||this._isCompleteNewRow('dialogue',value))) {
       const common={shotNumber:shot,itemIndex:value.index??null,itemLabel:'',dialogueMeta,kind:'dialogue',section:this.section,
-        entryOrdinal,draftKey:index==null?key:null,draftValue:index==null?value:null};
+        entryOrdinal,rowKey:key,draftKey:index==null?key:null,draftValue:index==null?value:null};
       collector.push({...common,id:wordsId,fieldKey:'dialogue_words',label:title+' words',clearable:false,suggestions:null,getValue:()=>wordsInp.value});
       collector.push({...common,id:deliveryId,fieldKey:'dialogue_delivery',label:title+' delivery',clearable:true,suggestions:deliverySug,getValue:()=>deliveryInp.value});
     }
@@ -534,7 +546,7 @@ export class PromptFormPanel {
           onAccept:description=>this.edit(section,index,key,kind,{description},null,{structural:true})}});
       if(collector&&(index!=null||this._isCompleteNewRow('definition',value))) {
         collector.push({id:fieldId,fieldKey:'subject_description',label:descLabel,shotNumber:null,itemIndex:null,itemLabel,clearable:false,
-          suggestions:null,getValue:()=>descInp.value,kind:'definition',section,entryOrdinal,draftKey:index==null?key:null,draftValue:index==null?value:null});
+          suggestions:null,getValue:()=>descInp.value,kind:'definition',section,entryOrdinal,rowKey:key,draftKey:index==null?key:null,draftValue:index==null?value:null});
       }
       for(const [at,source] of (value.sources??[]).entries()) {
         const update=patch=>this.edit(section,index,key,kind,current=>({sources:current.sources.map((s,i)=>i===at?{...s,...patch}:s)}));
@@ -567,7 +579,7 @@ export class PromptFormPanel {
           onAccept:detail=>this.edit(section,index,key,kind,{detail},null,{structural:true})}});
       if(collector&&(index!=null||this._isCompleteNewRow('retention',value))) {
         collector.push({id:fieldId,fieldKey:'retention_details',label:detailLabel,shotNumber:null,itemIndex:null,itemLabel,clearable:true,
-          suggestions:null,getValue:()=>detailInp.value,kind:'retention',section,entryOrdinal,draftKey:index==null?key:null,draftValue:index==null?value:null});
+          suggestions:null,getValue:()=>detailInp.value,kind:'retention',section,entryOrdinal,rowKey:key,draftKey:index==null?key:null,draftValue:index==null?value:null});
       }
     } else if(kind==='summary') {
       this.field(row,'Task types',value.taskTypes??[],chosen=>this.edit(section,index,key,kind,current=>({taskTypes:[...chosen,...current.taskTypes.filter(t=>!SUMMARY_TASKS.includes(t))]})),{options:SUMMARY_TASKS,multiple:true});
@@ -587,7 +599,7 @@ export class PromptFormPanel {
           onAccept:text=>this.edit(section,index,key,kind,{text},null,{structural:true})}:null});
       if(collector&&!entry.shot&&section==='overall_soundscape') {
         collector.push({id:fieldId,fieldKey:'overall_soundscape',label,shotNumber:null,itemIndex:null,itemLabel:'',clearable:true,
-          suggestions:null,getValue:()=>inp.value,kind:'existing',section,entryOrdinal,draftKey:index==null?key:null,draftValue:index==null?value:null});
+          suggestions:null,getValue:()=>inp.value,kind:'existing',section,entryOrdinal,rowKey:key,draftKey:index==null?key:null,draftValue:index==null?value:null});
       }
     }
     if(kind!=='narrative'&&kind!=='definition')row.append(button('Remove entry',()=>edit(null)));

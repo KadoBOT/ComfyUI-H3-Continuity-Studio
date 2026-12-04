@@ -1426,3 +1426,92 @@ test('PromptFormPanel Subjects, Retention, and Soundscape (virtual + Include tog
   assert.equal(soundKeys.includes('overall_soundscape'), false);
   assert.deepEqual(soundKeys, ['scene_sound']);
 });
+
+test('PromptFormPanel block Accept rejects blanked dialogue_words and blank-words new dialogue_delivery without silent drop or ordinal shift', async () => {
+  // Case 1: Existing shot with 2 dialogues -> blanking Dialogue 1 words in Preview must error, never delete Dialogue 1 or shift Dialogue 2
+  const initialTwo = 'detailed_description:\n[Shot 1] Hallway.\nDialogue 1: <Subject 1> (S1), Quietly, says: <d>[English] First line.</d>\nDialogue 2: <Subject 2> (S2), Measured, says: <d>[English] Second line.</d>';
+  const h1 = makeHarness({
+    prompt: initialTwo,
+    dialogue: 'manual',
+    assistBlockImpl: (payload) => {
+      const d1Words = payload.fields.find((f) => f.field_key === 'dialogue_words' && f.label.includes('dialogue 1'));
+      const d1Del = payload.fields.find((f) => f.field_key === 'dialogue_delivery' && f.label.includes('dialogue 1'));
+      return Promise.resolve({
+        ok: true,
+        fields: {[d1Words.id]: 'Updated first line.', [d1Del.id]: 'Whispering'},
+        backend: 'http',
+      });
+    },
+  });
+  h1.openTab('Shots');
+  h1.trigger('Shot 1 block').click();
+  buttonNamed(h1.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  // User manually blanks Dialogue 1 words in Preview textarea
+  const d1Area = findAll(h1.region(), (n) => n.getAttribute?.('aria-label') === 'Proposed Shot 1 dialogue 1 words')[0];
+  d1Area.value = '';
+  d1Area.fire('input');
+  buttonNamed(h1.region(), 'Accept').click();
+
+  assert.equal(h1.editor.video().prompt, initialTwo, 'prompt untouched on blanked dialogue_words');
+  assert.equal(h1.panel.assist.session.state, 'preview', 'stays in preview with error');
+  assert.match(h1.region().textContent, /Dialogue words cannot be empty/);
+
+  // Case 2: Complete new dialogue row (valid speaker + language, empty words) with AI proposing delivery only -> errors instead of silently dropping
+  const initialNew = 'detailed_description:\n[Shot 1] Hallway.';
+  const h2 = makeHarness({
+    prompt: initialNew,
+    dialogue: 'manual',
+    assistBlockImpl: (payload) => {
+      const del = payload.fields.find((f) => f.field_key === 'dialogue_delivery');
+      return Promise.resolve({
+        ok: true,
+        fields: {[del.id]: 'Whispering'},
+        backend: 'http',
+      });
+    },
+  });
+  h2.openTab('Shots');
+  buttonNamed(h2.panel.root, 'Add dialogue').click();
+  const spk = h2.field('Shot 1 dialogue 1 speaker IDs');
+  spk.value = 'S1'; spk.fire('input');
+  const lang = h2.field('Shot 1 dialogue 1 language');
+  lang.value = 'English'; lang.fire('input');
+  h2.panel.render();
+
+  h2.trigger('Shot 1 block').click();
+  buttonNamed(h2.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+  buttonNamed(h2.region(), 'Accept').click();
+
+  assert.equal(h2.editor.video().prompt, initialNew);
+  assert.equal(h2.panel.assist.session.state, 'preview');
+  assert.match(h2.region().textContent, /Add dialogue words before applying dialogue delivery/);
+});
+
+test('PromptFormPanel block Accept clears stale error draft on existing structured row so accepted text renders', async () => {
+  const h = makeHarness({
+    prompt: 'subject_definitions:\n<Subject 1> is Woman in olive coat.\n\ndetailed_description:\n[Shot 1] Hallway.',
+    assistBlockImpl: (payload) => Promise.resolve({
+      ok: true,
+      fields: {[payload.fields[0].id]: 'Woman in rain-soaked olive coat'},
+      backend: 'http',
+    }),
+  });
+  h.openTab('Subjects & references');
+  // Create a failed draft on existing <Subject 1> by clearing description (throws validation error, stored in panel.drafts)
+  const desc = h.field('<Subject 1> description');
+  desc.value = '';
+  desc.fire('input');
+  assert.equal(h.panel.drafts.size, 1);
+
+  h.trigger('Subjects & references').click();
+  buttonNamed(h.region(), 'Generate').click();
+  await new Promise((r) => setTimeout(r, 0));
+  buttonNamed(h.region(), 'Accept').click();
+
+  assert.equal(h.panel.drafts.size, 0, 'stale draft on committed row is cleared');
+  assert.equal(h.field('<Subject 1> description').value, 'Woman in rain-soaked olive coat');
+  assert.match(h.editor.video().prompt, /<Subject 1> is Woman in rain-soaked olive coat/);
+});
