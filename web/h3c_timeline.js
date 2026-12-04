@@ -7,14 +7,14 @@ import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
-import { StoryClient } from './h3c_story_client.mjs?v=ba7aa014c548';
+import { StoryClient } from './h3c_story_client.mjs?v=cf674746e62c';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=9ded8a60e558';
+import { studio } from './h3c_studio.mjs?v=bce3648eeb44';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=9d555bb4d0bf';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=8e5508249d60';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=a70474e9a50c';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=afa1d9404313';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=172c3d2a3c6c';
 import { pictureRefs } from './h3c_pictures.mjs?v=2fbe0569400f';
@@ -1394,6 +1394,7 @@ export class TimelineHost {
     return this.runStoryExpand(boxId, {
       force: true,
       instruction: text,
+      advanced: Boolean(edit?.advanced),
       onProgress,
     });
   }
@@ -1416,7 +1417,7 @@ export class TimelineHost {
     );
   }
 
-  async runStoryExpand(boxId, { force = false, instruction = '', updatePremise = false, onProgress } = {}) {
+  async runStoryExpand(boxId, { force = false, instruction = '', updatePremise = false, advanced = false, onProgress } = {}) {
     await this.saved.flush();
     const { snapshot, timelineId } = await this.captureSnapshotForStory();
     const timeline = parseJSON(this.widget.value || '{}');
@@ -1433,6 +1434,7 @@ export class TimelineHost {
     };
     if (cleanInstruction) body.instruction = cleanInstruction;
     if (updatePremise) body.update_premise = true;
+    if (advanced) body.advanced = true;
     return this._runStoryJob(
       this.storyClient.expandClip(body),
       onProgress,
