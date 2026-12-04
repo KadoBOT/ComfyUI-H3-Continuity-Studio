@@ -29,6 +29,7 @@ function makeHarness({
   readOnly = [],
   dialogue = 'manual',
   assistImpl = null,
+  assistBlockImpl = null,
 } = {}) {
   let textAi = hasTextAi;
   let checked = aiSettingsChecked;
@@ -38,6 +39,7 @@ function makeHarness({
   let undoSteps = 0;
   const applyCalls = [];
   const assistCalls = [];
+  const blockAssistCalls = [];
   const rawBoxes = boxes ?? [{id: 'a', frames: 192, exact: true, seed: 1, prompt, dialogue}];
   const state = model.parseState(JSON.stringify({
     prompt: sharedPrompt,
@@ -66,6 +68,13 @@ function makeHarness({
       assistCalls.push({payload: structuredClone(payload), signal: opts.signal});
       if (assistImpl) return assistImpl(payload, opts);
       return Promise.resolve({ok: true, text: 'Warm golden-hour rim light', backend: 'http'});
+    },
+    assistPromptBlock: (payload, opts = {}) => {
+      blockAssistCalls.push({payload: structuredClone(payload), signal: opts.signal});
+      if (assistBlockImpl) return assistBlockImpl(payload, opts);
+      const out = {};
+      for (const f of payload.fields ?? []) out[f.id] = f.current_value || 'Suggested value';
+      return Promise.resolve({ok: true, fields: out, backend: 'http'});
     },
   };
 
@@ -110,6 +119,7 @@ function makeHarness({
     host,
     history,
     assistCalls,
+    blockAssistCalls,
     applyCalls,
     refreshCalls: () => refreshCalls,
     flushCalls: () => flushCalls,
@@ -568,7 +578,7 @@ test('multiple retention rows keep distinct assist sessions across re-render', a
   });
   h.openTab('Reference retention');
 
-  const triggers = h.allTriggers();
+  const triggers = h.allTriggers().filter((b) => /Retention details/.test(b.getAttribute('aria-label')));
   assert.equal(triggers.length, 2, 'both retention rows have Retention details trigger');
 
   // Open assist on row 2
@@ -938,4 +948,570 @@ test('writing-style dropdown placement, Preview switching, re-render retention, 
   const styleTag = document.getElementById('h3fa-style');
   assert.ok(styleTag, '#h3fa-style stylesheet is mounted');
   assert.match(styleTag.textContent, /\.h3fa-bar\s+select\.h3fa-style\{[^}]*width:auto/);
+});
+
+test('assistPromptBlock POSTs to /h3c/prompt/block-assist with AbortSignal', async () => {
+  const {assistPromptBlock, StoryClient} = await import('../../web/h3c_story_client.mjs');
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({url, init});
+    return {ok: true, status: 200, text: async () => JSON.stringify({ok: true, fields: {f1: 'Push In'}, backend: 'http'})};
+  };
+  try {
+    const ac = new AbortController();
+    const client = new StoryClient();
+    const res = await client.assistPromptBlock({block_key: 'detail_camera'}, {signal: ac.signal});
+    assert.equal(res.fields.f1, 'Push In');
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /\/h3c\/prompt\/block-assist$/);
+    assert.equal(calls[0].init.method, 'POST');
+    assert.equal(calls[0].init.signal, ac.signal);
+    assert.equal(typeof assistPromptBlock, 'function');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('FieldAssistController block mode: wand/sparkles sync, Preview New/Updated/Cleared, Keep restore, Refine, Try again, and no-op Accept', async () => {
+  let pending = null;
+  const h = makeHarness({
+    prompt: 'detailed_description:\n[Shot 1] Elena pauses.\nCamera movement: Static Shot\nCamera speed: Fast',
+    assistBlockImpl: () => {
+      pending = deferred();
+      return pending.promise;
+    },
+  });
+  const ctrl = h.panel.assist;
+
+  // Build standalone block container + anchor + 3 member inputs registered on ctrl
+  const container = document.createElement('section');
+  const anchor = document.createElement('div');
+  container.append(anchor);
+  const f1Input = document.createElement('input');
+  f1Input.value = '';
+  const f2Input = document.createElement('input');
+  f2Input.value = 'Static Shot';
+  const f3Input = document.createElement('input');
+  f3Input.value = 'Fast';
+  const f4Input = document.createElement('input');
+  f4Input.value = 'Close-up';
+
+  const makeWrap = (input) => {
+    const w = document.createElement('div');
+    const lr = document.createElement('div');
+    const iw = document.createElement('div');
+    iw.append(input);
+    w.append(lr, iw);
+    container.append(w);
+    return {w, lr, iw};
+  };
+  const w1 = makeWrap(f1Input);
+  const w2 = makeWrap(f2Input);
+  const w3 = makeWrap(f3Input);
+  const w4 = makeWrap(f4Input);
+
+  ctrl.beginRender('a');
+  ctrl.attach(w1.w, w1.lr, f1Input, {id: 'f1', fieldKey: 'camera_position', label: 'Shot 1 Camera position', shotNumber: 1, itemIndex: null, itemLabel: '', suggestions: null, onAccept() {}}, w1.iw);
+  ctrl.attach(w2.w, w2.lr, f2Input, {id: 'f2', fieldKey: 'camera_movement', label: 'Shot 1 Camera movement', shotNumber: 1, itemIndex: null, itemLabel: '', suggestions: ['Push In', 'Static Shot'], onAccept() {}}, w2.iw);
+  ctrl.attach(w3.w, w3.lr, f3Input, {id: 'f3', fieldKey: 'camera_speed', label: 'Shot 1 Camera speed', shotNumber: 1, itemIndex: null, itemLabel: '', suggestions: ['Slow', 'Normal', 'Fast'], onAccept() {}}, w3.iw);
+  ctrl.attach(w4.w, w4.lr, f4Input, {id: 'f4', fieldKey: 'composition', label: 'Shot 1 Composition', shotNumber: 1, itemIndex: null, itemLabel: '', suggestions: ['Close-up', 'Wide shot'], onAccept() {}}, w4.iw);
+
+  const acceptedCalls = [];
+  let acceptResult = {ok: true};
+  const blockMeta = {
+    id: 'a:block:detail_camera:shot-1',
+    blockKey: 'detail_camera',
+    scope: 'shot',
+    shotNumber: 1,
+    label: 'Shot 1 Camera',
+    fields: [
+      {id: 'f1', fieldKey: 'camera_position', label: 'Shot 1 Camera position', shotNumber: 1, itemIndex: null, itemLabel: '', clearable: true, suggestions: null, getValue: () => f1Input.value},
+      {id: 'f2', fieldKey: 'camera_movement', label: 'Shot 1 Camera movement', shotNumber: 1, itemIndex: null, itemLabel: '', clearable: true, suggestions: ['Push In', 'Static Shot'], getValue: () => f2Input.value},
+      {id: 'f3', fieldKey: 'camera_speed', label: 'Shot 1 Camera speed', shotNumber: 1, itemIndex: null, itemLabel: '', clearable: true, suggestions: ['Slow', 'Normal', 'Fast'], getValue: () => f3Input.value},
+      {id: 'f4', fieldKey: 'composition', label: 'Shot 1 Composition', shotNumber: 1, itemIndex: null, itemLabel: '', clearable: true, suggestions: ['Close-up', 'Wide shot'], getValue: () => f4Input.value},
+    ],
+    onAccept: (proposals) => {
+      acceptedCalls.push(Object.fromEntries(proposals));
+      return acceptResult;
+    },
+  };
+  const trigger = ctrl.attachBlock(container, anchor, blockMeta);
+  ctrl.endRender();
+
+  // Starts non-empty -> sparkles / Enhance
+  assert.equal(trigger.getAttribute('aria-label'), 'Enhance Shot 1 Camera with AI');
+
+  // Empty all inputs -> live sync swaps to wand / Generate
+  f2Input.value = ''; f2Input.fire('input');
+  f3Input.value = ''; f3Input.fire('input');
+  f4Input.value = ''; f4Input.fire('input');
+  assert.equal(trigger.getAttribute('aria-label'), 'Generate Shot 1 Camera with AI');
+
+  // Restore values -> live sync swaps back to Enhance
+  f2Input.value = 'Static Shot'; f2Input.fire('input');
+  f3Input.value = 'Fast'; f3Input.fire('input');
+  f4Input.value = 'Close-up'; f4Input.fire('input');
+  assert.equal(trigger.getAttribute('aria-label'), 'Enhance Shot 1 Camera with AI');
+
+  // Open compose bar (mounted right after anchor)
+  trigger.click();
+  assert.equal(container.children[1].classList.contains('h3fa-bar'), true);
+  assert.equal(ctrl.blocksLeave(), false);
+
+  const steer = findAll(container, (n) => n.tagName === 'INPUT' && n.classList.contains('h3fa-input'))[0];
+  steer.value = 'low push in';
+  steer.fire('input');
+  buttonNamed(container, 'Enhance').click();
+
+  assert.equal(ctrl.blocksLeave(), true);
+  assert.equal(h.blockAssistCalls.length, 1);
+  assert.equal(h.blockAssistCalls[0].payload.block_key, 'detail_camera');
+  assert.equal(h.blockAssistCalls[0].payload.scope, 'shot');
+  assert.equal(h.blockAssistCalls[0].payload.shot_number, 1);
+  assert.equal(h.blockAssistCalls[0].payload.mode, 'enhance');
+  assert.equal(h.blockAssistCalls[0].payload.feedback, 'low push in');
+  assert.equal(h.blockAssistCalls[0].payload.fields.length, 4);
+
+  // Resolve with New (f1), Updated (f2), Cleared (f3), Unchanged (f4)
+  pending.resolve({ok: true, fields: {f1: 'Low beside door', f2: 'Push In', f3: '', f4: 'Close-up'}, backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  const bar = findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0];
+  const badges = findAll(bar, (n) => n.classList?.contains('h3fa-badge')).map((n) => n.textContent);
+  assert.deepEqual(badges, ['New', 'Updated', 'Cleared']);
+  assert.match(bar.textContent, /1 unchanged field kept/);
+
+  // Click Keep on Cleared f3 -> restores 'Fast' in proposals, only New + Updated remain
+  buttonNamed(bar, 'Keep').click();
+  const bar2 = findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0];
+  const badges2 = findAll(bar2, (n) => n.classList?.contains('h3fa-badge')).map((n) => n.textContent);
+  assert.deepEqual(badges2, ['New', 'Updated']);
+  assert.match(bar2.textContent, /2 unchanged fields kept/);
+
+  // Edit f1 in preview and click Refine -> sends live edited/kept proposals as current_value
+  const f1Preview = findAll(bar2, (n) => n.getAttribute?.('aria-label') === 'Proposed Shot 1 Camera position')[0];
+  f1Preview.value = 'Low ankle height beside door';
+  f1Preview.fire('input');
+  const followUp = findAll(bar2, (n) => n.classList?.contains('h3fa-input'))[0];
+  followUp.value = 'make smoother';
+  followUp.fire('input');
+  buttonNamed(bar2, 'Refine').click();
+
+  const refineCall = h.blockAssistCalls.at(-1).payload;
+  assert.equal(refineCall.mode, 'enhance');
+  assert.equal(refineCall.attempt, 0);
+  assert.equal(refineCall.feedback, 'make smoother');
+  assert.equal(refineCall.fields.find((f) => f.id === 'f1').current_value, 'Low ankle height beside door');
+  assert.equal(refineCall.fields.find((f) => f.id === 'f3').current_value, 'Fast');
+
+  // Refine failure preserves preview + shows inline error
+  pending.reject(new Error('Upstream timeout'));
+  await new Promise((r) => setTimeout(r, 0));
+  const barErr = findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0];
+  assert.match(barErr.textContent, /Upstream timeout/);
+  assert.equal(findAll(barErr, (n) => n.getAttribute?.('aria-label') === 'Proposed Shot 1 Camera position')[0].value, 'Low ankle height beside door');
+
+  // Try again re-runs from originalValues with initialFeedback and attempt=1
+  buttonNamed(barErr, 'Try again').click();
+  const tryCall = h.blockAssistCalls.at(-1).payload;
+  assert.equal(tryCall.attempt, 1);
+  assert.equal(tryCall.feedback, 'low push in');
+  assert.equal(tryCall.fields.find((f) => f.id === 'f1').current_value, '');
+  assert.equal(tryCall.fields.find((f) => f.id === 'f2').current_value, 'Static Shot');
+  pending.resolve({ok: true, fields: {f1: '', f2: 'Static Shot', f3: 'Fast', f4: 'Close-up'}, backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+
+  // No-op Accept (all values equal originals) closes cleanly without calling onAccept
+  const barNoop = findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0];
+  buttonNamed(barNoop, 'Accept').click();
+  assert.equal(acceptedCalls.length, 0);
+  assert.equal(ctrl.session, null);
+});
+
+test('FieldAssistController block mode: mutual exclusion with field assist, onAccept error preservation, and stale guard', async () => {
+  let pending = null;
+  const h = makeHarness({
+    prompt: 'detailed_description:\n[Shot 1] Elena pauses.\nCamera movement: Static Shot',
+    assistBlockImpl: () => {
+      pending = deferred();
+      return pending.promise;
+    },
+  });
+  const ctrl = h.panel.assist;
+  const container = document.createElement('section');
+  const anchor = document.createElement('div');
+  container.append(anchor);
+  const f1Input = document.createElement('input');
+  f1Input.value = 'Static Shot';
+  const w1 = document.createElement('div'), lr1 = document.createElement('div'), iw1 = document.createElement('div');
+  iw1.append(f1Input); w1.append(lr1, iw1); container.append(w1);
+
+  ctrl.beginRender('a');
+  const fieldTrigger = ctrl.attach(w1, lr1, f1Input, {id: 'f1', fieldKey: 'camera_movement', label: 'Shot 1 Camera movement', shotNumber: 1, itemIndex: null, itemLabel: '', suggestions: ['Push In', 'Static Shot'], onAccept() {}}, iw1);
+  let onAcceptResult = {ok: false, error: 'Validation boom'};
+  const blockTrigger = ctrl.attachBlock(container, anchor, {
+    id: 'a:block:detail_camera:shot-1',
+    blockKey: 'detail_camera',
+    scope: 'shot',
+    shotNumber: 1,
+    label: 'Shot 1 Camera',
+    fields: [{id: 'f1', fieldKey: 'camera_movement', label: 'Shot 1 Camera movement', shotNumber: 1, itemIndex: null, itemLabel: '', clearable: true, suggestions: ['Push In', 'Static Shot'], getValue: () => f1Input.value}],
+    onAccept: () => onAcceptResult,
+  });
+  ctrl.endRender();
+
+  // Opening block while field is in compose auto-closes field
+  fieldTrigger.click();
+  assert.equal(ctrl.session.fieldId, 'f1');
+  blockTrigger.click();
+  assert.equal(ctrl.session.kind, 'block');
+  assert.equal(ctrl.session.blockId, 'a:block:detail_camera:shot-1');
+
+  // Running block blocks opening field assist
+  buttonNamed(container, 'Enhance').click();
+  fieldTrigger.click();
+  assert.equal(ctrl.session.kind, 'block');
+  assert.match(h.panel.message, /Finish, discard, or cancel/);
+
+  // Preview onAccept error keeps preview open with error message
+  pending.resolve({ok: true, fields: {f1: 'Push In'}, backend: 'http'});
+  await new Promise((r) => setTimeout(r, 0));
+  const bar = findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0];
+  buttonNamed(bar, 'Accept').click();
+  assert.equal(ctrl.session.state, 'preview');
+  assert.match(findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0].textContent, /Validation boom/);
+
+  // Stale prompt change disables Accept on retry/re-check
+  h.editor.video().prompt += '\nLighting: Warm tungsten';
+  onAcceptResult = {ok: true};
+  buttonNamed(findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0], 'Accept').click();
+  assert.equal(ctrl.session.stale, true);
+  assert.equal(buttonNamed(findAll(container, (n) => n.classList?.contains('h3fa-bar'))[0], 'Accept').disabled, true);
+});
+
+test('PromptFormPanel block triggers: per-shot, whole-tab on >=2 shots, clip-wide tabs, and exclusions', () => {
+  // 1-shot clip on Camera tab -> only Shot 1 Camera trigger (no All shots — Camera)
+  const h1 = makeHarness({
+    prompt: 'subject_definitions:\n<Subject 1> is Elena.\n\nsummary:\nA quiet pause.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Coat.\n\ndetailed_description:\n[Shot 1] Elena pauses.\n\nnon_diegetic_music:\nLow strings.',
+  });
+  h1.advancedSwitch().click();
+  h1.openTab('Camera');
+  assert.ok(h1.trigger('Shot 1 Camera block'));
+  assert.equal(h1.trigger('All shots — Camera'), undefined);
+
+  // Clip-wide tabs with entries -> triggers present
+  h1.openTab('Subjects & references');
+  assert.ok(h1.trigger('Subjects & references'));
+  h1.openTab('Reference retention');
+  assert.ok(h1.trigger('Reference retention'));
+  h1.openTab('Soundscape');
+  assert.ok(h1.trigger('Soundscape block'));
+
+  // Single-field tabs -> no block triggers (only the single field trigger)
+  h1.openTab('Summary');
+  assert.equal(findAll(h1.panel.root, (n) => n.classList?.contains('h3pf-block-head')).length, 0);
+  h1.openTab('Background music');
+  assert.equal(findAll(h1.panel.root, (n) => n.classList?.contains('h3pf-block-head')).length, 0);
+
+  // 2-shot clip -> both All shots and per-Shot N triggers on Shots and detail tabs
+  const h2 = makeHarness({
+    prompt: 'detailed_description:\n[Shot 1] Elena opens door.\n[Shot 2] At 00:02.000, Marcus looks up.',
+  });
+  h2.advancedSwitch().click();
+  h2.openTab('Shots');
+  assert.ok(h2.trigger('All shots — Shots'));
+  assert.ok(h2.trigger('Shot 1 block'));
+  assert.ok(h2.trigger('Shot 2 block'));
+
+  h2.openTab('Camera');
+  assert.ok(h2.trigger('All shots — Camera'));
+  assert.ok(h2.trigger('Shot 1 Camera block'));
+  assert.ok(h2.trigger('Shot 2 Camera block'));
+
+  // Empty structured tabs -> no block triggers
+  h2.openTab('Subjects & references');
+  assert.equal(h2.trigger('Subjects & references'), undefined);
+  h2.openTab('Reference retention');
+  assert.equal(h2.trigger('Reference retention'), undefined);
+
+  // Read-only or no AI -> no block triggers
+  h2.openTab('Camera');
+  h2.setReadOnly(['Locked']);
+  assert.equal(h2.trigger('All shots — Camera'), undefined);
+  assert.equal(h2.trigger('Shot 1 Camera block'), undefined);
+  h2.setReadOnly([]);
+  h2.setTextAi(false);
+  assert.equal(h2.trigger('Shot 1 Camera block'), undefined);
+});
+
+test('PromptFormPanel atomic Camera block Accept adds, updates, clears cues in 1-step Undo and pins Advanced', async () => {
+  const initial = 'detailed_description:\n[Shot 1] Elena pauses at the doorway.\nCamera movement: Static Shot\nCamera speed: Fast';
+  const h = makeHarness({
+    prompt: initial,
+    assistBlockImpl: (payload) => {
+      const byKey = (fk) => payload.fields.find((f) => f.field_key === fk).id;
+      return Promise.resolve({
+        ok: true,
+        fields: {
+          [byKey('composition')]: 'Close-up',
+          [byKey('camera_position')]: 'Low eye-level beside the doorframe',
+          [byKey('camera_movement')]: 'Push In',
+          [byKey('camera_speed')]: '',
+        },
+        backend: 'http',
+      });
+    },
+  });
+  h.advancedSwitch().click();
+  h.openTab('Camera');
+  h.trigger('Shot 1 Camera block').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  buttonNamed(h.region(), 'Accept').click();
+  assert.equal(h.applyCalls.length, 1);
+  assert.equal(h.applyCalls[0].structural, true);
+  const next = h.editor.video().prompt;
+  assert.match(next, /Composition: Close-up/);
+  assert.match(next, /Camera position: Low eye-level beside the doorframe/);
+  assert.match(next, /Camera movement: Push In/);
+  assert.doesNotMatch(next, /Camera speed:/);
+  assert.equal(h.panel.advanced, true);
+
+  // 1-step Undo: exactly one history entry added on top of initial state
+  assert.equal(h.flushCalls(), 1);
+  assert.ok(h.undoSteps() >= 2);
+  assert.equal(h.history.entries.length, 2);
+  assert.equal(JSON.parse(h.history.entries[0].value).timeline.boxes[0].prompt, initial);
+});
+
+test('PromptFormPanel atomic Action block Accept handles repeatable Action singleton promotion and clearing', async () => {
+  const h = makeHarness({
+    prompt: 'detailed_description:\n[Shot 1] Elena reaches.\nAction: Reaches for the latch.',
+    assistBlockImpl: (payload) => {
+      const actions = payload.fields.filter((f) => f.field_key === 'action');
+      assert.equal(actions.length, 2);
+      return Promise.resolve({
+        ok: true,
+        fields: {
+          [actions[0].id]: 'Grabs the iron latch firmly',
+          [actions[1].id]: 'Pulls the heavy door inward',
+        },
+        backend: 'http',
+      });
+    },
+  });
+  h.advancedSwitch().click();
+  h.openTab('Action');
+  buttonNamed(h.panel.root, 'Add Shot 1 action').click();
+  h.trigger('Shot 1 Action block').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  buttonNamed(h.region(), 'Accept').click();
+  assert.equal(h.applyCalls.length, 1);
+  const next = h.editor.video().prompt;
+  assert.match(next, /Action 1: Grabs the iron latch firmly/);
+  assert.match(next, /Action 2: Pulls the heavy door inward/);
+});
+
+test('PromptFormPanel atomic Shots block Accept updates narrative, style, dialogue words & delivery preserving metadata', async () => {
+  const h = makeHarness({
+    prompt: 'detailed_description:\n[Shot 1] At 00:00.000, Elena stands still.\nStyle: Live-action\nDialogue: <Subject 1> (S1), Quietly, says: <d>[English] Wait here.</d>',
+    dialogue: 'manual',
+    assistBlockImpl: (payload) => {
+      const byKey = (fk) => payload.fields.find((f) => f.field_key === fk).id;
+      return Promise.resolve({
+        ok: true,
+        fields: {
+          [byKey('shot_description')]: 'Elena leans forward and checks the hallway.',
+          [byKey('style')]: 'Modern digital',
+          [byKey('dialogue_words')]: 'Stay right behind me.',
+          [byKey('dialogue_delivery')]: 'Whispering',
+        },
+        backend: 'http',
+      });
+    },
+  });
+  h.openTab('Shots');
+  h.trigger('Shot 1 block').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  buttonNamed(h.region(), 'Accept').click();
+  assert.equal(h.applyCalls.length, 1);
+  const next = h.editor.video().prompt;
+  assert.match(next, /\[Shot 1\] At 00:00\.000, Elena leans forward and checks the hallway\./);
+  assert.match(next, /Style: Modern digital/);
+  assert.match(next, /<Subject 1> \(S1\), Whispering, says: <d>\[English\] Stay right behind me\.<\/d>/);
+
+  // Non-manual dialogue mode excludes dialogue fields from block payload
+  h.editor.video().dialogue = 'recording';
+  h.panel.render();
+  h.trigger('Shot 1 block').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  const keysSent = h.blockAssistCalls.at(-1).payload.fields.map((f) => f.field_key);
+  assert.equal(keysSent.includes('dialogue_words'), false);
+  assert.equal(keysSent.includes('dialogue_delivery'), false);
+});
+
+test('PromptFormPanel Subjects, Retention, and Soundscape (virtual + Include toggle) block Accepts preserve bindings', async () => {
+  const h = makeHarness({
+    prompt: 'subject_definitions:\n<Subject 1> is Woman in olive coat; appearance reference: @image1\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1] wardrobe): fully_preserved - Coat only.\n\ndetailed_description:\n[Shot 1] Elena walks down the hall.',
+    assistBlockImpl: (payload) => {
+      if (payload.block_key === 'subject_definitions') {
+        return Promise.resolve({
+          ok: true,
+          fields: Object.fromEntries(payload.fields.map((f, i) => [f.id, i === 0 ? 'Woman in rain-soaked olive coat' : 'Tall man carrying brass lantern'])),
+          backend: 'http',
+        });
+      }
+      if (payload.block_key === 'retention_analysis') {
+        return Promise.resolve({
+          ok: true,
+          fields: {[payload.fields[0].id]: 'Preserve wet olive coat fabric and shoulder seam.'},
+          backend: 'http',
+        });
+      }
+      if (payload.block_key === 'overall_soundscape') {
+        const byKey = (fk) => payload.fields.find((f) => f.field_key === fk).id;
+        return Promise.resolve({
+          ok: true,
+          fields: {
+            [byKey('overall_soundscape')]: 'Distant rain tapping against narrow corridor glass.',
+            [byKey('scene_sound')]: 'Soft wet footsteps echoing on stone tiles.',
+          },
+          backend: 'http',
+        });
+      }
+      return Promise.resolve({ok: true, fields: {}, backend: 'http'});
+    },
+  });
+
+  // Subjects & references: existing with @image1 + freshly added complete <Subject 2> draft row
+  h.openTab('Subjects & references');
+  buttonNamed(h.panel.root, 'Add subject / reference').click();
+  h.trigger('Subjects & references').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+  buttonNamed(h.region(), 'Accept').click();
+  assert.match(h.editor.video().prompt, /<Subject 1> is Woman in rain-soaked olive coat; appearance reference: @image1/);
+  assert.match(h.editor.video().prompt, /<Subject 2> is Tall man carrying brass lantern/);
+  assert.equal(h.panel.newRows.length, 0);
+
+  // Reference retention: preserves target, shots, scope, relationship
+  h.openTab('Reference retention');
+  h.trigger('Reference retention').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+  buttonNamed(h.region(), 'Accept').click();
+  assert.match(h.editor.video().prompt, /<Subject 1> \(appears in \[Shot 1\] wardrobe\): fully_preserved - Preserve wet olive coat fabric and shoulder seam\./);
+
+  // Soundscape (no overall_soundscape section yet, Include in prompt ON) -> creates overall_soundscape + Shot 1 Scene sound atomically
+  h.openTab('Soundscape');
+  h.trigger('Soundscape block').click();
+  buttonNamed(h.region(), 'Generate').click();
+  await new Promise((r) => setTimeout(r, 0));
+  buttonNamed(h.region(), 'Accept').click();
+  assert.match(h.editor.video().prompt, /overall_soundscape:\nDistant rain tapping against narrow corridor glass\./);
+  assert.match(h.editor.video().prompt, /Scene sound: Soft wet footsteps echoing on stone tiles\./);
+
+  // Toggle Include in prompt OFF on Soundscape -> clip-wide overall_soundscape excluded from block payload
+  const includeSwitch = findAll(h.panel.root, (n) => n.getAttribute?.('role') === 'switch' && /Include in prompt/.test(n.textContent))[0];
+  includeSwitch.click();
+  h.trigger('Soundscape block').click();
+  buttonNamed(h.region(), 'Enhance').click();
+  const soundKeys = h.blockAssistCalls.at(-1).payload.fields.map((f) => f.field_key);
+  assert.equal(soundKeys.includes('overall_soundscape'), false);
+  assert.deepEqual(soundKeys, ['scene_sound']);
+});
+
+test('PromptFormPanel block Accept rejects blanked dialogue_words and blank-words new dialogue_delivery without silent drop or ordinal shift', async () => {
+  // Case 1: Existing shot with 2 dialogues -> blanking Dialogue 1 words in Preview must error, never delete Dialogue 1 or shift Dialogue 2
+  const initialTwo = 'detailed_description:\n[Shot 1] Hallway.\nDialogue 1: <Subject 1> (S1), Quietly, says: <d>[English] First line.</d>\nDialogue 2: <Subject 2> (S2), Measured, says: <d>[English] Second line.</d>';
+  const h1 = makeHarness({
+    prompt: initialTwo,
+    dialogue: 'manual',
+    assistBlockImpl: (payload) => {
+      const d1Words = payload.fields.find((f) => f.field_key === 'dialogue_words' && f.label.includes('dialogue 1'));
+      const d1Del = payload.fields.find((f) => f.field_key === 'dialogue_delivery' && f.label.includes('dialogue 1'));
+      return Promise.resolve({
+        ok: true,
+        fields: {[d1Words.id]: 'Updated first line.', [d1Del.id]: 'Whispering'},
+        backend: 'http',
+      });
+    },
+  });
+  h1.openTab('Shots');
+  h1.trigger('Shot 1 block').click();
+  buttonNamed(h1.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  // User manually blanks Dialogue 1 words in Preview textarea
+  const d1Area = findAll(h1.region(), (n) => n.getAttribute?.('aria-label') === 'Proposed Shot 1 dialogue 1 words')[0];
+  d1Area.value = '';
+  d1Area.fire('input');
+  buttonNamed(h1.region(), 'Accept').click();
+
+  assert.equal(h1.editor.video().prompt, initialTwo, 'prompt untouched on blanked dialogue_words');
+  assert.equal(h1.panel.assist.session.state, 'preview', 'stays in preview with error');
+  assert.match(h1.region().textContent, /Dialogue words cannot be empty/);
+
+  // Case 2: Complete new dialogue row (valid speaker + language, empty words) with AI proposing delivery only -> errors instead of silently dropping
+  const initialNew = 'detailed_description:\n[Shot 1] Hallway.';
+  const h2 = makeHarness({
+    prompt: initialNew,
+    dialogue: 'manual',
+    assistBlockImpl: (payload) => {
+      const del = payload.fields.find((f) => f.field_key === 'dialogue_delivery');
+      return Promise.resolve({
+        ok: true,
+        fields: {[del.id]: 'Whispering'},
+        backend: 'http',
+      });
+    },
+  });
+  h2.openTab('Shots');
+  buttonNamed(h2.panel.root, 'Add dialogue').click();
+  const spk = h2.field('Shot 1 dialogue 1 speaker IDs');
+  spk.value = 'S1'; spk.fire('input');
+  const lang = h2.field('Shot 1 dialogue 1 language');
+  lang.value = 'English'; lang.fire('input');
+  h2.panel.render();
+
+  h2.trigger('Shot 1 block').click();
+  buttonNamed(h2.region(), 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+  buttonNamed(h2.region(), 'Accept').click();
+
+  assert.equal(h2.editor.video().prompt, initialNew);
+  assert.equal(h2.panel.assist.session.state, 'preview');
+  assert.match(h2.region().textContent, /Add dialogue words before applying dialogue delivery/);
+});
+
+test('PromptFormPanel block Accept clears stale error draft on existing structured row so accepted text renders', async () => {
+  const h = makeHarness({
+    prompt: 'subject_definitions:\n<Subject 1> is Woman in olive coat.\n\ndetailed_description:\n[Shot 1] Hallway.',
+    assistBlockImpl: (payload) => Promise.resolve({
+      ok: true,
+      fields: {[payload.fields[0].id]: 'Woman in rain-soaked olive coat'},
+      backend: 'http',
+    }),
+  });
+  h.openTab('Subjects & references');
+  // Create a failed draft on existing <Subject 1> by clearing description (throws validation error, stored in panel.drafts)
+  const desc = h.field('<Subject 1> description');
+  desc.value = '';
+  desc.fire('input');
+  assert.equal(h.panel.drafts.size, 1);
+
+  h.trigger('Subjects & references').click();
+  buttonNamed(h.region(), 'Generate').click();
+  await new Promise((r) => setTimeout(r, 0));
+  buttonNamed(h.region(), 'Accept').click();
+
+  assert.equal(h.panel.drafts.size, 0, 'stale draft on committed row is cleared');
+  assert.equal(h.field('<Subject 1> description').value, 'Woman in rain-soaked olive coat');
+  assert.match(h.editor.video().prompt, /<Subject 1> is Woman in rain-soaked olive coat/);
 });

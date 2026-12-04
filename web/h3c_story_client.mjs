@@ -98,6 +98,12 @@ export async function assistPromptField(payload = {}, opts = {}) {
   return request('/field-assist', {...opts, baseUrl, method: 'POST', body: payload, checkOkField: true});
 }
 
+// Payload supports {block_key, scope, shot_number, mode, style, feedback, attempt, fields, context, snapshot, timeline_id, project_id}.
+export async function assistPromptBlock(payload = {}, opts = {}) {
+  const baseUrl = resolvePromptBase(opts.baseUrl);
+  return request('/block-assist', {...opts, baseUrl, method: 'POST', body: payload, checkOkField: true});
+}
+
 export async function pollJob(id, onProgress = null, opts = {}) {
   if (!id) throw new Error('pollJob requires a job id.');
   const intervalMs = opts.intervalMs ?? DEFAULT_POLL_MS;
@@ -169,6 +175,10 @@ export class StoryClient {
 
   assistPromptField(payload, opts = {}) {
     return assistPromptField(payload, {...this._opts, ...opts});
+  }
+
+  assistPromptBlock(payload, opts = {}) {
+    return assistPromptBlock(payload, {...this._opts, ...opts});
   }
 
   pollJob(id, onProgress = null, opts = {}) {

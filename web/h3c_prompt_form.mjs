@@ -4,7 +4,7 @@ import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {MentionLayer} from './h3c_mentions.mjs?v=c76a9cd1cf73';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=21409e6830a3';
 import {decorateIcon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=a09e9dab8d63';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=b3f7939cd250';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',integrated_multimodal_description:'shots',
@@ -28,6 +28,8 @@ const style=()=>{
 .h3pf{border:0;padding:0;margin:0;min-width:0}.h3pf [hidden]{display:none!important}.h3pf>legend{width:100%;padding:0;margin:0 0 8px}
 .h3pf-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:12px}.h3pf-tabs [aria-selected=true]{border-color:#809fcc;background:#293545}.h3pf-tabs .empty>.h3ci-caption{opacity:.6}
 .h3pf-row{padding:10px 0;border-bottom:1px solid #343a46;min-width:0}.h3pf-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px}
+.h3pf-row-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px}
+.h3pf-block-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 0 8px;border-bottom:1px solid #343a46;margin-bottom:4px;font-size:12px;color:#d7dde8}
 .h3pf-field{display:flex;flex-direction:column;gap:4px;margin:6px 0;min-width:0}.h3pf-field>span,.h3pf-label-row>label{font-size:12px;color:var(--h3b-muted,#aab2bf)}
 .h3pf-label-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .h3pf-input-wrap{position:relative;min-width:0}
@@ -172,8 +174,158 @@ export class PromptFormPanel {
       this.render();
     } catch(error){this.draftMessage(error.message);}
   }
+  _isCompleteNewRow(kind, value) {
+    if (!value) return false;
+    if (kind === 'definition') return Boolean(value.target && !(value.sources ?? []).some((s) => !s.slot));
+    if (kind === 'retention') return Boolean(value.target && value.relationship?.trim());
+    if (kind === 'dialogue') {
+      return Boolean(value.speakers?.length && !value.speakers.some((s) => !/^S[1-9]\d*$/.test(s))
+        && value.language?.trim() && !/[\[\]\r\n<>]/.test(value.language) && !(value.toNext && value.cutoff));
+    }
+    return true;
+  }
+  _attachTabBlock(parent, {blockKey, label, fields, pinAdvanced = false}) {
+    if (!fields.length || !this.assist.canAssist()) return;
+    const head = el('div', 'h3pf-block-head');
+    head.append(el('strong', null, label));
+    parent.prepend(head);
+    const id = `${this.editor.video().id}:block:${blockKey}:tab`;
+    this.assist.attachBlock(parent, head, {
+      id, blockKey, scope: 'tab', shotNumber: null, label, fields,
+      onAccept: (proposals) => this.applyBlockFields(fields, proposals, {pinAdvanced}),
+    });
+  }
+  applyBlockFields(descriptors, proposalsMap, {pinAdvanced = false} = {}) {
+    const editor = this.editor, video = editor.video();
+    if (!video || editor.readOnly?.length) return {ok: false, error: 'This prompt is read-only or changed.'};
+    const source = video.prompt;
+    if (source !== this.source) return {ok: false, error: 'The prompt changed. Discard this draft before editing.'};
+    const tags = this.tags();
+    let next = source;
+    const committedDraftKeys = new Set();
+    const promotedActions = new Set();
+    const insertedOrdinals = new Map();
+    const visualSection = (parsed, preferred) =>
+      parsed.sections.find((s) => s.key === preferred)?.key
+      ?? parsed.sections.find((s) => s.key === 'detailed_description' || s.key === 'integrated_multimodal_description')?.key
+      ?? preferred;
+
+    try {
+      for (const d of descriptors) {
+        const current = String(d.getValue?.() ?? '');
+        const proposed = proposalsMap.has(d.id) ? String(proposalsMap.get(d.id) ?? '') : current;
+        if (proposed === current) continue;
+
+        const parsed = readPromptFields(next, {tags});
+        if (d.kind === 'cue') {
+          const secKey = visualSection(parsed, d.section);
+          const secEntries = parsed.sections.filter((s) => s.key === secKey).flatMap((s) => s.entries);
+          const shotCues = secEntries.filter((e) => e.shot === d.shotNumber && e.kind === 'cue');
+          let entry = shotCues.find((e) => e.value.key === d.cueKey && (e.value.index ?? null) === d.cueIndex) ?? null;
+          if (!entry && d.cueKey === 'action' && d.cueIndex === null && promotedActions.has(d.shotNumber)) {
+            entry = shotCues.find((e) => e.value.key === 'action' && e.value.index === 1) ?? null;
+          }
+          const hadSingleton = d.cueKey === 'action' && shotCues.some((e) => e.value.key === 'action' && e.value.index === null);
+          const writeIndex = entry ? entry.value.index : d.cueIndex;
+          next = writePromptField(next, {
+            expectedSource: next, section: secKey, kind: 'cue', shot: d.shotNumber,
+            entry, value: {key: d.cueKey, index: writeIndex, text: proposed},
+          }, {tags});
+          if (hadSingleton && d.cueKey === 'action' && d.cueIndex != null && d.cueIndex >= 2 && proposed.trim()) {
+            promotedActions.add(d.shotNumber);
+          }
+        } else if (d.kind === 'narrative') {
+          const secKey = visualSection(parsed, d.section);
+          const entry = parsed.sections.filter((s) => s.key === secKey).flatMap((s) => s.entries)
+            .find((e) => e.kind === 'narrative' && e.shot === d.shotNumber) ?? null;
+          next = writePromptField(next, {
+            expectedSource: next, section: secKey, kind: 'narrative', shot: d.shotNumber,
+            entry, value: {text: proposed},
+          }, {tags});
+        } else if (d.kind === 'dialogue') {
+          if (video.dialogue !== 'manual') throw new Error('Switch to Typed in the prompt before editing manual dialogue.');
+          const secKey = visualSection(parsed, d.section);
+          const shotDialogues = parsed.sections.filter((s) => s.key === secKey).flatMap((s) => s.entries)
+            .filter((e) => e.kind === 'dialogue' && e.shot === d.shotNumber);
+          const ord = d.draftKey && insertedOrdinals.has(d.draftKey) ? insertedOrdinals.get(d.draftKey) : d.entryOrdinal;
+          const entry = ord != null ? (shotDialogues[ord] ?? null) : null;
+          if (d.fieldKey === 'dialogue_words' && entry && !proposed.trim()) {
+            throw new Error('Dialogue words cannot be empty. Keep the existing words or remove the dialogue row directly.');
+          }
+          const base = entry?.value ?? d.draftValue ?? {};
+          const patchKey = d.fieldKey === 'dialogue_words' ? 'text' : 'delivery';
+          const value = {...base, [patchKey]: proposed};
+          if (!entry && !value.text?.trim()) {
+            if (d.fieldKey === 'dialogue_delivery' && proposed.trim()) {
+              throw new Error('Add dialogue words before applying dialogue delivery.');
+            }
+            continue;
+          }
+          next = writePromptField(next, {
+            expectedSource: next, section: secKey, kind: 'dialogue', shot: d.shotNumber,
+            entry, value,
+          }, {tags});
+          if (d.draftKey) {
+            committedDraftKeys.add(d.draftKey);
+            if (!insertedOrdinals.has(d.draftKey)) insertedOrdinals.set(d.draftKey, shotDialogues.length);
+          }
+          if (d.rowKey) committedDraftKeys.add(d.rowKey);
+        } else if (d.kind === 'definition') {
+          const defs = parsed.sections.filter((s) => s.key === 'subject_definitions').flatMap((s) => s.entries)
+            .filter((e) => e.kind === 'definition');
+          const entry = d.entryOrdinal != null ? (defs[d.entryOrdinal] ?? null) : null;
+          const base = entry?.value ?? d.draftValue ?? {};
+          next = writePromptField(next, {
+            expectedSource: next, section: 'subject_definitions', kind: 'definition', shot: null,
+            entry, value: {...base, description: proposed},
+          }, {tags});
+          if (d.draftKey) committedDraftKeys.add(d.draftKey);
+          if (d.rowKey) committedDraftKeys.add(d.rowKey);
+        } else if (d.kind === 'retention') {
+          const rets = parsed.sections.filter((s) => s.key === 'retention_analysis').flatMap((s) => s.entries)
+            .filter((e) => e.kind === 'retention');
+          const entry = d.entryOrdinal != null ? (rets[d.entryOrdinal] ?? null) : null;
+          const base = entry?.value ?? d.draftValue ?? {};
+          next = writePromptField(next, {
+            expectedSource: next, section: 'retention_analysis', kind: 'retention', shot: null,
+            entry, value: {...base, detail: proposed},
+          }, {tags});
+          if (d.draftKey) committedDraftKeys.add(d.draftKey);
+          if (d.rowKey) committedDraftKeys.add(d.rowKey);
+        } else if (d.kind === 'existing') {
+          if (d.virtualSoundscape && !proposed.trim()) continue;
+          const existingEntries = parsed.sections.filter((s) => s.key === d.section).flatMap((s) => s.entries);
+          const entry = d.entryOrdinal != null ? (existingEntries[d.entryOrdinal] ?? null) : null;
+          next = writePromptField(next, {
+            expectedSource: next, section: d.section, kind: 'existing', shot: null,
+            entry, value: {text: proposed},
+          }, {tags});
+          if (d.draftKey) committedDraftKeys.add(d.draftKey);
+          if (d.rowKey) committedDraftKeys.add(d.rowKey);
+        }
+      }
+    } catch (error) {
+      return {ok: false, error: error?.message || String(error)};
+    }
+
+    if (next === source) return {ok: true};
+    editor.flushTyping?.();
+    if (pinAdvanced) this.advancedPins.set(video.id, true);
+    if (editor.applyPrompt(source, next, {structural: true}) === false) {
+      return {ok: false, error: 'This prompt is read-only or changed.'};
+    }
+    this.source = next;
+    if (committedDraftKeys.size) {
+      this.newRows = this.newRows.filter((r) => !committedDraftKeys.has(r.key));
+      for (const k of committedDraftKeys) this.drafts.delete(k);
+    }
+    this.message = '';
+    this.render();
+    return {ok: true};
+  }
   shotCards(parent,entries) {
     const editor=this.editor,timing=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null);
+    const allFields=[];
     if(timing.carry)parent.append(el('p','h3ct-hint',`Times are in this clip’s playback. H3’s prompt also includes ${(timing.carry/24).toFixed(3)} s of replay.`));
     if(editor.video().dialogue!=='manual') {
       parent.append(el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.'));
@@ -181,7 +333,9 @@ export class PromptFormPanel {
     }
     for(const entry of entries.filter(e=>e.shot===null))this.row(parent,this.section,entry,entries.indexOf(entry),this.section+':'+entries.indexOf(entry));
     for(const shot of timing.shots) {
-      const row=el('section','h3pf-row');row.setAttribute('aria-label',`Shot ${shot.number}`);row.append(el('strong',null,`Shot ${shot.number}`));parent.append(row);
+      const row=el('section','h3pf-row');row.setAttribute('aria-label',`Shot ${shot.number}`);
+      const head=el('div','h3pf-row-head');head.append(el('strong',null,`Shot ${shot.number}`));row.append(head);parent.append(row);
+      const shotFields=[];
       if(shot.number!==1) {
         const key='shot-start:'+shot.number,draft=this.drafts.get(key);
         const input=this.field(row,`Shot ${shot.number} start (seconds)`,draft?.text??shot.seconds??'',text=>{
@@ -200,13 +354,25 @@ export class PromptFormPanel {
       if(index>=0) {
         const entry=entries[index],body=entry.value.text.replace(/^At \d+:[0-5]\d\.\d{3},\s*/i,'');
         const label=`Shot ${shot.number} description`;
-        this.field(row,label,body,text=>this.edit(this.section,index,this.section+':'+index,'narrative',{text}),{area:true,
-          assist:{id:`${editor.video().id}:${this.section}:shot-${shot.number}:shot_description`,fieldKey:'shot_description',label,
+        const fieldId=`${editor.video().id}:${this.section}:shot-${shot.number}:shot_description`;
+        const inp=this.field(row,label,body,text=>this.edit(this.section,index,this.section+':'+index,'narrative',{text}),{area:true,
+          assist:{id:fieldId,fieldKey:'shot_description',label,
             shotNumber:shot.number,itemIndex:null,itemLabel:'',suggestions:null,
             onAccept:text=>this.edit(this.section,index,this.section+':'+index,'narrative',{text},null,{structural:true})}});
+        shotFields.push({id:fieldId,fieldKey:'shot_description',label,shotNumber:shot.number,itemIndex:null,itemLabel:'',clearable:false,
+          suggestions:null,getValue:()=>inp.value,kind:'narrative',section:this.section});
       }
-      this.shotDetails(row,shot.number,entries);
+      this.shotDetails(row,shot.number,entries,shotFields);
+      if(shotFields.length) {
+        const blockId=`${editor.video().id}:block:shots:shot-${shot.number}`;
+        this.assist.attachBlock(row,head,{id:blockId,blockKey:'shots',scope:'shot',shotNumber:shot.number,label:`Shot ${shot.number} block`,
+          fields:shotFields,onAccept:(proposals)=>this.applyBlockFields(shotFields,proposals)});
+        allFields.push(...shotFields);
+      }
       row.append(button(`Delete Shot ${shot.number}`,()=>this.applyShot({kind:'remove',shot:shot.number},'shot-remove:'+shot.number)));
+    }
+    if(timing.shots.length>=2&&allFields.length) {
+      this._attachTabBlock(parent,{blockKey:'shots',label:'All shots — Shots',fields:allFields});
     }
     if(this.newShot) {
       const key='shot:new',draft=this.drafts.get(key)??{text:''};
@@ -221,35 +387,38 @@ export class PromptFormPanel {
       this.newShot=true;this.drafts.set('shot:new',{text:''});this.render();
     }));
   }
-  cueField(parent,section,shot,field,cues,texts,entries,{index=null,pinAdvanced=false,assistScope=section}={}) {
+  cueField(parent,section,shot,field,cues,texts,entries,{index=null,pinAdvanced=false,assistScope=section,collector=null}={}) {
     const id=this.editor.video().id;
     const prefix=field.prefix.includes(' N')?field.prefix.replace(' N',' '+index):field.repeatable&&index?`${field.prefix} ${index}`:field.prefix;
     if(texts.some(text=>text.startsWith(prefix+':'))){parent.append(el('p','h3ct-hint',`${prefix} is written more than once in Shot ${shot}; edit it as Existing text on the Shots tab.`));return;}
     const entry=cues.find(e=>e.value.key===field.key&&(e.value.index??null)===index),at=entry?entries.indexOf(entry):null;
     const key=entry?section+':'+at:`${id}:${shot}:${field.key}:${index??0}`,value=entry?.value??{key:field.key,index,text:''};
     const label=`Shot ${shot} ${prefix}`,sug=field.suggestions.length?field.suggestions:null;
-    this.field(parent,label,this.drafts.get(key)?.value?.text??value.text,text=>{
+    const fieldId=`${id}:${assistScope}:shot-${shot}:${index??0}:${field.key}`;
+    const inp=this.field(parent,label,this.drafts.get(key)?.value?.text??value.text,text=>{
       if(pinAdvanced)this.advancedPins.set(id,true);
       this.edit(section,at,key,'cue',{...value,text},shot);
     },{area:!sug,suggestions:sug,
-      assist:{id:`${id}:${assistScope}:shot-${shot}:${index??0}:${field.key}`,fieldKey:field.key,label,
+      assist:{id:fieldId,fieldKey:field.key,label,
         shotNumber:shot,itemIndex:index,itemLabel:'',suggestions:sug,
         onAccept:text=>{if(pinAdvanced)this.advancedPins.set(id,true);this.edit(section,at,key,'cue',{...value,text},shot,{structural:true});}}});
+    if(collector)collector.push({id:fieldId,fieldKey:field.key,label,shotNumber:shot,itemIndex:index,itemLabel:'',clearable:true,
+      suggestions:sug,getValue:()=>inp.value,kind:'cue',section,cueKey:field.key,cueIndex:index});
   }
-  shotDetails(parent,shot,entries) {
+  shotDetails(parent,shot,entries,collector=null) {
     const cues=entries.filter(e=>e.shot===shot&&e.kind==='cue');
     const texts=entries.filter(e=>e.shot===shot&&e.kind==='existing').map(e=>e.value.text);
-    this.cueField(parent,this.section,shot,SHOT_FIELDS.find(f=>f.key==='style'),cues,texts,entries);
+    this.cueField(parent,this.section,shot,SHOT_FIELDS.find(f=>f.key==='style'),cues,texts,entries,{collector});
     for(const entry of entries.filter(e=>e.shot===shot&&e.kind==='existing'))this.row(parent,this.section,entry,entries.indexOf(entry),this.section+':'+entries.indexOf(entry));
     const dialogues=entries.filter(e=>e.shot===shot&&e.kind==='dialogue');
-    dialogues.forEach((entry,i)=>this.dialogueRow(parent,shot,entry,entries.indexOf(entry),this.section+':'+entries.indexOf(entry),i+1));
-    this.newRows.filter(r=>r.kind==='dialogue'&&r.shot===shot).forEach((entry,i)=>this.dialogueRow(parent,shot,entry,null,entry.key,dialogues.length+i+1));
+    dialogues.forEach((entry,i)=>this.dialogueRow(parent,shot,entry,entries.indexOf(entry),this.section+':'+entries.indexOf(entry),i+1,{collector,entryOrdinal:i}));
+    this.newRows.filter(r=>r.kind==='dialogue'&&r.shot===shot).forEach((entry,i)=>this.dialogueRow(parent,shot,entry,null,entry.key,dialogues.length+i+1,{collector,entryOrdinal:null}));
     if(this.editor.video().dialogue==='manual')parent.append(button('Add dialogue',()=>{
       this.newRows.push({section:this.section,kind:'dialogue',shot,key:'dialogue:new:'+ ++ids,
         value:{speakers:[],identity:'',language:'',text:'',index:null}});this.render();
     }));
   }
-  sceneSoundRows(parent,section,entries) {
+  sceneSoundRows(parent,section,entries,collector=null) {
     const editor=this.editor;
     const rawShots=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null).shots;
     const shots=rawShots.length?rawShots:[{number:1}];
@@ -257,7 +426,7 @@ export class PromptFormPanel {
     for(const {number:shot} of shots) {
       const row=el('section','h3pf-row');row.setAttribute('aria-label',`Scene sound in Shot ${shot}`);row.append(el('strong',null,`Shot ${shot}`));parent.append(row);
       const cues=entries.filter(e=>e.shot===shot&&e.kind==='cue'),texts=entries.filter(e=>e.shot===shot&&e.kind==='existing').map(e=>e.value.text);
-      this.cueField(row,section,shot,field,cues,texts,entries,{assistScope:'overall_soundscape'});
+      this.cueField(row,section,shot,field,cues,texts,entries,{assistScope:'overall_soundscape',collector});
     }
   }
   // An Advanced category tab: every shot with each of the category's fields, filled or empty; an empty field adds no text.
@@ -267,8 +436,11 @@ export class PromptFormPanel {
     const rawShots=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null).shots;
     const shots=rawShots.length?rawShots:[{number:1}];
     const fields=tab.fields.map(key=>SHOT_FIELDS.find(f=>f.key===key)),numbered=fields.some(f=>f.prefix.includes(' N'));
+    const allFields=[];
     for(const {number:shot} of shots) {
-      const row=el('section','h3pf-row');row.setAttribute('aria-label',`${tab.title} in Shot ${shot}`);row.append(el('strong',null,`Shot ${shot}`));parent.append(row);
+      const row=el('section','h3pf-row');row.setAttribute('aria-label',`${tab.title} in Shot ${shot}`);
+      const head=el('div','h3pf-row-head');head.append(el('strong',null,`Shot ${shot}`));row.append(head);parent.append(row);
+      const shotFields=[];
       const cues=entries.filter(e=>e.shot===shot&&e.kind==='cue'),texts=entries.filter(e=>e.shot===shot&&e.kind==='existing').map(e=>e.value.text);
       const slot=`${id}:${shot}`,count=numbered?Math.max(1,this.effectSlots.get(slot)??0,...cues.filter(e=>tab.fields.includes(e.value.key)).map(e=>e.value.index??1)):1;
       for(let index=1;index<=count;index++)for(const field of fields) {
@@ -277,7 +449,7 @@ export class PromptFormPanel {
           const extra=this.actionSlots.get(actionKey)??0,nums=matched.map(e=>e.value.index).filter(n=>n!=null);
           const hasSingleton=matched.some(e=>e.value.index===null),max=Math.max(extra,...nums);
           const indices=nums.length||extra>1?(hasSingleton?[null,...Array.from({length:Math.max(max,nums.includes(1)?1:2)},(_,i)=>i+1).filter(n=>n>1||nums.includes(1))]:Array.from({length:Math.max(max,1)},(_,i)=>i+1)):[null];
-          for(const n of indices)this.cueField(row,section,shot,field,cues,texts,entries,{index:n,pinAdvanced:true,assistScope:tab.key});
+          for(const n of indices)this.cueField(row,section,shot,field,cues,texts,entries,{index:n,pinAdvanced:true,assistScope:tab.key,collector:shotFields});
           const seenDup=new Set();
           if(!indices.includes(null)&&texts.some(text=>text.startsWith(field.prefix+':'))){
             seenDup.add(field.prefix);
@@ -293,12 +465,21 @@ export class PromptFormPanel {
           row.append(button(`Add Shot ${shot} ${field.prefix.toLowerCase()}`,()=>{this.actionSlots.set(actionKey,Math.max(1,max)+1);this.render();}));
           continue;
         }
-        this.cueField(row,section,shot,field,cues,texts,entries,{index:field.prefix.includes(' N')?index:null,pinAdvanced:true,assistScope:tab.key});
+        this.cueField(row,section,shot,field,cues,texts,entries,{index:field.prefix.includes(' N')?index:null,pinAdvanced:true,assistScope:tab.key,collector:shotFields});
       }
       if(numbered)row.append(button(`Add Shot ${shot} effect`,()=>{this.effectSlots.set(slot,count+1);this.render();}));
+      if(shotFields.length) {
+        const blockId=`${id}:block:${tab.key}:shot-${shot}`;
+        this.assist.attachBlock(row,head,{id:blockId,blockKey:tab.key,scope:'shot',shotNumber:shot,label:`Shot ${shot} ${tab.title} block`,
+          fields:shotFields,onAccept:(proposals)=>this.applyBlockFields(shotFields,proposals,{pinAdvanced:true})});
+        allFields.push(...shotFields);
+      }
+    }
+    if(shots.length>=2&&allFields.length) {
+      this._attachTabBlock(parent,{blockKey:tab.key,label:`All shots — ${tab.title}`,fields:allFields,pinAdvanced:true});
     }
   }
-  dialogueRow(parent,shot,entry,index,key,ordinal) {
+  dialogueRow(parent,shot,entry,index,key,ordinal,{collector=null,entryOrdinal=null}={}) {
     const value=this.drafts.get(key)?.value??entry.value,title=`Shot ${shot} dialogue ${value.index??ordinal}`;
     const manual=this.editor.video().dialogue==='manual',videoId=this.editor.video().id;
     const row=el('fieldset','h3pf-row');row.disabled=!manual;row.append(el('legend',null,title));parent.append(row);
@@ -311,14 +492,22 @@ export class PromptFormPanel {
     const subjects=(readPromptFields(this.source).sections.find(s=>s.key==='subject_definitions')?.entries??[]).filter(e=>e.kind==='definition').map(e=>e.value.target);
     this.field(row,title+' speaker',value.identity,identity=>edit({identity}),{suggestions:subjects});
     this.field(row,title+' language',value.language,language=>edit({language}),{suggestions:['English','Spanish','Portuguese','French','Dutch','German','Japanese','Chinese','Korean']});
-    this.field(row,title+' words',value.text,text=>edit({text}),{area:true,
-      assist:manual?{id:`${videoId}:${this.section}:${key}:dialogue_words`,fieldKey:'dialogue_words',label:title+' words',
+    const wordsId=`${videoId}:${this.section}:${key}:dialogue_words`;
+    const wordsInp=this.field(row,title+' words',value.text,text=>edit({text}),{area:true,
+      assist:manual?{id:wordsId,fieldKey:'dialogue_words',label:title+' words',
         shotNumber:shot,itemIndex:value.index??null,itemLabel:'',dialogueMeta,suggestions:null,
         onAccept:text=>this.edit(this.section,index,key,'dialogue',{text},null,{structural:true})}:null});
-    this.field(row,title+' delivery',value.delivery??'',delivery=>edit({delivery}),{suggestions:deliverySug,
-      assist:manual?{id:`${videoId}:${this.section}:${key}:dialogue_delivery`,fieldKey:'dialogue_delivery',label:title+' delivery',
+    const deliveryId=`${videoId}:${this.section}:${key}:dialogue_delivery`;
+    const deliveryInp=this.field(row,title+' delivery',value.delivery??'',delivery=>edit({delivery}),{suggestions:deliverySug,
+      assist:manual?{id:deliveryId,fieldKey:'dialogue_delivery',label:title+' delivery',
         shotNumber:shot,itemIndex:value.index??null,itemLabel:'',dialogueMeta,suggestions:deliverySug,
         onAccept:delivery=>this.edit(this.section,index,key,'dialogue',{delivery},null,{structural:true})}:null});
+    if(collector&&manual&&(index!=null||this._isCompleteNewRow('dialogue',value))) {
+      const common={shotNumber:shot,itemIndex:value.index??null,itemLabel:'',dialogueMeta,kind:'dialogue',section:this.section,
+        entryOrdinal,rowKey:key,draftKey:index==null?key:null,draftValue:index==null?value:null};
+      collector.push({...common,id:wordsId,fieldKey:'dialogue_words',label:title+' words',clearable:false,suggestions:null,getValue:()=>wordsInp.value});
+      collector.push({...common,id:deliveryId,fieldKey:'dialogue_delivery',label:title+' delivery',clearable:true,suggestions:deliverySug,getValue:()=>deliveryInp.value});
+    }
     for(const [name,label] of [['voiceover','Off-screen voiceover'],['singing','Singing'],['fromPrevious','Continues from previous shot'],['toNext','Continues into next shot'],['cutoff','Cut off at the end']]) {
       const wrap=el('label','h3pf-actions'),input=el('input');input.type='checkbox';input.checked=!!value[name];input.setAttribute('aria-label',title+' '+label);
       input.addEventListener('change',()=>edit({[name]:input.checked,...(input.checked?{voiceover:{singing:false},singing:{voiceover:false},toNext:{cutoff:false},cutoff:{toNext:false}}[name]??{}:{})}));
@@ -326,7 +515,7 @@ export class PromptFormPanel {
     }
     row.append(button('Remove dialogue',()=>edit(null)));
   }
-  row(parent,section,entry,index,key) {
+  row(parent,section,entry,index,key,{collector=null,entryOrdinal=null}={}) {
     const row=el('div','h3pf-row');parent.append(row);
     const kind=entry.kind,value=this.drafts.get(key)?.value??entry.value,videoId=this.editor.video().id;
     const edit=patch=>this.edit(section,index,key,kind,patch);
@@ -349,10 +538,16 @@ export class PromptFormPanel {
         })]:[]),
         defIcon('trash','Remove entry',()=>edit(null)),
       ];
-      this.field(row,descLabel,value.description,description=>edit({description}),{area:true,actions:defActions,
-        assist:{id:`${videoId}:${section}:${key}:subject_description`,fieldKey:'subject_description',label:descLabel,
-          shotNumber:null,itemIndex:null,itemLabel:()=>(this.drafts.get(key)?.value??entry.value).target||'',suggestions:null,
+      const fieldId=`${videoId}:${section}:${key}:subject_description`;
+      const itemLabel=()=>(this.drafts.get(key)?.value??entry.value).target||'';
+      const descInp=this.field(row,descLabel,value.description,description=>edit({description}),{area:true,actions:defActions,
+        assist:{id:fieldId,fieldKey:'subject_description',label:descLabel,
+          shotNumber:null,itemIndex:null,itemLabel,suggestions:null,
           onAccept:description=>this.edit(section,index,key,kind,{description},null,{structural:true})}});
+      if(collector&&(index!=null||this._isCompleteNewRow('definition',value))) {
+        collector.push({id:fieldId,fieldKey:'subject_description',label:descLabel,shotNumber:null,itemIndex:null,itemLabel,clearable:false,
+          suggestions:null,getValue:()=>descInp.value,kind:'definition',section,entryOrdinal,rowKey:key,draftKey:index==null?key:null,draftValue:index==null?value:null});
+      }
       for(const [at,source] of (value.sources??[]).entries()) {
         const update=patch=>this.edit(section,index,key,kind,current=>({sources:current.sources.map((s,i)=>i===at?{...s,...patch}:s)}));
         this.field(row,`${value.target} source ${at+1}`,source.slot,slot=>update({slot}),{options:(this.editor.referenceOptions?.()??[]).map(r=>[r.name,r.title||r.name])});
@@ -375,10 +570,17 @@ export class PromptFormPanel {
         this.field(row,'Custom relationship',markers.includes(value.relationship)?'':value.relationship,relationship=>edit({relationship}));
         row.append(el('small','h3ct-hint','Outside the expected H3 vocabulary; written as typed.'));
       }
-      this.field(row,'Retention details',value.detail,detail=>edit({detail}),{area:true,
-        assist:{id:`${videoId}:${section}:${key}:retention_details`,fieldKey:'retention_details',label:'Retention details',
-          shotNumber:null,itemIndex:null,itemLabel:()=>(this.drafts.get(key)?.value??entry.value).target||'',suggestions:null,
+      const fieldId=`${videoId}:${section}:${key}:retention_details`;
+      const itemLabel=()=>(this.drafts.get(key)?.value??entry.value).target||'';
+      const detailLabel=value.target?`${value.target} retention details`:'Retention details';
+      const detailInp=this.field(row,'Retention details',value.detail,detail=>edit({detail}),{area:true,
+        assist:{id:fieldId,fieldKey:'retention_details',label:'Retention details',
+          shotNumber:null,itemIndex:null,itemLabel,suggestions:null,
           onAccept:detail=>this.edit(section,index,key,kind,{detail},null,{structural:true})}});
+      if(collector&&(index!=null||this._isCompleteNewRow('retention',value))) {
+        collector.push({id:fieldId,fieldKey:'retention_details',label:detailLabel,shotNumber:null,itemIndex:null,itemLabel,clearable:true,
+          suggestions:null,getValue:()=>detailInp.value,kind:'retention',section,entryOrdinal,rowKey:key,draftKey:index==null?key:null,draftValue:index==null?value:null});
+      }
     } else if(kind==='summary') {
       this.field(row,'Task types',value.taskTypes??[],chosen=>this.edit(section,index,key,kind,current=>({taskTypes:[...chosen,...current.taskTypes.filter(t=>!SUMMARY_TASKS.includes(t))]})),{options:SUMMARY_TASKS,multiple:true});
       const custom=(value.taskTypes??[]).filter(t=>!SUMMARY_TASKS.includes(t));
@@ -390,10 +592,15 @@ export class PromptFormPanel {
     } else {
       const label=entry.shot?`Shot ${entry.shot} Existing text`:section==='overall_soundscape'?'Soundscape':section==='non_diegetic_music'?'Background music':'Existing text';
       const eligible=!entry.shot&&(section==='overall_soundscape'||section==='non_diegetic_music');
-      this.field(row,label,value.text,text=>edit({text}),{area:true,
-        assist:eligible?{id:`${videoId}:${section}:${key}:${section}`,fieldKey:section,label,
+      const fieldId=`${videoId}:${section}:${key}:${section}`;
+      const inp=this.field(row,label,value.text,text=>edit({text}),{area:true,
+        assist:eligible?{id:fieldId,fieldKey:section,label,
           shotNumber:null,itemIndex:null,itemLabel:'',suggestions:null,
           onAccept:text=>this.edit(section,index,key,kind,{text},null,{structural:true})}:null});
+      if(collector&&!entry.shot&&section==='overall_soundscape') {
+        collector.push({id:fieldId,fieldKey:'overall_soundscape',label,shotNumber:null,itemIndex:null,itemLabel:'',clearable:true,
+          suggestions:null,getValue:()=>inp.value,kind:'existing',section,entryOrdinal,rowKey:key,draftKey:index==null?key:null,draftValue:index==null?value:null});
+      }
     }
     if(kind!=='narrative'&&kind!=='definition')row.append(button('Remove entry',()=>edit(null)));
   }
@@ -448,6 +655,7 @@ export class PromptFormPanel {
       this.detailTab(body,detail,visual,shotEntries);
       finish();return;
     }
+    let includeSoundscape = true;
     if(['summary','overall_soundscape','non_diegetic_music'].includes(this.section)) {
       const selected=promptSections(this.source)?.find(s=>s.key===this.section);
       const stashKey=video.id+':'+this.section;
@@ -460,7 +668,9 @@ export class PromptFormPanel {
         const source=video.prompt,next=replacePromptRanges(source,[{start:current.bodyStart,end:current.end,before,text}]);
         this.editor.applyPrompt(source,next,{structural:true});this.render();
       }});
-      block.set(!selected||selected.fields.some(f=>f.value.trim()));
+      const on=!selected||selected.fields.some(f=>f.value.trim());
+      if(this.section==='overall_soundscape')includeSoundscape=on;
+      block.set(on);
       body.append(block.root);body=block.body;
     }
     const sections=parsed.sections.filter(s=>s.key===this.section||(this.section==='existing'&&s.key==='alignment'));
@@ -468,12 +678,23 @@ export class PromptFormPanel {
       this.shotCards(body,sections.flatMap(s=>s.entries));
       finish();return;
     }
-    let shown=0;
+    const tabCollector=(this.section==='subject_definitions'||this.section==='retention_analysis'||this.section==='overall_soundscape')?[]:null;
+    let shown=0, defOrd=0, retOrd=0, exOrd=0;
     for(const section of sections) {
       const entries=sections.filter(s=>s.key===section.key).flatMap(s=>s.entries);
-      for(const entry of section.entries){const index=entries.indexOf(entry);this.row(body,section.key,entry,index,section.key+':'+index);shown++;}
+      for(const entry of section.entries){
+        const index=entries.indexOf(entry);
+        const ord=entry.kind==='definition'?defOrd++:entry.kind==='retention'?retOrd++:exOrd++;
+        const col=this.section==='overall_soundscape'&&!includeSoundscape?null:tabCollector;
+        this.row(body,section.key,entry,index,section.key+':'+index,{collector:col,entryOrdinal:ord});
+        shown++;
+      }
     }
-    for(const draft of this.newRows.filter(r=>r.section===this.section)){this.row(body,draft.section,draft,null,draft.key);shown++;}
+    for(const draft of this.newRows.filter(r=>r.section===this.section)){
+      const col=this.section==='overall_soundscape'&&!includeSoundscape?null:tabCollector;
+      this.row(body,draft.section,draft,null,draft.key,{collector:col,entryOrdinal:null});
+      shown++;
+    }
     if(!shown)body.append(el('p','h3ct-hint','Empty. Add only the fields this clip needs.'));
     const footer=el('div','h3pf-section-footer');
     if(this.section==='subject_definitions') {
@@ -491,7 +712,19 @@ export class PromptFormPanel {
       footer.append(addBtn);
     }
     if(footer.childNodes.length)body.append(footer);
-    if(this.section==='overall_soundscape')this.sceneSoundRows(panel,visual,shotEntries);
+    if(this.section==='overall_soundscape') {
+      if(includeSoundscape&&!tabCollector.some(d=>d.fieldKey==='overall_soundscape')) {
+        tabCollector.push({
+          id:`${video.id}:overall_soundscape:virtual:overall_soundscape`,
+          fieldKey:'overall_soundscape',label:'Soundscape',shotNumber:null,itemIndex:null,itemLabel:'',clearable:true,
+          suggestions:null,getValue:()=>'',kind:'existing',section:'overall_soundscape',entryOrdinal:null,virtualSoundscape:true,
+        });
+      }
+      this.sceneSoundRows(panel,visual,shotEntries,tabCollector);
+      this._attachTabBlock(panel,{blockKey:'overall_soundscape',label:'Soundscape block',fields:tabCollector});
+    } else if(tabCollector&&tabCollector.length) {
+      this._attachTabBlock(body,{blockKey:this.section,label:titleOf(this.section),fields:tabCollector});
+    }
     finish();
   }
 }
