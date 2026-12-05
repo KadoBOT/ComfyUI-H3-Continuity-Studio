@@ -1077,7 +1077,8 @@ export function editAudioClip(clip, mode, delta) {
 }
 
 export function soundtrackSlots(state) {
-  return (state.audio_clips ?? []).filter(clip => clip.in_full_video === true && clip.file).map(clip => clip.slot).sort();
+  return (state.audio_clips ?? []).filter(clip => clip.in_full_video === true && clip.file).map(clip => clip.slot)
+    .sort((a, b) => slotNumber(a) - slotNumber(b));
 }
 
 export function soundtrackLine(slots) {

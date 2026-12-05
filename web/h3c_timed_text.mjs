@@ -30,7 +30,7 @@ export function validateTimedText(value) {
   for (const key of ['enabled', 'sync_audio']) {
     if (typeof value[key] !== 'boolean') throw error(key, 'must be a boolean');
   }
-  if (!['audio1', 'audio2', 'audio3'].includes(value.audio_slot)) throw error('audio_slot', 'must be audio1, audio2 or audio3');
+  if (typeof value.audio_slot !== 'string' || !/^audio[1-9]\d*$/.test(value.audio_slot)) throw error('audio_slot', 'must be a canonical audio slot such as audio1 or audio4');
   for (const key of ['start', 'source_start', 'duration']) number(value[key], key, key === 'duration');
   for (const key of ['cues', 'words']) {
     if (key === 'words' && !(key in value)) continue;

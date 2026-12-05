@@ -7,7 +7,7 @@ import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=1fba8178
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
-const SLOTS = ['audio1', 'audio2', 'audio3'];
+const AUDIO_SLOT = /^audio[1-9]\d*$/;
 const CONTROL = /<\/?d>|<\|[^>]*\|>|<\/?(?:scenetrans|cutoff)>/;
 // Clip and cue times are decimal seconds; an edge within this of a window edge is on it, as dialogue.EPSILON.
 const EPSILON = 1e-6;
@@ -80,7 +80,7 @@ export async function setChecked(cue, checked, state) {
 
 // Why the server would refuse `cue`, or ''.
 export function cueProblem(cue) {
-  if (!SLOTS.includes(cue.recording?.slot) || !cue.recording?.file) return 'Choose a recording uploaded on audio1, audio2 or audio3.';
+  if (!AUDIO_SLOT.test(cue.recording?.slot ?? '') || !cue.recording?.file) return 'Choose a recording uploaded on an audio slot.';
   for (const key of ['start', 'end']) {
     if (typeof cue[key] !== 'number' || !Number.isFinite(cue[key]) || cue[key] < 0) return 'Start and end are seconds of the recording, from 0.';
   }

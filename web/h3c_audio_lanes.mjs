@@ -4,6 +4,7 @@ import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedT
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=1fba81786b1d';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {freeAudioSlot} from './h3c_voices.mjs';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -16,8 +17,8 @@ const button = (text, action) => {
   item.type = 'button'; item.addEventListener('click', action);
   return item;
 };
-// A lane clip takes one of the node's wired audio slots; the Timeline refuses any other, such as a voice clip's.
-const LANE_SLOTS = Array.from({length: model.MAX_REF_AUDIOS}, (_, i) => `audio${i + 1}`);
+// Wired node audio inputs; uploaded audio lanes allocate from @audio4+ via freeAudioSlot so they never collide.
+const CONNECTED_SLOTS = Array.from({length: model.MAX_REF_AUDIOS}, (_, i) => `audio${i + 1}`);
 const SNAP_KEY = 'h3c-snap-to-beats';
 const MAX_CANVAS = 8192;
 const DEFAULT_TRACK_HEAD = 68;
@@ -301,7 +302,9 @@ export class AudioLanes {
             field.append(input); row.append(field);
           }
           const lane = node('select', 'h3ct-select'); lane.setAttribute('aria-label', 'Text audio lane');
-          for (const slot of ['audio1','audio2','audio3']) {
+          const slots = [...new Set([...this.clips.map(c => c.slot), ...CONNECTED_SLOTS, value.audio_slot].filter(Boolean))]
+            .sort((a, b) => Number(a.replace(/\D/g, '')) - Number(b.replace(/\D/g, '')));
+          for (const slot of slots) {
             const clip = this.clips.find(clip => clip.slot === slot);
             const option = node('option', null, `@${slot}${clip ? ` · ${clip.title ?? 'Audio'}` : ' (missing lane)'}`); option.value = slot; lane.append(option);
           }
@@ -349,9 +352,7 @@ export class AudioLanes {
 
   async addFile(file) {
     if (this.busy) return;
-    const occupied = new Set([...this.editor.referenceOptions().map(ref => ref.name), ...this.clips.map(clip => clip.slot)]);
-    const slot = LANE_SLOTS.find(slot => !occupied.has(slot));
-    if (!slot) { this.message.textContent = 'All three audio slots are in use. Remove a clip or disconnect a reference.'; if(this.editor.trackEditor)this.editor.trackEditor.message.textContent=this.message.textContent; return; }
+    const slot = freeAudioSlot(this.editor.state);
     await this.add(slot, () => this.editor.host.uploadAudio(file), true);
   }
 
@@ -419,7 +420,7 @@ export class AudioLanes {
   render(span, laneWidth) {
     this.span = span;
     this.renderLanes(laneWidth);
-    const connected = this.editor.host.connected().audios.filter(ref => !ref.refmod && LANE_SLOTS.includes(ref.name)
+    const connected = this.editor.host.connected().audios.filter(ref => !ref.refmod && CONNECTED_SLOTS.includes(ref.name)
       && !this.clips.some(clip => clip.slot === ref.name));
     const prompt = node('option', null, 'Add connected audio…');
     prompt.value = '';
