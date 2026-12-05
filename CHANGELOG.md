@@ -2,6 +2,25 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.3.0] - 2026-12-05
+
+> Import external and real-footage videos directly onto the Timeline with inline lane drop slots and lazy VAE editing, plus `pin_target_audio` for audio-reactive LoRAs and `@audio4+` uploaded audio lane slots.
+
+### Added
+
+- **External and real-footage video import onto the H3 Timeline (`imported-videos-1`, #136).** Import one or multiple existing videos (external AI clips or real camera/phone footage) directly onto any video lane via the inline dotted drop/click box (on blank lanes and right after the last clip on populated lanes) or drag-and-drop:
+  - Instant CPU-only PyAV ingestion via streaming multipart `POST /h3c/timeline/import-video` (1 MB chunks, 2 GB limit, zero FFmpeg CLI subprocesses): clean 24/48/72 fps H.264/HEVC MP4s fast-copy while VFR, B-frame, rotated portrait (90°/180°/270°), odd-dimension, or `.mov`/`.webm`/`.mkv`/`.avi` files normalize automatically to CFR 24 fps MP4 (`max_b_frames=0`) with extracted PCM audio (or clean silent handling) and `_last.png` thumbnails.
+  - Arbitrary clip durations lift H3's 362-frame single-clip cap (`IMPORTED_MAX_FRAMES = 144000`, `dropped_frames == 0`) with full non-destructive NLE parity (trim, slip/slide, razor split, freeze frame, tracks, mute/duck, Takes archive/restore with `box_patch`, checkpoints, and full/partial export).
+  - Lazy on-demand H3 VAE encoding unlocks inline Visual AI (`ai_chunk`), Fix Frame (`keyframe_chunk`), AI audio-only (`ai_audio_only`), **Continue**, **Insertion Bridges**, and **Visual Memory** on imported clips—caching `<= 362f` clips under disposable `.latent_cache/` (keeping `<stem>.safetensors` immutable) and encoding only the bounded `[output_start_l, output_end_l)` window in memory for `> 362f` footage.
+  - Non-blocking **Match Timeline size** helper, `"missing"` media status (skipped by **Render remaining**) with one-click **Relink video**, and full user guide with before/after inline edit walkthrough (`guide/build/import-videos.md`).
+- **Audio pinning (`pin_target_audio`) for audio-reactive LoRAs (#135).** Adds `pin_target_audio` on `H3C_Timeline` (`audio_noise_mask = 0.0`) so audio-reactive workflows can lock target audio latents directly while generating video without duplicating the pinned reference slot in conditioning.
+- **`@audio4+` uploaded audio lane slots & timing-preserving Replace/Restore (#134).** Allocates uploaded audio lanes from `@audio4+` sharing the voice pool (avoiding collisions with wired `@audio1..3` sockets), preserves audio lane timing and `box_windows` across Replace and Restore, and sorts soundtracks numerically.
+
+### Fixed
+
+- **Revise Clip canonical H3 formatting & structured retry (#133).** Enforces canonical MiniMax H3 section order, Singularity advanced guidance, and structured JSON retry when revising clips with AI.
+- **Mixed-resolution patch compositing & mixed-orientation track export (#136).** `stacks.py` scales mismatched-resolution single-pass patches back to base clip dimensions instead of stream-copying at Timeline size, and `track_output.py` selects the smallest-area `(width, height)` tuple instead of independent minimums.
+
 ## [2.2.0] - 2026-12-04
 
 > Prompt Block AI Assist across all structured prompt tabs (per-shot & whole-tab) with cohesive multi-field preview, one-click undo-clear, and single-step atomic Undo.
