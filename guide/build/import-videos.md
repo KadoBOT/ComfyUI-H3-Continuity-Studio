@@ -48,16 +48,16 @@ Both videos below have the exact same duration (`6.58 s`, 158 frames at 24 fps, 
 
 === "Original imported video"
 
-    <video controls playsinline preload="metadata" style="width: 100%; max-width: 960px; border-radius: 6px;">
-      <source src="../assets/videos/import-edit-original.mp4" type="video/mp4">
+    <video controls playsinline preload="metadata" src="../../assets/videos/import-edit-original.mp4" style="width: 100%; max-width: 960px; border-radius: 6px;">
+      <source src="../../assets/videos/import-edit-original.mp4" type="video/mp4">
     </video>
 
     [Open or download original MP4](../assets/videos/import-edit-original.mp4)
 
 === "Edited version (inline patch on 3.04 s–6.58 s)"
 
-    <video controls playsinline preload="metadata" style="width: 100%; max-width: 960px; border-radius: 6px;">
-      <source src="../assets/videos/import-edit-patched.mp4" type="video/mp4">
+    <video controls playsinline preload="metadata" src="../../assets/videos/import-edit-patched.mp4" style="width: 100%; max-width: 960px; border-radius: 6px;">
+      <source src="../../assets/videos/import-edit-patched.mp4" type="video/mp4">
     </video>
 
     [Open or download edited MP4](../assets/videos/import-edit-patched.mp4)
