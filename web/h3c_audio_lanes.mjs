@@ -1,10 +1,10 @@
-import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
-import * as model from './h3c_timeline_model.mjs?v=f9ab88abd635';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=e7e3e891b48b';
+import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
+import * as model from './h3c_timeline_model.mjs?v=e274ca731029';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=0860d548c763';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
-import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=1fba81786b1d';
+import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=6bc30d9a9c2b';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {freeAudioSlot} from './h3c_voices.mjs?v=4b37a842e276';
+import {freeAudioSlot} from './h3c_voices.mjs?v=e485812f9e68';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -624,6 +624,10 @@ export class AudioLanes {
     row.append(choose,fit, button('Remove audio', () => {
       this.editor.state.audio_clips = this.clips.filter(c => c !== clip);
       if (clip.file) this.editor.state.disabled_refs = [...new Set([...this.editor.state.disabled_refs ?? [], clip.slot])];
+      if (this.editor.state.reference_replacements?.[clip.slot]) {
+        delete this.editor.state.reference_replacements[clip.slot];
+        if (!Object.keys(this.editor.state.reference_replacements).length) delete this.editor.state.reference_replacements;
+      }
       this.selected = this.clips[0]?.slot;
       this.editor.commit();
       if (this.selected) this.selectAudio(this.selected); else this.editor.inspectClip();

@@ -1,9 +1,11 @@
+import tempfile
 import unittest
+from unittest import mock
 
 import torch
 
 from h3_continuity import audio_tracks, audio_windows, dialogue, reference_replacements, timed_text, timeline as rules
-from h3_continuity.timeline_api import contracts
+from h3_continuity.timeline_api import artifacts as api_artifacts, contracts
 from .helpers import box, clip, cue, document, parse, wav
 
 
@@ -142,3 +144,75 @@ class AudioLaneSlotsAndReplacementTest(unittest.TestCase):
                 reference_replacements={"audio4": {"source": "audio1"}},
                 requires=[audio_windows.FEATURE],
             )
+
+    def test_audio4_replaced_by_voice_clip_parses_when_box_windows_source_uses_voice_file(self):
+        voice_file = wav("mara.wav")
+        lane = clip(slot="audio4", start=0.0, source_start=0.0, duration=4.0, file=wav("song.wav"))
+        lane["box_windows"] = audio_windows.capture(lane, [{"id": "a", "start": 0.0, "duration": 4.0}], {"file": voice_file})
+        parsed = parse(
+            [box("a", 96, exact=True, prompt="Hear @audio4.")],
+            audio_clips=[lane],
+            voice_clips=[{"slot": "audio5", "file": voice_file}],
+            reference_replacements={"audio4": {"source": "audio5"}},
+            requires=[audio_windows.FEATURE],
+        )
+        self.assertEqual(reference_replacements.file_for(parsed, "audio4"), voice_file)
+
+    def test_artifacts_finalize_uses_replacement_sample_rate_for_replaced_soundtrack(self):
+        orig_file = wav("song_44k.wav")
+        snap_file = {"type": "output", "subfolder": "h3_sequences/seq", "filename": "reference_audio_abc.flac"}
+        timeline_doc = document(
+            [box("a", 96, exact=True)],
+            audio_clips=[clip(slot="audio4", start=0.0, source_start=0.0, duration=4.0, file=orig_file, in_full_video=True)],
+            reference_replacements={"audio4": {"source": "audio1"}},
+        )
+        project = {
+            "id": "p1",
+            "revision": 1,
+            "sequence": "seq",
+            "profile_sha256": "p" * 64,
+            "owner_token": "tok",
+            "profile_snapshot": {"output_fps": 24},
+            "prepared": {"timeline": timeline_doc, "settings": {"width": 512, "height": 512}},
+            "assets": [{"asset_id": "asset_orig", "bindings": [{"kind": "audio_clip", "slot": "audio4"}]}],
+        }
+        job = {
+            "id": "j1", "revision": 1, "profile_sha256": "p" * 64, "owner_token": "tok",
+            "selection": {}, "plan": {"units": [], "total_frames": 96},
+        }
+        captured = {}
+
+        class FakeRecords:
+            def __init__(self, root):
+                self.root = root
+
+            def get_blob_record(self, kind, key):
+                if kind == "asset" and key == "asset_orig":
+                    return {"media": {"sample_rate": 44100}}
+                raise AssertionError(f"unexpected lookup {kind}:{key}")
+
+        class FakeNative:
+            def status(self, *args, **kwargs):
+                return {"ok": True, "full_video": {"type": "output", "subfolder": "h3_sequences/seq", "filename": "full.mp4"}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            from pathlib import Path
+
+            arts = api_artifacts.Artifacts(FakeRecords(Path(tmp)), Path(tmp))
+
+            def fake_snapshot(_project, _job, descriptor, expected_frames, kind):
+                captured["descriptor"] = descriptor
+                return {"id": "art1", "kind": kind}
+
+            manifest = {
+                "segments": [],
+                "reference_audio": {"audio4": {"replacement": {"source": "audio1"}, "file": snap_file}},
+            }
+            with mock.patch.object(api_artifacts, "native_status", return_value={"unit_evidence": {}}), \
+                 mock.patch.object(api_artifacts.store, "sequence_dir", return_value=tmp), \
+                 mock.patch.object(api_artifacts.store, "load_manifest", return_value=manifest), \
+                 mock.patch.object(audio_tracks, "metadata", return_value={"sample_rate": 32000, "duration": 4.0, "peaks": []}), \
+                 mock.patch.object(arts, "snapshot", side_effect=fake_snapshot):
+                arts.finalize(project, job, FakeNative())
+
+        self.assertEqual(captured["descriptor"]["audio_sample_rate"], 32000)

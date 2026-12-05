@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {installDom} from './fake_dom.mjs';
 import {AudioLanes} from '../../web/h3c_audio_lanes.mjs';
 import {ReferenceReplacements} from '../../web/h3c_reference_replacements.mjs';
-import {captureWindows, sourceOrigin} from '../../web/h3c_audio_windows.mjs';
+import {captureWindows, sourceOrigin, lockEligibility} from '../../web/h3c_audio_windows.mjs';
+import * as tracks from '../../web/h3c_tracks.mjs';
 import * as voices from '../../web/h3c_voices.mjs';
 import * as dialogue from '../../web/h3c_dialogue.mjs';
 import {validateTimedText} from '../../web/h3c_timed_text.mjs';
@@ -286,4 +287,75 @@ test('non-lane Replace (images and voice clips) still uses switchReference', () 
   assert.equal(editor.state.boxes[0].prompt, '@image1 speaks with @audio1.');
   assert.ok(editor.state.disabled_refs.includes('audio5'));
   assert.equal(editor.state.reference_replacements, undefined);
+});
+
+test('sourceOrigin resolves voice_clips replacement to its file (matching backend file_for)', () => {
+  const songFile = {type: 'input', subfolder: 'h3_audio', filename: 'song.wav'};
+  const voiceFile = {type: 'input', subfolder: 'voices', filename: 'mara.wav'};
+  const clip = {slot: 'audio4', title: 'song.wav', file: songFile, start: 0, source_start: 0, duration: 4, source_duration: 10};
+  clip.box_windows = captureWindows(clip, [{id: 'a', start: 0, duration: 4}], {file: songFile});
+  const pools = {
+    images: [], videos: [], video_audios: [],
+    audios: [
+      {name: 'audio4', title: 'song.wav', file: 'song.wav', mediaFile: songFile},
+      {name: 'audio5', title: 'Mara voice', file: 'mara.wav', mediaFile: voiceFile},
+    ],
+  };
+  const state = model.parseState(JSON.stringify({
+    boxes: [{id: 'a', frames: 96, exact: true}],
+    audio_clips: [clip],
+    voice_clips: [{slot: 'audio5', file: voiceFile}],
+    requires: ['box-audio-windows-1'],
+  }));
+
+  model.setReferenceReplacement(state, 'audio4', {source: 'audio5'}, pools);
+  assert.deepEqual(sourceOrigin(state, state.audio_clips[0]), {file: voiceFile});
+  assert.deepEqual(state.audio_clips[0].box_windows.source, {file: voiceFile});
+});
+
+test('lockEligibility rejects locking an unlocked lane already replaced by an active audio RefMod', () => {
+  const songFile = {type: 'input', subfolder: 'h3_audio', filename: 'song.wav'};
+  const clip = {slot: 'audio4', title: 'song.wav', file: songFile, start: 0, source_start: 0, duration: 4, source_duration: 10};
+  const state = model.parseState(JSON.stringify({
+    boxes: [{id: 'a', frames: 96, exact: true}],
+    audio_clips: [clip],
+    refmods: [{slot: 'audio1', name: 'VoiceMod', kind: 'audio', member: -1, strength: 1}],
+    reference_replacements: {audio4: {source: 'audio1'}},
+  }));
+
+  const eligibility = lockEligibility(state, state.audio_clips[0]);
+  assert.equal(eligibility.ok, false);
+  assert.match(eligibility.conflicts.join(' '), /RefMod/i);
+});
+
+test('deleting a replaced audio lane via Remove audio or removeTrack cleans up reference_replacements', () => {
+  const songFile = {type: 'input', subfolder: 'h3_audio', filename: 'song.wav'};
+  const editor = makeEditor(
+    {
+      boxes: [{id: 'a', frames: 96, exact: true}],
+      audio_clips: [{slot: 'audio4', title: 'song.wav', file: songFile, start: 0, source_start: 0, duration: 4, source_duration: 10}],
+      reference_replacements: {audio4: {source: 'audio1'}},
+    },
+    [{name: 'audio1', title: 'H3StereoStemPacker'}, {name: 'audio4', title: 'song.wav', file: 'song.wav', mediaFile: songFile}],
+  );
+  const lanes = new AudioLanes(editor);
+  lanes.settings.querySelector = (tag) => all(lanes.settings).find((n) => n.tagName === tag.toUpperCase());
+  lanes.renderSettings();
+  const removeBtn = all(lanes.settings).find((n) => n.tagName === 'BUTTON' && n.textContent === 'Remove audio');
+  removeBtn.fire('click');
+  assert.equal(editor.state.audio_clips.length, 0);
+  assert.equal(editor.state.reference_replacements, undefined);
+
+  // Track deletion path cleans up reference_replacements and disables the removed uploaded slot.
+  const tracked = model.parseState(JSON.stringify({
+    boxes: [{id: 'a', frames: 96, exact: true}],
+    audio_clips: [{slot: 'audio4', title: 'song.wav', file: songFile, start: 0, source_start: 0, duration: 4, source_duration: 10}],
+    reference_replacements: {audio4: {source: 'audio1'}},
+  }));
+  tracks.enableTracks(tracked);
+  const audioTrackId = tracked.audio_clips[0].track;
+  tracks.removeTrack(tracked, audioTrackId);
+  assert.equal(tracked.audio_clips.length, 0);
+  assert.equal(tracked.reference_replacements, undefined);
+  assert.ok((tracked.disabled_refs ?? []).includes('audio4'));
 });
