@@ -7,6 +7,7 @@ import os
 import struct
 import tempfile
 import threading
+from fractions import Fraction
 
 import av
 import numpy as np
@@ -743,3 +744,354 @@ def load_cached_latents(
             return video, audio, padded_frames
     except (OSError, KeyError, ValueError, SafetensorError):
         return None
+
+
+def _grid_frames_for_count(frame_count: int) -> int:
+    count = max(1, int(frame_count))
+    if count <= 5:
+        return 5
+    return timing.GRID_STEP * math.ceil((count - 5) / timing.GRID_STEP) + 5
+
+
+def _decode_clip_frames(
+    folder: str,
+    entry: dict,
+    start_frame: int,
+    frame_count: int,
+    width: int,
+    height: int,
+) -> torch.Tensor:
+    """Decode `[start_frame, start_frame + frame_count)` at 24 fps from `entry`'s video into float32 `[T, H, W, 3]`."""
+    from . import color as color_mod
+
+    vid = entry.get("video") if isinstance(entry, dict) else None
+    if not isinstance(vid, dict) or not vid.get("file"):
+        raise ValueError("H3 Timeline: imported clip has no video file to encode.")
+    video_path = os.path.join(folder, vid["file"])
+    if not os.path.isfile(video_path):
+        raise ValueError(f"H3 Timeline: imported video file {vid['file']!r} is missing.")
+
+    start_frame = int(start_frame)
+    frame_count = int(frame_count)
+    if start_frame < 0 or frame_count <= 0:
+        raise ValueError(f"H3 Timeline: invalid clip window [{start_frame}, +{frame_count}).")
+    width, height = int(width), int(height)
+    if width <= 0 or height <= 0:
+        raise ValueError(f"H3 Timeline: invalid target dimensions {width}x{height}.")
+
+    _, _, _, _, src_rate, src_space = media._signature(video_path)
+    src_count = media._source_frames(video_path, 0, None)
+    picks, _ = media._picks(0, src_count, src_rate, Fraction(FPS), Fraction(0))
+    if not picks:
+        raise ValueError(f"H3 Timeline: {os.path.basename(video_path)} has no decodable frames.")
+
+    need_len = max(int(store.played_frames(entry)), start_frame + frame_count)
+    if len(picks) < need_len:
+        picks = picks + picks[-1:] * (need_len - len(picks))
+    window_picks = picks[start_frame : start_frame + frame_count]
+
+    decoded = []
+    pos, last_rgb = 0, None
+    with av.open(video_path) as container:
+        for number, frame in enumerate(container.decode(video=0)):
+            if pos >= len(window_picks):
+                break
+            if number < window_picks[pos]:
+                continue
+            last_rgb = media._frame_to_rgb(frame, src_space, "sRGB", width, height, color_mod)
+            while pos < len(window_picks) and window_picks[pos] == number:
+                decoded.append(last_rgb)
+                pos += 1
+    while pos < len(window_picks) and last_rgb is not None:
+        decoded.append(last_rgb)
+        pos += 1
+    if len(decoded) != frame_count:
+        raise ValueError(
+            f"H3 Timeline: decoded {len(decoded)} frames for window [{start_frame}, +{frame_count}) "
+            f"from {os.path.basename(video_path)}."
+        )
+    return torch.from_numpy(np.stack(decoded, axis=0)).float()
+
+
+def encode_clip_window(
+    folder: str,
+    entry: dict,
+    start_frame: int,
+    frame_count: int,
+    width: int,
+    height: int,
+    vae,
+    audio_vae=None,
+    *,
+    carry_audio: bool = True,
+    return_frames: bool = False,
+):
+    """Lazily decode and H3-VAE-encode `[start_frame, start_frame + frame_count)` of an imported clip.
+
+    Returns `(video_latent, audio_latent, grid_frames)` (or 4-tuple appending decoded `[frame_count, H, W, 3]`
+    when `return_frames=True`). Silent clips or `carry_audio=False` yield zero stereo audio latents.
+    """
+    if vae is None:
+        raise ValueError("H3 Timeline: connect vae to encode imported video footage.")
+
+    grid_frames = _grid_frames_for_count(frame_count)
+    frames_t = _decode_clip_frames(folder, entry, start_frame, frame_count, width, height)
+    padded = media.fit_frame_count(frames_t, grid_frames)
+
+    video_latent = vae.encode(padded)
+    if video_latent.ndim == 4:
+        video_latent = video_latent.unsqueeze(0)
+    video_latent = video_latent[:1]
+    expected_tokens = timing.tokens_for_frames(grid_frames)
+    if video_latent.ndim != 5 or video_latent.shape[1] != 24 or video_latent.shape[2] != expected_tokens:
+        raise ValueError(
+            f"H3 Timeline: VAE encoded imported clip window as {tuple(video_latent.shape)}, "
+            f"expected (1, 24, {expected_tokens}, H/16, W/16)."
+        )
+
+    expected_ticks = timing.ticks_for_frames(grid_frames)
+    wave = store.load_waveform(folder, entry) if (carry_audio and entry.get("audio_sample_rate")) else None
+    if wave is not None:
+        if audio_vae is None:
+            clip_label = f" {entry['index']}" if isinstance(entry, dict) and entry.get("index") else ""
+            raise ValueError(
+                f"H3 Timeline: connect audio_vae to AI-edit or carry audio from imported clip{clip_label}."
+            )
+        src_sr = int(entry["audio_sample_rate"])
+        base_ctx = int(entry.get("context_frames") or 0)
+        w = wave.float().cpu()
+        if w.ndim == 1:
+            w = w.unsqueeze(0)
+        s0 = timing.sample_at_frame(base_ctx + int(start_frame), src_sr)
+        s1 = timing.sample_at_frame(base_ctx + int(start_frame) + int(frame_count), src_sr)
+        w = w[:, s0:s1]
+        want_src = max(0, s1 - s0)
+        if w.shape[1] < want_src:
+            w = torch.nn.functional.pad(w, (0, want_src - w.shape[1]))
+        vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
+        if src_sr != vae_sr and w.shape[0] > 0 and w.shape[1] > 0:
+            import comfy.audio
+            w = comfy.audio.resample(w, src_sr, vae_sr)
+        w = w[:2] if w.shape[0] >= 2 else w.repeat(2, 1)
+        want_samples = timing.sample_at_frame(grid_frames, vae_sr)
+        if w.shape[1] < want_samples:
+            w = torch.nn.functional.pad(w, (0, want_samples - w.shape[1]))
+        elif w.shape[1] > want_samples:
+            w = w[:, :want_samples]
+        audio_latent = audio_vae.encode(w.unsqueeze(0).movedim(1, -1))[:1]
+        if audio_latent.shape[-1] < expected_ticks:
+            audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))
+        elif audio_latent.shape[-1] > expected_ticks:
+            audio_latent = audio_latent[..., :expected_ticks]
+    else:
+        audio_latent = torch.zeros((1, 32, 2, expected_ticks), dtype=video_latent.dtype, device=video_latent.device)
+
+    if return_frames:
+        return video_latent, audio_latent, grid_frames, frames_t
+    return video_latent, audio_latent, grid_frames
+
+
+def build_chunk_reference(
+    base_dir: str,
+    base_entry: dict,
+    window,
+    width: int,
+    height: int,
+    vae,
+    *,
+    src_video: torch.Tensor | None = None,
+    src_origin_l: int = 0,
+) -> tuple[dict, dict]:
+    """Build `(chunk_item, chunk_block)` for `@chunk` (`<Video 1>`) on an imported clip without native latents."""
+    chunk_video = None
+    rel_start = int(window.ref_start_l) - int(src_origin_l)
+    if src_video is not None and rel_start >= 0 and rel_start % timing.GRID_STEP == 0:
+        start_tok = (rel_start // timing.GRID_STEP) * 5
+        num_tok = timing.tokens_for_frames(window.ref_frames)
+        if start_tok + num_tok <= src_video.shape[2]:
+            chunk_video = src_video[:1, :, start_tok : start_tok + num_tok].clone()
+
+    if chunk_video is None:
+        chunk_video, _, _, frames = encode_clip_window(
+            base_dir, base_entry, window.ref_start_l, window.ref_frames, width, height, vae,
+            carry_audio=False, return_frames=True,
+        )
+    else:
+        frames = _decode_clip_frames(base_dir, base_entry, window.ref_start_l, window.ref_frames, width, height)
+
+    sample_idx = list(range(0, len(frames), FPS // 2)) or [0]
+    chunk_item = {
+        "type": "video",
+        "data": frames[sample_idx].clone(),
+        "timestamps": [i / 2.0 for i in range(len(sample_idx))],
+    }
+    chunk_block = {
+        "kind": "video",
+        "latent_t": chunk_video.shape[2],
+        "latent_h": chunk_video.shape[3],
+        "latent_w": chunk_video.shape[4],
+        "ref_audio_t": 0,
+        "latent": chunk_video,
+        "audio_latent": None,
+    }
+    return chunk_item, chunk_block
+
+
+def resolve_visual_patch_latents(
+    seq_folder: str,
+    base_dir: str,
+    base_entry: dict,
+    width: int,
+    height: int,
+    vae,
+    audio_vae,
+    *,
+    in_frame: int,
+    out_frame: int,
+    exit_mode: str,
+    carry_budget: int,
+    max_frames: int,
+    carry_audio: bool = True,
+):
+    """Resolve `(video_latent, audio_latent, PatchWindow, from_cache)` for an AI visual/keyframe patch on an imported clip.
+
+    Short clips (`played <= 362`) encode the full padded clip once and cache in `.latent_cache/` (`is_full_clip=True`).
+    Long clips (`played > 362`) encode ONLY `[window.output_start_l, window.output_end_l)` in memory (`is_full_clip=False`)
+    without writing `.latent_cache/` or encoding the full clip.
+    """
+    from . import patches
+
+    played = int(store.played_frames(base_entry))
+    if not 0 <= int(in_frame) < int(out_frame) <= played:
+        raise ValueError(f"H3 Timeline: patch range [{in_frame}, {out_frame}) is outside [0, {played})")
+
+    if played <= patches.MAX_FRAMES:
+        cached = load_cached_latents(seq_folder, base_entry, width, height)
+        if cached is not None:
+            video, audio, grid_frames = cached
+            from_cache = True
+        else:
+            has_audio = bool(base_entry.get("audio_sample_rate")) and store.load_waveform(base_dir, base_entry) is not None
+            encode_audio = bool(carry_audio) or (has_audio and audio_vae is not None)
+            video, audio, grid_frames = encode_clip_window(
+                base_dir, base_entry, 0, played, width, height, vae, audio_vae, carry_audio=encode_audio,
+            )
+            if not has_audio or encode_audio:
+                save_cached_latents(seq_folder, base_entry, width, height, video, audio, grid_frames)
+            from_cache = False
+
+        window = patches.compute_window(
+            rendered_frames=grid_frames,
+            context_frames=0,
+            in_frame=in_frame,
+            out_frame=out_frame,
+            exit_mode=exit_mode,
+            max_frames=patches.MAX_FRAMES,
+            carry_budget=carry_budget,
+        )
+        return video, audio, window, from_cache
+
+    # Long imported clip (> 362f): strictly bounded windowed encode in memory, never full-clip or cached.
+    grid_total = _grid_frames_for_count(played)
+    try:
+        window = patches.compute_window(
+            rendered_frames=grid_total,
+            context_frames=0,
+            in_frame=in_frame,
+            out_frame=out_frame,
+            exit_mode=exit_mode,
+            max_frames=patches.MAX_FRAMES,
+            carry_budget=carry_budget,
+        )
+    except ValueError:
+        if max_frames > patches.MAX_FRAMES:
+            window = patches.compute_window(
+                rendered_frames=grid_total,
+                context_frames=0,
+                in_frame=in_frame,
+                out_frame=out_frame,
+                exit_mode=exit_mode,
+                max_frames=min(int(max_frames), grid_total - 1),
+                carry_budget=carry_budget,
+            )
+        else:
+            raise
+    run_frames = window.output_end_l - window.output_start_l
+    video, audio, _ = encode_clip_window(
+        base_dir, base_entry, window.output_start_l, run_frames, width, height, vae, audio_vae,
+        carry_audio=carry_audio,
+    )
+    return video, audio, window, False
+
+
+def resolve_audio_patch_latents(
+    seq_folder: str,
+    base_dir: str,
+    base_entry: dict,
+    width: int,
+    height: int,
+    vae,
+    audio_vae,
+    *,
+    in_frame: int,
+    out_frame: int,
+    max_frames: int,
+):
+    """Resolve `(run_video, run_audio, AudioPatchWindow, from_cache)` for an Arm D `ai_audio_only` patch on an imported clip."""
+    from . import patches
+
+    played = int(store.played_frames(base_entry))
+    if not 0 <= int(in_frame) < int(out_frame) <= played:
+        raise ValueError(f"H3 Timeline: audio patch range [{in_frame}, {out_frame}) is outside [0, {played})")
+
+    if played <= patches.MAX_FRAMES:
+        cached = load_cached_latents(seq_folder, base_entry, width, height)
+        if cached is not None:
+            video, audio, grid_frames = cached
+            from_cache = True
+        else:
+            video, audio, grid_frames = encode_clip_window(
+                base_dir, base_entry, 0, played, width, height, vae, audio_vae, carry_audio=True,
+            )
+            save_cached_latents(seq_folder, base_entry, width, height, video, audio, grid_frames)
+            from_cache = False
+
+        win = patches.compute_audio_tick_window(
+            rendered_frames=grid_frames,
+            context_frames=0,
+            in_frame=in_frame,
+            out_frame=out_frame,
+            total_audio_ticks=int(audio.shape[-1]),
+            max_frames=patches.MAX_FRAMES,
+        )
+        return video, audio, win, from_cache
+
+    # Long imported clip (> 362f): strictly bounded windowed encode in memory, never full-clip or cached.
+    grid_total = _grid_frames_for_count(played)
+    total_audio_ticks = timing.ticks_for_frames(grid_total)
+    try:
+        win = patches.compute_audio_tick_window(
+            rendered_frames=grid_total,
+            context_frames=0,
+            in_frame=in_frame,
+            out_frame=out_frame,
+            total_audio_ticks=total_audio_ticks,
+            max_frames=patches.MAX_FRAMES,
+        )
+    except ValueError:
+        if max_frames > patches.MAX_FRAMES:
+            win = patches.compute_audio_tick_window(
+                rendered_frames=grid_total,
+                context_frames=0,
+                in_frame=in_frame,
+                out_frame=out_frame,
+                total_audio_ticks=total_audio_ticks,
+                max_frames=min(int(max_frames), grid_total - 1),
+            )
+        else:
+            raise
+    video, audio, _ = encode_clip_window(
+        base_dir, base_entry, win.output_start_l, win.run_frames, width, height, vae, audio_vae,
+        carry_audio=True,
+    )
+    return video, audio, win, False

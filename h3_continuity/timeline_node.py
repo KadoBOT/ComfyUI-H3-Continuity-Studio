@@ -955,7 +955,7 @@ def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context
     })
 
 
-def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context, carry_audio, vae, audio_vae):
+def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context, carry_audio, vae, audio_vae, *, width=None, height=None):
     """Resolve `(video_latent, audio_latent, guide_image)` for continuing from clip `previous_index`'s
     effective visible tail (`trim_out`, active tail patches, layers, or freeze hold).
 
@@ -974,7 +974,7 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
         stacks._box_source_take(parsed, previous_index) is not None
         or stacks._box_freeze(parsed, previous_index) is not None
     )
-    if not has_pinned and previous_entry is not None and store.has_segment_latents(folder, previous_entry):
+    if not has_pinned and previous_entry is not None and store.has_segment_media(folder, previous_entry):
         base_dir, base_entry = folder, previous_entry
     else:
         resolved = stacks._resolve_base_entry(folder, parsed, manifest, previous_index)
@@ -1069,6 +1069,24 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                     guide = decoded.reshape(-1, *decoded.shape[-3:])[-1:, ..., :3].float().cpu()
                 return tail_v, tail_a, guide
 
+    # Fast path 3b: unedited imported clip -> encode ONLY the closing `context` frames directly (no stack@ build).
+    if freeze is None and not has_layers and not tail_patches and not base_has_latents and store.has_segment_media(base_dir, base_entry):
+        if vae is None:
+            raise ValueError(f"H3 Timeline: connect vae to continue from imported clip {previous_index + 1}")
+        if trim_end < context:
+            raise ValueError(
+                f"H3 Timeline: box {previous_index + 1} has only {trim_end} frames up to trim_out, "
+                f"fewer than the {context} carried"
+            )
+        vid_meta = base_entry.get("video") or {}
+        target_w = int(width or base_entry.get("latent_width") or vid_meta.get("width") or 0)
+        target_h = int(height or base_entry.get("latent_height") or vid_meta.get("height") or 0)
+        tail_v, tail_a, _, frames_t = imported_videos.encode_clip_window(
+            base_dir, base_entry, trim_end - context, context, target_w, target_h, vae, audio_vae,
+            carry_audio=carry_audio, return_frames=True,
+        )
+        return tail_v, tail_a, frames_t[-1:].clone()
+
     # General path 4: composited tail from `stack@<clip_id>.mp4` encoded via optional `vae` / `audio_vae`.
     if vae is None:
         raise ValueError(f"H3 Timeline: connect vae to continue from composited clip {previous_index + 1}")
@@ -1089,8 +1107,8 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
             f"fewer than the {context} carried"
         )
     tail_picks = picks[-context:]
-    width = int(base_entry.get("latent_width") or stack_entry["video"]["width"])
-    height = int(base_entry.get("latent_height") or stack_entry["video"]["height"])
+    target_w = int(width or base_entry.get("latent_width") or stack_entry["video"]["width"])
+    target_h = int(height or base_entry.get("latent_height") or stack_entry["video"]["height"])
     decoded = []
     pos, last_rgb = 0, None
     with av.open(video_path) as container:
@@ -1099,7 +1117,7 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                 break
             if number < tail_picks[pos]:
                 continue
-            last_rgb = media_mod._frame_to_rgb(frame, src_space, "sRGB", width, height, color_mod)
+            last_rgb = media_mod._frame_to_rgb(frame, src_space, "sRGB", target_w, target_h, color_mod)
             while pos < len(tail_picks) and tail_picks[pos] == number:
                 decoded.append(last_rgb)
                 pos += 1
@@ -1275,6 +1293,16 @@ def _resolve_bridge_edge(
                 else:
                     edge_a = patch_edge_a
                 return edge_v, edge_a, True
+
+    # Fast path 2b: unedited imported clip -> encode ONLY the `edge_frames` edge window directly (no stack@ build).
+    if freeze is None and not has_layers and not edge_patches and not base_has_latents and store.has_segment_media(base_dir, base_entry):
+        if vae is None:
+            raise ValueError(f"H3 Timeline: connect vae to extract bridge edge from imported clip {index + 1}")
+        edge_v, edge_a, _ = imported_videos.encode_clip_window(
+            base_dir, base_entry, edge_start_clip, edge_frames, width, height, vae, audio_vae,
+            carry_audio=carry_audio,
+        )
+        return edge_v, edge_a, used_edited
 
     # General path 3: off-grid or composited edge from `stack@<clip_id>.mp4` encoded via `vae` (+ optional `audio_vae`).
     if vae is None:
@@ -2171,7 +2199,7 @@ class H3C_Timeline(io.ComfyNode):
                         "video; falling back to finished _last.png, which may mismatch carried latents."
                     )
         if memories:
-            memory_args["memories"] = visual_memory.load(folder, by_index, memories)
+            memory_args["memories"] = visual_memory.load(folder, by_index, memories, vae=vae, width=width, height=height)
             memory_args["memory_frames"] = [item.get("frames") for item in memories]
             box.prompt = visual_memory.box_prompt(parsed, next_index, context, box, memories)
             sources = list(dict.fromkeys(str(item["index"]) for item in memories))
@@ -2248,7 +2276,7 @@ class H3C_Timeline(io.ComfyNode):
                 raise ValueError(f"H3 Timeline: box {next_index + 2} has no compatible saved overlap; "
                                  "render the remaining boxes to rebuild continuity")
         from . import protection
-        segment.protection_source = protection.source_info(parsed, next_index, by_index, is_done, guides, ending)
+        segment.protection_source = protection.source_info(parsed, next_index, by_index, is_done, guides, ending, folder=folder)
         segment.box_order = [item.id for item in parsed.boxes]
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
         segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or has_edits else None
@@ -2353,7 +2381,13 @@ class H3C_Timeline(io.ComfyNode):
         if base_resolved is None:
             raise ValueError(f"H3 Timeline: render clip {index + 1} before rendering patch {patch_id!r}")
         base_dir, base_entry = base_resolved
-        if not store.has_segment_latents(base_dir, base_entry):
+        base_is_imported = _is_imported_entry(base_entry) or not store.has_segment_latents(base_dir, base_entry)
+        if base_is_imported:
+            if not store.has_segment_media(base_dir, base_entry):
+                raise ValueError(
+                    f"H3 Timeline: clip {index + 1} is missing imported media required to render patch {patch_id!r}"
+                )
+        elif not store.has_segment_latents(base_dir, base_entry):
             raise ValueError(f"H3 Timeline: clip {index + 1} is missing saved latents required to render patch {patch_id!r}")
 
         raw_prompt = (patch.get("prompt") or "").strip()
@@ -2363,45 +2397,64 @@ class H3C_Timeline(io.ComfyNode):
         width, height, context, carry_audio = (
             known["width"], known["height"], known["context_frames"], known["carry_audio"]
         )
-        base_video, base_audio = store.load_segment_latents(base_dir, base_entry)
-        base_w, base_h = latents.pixel_size(base_video)
-        if (base_w, base_h) != (width, height):
-            raise ValueError(
-                f"H3 Timeline: clip {index + 1} was rendered at {base_w}x{base_h}, not {width}x{height}; "
-                "match Timeline resolution to patch it"
-            )
-
         base_ctx = int(base_entry.get("context_frames") or 0)
-        total_l = timing.frames_for_tokens(base_video.shape[2])
-        rendered_frames = total_l - base_ctx
         base_take = base_entry.get("created")
+        base_played = int(store.played_frames(base_entry))
         exit_mode = patch.get("exit_mode") or "keep_ending"
 
-        # Single-pass full-clip threshold is native MAX_FRAMES (362); only fall back to parsed.max_frames if a huge
-        # edit span exceeds 362 even with minimal pins.
-        try:
-            window = patches.compute_window(
-                rendered_frames=rendered_frames,
-                context_frames=base_ctx,
+        if base_is_imported:
+            base_video, base_audio, window, _ = imported_videos.resolve_visual_patch_latents(
+                folder,
+                base_dir,
+                base_entry,
+                width,
+                height,
+                vae,
+                audio_vae,
                 in_frame=patch["in_frame"],
                 out_frame=patch["out_frame"],
                 exit_mode=exit_mode,
-                max_frames=patches.MAX_FRAMES,
                 carry_budget=context,
+                max_frames=parsed.max_frames,
+                carry_audio=carry_audio,
             )
-        except ValueError:
-            if parsed.max_frames > patches.MAX_FRAMES:
+            latents_origin_l = 0 if window.is_full_clip else window.output_start_l
+        else:
+            base_video, base_audio = store.load_segment_latents(base_dir, base_entry)
+            base_w, base_h = latents.pixel_size(base_video)
+            if (base_w, base_h) != (width, height):
+                raise ValueError(
+                    f"H3 Timeline: clip {index + 1} was rendered at {base_w}x{base_h}, not {width}x{height}; "
+                    "match Timeline resolution to patch it"
+                )
+            total_l = timing.frames_for_tokens(base_video.shape[2])
+            rendered_frames = total_l - base_ctx
+            # Single-pass full-clip threshold is native MAX_FRAMES (362); only fall back to parsed.max_frames if a huge
+            # edit span exceeds 362 even with minimal pins.
+            try:
                 window = patches.compute_window(
                     rendered_frames=rendered_frames,
                     context_frames=base_ctx,
                     in_frame=patch["in_frame"],
                     out_frame=patch["out_frame"],
                     exit_mode=exit_mode,
-                    max_frames=parsed.max_frames,
+                    max_frames=patches.MAX_FRAMES,
                     carry_budget=context,
                 )
-            else:
-                raise
+            except ValueError:
+                if parsed.max_frames > patches.MAX_FRAMES:
+                    window = patches.compute_window(
+                        rendered_frames=rendered_frames,
+                        context_frames=base_ctx,
+                        in_frame=patch["in_frame"],
+                        out_frame=patch["out_frame"],
+                        exit_mode=exit_mode,
+                        max_frames=parsed.max_frames,
+                        carry_budget=context,
+                    )
+                else:
+                    raise
+            latents_origin_l = 0
         run_frames = window.output_end_l - window.output_start_l
 
         box_images, box_audios = media(parsed, index)
@@ -2507,7 +2560,16 @@ class H3C_Timeline(io.ComfyNode):
             mods,
         )
 
-        chunk_ref = conditioning.load_chunk_reference(base_dir, base_entry, window, vae) if used_chunk_ref else None
+        if used_chunk_ref:
+            if base_is_imported:
+                chunk_ref = imported_videos.build_chunk_reference(
+                    base_dir, base_entry, window, width, height, vae,
+                    src_video=base_video, src_origin_l=latents_origin_l,
+                )
+            else:
+                chunk_ref = conditioning.load_chunk_reference(base_dir, base_entry, window, vae)
+        else:
+            chunk_ref = None
         positive, latent = conditioning.encode_chunk(
             final_prompt,
             run_frames,
@@ -2530,7 +2592,9 @@ class H3C_Timeline(io.ComfyNode):
         prefix_frames = 0
         if window.has_prefix_pin:
             prefix_frames = window.edit_start_l - window.output_start_l
-            prefix_v, prefix_a = latents.window(base_video, base_audio, window.output_start_l, prefix_frames)
+            prefix_v, prefix_a = latents.window(
+                base_video, base_audio, window.output_start_l - latents_origin_l, prefix_frames
+            )
             latent, carried_video, carried_audio, carried_ticks = latents.build_continuation(
                 latent,
                 prefix_v,
@@ -2547,7 +2611,9 @@ class H3C_Timeline(io.ComfyNode):
         ending_video = ending_audio = None
         if window.has_suffix_pin:
             suffix_frames = window.output_end_l - window.edit_end_l
-            suffix_v, suffix_a = latents.window(base_video, base_audio, window.edit_end_l, suffix_frames)
+            suffix_v, suffix_a = latents.window(
+                base_video, base_audio, window.edit_end_l - latents_origin_l, suffix_frames
+            )
             latent, ending_video, ending_audio = latents.build_ending(
                 latent,
                 suffix_v,
@@ -2599,6 +2665,7 @@ class H3C_Timeline(io.ComfyNode):
                 "box": box.id,
                 "patch_kind": patch["kind"],
                 "base_take": base_take,
+                "base_played": base_played,
                 "patch_window": patch_window_dict,
             },
         )
@@ -2618,8 +2685,11 @@ class H3C_Timeline(io.ComfyNode):
         }
         if defer_full_video:
             segment.timeline["defer_full_video"] = True
-        if window.is_full_clip and "played" in base_entry:
-            segment.timeline["played"] = base_entry["played"]
+        if window.is_full_clip:
+            if "played" in base_entry:
+                segment.timeline["played"] = base_entry["played"]
+            if base_is_imported:
+                segment.timeline["base_played"] = base_played
         if parsed.bridges:
             segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest)
             segment.bridge_splicer = bridges.splicer(parsed, known)
@@ -2738,49 +2808,65 @@ class H3C_Timeline(io.ComfyNode):
         if base_resolved is None:
             raise ValueError(f"H3 Timeline: render clip {index + 1} before rendering patch {patch_id!r}")
         base_dir, base_entry = base_resolved
-        if not store.has_segment_latents(base_dir, base_entry):
-            raise ValueError(f"H3 Timeline: clip {index + 1} is missing saved latents required to render patch {patch_id!r}")
-
         width, height = known["width"], known["height"]
-        src_video, src_audio = store.load_segment_latents(base_dir, base_entry)
-        base_w, base_h = latents.pixel_size(src_video)
-        if (base_w, base_h) != (width, height):
-            raise ValueError(
-                f"H3 Timeline: clip {index + 1} was rendered at {base_w}x{base_h}, not {width}x{height}; "
-                "match Timeline resolution to patch it"
-            )
-
         base_ctx = int(base_entry.get("context_frames") or 0)
-        total_l = timing.frames_for_tokens(src_video.shape[2])
-        rendered_frames = total_l - base_ctx
         base_take = base_entry.get("created")
-
-        try:
-            win = patches.compute_audio_tick_window(
-                rendered_frames=rendered_frames,
-                context_frames=base_ctx,
+        base_is_imported = _is_imported_entry(base_entry) or not store.has_segment_latents(base_dir, base_entry)
+        if base_is_imported:
+            if not store.has_segment_media(base_dir, base_entry):
+                raise ValueError(
+                    f"H3 Timeline: clip {index + 1} is missing imported media required to render patch {patch_id!r}"
+                )
+            run_video, run_audio, win, _ = imported_videos.resolve_audio_patch_latents(
+                folder,
+                base_dir,
+                base_entry,
+                width,
+                height,
+                vae,
+                audio_vae,
                 in_frame=patch["in_frame"],
                 out_frame=patch["out_frame"],
-                total_audio_ticks=int(src_audio.shape[-1]),
-                max_frames=patches.MAX_FRAMES,
+                max_frames=parsed.max_frames,
             )
-        except ValueError:
-            if parsed.max_frames > patches.MAX_FRAMES:
+        else:
+            if not store.has_segment_latents(base_dir, base_entry):
+                raise ValueError(f"H3 Timeline: clip {index + 1} is missing saved latents required to render patch {patch_id!r}")
+            src_video, src_audio = store.load_segment_latents(base_dir, base_entry)
+            base_w, base_h = latents.pixel_size(src_video)
+            if (base_w, base_h) != (width, height):
+                raise ValueError(
+                    f"H3 Timeline: clip {index + 1} was rendered at {base_w}x{base_h}, not {width}x{height}; "
+                    "match Timeline resolution to patch it"
+                )
+            total_l = timing.frames_for_tokens(src_video.shape[2])
+            rendered_frames = total_l - base_ctx
+            try:
                 win = patches.compute_audio_tick_window(
                     rendered_frames=rendered_frames,
                     context_frames=base_ctx,
                     in_frame=patch["in_frame"],
                     out_frame=patch["out_frame"],
                     total_audio_ticks=int(src_audio.shape[-1]),
-                    max_frames=parsed.max_frames,
+                    max_frames=patches.MAX_FRAMES,
                 )
-            else:
-                raise
+            except ValueError:
+                if parsed.max_frames > patches.MAX_FRAMES:
+                    win = patches.compute_audio_tick_window(
+                        rendered_frames=rendered_frames,
+                        context_frames=base_ctx,
+                        in_frame=patch["in_frame"],
+                        out_frame=patch["out_frame"],
+                        total_audio_ticks=int(src_audio.shape[-1]),
+                        max_frames=parsed.max_frames,
+                    )
+                else:
+                    raise
 
-        if win.is_full_clip:
-            run_video, run_audio = src_video[:1], src_audio[:1]
-        else:
-            run_video, run_audio = latents.window(src_video, src_audio, win.output_start_l, win.run_frames)
+            if win.is_full_clip:
+                run_video, run_audio = src_video[:1], src_audio[:1]
+            else:
+                run_video, run_audio = latents.window(src_video, src_audio, win.output_start_l, win.run_frames)
 
         clean_prompt = rules.without_disabled_refs(raw_prompt, parsed.disabled_refs)
         aud_slots = sorted(
@@ -2960,7 +3046,9 @@ class H3C_Timeline(io.ComfyNode):
         memories = visual_memory.records(view, index, folder, by_index, is_done, width, height, layer_entries)
         memory_args = {}
         if memories:
-            memory_args["memories"] = visual_memory.load(folder, by_index, memories, layer_entries)
+            memory_args["memories"] = visual_memory.load(
+                folder, by_index, memories, layer_entries, vae=vae, width=width, height=height
+            )
             memory_args["memory_frames"] = [record.get("frames") for record in memories]
             plan.prompt = visual_memory.box_prompt(view, index, context, plan, memories)
         guides = rules.frame_guides(view, index, context)
