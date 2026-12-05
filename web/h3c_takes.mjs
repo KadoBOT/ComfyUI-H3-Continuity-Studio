@@ -238,12 +238,14 @@ class Section {
       if (this.panel.editor.host.projectAttached !== true) {
         inUseNodes.push(this.marks(inUse));
         if (this.kind === 'box') {
-          const newTake = button('New take', off || 'Archive this take and clear the clip to start a new take',
+          const readOnly = this.panel.editor.readOnly?.length > 0;
+          const currentOff = off || (readOnly ? (model.readOnlyNote?.(this.panel.editor.readOnly) || 'This Timeline is read-only.') : '');
+          const newTake = button('New take', currentOff || 'Archive this take and clear the clip to start a new take',
             () => this.panel.clearCurrent(this));
-          newTake.disabled = !!off;
-          const removeCurrent = button('Delete', off || 'Delete the current take’s files and clear the clip',
+          newTake.disabled = !!currentOff;
+          const removeCurrent = button('Delete', currentOff || 'Delete the current take’s files and clear the clip',
             () => this.panel.remove(this, {scope: 'current'}));
-          removeCurrent.disabled = !!off;
+          removeCurrent.disabled = !!currentOff;
           inUseNodes.push(newTake, removeCurrent);
         }
       }
@@ -668,25 +670,36 @@ export class TakesPanel {
     return true;
   }
 
+  _needsListAsk(boxId) {
+    if (this.editor.box()?.id !== boxId) return false;
+    const status = this.editor.stale ? null : this.editor.status;
+    if (status?.ok === true && !status.unavailable) {
+      const key = this.statusKey(boxId, status);
+      if (this.asked?.box === boxId && this.asked?.key === key) return false;
+    }
+    return true;
+  }
+
   async clearCurrent(section) {
-    if (this.waiting(section)) return;
+    if (this.editor.readOnly?.length || this.waiting(section)) return;
     const boxId = this.list.box;
     section.confirm = null;
-    await this.change(section, 'clear', {box: boxId}, (found) => {
+    await this.change(section, 'clear', {box: boxId}, async (found) => {
       if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true);
       this._clearClipSourceState(boxId);
-      this.editor.host.refresh?.();
+      await this.editor.host.refresh?.();
       const number = this.editor.state.boxes.findIndex((box) => box.id === boxId) + 1;
       const msg = found.archived
         ? `Clip ${number} cleared for a new take; previous take moved to Takes.`
         : `Clip ${number} is ready for a new take.`;
       return this.setNote(section, boxId, msg, false);
     });
-    if (this.editor.box()?.id === boxId) this.ask(boxId);
+    if (this._needsListAsk(boxId)) this.ask(boxId);
   }
 
   // Counts what a delete would remove, then asks before removing it.
   async remove(section, request) {
+    if (request.scope === 'current' && this.editor.readOnly?.length) return;
     if (this.waiting(section)) return;
     const boxId = this.list.box;
     const patchId = section.patch ? this.list.patch : null;
@@ -724,12 +737,12 @@ export class TakesPanel {
 
   async removeNow(section, boxId, body, patchId = null) {
     section.confirm = null;
-    await this.change(section, 'delete', {...body, apply: true}, (found) => {
+    await this.change(section, 'delete', {...body, apply: true}, async (found) => {
       if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
       if (body.scope === 'current') {
         if (found.count > 0) {
           this._clearClipSourceState(boxId);
-          this.editor.host.refresh?.();
+          await this.editor.host.refresh?.();
           return this.setNote(section, boxId, `Deleted current take (${size(found.bytes)}).`, false, patchId);
         }
         if (Number(found.protected_by_checkpoints) > 0) {
@@ -745,7 +758,7 @@ export class TakesPanel {
     });
     if (section.patch) {
       if (this.patchTarget?.boxId === boxId && this.patchTarget?.patchId === patchId) this.askPatch(boxId, patchId);
-    } else if (this.editor.box()?.id === boxId) {
+    } else if (body.scope === 'current' ? this._needsListAsk(boxId) : this.editor.box()?.id === boxId) {
       this.ask(boxId);
     }
   }
@@ -756,7 +769,7 @@ export class TakesPanel {
     else this.show();
     section.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true}));
     try {
-      done(await this.editor.host.takes(action, body));
+      await done(await this.editor.host.takes(action, body));
     } finally {
       section.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true}));
     }

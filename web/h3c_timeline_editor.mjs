@@ -24,7 +24,7 @@ import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=b59ca47cba11';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=8dd6d3ba2507';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=1eceda6a6f95';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=5c03b2689890';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=fc6bda27f4ca';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4f53fe82a7b5';
 

@@ -197,6 +197,32 @@ class TakeClearAndDeleteCurrentTest(unittest.TestCase):
         self.assertEqual(res_clear, {"ok": False, "error": takes.BUSY})
         self.assertEqual(res_del, {"ok": False, "error": takes.BUSY})
 
+    def test_delete_current_rolls_back_if_file_is_locked(self):
+        orig_move = shutil.move
+        orig_remove = os.remove
+        calls = {"n": 0}
+
+        def fail_on_second_move(src, dst, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise PermissionError("file in use")
+            return orig_move(src, dst, *args, **kwargs)
+
+        def fail_on_second_remove(path, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise PermissionError("file in use")
+            return orig_remove(path, *args, **kwargs)
+
+        with mock.patch.object(shutil, "move", side_effect=fail_on_second_move), \
+                mock.patch.object(os, "remove", side_effect=fail_on_second_remove):
+            res = takes.delete(self._body(scope="current", box="a", apply=True))
+
+        self.assertFalse(res["ok"])
+        self.assertTrue(os.path.exists(os.path.join(self.folder, "seg_0001.safetensors")))
+        self.assertTrue(os.path.exists(os.path.join(self.folder, "seg_0001.mp4")))
+        self.assertEqual([store.box_of(seg) for seg in store.load_manifest(self.folder)["segments"]], ["a", "b"])
+
     def test_route_constant_and_handler_exist(self):
         self.assertEqual(routes.CLEAR_TAKE_ROUTE, "/h3c/timeline/takes/clear")
         self.assertTrue(callable(routes.timeline_clear_take))

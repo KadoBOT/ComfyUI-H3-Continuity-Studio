@@ -268,3 +268,45 @@ test('protected current take refuses delete and suggests New take', async () => 
   assert.equal(panel.boxSection.confirmEl.hidden, true);
   assert.match(panel.boxSection.noteEl.textContent, /New take/);
 });
+
+test('clearCurrent and Delete current await host.refresh before dispatching h3c-takes-changed', async () => {
+  let resolveRefresh;
+  const {panel, editor, events} = makePanel({
+    takesHandler: async (action) => {
+      if (action === 'clear') return {ok: true, archived: true, folder: 'takes/seg_0001'};
+      return {ok: true, busy: false, box: {in_use: null, takes: [], warnings: []}};
+    },
+  });
+  editor.host.refresh = () => new Promise((resolve) => { resolveRefresh = resolve; });
+  panel.list = {
+    box: 'b1',
+    found: {ok: true, busy: false, box: {in_use: {created: '2026-12-05T10:00:00', seed: 42}, takes: [], warnings: []}},
+  };
+  panel.show();
+  const clearPromise = panel.clearCurrent(panel.boxSection);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(events, ['changing']);
+  resolveRefresh();
+  await clearPromise;
+  assert.deepEqual(events, ['changing', 'changed']);
+});
+
+test('New take and Delete current are disabled and blocked on readOnly timelines', async () => {
+  const calls = [];
+  const {panel, editor} = makePanel({
+    takesHandler: async (action, body) => { calls.push([action, body]); return {ok: true}; },
+  });
+  editor.readOnly = ['future-feature'];
+  panel.list = {
+    box: 'b1',
+    found: {ok: true, busy: false, box: {in_use: {created: '2026-12-05T10:00:00', seed: 42}, takes: [], warnings: []}},
+  };
+  panel.show();
+  const newBtn = buttonByText(panel.boxSection.inUseEl, 'New take');
+  const delBtn = buttonByText(panel.boxSection.inUseEl, 'Delete');
+  assert.equal(newBtn.disabled, true);
+  assert.equal(delBtn.disabled, true);
+  await panel.clearCurrent(panel.boxSection);
+  await panel.remove(panel.boxSection, {scope: 'current'});
+  assert.equal(calls.length, 0);
+});

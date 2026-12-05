@@ -914,12 +914,21 @@ def _delete_current(sequence, box_id, protected, apply):
         except OSError:
             continue
     if apply:
-        for path in paths:
-            os.remove(path)
-        manifest = copy.deepcopy(sequence.manifest)
-        manifest["segments"] = [item for item in manifest["segments"] if store.box_of(item) != box_id]
-        _mark_vacated(manifest, box_id)
-        store.write_manifest(sequence.folder, manifest)
+        moves, staged = [], None
+        try:
+            if names:
+                staged = store._take_folder(sequence.folder, current["stem"], datetime.datetime.now())
+                for name, path in zip(names, paths):
+                    store._move(path, os.path.join(sequence.folder, staged, name), moves)
+            manifest = copy.deepcopy(sequence.manifest)
+            manifest["segments"] = [item for item in manifest["segments"] if store.box_of(item) != box_id]
+            _mark_vacated(manifest, box_id)
+            store.write_manifest(sequence.folder, manifest)
+        except Exception:
+            store.undo_moves(sequence.folder, moves, staged)
+            raise
+        if staged:
+            shutil.rmtree(os.path.join(sequence.folder, staged), ignore_errors=True)
         sequence.reload()
     return {"ok": True, "count": 1, "bytes": total_bytes, "protected_by_checkpoints": 0}
 
