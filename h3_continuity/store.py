@@ -181,6 +181,33 @@ def save_segment(folder, entry, video, audio, waveform):
                 pass
 
 
+def save_imported_segment(folder, entry, waveform):
+    """Atomically write an immutable `<stem>.safetensors` for an imported segment.
+
+    Carries `metadata={"h3c": json.dumps(entry)}` and `"waveform"` when audio is present,
+    or a 0-element `"_imported"` uint8 sentinel for silent videos. Returns the saved path.
+    """
+    if waveform is not None:
+        tensors = {"waveform": waveform.float().contiguous().cpu()}
+    else:
+        tensors = {"_imported": torch.empty(0, dtype=torch.uint8)}
+    path = _latent_path(folder, entry)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=f".{entry['stem']}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        save_file(tensors, tmp_path, metadata={"h3c": json.dumps(entry)})
+        _replace_with_retry(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+    return path
+
+
 def _open_segment(folder, entry):
     path = _latent_path(folder, entry)
     if not os.path.exists(path):
@@ -423,4 +450,22 @@ def has_overlap_video(folder, entry):
 
 
 def has_segment_latents(folder, entry):
+    if not isinstance(entry, dict) or not entry.get("stem"):
+        return False
+    if entry.get("imported"):
+        return False
     return os.path.exists(_latent_path(folder, entry))
+
+
+def has_segment_media(folder, entry):
+    """True when `entry` has its saved video on disk plus either H3 latents or an imported segment file."""
+    if not isinstance(entry, dict) or not entry.get("stem"):
+        return False
+    video = entry.get("video")
+    if not isinstance(video, dict) or not video.get("file"):
+        return False
+    if not os.path.isfile(os.path.join(folder, video["file"])):
+        return False
+    if has_segment_latents(folder, entry):
+        return True
+    return bool(entry.get("imported")) and os.path.exists(_latent_path(folder, entry))
