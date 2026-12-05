@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { installDom } from '../web/fake_dom.mjs';
+import { findAll, installDom } from '../web/fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as tracks from '../../web/h3c_tracks.mjs';
 import {
@@ -12,6 +12,25 @@ import {
 } from '../../web/h3c_video_import.mjs';
 
 installDom();
+const fakeElProto = Object.getPrototypeOf(document.createElement('div'));
+fakeElProto.getBoundingClientRect ??= () => ({ left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100 });
+if (!('validity' in fakeElProto)) Object.defineProperty(fakeElProto, 'validity', { get: () => ({ valid: true }) });
+fakeElProto.querySelectorAll ??= function (sel) {
+  if (sel.startsWith('.')) {
+    const cls = sel.slice(1);
+    return findAll(this, (n) => n !== this && n.classList?.contains(cls));
+  }
+  return [];
+};
+fakeElProto.querySelector ??= function (sel) { return this.querySelectorAll(sel)[0] ?? null; };
+fakeElProto.setCustomValidity ??= () => {};
+fakeElProto.focus ??= () => {};
+fakeElProto.closest ??= function (sel) {
+  if (!sel.startsWith('.')) return null;
+  const cls = sel.slice(1);
+  for (let cur = this; cur; cur = cur.parentNode) if (cur.classList?.contains(cls)) return cur;
+  return null;
+};
 const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
 const { TakesPanel } = await import('../../web/h3c_takes.mjs');
 const { Studio } = await import('../../web/h3c_studio.mjs');
@@ -415,4 +434,205 @@ test('test_takes_ui_applies_box_patch_on_use', async () => {
   assert.equal(fakeEditor.state.boxes[0].frames, 120);
   assert.equal(fakeEditor.state.boxes[0].exact, true);
   assert.ok(model.requiredFeatures(fakeEditor.state).includes('imported-videos-1'));
+});
+
+function makeTimelineEditor(initialState, { withImport = true } = {}) {
+  let stored = JSON.stringify(initialState);
+  const host = {
+    read: () => stored,
+    write: (value) => { stored = value; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+    viewUrl: (file) => `/view?filename=${file?.filename ?? file ?? ''}`,
+    changed() {},
+    async queue() {},
+    timelineSize: () => [1344, 768],
+  };
+  if (withImport) {
+    host.importVideo = async (file, opts) => ({
+      ok: true,
+      box_id: opts.boxId,
+      frames: 96,
+      width: 1344,
+      height: 768,
+      fps: 24,
+      entry: { source_name: file.name },
+    });
+  }
+  return new TimelineEditor(host);
+}
+
+test('test_toolbar_has_no_import_button_and_sequential_inline_drop_slot', () => {
+  // Blank sequential timeline
+  const editor = makeTimelineEditor({ version: 1, prompt: '', boxes: [] });
+  assert.equal(editor.importButton, undefined);
+  assert.equal(editor.regions().import, undefined);
+  const headButtons = findAll(editor.root.children[0], (n) => n.tagName === 'BUTTON');
+  assert.equal(headButtons.some((b) => /import/i.test(b.textContent) || /import/i.test(b.getAttribute('aria-label') ?? '')), false);
+
+  // Blank sequential lane renders inline dotted drop slot at tailStart=0
+  const blankSlots = findAll(editor.trackEl, (n) => n.classList?.contains('h3ct-video-drop-slot'));
+  assert.equal(blankSlots.length, 1);
+  assert.equal(blankSlots[0].dataset.dropSlot, 'sequential');
+  assert.equal(blankSlots[0].dataset.tailStart, '0');
+  assert.match(blankSlots[0].textContent, /add video/i);
+
+  // Clicking the dotted box calls chooseImportVideos() and pointerdown stops propagation
+  const chooseCalls = [];
+  editor.chooseImportVideos = (opts) => chooseCalls.push(opts ?? {});
+  let pointerStopped = false;
+  blankSlots[0].dispatchEvent({
+    type: 'pointerdown',
+    button: 0,
+    bubbles: true,
+    target: blankSlots[0],
+    stopPropagation() { pointerStopped = true; },
+    preventDefault() {},
+  });
+  assert.equal(pointerStopped, true);
+  blankSlots[0].click();
+  assert.equal(chooseCalls.length, 1);
+
+  // Dragging over activates drop highlight and dropping imports once
+  const dropCalls = [];
+  editor.importVideoFiles = (files, opts) => dropCalls.push({ files, opts });
+  const dragOverEvt = {
+    type: 'dragover',
+    bubbles: true,
+    target: blankSlots[0],
+    dataTransfer: { types: ['Files'], items: [{ kind: 'file', type: 'video/mp4' }], dropEffect: '' },
+    preventDefault() {},
+  };
+  blankSlots[0].dispatchEvent(dragOverEvt);
+  assert.equal(blankSlots[0].classList.contains('h3ct-drop-over'), true);
+  blankSlots[0].dispatchEvent({
+    type: 'drop',
+    bubbles: true,
+    target: blankSlots[0],
+    dataTransfer: { files: [{ name: 'clip1.mp4', type: 'video/mp4' }] },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(blankSlots[0].classList.contains('h3ct-drop-over'), false);
+  assert.equal(dropCalls.length, 1);
+  assert.equal(dropCalls[0].files[0].name, 'clip1.mp4');
+
+  // With existing clips, the dotted box sits right after the last clip and repositions when clips change
+  editor.state.boxes.push({ id: 'b1', frames: 96, exact: true, cut: true, prompt: 'First.', seed: 1 });
+  editor.renderTrack();
+  const afterOne = findAll(editor.trackEl, (n) => n.classList?.contains('h3ct-video-drop-slot'));
+  assert.equal(afterOne.length, 1);
+  assert.equal(afterOne[0].dataset.dropSlot, 'sequential');
+  assert.equal(afterOne[0].dataset.tailStart, '96');
+  assert.match(afterOne[0].style.left, /^calc\(/);
+
+  // Extending / adding another clip repositions the dotted box to the new tailStart
+  editor.state.boxes.push({ id: 'b2', frames: 120, exact: true, cut: true, prompt: 'Second.', seed: 2 });
+  editor.renderTrack();
+  const afterTwo = findAll(editor.trackEl, (n) => n.classList?.contains('h3ct-video-drop-slot'));
+  assert.equal(afterTwo.length, 1);
+  assert.equal(afterTwo[0].dataset.tailStart, '216');
+  assert.notEqual(afterTwo[0].style.left, afterOne[0].style.left);
+
+  // Disabled state syncs when importingVideos toggles
+  editor.importingVideos = true;
+  editor.renderHead();
+  assert.equal(afterTwo[0].disabled, true);
+  editor.importingVideos = false;
+  editor.renderHead();
+  assert.equal(afterTwo[0].disabled, false);
+
+  // No drop slot when host lacks importVideo
+  const noImportEditor = makeTimelineEditor({ version: 1, prompt: '', boxes: [] }, { withImport: false });
+  assert.equal(findAll(noImportEditor.trackEl, (n) => n.classList?.contains('h3ct-video-drop-slot')).length, 0);
+});
+
+test('test_multitrack_inline_drop_slot_blank_and_trailing_lanes', () => {
+  const editor = makeTimelineEditor({
+    version: 1,
+    requires: [tracks.FEATURE],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 24, frames: 96, exact: true, cut: true, prompt: 'Lane 1 clip.', seed: 10 },
+    ],
+  });
+  editor.trackEditor.expanded = true;
+  editor.renderTrack();
+
+  const slots = findAll(editor.trackEditor.rows, (n) => n.classList?.contains('h3ct-video-drop-slot'));
+  assert.equal(slots.length, 2);
+
+  // Blank lane (v2): compact + add-clip button kept, dotted box right beside it, no old empty-hint span
+  const v2Row = findAll(editor.trackEditor.rows, (n) => n.dataset?.track === 'v2')[0];
+  assert.ok(v2Row);
+  const v2Add = findAll(v2Row, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Add clip to Video 2');
+  assert.equal(v2Add.length, 1);
+  assert.equal(findAll(v2Row, (n) => n.classList?.contains('h3ct-track-empty-hint')).length, 0);
+  const v2Slot = slots.find((s) => s.dataset.dropSlot === 'v2');
+  assert.ok(v2Slot);
+  assert.equal(v2Slot.dataset.tailStart, '0');
+
+  // Populated lane (v1): dotted box positioned right after c1 (start=24 + frames=96 = 120)
+  const v1Slot = slots.find((s) => s.dataset.dropSlot === 'v1');
+  assert.ok(v1Slot);
+  assert.equal(v1Slot.dataset.tailStart, '120');
+  assert.match(v1Slot.style.left, /^calc\(/);
+
+  // Clicking each lane's dotted box selects that track and calls chooseImportVideos({ trackId })
+  const chooseCalls = [];
+  editor.chooseImportVideos = (opts) => chooseCalls.push(opts);
+  v2Slot.click();
+  assert.equal(editor.trackEditor.selectedTrack, 'v2');
+  assert.deepEqual(chooseCalls[0], { trackId: 'v2' });
+
+  v1Slot.click();
+  assert.equal(editor.trackEditor.selectedTrack, 'v1');
+  assert.deepEqual(chooseCalls[1], { trackId: 'v1' });
+
+  // pointerdown stops propagation so marquee selection is never triggered
+  let stopped = false;
+  v1Slot.dispatchEvent({
+    type: 'pointerdown',
+    button: 0,
+    bubbles: true,
+    target: v1Slot,
+    stopPropagation() { stopped = true; },
+    preventDefault() {},
+  });
+  assert.equal(stopped, true);
+
+  // Dropping video files directly onto a lane's dotted box highlights and imports into that exact trackId once
+  const dropCalls = [];
+  editor.importVideoFiles = (files, opts) => dropCalls.push({ files, opts });
+  v2Slot.dispatchEvent({
+    type: 'dragover',
+    bubbles: true,
+    target: v2Slot,
+    dataTransfer: { types: ['Files'], items: [{ kind: 'file', type: 'video/quicktime' }], dropEffect: '' },
+    preventDefault() {},
+  });
+  assert.equal(v2Slot.classList.contains('h3ct-drop-over'), true);
+  v2Slot.dispatchEvent({
+    type: 'drop',
+    bubbles: true,
+    target: v2Slot,
+    dataTransfer: { files: [{ name: 'broll.mov', type: 'video/quicktime' }] },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(v2Slot.classList.contains('h3ct-drop-over'), false);
+  assert.equal(dropCalls.length, 1);
+  assert.deepEqual(dropCalls[0].opts, { trackId: 'v2' });
+  assert.equal(editor.trackEditor.selectedTrack, 'v2');
+
+  // Collapsed multi-track mode shows a dotted box on the combined row targeting the selected video track
+  editor.trackEditor.expanded = false;
+  editor.renderTrack();
+  const collapsedSlots = findAll(editor.trackEditor.rows, (n) => n.classList?.contains('h3ct-video-drop-slot'));
+  assert.equal(collapsedSlots.length, 1);
+  assert.equal(collapsedSlots[0].dataset.dropSlot, 'v2');
+  assert.equal(collapsedSlots[0].dataset.tailStart, '120');
 });

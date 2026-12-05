@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {TrackEditor} from './h3c_track_editor.mjs?v=851dd897fefc';
+import {TrackEditor} from './h3c_track_editor.mjs?v=2c2fa3c411f5';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=3a0b81702cb5';
 import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
@@ -277,6 +277,25 @@ const CSS = `
 .h3ct-clip-import-bar[hidden] { display: none !important; }
 .h3ct-clip-import-text { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
 .h3ct-track.h3ct-drop-over { outline: 2px dashed #729cdd; outline-offset: -2px; background: rgba(114,156,221,.1); }
+.h3ct-video-drop-slot, .h3cx-studio .h3ct-video-drop-slot {
+  position: absolute; top: 6px; bottom: 6px; min-height: 0; padding: 0 10px;
+  border: 1.5px dashed #4a5568; border-radius: 6px;
+  background: rgba(93, 155, 255, 0.04); color: #9aa7bd;
+  font: 500 11px/1 system-ui, sans-serif;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: border-color .15s, background-color .15s, color .15s;
+}
+.h3ct-video-drop-slot svg { width: 13px; height: 13px; flex: 0 0 13px; pointer-events: none; }
+.h3ct-video-drop-slot:hover:not(:disabled), .h3cx-studio .h3ct-video-drop-slot:hover:not(:disabled) {
+  border-color: #6ea8ff; background: rgba(93, 155, 255, 0.12); color: #dce8ff;
+}
+.h3ct-video-drop-slot.h3ct-drop-over, .h3ct-track.h3ct-drop-over .h3ct-video-drop-slot,
+.h3ct-track-body.h3ct-drop-over .h3ct-video-drop-slot {
+  border-color: #7cc0ff; background: rgba(93, 155, 255, 0.22); color: #ffffff;
+}
+.h3ct-video-drop-slot:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ct-video-drop-slot:disabled, .h3cx-studio .h3ct-video-drop-slot:disabled { opacity: .45; cursor: default; }
 .h3ct-handle { position: absolute; top: 0; right: 0; bottom: 0; width: 8px; cursor: ew-resize; background: rgba(255,255,255,.1); z-index: 2; }
 .h3ct-handle.left { left: 0; right: auto; }
 .h3ct-handle.right { right: 0; left: auto; }
@@ -622,7 +641,6 @@ export class TimelineEditor {
     this.fullDownloadLink = el('a', 'h3ct-link', 'Download');
     this.fullDownloadLink.title = 'Download the full video';
     this.addButton = button('+ Clip', 'Add a clip at the end', () => this.addBox());
-    this.importButton = button('+ Import', 'Import one or more video files onto the Timeline', () => this.chooseImportVideos());
     this.importVideoInput = el('input');
     this.importVideoInput.type = 'file';
     this.importVideoInput.multiple = true;
@@ -638,7 +656,7 @@ export class TimelineEditor {
     this.renderNextButton = button('Render next', '', () => this.queueNext());
     this.renderButton = button('▶ Render', '', () => this.queue(), 'h3ct-primary');
     head.append(this.summaryEl, el('span', 'h3ct-grow'), this.fullLink, this.fullDownloadLink, this.addButton,
-      this.importButton, this.renderNextButton, this.renderButton);
+      this.renderNextButton, this.renderButton);
     this.pins = new Pins();
     // What a switch turned off cleared, by pin key, so turning it back on brings it back.
     this.stash = new Map();
@@ -693,9 +711,11 @@ export class TimelineEditor {
     });
     this.trackEl.addEventListener('drop', (event) => {
       this.trackEl.classList.remove('h3ct-drop-over');
+      if (event._h3cVideoDropHandled) return;
       if (this.readOnly.length || this.importingVideos || typeof this.host.importVideo !== 'function') return;
       const videoFiles = Array.from(event.dataTransfer?.files ?? []).filter(isVideoFile);
       if (!videoFiles.length) return;
+      event._h3cVideoDropHandled = true;
       event.preventDefault();
       event.stopPropagation();
       this.importVideoFiles(videoFiles);
@@ -1112,8 +1132,6 @@ export class TimelineEditor {
     this.clipTakesEl.addEventListener('h3c-takes-listed', () => this.syncTakesEmpty());
     this.tabPanels.takes.append(this.layerTakesNote, this.clipTakesEl);
     for(const [control,name,label] of [[this.addButton,'plus','Add clip'],[this.renderNextButton,'next','Render next'],[this.renderButton,'all','Render remaining'],[this.boxRenderButton,'play','Generate clip'],[this.leftButton,'left','Move clip earlier'],[this.rightButton,'right','Move clip later'],[this.duplicateButton,'duplicate','Duplicate'],[this.deleteButton,'trash','Delete']])decorateIcon(control,name,label);
-    decorateIcon(this.importButton, 'upload', 'Import videos', { text: true });
-    this.importButton.title = 'Import one or more video files onto the Timeline';
     this.importMetaEl = el('div', 'h3ct-clip-import-bar');
     this.importMetaEl.hidden = true;
     this.panelEl.append(panelHead, this.importMetaEl, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
@@ -1364,7 +1382,7 @@ export class TimelineEditor {
 
   // The parts the Studio places in its own layout.
   regions() {
-    return {summary: this.summaryEl, add: this.addButton, import: this.importButton, next: this.renderNextButton, all: this.renderButton,
+    return {summary: this.summaryEl, add: this.addButton, next: this.renderNextButton, all: this.renderButton,
       open: this.fullLink, download: this.fullDownloadLink, feedback: this.feedbackEl, references: this.referencesEl,
       pictures: this.pictures.root, refmods: this.refmodsEl, lane: this.laneEl, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, seamBanner: this.seamBannerEl, panel: this.panelEl,
       cast: this.castEl, sharedPrompt: this.sharedRoot, clipTakes: this.takes.root, videoPicker: this.videoPickerEl,
@@ -3406,6 +3424,7 @@ export class TimelineEditor {
 
   drawStart(event) {
     if (event.button !== 0 || (event.pointerType === 'touch' && getComputedStyle(this.trackEl).touchAction.includes('pan-x'))) return;
+    if (event.target?.closest?.('.h3ct-video-drop-slot')) return;
     const rect = this.trackEl.getBoundingClientRect();
     const span = this.defaultSpan();
     const perPixel = span / (rect.width || 1);
@@ -3570,9 +3589,8 @@ export class TimelineEditor {
     this.renderButton.disabled = this.host.hasVideo?.()===false || !remaining || this.queuing || this.host.feeding?.()
       || !this.seedInput.validity.valid || this.readOnly.length > 0;
     this.addButton.disabled = this.readOnly.length > 0;
-    if (this.importButton) {
-      this.importButton.disabled = this.readOnly.length > 0 || this.importingVideos || typeof this.host.importVideo !== 'function';
-    }
+    const importDisabled = this.readOnly.length > 0 || this.importingVideos || typeof this.host.importVideo !== 'function';
+    this.laneEl?.querySelectorAll?.('.h3ct-video-drop-slot').forEach((slot) => { slot.disabled = importDisabled; });
     this.renderButton.title = remaining
       ? `Queue ${remaining} run${remaining === 1 ? '' : 's'}, one per ${what} that has no take yet (outdated takes are kept; regenerate those one by one)`
       : `Every ${what} is rendered`;
@@ -3870,13 +3888,64 @@ export class TimelineEditor {
       nodes.push(mark);
     }
     nodes.push(...this.buildRangeOverlayNodes(span));
+    const canImport = !this.readOnly.length && typeof this.host.importVideo === 'function';
     if (this.draft != null) {
       const ghost = el('div', 'h3ct-draft', `${model.seconds(this.draft)} s`);
       ghost.style.left = percent(start / span);
       ghost.style.width = percent(this.draft / span);
       nodes.push(ghost);
+    } else if (canImport) {
+      const tailStart = ends.length ? Math.max(...ends) : 0;
+      const isEmpty = this.state.boxes.length === 0;
+      const slot = el('button', 'h3ct-video-drop-slot');
+      slot.type = 'button';
+      slot.dataset.dropSlot = 'sequential';
+      slot.dataset.tailStart = String(tailStart);
+      slot.disabled = this.importingVideos;
+      slot.setAttribute('aria-label', isEmpty ? 'Drop or click to add video' : 'Add video');
+      slot.title = 'Click or drop video files here to add to the Timeline';
+      slot.append(icon('plus'), el('span', null, isEmpty ? 'Drop or click to add video' : 'Add video'));
+      const remainingPct = percent(Math.max(0, span - tailStart) / span);
+      if (isEmpty) {
+        slot.style.left = '6px';
+        slot.style.width = 'clamp(172px, calc(100% - 12px), 260px)';
+        slot.style.maxWidth = 'calc(100% - 12px)';
+      } else {
+        slot.style.left = `calc(${percent(tailStart / span)} + 6px)`;
+        slot.style.width = `clamp(104px, calc(${remainingPct} - 12px), 240px)`;
+        slot.style.maxWidth = `calc(${remainingPct} - 12px)`;
+      }
+      slot.addEventListener('pointerdown', (event) => event.stopPropagation());
+      slot.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.chooseImportVideos();
+      });
+      slot.addEventListener('dragover', (event) => {
+        if (this.readOnly.length || this.importingVideos || typeof this.host.importVideo !== 'function') return;
+        if (!hasVideoDragFiles(event.dataTransfer)) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+        slot.classList.add('h3ct-drop-over');
+      });
+      slot.addEventListener('dragleave', (event) => {
+        if (event.target === slot || !slot.contains(event.relatedTarget)) slot.classList.remove('h3ct-drop-over');
+      });
+      slot.addEventListener('drop', (event) => {
+        slot.classList.remove('h3ct-drop-over');
+        this.trackEl.classList.remove('h3ct-drop-over');
+        if (event._h3cVideoDropHandled) return;
+        if (this.readOnly.length || this.importingVideos || typeof this.host.importVideo !== 'function') return;
+        const videoFiles = Array.from(event.dataTransfer?.files ?? []).filter(isVideoFile);
+        if (!videoFiles.length) return;
+        event._h3cVideoDropHandled = true;
+        event.preventDefault();
+        event.stopPropagation();
+        this.importVideoFiles(videoFiles);
+      });
+      nodes.push(slot);
     } else if (!this.state.boxes.length) {
-      nodes.push(el('span', 'h3ct-empty', 'Start with + Clip, Import videos, or drop video files here. Use Story in Studio to write prompts.'));
+      nodes.push(el('span', 'h3ct-empty', 'Start with + Clip or drag on the track to add a clip. Use Story in Studio to write prompts.'));
     }
     // Clips' and bridges' listeners use only their place and rendered state, which their key names.
     replaceChanged(this.trackEl, nodes, (node) => [
@@ -3886,6 +3955,8 @@ export class TimelineEditor {
       node.dataset?.status ?? '',
       node.dataset?.seamLeft ?? '',
       node.dataset?.seamRight ?? '',
+      node.dataset?.dropSlot ?? '',
+      node.dataset?.tailStart ?? '',
     ].join('|'));
     const cache = {connected: connectedObj, connectedSets: connected, renderIndex, described};
     this.renderStack(span, cache);

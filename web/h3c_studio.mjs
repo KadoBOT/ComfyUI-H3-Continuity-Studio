@@ -753,7 +753,7 @@ export class Studio {
     });
     this.clipPromptButton.setAttribute('aria-label', 'Inspect selected clip prompt');
     this.emptyInspector = el('p', 'h3cx-note h3cx-empty-inspector',
-      'Start with + Clip, Import videos, or drop video files onto the Timeline.');
+      'Start with + Clip, or click or drop video files onto a Timeline lane.');
     this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
     this.clipSizeMatchEl.hidden = true;
     this.pages.box.append(this.clipSizeMatchEl);
@@ -2030,7 +2030,7 @@ export class Studio {
     const regions = this.host.editor.regions();
     this.place(regions.summary, this.summarySlot);
     this.place(this.host.savedBar, this.savedSlot);
-    for (const name of ['add', 'import', 'next', 'all']) if (regions[name]) this.place(regions[name], this.actionsSlot);
+    for (const name of ['add', 'next', 'all']) if (regions[name]) this.place(regions[name], this.actionsSlot);
     this.place(regions.open, this.fullLinks);
     this.place(regions.download, this.fullLinks);
     this.place(regions.panel, this.pages.box);

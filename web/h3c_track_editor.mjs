@@ -100,13 +100,18 @@ const CSS=`
 .h3ct-track-clip.trimmed-left{border-left:2px dotted #9dbef1}.h3ct-track-clip.trimmed-right{border-right:2px dotted #9dbef1}
 .h3ct-track-clip.outdated{border-style:dashed}.h3ct-track-clip.missing{background:#3a2b1c;border-color:#d9a04a;border-style:dashed}.h3ct-track-clip.cut{border-left:3px solid #e6e6e6}.h3ct-track-clip.new-scene{border-left:3px double #f0c674}
 .h3ct-track-body.h3ct-drop-over{outline:2px dashed #729cdd;outline-offset:-2px;background:rgba(114,156,221,.12)}
-.h3ct-track-empty-hint{color:#8e97a6;font-size:11px;white-space:nowrap}
+.h3ct-track-body .h3ct-video-drop-slot{position:absolute;top:4px;bottom:4px;min-height:0;padding:0 10px;border:1.5px dashed #4a5568;border-radius:6px;background:rgba(93,155,255,.04);color:#9aa7bd;font:500 11px/1 system-ui,sans-serif;display:inline-flex;align-items:center;justify-content:center;gap:5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:border-color .15s,background-color .15s,color .15s}
+.h3ct-track-body .h3ct-video-drop-slot svg{width:13px;height:13px;flex:0 0 13px;pointer-events:none}
+.h3ct-track-body .h3ct-video-drop-slot:hover:not(:disabled){border-color:#6ea8ff;background:rgba(93,155,255,.12);color:#dce8ff}
+.h3ct-track-body .h3ct-video-drop-slot.h3ct-drop-over,.h3ct-track-body.h3ct-drop-over .h3ct-video-drop-slot{border-color:#7cc0ff;background:rgba(93,155,255,.22);color:#fff}
+.h3ct-track-body .h3ct-video-drop-slot:focus-visible{outline:2px solid #8fbcff;outline-offset:1px}
+.h3ct-track-body .h3ct-video-drop-slot:disabled{opacity:.45;cursor:default}
 .h3ct-track-clip.problem{border-color:#e0605a;box-shadow:inset 0 0 0 1px #e0605a}.h3ct-track-clip.warning:not(.problem){border-color:#d9a04a}
 .h3ct-track-clip img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.45;pointer-events:none}.h3ct-track-clip span{position:relative}.h3ct-track-clip .h3ct-stripes{position:absolute;left:0;right:0;bottom:0;z-index:1;pointer-events:none}.h3ct-track-clip .h3ct-stripe .on{position:absolute;top:0;bottom:0}
 .h3ct-track-clip .h3ct-handle{position:absolute;right:0;top:0;bottom:0;width:8px;cursor:ew-resize;background:#ffffff18;z-index:2}
 .h3ct-track-clip .h3ct-handle.left{left:0;right:auto}.h3ct-track-clip .h3ct-handle.right{right:0;left:auto}.h3ct-track-add{display:flex;align-items:center;gap:6px;position:sticky;left:0;padding:6px 8px;width:max-content;color:#c3cad4;font-size:12px}
 .h3ct-track-footer{flex:0 0 auto;background:#1d2027;border-top:1px solid #3c4350}.h3ct-track-message{margin:0;padding:0 8px;max-width:80ch;color:#edbd83;font-size:12px}.h3ct-track-message:empty{display:none}.h3ct-snap-guide{position:absolute;top:0;bottom:0;width:1px;background:#c8dfff;pointer-events:none;z-index:5}
-.h3ct-track-editor .h3ct-empty{position:static;padding:8px;display:inline-flex;align-items:center;gap:6px;pointer-events:auto}.h3ct-track-editor .h3ct-button{white-space:nowrap}
+.h3ct-track-editor .h3ct-empty{position:absolute;inset:4px 6px;padding:0;display:flex;align-items:center;gap:6px;pointer-events:none}.h3ct-track-editor .h3ct-empty>*{pointer-events:auto}.h3ct-track-editor .h3ct-empty .h3ct-video-drop-slot{position:static;top:auto;bottom:auto;height:100%;width:clamp(140px,32%,260px);flex:0 1 auto}.h3ct-track-editor .h3ct-button{white-space:nowrap}
 .h3ct-lane.h3ct-independent>.h3ct-track{display:none!important}
 .h3ct-lane.h3ct-independent>.h3ct-stills,.h3ct-lane.h3ct-independent>.h3ct-ruler,.h3ct-lane.h3ct-independent>.h3ct-stack{margin-left:var(--h3ct-track-head,96px);width:calc(100% * var(--h3ct-zoom,1) - var(--h3ct-track-head,96px))}
 .h3ct-lane>.h3ct-track-editor{width:calc(100% * var(--h3ct-zoom,1))}
@@ -278,11 +283,17 @@ export class TrackEditor {
   const described=cache?.described??new Array(state.boxes.length);
   const ctx={renderIndex,trackIndex,connectedSets,context,described};
   const videoTracks=state.tracks.filter(t=>t.type==='video');
+  const canImport=!this.editor.readOnly.length&&typeof this.editor.host?.importVideo==='function';
   const master=this.row({id:'combined',type:'video',name:'All video lanes'},false);
   const toggle=laneAction(this.expanded?'collapse':'expand',this.expanded?'Collapse video lanes':'Expand video lanes',()=>{this.expanded=!this.expanded;this.render(this.span);this.editor.placePlayhead?.(this.span);});toggle.setAttribute('aria-expanded',String(this.expanded));master.head.append(toggle);
-  this.attachVideoDrop(master.body,videoTracks.some(t=>t.id===this.selectedTrack)?this.selectedTrack:(videoTracks[0]?.id??null));
+  const masterTrack=videoTracks.find(t=>t.id===this.selectedTrack)??videoTracks[0]??null;
+  this.attachVideoDrop(master.body,masterTrack?.id??null);
   for(const p of visibleSpans(state,trackIndex))if(p.id)this.clip(master.body,trackIndex.indexById.get(p.id)??-1,p.start,p.end,false,ctx);
   if(this.editor.buildRangeOverlayNodes)master.body.append(...this.editor.buildRangeOverlayNodes(this.span));
+  if(!this.expanded&&canImport&&masterTrack){
+   const masterTail=trackIndex.durationFrames;
+   master.body.append(this.videoDropSlot(masterTrack,masterTail,{isEmpty:masterTail===0&&!state.boxes.length,inEmptyWrap:false,body:master.body}));
+  }
   rows.push(master.root);
   const placements=trackIndex.placements,pairs=overlapPairs(placements,trackIndex.indexById);
   if(pairs.length){
@@ -324,13 +335,15 @@ export class TrackEditor {
     row.body.append(seam);
    }
    if(this.editor.buildRangeOverlayNodes)row.body.append(...this.editor.buildRangeOverlayNodes(this.span,{trackId:track.id}));
+   const tailStart=trackBoxes.length?placements[trackBoxes[trackBoxes.length-1]].end:0;
    if(!trackBoxes.length){
     const empty=el('div','h3ct-empty');
     const add=iconButton('plus',`Add clip to ${track.name}`,()=>{this.selectedTrack=track.id;this.addClip();});
-    const imp=iconButton('upload',`Import videos to ${track.name}`,()=>{this.selectedTrack=track.id;this.editor.chooseImportVideos?.({trackId:track.id});});
-    imp.disabled=this.editor.readOnly.length>0||this.editor.importingVideos||typeof this.editor.host?.importVideo!=='function';
-    empty.append(add,imp,el('span','h3ct-track-empty-hint','Drop video files here'));
+    empty.append(add);
+    if(canImport)empty.append(this.videoDropSlot(track,0,{isEmpty:true,inEmptyWrap:true,body:row.body}));
     row.body.append(empty);
+   }else if(canImport){
+    row.body.append(this.videoDropSlot(track,tailStart,{isEmpty:false,inEmptyWrap:false,body:row.body}));
    }
    rows.push(row.root);
   }
@@ -342,6 +355,58 @@ export class TrackEditor {
   }
   for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);row.body.append(iconButton('upload',`Add audio to ${track.name}`,()=>{this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();}));rows.push(row.root);}
   replaceChanged(this.rows,rows,row=>row.dataset.track);
+ }
+ videoDropSlot(track,tailStart,{isEmpty=false,inEmptyWrap=false,body=null}={}) {
+  const slot=el('button','h3ct-video-drop-slot');
+  slot.type='button';
+  slot.dataset.dropSlot=track.id;
+  slot.dataset.tailStart=String(tailStart);
+  slot.disabled=this.editor.readOnly.length>0||this.editor.importingVideos;
+  const label=isEmpty?'Drop or click to add video':'Add video';
+  slot.setAttribute('aria-label',`${label} to ${track.name}`);
+  slot.title=`Click or drop video files to add to ${track.name}`;
+  slot.append(icon('plus'),el('span',null,label));
+  if(!inEmptyWrap){
+   const leftPct=100*tailStart/this.span;
+   const remPct=100*Math.max(0,this.span-tailStart)/this.span;
+   slot.style.left=tailStart===0?'6px':`calc(${leftPct}% + 6px)`;
+   slot.style.width=tailStart===0?'clamp(160px, calc(100% - 12px), 240px)':`clamp(96px, calc(${remPct}% - 12px), 220px)`;
+   slot.style.maxWidth=tailStart===0?'calc(100% - 12px)':`calc(${remPct}% - 12px)`;
+   slot.style.top='4px';
+   slot.style.bottom='4px';
+  }
+  slot.addEventListener('pointerdown',event=>event.stopPropagation());
+  slot.addEventListener('click',event=>{
+   event.preventDefault();event.stopPropagation();
+   const targetTrack=slot.dataset.dropSlot||track.id;
+   this.selectedTrack=targetTrack;
+   this.editor.chooseImportVideos?.({trackId:targetTrack});
+  });
+  slot.addEventListener('dragover',event=>{
+   if(this.editor.readOnly.length||this.editor.importingVideos||typeof this.editor.host?.importVideo!=='function')return;
+   if(!hasVideoDragFiles(event.dataTransfer))return;
+   event.preventDefault();
+   if(event.dataTransfer)event.dataTransfer.dropEffect='copy';
+   slot.classList.add('h3ct-drop-over');
+  });
+  slot.addEventListener('dragleave',event=>{
+   if(event.target===slot||!slot.contains(event.relatedTarget))slot.classList.remove('h3ct-drop-over');
+  });
+  slot.addEventListener('drop',event=>{
+   slot.classList.remove('h3ct-drop-over');
+   body?.classList.remove('h3ct-drop-over');
+   if(event._h3cVideoDropHandled)return;
+   if(this.editor.readOnly.length||this.editor.importingVideos||typeof this.editor.host?.importVideo!=='function')return;
+   const videoFiles=Array.from(event.dataTransfer?.files??[]).filter(isVideoFile);
+   if(!videoFiles.length)return;
+   event._h3cVideoDropHandled=true;
+   event.preventDefault();
+   event.stopPropagation();
+   const targetTrack=slot.dataset.dropSlot||track.id;
+   if(targetTrack)this.selectedTrack=targetTrack;
+   this.editor.importVideoFiles?.(videoFiles,{trackId:targetTrack});
+  });
+  return slot;
  }
  attachVideoDrop(body,trackId) {
   body.addEventListener('dragover',event=>{
@@ -356,9 +421,11 @@ export class TrackEditor {
   });
   body.addEventListener('drop',event=>{
    body.classList.remove('h3ct-drop-over');
+   if(event._h3cVideoDropHandled)return;
    if(this.editor.readOnly.length||this.editor.importingVideos||typeof this.editor.host?.importVideo!=='function')return;
    const videoFiles=Array.from(event.dataTransfer?.files??[]).filter(isVideoFile);
    if(!videoFiles.length)return;
+   event._h3cVideoDropHandled=true;
    event.preventDefault();
    event.stopPropagation();
    if(trackId)this.selectedTrack=trackId;
