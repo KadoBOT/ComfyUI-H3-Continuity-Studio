@@ -779,9 +779,10 @@ def _follow_sequence(sequence, *, cancelled=None):
     if busy(sequence.folder) or not os.path.isdir(os.path.join(sequence.folder, "takes")):
         return []
     followed = []
+    vacated = set(sequence.manifest.get("vacated") or ())
     for index, item in enumerate(sequence.parsed.boxes):
         _check_cancelled(cancelled)
-        if sequence.done(index):
+        if item.id in vacated or sequence.done(index):
             continue
         if not sequence.saved:
             return followed
@@ -837,11 +838,98 @@ def _chosen(sequence, body):
     raise ValueError(f"H3 Timeline: there is no takes scope {scope!r}")
 
 
+def _mark_vacated(manifest, box_id):
+    vacated = list(manifest.get("vacated") or [])
+    if box_id not in vacated:
+        vacated.append(box_id)
+    manifest["vacated"] = vacated
+    for key in ("full_video", "draft_video", "preview_video", "partial_video"):
+        manifest.pop(key, None)
+
+
+def clear(body):
+    """Archives the active take of box `body["box"]` into takes/ and vacates the clip so a new take can start."""
+    try:
+        from .timeline_api.service import authorize_sequence
+        if not isinstance(body, dict):
+            raise ValueError(REQUEST)
+        parsed, folder, known, context = timeline_node.read_request(body)
+        with continuity.sequence_lock(folder):
+            authorize_sequence(body.get("name"), None, "take_clear")
+            sequence = _Sequence(body, parsed=parsed, folder=folder, known=known, context=context)
+            if busy(sequence.folder):
+                return {"ok": False, "error": BUSY}
+            box_id = body.get("box")
+            sequence.index(box_id)
+            manifest = copy.deepcopy(sequence.manifest)
+            current = sequence.in_use("box", box_id)
+            archived_folder = None
+            if current is not None:
+                now = datetime.datetime.now()
+                before_takes = len(manifest.get("takes", []))
+                store.archive_box(sequence.folder, manifest, box_id, now)
+                if len(manifest.get("takes", [])) > before_takes:
+                    archived_folder = manifest["takes"][-1].get("folder")
+                _mark_vacated(manifest, box_id)
+                store.write_manifest(sequence.folder, manifest)
+                sequence.reload()
+            elif box_id not in (manifest.get("vacated") or []):
+                _mark_vacated(manifest, box_id)
+                store.write_manifest(sequence.folder, manifest)
+                sequence.reload()
+            result = {"ok": True, "archived": current is not None}
+            if archived_folder:
+                result["folder"] = archived_folder
+            return result
+    except ERRORS as error:
+        return {"ok": False, "error": str(error)}
+
+
+def _delete_current(sequence, box_id, protected, apply):
+    """Dry-run or permanently delete the active take files of box `box_id` while keeping the clip."""
+    sequence.index(box_id)
+    current = sequence.in_use("box", box_id)
+    if current is None:
+        return {"ok": True, "count": 0, "bytes": 0, "protected_by_checkpoints": 0}
+    created = current.get("created")
+    if created and created in protected:
+        return {
+            "ok": True,
+            "count": 0,
+            "bytes": 0,
+            "protected_by_checkpoints": 1,
+            "protected_note": (
+                "Kept 1 take referenced by split clips, active comps, or checkpoints."
+            ),
+        }
+    root = os.path.normcase(os.path.realpath(sequence.folder))
+    names = store._stem_files(sequence.folder, current["stem"])
+    paths = [os.path.realpath(os.path.join(sequence.folder, name)) for name in names]
+    if any(os.path.normcase(os.path.dirname(path)) != root for path in paths):
+        raise ValueError("H3 Timeline: a take file to delete is outside the sequence folder")
+    total_bytes = 0
+    for path in paths:
+        try:
+            total_bytes += os.path.getsize(path)
+        except OSError:
+            continue
+    if apply:
+        for path in paths:
+            os.remove(path)
+        manifest = copy.deepcopy(sequence.manifest)
+        manifest["segments"] = [item for item in manifest["segments"] if store.box_of(item) != box_id]
+        _mark_vacated(manifest, box_id)
+        store.write_manifest(sequence.folder, manifest)
+        sequence.reload()
+    return {"ok": True, "count": 1, "bytes": total_bytes, "protected_by_checkpoints": 0}
+
+
 def delete(body):
     """{"ok": True, "count", "bytes", "protected_by_checkpoints"} for the takes `body["scope"]` names (see `_chosen`),
-    removed only with `"apply": true`. Any take whose immutable `entry["created"]` ID is referenced by a saved
-    checkpoint, active split/freeze/comp in `h3c_projects/`, or the posted timeline is skipped. Every folder must sit
-    directly in takes/ before any is removed, and the manifest keeps the entries of folders that couldn't be removed."""
+    or `"current"` for the active take of box `body["box"]`, removed only with `"apply": true`. Any take whose immutable
+    `entry["created"]` ID is referenced by a saved checkpoint, active split/freeze/comp in `h3c_projects/`, or the
+    posted timeline is skipped. Every folder must sit directly in takes/ before any is removed, and the manifest keeps
+    the entries of folders that couldn't be removed."""
     try:
         from . import project_store
         if not isinstance(body, dict):
@@ -853,7 +941,6 @@ def delete(body):
             sequence = _Sequence(body, parsed=parsed, folder=folder, known=known, context=context)
             if busy(sequence.folder):
                 return {"ok": False, "error": BUSY}
-            chosen = _chosen(sequence, body)
             protected = set(project_store.referenced_takes(sequence.name))
             raw_tl = body.get("timeline")
             if isinstance(raw_tl, str) and raw_tl.strip():
@@ -863,6 +950,9 @@ def delete(body):
                     pass
             elif isinstance(raw_tl, dict):
                 project_store._collect_timeline_source_takes(raw_tl, protected)
+            if body.get("scope") == "current":
+                return _delete_current(sequence, body.get("box"), protected, body.get("apply") is True)
+            chosen = _chosen(sequence, body)
             protected_count = 0
             if protected:
                 eligible = []
@@ -935,9 +1025,10 @@ def status(body, *, cancelled=None):
                 _check_cancelled(cancelled)
                 manifest_stamp = store.manifest_stamp(folder)
                 sequence = _Sequence(body, parsed=parsed, folder=folder, known=known, context=context, cancelled=cancelled)
-                for index in range(len(sequence.parsed.boxes)):
+                vacated = set(sequence.manifest.get("vacated") or ())
+                for index, item in enumerate(sequence.parsed.boxes):
                     _check_cancelled(cancelled)
-                    if not sequence.done(index):
+                    if item.id not in vacated and not sequence.done(index):
                         need_follow = True
                         break
                 if not need_follow and sequence.parsed.bridges:

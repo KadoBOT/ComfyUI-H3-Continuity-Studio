@@ -146,6 +146,7 @@ REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 FLATTEN_ROUTE = "/h3c/timeline/flatten"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
+CLEAR_TAKE_ROUTE = "/h3c/timeline/takes/clear"
 DELETE_TAKES_ROUTE = "/h3c/timeline/takes/delete"
 RATE_TAKE_ROUTE = "/h3c/timeline/takes/rate"
 PREPARE_ROUTE = "/h3c/timeline/prepare"
@@ -330,6 +331,10 @@ async def timeline_takes(request):
 
 async def timeline_use_take(request):
     return await _takes_request(request, takes.use)
+
+
+async def timeline_clear_take(request):
+    return await _takes_request(request, takes.clear)
 
 
 async def timeline_delete_takes(request):
@@ -1230,6 +1235,7 @@ def register():
     routes.post(FLATTEN_ROUTE)(timeline_flatten)
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)
+    routes.post(CLEAR_TAKE_ROUTE)(timeline_clear_take)
     routes.post(DELETE_TAKES_ROUTE)(timeline_delete_takes)
     routes.post(RATE_TAKE_ROUTE)(timeline_rate_take)
     routes.post(PREPARE_ROUTE)(timeline_prepare)
