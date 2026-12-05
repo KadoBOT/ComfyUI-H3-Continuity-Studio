@@ -20,6 +20,8 @@ from . import scene_maps
 MAX_FRAMES = 362
 # A Timeline may raise its box limit to this with "max_frames"; boxes past MAX_FRAMES are sampled in context windows.
 LONG_MAX_FRAMES = 991
+# Hard safety ceiling (100 minutes at 24fps) for imported external videos (`imported-videos-1`).
+IMPORTED_MAX_FRAMES = 144000
 GRID = 17
 MIN_FRESH_FRAMES = 22
 MIN_CONTINUING_FRAMES = 17
@@ -39,9 +41,10 @@ RAW_TAG = re.compile(r"<(?:Picture|Audio|Video) \d+>")
 IMAGE_SLOT = re.compile(r"@?image(\d+)", re.IGNORECASE)
 MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
 CLIP_EDITS_FEATURE = patches.FEATURE
+IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, layers.FEATURE, tracks.FEATURE,
-            scene_maps.FEATURE, CLIP_EDITS_FEATURE)
+            scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE)
 
 
 _BOX_MUTATION_GEN = 0
@@ -143,6 +146,9 @@ class Timeline:
     freeze: list = field(default_factory=list)
     patches: list = field(default_factory=list)
     markers: list = field(default_factory=list)
+    # Imported video clips (`imported-videos-1`): parallel to boxes, excluded from Box so metadata never alters layout_key.
+    imported: list = field(default_factory=list)
+    import_name: list = field(default_factory=list)
 
     def __post_init__(self):
         object.__setattr__(self, "_cache", {})
@@ -293,6 +299,8 @@ def parse(text):
         raise _error("render_box must be the number of a box in this timeline")
     parsed = Timeline(_text(data.get("prompt"), "the shared prompt"), [_box(raw, n) for n, raw in enumerate(boxes, 1)], target)
     parsed.exact = [_exact(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
+    parsed.imported = [_imported(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
+    parsed.import_name = [_text(raw.get("import_name"), f"box {n} import_name") for n, raw in enumerate(boxes, 1)]
     for n, raw in enumerate(boxes, 1):
         if raw.get("dialogue", "cues") not in ("cues", "manual"):
             raise _error(f"box {n} dialogue must be cues or manual")
@@ -781,6 +789,15 @@ def _exact(raw, n, box):
     value = raw.get("exact", False)
     if type(value) is not bool:
         raise _error(f"box {n} exact must be true or false")
+    if value and box.frames < 1:
+        raise _error(f"box {n} plays at least 1 frame")
+    return value
+
+
+def _imported(raw, n, box):
+    value = raw.get("imported", False)
+    if type(value) is not bool:
+        raise _error(f"box {n} imported must be true or false")
     if value and box.frames < 1:
         raise _error(f"box {n} plays at least 1 frame")
     return value
@@ -1281,10 +1298,15 @@ def is_exact(timeline, index):
     return index < len(timeline.exact) and timeline.exact[index]
 
 
+def is_imported(timeline, index):
+    return index < len(timeline.imported) and bool(timeline.imported[index])
+
+
 def played_frames(timeline, index):
-    """The frames box `index` adds to the movie: its own for an exact box, else the nearest length on the grid."""
+    """The frames box `index` adds to the movie: its own for an exact or imported box, else the nearest length on the grid."""
     box = timeline.boxes[index]
-    return box.frames if is_exact(timeline, index) else snap_frames(box.frames, is_fresh(timeline, index))
+    return (box.frames if (is_exact(timeline, index) or is_imported(timeline, index))
+            else snap_frames(box.frames, is_fresh(timeline, index)))
 
 
 def visible_frames(timeline, index):
@@ -1306,8 +1328,8 @@ def _has_trim_out_or_patches(timeline, index):
 
 
 def dropped_frames(timeline, index):
-    """The generated frames an exact box drops after its last played one; 0 for every other box."""
-    if not is_exact(timeline, index):
+    """The generated frames an exact box drops after its last played one; 0 for imported and every other box."""
+    if is_imported(timeline, index) or not is_exact(timeline, index):
         return 0
     frames = timeline.boxes[index].frames
     return generated_frames(frames, is_fresh(timeline, index)) - frames
@@ -1337,6 +1359,13 @@ def box_length(timeline, index, context):
             raise _drop_conflict(timeline, source, context)
     fresh = is_fresh(timeline, index)
     frames = played_frames(timeline, index)
+    if is_imported(timeline, index):
+        if frames < 1:
+            raise _error(f"box {index + 1} plays at least 1 frame")
+        if frames > IMPORTED_MAX_FRAMES:
+            raise _error(f"box {index + 1} is {seconds(frames):.2f} s ({frames} frames), which exceeds the "
+                         f"{IMPORTED_MAX_FRAMES}-frame limit for imported videos")
+        return frames, 0
     high = frame_limits(fresh, context, timeline.max_frames)[1]
     if frames > high:
         n = index + 1
@@ -1921,13 +1950,14 @@ def next_box(count, segments_by_index, is_done, order=None):
 
 
 def status_payload(name, timeline, segments, next_index, thumb, full_video, movie_seconds, done_indices=None,
-                   kept_indices=()):
+                   kept_indices=(), missing_indices=()):
     """What the editor shows; `thumb(entry)` returns a /view file dict or None. `segments` are numbered by box
     (store.align). A box in `kept_indices` has a saved take that is outdated: it keeps its picture and plays until it
-    is regenerated."""
+    is regenerated. A box in `missing_indices` is an imported clip whose media file is missing on disk."""
     count = len(timeline.boxes)
     by_index = {entry["index"]: entry for entry in segments}
     done_indices = set(range(count if next_index is None else next_index)) if done_indices is None else done_indices
+    missing_set = set(missing_indices or ())
     done = len(done_indices)
     boxes = []
     for index, box in enumerate(timeline.boxes):
@@ -1937,6 +1967,8 @@ def status_payload(name, timeline, segments, next_index, thumb, full_video, movi
             picture = thumb(entry)
             if picture:
                 item["thumb"] = picture
+        elif index in missing_set:
+            item = {"id": box.id, "status": "missing"}
         else:
             item = {"id": box.id, "status": "next" if index == next_index else "pending"}
             if entry is not None:
@@ -1944,15 +1976,19 @@ def status_payload(name, timeline, segments, next_index, thumb, full_video, movi
         boxes.append(item)
     trailing = [entry["index"] for entry in segments if entry["index"] > count]
     outdated = len([index for index in kept_indices if index not in done_indices])
+    missing = len([index for index in missing_set if index not in done_indices and index not in kept_indices])
     if not count:
         message = "Draw a box to start."
     elif next_index is not None:
         message = f"Box {next_index + 1} is next."
+    elif missing:
+        message = (f"{missing} imported clip{' is' if missing == 1 else 's are'} missing media. "
+                   "Relink or re-import the video to continue.")
     elif outdated:
         message = (f"Every box has a take; {outdated} {'is' if outdated == 1 else 'are'} outdated. Select an outdated "
                    "box and regenerate it to update it.")
     else:
         message = "The box is rendered." if count == 1 else f"All {count} boxes are rendered."
     return {"ok": True, "name": name, "next": None if next_index is None else next_index + 1, "done": done,
-            "outdated": outdated, "segments": len(segments), "trailing": len(trailing),
+            "outdated": outdated, "missing": missing, "segments": len(segments), "trailing": len(trailing),
             "seconds": round(movie_seconds, 2), "full_video": full_video, "boxes": boxes, "message": message}
