@@ -50,6 +50,14 @@ def load_manifest(folder):
 
 
 def write_manifest(folder, manifest):
+    vacated = manifest.get("vacated")
+    if isinstance(vacated, list):
+        active = {box_of(item) for item in manifest.get("segments", [])}
+        kept = [box_id for box_id in vacated if box_id not in active]
+        if kept:
+            manifest["vacated"] = kept
+        else:
+            manifest.pop("vacated", None)
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, MANIFEST)
     with open(path + ".tmp", "w", encoding="utf-8") as f:

@@ -7,8 +7,8 @@ import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=4f53fe82a7b5';
 
 export const MAX_TAKES = 6;
-const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', delete: '/h3c/timeline/takes/delete',
-  rate: '/h3c/timeline/takes/rate'};
+const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
+  delete: '/h3c/timeline/takes/delete', rate: '/h3c/timeline/takes/rate'};
 const STYLE_ID = 'h3ctk-style';
 const CSS = `
 .h3ctk-root { display: flex; flex-direction: column; gap: 5px; padding: 6px 8px; min-width: 0;
@@ -16,7 +16,8 @@ const CSS = `
 .h3ctk-root[hidden], .h3ctk-root [hidden] { display: none; }
 .h3ctk-head, .h3ctk-row, .h3ctk-confirm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .h3ctk-title { margin-right: auto; font-weight: 600; }
-.h3ctk-in-use, .h3ctk-note { margin: 0; overflow-wrap: anywhere; }
+.h3ctk-in-use { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0; overflow-wrap: anywhere; }
+.h3ctk-note { margin: 0; overflow-wrap: anywhere; }
 .h3ctk-row { padding-top: 4px; border-top: 1px solid #343a46; }
 .h3ctk-why { margin-right: auto; color: #aab1bd; }
 .h3ctk-why.problem, .h3ctk-note.problem { color: #ff8a80; }
@@ -234,7 +235,20 @@ class Section {
       } else {
         inUseNodes.push(document.createTextNode(`In use: rendered ${when(inUse.created)} · ${seedText(inUse.seed)}${from ? ` · ${from}` : ''} `));
       }
-      if (this.panel.editor.host.projectAttached !== true) inUseNodes.push(this.marks(inUse));
+      if (this.panel.editor.host.projectAttached !== true) {
+        inUseNodes.push(this.marks(inUse));
+        if (this.kind === 'box') {
+          const readOnly = this.panel.editor.readOnly?.length > 0;
+          const currentOff = off || (readOnly ? (model.readOnlyNote?.(this.panel.editor.readOnly) || 'This Timeline is read-only.') : '');
+          const newTake = button('New take', currentOff || 'Archive this take and clear the clip to start a new take',
+            () => this.panel.clearCurrent(this));
+          newTake.disabled = !!currentOff;
+          const removeCurrent = button('Delete', currentOff || 'Delete the current take’s files and clear the clip',
+            () => this.panel.remove(this, {scope: 'current'}));
+          removeCurrent.disabled = !!currentOff;
+          inUseNodes.push(newTake, removeCurrent);
+        }
+      }
     }
     this.inUseEl.hidden = !inUse;
     const rows = (part.takes ?? []).map((take) => this.row(take, off, part.before));
@@ -637,22 +651,85 @@ export class TakesPanel {
     }
   }
 
+  _clearClipSourceState(boxId) {
+    const editor = this.editor;
+    if (editor.readOnly?.length) return false;
+    const live = editor.state?.boxes?.find((box) => box.id === boxId);
+    if (!live) return false;
+    const hadFields = 'source_take' in live || 'source_box' in live || 'freeze' in live
+      || 'imported' in live || 'import_name' in live;
+    if (!hadFields) return false;
+    editor.host.undoStep?.();
+    delete live.source_take;
+    delete live.source_box;
+    delete live.freeze;
+    delete live.imported;
+    delete live.import_name;
+    editor.commit();
+    editor.host.undoStep?.();
+    return true;
+  }
+
+  _needsListAsk(boxId) {
+    if (this.editor.box()?.id !== boxId) return false;
+    const status = this.editor.stale ? null : this.editor.status;
+    if (status?.ok === true && !status.unavailable) {
+      const key = this.statusKey(boxId, status);
+      if (this.asked?.box === boxId && this.asked?.key === key) return false;
+    }
+    return true;
+  }
+
+  async clearCurrent(section) {
+    if (this.editor.readOnly?.length || this.waiting(section)) return;
+    const boxId = this.list.box;
+    section.confirm = null;
+    await this.change(section, 'clear', {box: boxId}, async (found) => {
+      if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true);
+      this._clearClipSourceState(boxId);
+      await this.editor.host.refresh?.();
+      const number = this.editor.state.boxes.findIndex((box) => box.id === boxId) + 1;
+      const msg = found.archived
+        ? `Clip ${number} cleared for a new take; previous take moved to Takes.`
+        : `Clip ${number} is ready for a new take.`;
+      return this.setNote(section, boxId, msg, false);
+    });
+    if (this._needsListAsk(boxId)) this.ask(boxId);
+  }
+
   // Counts what a delete would remove, then asks before removing it.
   async remove(section, request) {
+    if (request.scope === 'current' && this.editor.readOnly?.length) return;
     if (this.waiting(section)) return;
     const boxId = this.list.box;
     const patchId = section.patch ? this.list.patch : null;
     const otherTarget = section.patch ? {box: boxId, patch: patchId} : {box: boxId, bridge: section.bridge};
-    const body = {...request, ...(request.scope === 'other' ? otherTarget : {})};
+    const body = {
+      ...request,
+      ...(request.scope === 'other' ? otherTarget : {}),
+      ...(request.scope === 'current' ? {box: boxId} : {}),
+    };
     const found = await this.editor.host.takes('delete', {...body, apply: false});
     if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
     const protectedCount = Number(found.protected_by_checkpoints) || 0;
     const protectedNote = protectedCount > 0
       ? ` (${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints)` : '';
-    if (!found.count) return this.setNote(section, boxId, `No takes to delete${protectedNote}.`, false, patchId);
+    if (!found.count) {
+      if (request.scope === 'current' && protectedCount > 0) {
+        return this.setNote(section, boxId,
+          'Can’t delete the current take: it is referenced by a checkpoint, split clip, or comp. Use New take instead to clear the clip while keeping the take.',
+          false, patchId);
+      }
+      return this.setNote(section, boxId,
+        request.scope === 'current' ? 'No current take to delete.' : `No takes to delete${protectedNote}.`,
+        false, patchId);
+    }
     const keptNote = protectedCount > 0
       ? ` ${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints will be kept.` : '';
-    section.confirm = {text: `Delete ${counted(found)}? This can’t be undone.${keptNote}`, label: 'Delete',
+    const askText = request.scope === 'current'
+      ? `Delete current take (${size(found.bytes)})? This can’t be undone.`
+      : `Delete ${counted(found)}? This can’t be undone.${keptNote}`;
+    section.confirm = {text: askText, label: 'Delete',
       go: () => this.removeNow(section, boxId, body, patchId)};
     if (section.patch) this.showPatch();
     else this.show();
@@ -660,8 +737,20 @@ export class TakesPanel {
 
   async removeNow(section, boxId, body, patchId = null) {
     section.confirm = null;
-    await this.change(section, 'delete', {...body, apply: true}, (found) => {
+    await this.change(section, 'delete', {...body, apply: true}, async (found) => {
       if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
+      if (body.scope === 'current') {
+        if (found.count > 0) {
+          this._clearClipSourceState(boxId);
+          await this.editor.host.refresh?.();
+          return this.setNote(section, boxId, `Deleted current take (${size(found.bytes)}).`, false, patchId);
+        }
+        if (Number(found.protected_by_checkpoints) > 0) {
+          return this.setNote(section, boxId,
+            'Can’t delete the current take: it is referenced by a checkpoint, split clip, or comp. Use New take instead to clear the clip while keeping the take.',
+            false, patchId);
+        }
+      }
       const protectedCount = Number(found.protected_by_checkpoints) || 0;
       const protectedNote = protectedCount > 0
         ? ` (${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints kept)` : '';
@@ -669,7 +758,7 @@ export class TakesPanel {
     });
     if (section.patch) {
       if (this.patchTarget?.boxId === boxId && this.patchTarget?.patchId === patchId) this.askPatch(boxId, patchId);
-    } else if (this.editor.box()?.id === boxId) {
+    } else if (body.scope === 'current' ? this._needsListAsk(boxId) : this.editor.box()?.id === boxId) {
       this.ask(boxId);
     }
   }
@@ -680,7 +769,7 @@ export class TakesPanel {
     else this.show();
     section.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true}));
     try {
-      done(await this.editor.host.takes(action, body));
+      await done(await this.editor.host.takes(action, body));
     } finally {
       section.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true}));
     }
