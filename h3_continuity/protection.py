@@ -152,7 +152,7 @@ def _resolve_root(parsed, index, seen=None):
     return start if root is None else root
 
 
-def source_info(parsed, index, entries, is_done, guides, ending):
+def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None):
     """Defer optional source failures: ordinary Timeline graphs need no protection anchor."""
     if _is_appearance_reset(parsed.boxes[index]):
         return dict(status='skip', reason='Appearance change: resets protection root for subsequent clips.')
@@ -165,6 +165,10 @@ def source_info(parsed, index, entries, is_done, guides, ending):
     if (not source or store.box_of(source) != parsed.boxes[root].id
             or not is_done(root, source)):
         return dict(status='error', reason='The chain source needs rendering before protection can run.')
+    if (source.get('imported') or (source.get('timeline') or {}).get('imported')
+            or source.get('has_latents') is False
+            or (folder is not None and not store.has_segment_latents(folder, source))):
+        return dict(status='skip', reason='Imported clip root has no native H3 latents; protection skipped.')
     mode = 'cut_memory' if is_cut else 'continuation'
     if is_cut:
         reason = 'Cut memory clip: anchor statistical protection active.'
@@ -185,6 +189,11 @@ def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, 
         return dict(status='skip', reason='Near-start chunk patch has no frozen prefix.')
     if not isinstance(base_entry, dict):
         return dict(status='error', reason='The base clip needs rendering before protection can run.')
+    check_dir = base_dir if base_dir is not None else folder
+    if (base_entry.get('imported') or (base_entry.get('timeline') or {}).get('imported')
+            or base_entry.get('has_latents') is False
+            or (check_dir is not None and not store.has_segment_latents(check_dir, base_entry))):
+        return dict(status='skip', reason='Imported clip has no native H3 latents; protection skipped.')
     reason = 'Chunk patch holds the ending.' if has_suffix_pin else ''
     info = dict(status='ready', mode='continuation', same_shot=True, source=copy.deepcopy(base_entry),
                 context_noise=False, capstone_suppressed=reason)

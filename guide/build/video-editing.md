@@ -4,6 +4,9 @@ Once a clip is rendered, you do not have to re-render the whole clip—or rebuil
 
 Projects that use trims, splits, freeze frames, patches, or timeline markers record the `clip-edits-1` feature flag so older versions of H3 Continuity open them read-only rather than dropping edits on save.
 
+!!! tip "Editing existing or external videos"
+    All of the non-destructive editing, `[In, Out]` AI patching, audio patching, and bridge tools on this page also work on external AI clips and real camera footage—see [Importing external videos](import-videos.md).
+
 ## Timeline transport, scrubber, and shortcuts
 
 A persistent SVG transport and editing bar sits inside the Timeline dock at the bottom of the Studio, so playback, range marking, and editing tools stay visible even when you switch the centre pane between **Viewer**, **Story**, **Cast**, and **References**.

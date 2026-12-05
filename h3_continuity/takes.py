@@ -170,9 +170,7 @@ def _seed(take):
 
 
 def _files(directory, entry):
-    video = (entry or {}).get("video")
-    return (bool(video) and os.path.isfile(os.path.join(directory, video["file"]))
-            and store.has_segment_latents(directory, entry))
+    return store.has_segment_media(directory, entry)
 
 
 class _Sequence:
@@ -295,17 +293,39 @@ def _parsed_with_bridge_seed(parsed, before_id, seed):
     return variant
 
 
+def _parsed_for_native_box_take(parsed, index, seed, entry):
+    if not rules.is_imported(parsed, index):
+        return _parsed_with_box_seed(parsed, index, seed)
+    new_frames = store.played_frames(entry)
+    new_box = dataclasses.replace(parsed.boxes[index], seed=seed, frames=new_frames)
+    new_boxes = list(parsed.boxes)
+    new_boxes[index] = new_box
+    new_imported = list(parsed.imported)
+    if index < len(new_imported):
+        new_imported[index] = False
+    new_exact = list(parsed.exact)
+    if len(new_exact) <= index:
+        new_exact.extend([False] * (index + 1 - len(new_exact)))
+    new_exact[index] = new_frames != rules.snap_frames(new_frames, rules.is_fresh(parsed, index))
+    variant = dataclasses.replace(parsed, boxes=new_boxes, imported=new_imported, exact=new_exact)
+    if "_cache" in variant.__dict__:
+        object.__setattr__(variant, "_cache", {})
+    return variant
+
+
 def box_fit(sequence, index, take):
     """Why `take` can't be box `index` as the Timeline and the saved boxes are now, from the first rule it fails, or ""."""
     entry, directory = take["entry"], os.path.join(sequence.folder, take["folder"])
     if not _files(directory, entry):
         return "its files are missing"
+    if entry.get("imported"):
+        return joins(sequence, index, directory, entry)
     seed = _seed(take)
     if seed is None:
         return "seed not recorded"
     if entry["index"] != index + 1:
         return f"it was rendered as box {entry['index']}"
-    variant = _parsed_with_box_seed(sequence.parsed, index, seed)
+    variant = _parsed_for_native_box_take(sequence.parsed, index, seed, entry)
     problem = timeline_node.box_problem(variant, index, entry, sequence.folder, sequence.entries, sequence.known,
                                         sequence.context, sequence.is_done, files=directory)
     if problem:
@@ -319,18 +339,23 @@ def joins(sequence, index, directory, entry):
     carried frames must start as the box before ends, and the box after, when it carried frames, must start as the
     take ends, within TOLERANCE."""
     neighbor_window = getattr(sequence, "neighbor_window", None)
+    entry_has_latents = store.has_segment_latents(directory, entry)
     carried = entry.get("context_frames") or 0
-    if carried > 0:
+    if carried > 0 and entry_has_latents:
         before, tokens = sequence.entries.get(index), tokens_for_frames(carried)
-        if (before is None or not store.has_segment_latents(sequence.folder, before)
-                or not (_parent(entry, before)
-                        or _same(_window(directory, entry, tokens, True),
-                                 neighbor_window(index, before, tokens, False) if neighbor_window is not None
-                                 else _window(sequence.folder, before, tokens, False)))):
+        if before is None:
+            return "the box before changed"
+        if store.has_segment_latents(sequence.folder, before):
+            if not (_parent(entry, before)
+                    or _same(_window(directory, entry, tokens, True),
+                             neighbor_window(index, before, tokens, False) if neighbor_window is not None
+                             else _window(sequence.folder, before, tokens, False))):
+                return "the box before changed"
+        elif not before.get("imported") or not store.has_segment_media(sequence.folder, before):
             return "the box before changed"
     after = sequence.entries.get(index + 2)
     following = (after or {}).get("context_frames") or 0
-    if following > 0 and store.has_segment_latents(sequence.folder, after):
+    if following > 0 and entry_has_latents and store.has_segment_latents(sequence.folder, after):
         tokens = tokens_for_frames(following)
         if not (_parent(after, entry)
                 or _same(_window(directory, entry, tokens, False),
@@ -515,17 +540,25 @@ def _marked(created, found):
 def _in_use(entry, found):
     if entry is None:
         return None
-    return {"created": entry.get("created"), "seed": (entry.get("timeline") or {}).get("seed"),
+    item = {"created": entry.get("created"), "seed": (entry.get("timeline") or {}).get("seed"),
             "carried_from": entry.get("carried_from"), **_marked(entry.get("created"), found)}
+    if entry.get("imported"):
+        item["imported"] = True
+        item["source_name"] = entry.get("source_name") or ""
+    return item
 
 
 def _listed(sequence, take, why, found):
     entry = take["entry"]
     created, video = entry.get("created"), entry.get("video")
-    return {"folder": take["folder"], "created": created, "seed": _seed(take), "usable": not why, "why": why,
+    item = {"folder": take["folder"], "created": created, "seed": _seed(take), "usable": not why, "why": why,
             "bytes": take["bytes"], "carried_from": entry.get("carried_from"), **_marked(created, found),
             "video": None if not video else {"filename": video["file"], "type": "output", "v": created,
                                              "subfolder": f"h3_sequences/{sequence.name}/{take['folder']}"}}
+    if entry.get("imported"):
+        item["imported"] = True
+        item["source_name"] = entry.get("source_name") or ""
+    return item
 
 
 def listing_for_sequence(sequence, box_id, *, patch_id=None, cancelled=None):
@@ -637,8 +670,8 @@ def use(body, *, managed_owner=None):
             take = next((item for item in sequence.saved if item["folder"] == body.get("take")), None)
             if take is None:
                 current = _in_use(sequence.in_use(kind, box_id), {}) or {}
-                if current.get("created") is not None and (current["created"], current["seed"]) == (body.get("created"),
-                                                                                               wanted):
+                if (current.get("created") is not None and current["created"] == body.get("created")
+                        and (current.get("imported") or current["seed"] == wanted)):
                     return {"ok": True}
                 return {"ok": False, "error": "This take is no longer saved."}
             if _target(take["entry"]) != (kind, box_id):
@@ -646,10 +679,21 @@ def use(body, *, managed_owner=None):
             why = sequence.why(take)
             if why:
                 return {"ok": False, "error": f"This take can't be used: {why}."}
-            if _seed(take) != wanted:
+            incoming = take["entry"]
+            if not incoming.get("imported") and _seed(take) != wanted:
                 return {"ok": False, "error": "Send the Timeline with this take's seed."}
+            replaced = sequence.in_use(kind, box_id)
             _put_back(sequence, kind, box_id, take)
-            return {"ok": True}
+            result = {"ok": True}
+            if kind == "box" and (incoming.get("imported") or (replaced and replaced.get("imported"))):
+                is_imp = bool(incoming.get("imported"))
+                result["box_patch"] = {
+                    "imported": is_imp,
+                    "import_name": incoming.get("source_name") if is_imp else None,
+                    "frames": store.played_frames(incoming),
+                    "exact": True if is_imp else None,
+                }
+            return result
     except ERRORS as error:
         return {"ok": False, "error": str(error)}
 
@@ -741,8 +785,10 @@ def _follow_sequence(sequence, *, cancelled=None):
             continue
         if not sequence.saved:
             return followed
+        want_imported = rules.is_imported(sequence.parsed, index)
         take = next((take for take in sequence.takes_of("box", item.id)
-                     if _seed(take) == item.seed and not box_fit(sequence, index, take)), None)
+                     if bool((take.get("entry") or {}).get("imported")) == want_imported
+                     and _seed(take) == item.seed and not box_fit(sequence, index, take)), None)
         if take is not None and _put_back_or_skip(sequence, "box", item.id, take):
             followed.append({"box": item.id, "created": take["entry"].get("created")})
     if sequence.parsed.bridges:

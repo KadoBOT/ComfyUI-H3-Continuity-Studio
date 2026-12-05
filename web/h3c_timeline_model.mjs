@@ -5,12 +5,13 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=e274ca731029';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=35c30f734cb3';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=6bc30d9a9c2b';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=e274ca731029';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=35c30f734cb3';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
+export const IMPORTED_MAX_FRAMES = 144000;
 export const GRID = 17;
 export const GRID_BASE = 5;
 export const MAX_PATCH_FADE = 12;
@@ -32,6 +33,10 @@ const FILE_ANNOTATION = /(?:^|\s)\[(input|output|temp)\]$/;
 
 export function isFresh(state, index, trackIndex = null) {
   return !!state.boxes[index]?.cut || (tracks.enabled(state) ? tracks.previousIndex(state,index,false,trackIndex)===null : index===0);
+}
+
+export function isImported(state, index) {
+  return state?.boxes?.[index]?.imported === true;
 }
 
 // The Timeline's most generated frames: its own max_frames (a long Timeline), else the default 362.
@@ -76,6 +81,7 @@ export function fitExact(frames, fresh, context, limit = MAX_FRAMES) {
 
 export function droppedFrames(state, index) {
   const box = state.boxes[index];
+  if (!box || box.imported === true) return 0;
   return box.exact ? generatedFrames(box.frames, isFresh(state, index)) - box.frames : 0;
 }
 
@@ -85,7 +91,7 @@ export function renderedFrames(state, index) {
   if (!box) return 0;
   if (box.freeze && Number.isInteger(box.freeze.frames) && box.freeze.frames > 0) return box.freeze.frames;
   if (!Number.isFinite(Number(box.frames)) || box.frames === null) return 0;
-  return playedFrames(box.frames, box.exact, isFresh(state, index));
+  return playedFrames(box.frames, box.exact || box.imported === true, isFresh(state, index));
 }
 
 // The frames box `index` visibly plays after non-destructive trim_in/trim_out or freeze hold, mirroring timeline.visible_frames.
@@ -109,6 +115,7 @@ function hasTrimOutOrPatches(state, index) {
 export function hasRenderableClipEdits(state, index) {
   const box = state?.boxes?.[index];
   if (!box) return false;
+  if (box.imported === true) return true;
   if (box.freeze) return true;
   if (typeof box.source_take === 'string' && box.source_take.trim()) return true;
   const rendered = renderedFrames(state, index);
@@ -181,6 +188,7 @@ export function commitClipEditsForRender(state, index, context) {
   const visible = Math.max(1, tOut - tIn);
   const fresh = isFresh(state, index);
   const most = maxFrames(state);
+  const wasImported = box.imported === true;
   const wasTrimmed = tIn > 0 || tOut < rendered || Boolean(box.freeze);
   const following = tracks.followingIndex(state, index);
   const hasContinuingFollower = following != null && !isFresh(state, following);
@@ -199,7 +207,7 @@ export function commitClipEditsForRender(state, index, context) {
     delete box.exact;
   } else if (nextFrames !== playedFrames(nextFrames, false, fresh)) {
     box.exact = true;
-  } else if (wasTrimmed) {
+  } else if (wasTrimmed || wasImported) {
     delete box.exact;
   }
 
@@ -209,7 +217,9 @@ export function commitClipEditsForRender(state, index, context) {
   delete box.source_take;
   delete box.source_box;
   delete box.freeze;
-  if (wasTrimmed) rebaseAfterLengthChange(box, tIn, nextFrames, fresh);
+  delete box.imported;
+  delete box.import_name;
+  if (wasTrimmed || nextFrames !== rendered) rebaseAfterLengthChange(box, tIn, nextFrames, fresh);
   return true;
 }
 
@@ -637,6 +647,8 @@ export function parseState(text) {
       first: slotName(box.first),
       last: slotName(box.last),
       ...(box.exact === true ? { exact: true } : {}),
+      ...(box.imported === true ? { imported: true } : {}),
+      ...(typeof box.import_name === 'string' && box.import_name ? { import_name: box.import_name } : {}),
       ...(box.flf_refmods === true ? { flf_refmods: true } : {}),
       ...(box.cut && box.new_scene ? { new_scene: true } : {}),
       ...(box.memory ? { memory: box.memory } : {}),
@@ -702,6 +714,8 @@ export function serialize(state) {
       ...(box.seed_mode === 'randomize' ? {seed_mode:'randomize'} : {}),
       first: box.first || '', last: box.last || '',
       ...(box.exact ? { exact: true } : {}),
+      ...(box.imported === true ? { imported: true } : {}),
+      ...(typeof box.import_name === 'string' && box.import_name ? { import_name: box.import_name } : {}),
       ...(box.flf_refmods ? { flf_refmods: true } : {}),
       ...(box.new_scene ? { new_scene: true } : {}),
       ...(box.memory ? { memory: box.memory } : {}),
@@ -730,9 +744,10 @@ export function serialize(state) {
 
 export const LAYERS_FEATURE = 'video-layers-1';
 export const CLIP_EDITS_FEATURE = 'clip-edits-1';
+export const IMPORTED_VIDEOS_FEATURE = 'imported-videos-1';
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
 export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', AUDIO_WINDOWS_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
-  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE];
+  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE];
 
 export function hasClipEdits(state) {
   if ((state?.markers?.length ?? 0) > 0) return true;
@@ -755,6 +770,7 @@ export function requiredFeatures(state) {
   if (hasLayers(state)) own.push(LAYERS_FEATURE);
   if (state.boxes.some(box => box.scene_map?.on)) own.push(SCENE_MAP_FEATURE);
   if (hasClipEdits(state)) own.push(CLIP_EDITS_FEATURE);
+  if (state.boxes.some(box => box.imported === true)) own.push(IMPORTED_VIDEOS_FEATURE);
   return [...new Set([...(state.requires ?? []).filter((item) => !OWN_FEATURES.includes(item)), ...own])].sort();
 }
 
@@ -808,7 +824,7 @@ export function normalize(state, context) {
     const fresh = isFresh(state, index);
     // Only what the box already plays: normalizing never shortens or lengthens a box (lip sync and beat cuts depend
     // on its length). A box past the limit keeps its length and reports the problem.
-    box.frames = box.frames == null ? defaultFrames(fresh, context) : playedFrames(box.frames, box.exact, fresh);
+    box.frames = box.frames == null ? defaultFrames(fresh, context) : playedFrames(box.frames, box.exact || box.imported === true, fresh);
     clampSwitch(state, index);
   });
   if (state.bridges) state.bridges = keptBridges(state);
@@ -1121,6 +1137,42 @@ export function addBox(state, context, frames) {
     frames: frames == null ? defaultFrames(fresh, context) : snapFrames(frames, fresh, context),
     prompt: '', seed: newSeed(), cut: false, first: '', last: '', memory: 'scene',
   });
+  return index;
+}
+
+export function addImportedBox(state, { id = null, frames, importName = '', start = null, track = null, seed = null } = {}) {
+  const index = state.boxes.length;
+  const count = Math.max(1, Math.round(Number(frames) || 1));
+  const boxId = typeof id === 'string' && id.trim() ? id.trim() : newId(state);
+  const name = typeof importName === 'string' ? importName.trim() : '';
+  const boxSeed = seed != null ? (seedValue(seed) ?? newSeed()) : newSeed();
+  const box = {
+    id: boxId,
+    frames: count,
+    exact: true,
+    prompt: '',
+    seed: boxSeed,
+    cut: true,
+    first: '',
+    last: '',
+    memory: 'scene',
+    imported: true,
+    ...(name ? { import_name: name } : {}),
+  };
+  if (tracks.enabled(state)) {
+    const videoTracks = (state.tracks ?? []).filter((t) => t.type === 'video');
+    const trackId = (typeof track === 'string' && videoTracks.some((t) => t.id === track))
+      ? track
+      : (videoTracks[0]?.id ?? 'v1');
+    const boxStart = Number.isInteger(start) && start >= 0
+      ? start
+      : state.boxes.reduce((end, item, i) => (
+        item.track === trackId ? Math.max(end, (item.start ?? 0) + visibleFrames(state, i)) : end
+      ), 0);
+    box.track = trackId;
+    box.start = boxStart;
+  }
+  state.boxes.push(box);
   return index;
 }
 
@@ -2019,7 +2071,8 @@ export function describeBox(state, index, connected, context, renderIndex = null
       problems.push(`Visual memory is past the end of box ${source + 1}, which plays ${state.boxes[source].frames} `
         + 'frames; choose an earlier moment.');
   }
-  if (!text) problems.push('The prompt is empty.');
+  const imported = isImported(state, index);
+  if (!text && !imported) problems.push('The prompt is empty.');
   for (const item of found) {
     if (connected.problems?.has(item.name)) problems.push(connected.problems.get(item.name));
     const pool = connected[{image: 'images', audio: 'audios', video: 'videos', video_audio: 'video_audios'}[item.kind]];
@@ -2079,8 +2132,13 @@ export function describeBox(state, index, connected, context, renderIndex = null
     if (rawAudios > MAX_REF_AUDIOS) problems.push(`${rawAudios} audios; H3 takes at most ${MAX_REF_AUDIOS}.`);
     if (videos.length > 3) problems.push(`${videos.length} videos; H3 takes at most 3.`);
   }
-  const { max } = limits(fresh, context, maxFrames(state));
-  if (box.frames > max) problems.push(`Longer than the ${max} frames allowed.`);
+  if (imported) {
+    if (box.frames < 1) problems.push('Must be at least 1 frame.');
+    else if (box.frames > IMPORTED_MAX_FRAMES) problems.push(`Longer than the ${IMPORTED_MAX_FRAMES} frames allowed.`);
+  } else {
+    const { max } = limits(fresh, context, maxFrames(state));
+    if (box.frames > max) problems.push(`Longer than the ${max} frames allowed.`);
+  }
   const conflict = dropConflict(state, index, context);
   if (conflict) problems.push(conflict);
   const carry = carryConflict(state, index, context);
@@ -2144,7 +2202,7 @@ export function lengthLabel(state, index, context) {
     const time = `${(visible / FPS).toFixed(2)} s`;
     const following = tracks.followingIndex(state, index);
     const hasContinuingFollower = following != null && !isFresh(state, following);
-    const trimDropped = hasContinuingFollower ? 0 : generatedFrames(visible, fresh) - visible;
+    const trimDropped = (hasContinuingFollower || box.imported === true) ? 0 : generatedFrames(visible, fresh) - visible;
     const generates = trimDropped ? ` · H3 generates ${visible + trimDropped}` : '';
     const trimmedNote = ` (trimmed from ${(rendered / FPS).toFixed(2)} s)`;
     if (fresh) return `${time} · ${visible} frame${visible === 1 ? '' : 's'}${generates}${trimmedNote}`;
@@ -2350,6 +2408,8 @@ function cloneClipMeta(box) {
     ...(typeof box.ending_summary === 'string' && box.ending_summary ? { ending_summary: box.ending_summary } : {}),
     ...(box.prompt_origin === 'manual' || box.prompt_origin === 'ai' ? { prompt_origin: box.prompt_origin } : {}),
     ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
+    ...(box.imported === true ? { imported: true } : {}),
+    ...(typeof box.import_name === 'string' && box.import_name ? { import_name: box.import_name } : {}),
   };
 }
 

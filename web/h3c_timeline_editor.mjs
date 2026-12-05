@@ -1,31 +1,32 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {TrackEditor} from './h3c_track_editor.mjs?v=9ec9c8fe4a0c';
+import {TrackEditor} from './h3c_track_editor.mjs?v=2c2fa3c411f5';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=3a0b81702cb5';
 import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=3dc31b848f50';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=58eb8a9d96d7';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=44087cf806f4';
-import * as model from './h3c_timeline_model.mjs?v=e274ca731029';
-import * as videoLayers from './h3c_layers.mjs?v=e274ca731029';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=9acd3d9a9f12';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=e274ca731029';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=d2594671a81b';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=31d965384235';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=c1fb10426b20';
+import * as model from './h3c_timeline_model.mjs?v=35c30f734cb3';
+import * as videoLayers from './h3c_layers.mjs?v=35c30f734cb3';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=4e83397ae051';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=35c30f734cb3';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=f1c8e1d2aaa4';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=01c908fa4272';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=16704ec4f251';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=6176f29b3562';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=397af5d35d2e';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=e0c6b5b8c2eb';
+import { CastPage } from './h3c_cast.mjs?v=9cd54f92108b';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=ce26557aa078';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=24de08de7123';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=730cef1d1731';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=b59ca47cba11';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=8dd6d3ba2507';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=1eceda6a6f95';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=f2bdf2e3f7dd';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=2fa462acf04d';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4f53fe82a7b5';
 
 export { MAX_TAKES };
 
@@ -251,6 +252,7 @@ const CSS = `
 .h3ct-box.next { background: #574820; border-color: #c49a3a; }
 .h3ct-box.pending { background: #2c3342; border-color: #465066; }
 .h3ct-box.outdated { background: #3a3a2a; border-color: #8a7a3a; border-style: dashed; }
+.h3ct-box.missing { background: #3a2b1c; border-color: #d9a04a; border-style: dashed; }
 .h3ct-box.cut { border-left: 3px solid #e6e6e6; }
 .h3ct-box.new-scene { border-left: 3px double #f0c674; }
 .h3ct-box.problem { border-color: #e0605a; box-shadow: inset 0 0 0 1px #e0605a; }
@@ -263,6 +265,37 @@ const CSS = `
   pointer-events: none; }
 .h3ct-boxlabel { position: relative; display: block; padding: 3px 10px 0 6px; overflow: hidden; font-size: 11px;
   white-space: nowrap; text-overflow: ellipsis; text-shadow: 0 1px 2px #000; pointer-events: none; }
+.h3ct-imported-badge { display: inline-flex; align-items: center; margin-left: 5px; padding: 0 5px; border-radius: 999px;
+  background: #22384c; border: 1px solid #4d7ea8; color: #cfe8ff; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-missing-badge { display: inline-flex; align-items: center; margin-left: 5px; padding: 0 5px; border-radius: 999px;
+  background: #4b3117; border: 1px solid #d9a04a; color: #f9dfb4; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-tile-relink { position: relative; z-index: 3; margin: 2px 0 0 6px; padding: 1px 6px !important; min-height: 18px !important;
+  font-size: 10px !important; line-height: 14px; }
+.h3ct-clip-import-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; margin-bottom: 6px;
+  border-radius: 5px; border: 1px solid #3c4d63; background: #1d2530; font-size: 12px; color: #cfd8e4; }
+.h3ct-clip-import-bar.missing { border-color: #8a6d3b; background: #2c2318; color: #f6ddb0; }
+.h3ct-clip-import-bar[hidden] { display: none !important; }
+.h3ct-clip-import-text { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.h3ct-track.h3ct-drop-over { outline: 2px dashed #729cdd; outline-offset: -2px; background: rgba(114,156,221,.1); }
+.h3ct-video-drop-slot, .h3cx-studio .h3ct-video-drop-slot {
+  position: absolute; top: 6px; bottom: 6px; min-height: 0; padding: 0 10px;
+  border: 1.5px dashed #4a5568; border-radius: 6px;
+  background: rgba(93, 155, 255, 0.04); color: #9aa7bd;
+  font: 500 11px/1 system-ui, sans-serif;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: border-color .15s, background-color .15s, color .15s;
+}
+.h3ct-video-drop-slot svg { width: 13px; height: 13px; flex: 0 0 13px; pointer-events: none; }
+.h3ct-video-drop-slot:hover:not(:disabled), .h3cx-studio .h3ct-video-drop-slot:hover:not(:disabled) {
+  border-color: #6ea8ff; background: rgba(93, 155, 255, 0.12); color: #dce8ff;
+}
+.h3ct-video-drop-slot.h3ct-drop-over, .h3ct-track.h3ct-drop-over .h3ct-video-drop-slot,
+.h3ct-track-body.h3ct-drop-over .h3ct-video-drop-slot {
+  border-color: #7cc0ff; background: rgba(93, 155, 255, 0.22); color: #ffffff;
+}
+.h3ct-video-drop-slot:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ct-video-drop-slot:disabled, .h3cx-studio .h3ct-video-drop-slot:disabled { opacity: .45; cursor: default; }
 .h3ct-handle { position: absolute; top: 0; right: 0; bottom: 0; width: 8px; cursor: ew-resize; background: rgba(255,255,255,.1); z-index: 2; }
 .h3ct-handle.left { left: 0; right: auto; }
 .h3ct-handle.right { right: 0; left: auto; }
@@ -506,6 +539,13 @@ function hasTake(status) {
   return status?.status === 'done' || status?.status === 'outdated';
 }
 
+// Whether Render next / Render remaining should auto-queue `box`: imported clips and missing imported media are skipped.
+function needsAutoRender(box, status) {
+  if (box?.imported === true) return false;
+  if (status?.status === 'missing') return false;
+  return !hasTake(status);
+}
+
 // The other videos of `box` without a take, by the status item of its clip (all of them before a status).
 function videosToRender(box, status) {
   return (box.layers ?? []).filter((layer) => !hasTake(status?.videos?.find((video) => video.id === layer.id)));
@@ -570,6 +610,11 @@ export class TimelineEditor {
     this.pendingGpuFlattens = new Map();
     this.stale = true;
     this.queuing = false;
+    this.importingVideos = false;
+    this.importNote = '';
+    this.importError = '';
+    this.lastImportMismatch = null;
+    this._importPending = null;
     this.followNote = '';
     this.span = null;
     this.draft = null;
@@ -596,6 +641,18 @@ export class TimelineEditor {
     this.fullDownloadLink = el('a', 'h3ct-link', 'Download');
     this.fullDownloadLink.title = 'Download the full video';
     this.addButton = button('+ Clip', 'Add a clip at the end', () => this.addBox());
+    this.importVideoInput = el('input');
+    this.importVideoInput.type = 'file';
+    this.importVideoInput.multiple = true;
+    this.importVideoInput.accept = VIDEO_ACCEPT;
+    this.importVideoInput.hidden = true;
+    this.importVideoInput.addEventListener('change', () => {
+      const files = [...(this.importVideoInput.files ?? [])];
+      const pending = this._importPending ?? {};
+      this.importVideoInput.value = '';
+      this._importPending = null;
+      if (files.length) this.importVideoFiles(files, pending);
+    });
     this.renderNextButton = button('Render next', '', () => this.queueNext());
     this.renderButton = button('▶ Render', '', () => this.queue(), 'h3ct-primary');
     head.append(this.summaryEl, el('span', 'h3ct-grow'), this.fullLink, this.fullDownloadLink, this.addButton,
@@ -640,6 +697,29 @@ export class TimelineEditor {
     this.playheadOverlay.append(this.playheadEl);
     this.playheads = [this.playheadEl];
     this.trackEl.addEventListener('pointerdown', (event) => this.drawStart(event));
+    this.trackEl.addEventListener('dragover', (event) => {
+      if (this.readOnly.length || this.importingVideos || typeof this.host.importVideo !== 'function') return;
+      if (!hasVideoDragFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      this.trackEl.classList.add('h3ct-drop-over');
+    });
+    this.trackEl.addEventListener('dragleave', (event) => {
+      if (event.target === this.trackEl || !this.trackEl.contains(event.relatedTarget)) {
+        this.trackEl.classList.remove('h3ct-drop-over');
+      }
+    });
+    this.trackEl.addEventListener('drop', (event) => {
+      this.trackEl.classList.remove('h3ct-drop-over');
+      if (event._h3cVideoDropHandled) return;
+      if (this.readOnly.length || this.importingVideos || typeof this.host.importVideo !== 'function') return;
+      const videoFiles = Array.from(event.dataTransfer?.files ?? []).filter(isVideoFile);
+      if (!videoFiles.length) return;
+      event._h3cVideoDropHandled = true;
+      event.preventDefault();
+      event.stopPropagation();
+      this.importVideoFiles(videoFiles);
+    });
     this.stillsEl = el('div', 'h3ct-stills');
     // The selected clip's videos, one row each, when it has several.
     this.stackEl = el('div', 'h3ct-stack');
@@ -822,6 +902,7 @@ export class TimelineEditor {
     this.exactInput = el('input');
     this.exactInput.type = 'checkbox';
     this.exactInput.addEventListener('change', () => {
+      if (model.isImported(this.state, this.selected)) return;
       model.setExact(this.state, this.selected, this.exactInput.checked, this.host.context());
       this.commit();
     });
@@ -830,6 +911,7 @@ export class TimelineEditor {
     this.framesInput.min = '1';
     this.framesInput.step = '1';
     this.framesInput.addEventListener('change', () => {
+      if (model.isImported(this.state, this.selected)) return;
       model.setFrames(this.state, this.selected, this.framesInput.value, this.host.context());
       this.commit();
     });
@@ -1050,7 +1132,9 @@ export class TimelineEditor {
     this.clipTakesEl.addEventListener('h3c-takes-listed', () => this.syncTakesEmpty());
     this.tabPanels.takes.append(this.layerTakesNote, this.clipTakesEl);
     for(const [control,name,label] of [[this.addButton,'plus','Add clip'],[this.renderNextButton,'next','Render next'],[this.renderButton,'all','Render remaining'],[this.boxRenderButton,'play','Generate clip'],[this.leftButton,'left','Move clip earlier'],[this.rightButton,'right','Move clip later'],[this.duplicateButton,'duplicate','Duplicate'],[this.deleteButton,'trash','Delete']])decorateIcon(control,name,label);
-    this.panelEl.append(panelHead, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
+    this.importMetaEl = el('div', 'h3ct-clip-import-bar');
+    this.importMetaEl.hidden = true;
+    this.panelEl.append(panelHead, this.importMetaEl, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
       ...['prompt', 'still', 'takes', 'box'].map(key => this.tabPanels[key]));
     this.setTab(this.activeTab);
 
@@ -1059,7 +1143,7 @@ export class TimelineEditor {
     this.pictures = new PicturesPanel(this);
     this.cast = new CastPage(this);
     this.castEl = this.cast.root;
-    this.root.append(head, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, lane, this.trackEditor.footer, this.hintEl,
+    this.root.append(head, this.importVideoInput, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, lane, this.trackEditor.footer, this.hintEl,
       this.panelEl);
     this.renderRefmods();
   }
@@ -1266,11 +1350,11 @@ export class TimelineEditor {
   // bridge that isn't done and has no problem, and a candidate for every replacement whose confirmed region has none
   // yet.
   remaining() {
-    const count = this.state.boxes.length;
+    const nativeCount = this.state.boxes.filter((box) => box.imported !== true).length;
     const bridges = model.keptBridges(this.state);
     const indexOf = (bridge) => this.state.boxes.findIndex((box) => box.id === bridge.before);
     if (this.stale || !this.status?.ok) {
-      return count + videoLayers.layerIds(this.state).length + bridges.filter((bridge) => (!model.isReplacement(bridge) || bridge.review)
+      return nativeCount + videoLayers.layerIds(this.state).length + bridges.filter((bridge) => (!model.isReplacement(bridge) || bridge.review)
         && !model.bridgeProblem(this.state, indexOf(bridge))).length;
     }
     const queued = (bridge) => {
@@ -1278,15 +1362,18 @@ export class TimelineEditor {
       return model.isReplacement(bridge) ? ['pending', 'next'].includes(status) : !['done', 'problem'].includes(status);
     };
     const videos = this.state.boxes.reduce((sum, box) => sum + videosToRender(box, this.statusOf(box)).length, 0);
-    return this.state.boxes.filter((box) => !hasTake(this.statusOf(box))).length + videos + bridges.filter(queued).length;
+    return this.state.boxes.filter((box) => needsAutoRender(box, this.statusOf(box))).length + videos + bridges.filter(queued).length;
   }
 
   // The clip the next run renders: the other videos of the clips before the next box without a take come first.
   nextBox() {
     if (!this.state.boxes.length) return null;
-    if (this.stale || !this.status?.ok) return 1;
     const boxes = this.state.boxes;
-    const index = boxes.findIndex((box) => !hasTake(this.statusOf(box)));
+    if (this.stale || !this.status?.ok) {
+      const idx = boxes.findIndex((box) => box.imported !== true);
+      return idx < 0 ? null : idx + 1;
+    }
+    const index = boxes.findIndex((box) => needsAutoRender(box, this.statusOf(box)));
     const layer = boxes.slice(0, index < 0 ? boxes.length : index)
       .findIndex((box) => videosToRender(box, this.statusOf(box)).length);
     if (layer >= 0) return layer + 1;
@@ -1500,7 +1587,86 @@ export class TimelineEditor {
   isClipRendered(index) {
     const box = this.state?.boxes?.[index];
     if (!box) return false;
-    return hasTake(this.statusOf(box)) || Boolean(box.source_take) || Boolean(box.freeze);
+    const status = this.statusOf(box);
+    if (status?.status === 'missing') return false;
+    return hasTake(status) || Boolean(box.source_take) || Boolean(box.freeze);
+  }
+
+  chooseImportVideos({ trackId = null, relinkIndex = null } = {}) {
+    if (this.readOnly.length || this.importingVideos || typeof this.host.importVideo !== 'function') return;
+    this._importPending = { trackId, relinkIndex };
+    this.importVideoInput.multiple = relinkIndex == null;
+    this.importVideoInput.click();
+  }
+
+  async importVideoFiles(files, { trackId = null, relinkIndex = null } = {}) {
+    if (this.readOnly.length || this.importingVideos || typeof this.host.importVideo !== 'function') return null;
+    if (this.promptDraftsReady?.() === false) return null;
+    const videoFiles = sortImportFiles(Array.from(files ?? []).filter(isVideoFile));
+    if (!videoFiles.length) return null;
+    const isRelink = Number.isInteger(relinkIndex) && relinkIndex >= 0 && this.state.boxes[relinkIndex] != null;
+    const targetTrack = trackId
+      ?? (tracks.enabled(this.state)
+        ? (this.trackEditor?.selectedTrack
+          ?? this.state.tracks?.find((t) => t.type === 'video')?.id
+          ?? null)
+        : null);
+    this.importingVideos = true;
+    this.importError = '';
+    this.importNote = isRelink
+      ? `Relinking ${videoFiles[0].name}…`
+      : videoFiles.length > 1
+        ? `Importing 1 of ${videoFiles.length}: ${videoFiles[0].name}…`
+        : `Importing ${videoFiles[0].name}…`;
+    this.renderHead();
+    this.host.undoStep?.();
+    let result = null;
+    try {
+      result = await importVideoBatch(videoFiles, {
+        state: this.state,
+        host: this.host,
+        trackId: targetTrack,
+        relinkIndex: isRelink ? relinkIndex : null,
+        timelineSize: this.host.timelineSize?.() ?? null,
+        onProgress: ({ message }) => {
+          this.importNote = message;
+          this.renderHint();
+        },
+      });
+    } finally {
+      this.importingVideos = false;
+      this.importNote = '';
+    }
+    if (result?.imported?.length) {
+      const targetIdx = isRelink ? relinkIndex : result.imported[result.imported.length - 1];
+      this.selected = targetIdx;
+      this.selectionAnchor = targetIdx;
+      const box = this.state.boxes[targetIdx];
+      this.selectedIds = box ? new Set([box.id]) : new Set();
+      this.picked = null;
+      if (result.wasEmpty && result.firstMismatch?.orientationDiffers) {
+        this.lastImportMismatch = result.firstMismatch;
+      }
+      this.commit();
+      this.host.undoStep?.();
+      this.host.refresh?.();
+      this.inspectClip();
+    }
+    if (result?.failed?.length) {
+      const failedText = result.failed.map((f) => `${f.name}: ${f.error}`).join('; ');
+      this.importError = result.imported.length
+        ? `Imported ${result.imported.length} video${result.imported.length === 1 ? '' : 's'}; failed: ${failedText}`
+        : `Could not import video: ${failedText}`;
+    } else if (isRelink && result?.imported?.length) {
+      this.followNote = `Relinked clip ${relinkIndex + 1} video.`;
+    }
+    this.renderHead();
+    const targetNode = this.laneEl?.isConnected ? this.laneEl : this.root;
+    targetNode?.dispatchEvent(new CustomEvent('h3c-video-imported', {
+      bubbles: true,
+      detail: { ...(result ?? {}), relinkIndex: isRelink ? relinkIndex : null },
+    }));
+    return result;
   }
 
   activeTakeCreatedFor(index) {
@@ -2723,7 +2889,12 @@ export class TimelineEditor {
 
   generateLabel() {
     const count = this.takeCount(), label = this.pickedLabel();
-    if (!label) return renderLabel(this.selected + 1, count);
+    if (!label) {
+      if (model.isImported(this.state, this.selected)) {
+        return count > 1 ? `Regenerate ${count} takes with H3` : 'Regenerate with H3';
+      }
+      return renderLabel(this.selected + 1, count);
+    }
     return count > 1 ? `Generate ${count} takes of ${label}` : `Generate video ${label}`;
   }
 
@@ -2751,7 +2922,7 @@ export class TimelineEditor {
       const hasPreallocated = options != null && options.seedOverride != null;
       if (!hasPreallocated && !this.queueBatch) {
         const targets = bridge != null || layer != null || patch != null || options?.flatten != null ? [] : box != null ? [this.state.boxes[box - 1]]
-          : this.state.boxes.filter(item => !hasTake(this.statusOf(item))).slice(0, count);
+          : this.state.boxes.filter(item => needsAutoRender(item, this.statusOf(item))).slice(0, count);
         let changed = false;
         const context = this.host.context?.() ?? 39;
         for (const target of targets) {
@@ -3253,6 +3424,7 @@ export class TimelineEditor {
 
   drawStart(event) {
     if (event.button !== 0 || (event.pointerType === 'touch' && getComputedStyle(this.trackEl).touchAction.includes('pan-x'))) return;
+    if (event.target?.closest?.('.h3ct-video-drop-slot')) return;
     const rect = this.trackEl.getBoundingClientRect();
     const span = this.defaultSpan();
     const perPixel = span / (rect.width || 1);
@@ -3417,6 +3589,8 @@ export class TimelineEditor {
     this.renderButton.disabled = this.host.hasVideo?.()===false || !remaining || this.queuing || this.host.feeding?.()
       || !this.seedInput.validity.valid || this.readOnly.length > 0;
     this.addButton.disabled = this.readOnly.length > 0;
+    const importDisabled = this.readOnly.length > 0 || this.importingVideos || typeof this.host.importVideo !== 'function';
+    this.laneEl?.querySelectorAll?.('.h3ct-video-drop-slot').forEach((slot) => { slot.disabled = importDisabled; });
     this.renderButton.title = remaining
       ? `Queue ${remaining} run${remaining === 1 ? '' : 's'}, one per ${what} that has no take yet (outdated takes are kept; regenerate those one by one)`
       : `Every ${what} is rendered`;
@@ -3455,15 +3629,15 @@ export class TimelineEditor {
     const conflicts = this.status?.ok && !this.stale ? this.status.timing_conflicts ?? [] : [];
     const unavailable = this.status?.unavailable
       ? `Status is unavailable right now (${this.status.unavailable.replace(/^Status unavailable: /, '')}); the clips shown are the last known ones and are still saved.` : '';
-    const error = this.status && !this.status.ok ? this.status.error
-      : [unavailable, this.status?.export_error, ...conflicts].filter(Boolean).join(' ');
+    const error = this.importError || (this.status && !this.status.ok ? this.status.error
+      : [unavailable, this.status?.export_error, ...conflicts].filter(Boolean).join(' '));
     // Set by the Studio, whose mobile layout lets touches pan the track: reading styles after an edit restyles the
     // whole ComfyUI page, and so does replacing text that hasn't changed.
-    const text = error || this.followNote || (this.touchPan
+    const text = this.importNote || error || this.followNote || (this.touchPan
       ? 'Swipe to pan · drag edges to trim · tap a clip to edit · use + Clip to add'
-      : 'Drag a clip’s right edge to resize it · drag after the last clip to draw one · click a clip to edit it');
+      : 'Drag a clip’s right edge to resize it · drag after the last clip to draw one · drop videos here to import');
     if (this.hintEl.textContent !== text) this.hintEl.textContent = text;
-    this.hintEl.classList.toggle('problem', !!error);
+    this.hintEl.classList.toggle('problem', !this.importNote && !!error);
   }
 
   referenceOptions(refs = null) {
@@ -3559,11 +3733,16 @@ export class TimelineEditor {
       const seamWarnings = (this.stale ? null : status?.seam_warnings) ?? [];
       const checkIssue = !this.stale && hasCheckIssue(status?.check);
       const item = el('div', 'h3ct-box');
+      const isImported = model.isImported(this.state, index);
+      const isMissing = status?.status === 'missing';
       item.tabIndex = 0;
       item.setAttribute('role', 'button');
       item.setAttribute('aria-label', `Clip ${index + 1}`);
       item.dataset.rendered = isRendered ? '1' : '0';
+      item.dataset.imported = isImported ? '1' : '0';
+      item.dataset.status = status?.status ?? '';
       if (status) item.classList.add(status.status);
+      item.classList.toggle('imported', isImported);
       const inSelection = this.selectedIds.has(box.id);
       item.classList.toggle('selected', index === this.selected || inSelection);
       item.classList.toggle('multi-selected', this.selectedIds.size > 1 && inSelection);
@@ -3582,13 +3761,28 @@ export class TimelineEditor {
         image.draggable = false;
         item.append(image);
       }
-      const mark = { done: ' ✓', next: ' ●', outdated: ' ⟳' }[status?.status] ?? '';
+      const mark = { done: ' ✓', next: ' ●', outdated: ' ⟳', missing: ' ⚠' }[status?.status] ?? '';
       const warn = !info.problems.length && (seamWarnings.length > 0 || checkIssue) ? ' ⚠' : '';
       const label = el('span', 'h3ct-boxlabel',
         `${index > 0 && box.cut ? '✂ ' : ''}#${index + 1} · ${model.seconds(visible)} s${mark}${warn}`);
+      if (isMissing) {
+        label.append(el('span', 'h3ct-missing-badge', 'Missing video'));
+      } else if (isImported) {
+        label.append(el('span', 'h3ct-imported-badge', 'Imported'));
+      }
       item.append(label);
+      if (isMissing && !this.readOnly.length && typeof this.host.importVideo === 'function') {
+        const relink = button('Relink video', 'Upload a replacement video for this missing imported clip', () => {
+          this.select(index);
+          this.chooseImportVideos({ relinkIndex: index });
+        }, 'h3ct-tile-relink');
+        relink.addEventListener('pointerdown', (event) => event.stopPropagation());
+        relink.addEventListener('click', (event) => event.stopPropagation());
+        item.append(relink);
+      }
       if (box.layers?.length || box.patches?.length) this.drawStack(item, label, index);
-      item.title = [`Clip ${index + 1}: ${model.lengthLabel(this.state, index, context)}`, info.mode,
+      item.title = [`Clip ${index + 1}: ${model.lengthLabel(this.state, index, context)}`,
+        isImported ? `Imported${box.import_name ? ` · ${box.import_name}` : ''}${status?.video?.width && status?.video?.height ? ` · ${status.video.width}×${status.video.height}` : ''}` : info.mode,
         status?.status === 'outdated' ? `Outdated take, still playing: ${status.reason ?? 'the box changed since it was rendered'} Regenerate it to update it.` : status?.reason,
         box.prompt.trim().slice(0, 160), ...info.problems, ...seamWarnings.map((w) => w.message),
         checkIssue ? 'Continuity check found issues (open Takes → Continuity check).' : '',
@@ -3694,20 +3888,75 @@ export class TimelineEditor {
       nodes.push(mark);
     }
     nodes.push(...this.buildRangeOverlayNodes(span));
+    const canImport = !this.readOnly.length && typeof this.host.importVideo === 'function';
     if (this.draft != null) {
       const ghost = el('div', 'h3ct-draft', `${model.seconds(this.draft)} s`);
       ghost.style.left = percent(start / span);
       ghost.style.width = percent(this.draft / span);
       nodes.push(ghost);
+    } else if (canImport) {
+      const tailStart = ends.length ? Math.max(...ends) : 0;
+      const isEmpty = this.state.boxes.length === 0;
+      const slot = el('button', 'h3ct-video-drop-slot');
+      slot.type = 'button';
+      slot.dataset.dropSlot = 'sequential';
+      slot.dataset.tailStart = String(tailStart);
+      slot.disabled = this.importingVideos;
+      slot.setAttribute('aria-label', isEmpty ? 'Drop or click to add video' : 'Add video');
+      slot.title = 'Click or drop video files here to add to the Timeline';
+      slot.append(icon('plus'), el('span', null, isEmpty ? 'Drop or click to add video' : 'Add video'));
+      const remainingPct = percent(Math.max(0, span - tailStart) / span);
+      if (isEmpty) {
+        slot.style.left = '6px';
+        slot.style.width = 'clamp(172px, calc(100% - 12px), 260px)';
+        slot.style.maxWidth = 'calc(100% - 12px)';
+      } else {
+        slot.style.left = `calc(${percent(tailStart / span)} + 6px)`;
+        slot.style.width = `clamp(104px, calc(${remainingPct} - 12px), 240px)`;
+        slot.style.maxWidth = `calc(${remainingPct} - 12px)`;
+      }
+      slot.addEventListener('pointerdown', (event) => event.stopPropagation());
+      slot.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.chooseImportVideos();
+      });
+      slot.addEventListener('dragover', (event) => {
+        if (this.readOnly.length || this.importingVideos || typeof this.host.importVideo !== 'function') return;
+        if (!hasVideoDragFiles(event.dataTransfer)) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+        slot.classList.add('h3ct-drop-over');
+      });
+      slot.addEventListener('dragleave', (event) => {
+        if (event.target === slot || !slot.contains(event.relatedTarget)) slot.classList.remove('h3ct-drop-over');
+      });
+      slot.addEventListener('drop', (event) => {
+        slot.classList.remove('h3ct-drop-over');
+        this.trackEl.classList.remove('h3ct-drop-over');
+        if (event._h3cVideoDropHandled) return;
+        if (this.readOnly.length || this.importingVideos || typeof this.host.importVideo !== 'function') return;
+        const videoFiles = Array.from(event.dataTransfer?.files ?? []).filter(isVideoFile);
+        if (!videoFiles.length) return;
+        event._h3cVideoDropHandled = true;
+        event.preventDefault();
+        event.stopPropagation();
+        this.importVideoFiles(videoFiles);
+      });
+      nodes.push(slot);
     } else if (!this.state.boxes.length) {
-      nodes.push(el('span', 'h3ct-empty', 'Start with + Clip or drag here. Use Story in Studio to write prompts.'));
+      nodes.push(el('span', 'h3ct-empty', 'Start with + Clip or drag on the track to add a clip. Use Story in Studio to write prompts.'));
     }
     // Clips' and bridges' listeners use only their place and rendered state, which their key names.
     replaceChanged(this.trackEl, nodes, (node) => [
       node.getAttribute('aria-label') ?? '',
       node.dataset?.rendered ?? '',
+      node.dataset?.imported ?? '',
+      node.dataset?.status ?? '',
       node.dataset?.seamLeft ?? '',
       node.dataset?.seamRight ?? '',
+      node.dataset?.dropSlot ?? '',
+      node.dataset?.tailStart ?? '',
     ].join('|'));
     const cache = {connected: connectedObj, connectedSets: connected, renderIndex, described};
     this.renderStack(span, cache);
@@ -4369,19 +4618,29 @@ export class TimelineEditor {
       state: kind === 'continue' ? `Continues clip ${this.selected}` : bible ? JOIN_LABELS[kind] : ''});
     this.refmodFramesInput.checked = !!box.flf_refmods;
     this.refmodSection.set(!!box.flf_refmods, {disabled: locked});
+    const isImportedBox = model.isImported(this.state, this.selected);
     const renderedLen = model.renderedFrames(this.state, this.selected);
     const visibleLen = model.visibleFrames(this.state, this.selected);
     const isTrimmedLen = !box.freeze && visibleLen < renderedLen;
     this.exactInput.checked = !!box.exact;
+    this.exactInput.disabled = locked || isImportedBox;
     this.framesField.hidden = false;
-    this.lengthSettings.set(!!box.exact, {disabled: locked,
-      state: box.freeze
-        ? `${visibleLen} frames · freeze`
-        : isTrimmedLen
-          ? `${visibleLen} frames (trimmed from ${renderedLen})`
-          : box.exact ? `${box.frames} frames` : `${model.seconds(box.frames)} s on H3’s frame grid`});
-    this.framesInput.max = String(model.limits(model.isFresh(this.state, this.selected, trackIndex), this.host.context(),
-      model.maxFrames(this.state)).max);
+    this.lengthSettings.set(!!box.exact || isImportedBox, {disabled: locked || isImportedBox,
+      state: isImportedBox
+        ? (isTrimmedLen ? `${visibleLen} frames (trimmed from ${renderedLen}) · imported` : `${visibleLen} frames · imported`)
+        : box.freeze
+          ? `${visibleLen} frames · freeze`
+          : isTrimmedLen
+            ? `${visibleLen} frames (trimmed from ${renderedLen})`
+            : box.exact ? `${box.frames} frames` : `${model.seconds(box.frames)} s on H3’s frame grid`});
+    this.framesInput.max = String(isImportedBox
+      ? model.IMPORTED_MAX_FRAMES
+      : model.limits(model.isFresh(this.state, this.selected, trackIndex), this.host.context(), model.maxFrames(this.state)).max);
+    this.framesInput.readOnly = isImportedBox;
+    this.framesInput.disabled = locked || isImportedBox;
+    this.framesInput.title = isImportedBox
+      ? 'Imported video duration is fixed; drag the clip edges on the Timeline to trim non-destructively.'
+      : '';
     this.framesInput.value = String(visibleLen);
     this.seedInput.setCustomValidity('');
     this.seedInput.value = video.seed ?? '';
@@ -5181,6 +5440,35 @@ export class TimelineEditor {
       this.playJoinButton.title = `Play ${(joinRegion.end - joinRegion.start).toFixed(1)} s across the join into clip ${this.selected + 1}`;
     }
     const statusForInfo = this.stale || layer ? null : this.statusOf(box);
+    const isImported = !layer && model.isImported(this.state, this.selected);
+    const isMissing = isImported && statusForInfo?.status === 'missing';
+    if (this.importMetaEl) {
+      this.importMetaEl.hidden = !isImported;
+      this.importMetaEl.classList.toggle('missing', isMissing);
+      if (isImported) {
+        const srcName = box.import_name || statusForInfo?.source_name || 'External video';
+        const dims = statusForInfo?.video?.width && statusForInfo?.video?.height
+          ? ` · ${statusForInfo.video.width}×${statusForInfo.video.height}`
+          : '';
+        const items = [];
+        if (isMissing) {
+          items.push(el('span', 'h3ct-missing-badge', 'Missing video'));
+          items.push(el('span', 'h3ct-clip-import-text',
+            statusForInfo?.reason || `${srcName} is missing — relink or re-import video.`));
+          const relinkBtn = button('Relink video', 'Upload a replacement video file for this clip', () => {
+            this.chooseImportVideos({ relinkIndex: this.selected });
+          }, 'h3ct-primary');
+          relinkBtn.disabled = this.readOnly.length > 0 || this.importingVideos || typeof this.host.importVideo !== 'function';
+          items.push(relinkBtn);
+        } else {
+          items.push(el('span', 'h3ct-imported-badge', 'Imported'));
+          items.push(el('span', 'h3ct-clip-import-text', `${srcName}${dims}`));
+        }
+        this.importMetaEl.replaceChildren(...items);
+      } else if (this.importMetaEl.firstChild) {
+        this.importMetaEl.replaceChildren();
+      }
+    }
     const spoken = statusForInfo?.dialogue_problem;
     const blocking = [...info.problems, ...(spoken ? [`${spoken.charAt(0).toUpperCase()}${spoken.slice(1)}.`] : [])];
     const seamMsgs = (statusForInfo?.seam_warnings ?? []).map((w) => w.message);
@@ -5191,13 +5479,20 @@ export class TimelineEditor {
     this.dialogueField.hidden = !this.state.dialogue?.cues?.length;
     this.dialogueSelect.value = this.video().dialogue === 'manual' ? 'manual' : 'cues';
     setIconLabel(this.boxRenderButton,this.generateLabel());
+    const visibleLen = model.visibleFrames(this.state, this.selected);
+    const h3Max = model.limits(model.isFresh(this.state, this.selected, trackIndex), context, model.maxFrames(this.state)).max;
+    const tooLongForH3 = isImported && visibleLen > h3Max;
     // The continuity check's Retake shows this too, without the Generate button's modifier hint.
     this.generateTitle = layer ? `Render only video ${label} of this clip, keeping the clip’s other videos`
-      : 'Render only this clip using its seed mode, keeping its saved prompt and neighboring videos';
+      : tooLongForH3
+        ? `Clip is ${visibleLen} frames, exceeding H3’s ${h3Max}-frame limit; split or trim to ≤ ${h3Max} frames before regenerating with H3`
+        : isImported
+          ? 'Generates a new H3 clip and archives the imported video in Takes'
+          : 'Render only this clip using its seed mode, keeping its saved prompt and neighboring videos';
     const following = layer ? null : tracks.followingIndex(this.state, this.selected, trackIndex);
     const keptEnding = following != null && !model.isFresh(this.state, following, trackIndex)
       && hasTake(this.statusOf(this.state.boxes[following]));
-    this.boxRenderButton.title = keptEnding ? `${this.generateTitle}. Clip ${following + 1} continues from this clip, so `
+    this.boxRenderButton.title = (!tooLongForH3 && keptEnding) ? `${this.generateTitle}. Clip ${following + 1} continues from this clip, so `
       + 'the ending stays. Ctrl+click (⌘+click on Mac) to make a new ending.' : this.generateTitle;
     setText(this.layerShotsNote, layer ? `Shot images for video ${label} come in a later version; its First and Last `
       + 'frames are in Settings.' : '');
@@ -5206,7 +5501,7 @@ export class TimelineEditor {
     this.layerShotsNote.hidden = this.layerTakesNote.hidden = !layer;
     this.clipShotsEl.hidden = this.clipTakesEl.hidden = !!layer;
     this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || this.queueBatch || blocking.length > 0
-      || !this.seedInput.validity.valid || this.readOnly.length > 0;
+      || tooLongForH3 || !this.seedInput.validity.valid || this.readOnly.length > 0;
     if (this.countInput) this.countInput.disabled = this.boxRenderButton.disabled || !!this.queueBatch;
     const tags = info.tags.map((item) => `${item.tag} = ${item.name}`).join(', ');
     const guides = info.guides.map((item) => ` · ${item.name} guides the ${item.frame} frame`).join('');

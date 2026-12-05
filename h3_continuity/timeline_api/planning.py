@@ -118,6 +118,16 @@ def box_reuse_asset_identity(prepared, project):
     return identity
 
 
+def validate_managed_timeline(parsed):
+    """Reject Timelines that managed jobs cannot render yet (video layers, imported videos)."""
+    if parsed.layers:
+        raise APIError("unsupported_timeline", "H3 Timeline API: this Timeline has clips with several videos, which "
+                       "managed jobs can't render yet. Render it from the Studio.", status=422, path="/timeline")
+    if any(getattr(parsed, "imported", ())):
+        raise APIError("unsupported_timeline", "H3 Timeline API: this Timeline has imported videos, which "
+                       "managed jobs can't render yet. Render it from the Studio.", status=422, path="/timeline")
+
+
 class Planner:
     def __init__(self, profiles, assets, native_status):
         self.profiles, self.assets, self.native_status = profiles, assets, native_status
@@ -125,9 +135,7 @@ class Planner:
     def _units(self, project, scoped=True):
         prepared = project["prepared"]
         parsed = rules.parse(canonical(prepared["timeline"]).decode("utf-8"))
-        if parsed.layers:
-            raise APIError("unsupported_timeline", "H3 Timeline API: this Timeline has clips with several videos, which "
-                           "managed jobs can't render yet. Render it from the Studio.", status=422, path="/timeline")
+        validate_managed_timeline(parsed)
         context = int(prepared["settings"]["context_frames"])
         asset_identity = sorted({item["sha256"] for item in prepared.get("assets", [])
                                  if any(binding['kind'] != 'candidate' for binding in item['bindings'])})

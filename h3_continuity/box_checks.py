@@ -77,6 +77,8 @@ def record(entry, model, problems, drift, error=None, holds=None, seams=None):
 
 def _cached_overlap_check(src_dir, previous, entry, ctx_tok, seam_checks, store, *, prev_start_tok=None):
     """Stat-keyed LRU cache for latent_overlap_mismatch using single-open edge reads."""
+    if not store.has_segment_latents(src_dir, previous) or not store.has_segment_latents(src_dir, entry):
+        return None
     prev_path = store._latent_path(src_dir, previous)
     curr_path = store._latent_path(src_dir, entry)
     try:

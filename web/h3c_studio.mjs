@@ -6,7 +6,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=e274ca731029';
+import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=35c30f734cb3';
 import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
 
 import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=1eceda6a6f95';
@@ -14,7 +14,8 @@ import {historyShortcut} from './h3c_history.mjs?v=0559f3f3139d';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=59bd204b9854';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=d57df97e0f9f';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=d0136befae15';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4f53fe82a7b5';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -248,6 +249,13 @@ const CSS = `
 .h3cx-writer-message { min-width:0; overflow-wrap:anywhere; }
 .h3cx-focus textarea { min-width:0; }
 .h3cx-track-toolbar, .h3cx-audio-toolbar, .h3cx-text-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:6px; }
+.h3cx-size-match-banner { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:7px 10px; margin-bottom:6px;
+  border:1px solid #5283d6; border-radius:5px; background:#1c2c44; color:#dceaff; font-size:12px; }
+.h3cx-size-match-banner[hidden], .h3cx-size-match-notice[hidden] { display:none !important; }
+.h3cx-size-match-notice { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 8px; margin-bottom:8px;
+  border:1px solid #486285; border-radius:5px; background:#1b2432; color:#cfdcf0; font-size:12px; }
+.h3cx-size-match-text { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; }
+.h3cx-size-match-actions { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .h3cx-track-toolbar .h3cx-slot { flex-wrap:wrap; }
 .h3cx-library-toggle { display:inline-block; }
 .h3cx-split { position:absolute; z-index:4; background:transparent; touch-action:none; }
@@ -506,6 +514,15 @@ export class Studio {
       if (this.view === 'chosen') this.view = 'take';
       this.refresh();
     });
+    this.emptyImportMismatch = null;
+    root.addEventListener('h3c-video-imported', (event) => {
+      const detail = event.detail ?? {};
+      if (detail.wasEmpty && detail.firstMismatch?.orientationDiffers) {
+        this.emptyImportMismatch = detail.firstMismatch;
+      }
+      this.syncSizeMatchNotice();
+      this.refresh();
+    });
 
     const close = button('✕', 'Close the Studio (Esc)', () => this.close(), 'h3cx-close');
     close.setAttribute('aria-label', 'Close the Studio');
@@ -736,9 +753,14 @@ export class Studio {
     });
     this.clipPromptButton.setAttribute('aria-label', 'Inspect selected clip prompt');
     this.emptyInspector = el('p', 'h3cx-note h3cx-empty-inspector',
-      'Start with + Clip in the Timeline, or open Story to write prompts.');
+      'Start with + Clip, or click or drop video files onto a Timeline lane.');
+    this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
+    this.clipSizeMatchEl.hidden = true;
+    this.pages.box.append(this.clipSizeMatchEl);
+    this.patchSizeMatchEl = el('div', 'h3cx-size-match-notice');
+    this.patchSizeMatchEl.hidden = true;
     this.patchInspector = new PatchInspector(this);
-    this.pages.patch.append(this.patchInspector.root);
+    this.pages.patch.append(this.patchSizeMatchEl, this.patchInspector.root);
     this.inspector.append(this.inspectorTitle, this.clipPromptButton, this.emptyInspector, this.pages.box, this.pages.patch, this.pages.audio, this.pages.text, this.pages.overlap);
     this.focus = el('section', 'h3cx-focus');
     this.focus.setAttribute('aria-label', 'Project focus');
@@ -825,8 +847,11 @@ export class Studio {
     }, 'h3cx-marker-btn');
     decorateIcon(this.markerButton, 'marker', 'Add marker (M)');
     this.transport.toolsSlot.append(this.markerButton);
+    this.sizeMatchBanner = el('div', 'h3cx-size-match-banner');
+    this.sizeMatchBanner.setAttribute('role', 'status');
+    this.sizeMatchBanner.hidden = true;
     toolbar.append(el('h2', 'h3cx-title', 'Timeline'), this.actionsSlot, zoom);
-    this.track.append(toolbar, this.transport.root);
+    this.track.append(this.sizeMatchBanner, toolbar, this.transport.root);
     main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
     root.append(bar, this.conflictBanner, this.syncNoticeBanner, this.notice, activity, main, this.splitTrack, this.track, this.mobileNav);
@@ -1810,8 +1835,105 @@ export class Studio {
     if (target === 'patch' && this.patchInspector && editor) {
       this.patchInspector.show(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
     }
+    this.syncSizeMatchNotice();
     setText(this.focusContext, editor?.box() ? `Selected clip ${editor.selected + 1}` : 'No clip selected');
     this.renderMobile();
+  }
+
+  applyMatchTimelineSize(width, height) {
+    const ok = Boolean(this.host?.setSize?.(width, height));
+    if (ok) {
+      this.emptyImportMismatch = null;
+      if (this.host?.editor) this.host.editor.lastImportMismatch = null;
+      this.syncSizeMatchNotice();
+      this.refresh();
+    }
+    return ok;
+  }
+
+  syncSizeMatchNotice() {
+    const editor = this.host?.editor;
+    const tlSize = this.host?.timelineSize?.() ?? editor?.host?.timelineSize?.() ?? null;
+    const locked = (editor?.readOnly?.length ?? 0) > 0;
+    const canSet = !locked && typeof this.host?.setSize === 'function';
+
+    // Prominent banner above the Timeline when dropping mismatched-orientation footage onto a previously empty Timeline.
+    let banner = this.emptyImportMismatch ?? editor?.lastImportMismatch ?? null;
+    if (banner && tlSize) {
+      const check = aspectMismatch(banner.clipW, banner.clipH, tlSize[0], tlSize[1]);
+      if (!check.orientationDiffers) {
+        banner = null;
+        this.emptyImportMismatch = null;
+        if (editor) editor.lastImportMismatch = null;
+      }
+    }
+    if (this.sizeMatchBanner) {
+      this.sizeMatchBanner.hidden = !banner;
+      if (banner) {
+        const rec = Array.isArray(banner.recommendedSize) && banner.recommendedSize.length === 2
+          ? banner.recommendedSize
+          : recommendedSize(banner.clipW, banner.clipH);
+        const clipOrient = banner.clipW < banner.clipH ? 'portrait' : 'landscape';
+        const tlOrient = (tlSize?.[0] ?? banner.tlW) < (tlSize?.[1] ?? banner.tlH) ? 'portrait' : 'landscape';
+        const text = el('span', 'h3cx-size-match-text',
+          `Imported ${clipOrient} video (${banner.clipW}×${banner.clipH}) into a ${tlOrient} Timeline (${tlSize?.[0] ?? banner.tlW}×${tlSize?.[1] ?? banner.tlH}). Match Timeline size so AI patches and continuations match orientation.`);
+        const actions = el('span', 'h3cx-size-match-actions');
+        if (rec) {
+          const apply = button(`Match Timeline size (${rec[0]}×${rec[1]})`,
+            `Set Timeline width to ${rec[0]} and height to ${rec[1]}`,
+            () => this.applyMatchTimelineSize(rec[0], rec[1]), 'h3ct-primary');
+          apply.disabled = !canSet;
+          actions.append(apply);
+        }
+        const dismiss = button('Dismiss', 'Keep current Timeline size', () => {
+          this.emptyImportMismatch = null;
+          if (editor) editor.lastImportMismatch = null;
+          this.syncSizeMatchNotice();
+        });
+        actions.append(dismiss);
+        this.sizeMatchBanner.replaceChildren(text, actions);
+      } else if (this.sizeMatchBanner.firstChild) {
+        this.sizeMatchBanner.replaceChildren();
+      }
+    }
+
+    const renderNotice = (container, box) => {
+      if (!container) return;
+      if (!box || box.imported !== true || !tlSize) {
+        container.hidden = true;
+        if (container.firstChild) container.replaceChildren();
+        return;
+      }
+      const status = editor?.statusOf?.(box);
+      const clipW = status?.video?.width;
+      const clipH = status?.video?.height;
+      const check = aspectMismatch(clipW, clipH, tlSize[0], tlSize[1]);
+      if (!check.mismatched) {
+        container.hidden = true;
+        if (container.firstChild) container.replaceChildren();
+        return;
+      }
+      const rec = Array.isArray(status?.recommended_size) && status.recommended_size.length === 2
+        ? status.recommended_size
+        : recommendedSize(clipW, clipH);
+      container.hidden = false;
+      const text = el('span', 'h3cx-size-match-text', check.label);
+      const items = [text];
+      if (rec) {
+        const matchBtn = button(`Match Timeline size (${rec[0]}×${rec[1]})`,
+          `Set Timeline width to ${rec[0]} and height to ${rec[1]}`,
+          () => this.applyMatchTimelineSize(rec[0], rec[1]));
+        matchBtn.disabled = !canSet;
+        items.push(matchBtn);
+      }
+      container.replaceChildren(...items);
+    };
+
+    renderNotice(this.clipSizeMatchEl, editor?.box?.() ?? null);
+    const patchBox = this.inspectorTarget?.kind === 'patch'
+      ? (editor?.state?.boxes?.find((b) => b.id === this.inspectorTarget.boxId) ?? null)
+      : null;
+    renderNotice(this.patchSizeMatchEl, patchBox);
   }
 
   insertReference(text) {
@@ -1908,7 +2030,7 @@ export class Studio {
     const regions = this.host.editor.regions();
     this.place(regions.summary, this.summarySlot);
     this.place(this.host.savedBar, this.savedSlot);
-    for (const name of ['add', 'next', 'all']) this.place(regions[name], this.actionsSlot);
+    for (const name of ['add', 'next', 'all']) if (regions[name]) this.place(regions[name], this.actionsSlot);
     this.place(regions.open, this.fullLinks);
     this.place(regions.download, this.fullLinks);
     this.place(regions.panel, this.pages.box);
@@ -1959,6 +2081,10 @@ export class Studio {
     const editor = this.host?.editor;
     editor?.setLaneView();
     this.host = null;
+    this.emptyImportMismatch = null;
+    if (this.sizeMatchBanner) { this.sizeMatchBanner.hidden = true; this.sizeMatchBanner.replaceChildren(); }
+    if (this.clipSizeMatchEl) { this.clipSizeMatchEl.hidden = true; this.clipSizeMatchEl.replaceChildren(); }
+    if (this.patchSizeMatchEl) { this.patchSizeMatchEl.hidden = true; this.patchSizeMatchEl.replaceChildren(); }
     this.trackWidth = 0;
     if (editor) editor.touchPan = false;
     editor?.renderTrack();

@@ -643,6 +643,21 @@ def check_flatten_eligibility(
     """Decide whether flattening clip `box_index` can run losslessly on CPU (`instant`) or needs GPU VAE (`gpu`)."""
     from . import stacks, store, timeline as rules
 
+    source_take = timeline.source_take[box_index] if box_index < len(getattr(timeline, "source_take", [])) else None
+    resolved_base = stacks._resolve_base_entry(folder, timeline, manifest, box_index)
+    base_dir, base_entry = resolved_base if resolved_base is not None else (None, None)
+    is_imported = rules.is_imported(timeline, box_index) or bool(base_entry and base_entry.get("imported"))
+    if is_imported:
+        visible = rules.visible_frames(timeline, box_index)
+        max_frames = getattr(timeline, "max_frames", MAX_FRAMES) or MAX_FRAMES
+        if visible > max_frames:
+            return FlattenEligibility(
+                "gpu",
+                f"Clip exceeds H3 max length ({visible} > {max_frames} frames) for Flatten; split or trim to <= {max_frames} frames first.",
+                bool(base_entry.get("audio_sample_rate")) if base_entry else True,
+                blocked=True,
+            )
+
     box_id = timeline.boxes[box_index].id
     if box_id in getattr(timeline, "layers", {}) and timeline.layers[box_id]:
         return FlattenEligibility("gpu", "Clip has legacy video layers; requires GPU VAE flatten.", True)
@@ -651,9 +666,6 @@ def check_flatten_eligibility(
     if freeze is not None:
         return FlattenEligibility("gpu", "Freeze frame hold has no native H3 latents; requires GPU VAE flatten.", True)
 
-    source_take = timeline.source_take[box_index] if box_index < len(getattr(timeline, "source_take", [])) else None
-    resolved_base = stacks._resolve_base_entry(folder, timeline, manifest, box_index)
-    base_dir, base_entry = resolved_base if resolved_base is not None else (None, None)
     context_frames = int(base_entry.get("context_frames", 0)) if base_entry else 0
     active_base_created = base_entry.get("created") if base_entry else source_take
     rendered = rules.played_frames(timeline, box_index)
@@ -708,6 +720,15 @@ def check_flatten_eligibility(
         stacks.normalize_audio_mode(p.get("audio_mode")) in ("regenerate", "ai_audio_only", "mute", "duck")
         for p, _, _ in active
     )
+
+    if is_imported:
+        has_audio = bool(base_entry and base_entry.get("audio_sample_rate")) or any_audio_edit
+        return FlattenEligibility(
+            "gpu",
+            "Imported clip has no native H3 latents; requires GPU VAE flatten.",
+            has_audio,
+            blocked=False,
+        )
 
     if folder and base_entry is not None and base_entry.get("stem") and not store.has_segment_latents(base_dir, base_entry):
         return FlattenEligibility("gpu", "Base clip is missing its latent file; requires GPU VAE flatten.", True)

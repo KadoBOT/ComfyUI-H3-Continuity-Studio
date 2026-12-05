@@ -823,6 +823,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     now,
                     created,
                     earlier,
+                    video_latent=video,
                 )
             else:
                 for key in ("full_video", "draft_video", "preview_video", "partial_video"):
@@ -910,6 +911,12 @@ class H3C_SaveSegment(io.ComfyNode):
                     entry["latent_is_full_clip"] = True
                 if "played" in record:
                     entry["played"] = record["played"]
+                base_played = record.get("base_played")
+                if base_played is None and isinstance(segment.patch_meta, dict):
+                    base_played = segment.patch_meta.get("base_played")
+                is_full_window = not isinstance(patch_window, dict) or patch_window.get("is_full_clip", True)
+                if base_played is not None and is_full_window and int(base_played) > 0:
+                    entry["played"] = int(base_played)
                 if images is not None:
                     _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
                 store.save_segment(folder, entry, save_video, save_audio, waveform)
@@ -950,10 +957,13 @@ class H3C_SaveSegment(io.ComfyNode):
         now,
         created,
         earlier,
+        *,
+        video_latent=None,
     ):
-        """Arm D audio-only patch save: splice regenerated 40 Hz audio ticks into the base clip's full latent,
-        decode via raw `audio_vae` (or lazy workflow `audio` fallback), splice strictly `[in_frame, out_frame)`
-        with 20 ms cosine crossfades into the base waveform, and stream-copy base video packets with zero re-encode."""
+        """Arm D audio-only patch save: splice regenerated 40 Hz audio ticks into the base clip's full latent
+        (or save windowed latents for latentless imported clips), decode via raw `audio_vae` (or lazy workflow
+        `audio` fallback), splice strictly `[in_frame, out_frame)` with 20 ms cosine crossfades into the base
+        waveform (or zeros for silent imported clips), and stream-copy base video packets with zero re-encode."""
         from . import patches as patches_mod, stacks
 
         base_take = record.get("base_take") or segment.get("base_take")
@@ -971,25 +981,20 @@ class H3C_SaveSegment(io.ComfyNode):
                 )
                 if base_seg is not None:
                     base_found = (folder, base_seg)
-            if base_found is None and isinstance(seq_base, dict) and store.has_segment_latents(folder, seq_base):
+            if base_found is None and isinstance(seq_base, dict) and store.has_segment_media(folder, seq_base):
                 base_found = (folder, seq_base)
         if base_found is None:
             raise ValueError(
                 f"H3 Save Segment: base clip take {base_take!r} for audio patch {patch_id!r} could not be found"
             )
         base_dir, base_entry = base_found
-        if not store.has_segment_latents(base_dir, base_entry):
+        has_base_latents = store.has_segment_latents(base_dir, base_entry)
+        if not has_base_latents and not store.has_segment_media(base_dir, base_entry):
             raise ValueError(
                 f"H3 Save Segment: base clip take {base_entry.get('created')!r} for audio patch {patch_id!r} "
                 "is missing its saved latent file"
             )
         base_take = base_entry.get("created") or base_take
-
-        base_video, base_audio = store.load_segment_latents(base_dir, base_entry)
-        base_video, base_audio = base_video[:1], base_audio[:1]
-        base_ctx = int(base_entry.get("context_frames") or 0)
-        base_total_frames = timing.frames_for_tokens(base_video.shape[2])
-        base_played = int(store.played_frames(base_entry))
 
         audio_window = record.get("audio_window") or segment.get("audio_window")
         audio_window = audio_window if isinstance(audio_window, dict) else {}
@@ -998,12 +1003,9 @@ class H3C_SaveSegment(io.ComfyNode):
         if in_frame is None or out_frame is None:
             raise ValueError(f"H3 Save Segment: audio patch {patch_id!r} is missing in_frame/out_frame")
         in_frame, out_frame = int(in_frame), int(out_frame)
-        if not 0 <= in_frame < out_frame or base_ctx + out_frame > base_total_frames:
-            raise ValueError(
-                f"H3 Save Segment: audio patch {patch_id!r} has invalid frame range [{in_frame}, {out_frame}) "
-                f"for clip length {base_total_frames - base_ctx}"
-            )
 
+        base_ctx = int(base_entry.get("context_frames") or 0)
+        base_played = int(store.played_frames(base_entry))
         output_start_l = int(
             record.get("output_start_l")
             if record.get("output_start_l") is not None
@@ -1017,40 +1019,104 @@ class H3C_SaveSegment(io.ComfyNode):
         rel_out_tick = (
             record.get("rel_out_tick") if record.get("rel_out_tick") is not None else audio_window.get("rel_out_tick")
         )
-        if in_tick is None or out_tick is None:
-            derived = patches_mod.compute_audio_tick_window(
-                rendered_frames=max(1, base_total_frames - base_ctx),
-                context_frames=base_ctx,
-                in_frame=in_frame,
-                out_frame=out_frame,
-                total_audio_ticks=int(base_audio.shape[-1]),
+
+        if has_base_latents:
+            base_video, base_audio = store.load_segment_latents(base_dir, base_entry)
+            base_video, base_audio = base_video[:1], base_audio[:1]
+            base_total_frames = timing.frames_for_tokens(base_video.shape[2])
+            if not 0 <= in_frame < out_frame or base_ctx + out_frame > base_total_frames:
+                raise ValueError(
+                    f"H3 Save Segment: audio patch {patch_id!r} has invalid frame range [{in_frame}, {out_frame}) "
+                    f"for clip length {base_total_frames - base_ctx}"
+                )
+            if in_tick is None or out_tick is None:
+                derived = patches_mod.compute_audio_tick_window(
+                    rendered_frames=max(1, base_total_frames - base_ctx),
+                    context_frames=base_ctx,
+                    in_frame=in_frame,
+                    out_frame=out_frame,
+                    total_audio_ticks=int(base_audio.shape[-1]),
+                )
+                in_tick, out_tick = derived.in_tick, derived.out_tick
+                if rel_in_tick is None:
+                    rel_in_tick = derived.rel_in_tick if output_start_l == derived.output_start_l else in_tick
+                if rel_out_tick is None:
+                    rel_out_tick = derived.rel_out_tick if output_start_l == derived.output_start_l else out_tick
+            else:
+                in_tick, out_tick = int(in_tick), int(out_tick)
+                rel_in_tick = int(in_tick if rel_in_tick is None else rel_in_tick)
+                rel_out_tick = int(out_tick if rel_out_tick is None else rel_out_tick)
+
+            if (
+                not 0 <= in_tick < out_tick <= base_audio.shape[-1]
+                or not 0 <= rel_in_tick < rel_out_tick <= audio_latent.shape[-1]
+                or (out_tick - in_tick) != (rel_out_tick - rel_in_tick)
+                or audio_latent.shape[1:3] != base_audio.shape[1:3]
+            ):
+                raise ValueError(
+                    f"H3 Save Segment: audio patch {patch_id!r} tick slice [{rel_in_tick}:{rel_out_tick}] -> "
+                    f"[{in_tick}:{out_tick}] is incompatible with audio latent shapes "
+                    f"{tuple(audio_latent.shape)} / {tuple(base_audio.shape)}"
+                )
+
+            save_video_latent = base_video
+            save_audio_latent = base_audio.clone()
+            save_audio_latent[..., in_tick:out_tick] = audio_latent[:1, ..., rel_in_tick:rel_out_tick].to(
+                device=save_audio_latent.device, dtype=save_audio_latent.dtype
             )
-            in_tick, out_tick = derived.in_tick, derived.out_tick
-            if rel_in_tick is None:
-                rel_in_tick = derived.rel_in_tick if output_start_l == derived.output_start_l else in_tick
-            if rel_out_tick is None:
-                rel_out_tick = derived.rel_out_tick if output_start_l == derived.output_start_l else out_tick
+            entry_frames = base_total_frames
+            entry_context = base_ctx
+            latent_is_full_clip = True
         else:
-            in_tick, out_tick = int(in_tick), int(out_tick)
-            rel_in_tick = int(in_tick if rel_in_tick is None else rel_in_tick)
-            rel_out_tick = int(out_tick if rel_out_tick is None else rel_out_tick)
-
-        if (
-            not 0 <= in_tick < out_tick <= base_audio.shape[-1]
-            or not 0 <= rel_in_tick < rel_out_tick <= audio_latent.shape[-1]
-            or (out_tick - in_tick) != (rel_out_tick - rel_in_tick)
-            or audio_latent.shape[1:3] != base_audio.shape[1:3]
-        ):
-            raise ValueError(
-                f"H3 Save Segment: audio patch {patch_id!r} tick slice [{rel_in_tick}:{rel_out_tick}] -> "
-                f"[{in_tick}:{out_tick}] is incompatible with audio latent shapes "
-                f"{tuple(audio_latent.shape)} / {tuple(base_audio.shape)}"
+            run_video = (
+                segment.carried_video[:1]
+                if segment.carried_video is not None
+                else (video_latent[:1] if video_latent is not None else None)
             )
+            if run_video is None:
+                raise ValueError(
+                    f"H3 Save Segment: audio patch {patch_id!r} on imported clip is missing video latent geometry"
+                )
+            is_full_clip = bool(audio_window.get("is_full_clip", False))
+            base_total_frames = max(base_ctx + base_played, int(audio_window.get("output_end_l") or (base_ctx + base_played)))
+            if not 0 <= in_frame < out_frame <= base_played:
+                raise ValueError(
+                    f"H3 Save Segment: audio patch {patch_id!r} has invalid frame range [{in_frame}, {out_frame}) "
+                    f"for clip length {base_played}"
+                )
+            if in_tick is None or out_tick is None:
+                derived = patches_mod.compute_audio_tick_window(
+                    rendered_frames=max(1, base_total_frames - base_ctx),
+                    context_frames=base_ctx,
+                    in_frame=in_frame,
+                    out_frame=out_frame,
+                    total_audio_ticks=timing.ticks_for_frames(base_total_frames),
+                )
+                in_tick, out_tick = derived.in_tick, derived.out_tick
+                if rel_in_tick is None:
+                    rel_in_tick = derived.rel_in_tick if output_start_l == derived.output_start_l else in_tick
+                if rel_out_tick is None:
+                    rel_out_tick = derived.rel_out_tick if output_start_l == derived.output_start_l else out_tick
+            else:
+                in_tick, out_tick = int(in_tick), int(out_tick)
+                rel_in_tick = int(in_tick if rel_in_tick is None else rel_in_tick)
+                rel_out_tick = int(out_tick if rel_out_tick is None else rel_out_tick)
 
-        full_audio_latent = base_audio.clone()
-        full_audio_latent[..., in_tick:out_tick] = audio_latent[:1, ..., rel_in_tick:rel_out_tick].to(
-            device=full_audio_latent.device, dtype=full_audio_latent.dtype
-        )
+            if (
+                not 0 <= in_tick < out_tick
+                or not 0 <= rel_in_tick < rel_out_tick <= audio_latent.shape[-1]
+                or (out_tick - in_tick) != (rel_out_tick - rel_in_tick)
+            ):
+                raise ValueError(
+                    f"H3 Save Segment: audio patch {patch_id!r} tick slice [{rel_in_tick}:{rel_out_tick}] -> "
+                    f"[{in_tick}:{out_tick}] is incompatible with audio latent shape {tuple(audio_latent.shape)}"
+                )
+
+            save_video_latent = run_video
+            save_audio_latent = audio_latent[:1].clone()
+            entry_frames = timing.frames_for_tokens(save_video_latent.shape[2])
+            entry_context = base_ctx if is_full_clip else max(0, base_ctx - output_start_l)
+            latent_is_full_clip = is_full_clip
 
         if segment.audio_vae is not None:
             new_wave, new_sr = decode_raw_audio_latent(segment.audio_vae, audio_latent)
@@ -1165,17 +1231,17 @@ class H3C_SaveSegment(io.ComfyNode):
             if staged_mp4 and os.path.exists(staged_mp4):
                 os.remove(staged_mp4)
 
-        width, height = latents.pixel_size(base_video)
+        width, height = latents.pixel_size(save_video_latent)
         entry = {
             "patch": patch_id,
             "box": record.get("box") or store.box_of(base_entry),
             "stem": stem,
-            "frames": base_total_frames,
-            "context_frames": base_ctx,
+            "frames": entry_frames,
+            "context_frames": entry_context,
             "played": base_played,
             "base_take": base_take,
             "patch_origin_frame": 0,
-            "latent_is_full_clip": True,
+            "latent_is_full_clip": bool(latent_is_full_clip),
             "latent_width": width,
             "latent_height": height,
             "video": video_meta,
@@ -1186,7 +1252,7 @@ class H3C_SaveSegment(io.ComfyNode):
         }
         if audio_window:
             entry["audio_window"] = copy.deepcopy(audio_window)
-        store.save_segment(folder, entry, base_video, full_audio_latent, spliced_wave)
+        store.save_segment(folder, entry, save_video_latent, save_audio_latent, spliced_wave)
         return entry
 
     @classmethod

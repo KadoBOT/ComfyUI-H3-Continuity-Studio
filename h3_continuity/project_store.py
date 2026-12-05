@@ -510,13 +510,12 @@ def _key_kind(key: str) -> tuple[str, str]:
 def _entry_files_present(directory: str, entry: dict) -> bool:
     if not entry or not entry.get("stem"):
         return False
-    if not store.has_segment_latents(directory, entry):
-        return False
+    if store.has_segment_media(directory, entry):
+        return True
     video = entry.get("video")
     if isinstance(video, dict) and video.get("file"):
-        if not os.path.isfile(os.path.join(directory, video["file"])):
-            return False
-    return True
+        return False
+    return store.has_segment_latents(directory, entry)
 
 
 def _archive_record(kind: str, entry: dict, relative: str, now: datetime.datetime) -> dict:
@@ -1596,7 +1595,7 @@ def duplicate_project(project_id, new_title=None) -> dict:
                 if takes.busy(src_folder):
                     raise ValueError(takes.BUSY)
                 os.makedirs(os.path.dirname(dst_folder), exist_ok=True)
-                shutil.copytree(src_folder, dst_folder)
+                shutil.copytree(src_folder, dst_folder, ignore=shutil.ignore_patterns(".latent_cache"))
                 copied_dir = True
                 manifest_path = os.path.join(dst_folder, store.MANIFEST)
                 if os.path.isfile(manifest_path):
