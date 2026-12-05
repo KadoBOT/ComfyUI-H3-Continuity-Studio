@@ -1,6 +1,6 @@
 # Clip Take Clear, Delete Current Take, and Mobile Rebuild Button — Design
 
-**Date:** 2026-12-05  
+**Date:** 2026-12-05
 **Status:** Approved
 
 ## Intent & Why
