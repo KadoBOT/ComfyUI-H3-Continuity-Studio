@@ -1813,7 +1813,7 @@ class H3C_Timeline(io.ComfyNode):
             stamps = []
             for index in sorted(sources):
                 entry = entries.get(index)
-                if entry and store.has_segment_media(folder, entry):
+                if entry and (store.has_segment_latents(folder, entry) or store.has_segment_media(folder, entry)):
                     stamps.append((index, *store.latent_stamp(folder, entry)))
                 else:
                     stamps.append((index, None))
@@ -2126,7 +2126,9 @@ class H3C_Timeline(io.ComfyNode):
                 return cls.replace(chosen, parsed, name, folder, manifest, by_index, is_done, known,
                                    clip, vae, audio_vae, ref_image_size, negative)
         if next_index is None:
-            return cls.finish(name, folder, parsed, manifest, is_done, known, missing=missing)
+            if missing:
+                return cls.finish(name, folder, parsed, manifest, is_done, known, missing=missing)
+            return cls.finish(name, folder, parsed, manifest, is_done, known)
         if parsed.video_slices and parsed.video_slices[0] in images:
             partial_video.keep_source(folder, name, parsed.video_slices[0], images, audios, width, height,
                                       MediaHashes(images, audios).digest)
@@ -3405,7 +3407,7 @@ class H3C_Timeline(io.ComfyNode):
             manifest = latest
             count = len(parsed.boxes)
             if missing:
-                info = _missing_media_error(parsed, missing) + " Nothing to generate."
+                info = _missing_media_error(parsed, missing)
             else:
                 info = ("The box" if count == 1 else f"All {count} boxes") + f" of '{name}' {'is' if count == 1 else 'are'} rendered"
             now = datetime.datetime.now()
