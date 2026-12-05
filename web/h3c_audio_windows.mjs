@@ -140,7 +140,7 @@ export function sourceOrigin(state, clip) {
     if(replacement.file)return {file:structuredClone(replacement.file)};
     slot=replacement.source;
   }
-  const file=(state.audio_clips??[]).find(c=>c.slot===slot)?.file;
+  const file=[...(state.audio_clips??[]),...(state.voice_clips??[])].find(c=>c.slot===slot)?.file;
   return file?{file:structuredClone(file)}:{source:slot};
 }
 
@@ -163,6 +163,16 @@ export function lockEligibility(state, clip) {
   const boxes=state.boxes.map(box=>{const vis=visibleBoxFrames(box);const span={id:box.id,start,duration:vis/24};start+=span.duration;return span;});
   const candidate={...clip,box_windows:captureWindows(clip,boxes,sourceOrigin(state,clip))};
   const conflicts=[];
+  let resolvedSlot=clip.slot,replacedByFile=false;const seen=new Set();
+  while(state.reference_replacements?.[resolvedSlot] && !seen.has(resolvedSlot)) {
+    seen.add(resolvedSlot);
+    const replacement=state.reference_replacements[resolvedSlot];
+    if(replacement.file){replacedByFile=true;break;}
+    resolvedSlot=replacement.source;
+  }
+  if(!replacedByFile && (state.refmods??[]).some(ref=>ref.slot===resolvedSlot && (ref.strength??1)>0)) {
+    conflicts.push('Box-bound audio cannot use an aliased audio RefMod; restore or switch its source before locking.');
+  }
   if(clip.in_full_video && !equivalentWindows(outputWindows(clip,resolveWindows(clip,boxes),parts),outputWindows(candidate,resolveWindows(candidate,boxes),parts))) {
     for(let index=1;index<state.boxes.length;index++)if((state.bridges??[]).some(b=>b.before===state.boxes[index].id && b.mode!=='replace')) {
       conflicts.push(`Resolve the inserted bridge before box ${index+1} before locking: locking would change this soundtrack's playback.`);

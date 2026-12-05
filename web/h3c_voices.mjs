@@ -1,22 +1,37 @@
 // Voice clips: sound files uploaded into the Timeline for a character's voice, in slots numbered after the node's
 // three wired audio inputs. The Cast page gives each to a character, the Studio lists them among the audio
 // references, and the node sends a clip whole to H3 in each box where its character speaks.
-import * as model from './h3c_timeline_model.mjs?v=377a04c22a76';
+import * as model from './h3c_timeline_model.mjs?v=e274ca731029';
 
 export const LONG_CLIP_SECONDS = 30;
 const FIRST_SLOT = 4;
 
-// The first slot from audio4 up that no clip holds and nothing in the Timeline names (a prompt, a character's clip
-// or a reference switch), so a new clip never takes over a removed one's mentions.
-export function freeVoiceSlot(state) {
-  const used = new Set([...(state.voice_clips ?? []).map((clip) => clip.slot), ...(state.disabled_refs ?? [])]);
-  for (const text of [state.prompt, ...state.boxes.map((box) => box.prompt)]) {
-    for (const {name} of model.mentions(text)) used.add(name);
+// The first slot from audio4 up that no audio lane, voice clip, or Timeline reference names (prompts, replacements,
+// character voice clips, timed text, dialogue, or RefMods), so uploaded lanes and voices never collide with wired
+// audio1..3 or each other.
+export function freeAudioSlot(state) {
+  const used = new Set([
+    ...(state.audio_clips ?? []).map((clip) => clip.slot),
+    ...(state.voice_clips ?? []).map((clip) => clip.slot),
+    ...(state.disabled_refs ?? []),
+    ...Object.keys(state.reference_replacements ?? {}),
+    ...Object.values(state.reference_replacements ?? {}).map((item) => item?.source).filter(Boolean),
+    ...(state.refmods ?? []).map((ref) => ref.slot),
+  ]);
+  for (const text of [state.prompt, ...(state.boxes ?? []).map((box) => box.prompt), ...(state.bridges ?? []).map((bridge) => bridge.prompt)]) {
+    if (typeof text === 'string') for (const {name} of model.mentions(text)) used.add(name);
   }
   for (const entity of state.bible?.entities ?? []) if (entity.voice_clip) used.add(entity.voice_clip);
+  if (state.timed_text?.audio_slot) used.add(state.timed_text.audio_slot);
+  for (const lane of state.text_lanes ?? []) if (lane.attachment?.audio_slot) used.add(lane.attachment.audio_slot);
+  for (const cue of state.dialogue?.cues ?? []) if (cue.recording?.slot) used.add(cue.recording.slot);
   let number = FIRST_SLOT;
   while (used.has(`audio${number}`)) number += 1;
   return `audio${number}`;
+}
+
+export function freeVoiceSlot(state) {
+  return freeAudioSlot(state);
 }
 
 export function voiceClipOf(state, entity) {

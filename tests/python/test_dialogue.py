@@ -95,7 +95,7 @@ class ValidationTest(unittest.TestCase):
         self.check_rejected(cues(cue(start=2.0, end=2.0)), "after its start")
         self.check_rejected(cues(cue(portrayal="maybe")), "on_screen, voiceover or unknown")
         self.check_rejected(cues(cue(text="<d>Hi</d>")), "<d>")
-        self.check_rejected(cues(cue(slot="audio4")), "audio1, audio2 or audio3")
+        self.check_rejected(cues(cue(slot="audio0")), "audio slot")
         self.check_rejected(cues(cue(start=1.0, end=2.0, spans=[{"start": 0.5, "end": 1.5, "portrayal": "voiceover"}])),
                             "inside its cue")
         self.check_rejected(cues(cue(start=1.0, end=3.0, spans=[{"start": 1.0, "end": 2.0, "portrayal": "voiceover"},

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import av
 
-from .. import nodes, store
+from .. import audio_tracks, nodes, store, timeline as rules
 from .assets import contained, file_hash
 from .contracts import APIError, digest
 from .planning import media_units, native_status
@@ -163,15 +163,29 @@ class Artifacts:
                 raise APIError("full_video_unavailable", "Full video could not be materialized with every planned bridge.", status=409)
             rate = next((item["audio"]["sample_rate"] for item in artifacts if item.get("audio")),None)
             soundtrack = sorted((clip for clip in project["prepared"]["timeline"].get("audio_clips",[])
-                                 if clip.get("in_full_video") is True),key=lambda clip:clip["slot"])
+                                 if clip.get("in_full_video") is True),key=lambda clip:int(clip["slot"][5:]))
             if soundtrack:
-                # Native placement uses the first marked original's clock/rate,
-                # which can differ from the generated H3 unit waveforms.
+                # Native placement uses the first marked soundtrack's effective clock/rate,
+                # which can differ from the generated H3 unit waveforms or superseded original upload.
                 slot = soundtrack[0]["slot"]
-                asset = next(asset for asset in project["assets"] if any(
-                    binding.get("kind") == "audio_clip" and binding.get("slot") == slot
-                    for binding in asset["bindings"]))
-                rate = self.records.get_blob_record("asset",asset["asset_id"])["media"]["sample_rate"]
+                replacements = project["prepared"]["timeline"].get("reference_replacements") or {}
+                if slot in replacements:
+                    replacement_asset = next((asset for asset in project["assets"] if any(
+                        binding.get("kind") == "reference_replacement" and binding.get("slot") == slot
+                        for binding in asset["bindings"])), None)
+                    if replacement_asset is not None:
+                        rate = self.records.get_blob_record("asset", replacement_asset["asset_id"])["media"]["sample_rate"]
+                    else:
+                        folder = store.sequence_dir(nodes.sequences_root(), project["sequence"])
+                        manifest = store.load_manifest(folder)
+                        parsed = rules.parse(json.dumps(project["prepared"]["timeline"]))
+                        effective_file = audio_tracks.marked(parsed, manifest.get("reference_audio"))[0]["file"]
+                        rate = audio_tracks.metadata(effective_file)["sample_rate"]
+                else:
+                    asset = next(asset for asset in project["assets"] if any(
+                        binding.get("kind") == "audio_clip" and binding.get("slot") == slot
+                        for binding in asset["bindings"]))
+                    rate = self.records.get_blob_record("asset",asset["asset_id"])["media"]["sample_rate"]
             fps = project.get("profile_snapshot", {}).get("output_fps", 24)
             descriptor = {**descriptor,"audio_sample_rate": rate,
                           "output_frames": sum(round(unit["frames"] * fps / 24) for unit in media_units(job["plan"]["units"]))}

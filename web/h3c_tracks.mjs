@@ -307,7 +307,15 @@ export function trackContents(state, id) {
 export function removeTrack(state, id) {
   const gone=new Set(state.boxes.filter(b=>b.track===id).map(b=>b.id));
   state.tracks=state.tracks.filter(t=>t.id!==id); state.boxes=state.boxes.filter(b=>!gone.has(b.id));
-  if (state.audio_clips) state.audio_clips=state.audio_clips.filter(c=>c.track!==id);
+  if (state.audio_clips) {
+    const removedClips = state.audio_clips.filter(c=>c.track===id);
+    state.audio_clips=state.audio_clips.filter(c=>c.track!==id);
+    for (const clip of removedClips) {
+      if (clip.file) state.disabled_refs=[...new Set([...state.disabled_refs??[],clip.slot])];
+      if (state.reference_replacements?.[clip.slot]) delete state.reference_replacements[clip.slot];
+    }
+    if (state.reference_replacements && !Object.keys(state.reference_replacements).length) delete state.reference_replacements;
+  }
   if (state.text_lanes) state.text_lanes=state.text_lanes.filter(t=>t.track!==id);
   if (state.overlap_switches) state.overlap_switches=state.overlap_switches.filter(s=>!gone.has(s.from)&&!gone.has(s.to));
   if (state.bridges) state.bridges=state.bridges.filter(b=>!gone.has(b.before));

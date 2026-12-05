@@ -54,7 +54,7 @@ window.make=attached=>{
  request:async(_,options)=>{server={...server,...options.body,revision:server.revision+1};return structuredClone(server);}});session.install(server);}
  const studio=new Studio();window.studio=studio;studio.open(host);
  window.editor=editor;window.host=host;window.lanes=editor.audioLanes;window.confirmAnswer=true;window.confirmCalls=0;
- window.showAudio=()=>{lanes.selectAudio('audio1','a');studio.setInspectorVisible(true);studio.setMobilePage('clip');};
+ window.showAudio=()=>{lanes.selectAudio(editor.state.audio_clips[0]?.slot??'audio4','a');studio.setInspectorVisible(true);studio.setMobilePage('clip');};
  window.roundtrip=async()=>{const before=model.serialize(editor.state);if(session)await session.save();editor.load();if(model.serialize(editor.state)!==before)throw Error('save/reload lost editor data');if(session&&server.timeline.audio_clips[0].box_windows===undefined)throw Error('attached save lost bindings');};
  window.actions={resize:()=>{editor.state.boxes[0].frames=144;editor.commit();},duplicate:()=>{editor.selected=0;editor.duplicate();},
  insert:()=>{const index=model.addBox(editor.state,39);const added=editor.state.boxes.splice(index,1)[0];editor.state.boxes.splice(1,0,added);editor.commit();},
@@ -97,9 +97,9 @@ with sync_playwright() as p:
         assert page.locator('.h3ct-audio-gap').count()>=1
         page.locator('.h3ct-audio-clip[data-box="b"]').scroll_into_view_if_needed()
         page.screenshot(path=str(ROOT/'.tmp'/f'box-audio-segments-{attached}.png'))
-        assert page.evaluate("()=>{editor.state.boxes[0].frames=48;editor.commit();lanes.selectAudio('audio1','a');const player=lanes.settings.querySelector('audio');const clipped=player.audioWindow.duration===2;editor.state.boxes[0].frames=144;editor.commit();return clipped&&lanes.settings.querySelector('audio').audioWindow.duration===4;}")
+        assert page.evaluate("()=>{editor.state.boxes[0].frames=48;editor.commit();lanes.selectAudio(editor.state.audio_clips[0].slot,'a');const player=lanes.settings.querySelector('audio');const clipped=player.audioWindow.duration===2;editor.state.boxes[0].frames=144;editor.commit();return clipped&&lanes.settings.querySelector('audio').audioWindow.duration===4;}")
         assert page.get_by_role('spinbutton',name='Video start (s)',exact=True).is_disabled()
-        page.evaluate("()=>{editor.state.timed_text={version:1,source_name:'words',source_sha256:'0'.repeat(64),enabled:true,sync_audio:true,audio_slot:'audio1',start:0,source_start:0,duration:8,direction:'',cues:[{id:'x',start:5,end:6,text:'Hello'}]};editor.commit();lanes.selectText();}")
+        page.evaluate("()=>{editor.state.timed_text={version:1,source_name:'words',source_sha256:'0'.repeat(64),enabled:true,sync_audio:true,audio_slot:editor.state.audio_clips[0].slot,start:0,source_start:0,duration:8,direction:'',cues:[{id:'x',start:5,end:6,text:'Hello'}]};editor.commit();lanes.selectText();}")
         sync=page.get_by_role('checkbox',name='Sync text to audio',exact=True)
         sync.click()
         assert sync.is_checked()

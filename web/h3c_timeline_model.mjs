@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=ce198869f6e1';
+import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=807393ef914d';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=377a04c22a76';
-import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked} from './h3c_audio_windows.mjs?v=1fba81786b1d';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=377a04c22a76';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=e274ca731029';
+import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=6bc30d9a9c2b';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=e274ca731029';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -1077,7 +1077,8 @@ export function editAudioClip(clip, mode, delta) {
 }
 
 export function soundtrackSlots(state) {
-  return (state.audio_clips ?? []).filter(clip => clip.in_full_video === true && clip.file).map(clip => clip.slot).sort();
+  return (state.audio_clips ?? []).filter(clip => clip.in_full_video === true && clip.file).map(clip => clip.slot)
+    .sort((a, b) => slotNumber(a) - slotNumber(b));
 }
 
 export function soundtrackLine(slots) {
@@ -1664,8 +1665,22 @@ function invalidateReferenceDescriptions(state, slot) {
   }
 }
 
+function boxBoundRefmodProblem(state, replacements) {
+  const bound = (state.audio_clips ?? []).filter(clip => clip.box_windows);
+  if (!bound.length) return;
+  const active = new Set(effectiveRefmods({...state, reference_replacements: replacements}).map(ref => ref.slot));
+  if (bound.some(clip => active.has(clip.slot))) {
+    throw new Error('Box-bound audio cannot use an aliased audio RefMod; unlock it first.');
+  }
+}
+
+function rebindLockedAudioWindows(state) {
+  for (const clip of state.audio_clips ?? []) {
+    if (clip.box_windows) clip.box_windows.source = sourceOrigin(state, clip);
+  }
+}
+
 export function setReferenceReplacement(state, slot, replacement, pools) {
-  if(audioSourceLocked(state,slot))throw Error('Unlock audio from boxes before replacing its source.');
   if (!referenceType(slot)) throw new Error('Choose a valid reference.');
   if (!!replacement.source === !!replacement.file) throw new Error('Choose a reference or a file.');
   if (replacement.source && referenceType(slot) !== referenceType(replacement.source)) throw new Error('Replacement must have the same reference type.');
@@ -1677,21 +1692,24 @@ export function setReferenceReplacement(state, slot, replacement, pools) {
   const next = referencePools({...state,reference_replacements:replacements},pools);
   const resolved = next[referenceGroup[referenceType(slot)]].find(ref=>ref.name===slot);
   if (resolved.problem) throw new Error(resolved.problem);
+  boxBoundRefmodProblem(state, replacements);
   state.reference_replacements = replacements;
+  rebindLockedAudioWindows(state);
   invalidateReferenceDescriptions(state,slot);
 }
 
 export function restoreReferenceReplacement(state, slot) {
-  if(audioSourceLocked(state,slot))throw Error('Unlock audio from boxes before replacing its source.');
   const replacements={...state.reference_replacements};
   delete replacements[slot];
   if(referenceType(slot)==='video'&&replacements[slot.replace('video','video_audio')]?.source)
     delete replacements[slot.replace('video','video_audio')];
   const problem=soundtrackPairingProblems(replacements)[0]?.[1];
   if(problem)throw new Error(problem);
+  boxBoundRefmodProblem(state, replacements);
   invalidateReferenceDescriptions(state,slot);
   if (state.reference_replacements) state.reference_replacements=replacements;
   if (!Object.keys(state.reference_replacements ?? {}).length) delete state.reference_replacements;
+  rebindLockedAudioWindows(state);
 }
 
 export function switchReference(state, from, to, pools) {

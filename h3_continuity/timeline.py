@@ -260,9 +260,13 @@ def is_studio_slot(name):
     return is_picture_slot(name) and slot_number(name) > len(IMAGE_SLOTS)
 
 
+def is_audio_slot(name):
+    return isinstance(name, str) and re.fullmatch(r"audio[1-9]\d*", name) is not None
+
+
 def is_voice_slot(name):
     """Voice clips saved in the Timeline are numbered after the node's 3 wired audio inputs."""
-    return isinstance(name, str) and re.fullmatch(r"audio[1-9]\d*", name) is not None and slot_number(name) > MAX_REF_AUDIOS
+    return is_audio_slot(name) and slot_number(name) > MAX_REF_AUDIOS
 
 
 def parse(text):
@@ -350,11 +354,13 @@ def parse(text):
         raise _error("audio_clips must be a list")
     audio_slots = set()
     for clip in parsed.audio_clips:
-        if not isinstance(clip, dict) or clip.get("slot") not in AUDIO_SLOTS or clip["slot"] in audio_slots:
-            raise _error("audio clips need unique audio1, audio2 or audio3 slots")
+        if not isinstance(clip, dict) or not is_audio_slot(clip.get("slot")) or clip["slot"] in audio_slots:
+            raise _error("audio clips need unique audio slots")
         audio_slots.add(clip["slot"])
         if "file" in clip:
             audio_file(clip["file"])
+        elif clip["slot"] not in AUDIO_SLOTS:
+            raise _error(f"uploaded audio clip {clip['slot']} needs an audio file")
         for key in ("start", "source_start", "duration"):
             value = _number(clip.get(key), f"audio clip {key}")
             if value < 0 or (key == "duration" and value == 0):
@@ -393,6 +399,8 @@ def parse(text):
     for clip in parsed.voice_clips:
         if not isinstance(clip, dict) or not is_voice_slot(clip.get("slot")) or clip["slot"] in voiced:
             raise _error("voice clips need unique slots from audio4 up")
+        if clip["slot"] in audio_slots:
+            raise _error(f"{clip['slot']} has both an audio clip and a voice clip")
         voiced.add(clip["slot"])
         audio_file(clip.get("file"))
     from . import reference_replacements

@@ -117,7 +117,7 @@ def fingerprint(timeline):
 def marked(timeline, snapshots=None):
     """The clips the full video plays instead of H3's audio, as placed, in slot order."""
     clips = []
-    for clip in sorted(timeline.audio_clips, key=lambda clip: clip['slot']):
+    for clip in sorted(timeline.audio_clips, key=lambda clip: rules.slot_number(clip['slot'])):
         if clip.get('in_full_video') is not True:
             continue
         file = reference_replacements.file_for(timeline, clip['slot'])

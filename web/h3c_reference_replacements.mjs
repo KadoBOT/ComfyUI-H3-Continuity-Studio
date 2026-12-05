@@ -1,7 +1,6 @@
-import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=377a04c22a76';
+import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=e274ca731029';
 import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {referenceChip} from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import {audioSourceLocked} from './h3c_audio_windows.mjs?v=1fba81786b1d';
 
 const ACCEPT = {image:'image/*',video:'video/*,.mkv,.mov,.webm,.mp4',audio:'audio/*,.wav,.flac,.mp3,.ogg,.m4a',video_audio:'audio/*,video/*,.wav,.flac,.mp3,.mp4'};
 const element = (tag,text) => { const node=document.createElement(tag); if(text)node.textContent=text; return node; };
@@ -41,6 +40,8 @@ export class ReferenceReplacements {
 
   sources() {return this.editor.host.referenceSources?.() ?? this.editor.host.connected();}
 
+  isAudioLane(slot) {return (this.state?.audio_clips ?? []).some(clip=>clip.slot===slot);}
+
   sourceSignature(slot) {
     const ref=this.editor.referenceOptions().find(value=>value.name===slot);
     const mod=ref?.refmod?effectiveRefmods(this.editor.state,{includeDisabled:true}).find(value=>value.slot===slot):null;
@@ -64,7 +65,10 @@ export class ReferenceReplacements {
       player.controls=true;player.preload='metadata';player.src=this.editor.host.viewUrl(ref.mediaFile);media.append(player);
     }
     media.append(element('p',ref?.title??slot));
-    this.message=element('p',preview?'':`Choosing a reference switches every use to its name, enables it and disables @${slot}. Uploading replaces the media under @${slot}.`);
+    const audioLane=this.isAudioLane(slot);
+    this.message=element('p',preview?'':audioLane
+      ?`Choosing a reference or uploading replaces the audio source under @${slot} while keeping its timeline placement and splits.`
+      :`Choosing a reference switches every use to its name, enables it and disables @${slot}. Uploading replaces the media under @${slot}.`);
     this.message.setAttribute('role','status');
     const actions=element('div');actions.className='h3cr-replacement-actions';
     this.uploadButton=button('Upload replacement…',()=>this.input.click());
@@ -77,7 +81,10 @@ export class ReferenceReplacements {
     else for(const source of Object.values(referencePools(this.state,this.sources(),this.editor.host.viewUrl)).flat()) {
       if(source.name===slot||source.problem||referenceType(source.name)!==referenceType(slot))continue;
       const replacement={source:source.name};
-      try {switchReference(structuredClone(this.state),slot,source.name,this.sources());}
+      try {
+        if(audioLane)setReferenceReplacement(structuredClone(this.state),slot,replacement,this.sources());
+        else switchReference(structuredClone(this.state),slot,source.name,this.sources());
+      }
       catch {continue;}
       const choose=button('',()=>this.apply(replacement));choose.dataset.source=source.name;
       choose.setAttribute('aria-label',`Use ${source.name} for ${slot}`);choose.append(referenceChip(source));choices.append(choose);
@@ -175,18 +182,19 @@ export class ReferenceReplacements {
   apply(replacement) {
     if(!this.valid())return;
     try {
-      if(replacement.source)switchReference(this.state,this.slot,replacement.source,this.sources());
+      const switched=Boolean(replacement.source&&!this.isAudioLane(this.slot));
+      if(switched)switchReference(this.state,this.slot,replacement.source,this.sources());
       else {
         setReferenceReplacement(this.state,this.slot,replacement,this.sources());
         this.state.disabled_refs=(this.state.disabled_refs??[]).filter(name=>name!==this.slot);
       }
       this.editor.commit();this.editor.renderRefmods();this.editor.host.undoStep?.();this.close();
-      this.resolveDescription(replacement.source??this.slot);
+      this.resolveDescription(switched?replacement.source:this.slot);
     }catch(error){this.message.textContent=error.message;this.message.classList.add('problem');}
   }
 
   async upload(file) {
-    if(this.busy||!this.valid()||audioSourceLocked(this.state,this.slot))return;
+    if(this.busy||!this.valid())return;
     const operation=this.operation,slot=this.slot;
     this.busy=true;this.uploadButton.disabled=true;this.message.classList.remove('problem');this.message.textContent='Uploading replacement…';
     try {

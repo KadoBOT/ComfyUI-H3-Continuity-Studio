@@ -174,7 +174,8 @@ def _schemas():
                                                 ('start', 'source_start', 'duration')),
                            'by_box': {'type': 'object', 'additionalProperties': audio_window}},
                           ('version', 'source', 'placement', 'by_box'))
-    audio = _object({"track": ID, "slot": {"enum": ["audio1", "audio2", "audio3"]}, "file": FILE, "start": NONNEGATIVE,
+    audio_slot = {"type": "string", "pattern": r"^audio[1-9][0-9]*$"}
+    audio = _object({"track": ID, "slot": audio_slot, "file": FILE, "start": NONNEGATIVE,
                      "source_start": NONNEGATIVE, "duration": POSITIVE, "source_duration": POSITIVE, "description": TEXT,
                      "layer": {"enum": ["music", "soundscape", "shot"]}, "in_full_video": BOOL, "locked": BOOL,
                      'box_windows': box_windows},
@@ -187,7 +188,7 @@ def _schemas():
                         "fade": {"type": "integer", "minimum": 0, "maximum": 12}, "sound": ID},
                         ("id", "from", "to", "at", "fade", "sound"))),
                     "dialogue": {"type": ["object", "null"]},
-                    "bridges": _array(bridge), "still_requests": _array(receipt), "audio_clips": _array(audio, maxItems=3),
+                    "bridges": _array(bridge), "still_requests": _array(receipt), "audio_clips": _array(audio),
                     "pictures": _array(_object({"slot": IMAGE, "file": FILE, "title": TEXT}, ("slot",), extra=True)),
                     "voice_clips": _array(_object({"slot": REFMOD_SLOT, "file": FILE}, ("slot",), extra=True)),
                     "plates": _array(_object({"id": ID, "slot": IMAGE, "image": FILE}, ("id", "slot"), extra=True)),
@@ -209,7 +210,7 @@ def _schemas():
         _object({"kind": {"const": "reference_replacement"}, "slot": SLOT}, ("kind", "slot")),
         _object({"kind": {"const": "picture"}, "slot": IMAGE,
                  "title": TEXT}, ("kind", "slot")),
-        _object({"kind": {"const": "audio_clip"}, "slot": {"enum": ["audio1", "audio2", "audio3"]}}, ("kind", "slot")),
+        _object({"kind": {"const": "audio_clip"}, "slot": audio_slot}, ("kind", "slot")),
         _object({"kind": {"const": "voice_clip"}, "slot": {"type":"string","pattern":r"^audio([4-9]|[1-9][0-9]+)$"}}, ("kind", "slot")),
         _object({"kind": {"const": "plate"}, "id": ID, "visible_text": {}, "text_contract": {}}, ("kind", "id")),
         _object({"kind": {"const": "guide"}, "box": ID, "shot": REVISION, "visible_text": {}, "text_contract": {}}, ("kind", "box", "shot")),
