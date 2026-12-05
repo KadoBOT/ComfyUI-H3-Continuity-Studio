@@ -40,6 +40,10 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
         timeline.source_box[index] = None
     if index < len(getattr(timeline, "freeze", [])):
         timeline.freeze[index] = None
+    if index < len(getattr(timeline, "imported", [])):
+        timeline.imported[index] = False
+    if index < len(getattr(timeline, "import_name", [])):
+        timeline.import_name[index] = ""
     box = timeline.boxes[index]
     timeline.layers.pop(box.id, None)
     timeline.switches.pop(box.id, None)

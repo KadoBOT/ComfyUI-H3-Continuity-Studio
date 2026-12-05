@@ -878,6 +878,15 @@ def build(
         )
 
     fast = _single_pass_patch(timeline, index, switch, active_patches, played)
+    if fast is not None:
+        _, patch_dir, patch_entry = fast
+        patch_video = patch_entry.get("video") or {}
+        patch_w, patch_h = patch_video.get("width"), patch_video.get("height")
+        if not patch_w or not patch_h:
+            patch_path = os.path.join(patch_dir or folder, patch_video["file"])
+            _, _, patch_w, patch_h, _, _ = media._signature(patch_path)
+        if (int(patch_w), int(patch_h)) != (int(width), int(height)):
+            fast = None
     untrimmed = trim_in == 0 and trim_end == played
     visual_patches = [
         (p, pd, pe)

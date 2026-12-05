@@ -191,8 +191,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
     if not rows: return None, note or 'No visible footage is ready.'
     used = {s['id'] for row in rows for s in row['sources']}
     sig_by_id = {identity: media._signature(os.path.join(folder, entries[identity]['video']['file'])) for identity in used}
-    width = min((s[2] for s in sig_by_id.values()), default=256)
-    height = min((s[3] for s in sig_by_id.values()), default=144)
+    width, height = min((s[2:4] for s in sig_by_id.values()), key=lambda p: p[0] * p[1], default=(256, 144))
     out_fps = max((float((entries[s].get('video') or {}).get('fps') or FPS)
                    for s in used if s in entries and entries[s].get('video')), default=float(FPS))
     out_rate = Fraction(FPS) if abs(out_fps - FPS) < 1e-3 else Fraction(str(round(out_fps, 6)))
