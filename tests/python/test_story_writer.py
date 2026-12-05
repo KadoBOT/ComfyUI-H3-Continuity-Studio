@@ -1046,5 +1046,202 @@ class StoryWriterTest(unittest.TestCase):
         self.assertEqual(len(sub_entries), 1)
         self.assertNotIn("[Shot 1]", sub_entries[0]["value"]["description"])
 
+    def test_advanced_revise_retries_flat_or_empty_replies_and_repairs_broken_elevator_output(self):
+        from h3_continuity import prompt_fields
+
+        tl = _base_timeline(
+            [{
+                "id": "b1",
+                "frames": 107,
+                "prompt": (
+                    "subject_definitions:\n"
+                    "<Subject 1> is The Woman in the Green Trench (@image1, olive trench coat).\n"
+                    "<Subject 2> is The Man in the Grey Suit (@image2, charcoal-grey suit).\n\n"
+                    "detailed_description:\n"
+                    "[Shot 1] Inside the elevator car."
+                ),
+                "seed": 7,
+                "cut": False,
+                "first": "",
+                "last": "",
+                "beat": "The man sprints toward the closing elevator doors as the woman watches.",
+                "prompt_origin": "manual",
+            }],
+            story={
+                "title": "Elevator",
+                "premise": "Two strangers miss an elevator.",
+                "rules": "Clean full-frame image.",
+                "template": "",
+                "idea_images": [],
+                "continuity_notes": "",
+            },
+        )
+
+        # Case 1: Attempt 1 returns legacy flat {"prompt": "..."} (0 advanced cues) -> MUST retry once with corrective
+        # prompt and compile full 6-section Full-Reference H3 + advanced cues on attempt 2.
+        calls = []
+
+        async def retry_then_succeed(system, user, images=(), **kwargs):
+            calls.append({"system": system, "user": user, "kwargs": kwargs})
+            if len(calls) == 1:
+                return json.dumps({
+                    "prompt": "Plain prose rewrite without structured shots or advanced fields.",
+                    "beat": "Man misses the elevator.",
+                    "ending_summary": "Doors close.",
+                    "cast": [],
+                    "place": "",
+                    "sound_note": "Elevator hum.",
+                })
+            # Attempt 2 returns structured JSON with advanced fields, omitting summary/retention/music to verify backfill
+            return json.dumps({
+                "subject_definitions": [
+                    {"label": "<Subject 1>", "description": "The Woman in the Green Trench @image1, olive trench coat)."},
+                    {"label": "<Subject 2>", "description": "The Man in the Grey Suit @image2, rumpled charcoal suit)."},
+                ],
+                "summary": {"task_types": [], "text": ""},
+                "retention_analysis": [],
+                "style": "Live-action cinema photography with practical lighting.",
+                "shots": [{
+                    "number": 1,
+                    "start_seconds": 0,
+                    "transition": "",
+                    "description": "<Subject 2> sprints toward the closing brass doors while <Subject 1> watches.",
+                    "style": "",
+                    "action": {
+                        "initial_state": "<Subject 1> stands beside the panel; <Subject 2> is down the hall.",
+                        "trigger": "The brass doors begin sliding inward.",
+                        "actions": ["<Subject 2> runs down the corridor with his bag swinging."],
+                        "contact": "",
+                        "reaction": "<Subject 1> holds her gaze on the narrowing gap.",
+                        "physical_response": "His tie lifts with each stride.",
+                    },
+                    "camera": {
+                        "composition": "Medium shot",
+                        "shot_size": "Medium",
+                        "camera_position": "Inside the brass threshold looking down the corridor.",
+                        "camera_movement": "Static Shot",
+                        "camera_direction": "",
+                        "camera_speed": "",
+                        "camera_amplitude": "",
+                        "camera_subject": "<Subject 2>",
+                        "focus": "Sharp on the doorway edges.",
+                        "depth_of_field": "Shallow",
+                    },
+                    "effects": [],
+                    "lighting": {
+                        "lighting": "Warm tungsten",
+                        "light_direction": "Warm ceiling light inside, dimmer cool corridor outside.",
+                        "colour_contrast": "",
+                        "reflections": "Soft brass wall highlights.",
+                        "atmosphere": "",
+                        "materials": "Brushed brass and marble.",
+                    },
+                    "acting": {
+                        "gaze": "Locked on the narrowing doorway.",
+                        "expression": "Composed, lips closed.",
+                        "breathing": "Lips remain closed.",
+                        "posture": "Still beside the button panel.",
+                        "hands": "Holding a paper coffee cup.",
+                    },
+                    "continuity": {
+                        "continuity": "Keep <Subject 2> well short of the threshold.",
+                        "recovery": "",
+                        "end_state": "Doors nearly shut with <Subject 2> still down the corridor.",
+                    },
+                    "dialogue": [],
+                    "scene_sound": "Soft pneumatic hush of brass doors closing.",
+                }],
+                "overall_soundscape": "Faint elevator hum and distant footsteps on marble.",
+                "non_diegetic_music": "",
+                "beat": "The man sprints for the closing doors as the woman watches.",
+                "ending_summary": "Doors nearly shut; man far down corridor.",
+                "cast": [],
+                "place": "",
+                "sound_note": "Faint elevator hum.",
+            })
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=retry_then_succeed):
+            res = asyncio.run(
+                story_writer.expand_clip(
+                    tl,
+                    "b1",
+                    backend_ctx={"references": ["image1", "image2"]},
+                    instruction="keep man farther from doors",
+                    advanced=True,
+                )
+            )
+
+        self.assertEqual(len(calls), 2, "Advanced mode must retry when attempt 1 returns flat unstructured prompt")
+        self.assertNotIn("{...}", calls[0]["system"], "JSON example must list explicit advanced keys without ellipses")
+        self.assertIn("Singularity enhanced writing structure", calls[0]["system"])
+        self.assertIn("observable micro-actions", calls[0]["system"])
+        self.assertIn("Singularity enhanced structure", calls[0]["user"])
+        self.assertIn("Full-Reference mode", calls[0]["user"])
+        self.assertIn("flat 'prompt' string", calls[1]["user"])
+        prompt = res["prompt"]
+        # All 6 official MiniMax H3 Full-Reference sections exist in canonical order
+        section_order = [
+            prompt.index("subject_definitions:"),
+            prompt.index("summary:"),
+            prompt.index("retention_analysis:"),
+            prompt.index("detailed_description:"),
+            prompt.index("overall_soundscape:"),
+            prompt.index("non_diegetic_music:"),
+        ]
+        self.assertEqual(section_order, sorted(section_order))
+        # Unbalanced ')' before @imageN is repaired and both subjects appear in synthesized retention_analysis
+        self.assertIn("<Subject 1> is The Woman in the Green Trench (@image1, olive trench coat).", prompt)
+        self.assertIn("<Subject 2> is The Man in the Grey Suit (@image2, rumpled charcoal suit).", prompt)
+        self.assertIn("[reference generation]", prompt)
+        self.assertIn("<Subject 1> (appears in [Shot 1]): fully_preserved", prompt)
+        self.assertIn("<Subject 2> (appears in [Shot 1]): fully_preserved", prompt)
+        self.assertIn("non_diegetic_music:\nN/A", prompt)
+        inspected = prompt_fields.inspect(prompt)
+        self.assertTrue(inspected["structured"])
+        self.assertGreaterEqual(inspected["summary"]["advanced_cues"], 10)
+        self.assertEqual(inspected["summary"]["unstructured_text"], 0)
+
+        # Case 2: Worst-case malformed fallback with missing headers, unbalanced parens, inline Breathing:, and TWO Sound: blocks
+        malformed_reply = (
+            "subject_definitions:\n"
+            "<Subject 1> is The Woman in the Green Trench @image1, olive trench coat).\n"
+            "<Subject 2> is The Man in the Grey Suit @image2, charcoal suit).\n\n"
+            "Live-action cinema photography.\n"
+            "[Shot 1] Inside the elevator car, the doors start to shut. Breathing: visible characters keep their lips closed.\n\n"
+            "Sound: the corridor and car are nearly silent; faint mechanical hum and soft pneumatic hush of doors closing.\n\n"
+            "Sound: Faint elevator hum, pneumatic hush of doors closing."
+        )
+
+        async def always_malformed(system, user, images=(), **kwargs):
+            return malformed_reply
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=always_malformed):
+            repaired = asyncio.run(
+                story_writer.expand_clip(
+                    tl,
+                    "b1",
+                    backend_ctx={"references": ["image1", "image2"]},
+                    instruction="keep man farther from doors",
+                    advanced=True,
+                )
+            )["prompt"]
+
+        self.assertNotIn("Sound:", repaired)
+        self.assertIn("<Subject 1> is The Woman in the Green Trench (@image1, olive trench coat).", repaired)
+        self.assertIn("summary:\n[reference generation]", repaired)
+        self.assertIn("retention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved", repaired)
+        self.assertIn("detailed_description:\nLive-action cinema photography.\n[Shot 1]", repaired)
+        self.assertIn("\nBreathing: visible characters keep their lips closed.", repaired)
+        self.assertIn("overall_soundscape:\nthe corridor and car are nearly silent", repaired)
+        self.assertIn("non_diegetic_music:\nN/A", repaired)
+        rep_ins = prompt_fields.inspect(repaired)
+        self.assertEqual([s["key"] for s in rep_ins["sections"]], [
+            "subject_definitions", "summary", "retention_analysis",
+            "detailed_description", "overall_soundscape", "non_diegetic_music",
+        ])
+        self.assertEqual(rep_ins["summary"]["shots"], 1)
+        self.assertEqual(rep_ins["summary"]["advanced_cues"], 1)
+        self.assertEqual(rep_ins["summary"]["unstructured_text"], 0)
+
 if __name__ == "__main__":
     unittest.main()
