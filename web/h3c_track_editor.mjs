@@ -1,9 +1,10 @@
 import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=0107390da7d7';
 import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
 import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
-import * as model from './h3c_timeline_model.mjs?v=e274ca731029';
+import * as model from './h3c_timeline_model.mjs?v=35c30f734cb3';
 import {icon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
 import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=4f53fe82a7b5';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -97,7 +98,9 @@ const CSS=`
 .h3ct-track-row.selected>.h3ct-track-head{background:#30405a}.h3ct-track-clip{position:absolute;top:4px;bottom:4px;background:#34584f;border:1px solid #63857c;border-radius:3px;overflow:hidden;color:#edf5f0;cursor:grab;touch-action:none;padding:3px 6px;text-align:left;font:12px/1.3 system-ui}
 .h3ct-track-row:nth-child(even) .h3ct-track-clip{background:#5c5130;border-color:#9a8951}.h3ct-track-clip.selected{outline:2px solid #9dbef1;outline-offset:-2px}.h3ct-track-clip.multi-selected{outline:2px dashed #9dbef1;outline-offset:-2px}
 .h3ct-track-clip.trimmed-left{border-left:2px dotted #9dbef1}.h3ct-track-clip.trimmed-right{border-right:2px dotted #9dbef1}
-.h3ct-track-clip.outdated{border-style:dashed}.h3ct-track-clip.cut{border-left:3px solid #e6e6e6}.h3ct-track-clip.new-scene{border-left:3px double #f0c674}
+.h3ct-track-clip.outdated{border-style:dashed}.h3ct-track-clip.missing{background:#3a2b1c;border-color:#d9a04a;border-style:dashed}.h3ct-track-clip.cut{border-left:3px solid #e6e6e6}.h3ct-track-clip.new-scene{border-left:3px double #f0c674}
+.h3ct-track-body.h3ct-drop-over{outline:2px dashed #729cdd;outline-offset:-2px;background:rgba(114,156,221,.12)}
+.h3ct-track-empty-hint{color:#8e97a6;font-size:11px;white-space:nowrap}
 .h3ct-track-clip.problem{border-color:#e0605a;box-shadow:inset 0 0 0 1px #e0605a}.h3ct-track-clip.warning:not(.problem){border-color:#d9a04a}
 .h3ct-track-clip img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.45;pointer-events:none}.h3ct-track-clip span{position:relative}.h3ct-track-clip .h3ct-stripes{position:absolute;left:0;right:0;bottom:0;z-index:1;pointer-events:none}.h3ct-track-clip .h3ct-stripe .on{position:absolute;top:0;bottom:0}
 .h3ct-track-clip .h3ct-handle{position:absolute;right:0;top:0;bottom:0;width:8px;cursor:ew-resize;background:#ffffff18;z-index:2}
@@ -277,6 +280,7 @@ export class TrackEditor {
   const videoTracks=state.tracks.filter(t=>t.type==='video');
   const master=this.row({id:'combined',type:'video',name:'All video lanes'},false);
   const toggle=laneAction(this.expanded?'collapse':'expand',this.expanded?'Collapse video lanes':'Expand video lanes',()=>{this.expanded=!this.expanded;this.render(this.span);this.editor.placePlayhead?.(this.span);});toggle.setAttribute('aria-expanded',String(this.expanded));master.head.append(toggle);
+  this.attachVideoDrop(master.body,videoTracks.some(t=>t.id===this.selectedTrack)?this.selectedTrack:(videoTracks[0]?.id??null));
   for(const p of visibleSpans(state,trackIndex))if(p.id)this.clip(master.body,trackIndex.indexById.get(p.id)??-1,p.start,p.end,false,ctx);
   if(this.editor.buildRangeOverlayNodes)master.body.append(...this.editor.buildRangeOverlayNodes(this.span));
   rows.push(master.root);
@@ -292,6 +296,7 @@ export class TrackEditor {
    row.root.classList.toggle('selected',this.selectedTrack===track.id);
    row.head.addEventListener('click',()=>{this.selectedTrack=track.id;this.render(this.span);});
    row.body.addEventListener('pointerdown',event=>{if(event.target===row.body)this.editor.marqueeStart?.(event,row.body,{trackId:track.id});});
+   this.attachVideoDrop(row.body,track.id);
    const trackBoxes=trackIndex.byTrack.get(track.id)??[];
    for(const idx of trackBoxes){const p=placements[idx];this.clip(row.body,idx,p.start,p.end,true,ctx);}
    for(let k=0;k<trackBoxes.length-1;k++){
@@ -319,7 +324,14 @@ export class TrackEditor {
     row.body.append(seam);
    }
    if(this.editor.buildRangeOverlayNodes)row.body.append(...this.editor.buildRangeOverlayNodes(this.span,{trackId:track.id}));
-   if(!trackBoxes.length){const add=iconButton('plus',`Add clip to ${track.name}`,()=>{this.selectedTrack=track.id;this.addClip();});add.classList.add('h3ct-empty');row.body.append(add);}
+   if(!trackBoxes.length){
+    const empty=el('div','h3ct-empty');
+    const add=iconButton('plus',`Add clip to ${track.name}`,()=>{this.selectedTrack=track.id;this.addClip();});
+    const imp=iconButton('upload',`Import videos to ${track.name}`,()=>{this.selectedTrack=track.id;this.editor.chooseImportVideos?.({trackId:track.id});});
+    imp.disabled=this.editor.readOnly.length>0||this.editor.importingVideos||typeof this.editor.host?.importVideo!=='function';
+    empty.append(add,imp,el('span','h3ct-track-empty-hint','Drop video files here'));
+    row.body.append(empty);
+   }
    rows.push(row.root);
   }
   for(const track of state.tracks.filter(t=>t.type==='text')){
@@ -330,6 +342,28 @@ export class TrackEditor {
   }
   for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);row.body.append(iconButton('upload',`Add audio to ${track.name}`,()=>{this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();}));rows.push(row.root);}
   replaceChanged(this.rows,rows,row=>row.dataset.track);
+ }
+ attachVideoDrop(body,trackId) {
+  body.addEventListener('dragover',event=>{
+   if(this.editor.readOnly.length||this.editor.importingVideos||typeof this.editor.host?.importVideo!=='function')return;
+   if(!hasVideoDragFiles(event.dataTransfer))return;
+   event.preventDefault();
+   if(event.dataTransfer)event.dataTransfer.dropEffect='copy';
+   body.classList.add('h3ct-drop-over');
+  });
+  body.addEventListener('dragleave',event=>{
+   if(event.target===body||!body.contains(event.relatedTarget))body.classList.remove('h3ct-drop-over');
+  });
+  body.addEventListener('drop',event=>{
+   body.classList.remove('h3ct-drop-over');
+   if(this.editor.readOnly.length||this.editor.importingVideos||typeof this.editor.host?.importVideo!=='function')return;
+   const videoFiles=Array.from(event.dataTransfer?.files??[]).filter(isVideoFile);
+   if(!videoFiles.length)return;
+   event.preventDefault();
+   event.stopPropagation();
+   if(trackId)this.selectedTrack=trackId;
+   this.editor.importVideoFiles?.(videoFiles,{trackId});
+  });
  }
  row(track,deletable=true) {
   const root=el('div','h3ct-track-row'),head=el('div','h3ct-track-head'),body=el('div','h3ct-track-body');root.dataset.track=track.id;
@@ -352,8 +386,11 @@ export class TrackEditor {
   const isTrimmedRight=Number.isInteger(box.trim_out)&&box.trim_out<renderedTotal;
   const inSelection=Boolean(this.editor.selectedIds?.has(box.id));
   const item=el('div','h3ct-track-clip');item.tabIndex=0;item.setAttribute('role','button');item.setAttribute('aria-label',`Clip ${index+1}`);
+  const isImported=model.isImported(state,index);
+  const isMissing=status?.status==='missing';
   item.dataset.boxId=box.id;item.dataset.rendered=isRendered?'1':'0';item.dataset.index=String(index);
   if(status)item.classList.add(status.status);
+  item.classList.toggle('imported',isImported);
   item.classList.toggle('selected',index===this.editor.selected||inSelection);
   item.classList.toggle('multi-selected',(this.editor.selectedIds?.size??0)>1&&inSelection);
   item.classList.toggle('trimmed-left',isTrimmedLeft);
@@ -363,14 +400,17 @@ export class TrackEditor {
   item.classList.toggle('cut',cutMark);
   item.classList.toggle('new-scene',cutMark&&!!box.new_scene);
   item.style.left=`${100*start/this.span}%`;item.style.width=`${100*visible/this.span}%`;
-  item.title=[`Clip ${index+1}: ${model.lengthLabel(state,index,context)}`,info.mode,
+  item.title=[`Clip ${index+1}: ${model.lengthLabel(state,index,context)}`,
+   isImported?`Imported${box.import_name?` · ${box.import_name}`:''}${status?.video?.width&&status?.video?.height?` · ${status.video.width}×${status.video.height}`:''}`:info.mode,
    status?.status==='outdated'?`Outdated take, still playing: ${status.reason??'the box changed since it was rendered'} Regenerate it to update it.`:status?.reason,
    box.prompt.trim().slice(0,160),...info.problems,...seamWarnings.map(w=>w.message),
    checkIssue?'Continuity check found issues (open Takes → Continuity check).':'',...info.warnings].filter(Boolean).join('\n');
   const thumb=status?.thumb;if(thumb){const img=el('img');img.dataset.src=this.editor.host.viewUrl(thumb);img.alt='';img.draggable=false;item.append(img);}
-  const mark={done:' ✓',next:' ●',outdated:' ⟳'}[status?.status]??'';
+  const mark={done:' ✓',next:' ●',outdated:' ⟳',missing:' ⚠'}[status?.status]??'';
   const warn=!info.problems.length&&(seamWarnings.length>0||checkIssue)?' ⚠':'';
   const label=el('span','h3ct-boxlabel',`${cutMark?'✂ ':''}#${index+1} · ${model.seconds(visible)} s${mark}${warn}`);
+  if(isMissing)label.append(el('span','h3ct-missing-badge','Missing video'));
+  else if(isImported)label.append(el('span','h3ct-imported-badge','Imported'));
   item.append(label);
   if(box.layers?.length||box.patches?.length)this.editor.drawStack?.(item,label,index);
   item.addEventListener('click',event=>{event.stopPropagation();const idx=Number(item.dataset.index);this.selectedTrack=this.editor.state.boxes[idx]?.track??this.selectedTrack;this.editor.selectClip(idx,event);});

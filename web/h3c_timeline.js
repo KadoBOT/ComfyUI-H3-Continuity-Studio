@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} fro
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=cc39983b6184';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=e18136084069';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
@@ -12,17 +12,17 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=c989e384a231';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=b6fa87ae998c';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=edaec1e88b08';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=e274ca731029';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=a8dde741a8a0';
-import { pictureRefs } from './h3c_pictures.mjs?v=e0c6b5b8c2eb';
-import { voiceRefs } from './h3c_voices.mjs?v=e485812f9e68';
+import { studio } from './h3c_studio.mjs?v=ff992dd1cc63';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c8aa8e93e92e';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=162aa95cbc68';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=35c30f734cb3';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=847ed33550eb';
+import { pictureRefs } from './h3c_pictures.mjs?v=ce26557aa078';
+import { voiceRefs } from './h3c_voices.mjs?v=901c38be7887';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=a7346287a5db';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=d2594671a81b';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=f1c8e1d2aaa4';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=31e657cd6521';
-import { TakesClient } from './h3c_takes.mjs?v=f2bdf2e3f7dd';
+import { TakesClient } from './h3c_takes.mjs?v=2fa462acf04d';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=0559f3f3139d';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -81,6 +81,7 @@ function setTimelineControl(control, value) {
 const NODE_TYPE = 'H3C_Timeline';
 const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
+const IMPORT_VIDEO_URL = '/h3c/timeline/import-video';
 const BIBLE_URL = '/h3c/timeline/bible';
 const SETTINGS = ['width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames'];
 const MUTED = 2;
@@ -304,6 +305,9 @@ export class TimelineHost {
       refreshRefmods: () => this.loadRefmods(),
       uploadAudio: (file) => this.uploadAudio(file),
       uploadPicture: (file) => this.uploadPicture(file),
+      importVideo: (file, opts) => this.importVideo(file, opts),
+      timelineSize: () => this.timelineSize(),
+      setSize: (width, height) => this.setSize(width, height),
       importGuide: file => this.importGuide(file),
       extractPatchFrame: body => this.extractPatchFrame(body),
       pinGuide: async file => {const result=await this.stillRequest('/h3c/stills/pin',{file});if(!result.ok)throw Error(result.error??'Cannot verify guide.');return result;},
@@ -1862,6 +1866,49 @@ export class TimelineHost {
     const result = await response.json();
     const mediaFile = {filename: result.name, subfolder: result.subfolder, type: result.type};
     return {file: mediaFile, title: file.name, ...await this.audioInfo(mediaFile)};
+  }
+
+  async importVideo(file, { boxId, seed } = {}) {
+    if (this.project) throw new Error('Video import is available on the H3 Timeline node’s own sequence.');
+    const sequence = this.sequenceName();
+    if (!sequence) throw new Error('Set a Timeline sequence name before importing videos.');
+    const body = new FormData();
+    body.append('sequence', sequence);
+    body.append('box_id', String(boxId ?? ''));
+    body.append('filename', file?.name || 'video.mp4');
+    body.append('seed', String(seed ?? 0));
+    body.append('video', file, file?.name || 'video.mp4');
+    const response = await api.fetchApi(IMPORT_VIDEO_URL, { method: 'POST', body });
+    if (response.status === 404) throw new Error('Restart ComfyUI to enable video import, then refresh this page.');
+    let result = null;
+    try { result = await response.json(); } catch { result = null; }
+    if (!response.ok || !result?.ok) {
+      throw new Error(result?.error || `Could not import ${file?.name || 'video'} (HTTP ${response.status}).`);
+    }
+    return result;
+  }
+
+  timelineSize() {
+    const width = Number(widgetValue(this.node, 'width'));
+    const height = Number(widgetValue(this.node, 'height'));
+    if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
+      return [Math.round(width), Math.round(height)];
+    }
+    return null;
+  }
+
+  setSize(width, height) {
+    const snap = (value) => Math.max(32, Math.min(16384, Math.round(Number(value) / 32) * 32));
+    const w = snap(width), h = snap(height);
+    if (!Number.isFinite(w) || !Number.isFinite(h)) return false;
+    const widthWidget = findWidget(this.node, 'width');
+    const heightWidget = findWidget(this.node, 'height');
+    if (!widthWidget || !heightWidget || isLinked(this.node, 'width') || isLinked(this.node, 'height')) return false;
+    widthWidget.value = w;
+    heightWidget.value = h;
+    this.node.setDirtyCanvas?.(true, true);
+    this.settingChanged('width');
+    return true;
   }
 
   async stillRequest(url,body,{signal}={}) {

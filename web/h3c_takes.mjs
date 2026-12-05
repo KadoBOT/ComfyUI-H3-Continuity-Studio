@@ -1,9 +1,10 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=e274ca731029';
+import * as model from './h3c_timeline_model.mjs?v=35c30f734cb3';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=4f53fe82a7b5';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', delete: '/h3c/timeline/takes/delete',
@@ -27,6 +28,7 @@ const CSS = `
 .h3ctk-marks { display: inline-flex; align-items: center; gap: 1px; }
 .h3ctk-star { padding: 0 3px; min-width: 0; }
 .h3ctk-tag { width: 90px; }
+.h3ctk-imported { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #22384c; border: 1px solid #4d7ea8; color: #cfe8ff; }
 `;
 const WAIT = 'Wait for the Timeline’s status to catch up with the last edit.';
 const BUSY = 'Wait until this sequence’s runs finish.';
@@ -60,6 +62,7 @@ function injectStyle() {
 const when = (created) => (typeof created === 'string' && created.length >= 16
   ? `${created.slice(5, 10)} ${created.slice(11, 16)}` : 'at an unknown time');
 const seedText = (seed) => (seedValue(seed) !== undefined ? `seed ${seed}` : 'seed not recorded');
+const importedLabel = (take) => (take?.source_name ? `Imported · ${take.source_name}` : 'Imported');
 
 function size(bytes) {
   if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`;
@@ -225,7 +228,12 @@ class Section {
     const inUse = part.in_use, inUseNodes = [];
     if (inUse) {
       const from = this.kind === 'box' ? fromText(inUse.carried_from, this.panel.editor.selected + 1, part.before) : '';
-      inUseNodes.push(document.createTextNode(`In use: rendered ${when(inUse.created)} · ${seedText(inUse.seed)}${from ? ` · ${from}` : ''} `));
+      if (inUse.imported) {
+        inUseNodes.push(document.createTextNode('In use: '), el('span', 'h3ctk-imported', importedLabel(inUse)),
+          document.createTextNode(` · ${when(inUse.created)}${from ? ` · ${from}` : ''} `));
+      } else {
+        inUseNodes.push(document.createTextNode(`In use: rendered ${when(inUse.created)} · ${seedText(inUse.seed)}${from ? ` · ${from}` : ''} `));
+      }
       if (this.panel.editor.host.projectAttached !== true) inUseNodes.push(this.marks(inUse));
     }
     this.inUseEl.hidden = !inUse;
@@ -277,7 +285,12 @@ class Section {
     remove.disabled = !!off || panel.editor.host.projectAttached === true;
     remove.hidden = panel.editor.host.projectAttached === true;
     const from = this.kind === 'box' ? fromText(take.carried_from, panel.editor.selected + 1, before) : '';
-    row.append(el('span', 'h3ctk-line', `Rendered ${when(take.created)} · ${seedText(take.seed)}${from ? ` · ${from}` : ''}`));
+    if (take.imported) {
+      row.append(el('span', 'h3ctk-imported', importedLabel(take)),
+        el('span', 'h3ctk-line', `${when(take.created)}${from ? ` · ${from}` : ''}`));
+    } else {
+      row.append(el('span', 'h3ctk-line', `Rendered ${when(take.created)} · ${seedText(take.seed)}${from ? ` · ${from}` : ''}`));
+    }
     if (panel.editor.host.projectAttached !== true) row.append(this.marks(take));
     row.append(why, play, ...(addToComp ? [addToComp] : []), use, remove);
     return row;
@@ -490,8 +503,10 @@ export class TakesPanel {
     const number = (idx >= 0 ? idx : this.editor.selected) + 1;
     const label = section.patch
       ? `Box ${number} · patch ${this.list.patch} · take rendered ${when(take.created)} · ${seedText(take.seed)}`
-      : `${section.bridge ? `Bridge before box ${number}` : `Box ${number}`} · take rendered ${when(take.created)}`
-        + ` · ${seedText(take.seed)}`;
+      : take.imported
+        ? `Box ${number} · ${importedLabel(take)} · ${when(take.created)}`
+        : `${section.bridge ? `Bridge before box ${number}` : `Box ${number}`} · take rendered ${when(take.created)}`
+          + ` · ${seedText(take.seed)}`;
     section.root.dispatchEvent(new CustomEvent('h3c-play-take', {bubbles: true,
       detail: {box: boxId, bridge: section.bridge, ...(section.patch ? {patch: this.list.patch} : {}),
         video: take.video, label}}));
@@ -571,7 +586,7 @@ export class TakesPanel {
     const timeline = parseJSON(model.serialize(editor.state));
     const postedTarget = target(timeline);
     if (!postedTarget) return;
-    postedTarget.seed = take.seed;
+    if (take.seed !== undefined) postedTarget.seed = take.seed;
     if (section.patch) delete postedTarget.active_take;
     else if (!section.bridge) {
       delete postedTarget.source_take;
@@ -589,19 +604,23 @@ export class TakesPanel {
       if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
       const live = target(editor.state);
       if (live) {
-        live.seed = take.seed;
+        if (take.seed !== undefined) live.seed = take.seed;
         if (section.patch) delete live.active_take;
         else if (!section.bridge) {
           delete live.source_take;
           delete live.source_box;
           delete live.freeze;
+          if (found.box_patch) applyTakeBoxPatch(live, found.box_patch, editor.state);
         }
       }
       editor.commit();
       editor.host.undoStep?.();
       const number = editor.state.boxes.findIndex((box) => box.id === boxId) + 1;
       const who = section.patch ? `Patch ${patchId}` : section.bridge ? `The bridge before box ${number}` : `Box ${number}`;
-      this.setNote(section, boxId, `${who} now uses the take rendered ${when(take.created)}.`, false, patchId);
+      const what = take.imported
+        ? `the imported video${take.source_name ? ` (${take.source_name})` : ''}`
+        : `the take rendered ${when(take.created)}`;
+      this.setNote(section, boxId, `${who} now uses ${what}.`, false, patchId);
       if (section.patch) this.askPatch(boxId, patchId);
     });
   }
