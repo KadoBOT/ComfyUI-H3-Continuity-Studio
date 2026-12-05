@@ -1785,6 +1785,14 @@ class H3C_Timeline(io.ComfyNode):
                             "Video rendering never evaluates it. Note: MiniMax H3's CLIP is truncated at layer 50; "
                             "wire a generative CLIP such as Qwen3-VL or Gemma into Generate Text.",
                 ),
+                io.Boolean.Input(
+                    "pin_target_audio",
+                    default=False,
+                    optional=True,
+                    tooltip="Pin the active audio lane (e.g. Stereo-Stem Packer on audio1) directly into the target "
+                            "audio latent with noise_mask = 0.0 (for Stereo-Stem AudioLock / audio-reactive LoRAs) "
+                            "instead of sending it as ref_audios.",
+                ),
             ],
             outputs=[
                 io.Conditioning.Output(display_name="positive"),
@@ -1895,7 +1903,7 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def execute(cls, clip=None, vae=None, name="h3_story", width=1024, height=576, context_frames=39, carry_audio=True, ref_image_size="match", timeline="{}",
-                audio_vae=None, images=None, audios=None, negative=None, story=None, videos=None, video_audios=None, still_recipe=None, audio_context_frames=0, still_image=None, project_id="", text_generator=None) -> io.NodeOutput:
+                audio_vae=None, images=None, audios=None, negative=None, story=None, videos=None, video_audios=None, still_recipe=None, audio_context_frames=0, still_image=None, project_id="", text_generator=None, pin_target_audio=False) -> io.NodeOutput:
         from .timeline_api.service import authorize_sequence, sequence_owner
         owner_job = authorize_sequence(name, sequence_owner(cls), "conditioning")
         parsed = rules.parse(timeline)
@@ -1927,7 +1935,9 @@ class H3C_Timeline(io.ComfyNode):
         if not parsed.boxes:
             raise ValueError("H3 Timeline: the timeline has no boxes; draw one in the editor")
         context = int(context_frames)
-        timing.effective_audio_context(context, carry_audio, audio_context_frames)
+        pin_target_audio = bool(pin_target_audio)
+        effective_carry_audio = False if pin_target_audio else carry_audio
+        timing.effective_audio_context(context, effective_carry_audio, audio_context_frames)
         images = {key: value for key, value in (images or {}).items() if value is not None}
         audios = {key: value for key, value in (audios or {}).items() if value is not None}
         images.update({key: value for key, value in (videos or {}).items()
@@ -1995,8 +2005,11 @@ class H3C_Timeline(io.ComfyNode):
 
         def plan(index):
             if index not in plans:
-                plans[index] = rules.plan_box(parsed, index, context, carry_audio, width, height, ref_image_size,
-                                              refs(index), effective_audios[index], audio_context_frames=audio_context_frames)
+                planned = rules.plan_box(parsed, index, context, effective_carry_audio, width, height, ref_image_size,
+                                         refs(index), effective_audios[index], audio_context_frames=audio_context_frames)
+                if pin_target_audio:
+                    planned.settings["pin_target_audio"] = True
+                plans[index] = planned
             return plans[index]
 
         def is_done(index, entry):
@@ -2174,11 +2187,11 @@ class H3C_Timeline(io.ComfyNode):
                                      f"or enable Cut on box {next_index + 1}")
             video, audio, tail_guide = _resolve_tail_carry(
                 folder, parsed, previous_index, previous if prev_resolved is None else None,
-                context, carry_audio, vae, audio_vae, width=width, height=height,
+                context, effective_carry_audio, vae, audio_vae, width=width, height=height,
             )
             carried_tail_digest = _tail_carry_digest(
                 folder, parsed, previous_index, previous if prev_resolved is None else None,
-                manifest, context, carried_audio=carry_audio,
+                manifest, context, carried_audio=effective_carry_audio,
             )
         sequence = continuity.SequenceRef(name, folder, next_index + 1, previous, video, audio)
         memories = visual_memory.records(parsed, next_index, folder, by_index, is_done, width, height)
@@ -2218,13 +2231,24 @@ class H3C_Timeline(io.ComfyNode):
                 endpoint_files["last"] = file
         if endpoint_files:
             memory_args["endpoint_images"] = {key: shot_preview.load_image(file) for key, file in endpoint_files.items()}
+        pin_slot = None
+        if pin_target_audio:
+            box_audios = effective_audios[next_index]
+            pin_slot = next(
+                (clip_item["slot"] for clip_item in rules.active_audio_clips(parsed, next_index, context)
+                 if clip_item["slot"] in box_audios),
+                next((slot for slot in ("audio1", "audio2", "audio3") if slot in box_audios), None),
+            )
+            if pin_slot is None:
+                raise ValueError("H3 Timeline: pin_target_audio is enabled, but no active audio input or lane covers this clip")
         positive, latent = conditioning.encode(box, clip, vae, audio_vae, width, height, ref_image_size,
-                                               refs(next_index), effective_audios[next_index], **memory_args)
+                                               refs(next_index), effective_audios[next_index],
+                                               skip_ref_audios=(pin_slot,) if pin_slot else (), **memory_args)
         internal_guides = [(frame, file) for frame, file in guides
                            if frame >= box.carried and frame != end and not (box.fresh and frame == 0)]
         positive = shot_preview.add_guides(positive, latent, vae, internal_guides)
         latent, positive, negative, segment, _ = continuity.prepare_segment(
-            sequence, latent, context, carry_audio, positive, negative, node="H3 Timeline", audio_context_frames=audio_context_frames,
+            sequence, latent, context, effective_carry_audio, positive, negative, node="H3 Timeline", audio_context_frames=audio_context_frames,
             noise_vae=vae if parsed.context_noise else None, audio_feather=parsed.audio_feather)
         segment.preserve_following = True
         segment.regeneration = recovery
@@ -2267,7 +2291,7 @@ class H3C_Timeline(io.ComfyNode):
                 ending = following["context_frames"]
                 next_video, next_audio = store.load_segment_latents(folder, following)
                 latent, segment.ending_video, segment.ending_audio = latents.build_ending(
-                    latent, next_video, next_audio, ending, carry_audio, segment.context_frames)
+                    latent, next_video, next_audio, ending, effective_carry_audio, segment.context_frames)
                 end_frame = segment.frames - ending
                 positive, _ = latents.drop_guides_before(positive, 0, end_frame)
                 negative, _ = latents.drop_guides_before(negative, 0, end_frame)
@@ -2277,6 +2301,9 @@ class H3C_Timeline(io.ComfyNode):
             elif parsed.render_box is not None and same_box and not cut:
                 raise ValueError(f"H3 Timeline: box {next_index + 2} has no compatible saved overlap; "
                                  "render the remaining boxes to rebuild continuity")
+        if pin_slot is not None:
+            latent = latents.pin_target_audio(latent, effective_audios[next_index][pin_slot], audio_vae, node="H3 Timeline")
+            box.notes.append(f"Target audio pinned from {pin_slot} (audio_noise_mask = 0.0).")
         from . import protection
         segment.protection_source = protection.source_info(parsed, next_index, by_index, is_done, guides, ending, folder=folder)
         segment.box_order = [item.id for item in parsed.boxes]
