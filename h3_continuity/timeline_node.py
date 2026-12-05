@@ -12,7 +12,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 
 from . import conditioning, latents, store, timing, shot_preview, refmods, audio_tracks, visual_memory
 from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, reference_replacements, replacement_candidates
-from . import partial_video, patches, replacement, regeneration, layers, stacks, track_output, tracks
+from . import partial_video, patches, replacement, regeneration, layers, stacks, track_output, tracks, imported_videos
 from . import nodes as continuity
 from . import timeline as rules
 from .story_node import StoryType
@@ -61,6 +61,22 @@ class MediaHashes:
             value["refmods"] = [{key: ref.get(key) for key in ("slot", "name", "member", "kind", "strength", "stamp")}
                                 for ref in slots.refmods]
         return hashlib.sha1(json.dumps(value, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _is_imported_entry(entry):
+    return isinstance(entry, dict) and bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
+
+
+def _missing_media_error(parsed, missing):
+    labels = []
+    for i in sorted(missing):
+        src = parsed.import_name[i] if i < len(getattr(parsed, "import_name", ())) else ""
+        labels.append(f"clip {i + 1} ({src})" if src else f"clip {i + 1}")
+    noun = "clip" if len(labels) == 1 else "clips"
+    return f"Cannot export full video: missing imported {noun} {', '.join(labels)} — relink or re-import video."
+
+
+_MISSING_IMPORTED_REASON = "Imported video file is missing — relink or re-import video."
 
 
 def _view(name, filename, version):
@@ -237,7 +253,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 if (resolved is not None and resolved[1].get("video")
                         and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
                     done.add(i)
-        next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept), None)
+        missing = {i for i in range(count) if rules.is_imported(parsed, i) and i not in done and i not in kept}
+        next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept and i not in missing), None)
         known = known or {}
         keys = bridges.splice(parsed, known, folder=folder, manifest=manifest)
         spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
@@ -260,7 +277,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             restack = stacks.restacker(parsed, count, partial=True)
             view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
                                               make=materialize)
-        complete = bool(count) and len(done | kept) == count and next_index is None
+        complete = bool(count) and len(done | kept) == count and not missing and next_index is None
         track_mode = parsed.tracks is not None
         current = complete and not waiting and not track_mode
         joined = {**view, "segments": store.placed(view, count)}
@@ -274,6 +291,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             soundtrack = None
         if unchecked and not export_error:
             export_error = unchecked
+        if missing and not export_error:
+            export_error = _missing_media_error(parsed, missing)
         if complete and waiting and not export_error:
             export_error = " ".join(waiting)
 
@@ -398,7 +417,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         "error": so_far_note if not so_far_building else "",
                     })
         status = rules.status_payload(name, parsed, segments, next_index, thumb, full_video,
-                                      store.sequence_seconds(joined, spliced), done, kept)
+                                      store.sequence_seconds(joined, spliced), done, kept,
+                                      missing_indices=missing)
         if building and (full_video is None or (video_export and video_export.get("building_quality") == "master")):
             status["full_video_building"] = True
         if partial_building:
@@ -591,8 +611,32 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             entry = placed.get(index + 1)
             if entry and entry.get("video"):
                 video = entry["video"]
-                item["video"] = {"file": _view(name, video["file"], entry.get("created", "")),
-                                 "frames": video["frames"], "fps": video["fps"]}
+                vid_info = {"file": _view(name, video["file"], entry.get("created", "")),
+                            "frames": video["frames"], "fps": video["fps"]}
+                if video.get("width") and video.get("height"):
+                    vid_info["width"] = video["width"]
+                    vid_info["height"] = video["height"]
+                item["video"] = vid_info
+            if rules.is_imported(parsed, index) or _is_imported_entry(entry):
+                item["imported"] = True
+                src_name = (
+                    parsed.import_name[index]
+                    if index < len(getattr(parsed, "import_name", ())) and parsed.import_name[index]
+                    else ((entry or {}).get("source_name") or "")
+                )
+                if src_name:
+                    item["source_name"] = src_name
+                vid_entry = entry
+                if vid_entry is None and stacks._box_source_take(parsed, index) is not None:
+                    res_imp = stacks._resolve_base_entry(folder, parsed, manifest, index)
+                    vid_entry = res_imp[1] if res_imp is not None else None
+                imp_vid = (vid_entry or {}).get("video") if isinstance(vid_entry, dict) else None
+                if isinstance(imp_vid, dict) and imp_vid.get("width") and imp_vid.get("height"):
+                    item["recommended_size"] = list(
+                        imported_videos.recommended_timeline_size(imp_vid["width"], imp_vid["height"])
+                    )
+            if index in missing:
+                item["reason"] = _MISSING_IMPORTED_REASON
             if entry and (entry.get("timeline") or {}).get("flattened") is True:
                 item["flattened"] = {
                     "created": entry.get("created"),
@@ -756,6 +800,10 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     """Why saved box `entry` isn't box `index` of `parsed` now, as (kind, sentence), or None. The kinds are
     "context", "memory", "files", "sources", "layout", "settings" and "remembered", in the order they are checked.
     The latent is looked for in `files`, or in `folder`."""
+    if _is_imported_entry(entry):
+        if store.has_segment_media(files or folder, entry):
+            return None
+        return "files", _MISSING_IMPORTED_REASON
     settings = rules.box_settings(rules.is_fresh(parsed, index), rules.box_slots(parsed, index, context if context is not None else 39).mode,
                                   known.get("width"), known.get("height"), context,
                                   known.get("carry_audio"), known.get("ref_image_size"),
@@ -1370,8 +1418,9 @@ def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_
             if (resolved is not None and resolved[1].get("video")
                     and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
                 done.add(i)
-    next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept), None)
-    complete = bool(count) and len(done | kept) == count and next_index is None
+    missing = {i for i in range(count) if rules.is_imported(parsed, i) and i not in done and i not in kept}
+    next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept and i not in missing), None)
+    complete = bool(count) and len(done | kept) == count and not missing and next_index is None
     keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest)
     spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
     _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known)
@@ -1543,7 +1592,8 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                     if (resolved is not None and resolved[1].get("video")
                             and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
                         done.add(i)
-            next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept), None)
+            missing = {i for i in range(count) if rules.is_imported(parsed, i) and i not in done and i not in kept}
+            next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept and i not in missing), None)
             keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest)
             spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
             current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
@@ -1553,12 +1603,14 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             if parsed.layers or has_edits:
                 restack = stacks.restacker(parsed, count, partial=True)
                 view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True, make=True)
-            complete = bool(count) and len(done | kept) == count and next_index is None
+            complete = bool(count) and len(done | kept) == count and not missing and next_index is None
             track_mode = parsed.tracks is not None
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
             if unchecked:
                 return {"ok": False, "error": unchecked}
             if quality == "master":
+                if missing:
+                    return {"ok": False, "error": _missing_media_error(parsed, missing)}
                 if not complete:
                     return {"ok": False, "error": "Render every clip before exporting the master full video."}
                 if waiting:
@@ -1733,7 +1785,7 @@ class H3C_Timeline(io.ComfyNode):
             stamps = []
             for index in sorted(sources):
                 entry = entries.get(index)
-                if entry and store.has_segment_latents(folder, entry):
+                if entry and store.has_segment_media(folder, entry):
                     stamps.append((index, *store.latent_stamp(folder, entry)))
                 else:
                     stamps.append((index, None))
@@ -1922,6 +1974,9 @@ class H3C_Timeline(io.ComfyNode):
         def is_done(index, entry):
             if index in checked:
                 return checked[index]
+            if _is_imported_entry(entry):
+                checked[index] = store.has_segment_media(folder, entry)
+                return checked[index]
             try:
                 box = plan(index)
                 memories = visual_memory.records(parsed, index, folder, by_index, is_done, width, height)
@@ -1946,15 +2001,27 @@ class H3C_Timeline(io.ComfyNode):
 
         # Render renders the boxes without a saved take; an outdated box is rendered again only when selected.
         known = bridges.settings(width, height, context, carry_audio, audio_context_frames=audio_context_frames)
-        taken = {i for i in range(len(parsed.boxes)) if i + 1 in by_index and store.has_segment_latents(folder, by_index[i + 1])}
+        taken = {
+            i for i in range(len(parsed.boxes))
+            if i + 1 in by_index and (
+                store.has_segment_latents(folder, by_index[i + 1])
+                or (_is_imported_entry(by_index[i + 1]) and store.has_segment_media(folder, by_index[i + 1]))
+            )
+        }
         for i in range(len(parsed.boxes)):
             if i not in taken and (stacks._box_source_take(parsed, i) is not None
                                    or stacks._box_freeze(parsed, i) is not None):
                 res = stacks._resolve_base_entry(folder, parsed, manifest, i)
                 if res is not None and res[1].get("video") and os.path.isfile(os.path.join(res[0], res[1]["video"]["file"])):
                     taken.add(i)
+        missing = {i for i in range(len(parsed.boxes)) if rules.is_imported(parsed, i) and i not in taken}
         next_index = (parsed.render_box - 1 if parsed.render_box is not None
-                      else next((i for i in rules.render_order(parsed) if i not in taken), None))
+                      else next((i for i in rules.render_order(parsed) if i not in taken and i not in missing), None))
+        if render_patch is None and parsed.render_box is not None and next_index in missing:
+            raise ValueError(
+                f"H3 Timeline: clip {next_index + 1} is an imported video whose file is missing; "
+                "relink the video or clear/regenerate it."
+            )
         if render_patch is not None:
             if not isinstance(render_patch, str) or not render_patch.strip():
                 raise ValueError("H3 Timeline: render_patch must be a nonempty patch id")
@@ -2031,7 +2098,7 @@ class H3C_Timeline(io.ComfyNode):
                 return cls.replace(chosen, parsed, name, folder, manifest, by_index, is_done, known,
                                    clip, vae, audio_vae, ref_image_size, negative)
         if next_index is None:
-            return cls.finish(name, folder, parsed, manifest, is_done, known)
+            return cls.finish(name, folder, parsed, manifest, is_done, known, missing=missing)
         if parsed.video_slices and parsed.video_slices[0] in images:
             partial_video.keep_source(folder, name, parsed.video_slices[0], images, audios, width, height,
                                       MediaHashes(images, audios).digest)
@@ -2051,11 +2118,18 @@ class H3C_Timeline(io.ComfyNode):
             ):
                 prev_resolved = stacks._resolve_base_entry(folder, parsed, manifest, previous_index)
                 previous = prev_resolved[1] if prev_resolved is not None else None
+            prev_is_imported = (
+                previous is not None
+                and _is_imported_entry(previous)
+                and store.has_segment_media(folder, previous)
+                and (previous.get("timeline") or {}).get("box") == parsed.boxes[previous_index].id
+            )
             if (previous is None
-                    or (prev_resolved is None and (not store.has_segment_latents(folder, previous)
-                                                   or (previous.get("timeline") or {}).get("box") != parsed.boxes[previous_index].id))):
+                    or (prev_resolved is None and not prev_is_imported
+                        and (not store.has_segment_latents(folder, previous)
+                             or (previous.get("timeline") or {}).get("box") != parsed.boxes[previous_index].id))):
                 raise ValueError(f"H3 Timeline: render box {next_index} first, or enable Cut on box {next_index + 1}")
-            if prev_resolved is None:
+            if prev_resolved is None and not prev_is_imported:
                 if ((previous.get("timeline") or {}).get("guide_chain", "") != rules.guide_chain(parsed, previous_index, context)
                         or (rules.guide_chain(parsed, previous_index, context) and not is_done(previous_index, previous))):
                     raise ValueError(f"H3 Timeline: preview guides changed; render box {next_index} first to rebuild continuity")
@@ -2070,7 +2144,7 @@ class H3C_Timeline(io.ComfyNode):
                                      f"or enable Cut on box {next_index + 1}")
             video, audio, tail_guide = _resolve_tail_carry(
                 folder, parsed, previous_index, previous if prev_resolved is None else None,
-                context, carry_audio, vae, audio_vae,
+                context, carry_audio, vae, audio_vae, width=width, height=height,
             )
             carried_tail_digest = _tail_carry_digest(
                 folder, parsed, previous_index, previous if prev_resolved is None else None,
@@ -3201,8 +3275,13 @@ class H3C_Timeline(io.ComfyNode):
         )
         known = bridges.settings(width, height, context, carry_audio, audio_context_frames=audio_context_frames)
         by_index = {entry["index"]: entry for entry in manifest["segments"]}
-        taken = {i for i in range(len(parsed_after.boxes))
-                 if i + 1 in by_index and store.has_segment_latents(folder, by_index[i + 1])}
+        taken = {
+            i for i in range(len(parsed_after.boxes))
+            if i + 1 in by_index and (
+                store.has_segment_latents(folder, by_index[i + 1])
+                or (_is_imported_entry(by_index[i + 1]) and store.has_segment_media(folder, by_index[i + 1]))
+            )
+        }
         for i in range(len(parsed_after.boxes)):
             if i not in taken and (stacks._box_source_take(parsed_after, i) is not None
                                    or stacks._box_freeze(parsed_after, i) is not None):
@@ -3224,7 +3303,7 @@ class H3C_Timeline(io.ComfyNode):
         return io.NodeOutput(positive, neg_out, latent, segment, box.seed, box.prompt, info)
 
     @classmethod
-    def finish(cls, name, folder, parsed, manifest, is_done, known=None):
+    def finish(cls, name, folder, parsed, manifest, is_done, known=None, *, missing=()):
         """Every box has a saved take: move bridges the Timeline no longer has to takes/, start the full video in the
         background and block the sampling nodes. Takes of boxes the Timeline no longer has stay where they are, so
         the box finds its take again when it comes back."""
@@ -3237,7 +3316,10 @@ class H3C_Timeline(io.ComfyNode):
                 raise ValueError("H3 Timeline: saved boxes changed during completion; queue again to use their current versions")
             manifest = latest
             count = len(parsed.boxes)
-            info = ("The box" if count == 1 else f"All {count} boxes") + f" of '{name}' {'is' if count == 1 else 'are'} rendered"
+            if missing:
+                info = _missing_media_error(parsed, missing) + " Nothing to generate."
+            else:
+                info = ("The box" if count == 1 else f"All {count} boxes") + f" of '{name}' {'is' if count == 1 else 'are'} rendered"
             now = datetime.datetime.now()
             moved = bridges.keep(folder, manifest, {bridge["before"] for bridge in parsed.bridges}, now)
             moved_layers = layers.keep(folder, manifest, set(layers.ids(parsed)), now)

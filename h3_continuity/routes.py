@@ -5,6 +5,9 @@ import functools
 import hashlib
 import inspect
 import json
+import os
+import re
+import tempfile
 import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
@@ -15,8 +18,10 @@ from aiohttp import web
 from . import (
     audio_tracks,
     field_assist,
+    imported_videos,
     library_service,
     llm,
+    nodes as continuity,
     project_store,
     prompt_fields,
     reference_assets,
@@ -135,6 +140,7 @@ async def _single_flight(kind, body, executor, fn):
         entry.waiters -= 1
 
 STATUS_ROUTE = "/h3c/timeline/status"
+IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 FLATTEN_ROUTE = "/h3c/timeline/flatten"
@@ -174,6 +180,112 @@ async def timeline_status(request):
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the status request is not JSON"})
     return web.json_response(await _single_flight("status", body, _SEQUENCE_EXECUTOR, takes.status))
+
+
+_BOX_ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
+
+
+async def timeline_import_video(request):
+    """Stream a multipart video upload to disk and ingest it CPU-only as an imported Timeline clip."""
+    tmp_path = None
+    try:
+        if request.content_type != "multipart/form-data":
+            raise ValueError("H3 Timeline: the video import must be multipart/form-data")
+        reader = await request.multipart()
+        sequence = ""
+        box_id = ""
+        filename = ""
+        seed = 0
+        saw_video = False
+        total_bytes = 0
+        max_bytes = int(imported_videos.IMPORT_MAX_BYTES)
+
+        while True:
+            field = await reader.next()
+            if field is None:
+                break
+            if field.name == "sequence":
+                sequence = (await field.text()).strip()
+            elif field.name == "box_id":
+                box_id = (await field.text()).strip()
+            elif field.name == "filename":
+                filename = os.path.basename((await field.text()).strip())
+            elif field.name == "seed":
+                raw_seed = (await field.text()).strip()
+                if raw_seed:
+                    try:
+                        seed = int(raw_seed)
+                    except ValueError as exc:
+                        raise ValueError(f"H3 Timeline: invalid seed {raw_seed!r}") from exc
+            elif field.name == "video":
+                if saw_video:
+                    raise ValueError("H3 Timeline: multiple video fields in import request")
+                saw_video = True
+                if not filename and getattr(field, "filename", None):
+                    filename = os.path.basename(str(field.filename).strip())
+                stage_dir = continuity.sequences_root()
+                os.makedirs(stage_dir, exist_ok=True)
+                fd, tmp_path = tempfile.mkstemp(dir=stage_dir, prefix=".import_upload_", suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "wb") as out_f:
+                        while True:
+                            chunk = await field.read_chunk(1024 * 1024)
+                            if not chunk:
+                                break
+                            total_bytes += len(chunk)
+                            if total_bytes > max_bytes:
+                                raise ValueError(
+                                    f"H3 Timeline: imported video exceeds maximum size of {max_bytes // (1024 * 1024)} MB."
+                                )
+                            out_f.write(chunk)
+                except BaseException:
+                    raise
+            else:
+                # Drain any unknown fields cleanly without buffering unbounded data in RAM.
+                while True:
+                    chunk = await field.read_chunk(65536)
+                    if not chunk:
+                        break
+
+        if not sequence:
+            raise ValueError("H3 Timeline: video import requires a sequence name")
+        folder = store.sequence_dir(continuity.sequences_root(), sequence)
+        seq_name = os.path.basename(folder)
+        if not box_id or not _BOX_ID_RE.fullmatch(box_id):
+            raise ValueError(f"H3 Timeline: invalid box_id {box_id!r}")
+        if not saw_video or tmp_path is None or total_bytes <= 0:
+            raise ValueError("H3 Timeline: video import requires a non-empty video field")
+
+        result = await _run(
+            _SEQUENCE_EXECUTOR,
+            imported_videos.ingest_video,
+            folder,
+            tmp_path,
+            box_id,
+            filename or "imported.mp4",
+            seed=seed,
+        )
+        entry = result["entry"]
+        thumb_file = f"{entry['stem']}_last.png"
+        result["thumb"] = (
+            {
+                "filename": thumb_file,
+                "subfolder": f"h3_sequences/{seq_name}",
+                "type": "output",
+                "v": entry.get("created", ""),
+            }
+            if os.path.isfile(os.path.join(folder, thumb_file))
+            else None
+        )
+        return web.json_response(result)
+    except (ValueError, TypeError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 async def timeline_video_build(request):
@@ -1112,6 +1224,7 @@ def register():
     routes = instance.routes
     story_writer.WRITER_JOBS.updated = lambda job: instance.send_sync("h3c-story", {"job": job.id}, getattr(job, "client", None) or None)
     routes.post(STATUS_ROUTE)(timeline_status)
+    routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(FLATTEN_ROUTE)(timeline_flatten)
