@@ -2,16 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installDom} from './fake_dom.mjs';
 import {AudioLanes} from '../../web/h3c_audio_lanes.mjs';
+import {ReferenceReplacements} from '../../web/h3c_reference_replacements.mjs';
+import {captureWindows, sourceOrigin} from '../../web/h3c_audio_windows.mjs';
 import * as voices from '../../web/h3c_voices.mjs';
 import * as dialogue from '../../web/h3c_dialogue.mjs';
 import {validateTimedText} from '../../web/h3c_timed_text.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 
 installDom();
+document.head ??= document.createElement('head');
+document.body ??= document.createElement('body');
+document.getElementById ??= () => null;
 const create = document.createElement;
 document.createElement = (tag) => {
   const node = create(tag);
-  if (tag === 'audio') node.pause = () => { node.paused = true; };
+  if (tag === 'audio' || tag === 'video') node.pause = () => { node.paused = true; };
+  if (tag === 'dialog') {
+    node.showModal ??= () => { node.open = true; };
+    node.close ??= () => { node.open = false; };
+    node.querySelectorAll ??= () => [];
+  }
   return node;
 };
 const all = (node) => [node, ...(node.children ?? []).flatMap(all)];
@@ -113,4 +123,167 @@ test('dialogue, timed text, timed-text lane picker, and soundtrackSlots handle a
   assert.ok(values.includes('audio4'), `expected audio4 in ${values}`);
   assert.ok(values.includes('audio10'), `expected audio10 in ${values}`);
   assert.ok(values.indexOf('audio4') < values.indexOf('audio10'));
+});
+
+function makeReplacementEditor(raw, pools) {
+  const state = model.parseState(JSON.stringify(raw));
+  const editor = {
+    state,
+    selected: 0,
+    commits: 0,
+    host: {
+      connected: () => model.referencePools(state, pools, (file) => `/${file.filename}`),
+      referenceSources: () => pools,
+      context: () => 0,
+      viewUrl: (file) => `/${file.filename}`,
+    },
+    referenceOptions() {
+      const resolved = this.host.connected();
+      return [...resolved.images, ...resolved.videos, ...resolved.audios, ...resolved.video_audios];
+    },
+    commit() { this.commits += 1; },
+    renderRefmods() {},
+  };
+  return editor;
+}
+
+test('replacing an audio lane with a wired audio source preserves lane timing, prompts, and box_windows', () => {
+  const file = {type: 'input', subfolder: 'h3_audio', filename: 'song.wav'};
+  const clip = {slot: 'audio4', title: 'song.wav', file, start: 1, source_start: 5, duration: 8, source_duration: 30};
+  const boxes = [{id: 'a', frames: 96, exact: true, prompt: 'Dance to @audio4.'}, {id: 'b', frames: 96, exact: true, cut: true, prompt: 'Hold @audio4.'}];
+  clip.box_windows = captureWindows(clip, [{id: 'a', start: 0, duration: 4}, {id: 'b', start: 4, duration: 4}], {file});
+  const savedPlacement = structuredClone(clip.box_windows.placement);
+  const savedByBox = structuredClone(clip.box_windows.by_box);
+
+  const pools = {
+    images: [], videos: [], video_audios: [],
+    audios: [
+      {name: 'audio1', title: 'H3StereoStemPacker'},
+      {name: 'audio4', title: 'song.wav', file: 'song.wav', mediaFile: file},
+    ],
+  };
+  const editor = makeReplacementEditor({boxes, audio_clips: [clip], requires: ['box-audio-windows-1']}, pools);
+  const dialog = new ReferenceReplacements(editor);
+
+  dialog.open('audio4');
+  assert.match(dialog.message.textContent, /replaces the audio source under @audio4/i);
+  const choice = all(dialog.dialog).find((n) => n.tagName === 'BUTTON' && n.dataset?.source === 'audio1');
+  assert.ok(choice, 'expected wired @audio1 to appear as a replacement choice for locked @audio4');
+  choice.fire('click');
+
+  assert.deepEqual(editor.state.reference_replacements, {audio4: {source: 'audio1'}});
+  assert.equal(editor.state.boxes[0].prompt, 'Dance to @audio4.');
+  assert.equal(editor.state.boxes[1].prompt, 'Hold @audio4.');
+  assert.ok(!(editor.state.disabled_refs ?? []).includes('audio4'));
+  const updated = editor.state.audio_clips[0];
+  assert.equal(updated.start, 1);
+  assert.equal(updated.source_start, 5);
+  assert.equal(updated.duration, 8);
+  assert.deepEqual(updated.box_windows.placement, savedPlacement);
+  assert.deepEqual(updated.box_windows.by_box, savedByBox);
+  assert.deepEqual(updated.box_windows.source, {source: 'audio1'});
+
+  dialog.restore('audio4');
+  assert.equal(editor.state.reference_replacements, undefined);
+  assert.deepEqual(updated.box_windows.placement, savedPlacement);
+  assert.deepEqual(updated.box_windows.by_box, savedByBox);
+  assert.deepEqual(updated.box_windows.source, {file});
+});
+
+test('transitive replacement and restore keep box_windows.source synchronized', () => {
+  const file = {type: 'input', subfolder: 'h3_audio', filename: 'song.wav'};
+  const clip = {slot: 'audio4', title: 'song.wav', file, start: 0, source_start: 0, duration: 8, source_duration: 30};
+  clip.box_windows = captureWindows(clip, [{id: 'a', start: 0, duration: 4}, {id: 'b', start: 4, duration: 4}], {file});
+  const pools = {
+    images: [], videos: [], video_audios: [],
+    audios: [
+      {name: 'audio1', title: 'Reactive 1'},
+      {name: 'audio2', title: 'Reactive 2'},
+      {name: 'audio4', title: 'song.wav', file: 'song.wav', mediaFile: file},
+    ],
+  };
+  const state = model.parseState(JSON.stringify({
+    boxes: [{id: 'a', frames: 96, exact: true}, {id: 'b', frames: 96, exact: true, cut: true}],
+    audio_clips: [clip],
+    requires: ['box-audio-windows-1'],
+  }));
+
+  model.setReferenceReplacement(state, 'audio4', {source: 'audio1'}, pools);
+  assert.deepEqual(state.audio_clips[0].box_windows.source, sourceOrigin(state, state.audio_clips[0]));
+  assert.deepEqual(state.audio_clips[0].box_windows.source, {source: 'audio1'});
+
+  model.setReferenceReplacement(state, 'audio1', {source: 'audio2'}, pools);
+  assert.deepEqual(state.audio_clips[0].box_windows.source, {source: 'audio2'});
+
+  model.restoreReferenceReplacement(state, 'audio1');
+  assert.deepEqual(state.audio_clips[0].box_windows.source, {source: 'audio1'});
+
+  model.restoreReferenceReplacement(state, 'audio4');
+  assert.deepEqual(state.audio_clips[0].box_windows.source, {file});
+});
+
+test('box-bound audio lane rejects active audio RefMod replacement', () => {
+  const file = {type: 'input', subfolder: 'h3_audio', filename: 'song.wav'};
+  const clip = {slot: 'audio4', title: 'song.wav', file, start: 0, source_start: 0, duration: 8, source_duration: 30};
+  clip.box_windows = captureWindows(clip, [{id: 'a', start: 0, duration: 4}], {file});
+  const pools = {
+    images: [], videos: [], video_audios: [],
+    audios: [
+      {name: 'audio1', title: 'VoiceMod', refmod: true},
+      {name: 'audio2', title: 'H3StereoStemPacker'},
+      {name: 'audio4', title: 'song.wav', file: 'song.wav', mediaFile: file},
+    ],
+  };
+  const editor = makeReplacementEditor({
+    boxes: [{id: 'a', frames: 96, exact: true}],
+    audio_clips: [clip],
+    refmods: [{slot: 'audio1', name: 'VoiceMod', kind: 'audio', member: -1, strength: 1}],
+    requires: ['box-audio-windows-1'],
+  }, pools);
+
+  assert.throws(
+    () => model.setReferenceReplacement(editor.state, 'audio4', {source: 'audio1'}, pools),
+    /RefMod/i,
+  );
+
+  const dialog = new ReferenceReplacements(editor);
+  dialog.open('audio4');
+  const sources = all(dialog.dialog)
+    .filter((n) => n.tagName === 'BUTTON' && n.dataset?.source)
+    .map((n) => n.dataset.source);
+  assert.deepEqual(sources, ['audio2']);
+});
+
+test('non-lane Replace (images and voice clips) still uses switchReference', () => {
+  const imgFile = {type: 'input', filename: 'kira.png'};
+  const voiceFile = {type: 'input', filename: 'mara.wav'};
+  const pools = {
+    images: [
+      {name: 'image1', title: 'Load Image'},
+      {name: 'image17', title: 'Kira', file: 'kira.png', mediaFile: imgFile},
+    ],
+    videos: [], video_audios: [],
+    audios: [
+      {name: 'audio1', title: 'Wired Audio'},
+      {name: 'audio5', title: 'Mara voice', file: 'mara.wav', mediaFile: voiceFile},
+    ],
+  };
+  const editor = makeReplacementEditor({
+    boxes: [{id: 'a', frames: 96, exact: true, prompt: '@image17 speaks with @audio5.'}],
+    pictures: [{slot: 'image17', title: 'Kira', file: imgFile}],
+    voice_clips: [{slot: 'audio5', file: voiceFile}],
+  }, pools);
+  const dialog = new ReferenceReplacements(editor);
+
+  dialog.open('image17');
+  all(dialog.dialog).find((n) => n.tagName === 'BUTTON' && n.dataset?.source === 'image1').fire('click');
+  assert.equal(editor.state.boxes[0].prompt, '@image1 speaks with @audio5.');
+  assert.ok(editor.state.disabled_refs.includes('image17'));
+  assert.equal(editor.state.reference_replacements, undefined);
+
+  dialog.open('audio5');
+  all(dialog.dialog).find((n) => n.tagName === 'BUTTON' && n.dataset?.source === 'audio1').fire('click');
+  assert.equal(editor.state.boxes[0].prompt, '@image1 speaks with @audio1.');
+  assert.ok(editor.state.disabled_refs.includes('audio5'));
+  assert.equal(editor.state.reference_replacements, undefined);
 });

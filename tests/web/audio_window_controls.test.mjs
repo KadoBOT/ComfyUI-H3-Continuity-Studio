@@ -32,7 +32,15 @@ test('lock captures one edit, disables placement edits and preserves shared cont
   assert.equal(all(lanes.settings).find(n=>n.textContent==='Fit to video').disabled,true);
   assert.equal(all(lanes.settings).find(n=>n.getAttribute('aria-label')==='In the full video').disabled,false);
   assert.throws(()=>model.editAudioClip(clip,'move',1),/unlock/i);
-  assert.throws(()=>model.setReferenceReplacement(editor.state,'audio1',{file:{type:'input',filename:'other.wav'}},{audios:[]}),/unlock/i);
+  assert.throws(()=>model.switchReference(editor.state,'audio1','audio2',{images:[],videos:[],video_audios:[],audios:[{name:'audio1'},{name:'audio2'}]}),/unlock/i);
+  const savedWindows=structuredClone(clip.box_windows);
+  const replacementFile={type:'input',filename:'other.wav'};
+  model.setReferenceReplacement(editor.state,'audio1',{file:replacementFile},{images:[],videos:[],video_audios:[],audios:[]});
+  assert.deepEqual(clip.box_windows.by_box,savedWindows.by_box);
+  assert.deepEqual(clip.box_windows.placement,savedWindows.placement);
+  assert.deepEqual(clip.box_windows.source,{file:replacementFile});
+  model.restoreReferenceReplacement(editor.state,'audio1');
+  assert.deepEqual(clip.box_windows.source,savedWindows.source);
 });
 test('cancelled or stale unlock cannot discard bindings or overwrite new edits',async()=>{
   const {editor,lanes,clip}=setup();await lanes.setBoxLock(true);editor.state.boxes[0].frames=144;

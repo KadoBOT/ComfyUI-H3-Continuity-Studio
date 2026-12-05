@@ -1,10 +1,10 @@
 import * as tracks from './h3c_tracks.mjs?v=f4bfd3343f50';
-import * as model from './h3c_timeline_model.mjs?v=377a04c22a76';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=71b3e33988cd';
+import * as model from './h3c_timeline_model.mjs?v=f9ab88abd635';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=e7e3e891b48b';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=1fba81786b1d';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {freeAudioSlot} from './h3c_voices.mjs';
+import {freeAudioSlot} from './h3c_voices.mjs?v=4b37a842e276';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -693,7 +693,7 @@ export class AudioLanes {
     this.renderPlayer(file, clip);
     const video = model.totalFrames(this.editor.state) / model.FPS;
     this.settings.append(node('div', 'h3ct-hint', (reference?.replaced ? 'Replaced source · current clip timing preserved. ' : (sourceDuration === null ? 'Source duration unavailable; source trimming is disabled until the audio file can be read. ' : `${sourceDuration.toFixed(3)} s source · original playback speed. `))
-      + (clip.box_windows?'Audio ranges follow their boxes. Unlock before moving, trimming or replacing this recording. ':'Shift-drag the clip to change its source window. ')
+      + (clip.box_windows?'Audio ranges follow their boxes. Unlock before moving or trimming this recording. ':'Shift-drag the clip to change its source window. ')
       + (clip.start > 0 || clip.start + clip.duration < video ? 'Uncovered time uses silence in this reference.' : '')));
   }
 
