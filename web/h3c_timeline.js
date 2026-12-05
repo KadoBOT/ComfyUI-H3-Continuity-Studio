@@ -277,6 +277,7 @@ export class TimelineHost {
     this.takesClient = new TakesClient(async (url, body, {signal} = {}) => {
       if (this.project) {
         if (url.endsWith('/rate')) return {ok: false, error: 'Rate takes on the H3 Timeline node’s own sequence.'};
+        if (url.endsWith('/clear')) return {ok: false, error: 'Start a new take on the H3 Timeline node’s own sequence.'};
         const action = url.endsWith('/use') ? 'use' : url.endsWith('/delete') ? 'delete' : 'list';
         const found = await this.project.takes(action, body);
         if (action === 'list') {
