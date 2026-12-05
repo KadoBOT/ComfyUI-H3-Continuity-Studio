@@ -52,8 +52,8 @@ def validate(value):
         ids.add(cue["id"])
         name = f"cue {cue['id']!r}"
         recording = cue.get("recording")
-        if not isinstance(recording, dict) or recording.get("slot") not in RECORDING_SLOTS:
-            raise _error(f"{name} needs a recording on audio1, audio2 or audio3")
+        if not isinstance(recording, dict) or not rules.is_audio_slot(recording.get("slot")):
+            raise _error(f"{name} needs a recording on an audio slot")
         rules.audio_file(recording.get("file"))
         start, end = _seconds(cue.get("start"), f"{name} start"), _seconds(cue.get("end"), f"{name} end")
         if end <= start:

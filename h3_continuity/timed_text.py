@@ -49,8 +49,8 @@ def validate(value):
     for key in ("enabled", "sync_audio"):
         if type(value.get(key)) is not bool:
             raise _error(key, "must be a boolean")
-    if value.get("audio_slot") not in ("audio1", "audio2", "audio3"):
-        raise _error("audio_slot", "must be audio1, audio2 or audio3")
+    if not isinstance(value.get("audio_slot"), str) or re.fullmatch(r"audio[1-9]\d*", value["audio_slot"]) is None:
+        raise _error("audio_slot", "must be a canonical audio slot such as audio1 or audio4")
     for key in ("start", "source_start", "duration"):
         _number(value.get(key), key, key == "duration")
     for key in ("cues", "words"):
