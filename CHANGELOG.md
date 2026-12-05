@@ -2,6 +2,16 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] - 2026-12-05
+
+> Start a new take or delete the current take directly from the clip's Takes tab while keeping the clip, plus a companion Rebuild-ending button beside Generate clip matching `Ctrl+Click` on mobile and desktop.
+
+### Added
+
+- **Start new take (`POST /h3c/timeline/takes/clear`, #137).** Adds a **New take** button on the clip's `In use:` row in the Takes tab that archives the active segment into `takes/`, empties the clip without mutating its seed, and records `manifest["vacated"]` so `_follow_sequence` / `takes.status` do not silently put the archived take back (pruned automatically in `store.write_manifest` on the next render or **Use**).
+- **Delete current take (`POST /h3c/timeline/takes/delete` with `scope: "current"`, #137).** Adds a **Delete** button on the clip's `In use:` row with dry-run byte sizing and inline confirmation that stages and atomically removes the active take's files (rolling back on Windows file locks) while respecting existing checkpoint, split-clip, and comp-patch protection.
+- **Rebuild ending button beside Generate clip (#137).** Adds a companion **Rebuild ending** (`rewrite` icon) button right next to `Generate clip` calling the exact same `queueBox(takeCount, {rebuild: true})` flow as `Ctrl+Click` (`⌘+Click` on Mac) whenever a following rendered clip continues from the selected clip—making ending rebuilds accessible on mobile and touch devices without a `Ctrl` key.
+
 ## [2.3.0] - 2026-12-05
 
 > Import external and real-footage videos directly onto the Timeline with inline lane drop slots and lazy VAE editing, plus `pin_target_audio` for audio-reactive LoRAs and `@audio4+` uploaded audio lane slots.
