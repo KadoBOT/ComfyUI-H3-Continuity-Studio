@@ -24,7 +24,7 @@ import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=b59ca47cba11';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=8dd6d3ba2507';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=1eceda6a6f95';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=2fa462acf04d';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=5c03b2689890';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4f53fe82a7b5';
 
@@ -762,15 +762,18 @@ export class TimelineEditor {
     this.countInput.addEventListener('input', onCountChange);
     this.takesField = el('label', 'h3ct-field h3ctk-takes');
     this.takesField.append(el('span', 'h3ct-label', 'Takes'), this.countInput);
-    // Ctrl or ⌘ with Generate gives the clip a new ending, even when the next clip continues the one it has.
-    this.boxRenderButton = button('Generate clip', '', async (event) => {
-      const outcome = await this.queueBox(this.takeCount(), {rebuild: !!(event.ctrlKey || event.metaKey)});
+    const runGenerate = async (rebuild) => {
+      const outcome = await this.queueBox(this.takeCount(), {rebuild});
       if (outcome.queued === outcome.requested) this.countInput.value = '1';
       else if (outcome.queued > 0 && outcome.retryable) this.countInput.value = String(outcome.remaining);
       this.renderPanelInfo();
-    }, 'h3ct-primary');
+    };
+    // Ctrl or ⌘ with Generate gives the clip a new ending, even when the next clip continues the one it has.
+    this.boxRenderButton = button('Generate clip', '', (event) => runGenerate(!!(event.ctrlKey || event.metaKey)), 'h3ct-primary');
+    this.boxRebuildButton = button('Rebuild ending', '', () => runGenerate(true));
+    this.boxRebuildButton.hidden = true;
     const render = el('span', 'h3ctk-render');
-    render.append(this.takesField, this.boxRenderButton);
+    render.append(this.takesField, this.boxRenderButton, this.boxRebuildButton);
     this.playJoinButton = button('Play join', 'Play across the join into this clip in the Studio viewer', () => {
       const region = this.joinPreviewRegion();
       if (!region) return;
@@ -1131,7 +1134,7 @@ export class TimelineEditor {
     this.clipTakesEl.append(this.takesEmpty, this.takes.root, this.takes.bridgeRoot, this.continuityDetails.root);
     this.clipTakesEl.addEventListener('h3c-takes-listed', () => this.syncTakesEmpty());
     this.tabPanels.takes.append(this.layerTakesNote, this.clipTakesEl);
-    for(const [control,name,label] of [[this.addButton,'plus','Add clip'],[this.renderNextButton,'next','Render next'],[this.renderButton,'all','Render remaining'],[this.boxRenderButton,'play','Generate clip'],[this.leftButton,'left','Move clip earlier'],[this.rightButton,'right','Move clip later'],[this.duplicateButton,'duplicate','Duplicate'],[this.deleteButton,'trash','Delete']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[this.addButton,'plus','Add clip'],[this.renderNextButton,'next','Render next'],[this.renderButton,'all','Render remaining'],[this.boxRenderButton,'play','Generate clip'],[this.boxRebuildButton,'rewrite','Rebuild ending'],[this.leftButton,'left','Move clip earlier'],[this.rightButton,'right','Move clip later'],[this.duplicateButton,'duplicate','Duplicate'],[this.deleteButton,'trash','Delete']])decorateIcon(control,name,label);
     this.importMetaEl = el('div', 'h3ct-clip-import-bar');
     this.importMetaEl.hidden = true;
     this.panelEl.append(panelHead, this.importMetaEl, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
@@ -2798,6 +2801,7 @@ export class TimelineEditor {
     };
     this.queueBatch = true;
     if (this.boxRenderButton) this.boxRenderButton.disabled = true;
+    if (this.boxRebuildButton) this.boxRebuildButton.disabled = true;
     const editBackup = (isBoxTarget && model.hasRenderableClipEdits(this.state, boxIndex))
       ? structuredClone(box)
       : null;
@@ -5502,6 +5506,14 @@ export class TimelineEditor {
     this.clipShotsEl.hidden = this.clipTakesEl.hidden = !!layer;
     this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || this.queueBatch || blocking.length > 0
       || tooLongForH3 || !this.seedInput.validity.valid || this.readOnly.length > 0;
+    if (this.boxRebuildButton) {
+      this.boxRebuildButton.hidden = !keptEnding || !!layer;
+      this.boxRebuildButton.disabled = this.boxRenderButton.disabled;
+      if (keptEnding && !layer) {
+        setIconLabel(this.boxRebuildButton,
+          `Generate clip ${this.selected + 1} with new ending (same as Ctrl+click; rebuilds clip ${following + 1} onward)`);
+      }
+    }
     if (this.countInput) this.countInput.disabled = this.boxRenderButton.disabled || !!this.queueBatch;
     const tags = info.tags.map((item) => `${item.tag} = ${item.name}`).join(', ');
     const guides = info.guides.map((item) => ` · ${item.name} guides the ${item.frame} frame`).join('');
