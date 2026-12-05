@@ -35,10 +35,11 @@ def memory_references(clip, vae, memories, *, memory_frames=()):
 
 
 def encode(plan, clip, vae, audio_vae, width, height, ref_image_size, images, audios, memories=(), *,
-           endpoint_images=None, memory_frames=(), continuation_image=None):
+           endpoint_images=None, memory_frames=(), continuation_image=None, skip_ref_audios=()):
     """(positive, latent) for `plan`, a timeline.BoxPlan; `images` / `audios` map slot names to inputs."""
     core = _core()
     slots = plan.slots
+    ref_audio_slots = [name for name in slots.audio_inputs if name not in skip_ref_audios]
     endpoints = endpoint_images or {}
     first = endpoints.get("first") if plan.fresh else None
     if first is None and slots.first:
@@ -63,7 +64,7 @@ def encode(plan, clip, vae, audio_vae, width, height, ref_image_size, images, au
             references = [image for image in (first, last) if image is not None]
             references.extend(images[name] for name in slots.image_inputs)
             clip, blocks = frame_refmods.prepare(clip, vae, references, slots.refmods,
-                                                 [audios[name] for name in slots.audio_inputs], audio_vae)
+                                                 [audios[name] for name in ref_audio_slots], audio_vae)
         native_last = last if (end == -1 or (first is not None and endpoints.get("first") is not None)
                               or cached_refs) else None
         positive, latent = core.MiniMaxH3ImageToVideo.execute(clip, vae, plan.prompt, width, height, plan.generated,
@@ -91,7 +92,7 @@ def encode(plan, clip, vae, audio_vae, width, height, ref_image_size, images, au
         ref_video_audios={f"ref_video_audio_{i}": audios[name.replace("video", "video_audio")]
                           for i, name in enumerate(slots.video_inputs, 1)
                           if name.replace("video", "video_audio") in slots.video_audio_inputs} or None,
-        ref_audios={f"ref_audio_{i}": audios[name] for i, name in enumerate(slots.audio_inputs, 1)} or None).args
+        ref_audios={f"ref_audio_{i}": audios[name] for i, name in enumerate(ref_audio_slots, 1)} or None).args
     blocks += memory_blocks
     if blocks:
         positive = [[embedding, {**meta, "minimax_refs": list(meta.get("minimax_refs", [])) + blocks}]

@@ -5,7 +5,7 @@ import torch
 import comfy.nested_tensor
 
 from .timing import (AUDIO_TICKS_PER_SECOND, FPS, GRID_STEP, audio_context_window, audio_tail_start,
-                     frames_for_tokens, ticks_for_frames, tokens_for_frames)
+                     frames_for_tokens, sample_at_frame, ticks_for_frames, tokens_for_frames)
 
 
 def split_h3_latent(latent, node):
@@ -138,6 +138,53 @@ def build_ending(latent, source_video, source_audio, context_frames, carry_audio
     out["samples"] = comfy.nested_tensor.NestedTensor((video, audio))
     out["noise_mask"] = comfy.nested_tensor.NestedTensor((video_mask, audio_mask))
     return out, ending_video, ending_audio
+
+
+def pin_target_audio(latent, audio, audio_vae, node="H3 Timeline"):
+    """Encode `audio` (`{waveform, sample_rate}`) via `audio_vae` and pin it into the target audio latent
+    with `audio_mask = 0.0` (seg_t["audio"] = 1.0), preserving any existing `video_mask` and exact L/R stereo channels."""
+    if audio_vae is None:
+        raise ValueError(f"{node}: connect audio_vae to use pin_target_audio")
+    video, audio_lat = split_h3_latent(latent, node)
+    expected_ticks = int(audio_lat.shape[-1])
+    vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
+
+    wave = audio["waveform"].detach().float().cpu()
+    if wave.ndim == 3:
+        wave = wave[0]
+    elif wave.ndim == 1:
+        wave = wave.unsqueeze(0)
+    sr = int(audio["sample_rate"])
+    if sr != vae_sr:
+        from comfy import audio as comfy_audio
+        wave = comfy_audio.resample(wave, sr, vae_sr)
+    # Preserve exact stereo L/R channel separation (e.g. Stereo-Stem AudioLock L=Vocals, R=Rhythm).
+    wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
+    hop = max(1, vae_sr // AUDIO_TICKS_PER_SECOND)
+    want_samples = max(sample_at_frame(frames_for_tokens(video.shape[2]), vae_sr), expected_ticks * hop)
+    if wave.shape[1] < want_samples:
+        wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
+    elif wave.shape[1] > want_samples:
+        wave = wave[:, :want_samples]
+
+    pinned_audio = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
+    if pinned_audio.shape[-1] < expected_ticks:
+        pinned_audio = torch.nn.functional.pad(pinned_audio, (0, expected_ticks - pinned_audio.shape[-1]))
+    elif pinned_audio.shape[-1] > expected_ticks:
+        pinned_audio = pinned_audio[..., :expected_ticks]
+    pinned_audio = pinned_audio.to(device=audio_lat.device, dtype=audio_lat.dtype)
+
+    masks = latent.get("noise_mask")
+    if masks is not None and getattr(masks, "is_nested", False) and len(masks.tensors) == 2:
+        video_mask = masks.tensors[0].clone()
+    else:
+        video_mask = torch.ones((1, 1) + tuple(video.shape[2:]), device=video.device)
+    audio_mask = torch.zeros((1, 1) + tuple(pinned_audio.shape[2:]), device=pinned_audio.device, dtype=video_mask.dtype)
+
+    out = dict(latent)
+    out["samples"] = comfy.nested_tensor.NestedTensor((video.clone(), pinned_audio))
+    out["noise_mask"] = comfy.nested_tensor.NestedTensor((video_mask, audio_mask))
+    return out
 
 
 def build_audio_patch(source_video: torch.Tensor, source_audio: torch.Tensor, in_tick: int, out_tick: int) -> dict:
