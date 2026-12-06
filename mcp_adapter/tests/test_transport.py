@@ -6,34 +6,69 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import FixtureStudio
-try:
-    from h3c_mcp import transport
-except ImportError:
-    transport = None
+from h3c_mcp import transport
 
 
 class TransportTest(unittest.TestCase):
-    def test_still_import_sends_image_multipart(self):
-        with tempfile.TemporaryDirectory() as directory:
-            host = FixtureStudio()
-            self.addCleanup(host.close)
-            client = transport.StudioClient(host.url, roots=[Path(directory)])
-            self.addCleanup(client.close)
-            path = Path(directory) / 'picture.png'
-            path.write_bytes(b'original-image')
-            host.routes[('POST', '/h3c/stills/import')] = (200, {'ok': True, 'file': {'filename': 'stored.png'}})
-            client.import_still(str(path))
-            self.assertIn(b'name="image"', host.requests[0]['body'])
-            self.assertIn(b'original-image', host.requests[0]['body'])
     def setUp(self):
-        self.assertIsNotNone(transport, 'Standalone transport must not depend on ComfyUI')
         self.host = FixtureStudio()
         self.addCleanup(self.host.close)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.client = transport.StudioClient(self.host.url + '/comfy', token='secret-token', roots=[self.root])
+        self.client = transport.StudioClient(self.host.url + '/comfy', token='secret-token', timeout=20, roots=[self.root])
         self.addCleanup(self.client.close)
+
+    def test_timeout_tiers_are_computed(self):
+        self.assertEqual(self.client.timeout, 20.0)
+        self.assertEqual(self.client.long_timeout, 180.0)
+        slow = transport.StudioClient(self.host.url, timeout=60, roots=[self.root])
+        self.addCleanup(slow.close)
+        self.assertEqual(slow.long_timeout, 240.0)
+
+    def test_still_import_preserves_original_filename_and_extension(self):
+        path = self.root / 'hero_frame.webp'
+        path.write_bytes(b'original-image')
+        self.host.routes[('POST', '/comfy/h3c/stills/import')] = (200, {'ok': True, 'file': {'filename': 'stored.webp'}})
+        result = self.client.import_still(str(path))
+        self.assertTrue(result['ok'])
+        body = self.host.requests[-1]['body']
+        self.assertIn(b'name="image"; filename="hero_frame.webp"', body)
+        self.assertIn(b'original-image', body)
+
+    def test_upload_comfy_image_and_import_video_multipart(self):
+        img = self.root / 'ref.jpg'
+        img.write_bytes(b'\xff\xd8\xffraw-jpg')
+        self.host.routes[('POST', '/comfy/upload/image')] = (200, {'name': 'ref.jpg', 'subfolder': 'refs', 'type': 'input'})
+        up = self.client.upload_comfy_image(str(img), subfolder='refs', overwrite=True)
+        self.assertEqual(up['name'], 'ref.jpg')
+        self.assertIn(b'filename="ref.jpg"', self.host.requests[-1]['body'])
+        self.assertIn(b'name="subfolder"', self.host.requests[-1]['body'])
+
+        vid = self.root / 'clip.mp4'
+        vid.write_bytes(b'mp4-bytes')
+        self.host.routes[('POST', '/comfy/h3c/timeline/import-video')] = (200, {'ok': True, 'entry': {'stem': 's1', 'played_frames': 48}})
+        imp = self.client.import_video(str(vid), sequence='seq1', box_id='b1', seed=7)
+        self.assertTrue(imp['ok'])
+        vbody = self.host.requests[-1]['body']
+        self.assertIn(b'name="sequence"', vbody)
+        self.assertIn(b'seq1', vbody)
+        self.assertIn(b'name="video"; filename="clip.mp4"', vbody)
+        self.assertIn(b'mp4-bytes', vbody)
+
+    def test_download_raw_and_fetch_bytes(self):
+        payload = b'\x89PNG\r\n\x1a\n1234'
+        self.host.routes[('GET', '/comfy/view?filename=a.png')] = (200, payload, {'Content-Type': 'image/png; charset=binary'})
+        raw, mime = self.client.fetch_bytes('/view?filename=a.png')
+        self.assertEqual(raw, payload)
+        self.assertEqual(mime, 'image/png')
+
+        dest = self.root / 'sub' / 'a.png'
+        saved = self.client.download_raw('/view?filename=a.png', dest)
+        self.assertEqual(dest.read_bytes(), payload)
+        self.assertEqual(saved['sha256'], hashlib.sha256(payload).hexdigest())
+        self.assertEqual(saved['size'], len(payload))
+        self.assertEqual(saved['content_type'], 'image/png')
 
     def test_proxy_prefix_auth_and_idempotency(self):
         self.host.routes[('POST', '/comfy/create')] = (200, {'ok': True})
@@ -116,7 +151,7 @@ class TransportTest(unittest.TestCase):
 
     def test_download_error_body_is_bounded(self):
         self.host.routes[('GET', '/comfy/artifact')] = (500, b'x' * 64)
-        descriptor = dict(download_url='/artifact', size=1, sha256='a'*64)
+        descriptor = dict(download_url='/artifact', size=1, sha256='a' * 64)
         with mock.patch.object(transport, 'MAX_JSON', 32), self.assertRaises(transport.StudioError) as error:
             self.client.download(descriptor, self.root / 'output')
         self.assertEqual(error.exception.code, 'response_too_large')

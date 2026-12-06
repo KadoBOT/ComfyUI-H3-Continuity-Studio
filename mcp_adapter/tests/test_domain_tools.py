@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from pydantic import ValidationError
 
-from h3c_mcp.tools import StudioTools, Target
+from h3c_mcp.tools import StudioTools, Target, get_all_mapped_routes, get_tool_definitions
 from h3c_mcp.transport import StudioClient, StudioError
 from tests.support import FixtureStudio
 
@@ -15,149 +15,239 @@ class DomainTest(unittest.TestCase):
         self.addCleanup(self.host.close)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.client = StudioClient(self.host.url, roots=[Path(self.temp.name)])
+        self.root = Path(self.temp.name)
+        self.client = StudioClient(self.host.url, roots=[self.root])
         self.addCleanup(self.client.close)
-        self.tools = StudioTools(self.client, None, Path(self.temp.name))
+        self.tools = StudioTools(self.client, None, self.root)
         self.target = Target(kind='native', project_id='p1', timeline_node='2')
         self.rev = dict(project=1, snapshot=1)
         self.context = dict(
             name='native',
             project_id='p1',
-            timeline={'version': 1, 'boxes': []},
+            timeline={'version': 1, 'boxes': [{'id': 'a', 'frames': 22, 'seed': 1, 'prompt': 'A'}]},
             settings={},
             story_settings={},
-            workflow={'ui': {'nodes': []}, 'api': {}},
+            workflow={'ui': {'nodes': []}, 'api': {'2': {'class_type': 'H3C_Timeline', 'inputs': {'timeline': '{}'}}, '9': {'class_type': 'H3C_SaveSegment', 'inputs': {'segment': ['2', 0]}}}},
             prompt={},
+            outputs=['9'],
             fields={},
             timeline_node='2',
         )
-        self.host.routes[('POST', '/h3c/agent/projects/context')] = (200, self.context)
+        self.host.routes[('POST', '/h3c/agent/projects/context')] = lambda r: (200, self.context)
 
     def route(self, method, path, result=None):
-        self.host.routes[(method, path)] = (200, result or {'ok': True})
+        self.host.routes[(method, path)] = (200, result if result is not None else {'ok': True})
 
     def test_native_target_uses_project_id_and_rejects_story_node(self):
         self.assertEqual(self.target.wire(), {'kind': 'native', 'project_id': 'p1', 'timeline_node': '2'})
-        self.assertFalse(hasattr(self.target, 'story_node'))
         with self.assertRaises(ValidationError):
             Target(kind='native', project_id='p1', timeline_node='2', story_node='1')
 
-    def test_all_nonexecuting_domain_routes_are_fixed(self):
-        cases = [
-            ('h3_story', 'templates', 'GET', '/h3c/story/templates', {}),
-            ('h3_story', 'settings', 'GET', '/h3c/story/settings?project_id=p1&timeline_id=2', {}),
-            ('h3_story', 'settings', 'POST', '/h3c/story/settings', {'model': 'gpt-4.1', 'preferred_backend': 'http'}),
-            ('h3_story', 'bible', 'POST', '/h3c/timeline/bible', {'action': 'status'}),
-            ('h3_story', 'bible', 'POST', '/h3c/timeline/bible', {'action': 'apply', 'bible': {'entities': []}}),
-            ('h3_story', 'bible', 'POST', '/h3c/timeline/bible', {'action': 'assign', 'box': 'a', 'entity': 'e1'}),
-            ('h3_stills', 'sources', 'POST', '/h3c/stills/sources', {'box': 'a'}),
-            ('h3_stills', 'pin', 'POST', '/h3c/stills/pin', {'file': {}}),
-            ('h3_stills', 'reference_catalog', 'POST', '/h3c/reference-assets/catalog', {}),
-            ('h3_stills', 'reference_approve', 'POST', '/h3c/reference-assets/approve', {'asset_key': 'x', 'candidate_id': 'c', 'approval_revision': 0}),
-            ('h3_stills', 'prompt_instructions', 'POST', '/h3c/still-prompts/instructions', {}),
-            ('h3_takes', 'list', 'POST', '/h3c/timeline/takes', {'box': 'a'}),
-            ('h3_takes', 'use', 'POST', '/h3c/timeline/takes/use', {'take': 'takes/x'}),
-            ('h3_takes', 'rate', 'POST', '/h3c/timeline/takes/rate', {'created': '2026-11-08T10:00:00', 'rating': 2, 'tag': 'keeper'}),
-            ('h3_takes', 'delete_preview', 'POST', '/h3c/timeline/takes/delete', {'scope': 'other', 'box': 'a', 'apply': True}),
-            ('h3_takes', 'delete_apply', 'POST', '/h3c/timeline/takes/delete', {'scope': 'take', 'take': 'takes/x'}),
-            ('h3_library', 'list', 'GET', '/h3c/projects', {}),
-            ('h3_library', 'load', 'GET', '/h3c/projects/p1', {'id': 'p1'}),
-            ('h3_library', 'delete', 'DELETE', '/h3c/projects/p1', {'id': 'p1'}),
-            ('h3_library', 'checkpoint', 'POST', '/h3c/projects/p1/checkpoints', {'name': 'Named'}),
-            ('h3_library', 'restore', 'POST', '/h3c/projects/p1/checkpoints/cp1/restore', {'checkpoint_id': 'cp1'}),
-            ('h3_library', 'export_json', 'GET', '/h3c/projects/p1/export', {'id': 'p1'}),
-            ('h3_inspect', 'status', 'POST', '/h3c/timeline/status', {}),
-            ('h3_inspect', 'regeneration', 'POST', '/h3c/timeline/regeneration', {'box': 'a'}),
-            ('h3_inspect', 'audio', 'POST', '/h3c/audio/info', {'file': {}}),
-            ('h3_inspect', 'image_description', 'POST', '/h3c/images/description', {'action': 'read', 'file': {}}),
-            ('h3_inspect', 'refmods', 'GET', '/h3c/refmods', {}),
-            ('h3_inspect', 'nodes', 'GET', '/object_info', {}),
-        ]
-        for tool, action, method, path, arguments in cases:
-            with self.subTest(tool=tool, action=action, method=method):
-                self.route(method, path)
-                result = getattr(self.tools, tool)(action, self.target, json.dumps(arguments), self.rev)
-                self.assertIn('data_json', result)
-                self.assertTrue(any(r['method'] == method and r['path'] == path for r in self.host.requests))
-                if action == 'delete_preview':
-                    self.assertFalse(json.loads(self.host.requests[-1]['body'])['apply'])
-                if tool == 'h3_story' and action == 'settings' and method == 'POST':
-                    sent = json.loads(self.host.requests[-1]['body'])
-                    self.assertEqual(sent['project_id'], 'p1')
-                    self.assertEqual(sent['timeline_id'], '2')
+    def test_registry_exposes_all_tools_annotations_and_routes(self):
+        defs = get_tool_definitions()
+        self.assertEqual(len(defs), 62)
+        self.assertTrue(defs['h3_job_status'].annotations.read_only_hint)
+        self.assertFalse(defs['h3_job_status'].annotations.destructive_hint)
+        self.assertTrue(defs['h3_takes_delete'].annotations.destructive_hint)
+        self.assertTrue(defs['h3_library_search'].annotations.read_only_hint)
+        routes = get_all_mapped_routes()
+        self.assertIn('GET /h3c/library/projects', routes)
+        self.assertIn('POST /h3c/timeline/import-video', routes)
+        self.assertIn('POST /h3c/timeline/flatten', routes)
+        self.assertIn('POST /h3c/prompt/field-assist', routes)
 
-    def test_retired_story_bible_and_library_actions_are_rejected(self):
-        for retired_story in ('write', 'rewrite', 'feedback', 'hosts', 'taken'):
-            with self.subTest(retired_story=retired_story), self.assertRaises(StudioError):
-                self.tools.h3_story(retired_story, self.target, '{}', self.rev, 'k-' + retired_story)
-        for retired_bible in ('build', 'link', 'recompile'):
-            with self.subTest(retired_bible=retired_bible), self.assertRaises(StudioError):
-                self.tools.h3_story('bible', self.target, json.dumps({'action': retired_bible}), self.rev)
-        for retired_lib in ('rename', 'generation_start', 'generation_history', 'generation_export', 'generation_preflight', 'generation_import'):
-            with self.subTest(retired_lib=retired_lib), self.assertRaises(StudioError):
-                self.tools.h3_library(retired_lib, self.target, '{}', self.rev)
+    def test_host_tools_need_no_dummy_target_and_filter_nodes(self):
+        self.route('GET', '/h3c/api/v1/capabilities', {'profiles': [], 'readiness': {'render': True}})
+        self.route('GET', '/h3c/story/keys', {'ok': True, 'hosts': ['api.openai.com']})
+        caps = self.tools.h3_capabilities()
+        self.assertEqual(caps['configured_llm_hosts'], ['api.openai.com'])
 
-    def test_duplicate_and_import_json_return_new_native_target(self):
-        dup = {'project': {'id': 'p2', 'title': 'Copy', 'sequence': 'native_copy', 'timeline': {'version': 1, 'boxes': []}}}
-        self.route('POST', '/h3c/projects/p1/duplicate', dup)
-        result = self.tools.h3_library('duplicate', self.target, json.dumps({'title': 'Copy'}), self.rev)
-        body = json.loads(self.host.requests[-1]['body'])
-        self.assertEqual(body, {'title': 'Copy'})
-        self.assertEqual(result['target'], {'kind': 'native', 'project_id': 'p2', 'timeline_node': '2'})
-        self.assertEqual(json.loads(result['data_json']), dup)
-        with self.assertRaisesRegex(StudioError, 'argument'):
-            self.tools.h3_library('duplicate', self.target, '{"name":"Copy"}', self.rev)
+        self.route('GET', '/object_info', {
+            'H3C_Timeline': {'name': 'H3C_Timeline'},
+            'H3C_SceneMap': {'name': 'H3C_SceneMap'},
+            'KSampler': {'name': 'KSampler'},
+        })
+        h3_only = self.tools.h3_inspect_nodes(prefix='H3C_', names_only=True, limit=1)
+        self.assertEqual(h3_only['nodes'], ['H3C_SceneMap'])
+        self.assertEqual(h3_only['total'], 2)
+        self.assertEqual(h3_only['next_cursor'], '1')
 
-        imported = {'project': {'id': 'p3', 'title': 'Imported', 'sequence': 'native_import', 'timeline': {'version': 1, 'boxes': []}}}
-        self.route('POST', '/h3c/projects/import', imported)
-        archive = {'format': 'h3c-project-json', 'version': 1, 'metadata': {'title': 'Imported'}, 'timeline': {'version': 1, 'boxes': []}}
-        imp_result = self.tools.h3_library('import_json', self.target, json.dumps({'archive': archive}), self.rev)
-        self.assertEqual(json.loads(self.host.requests[-1]['body']), archive)
-        self.assertEqual(imp_result['target'], {'kind': 'native', 'project_id': 'p3', 'timeline_node': '2'})
-        self.assertEqual(json.loads(imp_result['data_json']), imported)
+        page2 = self.tools.h3_inspect_nodes(prefix='H3C_', names_only=False, limit=1, cursor='1')
+        self.assertIn('H3C_Timeline', page2['nodes'])
+        self.assertIsNone(page2['next_cursor'])
 
-    def test_prompt_fields_read_a_given_prompt_or_a_saved_box(self):
+        self.route('GET', '/object_info/H3C_Timeline', {'H3C_Timeline': {'input': {}}})
+        single = self.tools.h3_inspect_nodes(node='H3C_Timeline')
+        self.assertEqual(single['node'], 'H3C_Timeline')
+
+        self.route('GET', '/h3c/refmods', {'entries': [{'name': 'mod1'}]})
+        self.assertEqual(self.tools.h3_list_refmods()['entries'][0]['name'], 'mod1')
+
+        self.route('POST', '/h3c/audio/info', {'duration': 4.5, 'sample_rate': 48000})
+        self.assertEqual(self.tools.h3_inspect_audio({'filename': 'song.wav'})['sample_rate'], 48000)
+
+    def test_project_and_checkpoint_tools(self):
+        self.route('GET', '/h3c/projects/by-sequence/my_seq', {'ok': True, 'project_id': 'p1'})
+        self.route('GET', '/h3c/projects?sequence=my_seq', {'projects': [{'id': 'p1'}], 'project_id': 'p1'})
+        by_seq = self.tools.h3_list_projects(kind='native', sequence='my_seq')
+        self.assertEqual(by_seq['project_id'], 'p1')
+
+        self.route('POST', '/h3c/agent/projects/read', {'target': self.target.wire(), 'revision': self.rev, 'document_json': '{}'})
+        self.route('GET', '/h3c/projects/p1', {'project': {'id': 'p1'}, 'checkpoints': [{'id': 'cp1', 'name': 'v1'}]})
+        proj = self.tools.h3_get_project(self.target)
+        self.assertEqual(proj['checkpoints'], [{'id': 'cp1', 'name': 'v1'}])
+
+        self.route('GET', '/h3c/projects/p1/export', {'format': 'h3c-project-json', 'timeline': {'boxes': [{'seed': 18446744073709551615}]}})
+        exported = self.tools.h3_project_export_json('p1')
+        self.assertEqual(json.loads(exported['archive_json'])['timeline']['boxes'][0]['seed'], 18446744073709551615)
+
+        self.route('POST', '/h3c/projects/import', {'project': {'id': 'p3', 'title': 'Imp'}})
+        imported = self.tools.h3_project_import_json(exported['archive_json'])
+        self.assertEqual(imported['target'], {'kind': 'native', 'project_id': 'p3', 'timeline_node': '1'})
+
+        self.route('POST', '/h3c/projects/p1/duplicate', {'project': {'id': 'p2', 'title': 'Copy'}})
+        dup = self.tools.h3_project_manage('duplicate', 'p1', title='Copy', timeline_node='2')
+        self.assertEqual(dup['target'], {'kind': 'native', 'project_id': 'p2', 'timeline_node': '2'})
+
+        self.route('DELETE', '/h3c/projects/p2?delete_media=1', {'ok': True})
+        self.assertTrue(self.tools.h3_project_manage('delete', 'p2', delete_media=True)['ok'])
+
+        self.route('POST', '/h3c/projects/p1/checkpoints', {'ok': True, 'checkpoint': {'id': 'cp2'}})
+        self.assertTrue(self.tools.h3_checkpoints('save', 'p1', name='Save 1', target=self.target, expected_revision=self.rev)['ok'])
+        self.route('POST', '/h3c/projects/p1/checkpoints/cp2/restore', {'ok': True})
+        self.assertTrue(self.tools.h3_checkpoints('restore', 'p1', checkpoint_id='cp2')['ok'])
+        self.route('DELETE', '/h3c/projects/p1/checkpoints/cp2', {'ok': True})
+        self.assertTrue(self.tools.h3_checkpoints('delete', 'p1', checkpoint_id='cp2')['ok'])
+
+    def test_library_manager_tools(self):
+        self.route('GET', '/h3c/library/projects?q=rain&view=pinned&folder=SciFi&sort=title&dir=asc', {'projects': [{'id': 'p1'}]})
+        res = self.tools.h3_library_search(q='rain', view='pinned', folder='SciFi', sort='title', direction='asc')
+        self.assertEqual(res['projects'][0]['id'], 'p1')
+
+        self.route('POST', '/h3c/library/projects/p1/meta', {'ok': True, 'pinned': True})
+        self.assertTrue(self.tools.h3_library_update_meta('p1', title='Rain', pinned=True)['ok'])
+        with self.assertRaises(StudioError):
+            self.tools.h3_library_update_meta('p1')
+
+        self.route('POST', '/h3c/library/projects/p1/trash', {'ok': True})
+        self.assertTrue(self.tools.h3_library_lifecycle('trash', ['p1'])['ok'])
+        self.route('POST', '/h3c/library/projects/p1/restore', {'ok': True})
+        self.assertTrue(self.tools.h3_library_lifecycle('restore', ['p1'])['ok'])
+        self.route('POST', '/h3c/library/projects/p1/duplicate', {'ok': True, 'project': {'id': 'p9'}})
+        self.assertEqual(self.tools.h3_library_lifecycle('duplicate', ['p1'])['project']['id'], 'p9')
+        self.route('POST', '/h3c/library/projects/p1/delete', {'ok': True})
+        self.assertTrue(self.tools.h3_library_lifecycle('delete', ['p1'], delete_media=True)['ok'])
+        self.route('POST', '/h3c/library/bulk', {'ok': True, 'count': 2})
+        self.assertEqual(self.tools.h3_library_lifecycle('move', ['p1', 'p2'], folder='Archive')['count'], 2)
+
+        self.route('POST', '/h3c/library/folders', {'ok': True, 'folders': ['SciFi']})
+        self.assertTrue(self.tools.h3_library_folders('create', 'SciFi')['ok'])
+
+    def test_story_settings_includes_chunk_media_mode_and_bible_and_prompt_fields(self):
+        self.route('GET', '/h3c/story/templates', {'templates': []})
+        self.assertEqual(self.tools.h3_story_templates()['templates'], [])
+
+        self.route('GET', '/h3c/story/settings?project_id=p1&timeline_id=2', {'ok': True, 'settings': {}})
+        self.assertTrue(self.tools.h3_story_settings_get(self.target)['ok'])
+
+        self.route('POST', '/h3c/story/settings', {'ok': True, 'settings': {'chunk_media_mode': 'frames'}})
+        updated = self.tools.h3_story_settings_update(chunk_media_mode='frames', target=self.target)
+        sent = json.loads(self.host.requests[-1]['body'])
+        self.assertEqual(sent['chunk_media_mode'], 'frames')
+        self.assertEqual(sent['project_id'], 'p1')
+        self.assertEqual(updated['settings']['chunk_media_mode'], 'frames')
+
+        self.route('POST', '/h3c/timeline/bible', {'ok': True, 'entities': []})
+        self.assertTrue(self.tools.h3_story_bible_status(self.target, self.rev)['ok'])
+        self.assertTrue(self.tools.h3_story_bible_update('assign', self.target, self.rev, box='a', entity='e1')['ok'])
+
         self.route('POST', '/h3c/prompts/fields', {'summary': {'shots': 1}})
-        tags = [{'tag': '<Picture 1>', 'name': 'image1'}]
-        self.tools.h3_inspect('prompt_fields', self.target, json.dumps({'prompt': '[Shot 1] A.', 'tags': tags}))
-        self.assertEqual(json.loads(self.host.requests[-1]['body']), {'prompt': '[Shot 1] A.', 'tags': tags})
-        self.assertFalse(any(r['path'] == '/h3c/agent/projects/context' for r in self.host.requests))
-        result = self.tools.h3_inspect('prompt_fields', self.target, '{"box":"a","layer":"v2"}', self.rev)
-        body = json.loads(self.host.requests[-1]['body'])
-        self.assertEqual(body, {'timeline': '{"version":1,"boxes":[]}', 'box': 'a', 'layer': 'v2'})
-        self.assertEqual(json.loads(result['data_json']), {'summary': {'shots': 1}})
-        with self.assertRaisesRegex(StudioError, 'prompt'):
-            self.tools.h3_inspect('prompt_fields', self.target, '{"box":"a","name":"x"}', self.rev)
+        pf_raw = self.tools.h3_prompt_fields(prompt='[Shot 1] A.')
+        self.assertEqual(pf_raw['summary']['shots'], 1)
+        pf_box = self.tools.h3_prompt_fields(target=self.target, expected_revision=self.rev, box='a', layer='v2')
+        self.assertEqual(pf_box['summary']['shots'], 1)
 
-    def test_managed_take_cleanup_cannot_use_native_route(self):
-        target = Target(kind='managed', id='p')
-        for action in ('delete_preview', 'delete_apply', 'rate'):
-            with self.assertRaises(StudioError):
-                self.tools.h3_takes(action, target, '{}', {'project': 1})
-        self.assertEqual(self.host.requests, [])
+    def test_takes_stills_scene_maps_build_flatten_and_media_tools(self):
+        # Takes
+        self.route('POST', '/h3c/timeline/takes', {'ok': True, 'box': {'takes': []}})
+        self.assertTrue(self.tools.h3_takes_list(self.target, box='a', expected_revision=self.rev)['ok'])
+        self.route('POST', '/h3c/timeline/takes/use', {'ok': True})
+        self.assertTrue(self.tools.h3_takes_use(self.target, self.rev, box='a', take='takes/t1')['ok'])
+        self.route('POST', '/h3c/timeline/takes/clear', {'ok': True})
+        self.assertTrue(self.tools.h3_takes_clear(self.target, self.rev, box='a')['ok'])
+        self.route('POST', '/h3c/timeline/takes/rate', {'ok': True})
+        self.assertTrue(self.tools.h3_takes_rate(self.target, self.rev, created='2026-11-08T10:00:00', rating=4, tag='keeper')['ok'])
+        self.route('POST', '/h3c/timeline/takes/delete', {'ok': True, 'count': 1})
+        self.tools.h3_takes_delete(self.target, self.rev, scope='current', box='a')
+        self.assertFalse(json.loads(self.host.requests[-1]['body'])['apply'])
+        self.tools.h3_takes_delete(self.target, self.rev, scope='current', box='a', dry_run=False)
+        self.assertTrue(json.loads(self.host.requests[-1]['body'])['apply'])
 
-    def test_managed_status_and_immutable_media_are_returned(self):
-        self.route('GET', '/h3c/api/v1/projects/p', {'id': 'p', 'revision': 1, 'timeline': {}, 'status': {'full_video': {'id': 'artifact'}}})
-        view = self.tools.h3_inspect('status', Target(kind='managed', id='p'))
-        self.assertEqual(json.loads(view['status_json'])['full_video']['id'], 'artifact')
-
-    def test_context_identity_cannot_be_overridden(self):
+        # Managed take cleanup stays blocked
+        managed = Target(kind='managed', id='m1')
         with self.assertRaises(StudioError):
-            self.tools.h3_takes('list', self.target, '{"name":"api_other"}', self.rev)
+            self.tools.h3_takes_delete(managed, {'project': 1}, scope='other')
         with self.assertRaises(StudioError):
-            self.tools.h3_stills('replacement_generate', self.target, '{}', self.rev)
-        for bad_args in (
-            '{"project_id":"other"}',
-            '{"sequence":"other"}',
-            '{"snapshot":{"1":{"class_type":"Injected","inputs":{}}}}',
-            '{"story":"1"}',
-        ):
-            with self.subTest(bad_args=bad_args), self.assertRaises(StudioError) as ctx:
-                self.tools.h3_story('outline', self.target, bad_args, self.rev, 'key-' + bad_args[:12])
-            self.assertEqual(ctx.exception.code, 'invalid_arguments')
-        self.assertEqual(self.host.requests, [])
+            self.tools.h3_takes_rate(managed, {'project': 1}, created='2026-01-01', rating=3)
 
-    def test_rating_requires_created_identity_instead_of_take_path(self):
-        with self.assertRaisesRegex(StudioError, 'created'):
-            self.tools.h3_takes('rate', self.target, '{"take":"takes/x","rating":2}', self.rev)
-        self.assertEqual(self.host.requests, [])
+        # Stills, references, image descriptions, scene maps
+        self.route('POST', '/h3c/stills/sources', {'ok': True, 'sources': []})
+        self.assertTrue(self.tools.h3_stills_sources(self.target, self.rev, box='a')['ok'])
+        self.route('POST', '/h3c/stills/pin', {'ok': True, 'sha256': 'a' * 64})
+        self.assertTrue(self.tools.h3_stills_pin({'filename': 'x.png'})['ok'])
+        self.route('POST', '/h3c/reference-assets/catalog', {'ok': True, 'assets': []})
+        self.assertTrue(self.tools.h3_references_catalog(self.target, self.rev)['ok'])
+        self.route('POST', '/h3c/reference-assets/prepare', {'ok': True, 'prompt_id': 'p'})
+        self.assertTrue(self.tools.h3_references_prepare(self.target, self.rev, 'k', 'fp', 'prompt', {'version': 2})['ok'])
+        self.route('POST', '/h3c/reference-assets/approve', {'ok': True, 'timeline': {}})
+        self.assertTrue(self.tools.h3_references_approve(self.target, self.rev, 'k', 'c1', 0)['ok'])
+        self.route('POST', '/h3c/still-prompts/instructions', {'ok': True, 'instructions': '...'})
+        self.assertTrue(self.tools.h3_still_prompt_instructions(self.target, self.rev)['ok'])
+        self.route('POST', '/h3c/images/description', {'ok': True, 'description': 'A lighthouse'})
+        self.assertEqual(self.tools.h3_image_description_read('read', file={'filename': 'x.png'})['description'], 'A lighthouse')
+        self.assertTrue(self.tools.h3_image_description_update('edit', file={'filename': 'x.png'}, description='Updated')['ok'])
+        self.route('GET', '/h3c/scene-map/images', {'images': ['bg.png']})
+        self.assertEqual(self.tools.h3_scene_map_images()['images'], ['bg.png'])
+        self.route('POST', '/h3c/scene-map/preview', {'ok': True, 'video': {'mode': 'flf2va'}})
+        self.assertEqual(self.tools.h3_scene_map_preview(self.target, self.rev, box='a')['video']['mode'], 'flf2va')
+
+        # Timeline status, regeneration, build, flatten, extract frame, upload/import/download
+        self.route('POST', '/h3c/timeline/status', {'ok': True, 'boxes': []})
+        st = self.tools.h3_timeline_status(self.target, self.rev)
+        self.assertEqual(st['kind'], 'native')
+        self.route('GET', '/h3c/api/v1/projects/m1', {'id': 'm1', 'revision': 1, 'status': {'full_video': {'id': 'art1'}}})
+        mst = self.tools.h3_timeline_status(managed)
+        self.assertEqual(mst['kind'], 'managed')
+        self.assertEqual(mst['status']['full_video']['id'], 'art1')
+
+        self.route('POST', '/h3c/timeline/regeneration', {'ok': True, 'needs_rebuild': False})
+        self.assertFalse(self.tools.h3_timeline_regeneration(self.target, self.rev, box='a')['needs_rebuild'])
+
+        self.route('POST', '/h3c/timeline/video/build', {'ok': True, 'quality': 'master'})
+        self.assertEqual(self.tools.h3_timeline_build_video(self.target, self.rev, quality='master')['quality'], 'master')
+
+        self.route('POST', '/h3c/timeline/flatten', {'ok': True, 'mode': 'instant'})
+        self.assertEqual(self.tools.h3_timeline_flatten(self.target, self.rev, box='a')['mode'], 'instant')
+
+        self.route('POST', '/h3c/patches/extract-frame', {'ok': True, 'file': {'filename': 'f0.png'}, 'frame': 0})
+        self.assertEqual(self.tools.h3_extract_frame(self.target, self.rev, box='a', frame=0)['frame'], 0)
+
+        img = self.root / 'guide.png'
+        img.write_bytes(b'\x89PNG\r\n\x1a\n1234')
+        self.route('POST', '/h3c/stills/import', {'ok': True, 'file': {'filename': 'guide.png'}})
+        self.assertTrue(self.tools.h3_upload_media(str(img), kind='still', scope='native')['ok'])
+        self.route('POST', '/upload/image', {'name': 'guide.png', 'type': 'input'})
+        self.assertEqual(self.tools.h3_upload_media(str(img), kind='picture', scope='native')['name'], 'guide.png')
+
+        vid = self.root / 'ext.mp4'
+        vid.write_bytes(b'video-data')
+        self.route('POST', '/h3c/timeline/import-video', {'ok': True, 'entry': {'stem': 's', 'played_frames': 48}})
+        self.route('POST', '/h3c/agent/projects/read', {'target': self.target.wire(), 'revision': self.rev, 'document_json': json.dumps({'timeline': {'version': 1, 'boxes': []}})})
+        self.route('POST', '/h3c/agent/projects/save', {'target': self.target.wire(), 'revision': {'project': 2, 'snapshot': 1}, 'document_json': '{}'})
+        imp = self.tools.h3_import_video(str(vid), self.target, self.rev, box_id='imp1', add_to_timeline=True)
+        self.assertTrue(imp['ok'])
+        self.assertEqual(imp['saved_project']['revision']['project'], 2)
+
+        self.host.routes[('GET', '/view?filename=out.mp4&subfolder=&type=output')] = (200, b'mp4bytes', {'Content-Type': 'video/mp4'})
+        dl = self.tools.h3_download_media(str(self.root / 'out.mp4'), filename='out.mp4')
+        self.assertEqual(dl['size'], 8)

@@ -1,3 +1,4 @@
+import base64
 import json
 import sys
 import tempfile
@@ -11,11 +12,8 @@ import mcp_types as types
 from pydantic import BaseModel
 
 from tests.support import FixtureStudio
+from h3c_mcp.server import create_server
 from h3c_mcp.transport import StudioClient
-try:
-    from h3c_mcp.server import create_server
-except ImportError:
-    create_server = None
 
 
 class SkillClient(ClientExtension):
@@ -32,7 +30,6 @@ class SkillReply(BaseModel):
 
 class ServerTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.assertIsNotNone(create_server, 'MCP server must use the real SDK')
         self.host = FixtureStudio()
         self.addCleanup(self.host.close)
         self.uri, self.raw = self.host.guidance()
@@ -43,6 +40,68 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
 
     def server(self):
         return create_server(self.http, state_dir=Path(self.directory.name))
+
+    async def test_offline_startup_still_registers_tools_prompts_and_recovers_resources_lazily(self):
+        offline_http = StudioClient('http://127.0.0.1:19999', timeout=0.3, roots=[Path(self.directory.name)])
+        self.addCleanup(offline_http.close)
+        server = create_server(offline_http, state_dir=Path(self.directory.name))
+        async with Client(server) as client:
+            tools = (await client.list_tools()).tools
+            self.assertEqual(len(tools), 62)
+            prompts = (await client.list_prompts()).prompts
+            self.assertEqual({p.name for p in prompts}, {'author_story', 'render_and_review', 'continuity_audit'})
+            self.assertEqual((await client.list_resources()).resources, [])
+            # Now point client at live fixture host and verify lazy resource sync works without restart.
+            offline_http.base_url = self.host.url
+            resources = (await client.list_resources()).resources
+            self.assertEqual([str(r.uri) for r in resources], [self.uri])
+
+    async def test_mcp_prompts_render_guidance_messages(self):
+        async with Client(self.server()) as client:
+            prompts = (await client.list_prompts()).prompts
+            self.assertEqual(len(prompts), 3)
+            got = await client.get_prompt('render_and_review', {'project_id': 'p1', 'timeline_node': '2'})
+            self.assertTrue(got.messages)
+            self.assertIn('h3_plan_video', got.messages[0].content.text)
+
+    async def test_tool_annotations_distinguish_read_only_write_and_destructive(self):
+        async with Client(self.server()) as client:
+            by_name = {t.name: t for t in (await client.list_tools()).tools}
+            self.assertTrue(by_name['h3_job_status'].annotations.read_only_hint)
+            self.assertFalse(by_name['h3_job_status'].annotations.destructive_hint)
+            self.assertTrue(by_name['h3_library_search'].annotations.read_only_hint)
+            self.assertFalse(by_name['h3_library_search'].annotations.destructive_hint)
+            self.assertFalse(by_name['h3_takes_delete'].annotations.read_only_hint)
+            self.assertTrue(by_name['h3_takes_delete'].annotations.destructive_hint)
+
+    async def test_view_image_returns_mcp_image_content_and_metadata(self):
+        png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 12
+        self.host.routes[('GET', '/view?filename=shot.png&subfolder=h3_sequences%2Fseq1&type=output')] = (
+            200, png, {'Content-Type': 'image/png'},
+        )
+        async with Client(self.server()) as client:
+            res = await client.call_tool('h3_view_image', {'filename': 'shot.png', 'subfolder': 'h3_sequences/seq1'})
+            self.assertFalse(res.is_error)
+            self.assertEqual(len(res.content), 2)
+            self.assertEqual(res.content[1].type, 'image')
+            self.assertEqual(res.content[1].mime_type, 'image/png')
+            self.assertEqual(base64.b64decode(res.content[1].data), png)
+            self.assertEqual(res.structured_content['size'], len(png))
+
+    async def test_job_status_wait_seconds_polls_until_terminal(self):
+        calls = {'n': 0}
+
+        def job_handler(request):
+            calls['n'] += 1
+            state = 'running' if calls['n'] < 2 else 'succeeded'
+            return 200, {'id': 'j1', 'state': state, 'artifacts': []}
+
+        self.host.routes[('GET', '/h3c/api/v1/jobs/j1')] = job_handler
+        async with Client(self.server()) as client:
+            res = await client.call_tool('h3_job_status', {'job': {'kind': 'managed', 'id': 'j1'}, 'wait_seconds': 3})
+            self.assertFalse(res.is_error)
+            self.assertEqual(res.structured_content['state'], 'succeeded')
+            self.assertGreaterEqual(calls['n'], 2)
 
     async def test_real_sdk_skills_and_resource_bytes(self):
         from h3c_mcp.skills import GetSkillParams
@@ -64,6 +123,9 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(MCPError) as raised:
                 await client.session.send_request(types.Request(method='skills/get', params=GetSkillParams(uri='skill://missing/SKILL.md')), SkillReply)
             self.assertEqual(raised.exception.code, -32602)
+            with self.assertRaises(MCPError) as res_err:
+                await client.read_resource('skill://missing/SKILL.md')
+            self.assertEqual(res_err.exception.code, -32602)
             with self.assertRaises(MCPError):
                 await client.session.send_request(types.Request(method='resources/directory/read', params=GetSkillParams(uri='skill://h3-continuity-video')), SkillReply)
 
@@ -71,13 +133,14 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         async with Client(self.server()) as client:
             names = {tool.name for tool in (await client.list_tools()).tools}
             self.assertIn('h3_save_project', names)
+            self.assertIn('h3_timeline_edit', names)
             self.assertNotIn('http_request', names)
             result = await client.call_tool('h3_capabilities', {})
             self.assertFalse(result.is_error)
             self.assertEqual(result.structured_content['agent_api_version'], 1)
 
     async def test_managed_document_string_preserves_seed_and_conflict(self):
-        project = dict(id='p1', revision=1, profile='fixed', profile_sha256='a'*64,
+        project = dict(id='p1', revision=1, profile='fixed', profile_sha256='a' * 64,
                        timeline=dict(boxes=[dict(id='a', seed=18446744073709551615)]), consumer={'opaque': 'keep'})
         self.host.routes[('GET', '/h3c/api/v1/projects/p1')] = (200, project)
         self.host.routes[('PUT', '/h3c/api/v1/projects/p1')] = (409, {'error': {'code': 'revision_conflict', 'message': 'Changed', 'details': {'current_revision': 2}}})
@@ -97,6 +160,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         async with Client(parameters) as client:
             names = {tool.name for tool in (await client.list_tools()).tools}
             self.assertIn('h3_read_guidance', names)
+            self.assertIn('h3_library_search', names)
             content = (await client.read_resource(self.uri)).contents[0]
             self.assertEqual(content.text.encode(), self.raw)
 

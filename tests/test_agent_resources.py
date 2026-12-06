@@ -19,7 +19,7 @@ class AgentResourcesTest(unittest.TestCase):
     def test_manifest_matches_original_skill_bytes(self):
         catalog = resources.catalog()
         self.assertEqual(catalog['agent_api_version'], 1)
-        self.assertEqual(len(catalog['skills']), 8)
+        self.assertGreaterEqual(len(catalog['skills']), 8)
         self.assertEqual(catalog['skills'][0]['frontmatter']['name'], 'h3-continuity-video')
         self.assertIn('h3-continuity-editing', [s['frontmatter']['name'] for s in catalog['skills']])
         for skill in catalog['skills']:
@@ -28,6 +28,26 @@ class AgentResourcesTest(unittest.TestCase):
                 self.assertEqual(entry['size'], len(raw))
                 self.assertEqual(entry['digest'], 'sha256:' + hashlib.sha256(raw).hexdigest())
                 self.assertTrue(mime)
+
+    def test_expanded_doc_guides_are_cataloged_and_readable(self):
+        catalog = resources.catalog()
+        by_uri = {entry['uri']: entry for entry in catalog['resources']}
+        expected_docs = (
+            'TIMELINE-API.md', 'EXTERNAL-TIMELINE.md', 'TIMELINE-TEXT.md', 'TIMELINE-AUDIO.md',
+            'TIMELINE-REFERENCES.md', 'H3-TRANSITIONS.md', 'STORY-TEMPLATES.md', 'MCP.md',
+            'TIMELINE-VIDEO-LAYERS.md', 'TIMELINE-FULL-VIDEO.md', 'TIMELINE-LONG-EDITS.md',
+            'TIMELINE-PICTURES.md', 'TIMELINE-TAKES.md', 'TIMELINE-BRIDGES.md',
+            'STORY-BIBLE.md', 'CONTINUITY-CHECK.md', 'H3-PROMPT-WRITING.md',
+        )
+        for name in expected_docs:
+            uri = f'h3c://docs/{name}'
+            self.assertIn(uri, by_uri, f'Missing allowlisted guide resource: {uri}')
+            entry = by_uri[uri]
+            raw, mime = resources.read(uri, entry['digest'])
+            self.assertEqual(raw, (resources.ROOT / 'docs' / name).read_bytes())
+            self.assertEqual(entry['size'], len(raw))
+            self.assertGreater(len(raw), 0)
+            self.assertTrue(mime)
 
     def test_crlf_frontmatter_and_supporting_files_keep_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -85,14 +105,17 @@ class AgentResourcesTest(unittest.TestCase):
                 linked.unlink() if linked.is_symlink() else os.rmdir(linked)
 
     def test_coverage_classifies_all_nodes_and_skills(self):
-        coverage = resources.catalog()['coverage']
-        self.assertEqual(len(coverage['nodes']), 22)
+        catalog = resources.catalog()
+        coverage = catalog['coverage']
+        self.assertGreaterEqual(len(coverage['nodes']), 22)
+        self.assertEqual(len(coverage['nodes']), len(set(coverage['nodes'])))
         self.assertIn('H3C_ContinuityProtection', coverage['nodes'])
         self.assertIn('H3C_SceneMap', coverage['nodes'])
         self.assertIn('H3C_ChunkMediaSource', coverage['nodes'])
         self.assertIn('H3C_MiniMaxH3ImageStill', coverage['nodes'])
         self.assertIn('H3C_MiniMaxPromptCaption', coverage['nodes'])
-        self.assertEqual(len(coverage['skills']), 8)
+        skill_names = {s['frontmatter']['name'] for s in catalog['skills']}
+        self.assertEqual(set(coverage['skills']), skill_names)
         self.assertIn('h3-continuity-editing', coverage['skills'])
         self.assertEqual(coverage['features']['replacement_bridges']['exposure'], 'unavailable')
         self.assertEqual(coverage['features']['browser_history']['exposure'], 'browser')

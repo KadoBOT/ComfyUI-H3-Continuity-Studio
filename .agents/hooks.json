@@ -1,0 +1,11 @@
+{
+  "h3-mcp-parity": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python hooks/check_mcp_parity.py",
+        "timeout": 20
+      }
+    ]
+  }
+}

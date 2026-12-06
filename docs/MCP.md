@@ -1,132 +1,461 @@
 # H3 Continuity MCP reference
 
-For installation, local/remote URLs, credentials and client setup, see the [published MCP guide](../guide/automation/mcp.md). The standalone package is `mcp_adapter`; it uses stdio and the existing Studio HTTP boundary. This file is also served as `h3c://docs/MCP.md`.
+For installation, local/remote URLs, credentials and client setup (Codex, Claude Code, and Antigravity), see the [published MCP guide](../guide/automation/mcp.md). The standalone package is `mcp_adapter` (`h3c-mcp` v0.2.0); it uses stdio and the existing Studio HTTP boundary without importing ComfyUI or PyTorch. This file is also served as `h3c://docs/MCP.md`.
+
+## Startup, CLI flags and transport
+
+- **Offline-resilient startup**: `h3c-mcp` starts cleanly over stdio even when ComfyUI is offline, registering all tools, resource templates (`skill://{skill}/{+path}`, `h3c://{section}/{+path}`), and MCP Prompts immediately. Host catalog resources are synced lazily when ComfyUI becomes reachable.
+- **CLI flags & environment variables**:
+  - `--studio-url` (default `H3C_STUDIO_URL` or `http://127.0.0.1:8188`)
+  - `--token-env` (default `H3C_STUDIO_TOKEN`, sent as `Authorization: Bearer`)
+  - `--workspace-root` (repeatable local path containment root; defaults to current working directory)
+  - `--state-dir` (adapter receipt store; default `%LOCALAPPDATA%/h3c-mcp` on Windows, `$XDG_STATE_HOME/h3c-mcp` or `~/.local/state/h3c-mcp` elsewhere)
+  - `--timeout` (default `H3C_STUDIO_TIMEOUT` or `30` seconds; long synchronous operations such as video build, video import, flatten, project duplicate, and LLM drafting use `max(timeout * 4, 180)` seconds)
+  - `--check` (prints one JSON readiness diagnostic and exits; queues no work)
+  - `--call TOOL [--arguments JSON|@file|-]` (runs one validated tool from CLI)
 
 ## Identity and exact documents
 
-Managed target: `{"kind":"managed","id":"<project UUID>"}`. Native target: `{"kind":"native","project_id":"<saved project id>","timeline_node":"2"}`. Legacy `story_node` and `graph` target fields are retired.
+- **Target (`Target`)**: Managed target: `{"kind":"managed","id":"<project UUID>"}`. Native target: `{"kind":"native","project_id":"<saved project id>","timeline_node":"2"}`. Legacy `story_node` and `graph` target fields are retired.
+- **Job handle (`JobHandle`)**: `{"kind":"managed"|"video"|"story"|"still"|"reference","id":"...","target":...,"request_key":...}`.
+- **Exact documents & `uint64` seeds**: `h3_get_project` returns `document_json` (a JSON **string**), `revision`, and for native targets a lightweight `checkpoints` summary list. Managed revisions are `{"project":N}`; native revisions are `{"project":N,"snapshot":M}`. Pass revisions unchanged. Parse/edit/stringify `document_json` with arbitrary-precision integers (seeds can reach `18446744073709551615`) and preserve unknown creative/consumer fields. For structured NLE or settings mutations without manual full-document editing, use `h3_timeline_edit`.
+- **Direct structured outputs**: All metadata, list, plan, status, take, job, and inspection tools return direct structured JSON objects (no opaque `arguments_json` or `data_json` wrappers). `document_json` and `workflow_json` remain JSON strings specifically for lossless `uint64` and opaque-field round-trips.
+- **Native document shape**: `{title,sequence,timeline,settings,story_settings,extra_widgets,...}`. Story premise, rules, template, per-clip `beat`, `ending_summary`, `story_outdated`, `prompt_origin`, and Cast entities live directly on `timeline` (`timeline.story`, `timeline.boxes[]`, `timeline.bible`). `settings` includes `width`, `height`, `context_frames`, `carry_audio`, `ref_image_size`, `audio_context_frames`, and `pin_target_audio`. Other captured workflow widget inputs live in `extra_widgets` (`node_id/type/widget_name`).
+- **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
+- **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-`h3_get_project` returns `document_json`, a JSON **string**, and `revision`. Managed revisions are `{"project":N}`; native revisions contain separate `project` and `snapshot` integers reflecting `h3c_projects/<project_id>/current.json` and `workflow_snapshot.json`. Pass the entire revision unchanged. Parse/edit/stringify authored documents with arbitrary-precision integers: seeds can be `18446744073709551615`. Preserve unknown creative/consumer fields and nested metadata. Inspection, plans and domain results use JSON strings too. Typed IDs/counters outside those strings are safe small metadata.
+## Tool catalog (62 tools)
 
-Native document shape: `{title,sequence,timeline,settings,story_settings,extra_widgets,...}`. Story premise, rules, template, per-clip `beat`, `ending_summary`, `story_outdated`, `prompt_origin`, and Cast entities live directly on `timeline` (`timeline.story`, `timeline.boxes[]`, `timeline.bible`). Other widget inputs from a captured workflow are in `extra_widgets`, using `node_id/type/widget_name` keys. Keep the exact keys returned by the read. Managed document fields are `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; capabilities supplies its schema/readiness. Existing projects retain their pinned profile/digest.
+Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
-An executable native snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings are updated without detaching links; computed or changed wiring requires recapture. No editor-to-API compiler is provided. Snapshot registration and project saves are host operations; adapter receipt storage is separate.
+### Host tools
 
-An explicit recapture replaces the authoritative `workflow_snapshot.json` and synchronizes `current.json`. Linked Primitive numeric/text controls are updated in both the saved editor and API graph; an edit that would change an unedited shared consumer is refused. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or a direct literal LoadAudio source. Existing preparation rechecks the bytes and transcript audio hash; computed audio needs an explicit supported source rather than bypassing verification.
+#### `h3_capabilities`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: none
+- **Routes**: `GET /h3c/api/v1/capabilities`, `GET /h3c/agent/catalog`, `GET /h3c/story/keys`
+- **Behavior**: Returns host readiness, managed profiles, schemas, limits, capability coverage map, agent API version, and configured LLM key hosts (never returns secret key values).
 
-## Core tools
+#### `h3_read_guidance`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `uri` (default `skill://h3-continuity-video/SKILL.md`)
+- **Routes**: `GET /h3c/agent/resource`
+- **Behavior**: Reads current host skill or documentation guidance by URI (`skill://<name>/SKILL.md`, `h3c://docs/<file>.md`, `h3c://examples/<file>.py`, `h3c://instructions`) as ordinary context.
 
-| Tool | Inputs / result |
-| --- | --- |
-| `h3_capabilities` | Read host profiles, schemas, queue readiness, agent API version and capability classification. |
-| `h3_read_guidance` | `uri`, default `skill://h3-continuity-video/SKILL.md`. Reads host text as ordinary context. |
-| `h3_list_projects` | `kind:managed|native`, `cursor?`, `limit` 1–100. Keep cursors with their kind. Native rows read from `h3c_projects/` carry `title`, `sequence`, `boxes` and `checkpoints`. |
-| `h3_get_project` | `target`; authored JSON, revision, readiness, managed inspection/status or native snapshot state. Native views list `unsupported_features`: Timeline `requires` entries this host cannot read. |
-| `h3_create_project` | Managed `document_json` including profile and a durable `request_key`. |
-| `h3_save_project` | `target`, `expected_revision`, full replacement `document_json`. No automatic merge. |
-| `h3_register_workflow` | Native `target`, `workflow_json:{ui,api}`, `expected_revision?`. |
-| `h3_export_workflow` | Managed `target`, `mode:fork|attached` (default fork); returns editor workflow JSON. Deliberate fork isolates native edits from the source project. |
-| `h3_upload_asset` | Adapter-local `path`, `kind:picture|guide|audio|video|whisper`. Returns host asset identity/hash; bind returned IDs using the managed schema. |
-| `h3_download_artifact` | Immutable managed `artifact_id`, allowed local `destination`. Hash/size verification precedes replacement. |
-| `h3_plan_video` | `target`, `expected_revision`, `selection_json`, default `{"kind":"all"}`. Returns plan JSON and SHA-256; never queues. |
-| `h3_render_video` | Same target/revision/selection plus `plan_sha256` and permanent `request_key`. Returns durable job handle. |
-| `h3_job_status` | `job` handle; polls once, retains evidence/proposals, never submits native progression. |
-| `h3_resume_job` | Reconciles the same job; never retries uncertain work. |
-| `h3_cancel_job` | Scoped managed/Story cancellation. Native video/still hosts lack a safely scoped cancellation endpoint. |
-| `h3_abandon_job` | Managed held jobs only, person's `reason` and matching `confirm_prompt_id`; no automatic abandonment. |
+#### `h3_inspect_nodes`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `node?`, `prefix` (default `"H3C_"`), `search?`, `names_only` (default `true`), `limit` (1–200, default `50`), `cursor?`
+- **Routes**: `GET /object_info`
+- **Behavior**: Inspects ComfyUI node schemas with prefix/substring filtering and cursor pagination. Pass `node` to retrieve one node's full schema, including graph-only nodes such as `H3C_ContinuityProtection`, `H3C_ContextWindows`, `H3C_DiskCache`, and `H3C_SceneMap`.
 
-Managed selection follows Timeline API v1: `all`, or `boxes` with `ids`, `rerender?` and an optional reviewed continuity receipt. Native `all` picks the first missing take, retaining outdated takes until explicitly selected; `boxes` picks one requested box and `bridges` one requested insertion bridge (`ids` are before-box IDs). Only one native unit is submitted per call. Plan again after reviewing its result. A preflight requiring continuity rebuild returns affected work and a `{box,fingerprint}` receipt. Review it before placing that exact receipt in `selection_json.rebuild_continuity` and planning/submitting again. Consent modifies the submitted graph, never the saved Timeline.
+#### `h3_list_refmods`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: none
+- **Routes**: `GET /h3c/refmods`
+- **Behavior**: Lists installed H3 RefMod entries available on the Studio host.
 
-## Domain tools and action payloads
+#### `h3_inspect_audio`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `file` (host file descriptor `{filename, subfolder?, type?}`)
+- **Routes**: `POST /h3c/audio/info`
+- **Behavior**: Returns sample rate, duration, and channel count for a host audio file descriptor.
 
-Each domain tool has a finite `action` enum, `target`, `arguments_json` (default `{}`) and `expected_revision?`. Execution actions also take `request_key`. Payloads are JSON object strings; named fields below are the native route contracts. Project identity, Timeline, settings, workflow and prompt ID are resolved by the adapter and cannot be overridden. Host validation remains authoritative. Read [native references](TIMELINE-REFERENCES.md), [audio](TIMELINE-AUDIO.md) and [external Timeline](EXTERNAL-TIMELINE.md) for full nested schemas.
+### Project & checkpoint tools
 
-### h3_story
+#### `h3_list_projects`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `kind` (`managed` | `native`, default `native`), `sequence?`, `cursor?`, `limit` (1–100, default `50`)
+- **Routes**: `GET /h3c/api/v1/projects`, `GET /h3c/agent/projects`, `GET /h3c/projects`, `GET /h3c/projects/by-sequence/{sequence}`
+- **Behavior**: Lists saved native or managed projects with pagination, or resolves a native project by sequence folder name. Keep cursors paired with their `kind`.
 
-| Action | Arguments |
-| --- | --- |
-| `outline` | `total_seconds?`, `context_frames?`; creates or populates living per-clip `beat`s on `timeline` via the unified AI backend (wired ComfyUI `text_generator` or HTTP provider). |
-| `expand` | `box_id`, `force?`; expands one clip's beat into a renderable H3 prompt using live preceding clips; skips `prompt_origin == "manual"` unless `force:true`. |
-| `ripple` | `from_box_id`, `include_protected?`, `rendered_ids?`; rewrites eligible downstream `story_outdated` clips without blocking on single failures, protecting manual and rendered clips by default. |
-| `check` | `boxes?`; continuity/colour review of rendered clips. |
-| `still_prompts` | `instructions?`, `source?` and generator-specific conversion options from the still-prompt preparation contract. Keeps manually edited prompt state. |
-| `templates` | No arguments; reads installed story templates. |
-| `settings` | Empty `{}` reads unified AI backend settings, saved key hosts and detected `text_generator`; supplying any of `base_url`, `model`, `pictures`, `thinking`, `preferred_backend` or `settings` updates AI settings. |
-| `bible` | `action:status|apply|assign` for the Cast Entity Registry (`assign` takes `box` and `entity` to add one Cast entity as `<Subject N>`). Returns transformed Timeline data, no save. |
+#### `h3_get_project`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target`, `include_checkpoints` (default `true`)
+- **Routes**: `GET /h3c/api/v1/projects/{project_id}`, `POST /h3c/agent/projects/read`, `GET /h3c/projects/{id}`
+- **Behavior**: Reads authored `document_json` (preserving `uint64` seeds), `revision`, `execution_ready`, managed inspection/status or native snapshot state, `unsupported_features` (unknown Timeline `requires` flags), and native lightweight `checkpoints` summaries.
 
-`outline`, `expand`, `ripple`, `check` and `still_prompts` require a native target, current revision and `request_key` (`check` and `still_prompts` also require an executable workflow snapshot). Poll the returned `job` via `h3_job_status`. Story polls return `result_available` and `data_json` containing the retained proposal; apply chosen content explicitly using `h3_save_project`. A lost start reply reconciles via `/h3c/story/job?request_id=<id>` only with matching request attribution; an unrelated job is never adopted. Authored Timeline data on disk is unchanged until saved.
+#### `h3_create_project`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `document_json`, `request_key`
+- **Routes**: `POST /h3c/api/v1/projects`
+- **Behavior**: Creates a managed project with a ready profile and durable idempotency `request_key`.
 
-### h3_stills
+#### `h3_save_project`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target`, `expected_revision`, `document_json`
+- **Routes**: `PUT /h3c/api/v1/projects/{project_id}`, `POST /h3c/agent/projects/save`
+- **Behavior**: Replaces saved authored data under its current revision. Reread on `409` revision or busy conflicts; no automatic merge.
 
-| Action | Arguments |
-| --- | --- |
-| `sources` | `box`, `target?` (`{kind:first|last|shot,...}`) for eligible saved frame sources. |
-| `import` | Adapter-local `path`; original image bytes go to the existing image importer. |
-| `pin` | Host `file` descriptor; returns a pinned hash. |
-| `prepare` / `generate` | `box`, `target?`, `seed?`, compiled `recipe`, `size?`, `source?`. The host always uses the selected clip prompt; a legacy `prompt` argument does not override it. Reference-generation actions still use their explicit reference prompt. |
-| `reference_catalog` | Enumerate Cast/appearance preparation requirements. |
-| `reference_prepare` / `reference_generate` | `asset_key`, current catalog `input_fingerprint`, `prompt`, `seed?`, compiled `recipe` and generator options. |
-| `reference_approve` | `asset_key`, `candidate_id`, `approval_revision` (the approval record's revision, distinct from project revision). Returns proposed Timeline. |
-| `prompt_instructions` | Reads installed generator conversion guidance. |
+#### `h3_register_workflow`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native), `workflow_json` (`{ui, api}`), `expected_revision?`
+- **Routes**: `POST /h3c/agent/projects/register`
+- **Behavior**: Registers an explicit native `{ui, api}` workflow snapshot; existing saved targets require their current revision.
 
-Prepare returns a prompt/provenance graph and does **not** generate. Generate prepares then persists a receipt before submitting one owned SaveImage closure. Compiled recipe bindings are explicit inputs from the configured native generator; arbitrary browser graphs are not compiled automatically. Use node/schema guidance to inspect available generators. P-H3's Studio 8 MP/4 MP/custom resolution and ordered LoRA stack remain graph configuration; an explicit request size overrides dimensions for that invocation.
+#### `h3_export_workflow`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target` (managed), `mode` (`fork` | `attached`, default `fork`)
+- **Routes**: `GET /h3c/api/v1/projects/{project_id}/workflow`
+- **Behavior**: Exports an editable ComfyUI workflow JSON string from a managed project (`fork` isolates native edits; `attached` shares managed state).
 
-Poll still/reference handles through `h3_job_status`. It calls the existing result verifier, preserves collector/request/provenance identity and returns candidates. Retain candidate/source/seed/target records; acceptance requires an explicit project save. `reference_approve` also returns data for deliberate save under the current project revision. A completed image or prepared graph never means an accepted guide. Preserve source clocks, text contracts, manual prompt edits and reference approval state.
+#### `h3_project_export_json`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `project_id`
+- **Routes**: `GET /h3c/projects/{id}/export`
+- **Behavior**: Exports a lightweight `h3c-project-json` archive (metadata, `timeline`, `bible`, `story_settings`; zero media bytes).
 
-### h3_takes
+#### `h3_project_import_json`
+- **Safety**: `WRITE`
+- **Parameters**: `archive_json`, `timeline_node` (default `"1"`)
+- **Routes**: `POST /h3c/projects/import`
+- **Behavior**: Imports a lightweight `h3c-project-json` archive into a new independent native project and returns its new native target.
 
-| Action | Arguments |
-| --- | --- |
-| `list` | Native `box`; managed `box?`. |
-| `use` | Native `take` (listed folder), selection fields required by the route; managed `take_id`, `box`, `kind:box|bridge`. |
-| `rate` | Native `created` (listed render timestamp), `rating` (0–5), optional `tag` under the existing rating contract. |
-| `delete_preview` | `scope:take|other|unusable`, `take?`, `box?`, `bridge?`; forces `apply:false`, returns count/bytes (automatically skips takes referenced by saved checkpoints). |
-| `delete_apply` | Same reviewed selection; explicitly applies deletion while protecting checkpoint-referenced takes. |
+#### `h3_project_manage`
+- **Safety**: `DESTRUCTIVE`
+- **Parameters**: `action` (`duplicate` | `delete`), `project_id`, `title?`, `delete_media` (default `false`), `timeline_node` (default `"1"`), `expected_revision?`
+- **Routes**: `POST /h3c/projects/{id}/duplicate`, `DELETE /h3c/projects/{id}`
+- **Behavior**: Duplicates a native project (and its sequence folder) into an independent project, or permanently deletes a native project (optionally removing sequence media when `delete_media=true`).
 
-Managed supports list/use through its revision/lease guards. Cleanup/ratings never fall back to a native route. Native actions check the saved revision before dispatch; routes without their own compare-and-save are not cross-request transactions. Existing busy/ownership checks remain in force.
+#### `h3_checkpoints`
+- **Safety**: `DESTRUCTIVE`
+- **Parameters**: `action` (`save` | `restore` | `delete`), `project_id`, `name?`, `checkpoint_id?`, `target?`, `expected_revision?`
+- **Routes**: `POST /h3c/projects/{id}/checkpoints`, `POST /h3c/projects/{id}/checkpoints/{cid}/restore`, `DELETE /h3c/projects/{id}/checkpoints/{cid}`
+- **Behavior**: Saves a lightweight JSON checkpoint (referencing active takes by immutable `created` ID, zero file copies), atomically restores a checkpoint in-place (auto-saving a `"Before restore"` safety checkpoint first), or deletes a saved checkpoint.
 
-### h3_library
+### Library Manager tools
 
-| Action | Arguments / behavior |
-| --- | --- |
-| `list` | List saved projects in `h3c_projects/` (`GET /h3c/projects`). |
-| `load` | `id?` (defaults to `target.project_id`); loads `current.json`, saved checkpoints and optional `workflow_snapshot.json` (`GET /h3c/projects/{id}`). |
-| `delete` | Explicit `id`; deletes the project directory under `h3c_projects/{id}` (`DELETE /h3c/projects/{id}`). |
-| `checkpoint` | Display `name` under current revision; saves a lightweight KB-sized JSON checkpoint referencing active takes by immutable `created` ID with zero file moves (`POST /h3c/projects/{id}/checkpoints`). |
-| `restore` | `checkpoint_id` (and optional `project_id`); auto-saves a `"Before restore"` safety checkpoint, then atomically restores takes and `current.json` (`POST /h3c/projects/{id}/checkpoints/{cid}/restore`). |
-| `duplicate` | Optional `title` under current revision; copies the project and its sequence folder into an independent project and returns its new native `target` (`POST /h3c/projects/{id}/duplicate`). |
-| `export_json` | `id?` (defaults to `target.project_id`); exports a lightweight `h3c-project-json` archive (metadata, `story_settings`, `timeline`, `bible`; zero media) (`GET /h3c/projects/{id}/export`). |
-| `import_json` | `archive` (or top-level `h3c-project-json` object); imports into a new independent project and returns its new native `target` (`POST /h3c/projects/import`). |
+#### `h3_library_search`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `q` (default `""`), `view` (`active` | `pinned` | `archived` | `trash` | `duplicates` | `empty` | `all`, default `active`), `folder` (default `""`), `sort` (`updated` | `created` | `title` | `clips`, default `updated`), `direction` (`asc` | `desc`, default `desc`)
+- **Routes**: `GET /h3c/library/projects`
+- **Behavior**: Searches and filters saved Studio projects using SQLite FTS, views, folders, duplicate/empty detection, and sort order.
 
-These operate on the unified Studio project store (`h3c_projects/`); managed projects (`/h3c/api/v1/projects`) stay separate and need deliberate export/fork.
+#### `h3_library_update_meta`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `project_id`, `title?`, `folder?`, `pinned?`, `archived?`
+- **Routes**: `POST /h3c/library/projects/{id}/meta`
+- **Behavior**: Updates Library Manager metadata (`title` performs bidirectional rename syncing `timeline.story.title` and project revision, `folder`, `pinned`, `archived`).
 
-### h3_inspect
+#### `h3_library_lifecycle`
+- **Safety**: `DESTRUCTIVE`
+- **Parameters**: `action` (`archive` | `unarchive` | `trash` | `restore` | `duplicate` | `delete` | `move`), `project_ids` (list of IDs), `folder` (default `""`), `delete_media` (default `false`)
+- **Routes**: `POST /h3c/library/projects/{id}/trash`, `POST /h3c/library/projects/{id}/restore`, `POST /h3c/library/projects/{id}/duplicate`, `POST /h3c/library/projects/{id}/delete`, `POST /h3c/library/bulk`
+- **Behavior**: Performs single-project or bulk Library lifecycle actions (archive/unarchive, soft trash/restore, duplicate, move to folder, or permanent delete with optional `delete_media`).
 
-`status` returns native status/media descriptors (may materialize previews) or managed project status. `regeneration` takes `box` and resolves its executable snapshot for read-only overlap preflight. `audio` takes `file`. `image_description` uses `action:read|resolve|edit|clear|regenerate|clear_all`, file/source/slot/provider fields from the existing route. `refmods` lists installed entries. `nodes` takes optional `node` class name and returns ComfyUI's schema, including graph-only nodes. No model downloads or key readback are offered.
+#### `h3_library_folders`
+- **Safety**: `DESTRUCTIVE`
+- **Parameters**: `action` (`create` | `rename` | `delete`), `name`, `new_name` (default `""`)
+- **Routes**: `POST /h3c/library/folders`
+- **Behavior**: Creates, renames, or deletes a Library Manager folder.
 
-`prompt_fields` reads a prompt the way the Studio's Sections form does. Pass either `prompt` (any target, no revision) or a saved `box` with optional `layer` id (native target and revision). Optional `tags` (`[{tag:"<Picture 1>",name:"image3"}]`) resolve picture labels as the Studio's picked references do. The result has `structured` (a known section header is present), `sections[].entries[]` with `kind` (`definition`, `retention`, `summary`, `narrative`, `cue`, `dialogue` or `existing`), `shot`, `start`/`end` (Python string offsets into the prompt) and the parsed `value`, plus `summary` counts: `shots`, `cues`, `advanced_cues` (cues behind the form's Advanced switch), `dialogue` and `unstructured_text` (shot text, unknown or duplicate sections and unresolved reference lines that the form can show only as Existing text). Use it to check a prompt before saving it.
+### Timeline & render tools
 
-## Skills/resources and boundaries
+#### `h3_timeline_status`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target`, `expected_revision?`
+- **Routes**: `POST /h3c/timeline/status`, `GET /h3c/api/v1/projects/{project_id}`
+- **Behavior**: Inspects box, bridge, layer, patch, seam-warning, flatten-eligibility, and media export status in a consistent shape across managed and native projects.
 
-The host `/h3c/agent/catalog` lists all eight canonical `skills/*` packages, complete YAML frontmatter and each contained file's `skill://<name>/<path>`, exact byte size and `sha256:` digest. Reads use the catalog's digest and reject changes; refresh before retrying. `skills/list` and `skills/get` implement `io.modelcontextprotocol/skills` using the released Python SDK's public Extension/MethodBinding API. The SDK owns protocol negotiation/stdio; adapter code does not implement JSON-RPC. Optional directory reads are not advertised. Modern extension behavior and legacy ordinary resources/tools are separately tested.
+#### `h3_timeline_regeneration`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `box`
+- **Routes**: `POST /h3c/timeline/regeneration`
+- **Behavior**: Runs read-only continuity/overlap preflight for regenerating one native box and returns affected downstream work plus a `{box, fingerprint}` rebuild receipt when confirmation is required.
 
-`h3c://instructions` is the maintained host bundle. Allowlisted `h3c://docs/...` guides and `h3c://examples/...` clients supplement skills. Reading them is ordinary context, not automatic client skill activation. Filesystem installer fallback remains `skills/install.py`; it links canonical files without replacing ordinary user folders.
+#### `h3_timeline_edit`
+- **Safety**: `WRITE`
+- **Parameters**: `target`, `expected_revision`, `operations` (non-empty list of typed `TimelineOperation` objects)
+- **Routes**: `POST /h3c/agent/projects/read`, `POST /h3c/agent/projects/save`, `GET /h3c/api/v1/projects/{project_id}`, `PUT /h3c/api/v1/projects/{project_id}`
+- **Behavior**: Revision-checked, `uint64`-seed-safe NLE and settings editor that preserves unknown metadata and automatically manages required `timeline.requires` feature flags (`clip-edits-1`, `video-layers-1`, `scene-map-1`). Supported `operations[].op` values:
+  - `set_settings` (`settings`, including `pin_target_audio` and chain settings)
+  - `upsert_box` (`box_id`, `box`, `seed?`, `index?`), `delete_box` (`box_id`)
+  - `trim_box` (`box_id`, `trim_in?`, `trim_out?`, `clear_trim_out?`)
+  - `split_box` (`box_id`, `frame`, `new_box_id?`, `source_take?`, `seed?`)
+  - `freeze_frame` (`box_id`, `freeze` or `frame` + `source_take`, `new_box_id?`, `index?`)
+  - `add_patch` (`box_id`, `patch`), `update_patch` (`box_id`, `patch_id`, `patch`), `remove_patch` (`box_id`, `patch_id`)
+  - `add_marker` (`marker`), `remove_marker` (`marker_id`)
+  - `upsert_layer` (`box_id`, `layer_id`, `layer`, `switch?`), `remove_layer` (`box_id`, `layer_id`)
+  - `upsert_audio_clip` (`audio_clip`), `remove_audio_clip` (`audio_clip_id?` or `audio_slot?`)
+  - `set_scene_map` (`box_id`, `scene_map`)
 
-`h3_capabilities.coverage` classifies the current node inventory and feature groups as tools, authored data, graph guidance, browser UI, retired or unavailable. Arbitrary transport paths, global queue mutation, browser synchronization, editor graph compilation, waveform/beat analysis, playback/layout/session Undo and disabled replacement generation are outside the tool surface. Node parameters such as Disk Cache modes and Save Segment codec/colour/guide frames are configured in the captured workflow and explained by the skills/schema.
+#### `h3_plan_video`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target`, `expected_revision`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`)
+- **Routes**: `POST /h3c/api/v1/projects/{project_id}/plan`, `POST /h3c/timeline/prepare`, `POST /h3c/timeline/regeneration`
+- **Behavior**: Inspects render dependencies, reuse, continuity preflight, and `plan_sha256` without queueing GPU work. Managed projects support `all` and `boxes` (layers, patches, and GPU flatten are native-only).
 
-`H3C_ContinuityProtection` is graph guidance (`enabled` default on, `strength` default `0.70`, `mode` `'full'` or `'contrast_only'`, plus optional experimental native-attention `attention_balance` / `attention_blocks`), inspectable with `h3_inspect` action `nodes`; there is no separate tool or Timeline JSON control. In a captured workflow, feed it the sampling model and native Timeline latent/segment, then route its model to the guider, latent to the sampler and **returned segment to Save Segment**. On protected continuations and `cut_memory` shots, it resolves the clean scene root, stabilizes `cond_video_latents` video refs (`video`/`video_audio` only) and sampler latents with phase-aware (`t%5==0` vs `t%5!=0`) std upper-clamping and replicate-padded 3×3 HF damping (plus mean matching in `full` mode) on a tapered denoiser schedule, restores carried outputs, and requires an executed matching receipt before saving. Old pixel `context_noise` must be off; Context Windows are rejected; protected sampling bypasses disk cache while disabled and fresh pass-through paths keep cache hits. Adding/toggling it does not invalidate old takes automatically: Regenerate or start an independent generation. A graph edit requires deliberate executable-workflow recapture through the existing native registration/export boundary; do not invent an editor-to-API graph conversion. See [long chains](../guide/continuity/long-chains.md#h3-continuity-protection) for root-resolution/suppression rules, mode selection, and GPU-verified comparisons.
+#### `h3_render_video`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target`, `expected_revision`, `request_key`, `plan_sha256`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`), `takes_count` (1–10, default `1`)
+- **Routes**: `POST /h3c/api/v1/projects/{project_id}/jobs`, `POST /prompt`
+- **Behavior**: Submits approved video render work under a permanent `request_key` and reviewed `plan_sha256`. Native renders submit one unit (or `takes_count` unique-seed runs with idempotent child keys) and return durable job handle(s); continuity rebuild receipts modify only the submitted run, never the saved Timeline.
+
+#### `h3_timeline_build_video`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `quality` (`draft` | `master`, default `draft`)
+- **Routes**: `POST /h3c/timeline/video/build`
+- **Behavior**: Triggers on-demand build of a native timeline's fast `draft` preview / video-so-far / partial video or final seam-blended `master` full MP4.
+
+#### `h3_timeline_flatten`
+- **Safety**: `WRITE`
+- **Parameters**: `target` (native), `expected_revision`, `box`, `dry_run` (default `false`), `submit_gpu` (default `false`), `request_key?`, `defer_full_video` (default `false`)
+- **Routes**: `POST /h3c/timeline/flatten`, `POST /prompt`
+- **Behavior**: Flattens a clip's non-destructive comp/layers into a first-class take: Tier 1 runs instant lossless CPU latent stitching when all active spans are on-grid and unfaded; Tier 2 returns a GPU flatten plan and optionally submits `render_flatten` when `submit_gpu=true` with a `request_key`.
+
+### Media tools
+
+#### `h3_upload_media`
+- **Safety**: `WRITE`
+- **Parameters**: `path` (allowed local file), `kind` (`picture` | `guide` | `audio` | `video` | `whisper` | `still`), `scope` (`managed` | `native`, default `native`), `subfolder` (default `""`), `overwrite` (default `true`)
+- **Routes**: `POST /h3c/api/v1/assets`, `POST /h3c/stills/import`, `POST /upload/image`
+- **Behavior**: Uploads original local media bytes from allowed `--workspace-root` directories to managed Timeline API assets (`scope="managed"`), the native still importer (`scope="native", kind="still"`, preserving real filename/extension), or ComfyUI `/upload/image` (`scope="native"` for `picture`, `guide`, `audio`, `video`, `whisper`).
+
+#### `h3_import_video`
+- **Safety**: `WRITE`
+- **Parameters**: `path`, `target` (native), `expected_revision`, `box_id`, `seed` (default `0`), `filename?`, `add_to_timeline` (default `false`), `relink` (default `false`)
+- **Routes**: `POST /h3c/timeline/import-video`
+- **Behavior**: Streams an external local video to the host CPU-only PyAV ingester (`imported-videos-1`), normalizing it into immutable sequence storage and optionally adding or relinking the box on the saved Timeline.
+
+#### `h3_extract_frame`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `box`, `frame` (`>= 0`, clip-local 24 fps)
+- **Routes**: `POST /h3c/patches/extract-frame`
+- **Behavior**: Extracts a clip-local frame from a native clip's active take via pure PyAV and returns a reusable PNG file descriptor (for `keyframe_chunk` / still fixes or `h3_view_image`).
+
+#### `h3_download_media`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `destination` (allowed local path), `artifact_id?`, `asset_id?`, `filename?`, `subfolder` (default `""`), `file_type` (`output` | `input` | `temp`, default `output`)
+- **Routes**: `GET /h3c/api/v1/artifacts/{artifact_id}`, `GET /h3c/api/v1/artifacts/{artifact_id}/download`, `GET /h3c/api/v1/assets/{asset_id}`, `GET /view`
+- **Behavior**: Downloads a managed artifact (with SHA-256 and byte-size verification before replacing local files), a managed asset, or a native ComfyUI `/view` file into an allowed local destination.
+
+#### `h3_view_image`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `filename?`, `subfolder` (default `""`), `file_type` (`output` | `input` | `temp`, default `output`), `refmod_name?`, `artifact_id?`, `asset_id?`
+- **Routes**: `GET /view`, `GET /h3c/refmods/thumbnail`, `GET /h3c/api/v1/artifacts/{artifact_id}`, `GET /h3c/api/v1/artifacts/{artifact_id}/download`, `GET /h3c/api/v1/assets/{asset_id}`
+- **Behavior**: Fetches an image from ComfyUI `/view`, a RefMod thumbnail, or a managed asset/artifact and returns native MCP `ImageContent` plus structured metadata so multimodal agents can visually inspect frames, stills, guides, and scene maps directly.
+
+### Takes tools
+
+#### `h3_takes_list`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target`, `box?`, `patch?`, `expected_revision?`
+- **Routes**: `GET /h3c/api/v1/projects/{project_id}/takes`, `POST /h3c/timeline/takes`
+- **Behavior**: Lists saved takes, compatibility reasons, and active take metadata for a box, bridge, or patch.
+
+#### `h3_takes_use`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target`, `expected_revision`, `box?`, `take?`, `take_id?`, `kind` (`box` | `bridge`, default `box`), `bridge` (default `false`), `patch?`
+- **Routes**: `POST /h3c/api/v1/projects/{project_id}/takes/use`, `POST /h3c/timeline/takes/use`
+- **Behavior**: Switches the active take for a box, bridge, or patch under the current project revision (managed uses `take_id` + `kind`; native uses `take` folder + `box`/`bridge`/`patch`).
+
+#### `h3_takes_clear`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `box`
+- **Routes**: `POST /h3c/timeline/takes/clear`
+- **Behavior**: Archives the active take of a native box into `takes/` and vacates the clip slot so a fresh take can render.
+
+#### `h3_takes_rate`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `created`, `rating` (0–5), `tag` (default `""`)
+- **Routes**: `POST /h3c/timeline/takes/rate`
+- **Behavior**: Rates (`0`–`5`) and optionally tags a listed native take by its immutable `created` timestamp.
+
+#### `h3_takes_delete`
+- **Safety**: `DESTRUCTIVE`
+- **Parameters**: `target` (native), `expected_revision`, `scope` (`take` | `other` | `unusable` | `current`), `dry_run` (default `true`), `take?`, `box?`, `bridge?`, `patch?`
+- **Routes**: `POST /h3c/timeline/takes/delete`
+- **Behavior**: Previews (`dry_run=true` default) or applies scoped deletion of saved takes (including `scope="current"` for atomic active-take deletion), automatically skipping any take referenced by saved checkpoints, split clips, freezes, or active comps.
+
+### Story & Prompt AI tools
+
+#### `h3_story_templates`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: none
+- **Routes**: `GET /h3c/story/templates`
+- **Behavior**: Lists installed Story Writer templates on the Studio host (`user/h3c_templates` and bundled examples).
+
+#### `h3_story_settings_get`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target?`
+- **Routes**: `GET /h3c/story/settings`
+- **Behavior**: Reads unified AI backend settings, saved key hosts, active backend, chunk media route, and detected `text_generator`.
+
+#### `h3_story_settings_update`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `base_url?`, `model?`, `pictures?`, `thinking?`, `preferred_backend?` (`auto` | `comfy_node` | `http`), `chunk_media_mode?` (`auto` | `direct` | `frames` | `text_only`), `target?`
+- **Routes**: `POST /h3c/story/settings`
+- **Behavior**: Updates unified AI writer backend settings (rejects unknown keys; API secrets stay server-side via Studio UI).
+
+#### `h3_story_run`
+- **Safety**: `WRITE`, `IDEM`, `OPEN`
+- **Parameters**: `action` (`outline` | `expand` | `ripple` | `check` | `still_prompts`), `target` (native), `expected_revision`, `request_key`, `total_seconds?`, `context_frames?`, `box_id?`, `force` (default `false`), `from_box_id?`, `include_protected` (default `false`), `all_later` (default `false`), `rendered_ids?`, `boxes?`, `instructions?`, `source?`, `options?`
+- **Routes**: `POST /h3c/story/outline`, `POST /h3c/story/expand`, `POST /h3c/story/ripple`, `POST /h3c/story/check`, `POST /h3c/still-prompts/prepare`
+- **Behavior**: Starts an async native Story/continuity/still-prompt job (`check` and `still_prompts` require an executable workflow snapshot). Poll with `h3_job_status`; results remain proposals until explicitly saved with `h3_save_project` or `h3_timeline_edit`.
+
+#### `h3_story_draft`
+- **Safety**: `WRITE`, `OPEN`
+- **Parameters**: `kind` (`chunk_edit` | `bridge`), `target` (native), `expected_revision`, `instruction` (default `""`), `box_id?`, `patch_id?`, `patch_kind?`, `history?`, `in_frame?`, `out_frame?`, `exit_mode?`, `audio_mode?`, `loosen_ref?`, `current_prompt?`, `context_frames?`, `chunk_media_mode?`, `before_box_id?`, `after_box_id?`, `bridge_frames?`
+- **Routes**: `POST /h3c/story/chunk-edit`, `POST /h3c/story/bridge-draft`
+- **Behavior**: Drafts a synchronous AI sub-clip chunk-edit prompt (`chunk_edit`) or insertion bridge prompt (`bridge`) for review without queueing GPU renders.
+
+#### `h3_story_bible_status`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`
+- **Routes**: `POST /h3c/timeline/bible`
+- **Behavior**: Inspects the Cast Entity Registry (`timeline.bible`) status and linked boxes for a saved native timeline.
+
+#### `h3_story_bible_update`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `action` (`apply` | `assign`), `target` (native), `expected_revision`, `bible?`, `box?`, `entity?`
+- **Routes**: `POST /h3c/timeline/bible`
+- **Behavior**: Transforms Cast Entity Registry data (`apply` updated bible across linked boxes, or `assign` one Cast entity to a box as the next `<Subject N>`). Returns transformed Timeline data for explicit save.
+
+#### `h3_prompt_fields`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `prompt?`, `target?`, `expected_revision?`, `box?`, `layer?`, `tags?`
+- **Routes**: `POST /h3c/prompts/fields`
+- **Behavior**: Parses an H3 prompt into the Studio Sections/Details form structure (`sections[].entries[]`, Python string offsets, `summary` counts for `shots`, `cues`, `advanced_cues`, `dialogue`, `unstructured_text`, and prompt lints). Pass either literal `prompt` or saved native `target` + `box` (optional `layer`).
+
+#### `h3_prompt_assist`
+- **Safety**: `WRITE`, `OPEN`
+- **Parameters**: `kind` (`field` | `block`), `mode` (`generate` | `enhance`), `style` (`short` | `detailed` | `elaborate`, default `short`), `field_key?`, `current_value` (default `""`), `block_key?`, `scope?` (`shot` | `tab`), `shot_number?`, `current_fields?`, `feedback` (default `""`), `context?`, `target?`, `expected_revision?`, `box_id?`
+- **Routes**: `POST /h3c/prompt/field-assist`, `POST /h3c/prompt/block-assist`
+- **Behavior**: AI-generates or enhances a single H3 prompt field (`field`, 44-field catalog) or an entire structured block (`block`, up to 80 fields) using `short`, `detailed`, or `elaborate` writing styles.
+
+### Stills, references, descriptions & scene maps tools
+
+#### `h3_stills_sources`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `box`, `frame_target?`
+- **Routes**: `POST /h3c/stills/sources`
+- **Behavior**: Lists eligible saved frame sources and continuity pins for generating a still guide on a native box.
+
+#### `h3_stills_pin`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `file` (host file descriptor)
+- **Routes**: `POST /h3c/stills/pin`
+- **Behavior**: Pins a host image file descriptor and returns its verified content hash.
+
+#### `h3_stills_prepare`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `box`, `recipe`, `frame_target?`, `seed?`, `size?`, `source?`, `continuity?`, `vl_summary?`, `options?`
+- **Routes**: `POST /h3c/stills/prepare`
+- **Behavior**: Prepares a native still generation graph and provenance without queueing. The host always uses the selected clip's saved prompt verbatim (with optional still-video continuity context).
+
+#### `h3_stills_generate`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `request_key`, `box`, `recipe`, `frame_target?`, `seed?`, `size?`, `source?`, `continuity?`, `vl_summary?`, `options?`
+- **Routes**: `POST /h3c/stills/prepare`, `POST /prompt`
+- **Behavior**: Prepares, persists an owned receipt, and submits one still candidate job under a durable `request_key`. Poll via `h3_job_status`; accept explicitly via `h3_save_project` or `h3_timeline_edit`.
+
+#### `h3_references_catalog`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`
+- **Routes**: `POST /h3c/reference-assets/catalog`
+- **Behavior**: Enumerates Cast, location, and prop reference preparation requirements, fingerprints, and candidate states.
+
+#### `h3_references_prepare`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `asset_key`, `input_fingerprint`, `prompt`, `recipe`, `seed?`, `size?`, `options?`
+- **Routes**: `POST /h3c/reference-assets/prepare`
+- **Behavior**: Prepares a Cast/appearance/sheet reference generation graph without queueing.
+
+#### `h3_references_generate`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `request_key`, `asset_key`, `input_fingerprint`, `prompt`, `recipe`, `seed?`, `size?`, `options?`
+- **Routes**: `POST /h3c/reference-assets/prepare`, `POST /prompt`
+- **Behavior**: Prepares and submits one Cast/appearance reference candidate job under a durable `request_key`. Poll via `h3_job_status`.
+
+#### `h3_references_approve`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `asset_key`, `candidate_id`, `approval_revision`
+- **Routes**: `POST /h3c/reference-assets/approve`
+- **Behavior**: Approves a generated Cast/reference candidate under its `approval_revision` (distinct from project revision) and returns the proposed Timeline for explicit save.
+
+#### `h3_still_prompt_instructions`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`
+- **Routes**: `POST /h3c/still-prompts/instructions`
+- **Behavior**: Reads installed generator-specific still prompt conversion instructions.
+
+#### `h3_image_description_read`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `action` (`read` | `resolve`, default `read`), `file?`, `source?`, `slot?`, `provider?`
+- **Routes**: `POST /h3c/images/description`
+- **Behavior**: Reads or resolves cached image descriptions without mutating cache or running vision regeneration.
+
+#### `h3_image_description_update`
+- **Safety**: `WRITE`, `OPEN`
+- **Parameters**: `action` (`generate` | `regenerate` | `edit` | `clear` | `clear_all`), `file?`, `source?`, `slot?`, `description?`, `provider?`
+- **Routes**: `POST /h3c/images/description`
+- **Behavior**: Generates, regenerates, manually edits, clears, or clears all cached image descriptions.
+
+#### `h3_scene_map_images`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: none
+- **Routes**: `GET /h3c/scene-map/images`
+- **Behavior**: Lists available ComfyUI input images usable as Scene Map backdrops or sprites.
+
+#### `h3_scene_map_preview`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `box`
+- **Routes**: `POST /h3c/scene-map/preview`
+- **Behavior**: Previews resolved video and still Scene Map layout parts, baked PNG descriptors, and generated blocking prompt cues for one native box.
+
+### Job tools
+
+#### `h3_job_status`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `job` (`JobHandle`), `wait_seconds` (0–60, default `0`), `include_history` (default `false`)
+- **Routes**: `GET /h3c/api/v1/jobs/{job_id}`, `GET /h3c/story/job`, `POST /h3c/stills/result`, `POST /h3c/reference-assets/result`, `GET /history/{id}`, `GET /queue`
+- **Behavior**: Polls job status once (or waits up to 60 seconds while emitting MCP progress notifications). Retains evidence/proposals and returns a concise `history_summary` unless `include_history=true`. Never submits new native work.
+
+#### `h3_cancel_job`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `job` (`JobHandle`)
+- **Routes**: `POST /h3c/api/v1/jobs/{job_id}/cancel`, `POST /h3c/story/cancel`
+- **Behavior**: Requests scoped cancellation of a managed or Story job. Never clears the global ComfyUI queue.
+
+#### `h3_resume_job`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `job` (`JobHandle`)
+- **Routes**: `POST /h3c/api/v1/jobs/{job_id}/resume`
+- **Behavior**: Reconciles retained evidence for a held job without rerunning uncertain or failed work.
+
+#### `h3_abandon_job`
+- **Safety**: `DESTRUCTIVE`, `IDEM`
+- **Parameters**: `job` (`JobHandle`), `reason`, `confirm_prompt_id?`
+- **Routes**: `POST /h3c/api/v1/jobs/{job_id}/abandon`
+- **Behavior**: Human-attested abandonment of a held managed job. Requires an explicit human `reason` and matching `confirm_prompt_id`; never call automatically.
+
+## MCP Prompts (3)
+
+The server registers three workflow prompts discoverable via `prompts/list` and `prompts/get`:
+
+| Prompt | Arguments | Purpose |
+| --- | --- | --- |
+| `author_story` | `premise`, `target_seconds=30`, `project_id=""` | Guides reading H3 authoring skills, checking writer settings/templates, generating living beats (`h3_story_run`), editing clips (`h3_timeline_edit`), and validating prompts (`h3_prompt_fields`). |
+| `render_and_review` | `project_id`, `timeline_node="1"`, `selection_kind="all"` | Guides checking `execution_ready`, running `h3_plan_video`, submitting with `h3_render_video`, polling `h3_job_status(wait_seconds=30)`, and inspecting frames with `h3_extract_frame` + `h3_view_image` + `h3_timeline_build_video`. |
+| `continuity_audit` | `project_id`, `timeline_node="1"` | Guides auditing takes (`h3_timeline_status`), Cast/bible readiness (`h3_story_bible_status`, `h3_references_catalog`), prompt lints (`h3_prompt_fields`), visual QC (`h3_story_run` `check`), and frame inspection (`h3_view_image`). |
+
+## Skills, resources and boundaries
+
+The host `/h3c/agent/catalog` lists all eight canonical `skills/*` packages, complete YAML frontmatter, and each contained file's `skill://<name>/<path>`, exact byte size, and `sha256:` digest. Reads use the catalog's digest and reject changes; refresh before retrying. `skills/list` and `skills/get` implement `io.modelcontextprotocol/skills` using the Python SDK's public `Extension`/`MethodBinding` API.
+
+`h3c://instructions` is the maintained host bundle. Allowlisted `h3c://docs/...` guides (17 reference docs) and `h3c://examples/...` clients supplement skills. Reading them is ordinary context, not automatic client skill activation. Filesystem installer fallback remains `skills/install.py`.
+
+`h3_capabilities` returns `coverage` classifying all 23 ComfyUI nodes, all HTTP routes (`mcp_covered`, `internal_mcp`, `ui_only`), skills, and feature groups. Arbitrary transport paths, secret API key writes (`/h3c/story/key`), global ComfyUI queue clearing, browser synchronization, editor graph compilation, WebAudio waveform/beat analysis, playback/layout/session Undo, and disabled replacement bridge generation remain outside the MCP tool surface.
+
+`H3C_ContinuityProtection` is graph guidance (`enabled` default on, `strength` default `0.70`, `mode` `'full'` or `'contrast_only'`, plus optional experimental native-attention `attention_balance` / `attention_blocks`), inspectable with `h3_inspect_nodes(node="H3C_ContinuityProtection")`; there is no separate tool or Timeline JSON control. In a captured workflow, feed it the sampling model and native Timeline latent/segment, then route its model to the guider, latent to the sampler and **returned segment to Save Segment**. Old pixel `context_noise` must be off; Context Windows are rejected; protected sampling bypasses disk cache while disabled and fresh pass-through paths keep cache hits. Adding/toggling it does not invalidate old takes automatically: Regenerate or start an independent generation. See [long chains](../guide/continuity/long-chains.md#h3-continuity-protection) for details.
 
 ## Verification evidence
 
-Observed on 2026-11-08, without model turns or live ComfyUI calls:
-
 | Client / path | Verified | Skills activation |
 | --- | --- | --- |
-| Python MCP SDK 2.3.0 | Real stdio tools/resources, modern Skills list/get/cache fields; legacy guidance path | Extension conformance passes with an extension-aware SDK client. |
-| Codex CLI 0.166.0 | Process-local app-server initialized the adapter and listed all 21 tools plus fixture resource | Automatic activation unverified; observed server capabilities were legacy tools/resources, without negotiated Skills. |
-| Claude Code 2.1.316 | Isolated configuration registered the stdio launcher; `mcp list` reported Connected and `mcp get` resolved it | Automatic activation unverified; health does not prove resource reading or Skills loading. |
-| uv + installed wheel/venv | Both `--check` launchers work from a different cwd with installation paths containing spaces; wheel imports without ComfyUI/torch | Skill source remains the configured host. |
+| Python MCP SDK 2.3.0 (`h3c-mcp` v0.2.0) | Real stdio tools (62), resources, 3 MCP Prompts, offline startup resilience, `ImageContent` frame/still viewing, and SEP-2640 Skills `skills/list` + `skills/get`. | Extension conformance passes with an extension-aware SDK client. |
+| Antigravity (`mcp_config.json` stdio) | Registered `h3-continuity` launcher verified both online (`--check` + stdio `initialize`/`list_tools`/`list_prompts` against live ComfyUI) and offline (starts cleanly and serves all 62 tools + 3 prompts when ComfyUI is unreachable). | Reads `skill://` resources via `h3_read_guidance` or installed filesystem pack. |
+| Codex CLI 0.166.0 | Process-local app-server initialized the adapter and discovered tools plus fixture resource. | Automatic activation unverified; use `h3_read_guidance` or `skills/install.py`. |
+| Claude Code 2.1.316 | Isolated configuration registered the stdio launcher; `mcp list` reported Connected and `mcp get` resolved it. | Automatic activation unverified; use `h3_read_guidance` or `skills/install.py`. |
+| `uv` + isolated wheel/venv | Both `--check` launchers work from another cwd with spaces in paths; wheel imports without ComfyUI/torch. | Skill source remains the configured host. |
 
-Reproduce with `uv run --project mcp_adapter python tools/mcp_client_smoke.py --clients`.
-
-Adapter tests use an isolated HTTP fixture and real SDK stdio. They cover Skills negotiation and exact resources, revision conflicts, uint64/opaque document preservation, nonblocking crash-released receipt locks, uncertain submission recovery, candidate/Story proposal retention and managed ownership boundaries. No live generation is implied. Installed-client versions and handshake/Skills activation evidence are recorded with the final implementation verification in the [MCP feature ledger](roadmap-discipline/phases/2026-11-08-mcp-tools-skills.md). Tool support and automatic Skills activation are separate acceptance results.
+Reproduce smoke checks with `uv run --project mcp_adapter python tools/mcp_client_smoke.py --clients`, and run the adapter test suite with `uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v`.

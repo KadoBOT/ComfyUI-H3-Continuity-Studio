@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "skills": [
     "h3-continuity-video",
     "h3-continuity-editing",
@@ -20,6 +20,7 @@
     "H3C_Timeline",
     "H3C_Story",
     "H3C_StoryTurn",
+    "H3C_ReleaseLocalAI",
     "H3C_StillRecipe",
     "H3C_StillConditioning",
     "H3C_StillImageSource",
@@ -34,6 +35,573 @@
     "H3C_SceneMap",
     "H3C_ChunkMediaSource"
   ],
+  "routes": {
+    "DELETE /h3c/projects/{id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_project_manage"
+      ]
+    },
+    "DELETE /h3c/projects/{id}/checkpoints/{cid}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_checkpoints"
+      ]
+    },
+    "GET /h3c/agent/catalog": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_capabilities"
+      ]
+    },
+    "GET /h3c/agent/projects": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_list_projects"
+      ]
+    },
+    "GET /h3c/agent/resource": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_read_guidance"
+      ]
+    },
+    "GET /h3c/api/v1/artifacts/{artifact_id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_download_media",
+        "h3_view_image"
+      ]
+    },
+    "GET /h3c/api/v1/artifacts/{artifact_id}/download": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_download_media",
+        "h3_view_image"
+      ]
+    },
+    "GET /h3c/api/v1/assets/{asset_id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_download_media",
+        "h3_view_image"
+      ]
+    },
+    "GET /h3c/api/v1/capabilities": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_capabilities"
+      ]
+    },
+    "GET /h3c/api/v1/jobs/{job_id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_job_status"
+      ]
+    },
+    "GET /h3c/api/v1/projects": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_list_projects"
+      ]
+    },
+    "GET /h3c/api/v1/projects/{project_id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_get_project",
+        "h3_timeline_edit",
+        "h3_timeline_status"
+      ]
+    },
+    "GET /h3c/api/v1/projects/{project_id}/takes": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_takes_list"
+      ]
+    },
+    "GET /h3c/api/v1/projects/{project_id}/workflow": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_export_workflow"
+      ]
+    },
+    "GET /h3c/library/projects": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_library_search"
+      ]
+    },
+    "GET /h3c/projects": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_list_projects"
+      ]
+    },
+    "GET /h3c/projects/by-sequence/{sequence}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_list_projects"
+      ]
+    },
+    "GET /h3c/projects/{id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_get_project"
+      ]
+    },
+    "GET /h3c/projects/{id}/export": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_project_export_json"
+      ]
+    },
+    "GET /h3c/refmods": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_list_refmods"
+      ]
+    },
+    "GET /h3c/refmods/thumbnail": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_view_image"
+      ]
+    },
+    "GET /h3c/scene-map/images": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_scene_map_images"
+      ]
+    },
+    "GET /h3c/story/job": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_job_status"
+      ]
+    },
+    "GET /h3c/story/keys": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_capabilities"
+      ]
+    },
+    "GET /h3c/story/settings": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_settings_get"
+      ]
+    },
+    "GET /h3c/story/templates": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_templates"
+      ]
+    },
+    "GET /h3c/timeline/instructions": {
+      "status": "internal_mcp",
+      "tools": [],
+      "reason": "Mirrored into the host agent catalog as h3c://instructions and served via MCP resources and h3_read_guidance."
+    },
+    "POST /h3c/agent/projects/context": {
+      "status": "internal_mcp",
+      "tools": [],
+      "reason": "Internal adapter support endpoint used by NativeContextHelper to resolve revision-checked native context."
+    },
+    "POST /h3c/agent/projects/read": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_get_project",
+        "h3_timeline_edit"
+      ]
+    },
+    "POST /h3c/agent/projects/register": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_register_workflow"
+      ]
+    },
+    "POST /h3c/agent/projects/save": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_save_project",
+        "h3_timeline_edit"
+      ]
+    },
+    "POST /h3c/api/v1/assets": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_upload_media"
+      ]
+    },
+    "POST /h3c/api/v1/jobs/{job_id}/abandon": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_abandon_job"
+      ]
+    },
+    "POST /h3c/api/v1/jobs/{job_id}/cancel": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_cancel_job"
+      ]
+    },
+    "POST /h3c/api/v1/jobs/{job_id}/resume": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_resume_job"
+      ]
+    },
+    "POST /h3c/api/v1/projects": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_create_project"
+      ]
+    },
+    "POST /h3c/api/v1/projects/{project_id}/jobs": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_render_video"
+      ]
+    },
+    "POST /h3c/api/v1/projects/{project_id}/plan": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_plan_video"
+      ]
+    },
+    "POST /h3c/api/v1/projects/{project_id}/takes/use": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_takes_use"
+      ]
+    },
+    "POST /h3c/audio/info": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_inspect_audio"
+      ]
+    },
+    "POST /h3c/images/description": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_image_description_read",
+        "h3_image_description_update"
+      ]
+    },
+    "POST /h3c/library/bulk": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_library_lifecycle"
+      ]
+    },
+    "POST /h3c/library/folders": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_library_folders"
+      ]
+    },
+    "POST /h3c/library/projects/{id}/delete": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_library_lifecycle"
+      ]
+    },
+    "POST /h3c/library/projects/{id}/duplicate": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_library_lifecycle"
+      ]
+    },
+    "POST /h3c/library/projects/{id}/meta": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_library_update_meta"
+      ]
+    },
+    "POST /h3c/library/projects/{id}/restore": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_library_lifecycle"
+      ]
+    },
+    "POST /h3c/library/projects/{id}/trash": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_library_lifecycle"
+      ]
+    },
+    "POST /h3c/patches/extract-frame": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_extract_frame"
+      ]
+    },
+    "POST /h3c/projects/import": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_project_import_json"
+      ]
+    },
+    "POST /h3c/projects/migrate-legacy": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "One-shot browser migration from pre-v2.0 legacy project files into SQLite-backed h3c_projects/."
+    },
+    "POST /h3c/projects/{id}/checkpoints": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_checkpoints"
+      ]
+    },
+    "POST /h3c/projects/{id}/checkpoints/{cid}/restore": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_checkpoints"
+      ]
+    },
+    "POST /h3c/projects/{id}/duplicate": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_project_manage"
+      ]
+    },
+    "POST /h3c/projects/{id}/save": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Raw browser autosave route without agent snapshot reconciliation; MCP saves via POST /h3c/agent/projects/save."
+    },
+    "POST /h3c/projects/{id}/snapshot": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Browser LiteGraph capture route; MCP registers workflow snapshots via POST /h3c/agent/projects/register."
+    },
+    "POST /h3c/prompt/block-assist": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_prompt_assist"
+      ]
+    },
+    "POST /h3c/prompt/field-assist": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_prompt_assist"
+      ]
+    },
+    "POST /h3c/prompts/fields": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_prompt_fields"
+      ]
+    },
+    "POST /h3c/reference-assets/approve": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_references_approve"
+      ]
+    },
+    "POST /h3c/reference-assets/catalog": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_references_catalog"
+      ]
+    },
+    "POST /h3c/reference-assets/prepare": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_references_generate",
+        "h3_references_prepare"
+      ]
+    },
+    "POST /h3c/reference-assets/result": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_job_status"
+      ]
+    },
+    "POST /h3c/scene-map/preview": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_scene_map_preview"
+      ]
+    },
+    "POST /h3c/still-prompts/instructions": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_still_prompt_instructions"
+      ]
+    },
+    "POST /h3c/still-prompts/prepare": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_run"
+      ]
+    },
+    "POST /h3c/stills/import": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_upload_media"
+      ]
+    },
+    "POST /h3c/stills/pin": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_stills_pin"
+      ]
+    },
+    "POST /h3c/stills/prepare": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_stills_generate",
+        "h3_stills_prepare"
+      ]
+    },
+    "POST /h3c/stills/result": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_job_status"
+      ]
+    },
+    "POST /h3c/stills/sources": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_stills_sources"
+      ]
+    },
+    "POST /h3c/story/bridge-draft": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_draft"
+      ]
+    },
+    "POST /h3c/story/cancel": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_cancel_job"
+      ]
+    },
+    "POST /h3c/story/check": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_run"
+      ]
+    },
+    "POST /h3c/story/chunk-edit": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_draft"
+      ]
+    },
+    "POST /h3c/story/expand": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_run"
+      ]
+    },
+    "POST /h3c/story/key": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Stores secret external LLM provider API keys on the Studio host; excluded from MCP to keep credentials out of agent context."
+    },
+    "POST /h3c/story/outline": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_run"
+      ]
+    },
+    "POST /h3c/story/ripple": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_run"
+      ]
+    },
+    "POST /h3c/story/settings": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_settings_update"
+      ]
+    },
+    "POST /h3c/timeline/bible": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_bible_status",
+        "h3_story_bible_update"
+      ]
+    },
+    "POST /h3c/timeline/flatten": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_timeline_flatten"
+      ]
+    },
+    "POST /h3c/timeline/import-video": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_import_video"
+      ]
+    },
+    "POST /h3c/timeline/prepare": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_plan_video"
+      ]
+    },
+    "POST /h3c/timeline/regeneration": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_plan_video",
+        "h3_timeline_regeneration"
+      ]
+    },
+    "POST /h3c/timeline/status": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_timeline_status"
+      ]
+    },
+    "POST /h3c/timeline/takes": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_takes_list"
+      ]
+    },
+    "POST /h3c/timeline/takes/clear": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_takes_clear"
+      ]
+    },
+    "POST /h3c/timeline/takes/delete": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_takes_delete"
+      ]
+    },
+    "POST /h3c/timeline/takes/rate": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_takes_rate"
+      ]
+    },
+    "POST /h3c/timeline/takes/use": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_takes_use"
+      ]
+    },
+    "POST /h3c/timeline/video/build": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_timeline_build_video"
+      ]
+    },
+    "PUT /h3c/api/v1/projects/{project_id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_save_project",
+        "h3_timeline_edit"
+      ]
+    }
+  },
   "features": {
     "host": {
       "exposure": "tools",
@@ -42,9 +610,12 @@
       ],
       "tools": [
         "h3_capabilities",
-        "h3_read_guidance"
+        "h3_read_guidance",
+        "h3_inspect_nodes",
+        "h3_list_refmods",
+        "h3_inspect_audio"
       ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "source": "docs/MCP.md"
     },
     "projects": {
       "exposure": "tools",
@@ -57,9 +628,26 @@
         "h3_create_project",
         "h3_save_project",
         "h3_register_workflow",
-        "h3_export_workflow"
+        "h3_export_workflow",
+        "h3_project_export_json",
+        "h3_project_import_json",
+        "h3_project_manage",
+        "h3_checkpoints"
       ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "source": "docs/MCP.md"
+    },
+    "library_manager": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-api"
+      ],
+      "tools": [
+        "h3_library_search",
+        "h3_library_update_meta",
+        "h3_library_lifecycle",
+        "h3_library_folders"
+      ],
+      "source": "docs/MCP.md"
     },
     "clips_prompts_joins_memory_pins": {
       "exposure": "data",
@@ -68,20 +656,62 @@
       ],
       "tools": [
         "h3_get_project",
-        "h3_save_project"
+        "h3_save_project",
+        "h3_timeline_edit",
+        "h3_prompt_fields"
       ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "source": "docs/MCP.md"
     },
-    "clip_edits": {
-      "exposure": "data",
+    "clip_edits_and_flatten": {
+      "exposure": "tools",
       "skills": [
         "h3-continuity-editing"
       ],
       "tools": [
         "h3_get_project",
-        "h3_save_project"
+        "h3_save_project",
+        "h3_timeline_edit",
+        "h3_timeline_flatten",
+        "h3_extract_frame",
+        "h3_story_draft"
       ],
       "source": "guide/build/video-editing.md"
+    },
+    "video_layers_and_tracks": {
+      "exposure": "data",
+      "skills": [
+        "h3-continuity-video"
+      ],
+      "tools": [
+        "h3_get_project",
+        "h3_save_project",
+        "h3_timeline_edit",
+        "h3_plan_video",
+        "h3_render_video"
+      ],
+      "source": "guide/build/video-layers.md"
+    },
+    "external_video_import": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-editing"
+      ],
+      "tools": [
+        "h3_import_video",
+        "h3_timeline_edit"
+      ],
+      "source": "guide/build/import-videos.md"
+    },
+    "on_demand_video_build": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-api"
+      ],
+      "tools": [
+        "h3_timeline_build_video",
+        "h3_timeline_status"
+      ],
+      "source": "guide/output/full-video-and-projects.md"
     },
     "shot_split": {
       "exposure": "data",
@@ -89,7 +719,8 @@
         "h3-continuity-joins"
       ],
       "tools": [
-        "h3_save_project"
+        "h3_save_project",
+        "h3_timeline_edit"
       ],
       "source": "docs/research/2026-11-08-mcp-capability-audit.md"
     },
@@ -100,18 +731,22 @@
       ],
       "tools": [
         "h3_save_project",
+        "h3_timeline_edit",
+        "h3_story_draft",
         "h3_render_video"
       ],
       "source": "docs/research/2026-11-08-mcp-capability-audit.md"
     },
-    "long_chains": {
+    "long_chains_and_continuity_protection": {
       "exposure": "graph",
       "skills": [
         "h3-continuity-joins",
         "h3-continuity-timing"
       ],
-      "tools": [],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "tools": [
+        "h3_inspect_nodes"
+      ],
+      "source": "guide/continuity/long-chains.md"
     },
     "renders_recovery": {
       "exposure": "tools",
@@ -121,12 +756,13 @@
       "tools": [
         "h3_plan_video",
         "h3_render_video",
+        "h3_timeline_regeneration",
         "h3_job_status",
         "h3_cancel_job",
         "h3_resume_job",
         "h3_abandon_job"
       ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "source": "docs/MCP.md"
     },
     "takes": {
       "exposure": "tools",
@@ -134,29 +770,25 @@
         "h3-continuity-api"
       ],
       "tools": [
-        "h3_takes"
+        "h3_takes_list",
+        "h3_takes_use",
+        "h3_takes_clear",
+        "h3_takes_rate",
+        "h3_takes_delete"
       ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "source": "docs/MCP.md"
     },
-    "previews": {
+    "previews_and_visual_inspection": {
       "exposure": "tools",
       "skills": [
         "h3-continuity-video"
       ],
       "tools": [
-        "h3_inspect"
+        "h3_timeline_status",
+        "h3_extract_frame",
+        "h3_view_image"
       ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
-    },
-    "generations_checkpoints_library": {
-      "exposure": "tools",
-      "skills": [
-        "h3-continuity-api"
-      ],
-      "tools": [
-        "h3_library"
-      ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "source": "docs/MCP.md"
     },
     "autosave": {
       "exposure": "guidance",
@@ -175,15 +807,20 @@
       "source": "docs/research/2026-11-08-mcp-capability-audit.md"
     },
     "pictures_refmods_plates": {
-      "exposure": "data",
+      "exposure": "tools",
       "skills": [
         "h3-continuity-references"
       ],
       "tools": [
         "h3_save_project",
-        "h3_stills"
+        "h3_list_refmods",
+        "h3_image_description_read",
+        "h3_image_description_update",
+        "h3_stills_pin",
+        "h3_upload_media",
+        "h3_view_image"
       ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "source": "docs/MCP.md"
     },
     "guides_stills_reference_candidates": {
       "exposure": "tools",
@@ -191,18 +828,28 @@
         "h3-continuity-references"
       ],
       "tools": [
-        "h3_stills"
+        "h3_stills_sources",
+        "h3_stills_pin",
+        "h3_stills_prepare",
+        "h3_stills_generate",
+        "h3_references_catalog",
+        "h3_references_prepare",
+        "h3_references_generate",
+        "h3_references_approve",
+        "h3_still_prompt_instructions"
       ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "source": "docs/MCP.md"
     },
     "scene_maps": {
-      "exposure": "data",
+      "exposure": "tools",
       "skills": [
         "h3-continuity-references"
       ],
       "tools": [
         "h3_save_project",
-        "h3_stills"
+        "h3_timeline_edit",
+        "h3_scene_map_images",
+        "h3_scene_map_preview"
       ],
       "source": "guide/build/scene-maps.md"
     },
@@ -211,7 +858,9 @@
       "skills": [
         "h3-continuity-references"
       ],
-      "tools": [],
+      "tools": [
+        "h3_inspect_nodes"
+      ],
       "source": "docs/research/2026-11-08-mcp-capability-audit.md"
     },
     "audio_dialogue_text_locks": {
@@ -221,10 +870,11 @@
       ],
       "tools": [
         "h3_save_project",
-        "h3_upload_asset",
-        "h3_inspect"
+        "h3_timeline_edit",
+        "h3_upload_media",
+        "h3_inspect_audio"
       ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "source": "docs/MCP.md"
     },
     "beats_waveforms_snap": {
       "exposure": "browser",
@@ -234,30 +884,44 @@
       "tools": [],
       "source": "docs/research/2026-11-08-mcp-capability-audit.md"
     },
-    "story_cast_checks": {
+    "story_cast_checks_and_assist": {
       "exposure": "tools",
       "skills": [
         "h3-continuity-story"
       ],
       "tools": [
-        "h3_story"
+        "h3_story_templates",
+        "h3_story_settings_get",
+        "h3_story_settings_update",
+        "h3_story_run",
+        "h3_story_draft",
+        "h3_story_bible_status",
+        "h3_story_bible_update",
+        "h3_prompt_fields",
+        "h3_prompt_assist"
       ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "source": "docs/MCP.md"
     },
     "provider_configuration": {
       "exposure": "guidance",
       "skills": [
         "h3-continuity-story"
       ],
-      "tools": [],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "tools": [
+        "h3_capabilities",
+        "h3_story_settings_get",
+        "h3_story_settings_update"
+      ],
+      "source": "docs/MCP.md"
     },
     "disk_cache_codec_guide_frames": {
       "exposure": "graph",
       "skills": [
         "h3-continuity-timing"
       ],
-      "tools": [],
+      "tools": [
+        "h3_inspect_nodes"
+      ],
       "source": "docs/research/2026-11-08-mcp-capability-audit.md"
     },
     "assets_media": {
@@ -266,10 +930,13 @@
         "h3-continuity-api"
       ],
       "tools": [
-        "h3_upload_asset",
-        "h3_download_artifact"
+        "h3_upload_media",
+        "h3_download_media",
+        "h3_import_video",
+        "h3_extract_frame",
+        "h3_view_image"
       ],
-      "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      "source": "docs/MCP.md"
     },
     "layout_playback": {
       "exposure": "browser",

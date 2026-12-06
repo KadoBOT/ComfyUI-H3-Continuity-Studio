@@ -16,7 +16,7 @@ from . import reference_replacements, timing
 from .store import validate_name
 
 REVISION = "timeline-prepare-v3"
-DEFAULTS = dict(width=1344, height=768, context_frames=39, carry_audio=True, ref_image_size="match", audio_context_frames=0)
+DEFAULTS = dict(width=1344, height=768, context_frames=39, carry_audio=True, ref_image_size="match", audio_context_frames=0, pin_target_audio=False)
 WIDGETS = ["name", "width", "height", "context_frames", "carry_audio", "ref_image_size", "timeline", "audio_context_frames"]
 PRIMITIVES = {"PrimitiveInt": int, "PrimitiveFloat": float, "PrimitiveBoolean": bool,
               "PrimitiveString": str, "PrimitiveStringMultiline": str}
@@ -199,7 +199,7 @@ def setting(key, value):
             value = int(value)
         if type(value) is not int or str(value) not in timing.CONTEXT_OPTIONS:
             fail(path, "must be " + ", ".join(timing.CONTEXT_OPTIONS[:-1]) + " or " + timing.CONTEXT_OPTIONS[-1])
-    elif key == "carry_audio":
+    elif key in ("carry_audio", "pin_target_audio"):
         if type(value) is not bool:
             fail(path, "must be a boolean")
     elif key == 'audio_context_frames':
@@ -266,7 +266,8 @@ def settings_for(body, workflow, inputs, ui):
                 fail(path, "conflicting setting writes to the same primitive")
             writes[source] = literal
         else:
-            inputs[key] = str(value) if key == "context_frames" else value
+            if key != "pin_target_audio" or key in inputs or value:
+                inputs[key] = str(value) if key == "context_frames" else value
     for source, value in writes.items():
         producer = workflow["api"][source]
         producer["inputs"]["value"] = value
@@ -672,6 +673,10 @@ def _prepare(body):
                 if node.get('widgets_values_named') is not None:
                     node['widgets_values_named'][key] = value
             widget(node, key, index, str(value) if key == "context_frames" else value)
+        ports = [p for p in node.get("inputs", []) if isinstance(p, dict) and p.get("widget")]
+        pin_idx = next((i for i, p in enumerate(ports) if p["widget"].get("name") == "pin_target_audio"), None)
+        if pin_idx is not None and isinstance(node.get("widgets_values"), list) and len(node["widgets_values"]) > pin_idx:
+            widget(node, "pin_target_audio", pin_idx, settings["pin_target_audio"])
     revisions = dict(preparation=REVISION, schema=ir.VERSION, guidance=ir.GUIDELINE_REVISION)
     ordered_assets = sorted(assets, key=lambda asset: compact(asset["file"]))
     for asset in ordered_assets:

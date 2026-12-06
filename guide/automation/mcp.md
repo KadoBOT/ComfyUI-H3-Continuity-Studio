@@ -1,6 +1,6 @@
-# MCP for Codex and Claude Code
+# MCP for Codex, Claude Code, and Antigravity
 
-The standalone **h3c-mcp** adapter lets an agent use saved Studio projects, render tools and the eight H3 skills. Your agent launches it over stdio. The adapter calls the configured ComfyUI HTTP URL, on this computer or another host. Studio does not need an open browser.
+The standalone **h3c-mcp** adapter (`v0.2.0`) lets an AI agent use saved Studio projects, Library Manager organization, non-destructive timeline editing, Story & prompt AI assist, stills, scene maps, render tools, multimodal frame inspection, MCP Prompts, and the eight H3 skills. Your agent launches it over stdio. The adapter calls the configured ComfyUI HTTP URL, on this computer or another host. Studio does not need an open browser, and the adapter starts cleanly even when ComfyUI is offline (syncing host resources once ComfyUI starts).
 
 ## Install and check
 
@@ -20,7 +20,7 @@ On macOS/Linux, use your checkout's absolute path:
 uv run --project "/opt/Continuity Studio/mcp_adapter" h3c-mcp --studio-url http://127.0.0.1:8188 --workspace-root "$PWD" --check
 ```
 
-`--check` prints one JSON diagnostic with the host version, skill/profile counts and render readiness. It queues no work. Ordinary server mode reserves stdout for MCP and sends diagnostics to stderr. The first uv launch installs dependencies; run the check before registering the server.
+`--check` prints one JSON diagnostic with the host version, skill/profile counts and render readiness. It queues no work. Ordinary server mode reserves stdout for MCP and sends diagnostics to stderr. Pass `--timeout` (or `H3C_STUDIO_TIMEOUT`, default `30` seconds) to tune HTTP timeouts; long synchronous routes (video build, video import, flatten, duplicate, LLM drafting) automatically use `max(timeout * 4, 180)` seconds.
 
 To run a single tool without registering the server, for scripts or to try a request, pass `--call` with the tool name and `--arguments` with its arguments. Arguments can be a JSON object, `@file` or `-` for standard input:
 
@@ -45,7 +45,7 @@ Use `python3 -m venv /path/to/h3c-mcp-env`, then its `bin/python -m pip install 
 
 ## Register the launcher
 
-These commands change your selected agent's MCP configuration. Keep each quoted path as one argument. Replace the example paths with real ones; do not add `--check` to a server launcher.
+These configurations register the stdio launcher with your agent. Keep each path absolute and do not add `--check` to a server launcher.
 
 ### Codex
 
@@ -66,6 +66,31 @@ claude mcp get h3-continuity
 ```
 
 The default Claude scope is local to the project. Add `--scope user` before the server name if you want the launcher available across projects. Use `/mcp` inside Claude Code for connection status. A direct executable or uv needs no `cmd /c` wrapper. See [Claude Code's MCP documentation](https://code.claude.com/docs/en/mcp).
+
+### Antigravity
+
+Add an `h3-continuity` entry under `mcpServers` in your Antigravity MCP config (`~/.gemini/config/mcp_config.json`, or `C:\Users\<you>\.gemini\config\mcp_config.json` on Windows). Because Antigravity stdio entries take `command`, `args`, and `env` without a separate `cwd` field, use absolute paths:
+
+```json
+{
+  "mcpServers": {
+    "h3-continuity": {
+      "command": "C:\\AI Tools\\Continuity Studio\\mcp_adapter\\.venv\\Scripts\\h3c-mcp.exe",
+      "args": [
+        "--studio-url",
+        "http://127.0.0.1:8188",
+        "--workspace-root",
+        "C:\\My Projects"
+      ],
+      "env": {
+        "H3C_STUDIO_URL": "http://127.0.0.1:8188"
+      }
+    }
+  }
+}
+```
+
+You can also use `"command": "uv"` with `["run", "--no-progress", "--quiet", "--project", "<checkout>/mcp_adapter", "h3c-mcp", ...]`. Because `h3c-mcp` starts cleanly even when ComfyUI is offline, Antigravity can load the server at session start without errors and query Studio once ComfyUI is running.
 
 ## Remote Studio and authentication
 
@@ -95,45 +120,57 @@ Claude project `.mcp.json` can use environment expansion, without storing a toke
 
 Local upload/download paths refer to the **adapter computer**. Repeat `--workspace-root` to allow more directories; the default is the launcher's working directory. Original bytes are uploaded; managed artifact downloads verify size and SHA-256 before replacing a local file. Native media descriptors refer to files on the Studio host and have the native route's weaker integrity contract.
 
-## First requests and skills
+## First requests, prompts and skills
 
 Ask your agent:
 
 > Call h3_capabilities, read skill://h3-continuity-video/SKILL.md with h3_read_guidance, then list saved native projects. Report readiness and missing snapshots before changing anything.
 
-The adapter exposes `io.modelcontextprotocol/skills` with real `skills/list` and `skills/get` manifests plus ordinary MCP resource reads. Every manifest includes complete frontmatter and exact file-byte hashes/sizes from the host. Guidance is not copied into a second skill tree.
+The server also exposes three built-in MCP Prompts (`author_story`, `render_and_review`, `continuity_audit`) plus `io.modelcontextprotocol/skills` (`skills/list` and `skills/get`) and ordinary MCP resource reads (`skill://<name>/SKILL.md`, `h3c://docs/*.md`, `h3c://examples/*.py`, `h3c://instructions`). Every manifest includes complete frontmatter and exact file-byte hashes/sizes from the host.
 
-Extension discovery, reading a resource, and activating a client skill are different things. SDK conformance is tested separately from installed-client compatibility. A client that discovers tools can use `h3_read_guidance` even if it does not activate extension skills. For filesystem skills, use the existing installer from a checkout matching the host:
-
-Fixture checks on 2026-11-08: Codex CLI 0.166.0 discovered 21 tools and a resource through its app-server status API; Claude Code 2.1.316 reported a connected stdio server. Automatic Skills activation was not verified in either client. Modern Skills list/get/resource behavior passes with the extension-aware Python SDK client, and legacy ordinary guidance reads pass separately.
+Extension discovery, reading a resource, and activating a client skill are different things. A client that discovers tools can always use `h3_read_guidance` even if it does not activate extension skills. For filesystem skills, run the installer from a checkout matching the host:
 
 ```powershell
 python "C:\AI Tools\Continuity Studio\skills\install.py" --target "$env:USERPROFILE\.agents\skills" --target "$env:USERPROFILE\.claude\skills"
 ```
 
-It links all eight skills (Windows junctions), preserving ordinary existing folders. Remote host guidance takes precedence over an older local copy. Client verification results and the complete action reference are in [docs/MCP.md](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/docs/MCP.md).
+It links all eight skills (Windows junctions), preserving ordinary existing folders. Remote host guidance takes precedence over an older local copy. Detailed per-tool parameter contracts and verification evidence are in [docs/MCP.md](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/docs/MCP.md).
+
+## Tool reference (62 tools)
+
+| Category | Tools |
+| --- | --- |
+| **Host & discovery** | `h3_capabilities`, `h3_read_guidance`, `h3_inspect_nodes`, `h3_list_refmods`, `h3_inspect_audio` |
+| **Projects & checkpoints** | `h3_list_projects`, `h3_get_project`, `h3_create_project`, `h3_save_project`, `h3_register_workflow`, `h3_export_workflow`, `h3_project_export_json`, `h3_project_import_json`, `h3_project_manage`, `h3_checkpoints` |
+| **Library Manager** | `h3_library_search`, `h3_library_update_meta`, `h3_library_lifecycle`, `h3_library_folders` |
+| **Timeline & render** | `h3_timeline_status`, `h3_timeline_regeneration`, `h3_timeline_edit`, `h3_plan_video`, `h3_render_video`, `h3_timeline_build_video`, `h3_timeline_flatten` |
+| **Media & visual review** | `h3_upload_media`, `h3_import_video`, `h3_extract_frame`, `h3_download_media`, `h3_view_image` |
+| **Takes** | `h3_takes_list`, `h3_takes_use`, `h3_takes_clear`, `h3_takes_rate`, `h3_takes_delete` |
+| **Story & Prompt AI** | `h3_story_templates`, `h3_story_settings_get`, `h3_story_settings_update`, `h3_story_run`, `h3_story_draft`, `h3_story_bible_status`, `h3_story_bible_update`, `h3_prompt_fields`, `h3_prompt_assist` |
+| **Stills, references & scene maps** | `h3_stills_sources`, `h3_stills_pin`, `h3_stills_prepare`, `h3_stills_generate`, `h3_references_catalog`, `h3_references_prepare`, `h3_references_generate`, `h3_references_approve`, `h3_still_prompt_instructions`, `h3_image_description_read`, `h3_image_description_update`, `h3_scene_map_images`, `h3_scene_map_preview` |
+| **Jobs** | `h3_job_status`, `h3_cancel_job`, `h3_resume_job`, `h3_abandon_job` |
 
 ## Saved editing and recovery
 
-Choose an explicit managed project ID or native saved graph/Timeline/Story identity. Read the whole `document_json`, edit it with an exact-integer JSON parser, and save with the returned revision. Keep unknown metadata, uint64 seeds, source audio clocks, manual prompts and acceptance records intact.
+Choose an explicit managed target `{"kind":"managed","id":"<uuid>"}` or native target `{"kind":"native","project_id":"<id>","timeline_node":"<node>"}`. Either use `h3_timeline_edit` for typed revision-checked NLE/settings edits (boxes, trims, splits, freezes, patches, markers, layers, audio clips, scene maps, `pin_target_audio`), or read the whole `document_json` with `h3_get_project`, edit it with an exact-integer JSON parser, and save with `h3_save_project` under the returned revision. Keep unknown metadata, `uint64` seeds, source audio clocks, manual prompts and acceptance records intact.
 
-Native projects saved before execution snapshots existed remain editable. To run them, save a configured workflow in Studio (including its captured API prompt), or call `h3_register_workflow` with matching editor and executable API exports. The adapter cannot compile an arbitrary editor graph or read unsaved browser edits. Changed wiring/computed bindings can require a fresh snapshot. Managed projects stay on their configured profile; use explicit workflow export/fork when needed.
+Native projects saved before execution snapshots existed remain editable. To run them, save or render a configured workflow in Studio (capturing its API prompt), or call `h3_register_workflow` with matching editor and executable API exports. The adapter cannot compile an arbitrary editor graph or read unsaved browser edits. Changed wiring or computed bindings require a fresh snapshot. Managed projects stay on their configured profile; use `h3_export_workflow` (`fork` or `attached`) when needed.
 
-There is no browser synchronization or automatic merge. An older browser save may overwrite newer work where existing guards allow it. A revision conflict requires rereading and a deliberate edit. Busy sequences, managed leases and immutable checkpoints retain their guards. Named checkpoint restoration makes an editable copy; browser Undo is session history, not a remote revision rollback.
+There is no browser synchronization or automatic merge. An older browser save may overwrite newer work where existing guards allow it. A revision conflict requires rereading and a deliberate edit. Busy sequences, managed leases and checkpoints retain their guards. Restoring a named checkpoint via `h3_checkpoints` restores takes and `current.json` in-place after automatically saving a `"Before restore"` safety checkpoint; browser Undo is session history, not a remote revision rollback.
 
-Plan before rendering. A native submit queues **one eligible box or insertion bridge**; status never queues the next unit. Managed jobs continue on the server. Retain each request key, job handle, plan and adapter state directory. Default receipts live under `%LOCALAPPDATA%\h3c-mcp` on Windows, `$XDG_STATE_HOME/h3c-mcp` or `~/.local/state/h3c-mcp` elsewhere; `--state-dir` overrides it. Reuse the same directory across restarts.
+Plan before rendering (`h3_plan_video`). A native `h3_render_video` submit queues **one eligible box, bridge, layer, patch, or flatten unit** (or `takes_count` unique-seed runs); `h3_job_status` (read-only, with optional `wait_seconds` up to 60s and MCP progress notifications) never queues the next unit. Managed jobs continue on the server. Retain each request key, job handle, plan and adapter state directory. Default receipts live under `%LOCALAPPDATA%\h3c-mcp` on Windows, `$XDG_STATE_HOME/h3c-mcp` or `~/.local/state/h3c-mcp` elsewhere; `--state-dir` overrides it. Reuse the same directory across restarts.
 
-A lost acknowledgement stays `needs_reconciliation` until queue/history or Story request attribution proves ownership. Poll/resume the retained handle; do not create another key to hide uncertainty. No receipt expiry or automatic retry submits duplicate native work. Native global cancellation is unavailable through MCP; use Studio to stop the identified prompt. Scoped Story and managed cancellation are available.
+A lost acknowledgement stays `needs_reconciliation` until queue/history or Story request attribution proves ownership. Poll (`h3_job_status`) or reconcile (`h3_resume_job`) the retained handle; do not create another key to hide uncertainty. No receipt expiry or automatic retry submits duplicate native work. Native global cancellation is unavailable through MCP; use Studio to stop the identified prompt. Scoped Story and managed cancellation (`h3_cancel_job`) are available.
 
 | Symptom | Action |
 | --- | --- |
-| Connection refused / host offline | Start Studio and rerun the same launcher with `--check`. |
+| Connection refused / host offline | Start Studio and rerun the same launcher with `--check` (the MCP server itself stays up offline). |
 | Missing catalog / version mismatch | Update the node on the serving host as well as the adapter. |
 | No ready profile/model | Configure the existing graph/models in Studio; the adapter does not install weights. |
-| Execution snapshot required | Save/capture matching UI + API workflow data; old projects can still be edited. |
-| `revision_conflict` / `plan_conflict` | Reread and inspect changes, then deliberately save/replan. |
-| Held/unknown job | Retain receipts and poll existing evidence; do not resubmit or clear the global queue. |
+| Execution snapshot required | Save/capture matching UI + API workflow data via Studio or `h3_register_workflow`; old projects remain editable. |
+| `revision_conflict` / `plan_conflict` | Reread with `h3_get_project` and inspect changes, then deliberately save/replan. |
+| Held/unknown job | Retain receipts and poll/resume existing evidence; do not resubmit or clear the global queue. |
 | Resource changed | Refresh the manifest and reread the host file. |
-| No client skill activation | Read guidance as ordinary context or install the filesystem pack. |
+| No client skill activation | Read guidance via `h3_read_guidance` or install the filesystem pack. |
 
-Generated Story/still results remain retrievable proposals. Explicitly save/accept them after checking the current revision; late results never replace newer authored data. Watch resulting media before creative acceptance. Replacement bridge generation, retired guide splitting/recheck, browser playback/layout/Undo and browser beat/waveform analysis are not MCP generation tools.
+Generated Story/still results remain retrievable proposals until saved (`h3_save_project` or `h3_timeline_edit`); late results never replace newer authored data. Inspect resulting frames (`h3_extract_frame` + `h3_view_image`) and build full/draft video (`h3_timeline_build_video`) before creative acceptance. Replacement bridge generation, retired guide splitting/recheck, secret API key writes, browser playback/layout/Undo and browser beat/waveform analysis remain outside MCP.

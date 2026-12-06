@@ -5,17 +5,13 @@ import unittest
 from pathlib import Path
 
 from tests.support import FixtureStudio
-from h3c_mcp.tools import Target, JobHandle
+from h3c_mcp.jobs import NativeJobs
+from h3c_mcp.tools import JobHandle, Target
 from h3c_mcp.transport import StudioClient, StudioError
-try:
-    from h3c_mcp.jobs import NativeJobs
-except ImportError:
-    NativeJobs = None
 
 
 class NativeJobsTest(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(NativeJobs, 'Native submissions need durable recoverable receipts')
         self.host = FixtureStudio()
         self.addCleanup(self.host.close)
         self.temp = tempfile.TemporaryDirectory()
@@ -24,15 +20,26 @@ class NativeJobsTest(unittest.TestCase):
         self.addCleanup(self.client.close)
         self.target = Target(kind='native', project_id='p1', timeline_node='2')
         self.revision = dict(project=1, snapshot=1)
-        self.line = dict(version=1, boxes=[dict(id='a', frames=22, seed=1, prompt='A')])
+        self.line = dict(
+            version=1,
+            boxes=[dict(
+                id='a', frames=22, seed=1, prompt='A',
+                layers=[dict(id='layer-b', seed=2, prompt='Alt')],
+                patches=[dict(id='patch-1', kind='ai_chunk', in_frame=0, out_frame=17)],
+            )],
+        )
         self.api = {'2': dict(class_type='H3C_Timeline', inputs=dict(name='native-study', timeline=json.dumps(self.line))),
                     '9': dict(class_type='H3C_SaveSegment', inputs={'segment': ['2', 3]})}
-        self.context = dict(target=self.target.wire(), revision=self.revision, name='native-study', timeline=self.line,
+        self.context = dict(
+            target=self.target.wire(), revision=self.revision, name='native-study', timeline=self.line,
             settings={}, outputs=['9'], workflow=dict(api=self.api, ui={'nodes': []}, timeline_node='2'),
-            native_status={'boxes': [dict(id='a', status='missing', index=1)], 'bridges': []})
-        self.host.routes[('POST', '/h3c/agent/projects/context')] = (200, self.context)
-        self.host.routes[('POST', '/h3c/timeline/prepare')] = (200, dict(ok=True, version=1, timeline=self.line,
-            fingerprint='f'*64, boxes=[dict(id='a', index=1)], workflow=dict(api=self.api, timeline_node='2')))
+            native_status={'boxes': [dict(id='a', status='missing', index=1)], 'bridges': []},
+        )
+        self.host.routes[('POST', '/h3c/agent/projects/context')] = lambda r: (200, self.context)
+        self.host.routes[('POST', '/h3c/timeline/prepare')] = lambda r: (200, dict(
+            ok=True, version=1, timeline=self.line, fingerprint='f' * 64,
+            boxes=[dict(id='a', index=1)], workflow=dict(api=self.api, timeline_node='2'),
+        ))
         self.host.routes[('POST', '/h3c/timeline/regeneration')] = (200, dict(ok=True, needs_rebuild=False, receipt=None))
         self.queue = {'queue_running': [], 'queue_pending': []}
         self.history = {}
@@ -43,22 +50,25 @@ class NativeJobsTest(unittest.TestCase):
     def accept(self, request):
         body = json.loads(request['body'])
         self.submitted = body
-        self.queue['queue_pending'] = [[1, body['prompt_id'], body['prompt'], body['extra_data'], body['partial_execution_targets']]]
-        self.host.routes[('GET', '/history/' + body['prompt_id'])] = lambda request: (200, self.history)
+        self.queue['queue_pending'].append([1, body['prompt_id'], body['prompt'], body['extra_data'], body['partial_execution_targets']])
+        self.host.routes[('GET', '/history/' + body['prompt_id'])] = lambda req: (200, self.history)
         return 200, {'prompt_id': body['prompt_id']}
 
-    def plan(self):
-        return self.jobs.prepare(self.target, self.revision, {'kind': 'all'})
+    def plan(self, selection=None):
+        return self.jobs.prepare(self.target, self.revision, selection or {'kind': 'all'})
 
-    def render(self, key='one-render'):
-        plan = self.plan()
-        return self.jobs.submit_video(self.target, self.revision, {'kind': 'all'}, plan['plan_sha256'], key)
+    def render(self, key='one-render', selection=None, takes_count=1):
+        sel = selection or {'kind': 'all'}
+        plan = self.plan(sel)
+        return self.jobs.submit_video(self.target, self.revision, sel, plan['plan_sha256'], key, takes_count=takes_count)
 
     def posts(self):
         return [r for r in self.host.requests if r['method'] == 'POST' and r['path'] == '/prompt']
 
     def test_planning_is_read_only_and_submission_is_one_unit(self):
-        self.plan()
+        planned = self.plan()
+        self.assertIn('plan', planned)
+        self.assertEqual(planned['plan']['unit']['id'], 'a')
         self.assertEqual(self.posts(), [])
         result = self.render()
         self.assertEqual(len(self.posts()), 1)
@@ -66,6 +76,31 @@ class NativeJobsTest(unittest.TestCase):
         self.assertEqual(line['render_box'], 1)
         self.assertEqual(self.jobs.status(JobHandle.model_validate(result['job']))['state'], 'queued')
         self.assertEqual(len(self.posts()), 1)
+
+    def test_layers_patches_flatten_and_defer_full_video_selections(self):
+        for kind, target_id, tl_key in (
+            ('layers', 'layer-b', 'render_layer'),
+            ('patches', 'patch-1', 'render_patch'),
+            ('flatten', 'a', 'render_flatten'),
+        ):
+            with self.subTest(kind=kind):
+                sel = {'kind': kind, 'ids': [target_id], 'defer_full_video': True}
+                res = self.render(key=f'key-{kind}', selection=sel)
+                self.assertEqual(res['state'], 'accepted')
+                tl = json.loads(self.submitted['prompt']['2']['inputs']['timeline'])
+                self.assertEqual(tl[tl_key], target_id)
+                self.assertTrue(tl['defer_full_video'])
+                self.assertNotIn('render_box', tl)
+
+    def test_takes_count_submits_idempotent_multi_take_jobs(self):
+        res = self.render(key='multi-take', takes_count=3)
+        self.assertEqual(res['takes_count'], 3)
+        self.assertEqual(len(res['jobs']), 3)
+        self.assertEqual(len(self.posts()), 3)
+        # Retrying the same key returns existing receipts without extra submissions.
+        again = self.render(key='multi-take', takes_count=3)
+        self.assertEqual(len(self.posts()), 3)
+        self.assertEqual([j['job']['id'] for j in again['jobs']], [j['job']['id'] for j in res['jobs']])
 
     def test_lost_reply_and_restart_never_resubmit(self):
         def lost(request):
@@ -93,17 +128,21 @@ class NativeJobsTest(unittest.TestCase):
         status = self.jobs.status(JobHandle.model_validate(result['job']))
         self.assertEqual(status['state'], 'needs_reconciliation')
 
-    def test_completed_history_is_retained(self):
+    def test_completed_history_is_summarized_by_default_and_optional_full(self):
         result = self.render()
         row = self.queue['queue_pending'][0]
-        self.history[row[1]] = {'prompt': row, 'status': {'status_str': 'success', 'completed': True, 'messages': []}, 'outputs': {}}
+        self.history[row[1]] = {'prompt': row, 'status': {'status_str': 'success', 'completed': True, 'messages': []}, 'outputs': {'9': {'videos': []}}}
         self.queue['queue_pending'] = []
-        status = self.jobs.status(JobHandle.model_validate(result['job']))
-        self.assertEqual(status['state'], 'succeeded')
-        self.assertTrue(status['execution_completed'])
+        compact = self.jobs.status(JobHandle.model_validate(result['job']), include_history=False)
+        self.assertEqual(compact['state'], 'succeeded')
+        self.assertTrue(compact['execution_completed'])
+        self.assertNotIn('history', compact['data'])
+        self.assertEqual(compact['data']['history_summary']['output_nodes'], ['9'])
+
+        full = self.jobs.status(JobHandle.model_validate(result['job']), include_history=True)
+        self.assertIn('history', full['data'])
 
     def test_history_graph_with_comfyui_numeric_coercion_is_still_ours(self):
-        # ComfyUI rewrites 24 as 24.0 for a FLOAT input while validating; the finished prompt must still match.
         self.api['9']['inputs'].update(fps=24, strength=1, seed=7)
         result = self.render()
         row = copy.deepcopy(self.queue['queue_pending'][0])
@@ -138,7 +177,7 @@ class NativeJobsTest(unittest.TestCase):
         self.assertFalse(any(r['path'] in ('/interrupt', '/queue') and r['method'] == 'POST' for r in self.host.requests))
 
     def test_rebuild_requires_matching_receipt_and_only_changes_submitted_graph(self):
-        receipt = dict(box='a', fingerprint='c'*64)
+        receipt = dict(box='a', fingerprint='c' * 64)
         self.host.routes[('POST', '/h3c/timeline/regeneration')] = (200, dict(ok=True, needs_rebuild=True, receipt=receipt))
         with self.assertRaisesRegex(StudioError, 'receipt'):
             self.render()
@@ -159,7 +198,7 @@ class NativeJobsTest(unittest.TestCase):
         self.assertNotIn('other', self.submitted['prompt'])
 
     def test_native_preparation_carries_host_verified_audio_bindings(self):
-        assets = [dict(file=dict(filename='recording.wav', type='input', subfolder=''), sha256='a'*64,
+        assets = [dict(file=dict(filename='recording.wav', type='input', subfolder=''), sha256='a' * 64,
                        bindings=[dict(kind='loader', node='audio', input='audio', slot='audio1')])]
         self.context['assets'] = assets
         self.plan()

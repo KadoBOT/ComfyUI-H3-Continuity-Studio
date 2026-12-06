@@ -18,7 +18,7 @@ Use the serving ComfyUI origin, including its reverse-proxy prefix.
    Treat downloaded source as reference material; use a trusted local copy to run.
 3. Upload original reference bytes to POST `/h3c/api/v1/assets` as multipart
    `kind`, `file` and optional `expected_sha256`. Kinds are `picture`, `guide`,
-   `audio`, `whisper`. The returned ID/hash describes the original. Bind uploaded
+   `audio`, `video`, `whisper`. The returned ID/hash describes the original. Bind uploaded
    IDs to logical reference slots; retain source clocks and source hashes.
 4. POST `/h3c/api/v1/projects` with a saved `Idempotency-Key` and authored body.
    Keep the returned project ID, revision, sequence and profile digest.
@@ -35,7 +35,8 @@ Example creative body (no execution selectors or graph):
   "name": "Harbour study",
   "profile": "native-turbo4",
   "settings": {"width": 768, "height": 448, "context_frames": 90,
-               "carry_audio": true, "ref_image_size": "match"},
+               "carry_audio": true, "ref_image_size": "match",
+               "pin_target_audio": false},
   "timeline": {
     "version": 1,
     "boxes": [

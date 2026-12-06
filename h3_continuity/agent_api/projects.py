@@ -9,7 +9,7 @@ import posixpath
 from .. import nodes, project_store, store, takes, timeline
 from ..timeline_api.contracts import APIError
 
-SETTINGS = ('width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames')
+SETTINGS = ('width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames', 'pin_target_audio')
 PRIMITIVES = {'PrimitiveString', 'PrimitiveStringMultiline', 'PrimitiveInt', 'PrimitiveFloat', 'PrimitiveBoolean'}
 _DOCUMENT_KNOWN = {'title', 'sequence', 'timeline', 'settings', 'story_settings', 'extra_widgets'}
 
@@ -278,10 +278,21 @@ def read(target):
         target, current, snapshot, ui, revision = _current(target)
         api, reason = _execution(snapshot, ui)
         document = _document(target, current, ui, snapshot)
+        checkpoints = [
+            {
+                'id': cp['id'],
+                'name': cp['name'],
+                'created': cp['created'],
+                'sequence': cp['sequence'],
+                'boxes': cp['boxes'],
+            }
+            for cp in project_store.list_checkpoints(target['project_id'])
+        ]
         return dict(
             target=target,
             revision=revision,
             document_json=_json(document),
+            checkpoints=checkpoints,
             execution_ready=api is not None,
             execution_error=reason,
             unsupported_features=unsupported_features(document['timeline']),
