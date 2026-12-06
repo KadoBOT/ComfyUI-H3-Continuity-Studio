@@ -8,7 +8,7 @@ With **Lock audio to boxes**, cues follow each box's assigned source window when
 
 ## Add cues
 
-Upload a recording to `audio1`, `audio2` or `audio3`, then open **Dialogue cues** on the Studio's Audio page and choose the **Recording**.
+Upload a recording onto an audio lane (`@audio4+`), then open **Dialogue cues** on the Studio's Audio page and choose the **Recording**.
 
 | Control | Adds |
 | --- | --- |

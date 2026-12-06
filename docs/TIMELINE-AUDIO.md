@@ -20,14 +20,9 @@ audio reference. Continuing generations include the matching replayed audio cont
 the generated clip clock. Uncovered parts of a box are silent in that reference; audio outside its placed
 interval is excluded. A short source is padded rather than stretched or looped.
 
-Up to three audio slots are available, shared with connected audio references and audio RefMods. Existing
-connected references keep their previous behavior until added through **Add connected audio**. A Load Audio
-file can be placed directly; for computed audio, upload its source file to create a draggable lane.
+Wired node audio inputs use `@audio1`–`@audio3`. Uploaded Timeline audio lanes allocate automatically from `@audio4` up (sharing the `@audio4+` pool with character voice clips) so they never collide with connected node inputs. Up to three active audio references can feed any single box, shared across connected audio references, uploaded audio lanes, voice clips, and audio RefMods. Existing connected references keep their previous behavior until added through **Add connected audio**. A Load Audio file can be placed directly; for computed audio, upload its source file to create a draggable lane.
 
-A character's voice clip, from the Cast page, isn't a lane: it has a slot of its own from `@audio4` up, so it
-doesn't hold one of these three. The **Shot audio / voice** lane gives a box its sound, while a voice clip gives a
-character's voice to every box where that character speaks, and counts among H3's three audios only there. It never
-plays in the full video. See [Voice clips](STORY-BIBLE.md#voice-clips).
+A character's voice clip, from the Cast page, isn't a lane: it shares the `@audio4+` pool with uploaded audio lanes, so it never collides with wired `@audio1`–`@audio3`. The **Shot audio / voice** lane gives a box its sound, while a voice clip gives a character's voice to every box where that character speaks, and counts among H3's three audios only there. It never plays in the full video. See [Voice clips](STORY-BIBLE.md#voice-clips).
 
 Clip placement, trim, waveform and descriptions persist with Timeline and shared saved state. Uploaded files
 remain in ComfyUI's `input/h3_audio`; Story exports retain their file references. H3 generates from the reference

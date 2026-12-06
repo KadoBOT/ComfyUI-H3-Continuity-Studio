@@ -359,3 +359,80 @@ test('deleting a replaced audio lane via Remove audio or removeTrack cleans up r
   assert.equal(tracked.reference_replacements, undefined);
   assert.ok((tracked.disabled_refs ?? []).includes('audio4'));
 });
+
+test('describeBox reports accurate conflict wording for audio clips, audio RefMods, and image RefMods', async () => {
+  const songFile = {type: 'input', subfolder: 'h3_audio', filename: 'song.wav'};
+
+  // 1. Uploaded audio clip colliding with a connected audio input (both mentioned and unmentioned active lane).
+  const audioConflictState = model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'a', frames: 96, exact: true, prompt: 'Dance to @audio1.'},
+      {id: 'b', frames: 96, exact: true, cut: true, prompt: 'Silent mention with active lane.'},
+    ],
+    audio_clips: [{slot: 'audio1', title: 'song.wav', file: songFile, start: 0, source_start: 0, duration: 10, source_duration: 10}],
+  }));
+  const audioConflictMap = {
+    images: new Set(),
+    audios: new Set(['audio1']),
+    videos: new Set(),
+    video_audios: new Set(),
+    problems: new Map(),
+    conflicts: new Map([['audio1', '@audio1 has both a connected audio input and an uploaded audio clip.']]),
+  };
+  const infoMentioned = model.describeBox(audioConflictState, 0, audioConflictMap, 0);
+  assert.deepEqual(infoMentioned.problems, ['@audio1 has both a connected audio input and an uploaded audio clip.']);
+  assert.ok(!infoMentioned.problems.some((p) => /image input|RefMod/i.test(p)));
+
+  const infoUnmentioned = model.describeBox(audioConflictState, 1, audioConflictMap, 0);
+  assert.deepEqual(infoUnmentioned.problems, ['@audio1 has both a connected audio input and an uploaded audio clip.']);
+
+  // Fallback when caller passes a legacy Set of conflict slot names without detail strings.
+  const audioConflictSet = {...audioConflictMap, conflicts: new Set(['audio1'])};
+  assert.deepEqual(
+    model.describeBox(audioConflictState, 0, audioConflictSet, 0).problems,
+    ['@audio1 has both a connected audio input and an uploaded audio clip.'],
+  );
+
+  // 2. Audio RefMod colliding with a connected audio input.
+  const audioRefmodState = model.parseState(JSON.stringify({
+    boxes: [{id: 'a', frames: 96, exact: true, prompt: 'Hear @audio1.'}],
+    refmods: [{slot: 'audio1', name: 'VoiceMod', kind: 'audio', member: -1, strength: 1}],
+  }));
+  assert.deepEqual(
+    model.describeBox(audioRefmodState, 0, {...audioConflictMap, conflicts: new Set(['audio1'])}, 0).problems,
+    ['@audio1 has both an audio input and a RefMod.'],
+  );
+
+  // 3. Visual RefMod colliding with wired image input vs Studio picture.
+  const imgRefmodState = model.parseState(JSON.stringify({
+    boxes: [{id: 'a', frames: 96, exact: true, prompt: 'Show @image1 and @image17.'}],
+    refmods: [
+      {slot: 'image1', name: 'Face', kind: 'image', member: -1, strength: 1},
+      {slot: 'image17', name: 'Room', kind: 'image', member: -1, strength: 1},
+    ],
+  }));
+  const imgConnected = {
+    images: new Set(['image1', 'image17']),
+    audios: new Set(),
+    videos: new Set(),
+    video_audios: new Set(),
+    problems: new Map(),
+    conflicts: new Set(['image1', 'image17']),
+  };
+  assert.deepEqual(model.describeBox(imgRefmodState, 0, imgConnected, 0).problems, [
+    '@image1 has both an image input and a RefMod.',
+    '@image17 has both a Studio picture and a RefMod.',
+  ]);
+
+  // 4. TimelineEditor.connectedSets preserves specific conflict strings in a Map.
+  const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+  const sets = TimelineEditor.prototype.connectedSets({
+    images: [{name: 'image1', conflict: '@image1 has both an image input and a RefMod.'}],
+    audios: [{name: 'audio1', conflict: '@audio1 has both a connected audio input and an uploaded audio clip.'}],
+    videos: [],
+    video_audios: [],
+  });
+  assert.ok(sets.conflicts instanceof Map);
+  assert.equal(sets.conflicts.get('audio1'), '@audio1 has both a connected audio input and an uploaded audio clip.');
+  assert.equal(sets.conflicts.get('image1'), '@image1 has both an image input and a RefMod.');
+});

@@ -1,32 +1,32 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {TrackEditor} from './h3c_track_editor.mjs?v=2c2fa3c411f5';
+import {TrackEditor} from './h3c_track_editor.mjs?v=8fb9e7bf86ea';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=3a0b81702cb5';
 import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=58eb8a9d96d7';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=cc86b4e2ea94';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=c1fb10426b20';
-import * as model from './h3c_timeline_model.mjs?v=35c30f734cb3';
-import * as videoLayers from './h3c_layers.mjs?v=35c30f734cb3';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=4e83397ae051';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=35c30f734cb3';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=f1c8e1d2aaa4';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=01c908fa4272';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=d47bbfca817a';
+import * as model from './h3c_timeline_model.mjs?v=b5d25fc9fe58';
+import * as videoLayers from './h3c_layers.mjs?v=b5d25fc9fe58';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=91fdd11bfe5c';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=b5d25fc9fe58';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=09b77dfd7158';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=9c28504d4c65';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=6176f29b3562';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=3c7aa3cb2099';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=9cd54f92108b';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=ce26557aa078';
+import { CastPage } from './h3c_cast.mjs?v=6576ecc0f326';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=6a0ed8015aec';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=b59ca47cba11';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=8dd6d3ba2507';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=fb59cf2dba97';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=b31ae7e0c659';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=1eceda6a6f95';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=fc6bda27f4ca';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=4611ca9e0d80';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4f53fe82a7b5';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=8c46e5b154d3';
 
 export { MAX_TAKES };
 
@@ -1310,7 +1310,8 @@ export class TimelineEditor {
       videos: new Set((connected.videos ?? []).filter(ref=>!ref.problem).map(ref => ref.name)),
       video_audios: new Set((connected.video_audios ?? []).filter(ref=>!ref.problem).map(ref => ref.name)),
       problems:new Map(Object.values(connected).flat().filter(ref=>ref.problem).map(ref=>[ref.name,ref.problem])),
-      conflicts: new Set([...connected.images, ...connected.audios].filter(ref => ref.conflict).map(ref => ref.name)),
+      conflicts: new Map([...connected.images, ...connected.audios].filter(ref => ref.conflict)
+        .map(ref => [ref.name, typeof ref.conflict === 'string' ? ref.conflict : ''])),
     };
   }
 

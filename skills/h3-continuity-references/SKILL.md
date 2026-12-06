@@ -37,7 +37,7 @@ description: Use when writing H3 Timeline clip or patch prompts or wiring visual
 | Connected images | `image1`..`image16` | `@imageN` | Max **9 pictures total per box** (`first`/`last` + mentions) |
 | Timeline pictures | `pictures[]` from `image17` up | `@image17`… | Unlimited slots in `input/h3_pictures` or `picture` assets |
 | Videos / soundtracks | `video1..3`, `video_audio1..3` | `@videoN`, `@video_audioN` | Max **3**; `@video_audioN` also selects `videoN` |
-| Audio / voice clips | `audio1..3`, `voice_clips` `audio4+` | `@audioN` | Max **3**; needs `audio_vae` connected to decode sound |
+| Connected audio / uploaded audio & voice clips | Wired `audio1..3`; uploaded `audio_clips` & `voice_clips` `audio4+` | `@audioN` | Max **3** active per box; needs `audio_vae` connected to decode sound |
 
 - `disabled_refs`: omits slot from H3 conditioning and rewrites mentions to plain nouns (note: does NOT remove `in_full_video: true` audio playback; see `h3-continuity-sound`). `reference_replacements`: swaps a slot with another slot or file (paired `video_audioN` follows `videoN`).
 - **Chunk patch `@chunk` & patch-only refs (`clip-edits-1`):** On `ai_chunk` / `keyframe_chunk` patches, `@chunk` binds `<Video 1>` to the original chunk latent slice and shifts external wired `@video1..2` to `<Video 2..3>` (`@video1` silently aliases `@chunk` only when no external videos are wired; `ref_mode: "no_video_ref"` / `loosen_ref` drops `@chunk`). Studio `pictures[]` (`@image17+`) and `voice_clips` (`@audio4+`) also load automatically when mentioned solely in a patch prompt (`h3-continuity-editing`).
