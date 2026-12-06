@@ -88,6 +88,11 @@ test('posePlanForBox detects add_guide, imported_video, and native-root continui
   assert.equal(importedChildPlan.mode, 'imported_video');
   assert.equal(importedChildPlan.hasNativeRoot, true);
   assert.equal(importedChildPlan.advisory, '');
+
+  const refBox = {id: 'b_pose', frames: 73, prompt: 'Dance chorus.'};
+  assert.equal(poseLane.injectPoseVideoReference(refBox, 'video1'), true);
+  assert.match(refBox.prompt, /@video1/);
+  assert.equal(poseLane.posePlanForBox(refBox, 0, [refBox]).mode, 'video_ref');
 });
 
 test('registerPoseHooks mounts h3mv_pose_lane and h3mv_pose inspector in music_video mode and hides them in standard mode', () => {

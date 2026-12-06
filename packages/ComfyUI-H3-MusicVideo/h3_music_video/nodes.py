@@ -308,7 +308,7 @@ class H3MV_DWPoseExtractor(io.ComfyNode):
                 io.Float.Input("src_fps", default=24.0, min=1.0, max=240.0, step=0.1),
                 io.Boolean.Input("normalize_to_24fps", default=True),
                 io.Int.Input("keyframe_step", default=17, min=1, max=90),
-                io.Combo.Input("backend", options=["auto", "dwpose", "kinematic_fallback"], default="auto"),
+                io.Combo.Input("backend", options=["auto", "dwpose_onnx", "dwpose", "kinematic_fallback"], default="auto"),
                 io.String.Input("sequence_name", default="default"),
             ],
             outputs=[
@@ -471,8 +471,11 @@ class H3MV_FaceLandmarkOverlay(io.ComfyNode):
                 qc["side_by_side_qc"],
                 json.dumps(qc["alignment"], indent=2),
             )
+        frames_in = target_images
+        if abs(float(driving_fps) - face_engine.FPS) > 1e-3:
+            frames_in, _ = pose_engine.normalize_fps_to_24(target_images, src_fps=driving_fps, mode="blend", align_32px=True)
         res = face_engine.extract_face_landmarks(
-            target_images,
+            frames_in,
             backend=backend,
             overlay_alpha=overlay_alpha,
             dark_bg=dark_bg,
@@ -481,7 +484,7 @@ class H3MV_FaceLandmarkOverlay(io.ComfyNode):
         return io.NodeOutput(
             res["overlay_images"],
             res["overlay_images"],
-            json.dumps({"metadata": res["metadata"], "frame_count": len(res["frames"])}, indent=2),
+            json.dumps({"metadata": res["metadata"], "frame_count": len(res["frames"]), "expression_hint": res.get("expression_hint", "")}, indent=2),
         )
 
 
@@ -497,7 +500,7 @@ class H3MV_FacePerformancePass(io.ComfyNode):
                 io.Image.Input("target_images"),
                 io.Image.Input("driving_images"),
                 io.Float.Input("driving_fps", default=16.0, min=1.0, max=240.0, step=0.1),
-                io.Combo.Input("backend", options=["auto", "liveportrait", "wan_animate_crop", "warper_fallback"], default="auto"),
+                io.Combo.Input("backend", options=["auto", "mediapipe_ref", "liveportrait", "wan_animate_crop", "warper_fallback"], default="auto"),
                 io.Boolean.Input("vocals_on_screen", default=True),
                 io.Boolean.Input("only_when_vocals_on_screen", default=True),
                 io.Float.Input("expression_scale", default=1.0, min=0.0, max=2.0, step=0.05),

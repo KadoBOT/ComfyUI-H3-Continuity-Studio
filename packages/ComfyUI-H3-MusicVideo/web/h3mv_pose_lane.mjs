@@ -1,7 +1,7 @@
-// Pose / Choreography track lane and inspector helpers for ComfyUI-H3-MusicVideo.
+// Pose / Choreography track lane and interactive H3 `@video` skeleton-reference inspector.
 // Pure DOM ES module (zero ComfyUI globals) so it can be tested directly in Node.
 
-export const POSE_MODES = ['off', 'add_guide', 'imported_video'];
+export const POSE_MODES = ['off', 'video_ref', 'add_guide', 'imported_video'];
 
 export function selectPoseKeyframeIndices(frames, step = 17) {
   const n = Math.max(1, Math.round(Number(frames) || 1));
@@ -15,9 +15,11 @@ export function selectPoseKeyframeIndices(frames, step = 17) {
 export function posePlanForBox(box, index, boxes = []) {
   const frames = Math.max(1, Number(box?.frames) || 73);
   const imported = box?.imported === true;
+  const prompt = String(box?.prompt ?? '');
+  const usesVideoRef = /@video1\b/i.test(prompt);
   const guides = Array.isArray(box?.previews) ? box.previews.filter((p) => p?.guide).length : 0;
-  const mode = imported ? 'imported_video' : guides > 0 ? 'add_guide' : 'off';
-  // Check whether an imported pose clip sits at a scene root without an earlier native H3 establishing shot.
+  const mode = imported ? 'imported_video' : usesVideoRef ? 'video_ref' : guides > 0 ? 'add_guide' : 'off';
+
   let hasNativeRoot = !imported;
   if (imported) {
     hasNativeRoot = false;
@@ -39,11 +41,21 @@ export function posePlanForBox(box, index, boxes = []) {
     boxId: box?.id ?? `b${index + 1}`,
     frames,
     mode,
+    usesVideoRef,
     guideCount: guides,
     keyframes,
     hasNativeRoot,
     advisory,
   };
+}
+
+export function injectPoseVideoReference(box, slot = 'video1') {
+  const tag = `@${slot}`;
+  const current = String(box?.prompt ?? '').trim();
+  if (new RegExp(`@${slot}\\b`, 'i').test(current)) return false;
+  const directive = `The artist from @image1 performs the exact choreography, arm trajectories, and body pose movements shown by the DWPose skeleton reference in ${tag}.`;
+  box.prompt = current ? `${current} ${directive}` : directive;
+  return true;
 }
 
 export function registerPoseHooks(plugins) {
@@ -72,16 +84,23 @@ export function registerPoseHooks(plugins) {
       if (!summary || !chips) return;
       const boxes = state?.boxes ?? [];
       const plans = boxes.map((box, i) => posePlanForBox(box, i, boxes));
+      const vidRefs = plans.filter((p) => p.mode === 'video_ref').length;
       const guided = plans.filter((p) => p.mode === 'add_guide').length;
       const imported = plans.filter((p) => p.mode === 'imported_video').length;
-      summary.textContent = `${guided} Pose-Guided (AddGuide) · ${imported} Pose-Locked (imported-videos-1)`;
+      summary.textContent = `${vidRefs} @video1 Skeleton · ${guided} Pose-Guided (AddGuide) · ${imported} Pose-Locked (imported-videos-1)`;
       const buttons = plans.map((plan, idx) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'h3ct-button h3mv-pose-chip';
-        const tag = plan.mode === 'imported_video' ? 'Wan/Import' : plan.mode === 'add_guide' ? `${plan.guideCount}g` : '17f';
+        const tag = plan.mode === 'video_ref'
+          ? '@video1'
+          : plan.mode === 'imported_video'
+            ? 'Import'
+            : plan.mode === 'add_guide'
+              ? `${plan.guideCount}g`
+              : 'Off';
         btn.textContent = `C${idx + 1} · ${tag}`;
-        btn.title = plan.advisory || `Inspect Pose / Choreography plan for Clip ${idx + 1}`;
+        btn.title = plan.advisory || `Configure DWPose skeleton reference (@video1) for Clip ${idx + 1}`;
         btn.addEventListener('click', () => {
           editor?.select?.(idx);
           editor?.inspect?.({kind: 'h3mv_pose', boxId: plan.boxId, index: idx});
@@ -101,12 +120,17 @@ export function registerPoseHooks(plugins) {
       wrap.className = 'h3mv-panel';
       const detail = document.createElement('p');
       detail.className = 'h3cx-note';
+      const applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'h3ct-button';
+      applyBtn.textContent = 'Drive Clip from @video1 DWPose Skeleton';
       const warning = document.createElement('p');
       warning.className = 'h3ct-callout';
       warning.hidden = true;
-      wrap.append(detail, warning);
+      wrap.append(detail, applyBtn, warning);
       container.replaceChildren(wrap);
       container._h3mvPoseDetail = detail;
+      container._h3mvPoseApplyBtn = applyBtn;
       container._h3mvPoseWarning = warning;
     },
     onInspect(target, {editor, container}) {
@@ -116,7 +140,19 @@ export function registerPoseHooks(plugins) {
       if (!box || !container?._h3mvPoseDetail) return;
       const plan = posePlanForBox(box, idx, boxes);
       container._h3mvPoseDetail.textContent =
-        `Mode: ${plan.mode} · ${plan.frames}f @ 24 fps · 17f AddGuide slots: [${plan.keyframes.join(', ')}]`;
+        `Mode: ${plan.mode} · ${plan.frames}f @ 24 fps · Wire H3MV_DWPoseExtractor -> H3C_Timeline.videos.video1 (@video1) · 17f guides: [${plan.keyframes.join(', ')}]`;
+      if (container._h3mvPoseApplyBtn) {
+        container._h3mvPoseApplyBtn.disabled = plan.usesVideoRef;
+        container._h3mvPoseApplyBtn.textContent = plan.usesVideoRef
+          ? 'Clip Driven by @video1 DWPose Skeleton ✓'
+          : 'Drive Clip from @video1 DWPose Skeleton';
+        container._h3mvPoseApplyBtn.onclick = () => {
+          if (injectPoseVideoReference(box, 'video1')) {
+            editor?.commit?.();
+            editor?.renderPanel?.();
+          }
+        };
+      }
       if (container._h3mvPoseWarning) {
         container._h3mvPoseWarning.hidden = !plan.advisory;
         container._h3mvPoseWarning.textContent = plan.advisory;

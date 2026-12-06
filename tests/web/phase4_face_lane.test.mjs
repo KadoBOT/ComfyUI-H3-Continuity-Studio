@@ -62,14 +62,20 @@ function makeEditor(rawState = {}) {
 test('facePlanForBox classifies singing vs rear/closed-lip clips accurately', () => {
   const vocalPlan = faceLane.facePlanForBox({id: 'b030', frames: 73, vocals_on_screen: true}, 0);
   assert.equal(vocalPlan.vocal, true);
-  assert.equal(vocalPlan.backend, 'liveportrait');
-  assert.match(vocalPlan.advisory, /BEFORE MSAMVGrade/);
+  assert.equal(vocalPlan.backend, 'mediapipe_ref');
+  assert.match(vocalPlan.advisory, /H3MV_FaceLandmarkOverlay/);
+
+  const refBox = {id: 'b032', frames: 73, prompt: 'Close-up.'};
+  assert.equal(faceLane.injectFaceVideoReference(refBox, 'video2'), true);
+  assert.equal(refBox.vocals_on_screen, true);
+  assert.match(refBox.prompt, /@video2/);
+  assert.equal(faceLane.facePlanForBox(refBox, 2).usesFaceVideoRef, true);
 
   const rearPlan = faceLane.facePlanForBox({id: 'b031', frames: 73, prompt: 'Wide skyline shot.'}, 1);
   assert.equal(rearPlan.vocal, false);
   assert.equal(rearPlan.mode, 'off');
   assert.equal(rearPlan.backend, 'none');
-  assert.match(rearPlan.advisory, /skip this clip untouched/i);
+  assert.match(rearPlan.advisory, /skips rear\/closed-lip/i);
 });
 
 test('registerFaceHooks mounts h3mv_face_lane and h3mv_face Artist Face Performance inspector in music_video mode', () => {
