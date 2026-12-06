@@ -33,6 +33,14 @@ _BODY_LIMBS = [
     (15, 17, (255, 0, 170)),
 ]
 
+# High-contrast performer palette for multi-performer color-coded @video1 outputs
+_PERFORMER_PALETTE: tuple[tuple[str, tuple[int, int, int]], ...] = (
+    ("cyan", (0, 229, 255)),
+    ("magenta", (255, 46, 151)),
+    ("yellow", (255, 214, 0)),
+    ("lime", (77, 255, 77)),
+)
+
 # 21-keypoint hand finger edges
 _HAND_EDGES = [
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -323,32 +331,176 @@ def _coco133_to_openpose_parts(kpts: np.ndarray, scores: np.ndarray) -> dict:
     }
 
 
+def _tint_rgb(rgb: tuple[int, int, int], mul: float) -> tuple[int, int, int]:
+    return (
+        int(np.clip(rgb[0] * mul, 0, 255)),
+        int(np.clip(rgb[1] * mul, 0, 255)),
+        int(np.clip(rgb[2] * mul, 0, 255)),
+    )
+
+
+def _track_persons_across_frames(
+    persons: list[dict],
+    prev_centroids: dict[int, tuple[float, float]],
+    max_persons: int,
+) -> tuple[list[tuple[int, dict]], dict[int, tuple[float, float]]]:
+    """Assign persistent performer slot IDs (0..max_persons-1) across frames via greedy nearest-centroid matching."""
+    if not persons:
+        return [], prev_centroids
+    centroids = []
+    for p in persons:
+        bpts, bsc = p["body"]
+        valid = bsc >= 0.25
+        if np.any(valid):
+            cx, cy = float(bpts[valid, 0].mean()), float(bpts[valid, 1].mean())
+        else:
+            cx, cy = float(bpts[:, 0].mean()), float(bpts[:, 1].mean())
+        centroids.append((cx, cy))
+
+    if not prev_centroids:
+        # First frame: order left-to-right so performer 0 = Cyan (left), performer 1 = Magenta (right).
+        order = sorted(range(len(persons)), key=lambda i: centroids[i][0])
+        assigned = [(slot, persons[i]) for slot, i in enumerate(order[:max_persons])]
+        next_prev = {slot: centroids[i] for slot, i in enumerate(order[:max_persons])}
+        return assigned, next_prev
+
+    pairs = []
+    for p_idx, (cx, cy) in enumerate(centroids):
+        for slot, (px, py) in prev_centroids.items():
+            dist = math.hypot(cx - px, cy - py)
+            pairs.append((dist, p_idx, slot))
+    pairs.sort(key=lambda item: item[0])
+
+    used_p: set[int] = set()
+    used_s: set[int] = set()
+    assigned_map: dict[int, int] = {}
+    for _, p_idx, slot in pairs:
+        if p_idx in used_p or slot in used_s:
+            continue
+        assigned_map[p_idx] = slot
+        used_p.add(p_idx)
+        used_s.add(slot)
+
+    next_slot = 0
+    for p_idx in range(len(persons)):
+        if p_idx in assigned_map:
+            continue
+        while next_slot in used_s and next_slot < max_persons:
+            next_slot += 1
+        if next_slot >= max_persons:
+            break
+        assigned_map[p_idx] = next_slot
+        used_s.add(next_slot)
+
+    assigned = sorted(((slot, persons[p_idx]) for p_idx, slot in assigned_map.items()), key=lambda x: x[0])
+    next_prev = dict(prev_centroids)
+    for slot, p_idx in ((s, pi) for pi, s in assigned_map.items()):
+        next_prev[slot] = centroids[p_idx]
+    return assigned, next_prev
+
+
+def _draw_2d_mannequin_person(
+    canvas: np.ndarray,
+    parts: dict,
+    base_rgb: tuple[int, int, int],
+    *,
+    score_thr: float = 0.30,
+) -> None:
+    """Lift a 2D OpenPose 18-joint body skeleton into a shaded 2.5D colored mannequin directly on `canvas`."""
+    h, w = canvas.shape[:2]
+    bpts, bsc = parts["body"]
+    # Estimate body scale from shoulder width or torso height
+    if bsc[2] >= score_thr and bsc[5] >= score_thr:
+        unit = max(14.0, float(np.linalg.norm(bpts[2] - bpts[5])))
+    elif bsc[1] >= score_thr and bsc[8] >= score_thr:
+        unit = max(14.0, float(np.linalg.norm(bpts[1] - bpts[8])) * 0.55)
+    else:
+        unit = min(h, w) * 0.10
+
+    def draw_capsule_2d(a: int, b: int, r_mul: float, shade: float):
+        if bsc[a] < score_thr or bsc[b] < score_thr:
+            return
+        pa = (int(round(bpts[a, 0])), int(round(bpts[a, 1])))
+        pb = (int(round(bpts[b, 0])), int(round(bpts[b, 1])))
+        thick = max(4, int(round(unit * r_mul)))
+        cv2.line(canvas, pa, pb, _tint_rgb(base_rgb, shade * 0.52), thickness=thick + 4, lineType=cv2.LINE_AA)
+        cv2.line(canvas, pa, pb, _tint_rgb(base_rgb, shade * 0.94), thickness=thick, lineType=cv2.LINE_AA)
+        cv2.line(canvas, (pa[0] - 2, pa[1] - 2), (pb[0] - 2, pb[1] - 2),
+                 _tint_rgb(base_rgb, min(1.2, shade * 1.15)), thickness=max(1, thick // 3), lineType=cv2.LINE_AA)
+
+    # Torso polygon (shoulders -> hips)
+    torso_ids = [2, 5, 11, 8]
+    if all(bsc[i] >= score_thr for i in torso_ids):
+        poly = np.array([[int(round(bpts[i, 0])), int(round(bpts[i, 1]))] for i in torso_ids], dtype=np.int32)
+        cv2.fillConvexPoly(canvas, poly, _tint_rgb(base_rgb, 0.82), lineType=cv2.LINE_AA)
+        cv2.polylines(canvas, [poly], True, _tint_rgb(base_rgb, 0.50), max(2, int(round(unit * 0.08))), cv2.LINE_AA)
+
+    # Limbs (legs, arms, neck)
+    for a, b, rm, sh in [
+        (8, 9, 0.34, 0.92), (9, 10, 0.26, 0.88),
+        (11, 12, 0.34, 0.96), (12, 13, 0.26, 0.92),
+        (2, 3, 0.26, 0.96), (3, 4, 0.22, 1.00),
+        (5, 6, 0.26, 1.02), (6, 7, 0.22, 1.06),
+        (1, 0, 0.22, 0.90),
+    ]:
+        draw_capsule_2d(a, b, rm, sh)
+
+    # Head sphere
+    if bsc[0] >= score_thr:
+        cx, cy = int(round(bpts[0, 0])), int(round(bpts[0, 1]))
+        hr = max(6, int(round(unit * 0.34)))
+        cv2.ellipse(canvas, (cx, cy), (int(hr * 0.88), int(hr * 1.08)), 0, 0, 360, _tint_rgb(base_rgb, 0.56), -1, cv2.LINE_AA)
+        cv2.ellipse(canvas, (cx - 2, cy - 2), (int(hr * 0.78), int(hr * 0.96)), 0, 0, 360, _tint_rgb(base_rgb, 0.98), -1, cv2.LINE_AA)
+
+
 def _draw_dwpose_canvas(
     h: int,
     w: int,
-    persons: list[dict],
+    persons: list[dict] | list[tuple[int, dict]],
     *,
     draw_body: bool = True,
     draw_hands: bool = True,
     draw_face: bool = True,
     score_thr: float = 0.30,
+    color_mode: str = "openpose",
+    render_style: str = "skeleton",
 ) -> np.ndarray:
-    """Render authentic OpenPose/DWPose color-coded skeleton on crisp black canvas (`[H, W, 3]` float32)."""
+    """Render OpenPose/DWPose skeleton OR lifted colored mannequin on crisp black canvas (`[H, W, 3]` float32)."""
     canvas = np.zeros((h, w, 3), dtype=np.uint8)
     stick = max(2, int(round(min(h, w) / 145)))
     joint_r = max(2, stick)
 
-    for parts in persons:
+    indexed: list[tuple[int, dict]] = []
+    for i, item in enumerate(persons):
+        if isinstance(item, tuple) and len(item) == 2:
+            indexed.append((int(item[0]), item[1]))
+        else:
+            indexed.append((i, item))
+
+    for slot_id, parts in indexed:
+        _, perf_rgb = _PERFORMER_PALETTE[slot_id % len(_PERFORMER_PALETTE)]
+        if render_style == "mannequin":
+            _draw_2d_mannequin_person(canvas, parts, perf_rgb, score_thr=score_thr)
+            continue
+
         if draw_body:
             bpts, bsc = parts["body"]
-            for a, b, rgb in _BODY_LIMBS:
+            for limb_idx, (a, b, openpose_rgb) in enumerate(_BODY_LIMBS):
                 if bsc[a] >= score_thr and bsc[b] >= score_thr:
                     pa = (int(round(bpts[a, 0])), int(round(bpts[a, 1])))
                     pb = (int(round(bpts[b, 0])), int(round(bpts[b, 1])))
+                    if color_mode == "performer_colors":
+                        # Slight luminance variation between left/right limbs while preserving unmistakable performer color
+                        mul = 1.0 if limb_idx % 2 == 0 else 0.78
+                        rgb = _tint_rgb(perf_rgb, mul)
+                    else:
+                        rgb = openpose_rgb
                     cv2.line(canvas, pa, pb, rgb, thickness=stick, lineType=cv2.LINE_AA)
             for idx in range(18):
                 if bsc[idx] >= score_thr:
                     pt = (int(round(bpts[idx, 0])), int(round(bpts[idx, 1])))
+                    if color_mode == "performer_colors":
+                        cv2.circle(canvas, pt, joint_r + 1, perf_rgb, -1, lineType=cv2.LINE_AA)
                     cv2.circle(canvas, pt, joint_r, (255, 255, 255), -1, lineType=cv2.LINE_AA)
 
         if draw_hands:
@@ -357,16 +509,20 @@ def _draw_dwpose_canvas(
                 hpts, hsc = parts[hand_key]
                 for e_idx, (a, b) in enumerate(_HAND_EDGES):
                     if hsc[a] >= score_thr and hsc[b] >= score_thr:
-                        hue = int(round((e_idx / len(_HAND_EDGES)) * 179))
-                        hsv = np.uint8([[[hue, 255, 255]]])
-                        rgb = tuple(int(v) for v in cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)[0, 0])
+                        if color_mode == "performer_colors":
+                            rgb = _tint_rgb(perf_rgb, 0.95)
+                        else:
+                            hue = int(round((e_idx / len(_HAND_EDGES)) * 179))
+                            hsv = np.uint8([[[hue, 255, 255]]])
+                            rgb = tuple(int(v) for v in cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)[0, 0])
                         pa = (int(round(hpts[a, 0])), int(round(hpts[a, 1])))
                         pb = (int(round(hpts[b, 0])), int(round(hpts[b, 1])))
                         cv2.line(canvas, pa, pb, rgb, thickness=hand_thick, lineType=cv2.LINE_AA)
                 for idx in range(21):
                     if hsc[idx] >= score_thr:
                         pt = (int(round(hpts[idx, 0])), int(round(hpts[idx, 1])))
-                        cv2.circle(canvas, pt, max(1, hand_thick), (0, 220, 255), -1, lineType=cv2.LINE_AA)
+                        dot_col = perf_rgb if color_mode == "performer_colors" else (0, 220, 255)
+                        cv2.circle(canvas, pt, max(1, hand_thick), dot_col, -1, lineType=cv2.LINE_AA)
 
         if draw_face:
             fpts, fsc = parts["face"]
@@ -426,6 +582,47 @@ def _render_kinematic_skeleton(frame_np: np.ndarray) -> tuple[np.ndarray, dict]:
     return np.asarray(canvas, dtype=np.float32) / 255.0, {"centroid_x": round(cx / max(1, w), 4), "joints": len(pts)}
 
 
+def _extract_kinematic_parts(frame_np: np.ndarray) -> dict:
+    """Extract lightweight synthetic OpenPose-18 body parts dict from silhouette (CPU unit tests)."""
+    h, w = frame_np.shape[:2]
+    gray = frame_np.mean(axis=-1)
+    bg = float(np.median(np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])))
+    diff = np.abs(gray - bg)
+    thresh = max(0.06, float(diff.max()) * 0.25)
+    ys, xs = np.where(diff >= thresh)
+    if len(xs) >= 16:
+        x0, x1 = int(xs.min()), int(xs.max())
+        y0, y1 = int(ys.min()), int(ys.max())
+        cx = float(xs.mean())
+    else:
+        x0, x1 = int(w * 0.35), int(w * 0.65)
+        y0, y1 = int(h * 0.15), int(h * 0.90)
+        cx = w * 0.5
+    bh = max(16.0, float(y1 - y0))
+    bw = max(12.0, float(x1 - x0))
+    sw = min(bw * 0.42, bh * 0.22)
+    hw = sw * 0.72
+    body_pts = np.zeros((18, 2), dtype=np.float32)
+    body_sc = np.ones((18,), dtype=np.float32)
+    coords = {
+        0: (cx, y0 + bh * 0.10), 1: (cx, y0 + bh * 0.22),
+        2: (cx - sw, y0 + bh * 0.24), 3: (cx - sw * 1.35, y0 + bh * 0.42), 4: (cx - sw * 1.50, y0 + bh * 0.56),
+        5: (cx + sw, y0 + bh * 0.24), 6: (cx + sw * 1.35, y0 + bh * 0.42), 7: (cx + sw * 1.50, y0 + bh * 0.56),
+        8: (cx - hw, y0 + bh * 0.55), 9: (cx - hw * 1.05, y0 + bh * 0.76), 10: (cx - hw * 1.10, y0 + bh * 0.95),
+        11: (cx + hw, y0 + bh * 0.55), 12: (cx + hw * 1.05, y0 + bh * 0.76), 13: (cx + hw * 1.10, y0 + bh * 0.95),
+        14: (cx - sw * 0.18, y0 + bh * 0.08), 15: (cx + sw * 0.18, y0 + bh * 0.08),
+        16: (cx - sw * 0.35, y0 + bh * 0.10), 17: (cx + sw * 0.35, y0 + bh * 0.10),
+    }
+    for idx, xy in coords.items():
+        body_pts[idx] = xy
+    return {
+        "body": (body_pts, body_sc),
+        "face": (np.zeros((68, 2), dtype=np.float32), np.zeros((68,), dtype=np.float32)),
+        "left_hand": (np.zeros((21, 2), dtype=np.float32), np.zeros((21,), dtype=np.float32)),
+        "right_hand": (np.zeros((21, 2), dtype=np.float32), np.zeros((21,), dtype=np.float32)),
+    }
+
+
 def extract_pose_sequence(
     images: torch.Tensor,
     *,
@@ -437,8 +634,16 @@ def extract_pose_sequence(
     draw_hands: bool = True,
     draw_face: bool = False,
     max_persons: int = 1,
+    color_mode: str = "openpose",
+    render_style: str = "skeleton",
 ) -> dict:
-    """Extract a 24 fps DWPose WholeBody skeleton reference video (`@video1`) and 17f-aligned keyframe stills."""
+    """Extract a 24 fps DWPose WholeBody skeleton or colored mannequin reference video (`@video1`) and 17f keyframes."""
+    if color_mode not in ("openpose", "performer_colors"):
+        raise ValueError(f"H3MV DWPoseExtractor: unsupported color_mode {color_mode!r}")
+    if render_style not in ("skeleton", "mannequin"):
+        raise ValueError(f"H3MV DWPoseExtractor: unsupported render_style {render_style!r}")
+    # Auto-use performer colors when tracking multiple dancers so prompt mapping is unambiguous!
+    effective_color_mode = "performer_colors" if (max_persons > 1 and color_mode == "performer_colors") else color_mode
     if normalize_to_24fps:
         frames, norm_info = normalize_fps_to_24(images, src_fps=src_fps, mode="blend", align_32px=True)
     else:
@@ -481,7 +686,9 @@ def extract_pose_sequence(
     t_count, height, width, _ = frames.shape
     keyframe_indices = select_keyframe_indices(t_count, step=keyframe_step)
 
-    h = hashlib.sha256(f"v3:{tuple(frames.shape)}:{resolved}:{keyframe_step}:{draw_hands}:{draw_face}:{max_persons}".encode("utf-8"))
+    h = hashlib.sha256(
+        f"v4:{tuple(frames.shape)}:{resolved}:{keyframe_step}:{draw_hands}:{draw_face}:{max_persons}:{effective_color_mode}:{render_style}".encode("utf-8")
+    )
     h.update(frames.numpy().tobytes())
     digest = h.hexdigest()
 
@@ -496,6 +703,8 @@ def extract_pose_sequence(
             "metadata": {
                 **norm_info,
                 "backend": resolved,
+                "render_style": render_style,
+                "color_mode": effective_color_mode,
                 "keyframe_indices": keyframe_indices,
                 "digest": digest,
                 "cached": True,
@@ -504,6 +713,7 @@ def extract_pose_sequence(
 
     rendered = []
     detected_persons = 0
+    prev_centroids: dict[int, tuple[float, float]] = {}
     if resolved == "dwpose_onnx":
         det_path, pose_path = onnx_models
         det_sess, pose_sess = _get_dwpose_sessions(det_path, pose_path)
@@ -516,8 +726,15 @@ def extract_pose_sequence(
             for box in bboxes:
                 kpts, sc = _infer_dwpose_person(pose_sess, bgr, box)
                 persons.append(_coco133_to_openpose_parts(kpts, sc))
-            detected_persons += len(persons)
-            rendered.append(_draw_dwpose_canvas(height, width, persons, draw_hands=draw_hands, draw_face=draw_face))
+            tracked, prev_centroids = _track_persons_across_frames(persons, prev_centroids, max_persons=max_persons)
+            detected_persons += len(tracked)
+            rendered.append(
+                _draw_dwpose_canvas(
+                    height, width, tracked,
+                    draw_hands=draw_hands, draw_face=draw_face,
+                    color_mode=effective_color_mode, render_style=render_style,
+                )
+            )
     elif resolved == "dwpose":
         from controlnet_aux import DWposeDetector
         detector = DWposeDetector()
@@ -528,8 +745,18 @@ def extract_pose_sequence(
     else:
         np_frames = frames.numpy()
         for idx in range(t_count):
-            skel, _ = _render_kinematic_skeleton(np_frames[idx])
-            rendered.append(skel)
+            if render_style == "mannequin" or effective_color_mode == "performer_colors":
+                parts = _extract_kinematic_parts(np_frames[idx])
+                rendered.append(
+                    _draw_dwpose_canvas(
+                        height, width, [(0, parts)],
+                        draw_hands=False, draw_face=False,
+                        color_mode=effective_color_mode, render_style=render_style,
+                    )
+                )
+            else:
+                skel, _ = _render_kinematic_skeleton(np_frames[idx])
+                rendered.append(skel)
 
     pose_tensor = torch.from_numpy(np.stack(rendered, axis=0)).float().contiguous()
     if cache_file is not None:
@@ -545,10 +772,112 @@ def extract_pose_sequence(
         "metadata": {
             **norm_info,
             "backend": resolved,
+            "render_style": render_style,
+            "color_mode": effective_color_mode,
             "keyframe_indices": keyframe_indices,
             "digest": digest,
             "cached": False,
             "avg_persons_per_frame": round(detected_persons / max(1, t_count), 2),
+        },
+    }
+
+
+def merge_performer_poses(
+    videos: list[torch.Tensor],
+    *,
+    x_offsets: list[float] | None = None,
+    scales: list[float] | None = None,
+    render_style: str = "skeleton",
+    backend: str = "auto",
+    draw_hands: bool = True,
+) -> dict:
+    """Merge 1–4 solo dance videos into a single multi-performer color-coded `@video1` video (Cyan, Magenta, Yellow, Lime)."""
+    valid = [v.detach().float().cpu().clamp(0.0, 1.0) for v in videos if v is not None and v.ndim == 4 and v.shape[0] > 0]
+    if not valid:
+        raise ValueError("H3MV MultiPerformerPoseMerge: at least one video tensor is required")
+    valid = valid[:4]
+    t_out = max(v.shape[0] for v in valid)
+    h, w = int(valid[0].shape[1]), int(valid[0].shape[2])
+    n = len(valid)
+
+    default_offsets = {1: [0.0], 2: [-0.22, 0.22], 3: [-0.28, 0.0, 0.28], 4: [-0.32, -0.11, 0.11, 0.32]}[n]
+    offsets = list(x_offsets) if x_offsets else default_offsets
+    sc_list = list(scales) if scales else [0.85 if n > 1 else 1.0] * n
+
+    onnx_models = find_dwpose_onnx_models()
+    resolved = backend
+    if backend == "auto":
+        resolved = "dwpose_onnx" if (onnx_models is not None and has_module("onnxruntime")) else "kinematic_fallback"
+    elif backend == "dwpose_onnx" and (onnx_models is None or not has_module("onnxruntime")):
+        raise RuntimeError("H3MV MultiPerformerPoseMerge: backend='dwpose_onnx' requires ONNX models")
+
+    det_sess = pose_sess = None
+    if resolved == "dwpose_onnx":
+        det_sess, pose_sess = _get_dwpose_sessions(*onnx_models)
+
+    def shift_scale_parts(parts: dict, dx_px: float, sc: float) -> dict:
+        cx, cy = w * 0.5, h * 0.5
+        out_parts = {}
+        for key, (pts, scores) in parts.items():
+            p = pts.copy()
+            p[:, 0] = (p[:, 0] - cx) * sc + cx + dx_px
+            p[:, 1] = (p[:, 1] - cy) * sc + cy
+            out_parts[key] = (p, scores.copy())
+        return out_parts
+
+    rendered = []
+    for f_idx in range(t_out):
+        frame_persons: list[tuple[int, dict]] = []
+        for slot_idx, vid in enumerate(valid):
+            src_f = min(f_idx, vid.shape[0] - 1)
+            frame = vid[src_f]
+            if frame.shape[0] != h or frame.shape[1] != w:
+                frame = F.interpolate(frame.permute(2, 0, 1)[None], size=(h, w), mode="bilinear", align_corners=False)[0].permute(1, 2, 0)
+            np_f = frame.numpy()
+            if resolved == "dwpose_onnx":
+                bgr = cv2.cvtColor((np_f * 255.0).round().clip(0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+                boxes = _detect_persons_yolox(det_sess, bgr, score_thr=0.30, max_persons=1)
+                kpts, sc_arr = _infer_dwpose_person(pose_sess, bgr, boxes[0])
+                parts = _coco133_to_openpose_parts(kpts, sc_arr)
+            else:
+                parts = _extract_kinematic_parts(np_f)
+            dx = float(offsets[slot_idx] if slot_idx < len(offsets) else 0.0) * w
+            sc = float(sc_list[slot_idx] if slot_idx < len(sc_list) else 0.85)
+            frame_persons.append((slot_idx, shift_scale_parts(parts, dx, sc)))
+        rendered.append(
+            _draw_dwpose_canvas(
+                h, w, frame_persons,
+                draw_hands=draw_hands, draw_face=False,
+                color_mode="performer_colors", render_style=render_style,
+            )
+        )
+
+    noun = "mannequin" if render_style == "mannequin" else "skeleton"
+    performers = [
+        {"slot": f"image{i + 1}", "color": _PERFORMER_PALETTE[i][0]}
+        for i in range(n)
+    ]
+    mapping = ", ".join(f"{p['color']} {noun} = @{p['slot']}" for p in performers)
+    anti_bleed = (
+        ""
+        if render_style == "mannequin"
+        else " Use the stick-figure guide strictly as an invisible motion blueprint; never draw glowing lines, bones, or wireframe markings on the performer's clothes or skin."
+    )
+    directive = (
+        f"Follow the exact full-body choreography and trajectories of the color-coded "
+        f"{'3D mannequins' if render_style == 'mannequin' else 'skeletons'} in @video1 ({mapping}).{anti_bleed}"
+    )
+    return {
+        "pose_images": torch.from_numpy(np.stack(rendered, axis=0)).float().contiguous(),
+        "directive": directive,
+        "performers": performers,
+        "metadata": {
+            "backend": resolved,
+            "render_style": render_style,
+            "performer_count": n,
+            "frames": t_out,
+            "width": w,
+            "height": h,
         },
     }
 

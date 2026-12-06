@@ -1,33 +1,33 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {TrackEditor} from './h3c_track_editor.mjs?v=2db5ef0fd2f7';
+import {TrackEditor} from './h3c_track_editor.mjs?v=7154ad3545ad';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=3a0b81702cb5';
 import {listPromptTemplates, listTimelineLanes, matchesMode, onPluginsChanged, registerPromptTemplate, registerTimelineLane} from './h3c_plugins.mjs?v=04a41cff0e50';
 import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=6429e22ddb22';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=df3b1e0722c1';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=3f2748b24688';
-import * as model from './h3c_timeline_model.mjs?v=b7e61eb96a73';
-import * as videoLayers from './h3c_layers.mjs?v=b7e61eb96a73';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=41cb1746d1ee';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=b7e61eb96a73';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=2aa19a858de4';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=1005f1b28be7';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=6d21a0eaa97c';
+import * as model from './h3c_timeline_model.mjs?v=3734c7e02e96';
+import * as videoLayers from './h3c_layers.mjs?v=3734c7e02e96';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=395789c4f730';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=3734c7e02e96';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=e78c7ab818ec';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=cc9153a5c313';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=01c17b0a42b6';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=81c10cd8532c';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=8e1aa61264d1';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=2410719376bb';
+import { CastPage } from './h3c_cast.mjs?v=ae5b268b50cd';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=f3613723b8c1';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=4d0cd9f73e40';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=f1ade8acecdc';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=c8fc76aa9c9e';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=0e1dffc559be';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=1eceda6a6f95';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=81c61dc267ca';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=cb65fdf9ae02';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a59f68670f22';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=76236a4dac02';
 
 export { MAX_TAKES };
 

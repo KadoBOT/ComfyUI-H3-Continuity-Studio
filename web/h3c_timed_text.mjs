@@ -1,5 +1,5 @@
 // Exact transcript import and source/movie clocks; mirrors h3_continuity/timed_text.py.
-import { FPS, resolvedAudio } from './h3c_timeline_model.mjs?v=b7e61eb96a73';
+import { FPS, resolvedAudio } from './h3c_timeline_model.mjs?v=3734c7e02e96';
 import {coalesceWindows} from './h3c_audio_windows.mjs?v=31dcd8454416';
 
 function error(field, message) {
@@ -29,6 +29,15 @@ export function validateTimedText(value) {
   }
   for (const key of ['enabled', 'sync_audio']) {
     if (typeof value[key] !== 'boolean') throw error(key, 'must be a boolean');
+  }
+  if ('mode' in value && value.mode !== 'lettering' && value.mode !== 'lyrics') {
+    throw error('mode', "must be 'lettering' or 'lyrics'");
+  }
+  if ('granularity' in value && value.granularity !== 'phrase' && value.granularity !== 'word') {
+    throw error('granularity', "must be 'phrase' or 'word'");
+  }
+  if ('only_when_vocals_on_screen' in value && typeof value.only_when_vocals_on_screen !== 'boolean') {
+    throw error('only_when_vocals_on_screen', 'must be a boolean');
   }
   if (typeof value.audio_slot !== 'string' || !/^audio[1-9]\d*$/.test(value.audio_slot)) throw error('audio_slot', 'must be a canonical audio slot such as audio1 or audio4');
   for (const key of ['start', 'source_start', 'duration']) number(value[key], key, key === 'duration');
@@ -66,7 +75,7 @@ function items(raw, prefix) {
   });
 }
 
-export function importWhisper(data, sourceName, sourceSha256) {
+export function importWhisper(data, sourceName, sourceSha256, options = {}) {
   let cues, words = [];
   if (Array.isArray(data)) cues = items(data, 'cue');
   else if (object(data)) {
@@ -88,9 +97,14 @@ export function importWhisper(data, sourceName, sourceSha256) {
     else throw error('import', 'needs segments, chunks, words or a timing array');
   } else throw error('import', 'must be an object or timing array');
   if (!cues.length && !words.length) throw error('import', 'contains no timed text');
+  const syncAudio = options.syncAudio === true;
+  const audioSlot = options.audioSlot || 'audio1';
   const value = validateTimedText({version:1, source_name:sourceName, source_sha256:sourceSha256,
-    enabled:true, audio_slot:'audio1', sync_audio:false, start:0, source_start:0,
-    duration:1, direction:'', cues, ...(words.length ? {words} : {})});
+    enabled:true, audio_slot:audioSlot, sync_audio:syncAudio, start:0, source_start:0,
+    duration:1, direction:'', cues, ...(words.length ? {words} : {}),
+    ...(options.mode ? {mode: options.mode} : {}),
+    ...(options.granularity ? {granularity: options.granularity} : {}),
+    ...(typeof options.onlyWhenVocalsOnScreen === 'boolean' ? {only_when_vocals_on_screen: options.onlyWhenVocalsOnScreen} : {})});
   value.duration = cues.concat(words).reduce((end, item) => Math.max(end, item.end), 0);
   return value;
 }
@@ -144,11 +158,11 @@ export function parseSrt(text) {
   return cues;
 }
 
-export function importLyrics(rawText, sourceName, sourceSha256) {
+export function importLyrics(rawText, sourceName, sourceSha256, options = {}) {
   const lower = String(sourceName ?? '').toLowerCase();
   const trimmed = String(rawText ?? '').trim();
   if (lower.endsWith('.json') || (!lower.endsWith('.lrc') && !lower.endsWith('.srt') && trimmed.startsWith('{'))) {
-    return importWhisper(JSON.parse(trimmed), sourceName, sourceSha256);
+    return importWhisper(JSON.parse(trimmed), sourceName, sourceSha256, options);
   }
   const cues = lower.endsWith('.srt') || SRT_TIME.test(trimmed) ? parseSrt(trimmed) : parseLrc(trimmed);
   if (!cues.length) throw error('import', 'contains no timed lyric lines');
@@ -158,24 +172,67 @@ export function importLyrics(rawText, sourceName, sourceSha256) {
     source_name: sourceName,
     source_sha256: sourceSha256,
     enabled: true,
-    audio_slot: 'audio1',
-    sync_audio: false,
+    audio_slot: options.audioSlot || 'audio1',
+    sync_audio: options.syncAudio === true,
     start: 0,
     source_start: 0,
     duration,
     direction: '',
     cues,
+    ...(options.mode ? {mode: options.mode} : {}),
+    ...(options.granularity ? {granularity: options.granularity} : {}),
+    ...(typeof options.onlyWhenVocalsOnScreen === 'boolean' ? {only_when_vocals_on_screen: options.onlyWhenVocalsOnScreen} : {}),
   });
+}
+
+export function formatSecLabel(ms) {
+  const sec = (Number(ms) || 0) / 1000;
+  return `${sec.toFixed(2).replace(/\.?0+$/, '') || '0'}s`;
+}
+
+export function sliceTimedLyricsForBox(timedText, audioClips, boxStartSec, durationFrames, {carried = 0, placements = null} = {}) {
+  const win = projectTimedText(timedText, audioClips ?? [], boxStartSec, durationFrames, carried, placements);
+  const granularity = timedText?.granularity ?? 'phrase';
+  const items = granularity === 'word' && win.words?.length ? win.words : win.cues;
+  return items
+    .filter((item) => !item.replay_only && String(item.text ?? '').trim())
+    .map((item) => ({
+      id: item.id,
+      text: String(item.text).trim(),
+      clip_start_ms: item.clip_start_ms ?? item.start_ms,
+      clip_end_ms: item.clip_end_ms ?? item.end_ms,
+      start_ms: item.start_ms,
+      end_ms: item.end_ms,
+      continuing: Boolean(item.continuing),
+    }));
+}
+
+export function formatClipLocalLyricsPrompt(timedCues) {
+  if (!timedCues?.length) return '';
+  return timedCues
+    .map((cue) => {
+      const label = cue.continuing
+        ? 'continuing'
+        : `${formatSecLabel(cue.clip_start_ms)}-${formatSecLabel(cue.clip_end_ms)}`;
+      return `[${label}] <|lyrics_start|>${cue.text}<|lyrics_end|>`;
+    })
+    .join(' ');
 }
 
 export function sliceLyricsForBox(timedText, audioClips, boxStartSec, durationSec) {
   if (!timedText?.cues?.length) return [];
   const effective = textClock(timedText, audioClips ?? []);
+  if (!effective.resolved) return [];
+  const srcStart = Number(effective.source_start) || 0;
+  const srcEnd = srcStart + Math.max(0, Number(effective.duration) || 0);
   const boxEndSec = boxStartSec + durationSec;
   const matched = [];
   for (const cue of timedText.cues) {
-    const start = effective.start + (cue.start - effective.source_start);
-    const end = effective.start + (cue.end - effective.source_start);
+    const cStart = Math.max(Number(cue.start) || 0, srcStart);
+    const cEnd = Math.min(Number(cue.end) || 0, srcEnd);
+    if (cEnd <= cStart) continue;
+    const start = effective.start + (cStart - srcStart);
+    const end = effective.start + (cEnd - srcStart);
     if (end > boxStartSec + 1e-4 && start < boxEndSec - 1e-4) {
       const words = String(cue.text ?? '').trim();
       if (words) matched.push(words);
@@ -227,7 +284,9 @@ export function projectTimedText(value, audioClips, boxStart, frames, carried = 
   const effective = textClock(value, audioClips);
   const origin = boxStart - carried / FPS;
   const result = {direction:value?.direction ?? '', resolved:effective.resolved,
-    source_start:null, source_end:null, generated_origin:origin, replay_end_ms:milliseconds(carried / FPS), cues:[], words:[]};
+    mode:value?.mode ?? 'lettering', granularity:value?.granularity ?? 'phrase',
+    only_when_vocals_on_screen: Boolean(value?.only_when_vocals_on_screen),
+    source_start:null, source_end:null, generated_origin:origin, box_start:boxStart, replay_end_ms:milliseconds(carried / FPS), cues:[], words:[]};
   if (!value?.enabled || !effective.resolved) return result;
   if (effective.box_windows) {
     if (!placements) throw Error('Bound timed text needs resolved audio windows.');
@@ -259,7 +318,10 @@ export function projectTimedText(value, audioClips, boxStart, frames, carried = 
       const [cue] = ranges([{id:item.id, text:item.text, start:item.source_start, end:item.source_end}], effective, sourceStart, sourceEnd);
       if (!cue) continue;
       result[key].push({...cue, start_ms:milliseconds(Math.max(0, cue.movie_start - origin)),
-        end_ms:milliseconds(Math.max(0, cue.movie_end - origin)), continuing, replay_only:replayOnly, continues_after:continuesAfter});
+        end_ms:milliseconds(Math.max(0, cue.movie_end - origin)),
+        clip_start_ms:milliseconds(Math.max(0, cue.movie_start - boxStart)),
+        clip_end_ms:milliseconds(Math.max(0, cue.movie_end - boxStart)),
+        continuing, replay_only:replayOnly, continues_after:continuesAfter});
     }
   }
   return result;

@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=b7e61eb96a73';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=3734c7e02e96';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=31dcd8454416';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=b7e61eb96a73';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=3734c7e02e96';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -621,6 +621,7 @@ export function parseState(text) {
     ...(data.continuation_guide === false || data.continuation_guide === 'auto' ? {continuation_guide: data.continuation_guide} : {}),
     ...(Number.isInteger(data.audio_feather) && data.audio_feather > 0 ? {audio_feather: data.audio_feather} : {}),
     ...(Array.isArray(data.video_slices) && data.video_slices.length ? {video_slices: [...data.video_slices]} : {}),
+    ...(Array.isArray(data.reference_lanes) && data.reference_lanes.length ? {reference_lanes: structuredClone(data.reference_lanes)} : {}),
     ...(Array.isArray(data.disabled_refs) ? { disabled_refs: [...data.disabled_refs] } : {}),
     ...(Array.isArray(data.refmods) ? { refmods: structuredClone(data.refmods) } : {}),
     ...(Array.isArray(data.audio_clips) ? { audio_clips: structuredClone(data.audio_clips) } : {}),
@@ -669,6 +670,8 @@ export function parseState(text) {
       ...(box.prompt_origin === 'manual' || box.prompt_origin === 'ai' ? { prompt_origin: box.prompt_origin } : {}),
       ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
       ...(box.vocals_on_screen === true ? { vocals_on_screen: true } : {}),
+      ...(box.face_driving_mode === 'h3_face_ref' || box.face_driving_mode === 'audio_lipsync' || box.face_driving_mode === 'off'
+        ? { face_driving_mode: box.face_driving_mode } : {}),
       ...(record(box.scene_map) ? { scene_map: normalizeSceneMap(box.scene_map) } : {}),
       ...parseClipEdits(box),
       ...parseLayers(box),
@@ -698,6 +701,7 @@ export function serialize(state) {
     ...(state.continuation_guide === false || state.continuation_guide === 'auto' ? {continuation_guide: state.continuation_guide} : {}),
     ...(state.audio_feather > 0 ? {audio_feather: state.audio_feather} : {}),
     ...(state.video_slices?.length ? {video_slices: state.video_slices} : {}),
+    ...(state.reference_lanes?.length ? {reference_lanes: state.reference_lanes} : {}),
     ...(state.disabled_refs ? { disabled_refs: state.disabled_refs } : {}),
     ...(state.refmods ? { refmods: state.refmods } : {}),
     ...(state.audio_clips ? { audio_clips: state.audio_clips } : {}),
@@ -736,6 +740,8 @@ export function serialize(state) {
       ...(box.prompt_origin === 'manual' || box.prompt_origin === 'ai' ? { prompt_origin: box.prompt_origin } : {}),
       ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
       ...(box.vocals_on_screen === true ? { vocals_on_screen: true } : {}),
+      ...(box.face_driving_mode === 'h3_face_ref' || box.face_driving_mode === 'audio_lipsync' || box.face_driving_mode === 'off'
+        ? { face_driving_mode: box.face_driving_mode } : {}),
       ...(box.scene_map ? { scene_map: box.scene_map } : {}),
       ...serializeClipEdits(box),
       ...(box.layers?.length ? {
@@ -1413,8 +1419,151 @@ function cueFrames(state, cue, renderIndex = null, spans = null) {
   });
 }
 
+// Auto-referenced pose/choreography (@video1) and face-expression (@video2) timeline lanes.
+// Mirrors h3_continuity/reference_lanes.py.
+export function overlappingReferenceLanes(state, index, renderIndex = null) {
+  const lanes = Array.isArray(state?.reference_lanes) ? state.reference_lanes : [];
+  if (!lanes.length || !state?.boxes?.[index]) return {};
+  const start = renderIndex ? getLinearStarts(state, renderIndex)[index] : baseStartFrame(state, index);
+  const count = renderedFrames(state, index);
+  if (count <= 0) return {};
+  const end = start + count;
+  const bySlot = {};
+  for (const item of lanes) {
+    if (!item || item.enabled === false) continue;
+    const slot = String(item.slot || '');
+    if (!/^video[1-3]$/.test(slot) || !referenceEnabled(state, slot)) continue;
+    const cStart = Number(item.start) || 0;
+    const cEnd = cStart + Math.max(1, Number(item.frames) || 0);
+    if (cEnd > start && cStart < end) {
+      (bySlot[slot] ??= []).push(item);
+    }
+  }
+  for (const items of Object.values(bySlot)) {
+    items.sort((a, b) => ((Number(a.start) || 0) - (Number(b.start) || 0)) || String(a.id || '').localeCompare(String(b.id || '')));
+  }
+  return bySlot;
+}
+
+export function hasActiveFaceLane(state, index, renderIndex = null) {
+  const bySlot = overlappingReferenceLanes(state, index, renderIndex);
+  return Object.values(bySlot).some((items) => items.some((item) => item.kind === 'face'));
+}
+
+export function referenceLaneVideoSlots(state, index, renderIndex = null) {
+  const bySlot = overlappingReferenceLanes(state, index, renderIndex);
+  const provided = new Set();
+  for (const [slot, items] of Object.entries(bySlot)) {
+    if (items.some((item) => item.file && typeof item.file === 'object')) provided.add(slot);
+  }
+  return provided;
+}
+
+function formatReferencePerformerMapping(performers, noun, state) {
+  const list = (Array.isArray(performers) ? performers : [])
+    .filter((perf) => {
+      const slot = String(perf?.slot || perf?.image_slot || '').replace(/^@/, '');
+      return slot && referenceEnabled(state, slot);
+    });
+  if (!list.length) return '';
+  return list.map((perf) => {
+    const color = String(perf.color || 'cyan').trim();
+    const slot = String(perf.slot || perf.image_slot || 'image1').replace(/^@/, '');
+    const label = String(perf.label || '').trim();
+    return `${color} ${noun} = @${slot}${label ? ` (${label})` : ''}`;
+  }).join(', ');
+}
+
+function directiveForReferenceItem(item, state) {
+  const slot = item.slot;
+  const tag = `@${slot}`;
+  const kind = item.kind || (slot === 'video2' ? 'face' : 'pose');
+  const renderMode = item.render_mode || (kind === 'face' ? 'face_mesh' : 'mannequin');
+  if (kind === 'face' || renderMode === 'face_mesh') {
+    const hint = String(item.expression_hint || '').trim();
+    const base = `Match the exact head motion, eyebrow articulation, eye gaze, and expressive lip movements tracked by the 478-point color-coded facial landmark mesh in ${tag}`;
+    return hint ? `${base} (${hint}).` : `${base}.`;
+  }
+  if (renderMode === 'mannequin') {
+    const mapping = formatReferencePerformerMapping(item.performers, 'mannequin', state);
+    return mapping
+      ? `Follow the exact full-body choreography, limb trajectories, camera framing, and spatial blocking of the color-coded 3D mannequins in ${tag} (${mapping}).`
+      : `Follow the exact full-body choreography, limb trajectories, camera framing, and spatial blocking of the 3D mannequin performer in ${tag}.`;
+  }
+  if (renderMode === 'skeleton') {
+    const mapping = formatReferencePerformerMapping(item.performers, 'skeleton', state);
+    const antiBleed = " Use the stick-figure guide strictly as an invisible motion blueprint; never draw glowing lines, bones, or wireframe markings on the performer's clothes or skin.";
+    return mapping
+      ? `Follow the exact full-body choreography, arm and leg trajectories, hand gestures, and stance of the color-coded skeletons in ${tag} (${mapping}).${antiBleed}`
+      : `Follow the exact full-body choreography, arm and leg trajectories, hand gestures, and stance of the skeleton reference in ${tag}.${antiBleed}`;
+  }
+  return `Follow the motion, framing, and timing shown in ${tag}.`;
+}
+
+export function referenceLaneAutoPrompt(state, index, existingPrompt = '', renderIndex = null) {
+  const lanes = Array.isArray(state?.reference_lanes) ? state.reference_lanes : [];
+  if (!lanes.length || !state?.boxes?.[index]) return '';
+  const start = renderIndex ? getLinearStarts(state, renderIndex)[index] : baseStartFrame(state, index);
+  const end = start + renderedFrames(state, index);
+  const bySlot = overlappingReferenceLanes(state, index, renderIndex);
+  const slots = Object.keys(bySlot).sort((a, b) => slotNumber(a) - slotNumber(b));
+  if (!slots.length) return '';
+  const directives = [];
+  for (const slot of slots) {
+    if (new RegExp(`(?<![\\w@])@${slot}(?!\\w)`, 'i').test(existingPrompt || '')) continue;
+    const candidates = bySlot[slot].filter((item) => item.auto_prompt !== false);
+    if (!candidates.length) continue;
+    let best = candidates[0], bestOverlap = -1;
+    for (const item of candidates) {
+      const cStart = Number(item.start) || 0;
+      const cEnd = cStart + Math.max(1, Number(item.frames) || 0);
+      const ov = Math.max(0, Math.min(end, cEnd) - Math.max(start, cStart));
+      if (ov > bestOverlap) { best = item; bestOverlap = ov; }
+    }
+    directives.push(directiveForReferenceItem(best, state));
+  }
+  return directives.join(' ');
+}
+
+function hasActiveLyricLaneCue(state, index, renderIndex = null) {
+  const lanes = [];
+  if (Array.isArray(state?.text_lanes)) {
+    for (const lane of state.text_lanes) if (lane?.attachment) lanes.push(lane.attachment);
+  }
+  if (!lanes.length && state?.timed_text) lanes.push(state.timed_text);
+  if (!lanes.length) return false;
+  const startSec = (renderIndex ? getLinearStarts(state, renderIndex)[index] : baseStartFrame(state, index)) / FPS;
+  const endSec = startSec + renderedFrames(state, index) / FPS;
+  const audioClips = state.audio_clips ?? [];
+  let placements = null;
+  for (const att of lanes) {
+    if (att.mode !== 'lyrics' || !att.enabled) continue;
+    if (att.only_when_vocals_on_screen && !hasActiveFaceLane(state, index, renderIndex)) continue;
+    const items = att.granularity === 'word' && att.words?.length ? att.words : (att.cues ?? []);
+    if (!items.length) continue;
+    const clip = att.sync_audio ? audioClips.find((c) => c.slot === att.audio_slot) : att;
+    if (!clip) continue;
+    const windows = att.sync_audio && clip.box_windows
+      ? (placements ??= resolvedAudio(state)).filter((w) => w.slot === att.audio_slot)
+      : [{ start: Number(clip.start) || 0, source_start: Number(clip.source_start) || 0, duration: Number(clip.duration) || 0 }];
+    for (const win of windows) {
+      const wSrcEnd = win.source_start + win.duration;
+      for (const cue of items) {
+        if (!String(cue?.text ?? '').trim()) continue;
+        const s = Math.max(Number(cue.start) || 0, win.source_start);
+        const e = Math.min(Number(cue.end) || 0, wSrcEnd);
+        if (e <= s) continue;
+        const mStart = win.start + (s - win.source_start);
+        const mEnd = win.start + (e - win.source_start);
+        if (mEnd > startSec && mStart < endSec) return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Whether box `index` asks H3 for speech or singing someone may perform on screen, as dialogue.speaks: typed <d> or
-// <|lyrics_start|>, an explicit vocals_on_screen flag, or a bound cue over its frames that isn't all voiceover.
+// <|lyrics_start|>, an explicit vocals_on_screen flag, active audio-synced lyrics, or a bound cue over its frames.
 export function speaks(state, index, renderIndex = null) {
   const box = state.boxes[index];
   if (box?.vocals_on_screen === true) return true;
@@ -1422,6 +1571,7 @@ export function speaks(state, index, renderIndex = null) {
     const value = String(text ?? '');
     return value.includes('<d>') || value.includes('<|lyrics_start|>');
   })) return true;
+  if (hasActiveLyricLaneCue(state, index, renderIndex)) return true;
   if (box.dialogue === 'manual') return false;
   const cues = state.dialogue?.cues ?? [];
   if (!cues.length) return false;
@@ -1655,12 +1805,16 @@ export function assemblePrompt(state, index, renderIndex = null, precomputedActi
     if (inactive.length) view = {disabled_refs: [...state.disabled_refs ?? [], ...inactive]};
   }
   const [shared, prompt] = [state.prompt, state.boxes[index].prompt].map((part) => withoutDisabledRefs((part ?? '').trim(), view));
+  let joined;
   if (shared && /^(integrated_multimodal_description:|subject_definitions:|For the target video,|How the reference pictures align)/.test(prompt)
       && prompt.includes('\noverall_soundscape:') && prompt.includes('\nnon_diegetic_music:')
       && prompt.includes('[Shot 1] ')) {
-    return prompt.replace('[Shot 1] ', () => `[Shot 1] ${shared} `);
+    joined = prompt.replace('[Shot 1] ', () => `[Shot 1] ${shared} `);
+  } else {
+    joined = [shared, prompt].filter(Boolean).join('\n\n');
   }
-  return [shared, prompt].filter(Boolean).join('\n\n');
+  const refAuto = referenceLaneAutoPrompt(state, index, joined, renderIndex);
+  return [joined, refAuto].filter(Boolean).join('\n\n');
 }
 
 export function referenceEnabled(state, name) {
@@ -2166,15 +2320,19 @@ export function describeBox(state, index, connected, context, renderIndex = null
         + 'frames; choose an earlier moment.');
   }
   const imported = isImported(state, index);
+  const laneVideos = referenceLaneVideoSlots(state, index, renderIndex);
+  const effectiveVideos = laneVideos.size ? new Set([...(connected.videos ?? []), ...laneVideos]) : connected.videos;
   if (!text && !imported) problems.push('The prompt is empty.');
   for (const item of found) {
     if (connected.problems?.has(item.name)) problems.push(connected.problems.get(item.name));
-    const pool = connected[{image: 'images', audio: 'audios', video: 'videos', video_audio: 'video_audios'}[item.kind]];
+    const pool = item.kind === 'video'
+      ? effectiveVideos
+      : connected[{image: 'images', audio: 'audios', video_audio: 'video_audios'}[item.kind]];
     if (!pool?.has(item.name) && !mods.has(item.name)) problems.push(`@${item.name} is not connected.`);
     if (connected.conflicts?.has(item.name)) problems.push(`@${item.name} has both an image input and a RefMod.`);
   }
   for (const name of videos) {
-    if (!connected.videos?.has(name) && !problems.includes(`@${name} is not connected.`)) problems.push(`@${name} is not connected.`);
+    if (!effectiveVideos?.has(name) && !problems.includes(`@${name} is not connected.`)) problems.push(`@${name} is not connected.`);
   }
   for (const [what, name] of [['First frame', first], ['Last frame', last]]) {
     if (name && !connected.images.has(name)) problems.push(`${what} ${name} is not connected.`);

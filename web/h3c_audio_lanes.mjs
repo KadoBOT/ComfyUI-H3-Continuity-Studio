@@ -1,10 +1,10 @@
 import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
-import * as model from './h3c_timeline_model.mjs?v=b7e61eb96a73';
-import { importWhisper, importLyrics, sliceLyricsForBox, applyLyricsToBox, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=00bceee32a9c';
+import * as model from './h3c_timeline_model.mjs?v=3734c7e02e96';
+import { importWhisper, importLyrics, sliceLyricsForBox, sliceTimedLyricsForBox, formatSecLabel, applyLyricsToBox, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=4c49ddea2798';
 import { loadAudio, loaded, beatTimes, barGrid, drawWave } from './h3c_waveform.mjs?v=0a28d8cde75c';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=31dcd8454416';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {freeAudioSlot} from './h3c_voices.mjs?v=0eac77d6d193';
+import {freeAudioSlot} from './h3c_voices.mjs?v=32800b0029bc';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -343,7 +343,14 @@ export class AudioLanes {
       const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
       const rawText = new TextDecoder('utf-8', {fatal:true}).decode(bytes);
       const isJson = /\.json$/i.test(file.name) || (!/\.(lrc|srt)$/i.test(file.name) && /^\s*\{/.test(rawText));
-      const value = isJson ? importWhisper(JSON.parse(rawText), file.name, hash) : importLyrics(rawText, file.name, hash);
+      const firstAudio = this.clips.find((c) => c.slot === this.selected) ?? this.clips[0] ?? null;
+      const isMusicVideo = originalState?.workspace_mode === 'music_video';
+      const importOpts = {
+        syncAudio: Boolean(firstAudio),
+        audioSlot: firstAudio?.slot || 'audio1',
+        ...(isMusicVideo ? {mode: 'lyrics', granularity: 'phrase', onlyWhenVocalsOnScreen: false} : {}),
+      };
+      const value = isJson ? importWhisper(JSON.parse(rawText), file.name, hash, importOpts) : importLyrics(rawText, file.name, hash, importOpts);
       if (isJson) await this.editor.host.uploadWhisper?.(file, hash);
       if(originalState!==this.editor.state||targetTrack!==this.selectedTextTrack)throw Error('The project or text lane changed; import the file again.');
       this.text = value;
@@ -393,7 +400,42 @@ export class AudioLanes {
           }
           lane.value = value.audio_slot;
           lane.addEventListener('change', () => { this.syncText(value,value.sync_audio,lane.value); this.editor.commit(); });
-          row.append(lane); this.textSettings.append(row);
+          const modeSel = node('select', 'h3ct-select'); modeSel.setAttribute('aria-label', 'Timed text mode');
+          for (const [val, txt] of [
+            ['lyrics', 'Lyrics (auto clip-local <|lyrics_start|>)'],
+            ['lettering', 'Visible lettering (on-screen text)'],
+          ]) {
+            const opt = node('option', null, txt); opt.value = val; modeSel.append(opt);
+          }
+          modeSel.value = value.mode ?? 'lettering';
+          modeSel.addEventListener('change', () => {
+            if (modeSel.value === 'lyrics') value.mode = 'lyrics';
+            else delete value.mode;
+            this.editor.commit();
+          });
+          const granSel = node('select', 'h3ct-select'); granSel.setAttribute('aria-label', 'Lyric timestamp granularity');
+          for (const [val, txt] of [['phrase', 'Phrase cues'], ['word', 'Word timestamps']]) {
+            const opt = node('option', null, txt); opt.value = val; granSel.append(opt);
+          }
+          granSel.value = value.granularity ?? 'phrase';
+          granSel.disabled = !(value.words?.length);
+          granSel.title = value.words?.length ? 'Switch between Whisper phrase segments and word-level timestamps' : 'Import Whisper JSON with word timestamps to enable word granularity';
+          granSel.addEventListener('change', () => {
+            value.granularity = granSel.value;
+            this.editor.commit();
+          });
+          const vocalOnlyLabel = node('label', 'h3ct-field', 'Vocals on screen only');
+          const vocalOnlyInput = node('input');
+          vocalOnlyInput.type = 'checkbox';
+          vocalOnlyInput.checked = Boolean(value.only_when_vocals_on_screen);
+          vocalOnlyInput.disabled = value.mode !== 'lyrics';
+          vocalOnlyInput.setAttribute('aria-label', 'Only inject lyrics when vocals are on screen');
+          vocalOnlyInput.addEventListener('change', () => {
+            value.only_when_vocals_on_screen = vocalOnlyInput.checked;
+            this.editor.commit();
+          });
+          vocalOnlyLabel.append(vocalOnlyInput);
+          row.append(lane, modeSel, granSel, vocalOnlyLabel); this.textSettings.append(row);
           const timing = node('div', 'h3ct-row'), clock = textClock(value, this.clips);
           for (const [key, label] of [['start','Text video start (s)'],['source_start','Text source in (s)'],['duration','Text length (s)']]) {
             const field = node('label', 'h3ct-field', label), input = node('input', 'h3ct-number');
@@ -426,10 +468,12 @@ export class AudioLanes {
       const start = tracks.startFrame(state,state.boxes[index]?.id) / model.FPS;
       const window = projectTimedText(value, this.clips, start, box?.frames ?? model.totalFrames(state),
         box && !model.isFresh(state, index) ? this.editor.host.context() : 0, model.resolvedAudio(state));
+      const activeList = value.mode === 'lyrics' && value.granularity === 'word' && window.words?.length ? window.words : window.cues;
       setText(this.textSummary, (clock.box_windows?'Audio follows boxes':`Movie ${clock.start} s · source ${clock.source_start}–${clock.source_start + clock.duration} s`)
+        + ` · ${value.sync_audio ? `Synced to @${value.audio_slot}` : 'Unlinked independent clock'}${value.mode === 'lyrics' ? ` · Auto clip-local lyrics (${value.granularity ?? 'phrase'})` : ''}`
         + `\nClip ${index + 1} source ${window.source_windows?.map(w=>`${w.source_start}–${w.source_end}`).join(', ') || `${window.source_start ?? '—'}–${window.source_end ?? '—'}`} s · replay ${window.replay_end_ms} ms`
         + `${window.direction ? `\nDirection: ${window.direction}` : ''}`
-        + (window.cues.length ? window.cues.map(cue => `\n${cue.start_ms}–${cue.end_ms} ms${cue.continuing ? ' · continuing' : ''}${cue.replay_only ? ' · replay only' : ''}\n${cue.text}`).join('') : '\nNo active phrases in this clip.'));
+        + (activeList.length ? activeList.map(cue => `\nClip ${formatSecLabel(cue.clip_start_ms ?? cue.start_ms)}–${formatSecLabel(cue.clip_end_ms ?? cue.end_ms)} (${cue.start_ms}–${cue.end_ms} ms)${cue.continuing ? ' · continuing' : ''}${cue.replay_only ? ' · replay only' : ''}\n${cue.text}`).join('') : '\nNo active phrases in this clip.'));
     } catch (error) { setText(this.textSummary, error.message); }
   }
 
@@ -476,11 +520,13 @@ export class AudioLanes {
       return 0;
     }
     let updated = 0;
+    const placements = model.resolvedAudio(this.editor.state);
     for (let i = 0; i < boxes.length; i += 1) {
       const box = boxes[i];
       const startSec = model.baseStartFrame(this.editor.state, i) / model.FPS;
-      const durSec = model.visibleFrames(this.editor.state, i) / model.FPS;
-      const lines = sliceLyricsForBox(value, this.clips, startSec, durSec);
+      const frames = model.visibleFrames(this.editor.state, i);
+      const timedCues = sliceTimedLyricsForBox(value, this.clips, startSec, frames, {placements});
+      const lines = timedCues.map((c) => c.text);
       if (lines.length) {
         applyLyricsToBox(box, lines, {vocalsOnScreen: true});
         updated += 1;

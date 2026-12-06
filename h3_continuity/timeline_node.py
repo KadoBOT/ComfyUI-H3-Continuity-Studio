@@ -12,7 +12,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 
 from . import conditioning, latents, store, timing, shot_preview, refmods, audio_tracks, visual_memory
 from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, reference_replacements, replacement_candidates
-from . import partial_video, patches, replacement, regeneration, layers, stacks, track_output, tracks, imported_videos
+from . import partial_video, patches, replacement, regeneration, layers, stacks, track_output, tracks, imported_videos, reference_lanes
 from . import nodes as continuity
 from . import timeline as rules
 from .story_node import StoryType
@@ -765,6 +765,14 @@ def box_media(parsed, index, context, images, audios, loaded, voices):
     if parsed.video_slices:
         box_images, box_audios = slice_videos(box_images, box_audios, parsed.video_slices,
                                               *rules.video_window(parsed, index, context), f"box {index + 1}")
+    if parsed.reference_lanes:
+        used_video_slots = set(rules.box_slots(parsed, index, context).video_inputs)
+        if used_video_slots:
+            lane_videos = reference_lanes.slice_for_window(
+                parsed, *rules.video_window(parsed, index, context), loaded, slots=used_video_slots
+            )
+            if lane_videos:
+                box_images = {**box_images, **lane_videos}
     return shot_preview.plate_images(parsed, index, box_images, context=context), box_audios
 
 

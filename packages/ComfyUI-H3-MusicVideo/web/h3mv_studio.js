@@ -5,6 +5,7 @@ import { app } from '../../scripts/app.js';
 import { registerFaceHooks } from './h3mv_face_lane.mjs';
 import { registerMultiAngleHooks } from './h3mv_multiangle.mjs';
 import { registerPoseHooks } from './h3mv_pose_lane.mjs';
+import { registerStage3DHooks } from './h3mv_stage3d.mjs';
 
 const STYLE_ID = 'h3mv-studio-style';
 
@@ -15,8 +16,18 @@ function ensureStyle() {
   style.textContent = `
 .h3mv-panel{display:flex;flex-direction:column;gap:10px;max-width:760px}
 .h3mv-card{padding:10px 12px;border:1px solid #2c313c;border-radius:6px;background:#ffffff06}
-.h3mv-lane-bar{display:flex;align-items:center;gap:8px;padding:4px 8px;font-size:12px;color:#aab1bd;border-top:1px solid #2c313c}
+.h3mv-lane-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 8px;font-size:12px;color:#aab1bd;border-top:1px solid #2c313c}
 .h3mv-badge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:9px;background:#293e60;color:#d6e5ff;font-size:11px}
+.h3mv-stage-wrap{display:flex;flex-direction:column;gap:8px;max-width:920px}
+.h3mv-stage-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.h3mv-stage-viewport{position:relative;width:100%;max-width:640px;aspect-ratio:16/9;background:#080a0e;border:1px solid #303846;border-radius:6px;overflow:hidden;cursor:grab}
+.h3mv-stage-canvas{width:100%;height:100%;display:block}
+.h3mv-ref-lane-wrap{display:flex;flex-direction:column}
+.h3mv-ref-track{position:relative;height:28px;background:#11141c;border-top:1px solid #242934;overflow:hidden}
+.h3mv-ref-clip{position:absolute;top:3px;bottom:3px;padding:1px 6px;border-radius:4px;font-size:11px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;color:#edf5ff;border:1px solid #4ba8c8;background:#153c4a}
+.h3mv-ref-clip.h3mv-ref-skeleton{border-color:#d9549c;background:#3e1c34}
+.h3mv-ref-clip.h3mv-ref-face{border-color:#46d98c;background:#183a2c}
+.h3mv-face-preview{display:block;width:240px;height:150px;background:#000;border:1px solid #303846;border-radius:5px;margin:6px 0}
 `;
   document.head.append(style);
 }
@@ -147,6 +158,7 @@ function registerMusicVideoHooks(plugins) {
     },
   });
 
+  registerStage3DHooks(plugins);
   registerPoseHooks(plugins);
   registerFaceHooks(plugins);
   registerMultiAngleHooks(plugins);

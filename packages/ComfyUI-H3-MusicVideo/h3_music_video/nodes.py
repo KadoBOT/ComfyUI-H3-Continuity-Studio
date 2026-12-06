@@ -6,7 +6,15 @@ import os
 
 from comfy_api.latest import io
 
-from . import face as face_engine, master as master_engine, pose as pose_engine, stems as stem_engine
+from . import (
+    bvh as bvh_engine,
+    face as face_engine,
+    face_author as face_author_engine,
+    master as master_engine,
+    pose as pose_engine,
+    previz3d as previz3d_engine,
+    stems as stem_engine,
+)
 
 CATEGORY = "H3 Music Video"
 FPS = 24.0
@@ -313,6 +321,8 @@ class H3MV_DWPoseExtractor(io.ComfyNode):
                 io.Boolean.Input("draw_hands", default=True, tooltip="Include 21-keypoint hand/finger bones on the skeleton reference."),
                 io.Boolean.Input("draw_face", default=False, tooltip="Keep False when pairing with H3MV_FaceLandmarkOverlay (@video2) so body skeleton never competes with 478-pt face mesh."),
                 io.Int.Input("max_persons", default=1, min=1, max=4, tooltip="Track only the primary foreground performer (1) or up to 4 dancers."),
+                io.Combo.Input("render_style", options=["skeleton", "mannequin"], default="skeleton", tooltip="Output @video1 as Colored Skeleton Lines or lifted Colored 3D Mannequins."),
+                io.Combo.Input("color_mode", options=["openpose", "performer_colors"], default="openpose", tooltip="Use classic OpenPose limb colors or solid performer identity colors (Cyan/Magenta/Yellow/Lime)."),
             ],
             outputs=[
                 io.Image.Output(display_name="pose_images"),
@@ -334,6 +344,8 @@ class H3MV_DWPoseExtractor(io.ComfyNode):
         draw_hands: bool = True,
         draw_face: bool = False,
         max_persons: int = 1,
+        render_style: str = "skeleton",
+        color_mode: str = "openpose",
     ) -> io.NodeOutput:
         res = pose_engine.extract_pose_sequence(
             images,
@@ -345,6 +357,8 @@ class H3MV_DWPoseExtractor(io.ComfyNode):
             draw_hands=draw_hands,
             draw_face=draw_face,
             max_persons=max_persons,
+            render_style=render_style,
+            color_mode=color_mode,
         )
         return io.NodeOutput(
             res["pose_images"],
@@ -705,3 +719,205 @@ class H3MV_MasterExport(io.ComfyNode):
             report["wav_path"],
             json.dumps(report, indent=2),
         )
+
+
+class H3MV_PrevizStage3D(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_PrevizStage3D",
+            display_name="H3MV 3D Previz Stage (@video1)",
+            category=CATEGORY,
+            description="Renders multi-performer color-coded 3D choreography in EITHER Colored 3D Mannequins OR Colored Skeleton Lines for native MiniMax H3 @video1 conditioning.",
+            inputs=[
+                io.Combo.Input("render_mode", options=["mannequin", "skeleton"], default="mannequin"),
+                io.Combo.Input("dance_move", options=list(previz3d_engine.DANCE_MOVES.keys()), default="hip_hop_bounce"),
+                io.Combo.Input("camera_preset", options=list(previz3d_engine.CAMERA_PRESETS.keys()), default="medium_front"),
+                io.Int.Input("frames", default=73, min=1, max=2400),
+                io.Int.Input("width", default=768, min=128, max=1920, step=32),
+                io.Int.Input("height", default=448, min=128, max=1920, step=32),
+                io.Float.Input("bpm", default=120.0, min=20.0, max=300.0, step=0.1),
+                io.Int.Input("performer_count", default=1, min=1, max=4),
+                io.String.Input("stage_spec_json", default="", multiline=True,
+                                tooltip="Optional full previz_stage_spec JSON (from Studio 3D Stage or AI Director); overrides simple preset controls when provided."),
+                io.String.Input("bvh_text", default="", multiline=True,
+                                tooltip="Optional ASCII .bvh / Mixamo motion data applied to Performer 1."),
+            ],
+            outputs=[
+                io.Image.Output(display_name="previz_images"),
+                io.String.Output(display_name="prompt_directive"),
+                io.String.Output(display_name="metadata_json"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        render_mode: str = "mannequin",
+        dance_move: str = "hip_hop_bounce",
+        camera_preset: str = "medium_front",
+        frames: int = 73,
+        width: int = 768,
+        height: int = 448,
+        bpm: float = 120.0,
+        performer_count: int = 1,
+        stage_spec_json: str = "",
+        bvh_text: str = "",
+    ) -> io.NodeOutput:
+        raw_spec = str(stage_spec_json or "").strip()
+        if raw_spec:
+            spec = json.loads(raw_spec)
+            if not isinstance(spec, dict):
+                raise ValueError("H3MV PrevizStage3D: stage_spec_json must be a JSON object")
+            spec.setdefault("render_mode", render_mode)
+        else:
+            count = max(1, min(4, int(performer_count)))
+            offsets = {1: [0.0], 2: [-0.85, 0.85], 3: [-1.15, 0.0, 1.15], 4: [-1.4, -0.48, 0.48, 1.4]}[count]
+            performers = [
+                {
+                    "id": f"p{i + 1}",
+                    "image_slot": f"image{i + 1}",
+                    "color": previz3d_engine.COLOR_ORDER[i],
+                    "position": [offsets[i], 0.0, 0.0],
+                    "dance_move": dance_move,
+                    "phase_offset": i * 0.25 if count > 1 else 0.0,
+                }
+                for i in range(count)
+            ]
+            spec = {
+                "render_mode": render_mode,
+                "frames": int(frames),
+                "width": int(width),
+                "height": int(height),
+                "bpm": float(bpm),
+                "performers": performers,
+                "camera": {"preset": camera_preset},
+            }
+        if str(bvh_text or "").strip() and spec.get("performers"):
+            spec["performers"][0]["bvh_text"] = bvh_text
+        res = previz3d_engine.render_previz_stage(spec)
+        return io.NodeOutput(res["images"], res["directive"], json.dumps(res["metadata"], indent=2))
+
+
+class H3MV_MultiPerformerPoseMerge(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_MultiPerformerPoseMerge",
+            display_name="H3MV Multi-Performer Pose Merge (@video1)",
+            category=CATEGORY,
+            description="Extracts & merges 1–3 solo dance videos into a single color-coded multi-performer @video1 reference (Cyan=@image1, Magenta=@image2, Yellow=@image3).",
+            inputs=[
+                io.Image.Input("performer1_images"),
+                io.Image.Input("performer2_images", optional=True),
+                io.Image.Input("performer3_images", optional=True),
+                io.Combo.Input("render_style", options=["skeleton", "mannequin"], default="skeleton"),
+                io.Combo.Input("backend", options=["auto", "dwpose_onnx", "kinematic_fallback"], default="auto"),
+                io.Boolean.Input("draw_hands", default=True),
+            ],
+            outputs=[
+                io.Image.Output(display_name="merged_pose_images"),
+                io.String.Output(display_name="prompt_directive"),
+                io.String.Output(display_name="metadata_json"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        performer1_images,
+        performer2_images=None,
+        performer3_images=None,
+        render_style: str = "skeleton",
+        backend: str = "auto",
+        draw_hands: bool = True,
+    ) -> io.NodeOutput:
+        vids = [v for v in (performer1_images, performer2_images, performer3_images) if v is not None]
+        res = pose_engine.merge_performer_poses(
+            vids, render_style=render_style, backend=backend, draw_hands=draw_hands
+        )
+        return io.NodeOutput(res["pose_images"], res["directive"], json.dumps(res["metadata"], indent=2))
+
+
+class H3MV_FaceExpressionAuthor(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_FaceExpressionAuthor",
+            display_name="H3MV Face Expression Author (@video2)",
+            category=CATEGORY,
+            description="Authors 24 fps 478-point color-coded MediaPipe head+face motion for native H3 @video2 conditioning, optionally coupled to clip-local lyric cues.",
+            inputs=[
+                io.Combo.Input("preset", options=list(face_author_engine.FACE_PRESETS.keys()), default="intense_singing"),
+                io.Boolean.Input("use_preset_defaults", default=True,
+                                 tooltip="When True, use the chosen preset's yaw/pitch/roll/mouth/smile/brow curves; set False to override with manual sliders."),
+                io.Int.Input("frames", default=73, min=1, max=2400),
+                io.Int.Input("width", default=768, min=128, max=1920, step=32),
+                io.Int.Input("height", default=448, min=128, max=1920, step=32),
+                io.Float.Input("bpm", default=120.0, min=20.0, max=300.0, step=0.1),
+                io.Float.Input("yaw", default=0.0, min=-45.0, max=45.0, step=1.0),
+                io.Float.Input("pitch", default=0.0, min=-35.0, max=35.0, step=1.0),
+                io.Float.Input("roll", default=0.0, min=-35.0, max=35.0, step=1.0),
+                io.Float.Input("jaw_open", default=0.5, min=0.0, max=1.0, step=0.05),
+                io.Float.Input("smile", default=0.2, min=0.0, max=1.0, step=0.05),
+                io.Float.Input("brow_raise", default=0.4, min=0.0, max=1.0, step=0.05),
+                io.String.Input("lyric_cues_json", default="", multiline=True,
+                                tooltip="Optional JSON array of clip-local lyric cues [{start_ms, end_ms, text}] driving jaw articulation."),
+                io.String.Input("face_spec_json", default="", multiline=True,
+                                tooltip="Optional full authored face_spec JSON from Studio Face Authoring panel."),
+            ],
+            outputs=[
+                io.Image.Output(display_name="face_images"),
+                io.String.Output(display_name="expression_hint"),
+                io.String.Output(display_name="metadata_json"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        preset: str = "intense_singing",
+        use_preset_defaults: bool = True,
+        frames: int = 73,
+        width: int = 768,
+        height: int = 448,
+        bpm: float = 120.0,
+        yaw: float = 0.0,
+        pitch: float = 0.0,
+        roll: float = 0.0,
+        jaw_open: float = 0.5,
+        smile: float = 0.2,
+        brow_raise: float = 0.4,
+        lyric_cues_json: str = "",
+        face_spec_json: str = "",
+    ) -> io.NodeOutput:
+        raw_spec = str(face_spec_json or "").strip()
+        if raw_spec:
+            spec = json.loads(raw_spec)
+            if not isinstance(spec, dict):
+                raise ValueError("H3MV FaceExpressionAuthor: face_spec_json must be a JSON object")
+        else:
+            spec = {
+                "preset": preset,
+                "frames": int(frames),
+                "width": int(width),
+                "height": int(height),
+                "bpm": float(bpm),
+            }
+            if not use_preset_defaults:
+                spec.update({
+                    "yaw": float(yaw),
+                    "pitch": float(pitch),
+                    "roll": float(roll),
+                    "jaw_open": float(jaw_open),
+                    "smile": float(smile),
+                    "brow_raise": float(brow_raise),
+                })
+        if str(lyric_cues_json or "").strip():
+            cues = json.loads(lyric_cues_json)
+            if not isinstance(cues, list):
+                raise ValueError("H3MV FaceExpressionAuthor: lyric_cues_json must be a JSON array")
+            spec["lyric_cues"] = cues
+            spec["couple_lyrics"] = True
+        res = face_author_engine.render_authored_face_sequence(spec)
+        return io.NodeOutput(res["face_images"], res["expression_hint"], json.dumps(res["metadata"], indent=2))

@@ -2,22 +2,30 @@
 
 from aiohttp import web
 
-from . import __version__, face, master, pose, tiers
+from . import __version__, bvh, face, face_author, master, pose, previz3d, tiers
 
 HEALTH_ROUTE = "/h3mv/health"
 CAPABILITIES_ROUTE = "/h3mv/capabilities"
 POSE_LIST_ROUTE = "/h3mv/pose/list"
 POSE_PREVIEW_ROUTE = "/h3mv/pose/preview"
+PREVIZ_LIBRARY_ROUTE = "/h3mv/previz/library"
+PREVIZ_RENDER_ROUTE = "/h3mv/previz/render"
+PREVIZ_BVH_PARSE_ROUTE = "/h3mv/previz/bvh-parse"
 FACE_LIST_ROUTE = "/h3mv/face/list"
 FACE_PLAN_ROUTE = "/h3mv/face/plan"
+FACE_AUTHOR_ROUTE = "/h3mv/face/author"
 MASTER_CUT_PLAN_ROUTE = "/h3mv/master/cut-plan"
 ROUTES = (
     HEALTH_ROUTE,
     CAPABILITIES_ROUTE,
     POSE_LIST_ROUTE,
     POSE_PREVIEW_ROUTE,
+    PREVIZ_LIBRARY_ROUTE,
+    PREVIZ_RENDER_ROUTE,
+    PREVIZ_BVH_PARSE_ROUTE,
     FACE_LIST_ROUTE,
     FACE_PLAN_ROUTE,
+    FACE_AUTHOR_ROUTE,
     MASTER_CUT_PLAN_ROUTE,
 )
 
@@ -117,6 +125,76 @@ async def face_plan_handler(request):
     })
 
 
+async def previz_library_handler(request):
+    return web.json_response({
+        "ok": True,
+        **previz3d.library_catalog(),
+        "face_presets": face_author.face_preset_catalog(),
+    })
+
+
+async def previz_render_handler(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Expected JSON body"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+    spec = body.get("spec") if isinstance(body.get("spec"), dict) else body
+    sequence = str(body.get("sequence") or "default")
+    clip_name = body.get("clip_name")
+    try:
+        saved = previz3d.render_and_save_previz(spec, sequence_name=sequence, clip_name=clip_name)
+    except (ValueError, RuntimeError) as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=400)
+    return web.json_response({"ok": True, **saved})
+
+
+async def previz_bvh_parse_handler(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Expected JSON body"}, status=400)
+    if not isinstance(body, dict) or not isinstance(body.get("bvh_text"), str):
+        return web.json_response({"ok": False, "error": "Expected JSON object with 'bvh_text'"}, status=400)
+    max_frames = body.get("max_frames")
+    try:
+        parsed = bvh.bvh_to_joint_frames(
+            body["bvh_text"],
+            max_frames=int(max_frames) if max_frames else None,
+        )
+    except ValueError as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=400)
+    return web.json_response({
+        "ok": True,
+        "frames": parsed["frames"],
+        "fps": parsed["fps"],
+        "src_fps": parsed["src_fps"],
+        "src_frames": parsed["src_frames"],
+        "mapped_joints": parsed["mapped_joints"],
+        "total_bvh_nodes": parsed["total_bvh_nodes"],
+        "joints": bvh.CANONICAL_JOINTS,
+        "joint_frames": parsed["joint_frames"].round(4).tolist(),
+    })
+
+
+async def face_author_handler(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Expected JSON body"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+    spec = body.get("spec") if isinstance(body.get("spec"), dict) else body
+    sequence = str(body.get("sequence") or "default")
+    clip_name = body.get("clip_name")
+    try:
+        saved = face_author.render_and_save_face_author(spec, sequence_name=sequence, clip_name=clip_name)
+    except (ValueError, RuntimeError) as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=400)
+    return web.json_response({"ok": True, **saved})
+
+
 async def master_cut_plan_handler(request):
     try:
         body = await request.json()
@@ -156,8 +234,12 @@ def register(server=None) -> bool:
     server.routes.get(CAPABILITIES_ROUTE)(capabilities_handler)
     server.routes.get(POSE_LIST_ROUTE)(pose_list_handler)
     server.routes.post(POSE_PREVIEW_ROUTE)(pose_preview_handler)
+    server.routes.get(PREVIZ_LIBRARY_ROUTE)(previz_library_handler)
+    server.routes.post(PREVIZ_RENDER_ROUTE)(previz_render_handler)
+    server.routes.post(PREVIZ_BVH_PARSE_ROUTE)(previz_bvh_parse_handler)
     server.routes.get(FACE_LIST_ROUTE)(face_list_handler)
     server.routes.post(FACE_PLAN_ROUTE)(face_plan_handler)
+    server.routes.post(FACE_AUTHOR_ROUTE)(face_author_handler)
     server.routes.post(MASTER_CUT_PLAN_ROUTE)(master_cut_plan_handler)
     server._h3mv_routes_registered = True
     _registered = True

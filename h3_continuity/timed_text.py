@@ -49,6 +49,12 @@ def validate(value):
     for key in ("enabled", "sync_audio"):
         if type(value.get(key)) is not bool:
             raise _error(key, "must be a boolean")
+    if "mode" in value and value["mode"] not in ("lettering", "lyrics"):
+        raise _error("mode", "must be 'lettering' or 'lyrics'")
+    if "granularity" in value and value["granularity"] not in ("phrase", "word"):
+        raise _error("granularity", "must be 'phrase' or 'word'")
+    if "only_when_vocals_on_screen" in value and type(value["only_when_vocals_on_screen"]) is not bool:
+        raise _error("only_when_vocals_on_screen", "must be a boolean")
     if not isinstance(value.get("audio_slot"), str) or re.fullmatch(r"audio[1-9]\d*", value["audio_slot"]) is None:
         raise _error("audio_slot", "must be a canonical audio slot such as audio1 or audio4")
     for key in ("start", "source_start", "duration"):
@@ -170,7 +176,11 @@ def project(value, audio_clips, box_start, frames, carried=0, *, placements=None
     effective = clock(value, audio_clips)
     origin = box_start - carried / FPS
     result = dict(direction=value["direction"] if value else "", resolved=effective["resolved"],
+                  mode=value.get("mode", "lettering") if value else "lettering",
+                  granularity=value.get("granularity", "phrase") if value else "phrase",
+                  only_when_vocals_on_screen=bool(value.get("only_when_vocals_on_screen", False)) if value else False,
                   source_start=None, source_end=None, generated_origin=origin,
+                  box_start=box_start,
                   replay_end_ms=_milliseconds(carried / FPS), cues=[], words=[])
     if value is None or not value["enabled"] or not effective["resolved"]:
         return result
@@ -208,6 +218,8 @@ def project(value, audio_clips, box_start, frames, carried=0, *, placements=None
             cue = clipped[0]
             cue.update(start_ms=_milliseconds(max(0, cue["movie_start"] - origin)),
                        end_ms=_milliseconds(max(0, cue["movie_end"] - origin)),
+                       clip_start_ms=_milliseconds(max(0, cue["movie_start"] - box_start)),
+                       clip_end_ms=_milliseconds(max(0, cue["movie_end"] - box_start)),
                        continuing=continuing, replay_only=replay_only, continues_after=continues_after)
             result[key].append(cue)
     return result
@@ -227,17 +239,81 @@ def active(value, audio_clips, movie_time, *, placements=None):
     return [item for item in items if item["movie_start"] <= movie_time < item["movie_end"]]
 
 
-def render_contract(window):
-    """Only the lettering actually requested in this generation affects rendered identity."""
-    if not window["cues"]:
+def render_contract(window, *, vocals_on_screen=None):
+    """Only the lettering or lyrics actually requested in this generation affects rendered identity."""
+    if isinstance(window, dict) and "lanes" in window:
+        lanes = window["lanes"]
+        if len(lanes) == 1:
+            return render_contract(lanes[0], vocals_on_screen=vocals_on_screen)
+        lane_contracts = [render_contract(part, vocals_on_screen=vocals_on_screen) for part in lanes]
+        if not any(lane_contracts):
+            return None
+        return {"lanes": lane_contracts}
+    mode = window.get("mode", "lettering")
+    granularity = window.get("granularity", "phrase")
+    if mode == "lyrics":
+        if window.get("only_when_vocals_on_screen") and vocals_on_screen is False:
+            return None
+        items = window["words"] if (granularity == "word" and window.get("words")) else window["cues"]
+        active_items = [cue for cue in items if not cue.get("replay_only") and cue.get("text", "").strip()]
+        if not active_items:
+            return None
+        return dict(
+            mode="lyrics",
+            granularity=granularity,
+            direction=window["direction"],
+            cues=[
+                dict(
+                    text=cue["text"].strip(),
+                    clip_start_ms=cue.get("clip_start_ms", cue["start_ms"]),
+                    clip_end_ms=cue.get("clip_end_ms", cue["end_ms"]),
+                    continuing=bool(cue.get("continuing")),
+                )
+                for cue in active_items
+            ],
+        )
+    items = window["cues"]
+    if not items:
         return None
     return dict(direction=window["direction"], replay_end_ms=window["replay_end_ms"],
                 cues=[dict({key: cue[key] for key in ("text", "start_ms", "end_ms", "continuing", "replay_only")},
-                           continues_after=cue.get("continues_after", False)) for cue in window["cues"]])
+                           continues_after=cue.get("continues_after", False)) for cue in items])
 
 
-def insert(prompt, mode, window):
-    """Insert exact visible strings after reference rewriting, inside the visual section."""
+def _sec_label(ms):
+    sec = ms / 1000.0
+    text = f"{sec:.2f}".rstrip("0").rstrip(".")
+    return f"{text}s"
+
+
+def insert(prompt, mode, window, *, vocals_on_screen=None):
+    """Insert exact visible strings (lettering) or clip-local timed lyrics after reference rewriting."""
+    if window.get("mode") == "lyrics":
+        if window.get("only_when_vocals_on_screen") and vocals_on_screen is False:
+            return prompt
+        if "<|lyrics_start|>" in prompt:
+            return prompt
+        granularity = window.get("granularity", "phrase")
+        items = window["words"] if (granularity == "word" and window.get("words")) else window["cues"]
+        active_items = [item for item in items if not item.get("replay_only")]
+        if not active_items:
+            return prompt
+        lines = ["Sung lyrics (clip-local timing, synced to audio):"]
+        if window.get("direction"):
+            check_literal(window["direction"], "direction")
+            lines.append("Vocal delivery: " + window["direction"])
+        for cue in active_items:
+            check_literal(cue["text"], f"cue ({cue['id']})")
+            text = cue["text"].strip()
+            if not text:
+                continue
+            c_start = cue.get("clip_start_ms", cue["start_ms"])
+            c_end = cue.get("clip_end_ms", cue["end_ms"])
+            state = "continuing from previous clip" if cue.get("continuing") else f"at {_sec_label(c_start)}-{_sec_label(c_end)}"
+            lines.append(f"{state}: <|lyrics_start|>{text}<|lyrics_end|>")
+        if len(lines) <= 1:
+            return prompt
+        return insert_block(prompt, mode, "\n" + "\n".join(lines))
     if not window["cues"]:
         return prompt
     lines = ["Visible lettering (not speech or lyrics): preserve the exact strings below, including punctuation and spacing."]
@@ -293,6 +369,9 @@ def snapshot(value, audio_clips, placements=None):
         return dict(timed_text=None, clock=clock(None, audio_clips))
     keys = ("version", "enabled", "audio_slot", "sync_audio", "start", "source_start", "duration", "direction")
     normalized = {key: copy.deepcopy(value[key]) for key in keys}
+    for opt in ("mode", "granularity", "only_when_vocals_on_screen"):
+        if opt in value:
+            normalized[opt] = copy.deepcopy(value[opt])
     for key in ("cues", "words"):
         normalized[key] = [{field: item[field] for field in ("id", "start", "end", "text")}
                            for item in value.get(key, [])]

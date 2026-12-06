@@ -193,11 +193,17 @@ class H3MusicVideoMasterTests(unittest.TestCase):
             decoded_frames = sum(1 for _ in container.decode(video=0))
             self.assertEqual(decoded_frames, 96)
 
-    def test_master_route_and_all_13_nodes_registered(self):
+    def test_master_route_and_all_nodes_registered(self):
         ext = asyncio.run(h3mv_ext.comfy_entrypoint())
         node_ids = {cls.define_schema().node_id for cls in asyncio.run(ext.get_node_list())}
-        self.assertEqual(len(node_ids), 13)
-        self.assertTrue({"H3MV_BeatMultiAngleCutter", "H3MV_MasterExport"}.issubset(node_ids))
+        self.assertEqual(len(node_ids), 16)
+        self.assertTrue({
+            "H3MV_BeatMultiAngleCutter",
+            "H3MV_MasterExport",
+            "H3MV_PrevizStage3D",
+            "H3MV_MultiPerformerPoseMerge",
+            "H3MV_FaceExpressionAuthor",
+        }.issubset(node_ids))
 
         resp = asyncio.run(
             h3mv_routes.master_cut_plan_handler(

@@ -16,6 +16,7 @@ from . import audio_windows
 from . import layers
 from . import patches
 from . import scene_maps
+from . import reference_lanes
 
 MAX_FRAMES = 362
 # A Timeline may raise its box limit to this with "max_frames"; boxes past MAX_FRAMES are sampled in context windows.
@@ -154,6 +155,8 @@ class Timeline:
     import_name: list = field(default_factory=list)
     # Studio workspace profile ("standard" | "music_video"): UI focus preset; never alters render hashes.
     workspace_mode: str = "standard"
+    # Auto-referenced pose/choreography (@video1) and face-expression (@video2) timeline lanes.
+    reference_lanes: list = field(default_factory=list)
 
     def __post_init__(self):
         object.__setattr__(self, "_cache", {})
@@ -354,6 +357,7 @@ def parse(text):
     parsed.timed_text = timed_text.validate(data.get("timed_text"))
     for attachment in parsed.text_lanes:
         attachment["attachment"] = timed_text.validate(attachment.get("attachment"))
+    parsed.reference_lanes = reference_lanes.validate(data.get("reference_lanes"))
     from . import dialogue
     parsed.dialogue = dialogue.validate(data.get("dialogue"))
     parsed.bible = data.get("bible")
@@ -1426,6 +1430,7 @@ def assemble_prompt(timeline, index):
     prompt = join_prompts(*(without_disabled_refs(part.strip(), timeline.disabled_refs + inactive)
                             for part in (timeline.prompt, timeline.boxes[index].prompt)))
     prompt = join_prompts(prompt, reference_assets.native_prompt(timeline, index))
+    prompt = join_prompts(prompt, reference_lanes.auto_prompt_text(timeline, index, prompt))
     result = scene_maps.insert(prompt, scene_maps.video_parts(timeline, index))
     cache[key] = result
     return result
@@ -1772,9 +1777,11 @@ def plan_box(timeline, index, context, carry_audio, width, height, ref_image_siz
 def timed_prompt(timeline, index, context, prose, mode, window):
     """`prose` with box `index`'s timed text and its recordings' dialogue, as H3 receives it."""
     from . import dialogue
-    prompt=prose
+    prompt = prose
+    vocals = getattr(timeline, "vocals_on_screen", ())
+    box_vocals = (index < len(vocals) and vocals[index]) or reference_lanes.has_active_face_lane(timeline, index)
     for part in window.get("lanes", [window]):
-        prompt=timed_text.insert(prompt,mode,part)
+        prompt = timed_text.insert(prompt, mode, part, vocals_on_screen=box_vocals)
     return dialogue.insert(prompt, mode, dialogue.box_events(timeline, index, context))
 
 
@@ -1815,8 +1822,10 @@ def text_chain(timeline, index, context):
     if cached is not None:
         return cached
     values = []
+    vocals = getattr(timeline, "vocals_on_screen", ())
     for i in continuation_chain(timeline, index):
-        contract = timed_text.render_contract(text_window(timeline, i, context))
+        box_vocals = (i < len(vocals) and vocals[i]) or reference_lanes.has_active_face_lane(timeline, i)
+        contract = timed_text.render_contract(text_window(timeline, i, context), vocals_on_screen=box_vocals)
         if contract:
             values.append([timeline.boxes[i].id, contract])
     result = _digest(values) if values else ""
@@ -1881,6 +1890,9 @@ def layout_key(timeline, index, context=39):
     sliced_videos = [slot for slot in slots.video_inputs if slot in timeline.video_slices]
     if sliced_videos:
         value["video_slices"] = {"slots": sliced_videos, "start": round(base_start(timeline, index) * FPS)}
+    ref_lane_fp = reference_lanes.fingerprint_for_box(timeline, index, context)
+    if ref_lane_fp:
+        value["reference_lanes"] = ref_lane_fp
     from . import studio_pictures, voice_clips
     pictures = studio_pictures.used(timeline, index)
     if pictures:
