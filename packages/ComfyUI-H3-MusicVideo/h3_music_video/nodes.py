@@ -6,7 +6,7 @@ import os
 
 from comfy_api.latest import io
 
-from . import pose as pose_engine, stems as stem_engine
+from . import face as face_engine, master as master_engine, pose as pose_engine, stems as stem_engine
 
 CATEGORY = "H3 Music Video"
 FPS = 24.0
@@ -420,4 +420,276 @@ class H3MV_PoseClipIngest(io.ComfyNode):
         return io.NodeOutput(
             json.dumps(res["timeline_box"], indent=2),
             json.dumps({"normalization": res["normalization"], "advisory": res["advisory"]}, indent=2),
+        )
+
+
+class H3MV_FaceLandmarkOverlay(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_FaceLandmarkOverlay",
+            display_name="H3MV Face Landmark Overlay (QC)",
+            category=CATEGORY,
+            description="Extracts dense color-coded facial landmarks (brows, eyes, irises, nose, lips, jaw) and optional side-by-side artist-to-character alignment QC.",
+            inputs=[
+                io.Image.Input("target_images"),
+                io.Image.Input("driving_images", optional=True),
+                io.Float.Input("driving_fps", default=16.0, min=1.0, max=240.0, step=0.1),
+                io.Combo.Input("backend", options=["auto", "mediapipe", "analytic_fallback"], default="auto"),
+                io.Float.Input("overlay_alpha", default=0.85, min=0.0, max=1.0, step=0.05),
+                io.Boolean.Input("dark_bg", default=False),
+                io.String.Input("sequence_name", default="default"),
+            ],
+            outputs=[
+                io.Image.Output(display_name="overlay_images"),
+                io.Image.Output(display_name="side_by_side_qc"),
+                io.String.Output(display_name="alignment_json"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        target_images,
+        driving_images=None,
+        driving_fps: float = 16.0,
+        backend: str = "auto",
+        overlay_alpha: float = 0.85,
+        dark_bg: bool = False,
+        sequence_name: str = "default",
+    ) -> io.NodeOutput:
+        if driving_images is not None:
+            qc = face_engine.build_side_by_side_qc(
+                driving_images,
+                target_images,
+                driving_fps=driving_fps,
+                backend=backend,
+                overlay_alpha=overlay_alpha,
+            )
+            return io.NodeOutput(
+                qc["overlay_images"],
+                qc["side_by_side_qc"],
+                json.dumps(qc["alignment"], indent=2),
+            )
+        res = face_engine.extract_face_landmarks(
+            target_images,
+            backend=backend,
+            overlay_alpha=overlay_alpha,
+            dark_bg=dark_bg,
+            cache_dir=face_engine.face_cache_dir(sequence_name),
+        )
+        return io.NodeOutput(
+            res["overlay_images"],
+            res["overlay_images"],
+            json.dumps({"metadata": res["metadata"], "frame_count": len(res["frames"])}, indent=2),
+        )
+
+
+class H3MV_FacePerformancePass(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_FacePerformancePass",
+            display_name="H3MV Face Performance Pass",
+            category=CATEGORY,
+            description="Video-driven facial expression & gaze re-enactment (LivePortrait / Wan-Animate crop / feathered warper) composited back onto H3 frames before grading.",
+            inputs=[
+                io.Image.Input("target_images"),
+                io.Image.Input("driving_images"),
+                io.Float.Input("driving_fps", default=16.0, min=1.0, max=240.0, step=0.1),
+                io.Combo.Input("backend", options=["auto", "liveportrait", "wan_animate_crop", "warper_fallback"], default="auto"),
+                io.Boolean.Input("vocals_on_screen", default=True),
+                io.Boolean.Input("only_when_vocals_on_screen", default=True),
+                io.Float.Input("expression_scale", default=1.0, min=0.0, max=2.0, step=0.05),
+                io.Int.Input("feather_px", default=12, min=2, max=64),
+            ],
+            outputs=[
+                io.Image.Output(display_name="composited_images"),
+                io.Mask.Output(display_name="face_mask"),
+                io.String.Output(display_name="performance_json"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        target_images,
+        driving_images,
+        driving_fps: float = 16.0,
+        backend: str = "auto",
+        vocals_on_screen: bool = True,
+        only_when_vocals_on_screen: bool = True,
+        expression_scale: float = 1.0,
+        feather_px: int = 12,
+    ) -> io.NodeOutput:
+        res = face_engine.run_face_performance_pass(
+            target_images,
+            driving_images,
+            driving_fps=driving_fps,
+            backend=backend,
+            vocals_on_screen=vocals_on_screen,
+            only_when_vocals_on_screen=only_when_vocals_on_screen,
+            expression_scale=expression_scale,
+            feather_px=feather_px,
+        )
+        return io.NodeOutput(
+            res["composited_images"],
+            res["face_mask"],
+            json.dumps(res["metadata"], indent=2),
+        )
+
+
+class H3MV_VocalLipSyncPass(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_VocalLipSyncPass",
+            display_name="H3MV Vocal Lip-Sync Pass",
+            category=CATEGORY,
+            description="Audio-driven vocal lip-sync fallback (LatentSync / feathered envelope) driven directly by H3MV_AudioStemAnalyzer's isolated vocal stem.",
+            inputs=[
+                io.Image.Input("target_images"),
+                io.Audio.Input("vocal_audio"),
+                io.Boolean.Input("vocals_on_screen", default=True),
+                io.Boolean.Input("only_when_vocals_on_screen", default=True),
+                io.Float.Input("silence_gate_db", default=-36.0, min=-90.0, max=-6.0, step=1.0),
+                io.Float.Input("lip_strength", default=1.0, min=0.0, max=2.0, step=0.05),
+                io.Int.Input("feather_px", default=10, min=2, max=48),
+                io.Combo.Input("backend", options=["auto", "latentsync", "audio_envelope_fallback"], default="auto"),
+            ],
+            outputs=[
+                io.Image.Output(display_name="lipsync_images"),
+                io.String.Output(display_name="lip_curve_json"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        target_images,
+        vocal_audio: dict,
+        vocals_on_screen: bool = True,
+        only_when_vocals_on_screen: bool = True,
+        silence_gate_db: float = -36.0,
+        lip_strength: float = 1.0,
+        feather_px: int = 10,
+        backend: str = "auto",
+    ) -> io.NodeOutput:
+        res = face_engine.run_vocal_lipsync_pass(
+            target_images,
+            vocal_audio,
+            vocals_on_screen=vocals_on_screen,
+            only_when_vocals_on_screen=only_when_vocals_on_screen,
+            silence_gate_db=silence_gate_db,
+            lip_strength=lip_strength,
+            feather_px=feather_px,
+            backend=backend,
+        )
+        return io.NodeOutput(
+            res["lipsync_images"],
+            json.dumps(res["metadata"], indent=2),
+        )
+
+
+class H3MV_BeatMultiAngleCutter(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_BeatMultiAngleCutter",
+            display_name="H3MV Beat-Synced Multi-Angle Cutter",
+            category=CATEGORY,
+            description="Generates a schema-valid H3 video-layers-1 switch plan cutting 2–4 performance layers onto bar/beat boundaries with 0–6f crossfades.",
+            inputs=[
+                io.String.Input("video_ids_csv", default="b001,b001b,b001c"),
+                io.Int.Input("played_frames", default=144, min=8, max=144000),
+                io.Float.Input("bpm", default=120.0, min=20.0, max=300.0, step=0.1),
+                io.Float.Input("beats_per_cut", default=2.0, min=0.25, max=32.0, step=0.25),
+                io.Float.Input("offset_seconds", default=0.0, min=0.0, max=60.0, step=0.01),
+                io.Int.Input("fade_frames", default=0, min=0, max=6),
+                io.Combo.Input("pattern", options=["round_robin", "ping_pong", "hero_accent"], default="round_robin"),
+            ],
+            outputs=[
+                io.String.Output(display_name="switch_json"),
+                io.String.Output(display_name="summary"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        video_ids_csv: str = "b001,b001b,b001c",
+        played_frames: int = 144,
+        bpm: float = 120.0,
+        beats_per_cut: float = 2.0,
+        offset_seconds: float = 0.0,
+        fade_frames: int = 0,
+        pattern: str = "round_robin",
+    ) -> io.NodeOutput:
+        ids = [part.strip() for part in str(video_ids_csv or "").split(",") if part.strip()]
+        plan = master_engine.build_beat_synced_switch(
+            ids,
+            played_frames,
+            bpm=bpm,
+            beats_per_cut=beats_per_cut,
+            offset_seconds=offset_seconds,
+            fade_frames=fade_frames,
+            pattern=pattern,
+        )
+        summary = f"{len(ids)} angles · {len(plan['cuts'])} beat cuts @ {bpm:.1f} BPM ({plan['fade']}f crossfade)"
+        return io.NodeOutput(json.dumps(plan, indent=2), summary)
+
+
+class H3MV_MasterExport(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_MasterExport",
+            display_name="H3MV Master Export (24fps MP4 + 24-bit WAV)",
+            category=CATEGORY,
+            description="One-click MV Master Export: stitches 24 fps CFR video with exact-clock master 24-bit WAV + 320 kbps AAC MP4 (zero long-song drift) and optional LUT finishing hook.",
+            inputs=[
+                io.Image.Input("images"),
+                io.Audio.Input("master_audio"),
+                io.String.Input("export_name", default="music_video_master"),
+                io.String.Input("sequence_name", default="music_video_starter"),
+                io.Int.Input("crf", default=16, min=0, max=35),
+                io.Float.Input("lut_strength", default=0.0, min=0.0, max=1.0, step=0.05),
+            ],
+            outputs=[
+                io.String.Output(display_name="mp4_path"),
+                io.String.Output(display_name="wav_path"),
+                io.String.Output(display_name="export_report_json"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        images,
+        master_audio: dict,
+        export_name: str = "music_video_master",
+        sequence_name: str = "music_video_starter",
+        crf: int = 16,
+        lut_strength: float = 0.0,
+    ) -> io.NodeOutput:
+        import folder_paths
+        out_dir = os.path.join(
+            folder_paths.get_output_directory(),
+            "h3_sequences",
+            pose_engine._safe_name(sequence_name),
+            "mv_exports",
+        )
+        report = master_engine.export_mv_master(
+            images,
+            master_audio,
+            output_dir=out_dir,
+            export_name=export_name,
+            fps=24,
+            crf=crf,
+            lut_strength=lut_strength,
+        )
+        return io.NodeOutput(
+            report["mp4_path"],
+            report["wav_path"],
+            json.dumps(report, indent=2),
         )

@@ -2,13 +2,24 @@
 
 from aiohttp import web
 
-from . import __version__, pose, tiers
+from . import __version__, face, master, pose, tiers
 
 HEALTH_ROUTE = "/h3mv/health"
 CAPABILITIES_ROUTE = "/h3mv/capabilities"
 POSE_LIST_ROUTE = "/h3mv/pose/list"
 POSE_PREVIEW_ROUTE = "/h3mv/pose/preview"
-ROUTES = (HEALTH_ROUTE, CAPABILITIES_ROUTE, POSE_LIST_ROUTE, POSE_PREVIEW_ROUTE)
+FACE_LIST_ROUTE = "/h3mv/face/list"
+FACE_PLAN_ROUTE = "/h3mv/face/plan"
+MASTER_CUT_PLAN_ROUTE = "/h3mv/master/cut-plan"
+ROUTES = (
+    HEALTH_ROUTE,
+    CAPABILITIES_ROUTE,
+    POSE_LIST_ROUTE,
+    POSE_PREVIEW_ROUTE,
+    FACE_LIST_ROUTE,
+    FACE_PLAN_ROUTE,
+    MASTER_CUT_PLAN_ROUTE,
+)
 
 _registered = False
 
@@ -61,6 +72,73 @@ async def pose_preview_handler(request):
     })
 
 
+async def face_list_handler(request):
+    sequence = request.query.get("sequence", "default")
+    cache_dir = face.face_cache_dir(sequence)
+    items = []
+    if cache_dir is not None and cache_dir.is_dir():
+        for entry in sorted(cache_dir.glob("face_lm_*.pt")):
+            stat = entry.stat()
+            items.append({"file": entry.name, "bytes": stat.st_size, "mtime": stat.st_mtime})
+    return web.json_response({"ok": True, "sequence": sequence, "items": items})
+
+
+async def face_plan_handler(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Expected JSON body"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+    vocals_on_screen = bool(body.get("vocals_on_screen", False))
+    has_driving_video = bool(body.get("has_driving_video", False))
+    driving_fps = float(body.get("driving_fps", 24.0) or 24.0)
+    stylized_25d = bool(body.get("stylized_25d", False))
+    if not vocals_on_screen:
+        action = "skip_non_vocal"
+        backend = "none"
+    elif has_driving_video:
+        action = "video_driven"
+        backend = "wan_animate_crop" if stylized_25d else "liveportrait"
+    else:
+        action = "audio_lipsync"
+        backend = "latentsync"
+    warnings = []
+    if has_driving_video and abs(driving_fps - face.FPS) > 1e-3:
+        warnings.append(f"Driving face video ({driving_fps:.1f} fps) will be normalized to 24 fps CFR before compositing.")
+    if vocals_on_screen:
+        warnings.append("Run Face Performance as a post-H3 take pass BEFORE MSAMVGrade / DLSS5 / VSR to preserve style & lighting.")
+    return web.json_response({
+        "ok": True,
+        "action": action,
+        "recommended_backend": backend,
+        "vocals_on_screen": vocals_on_screen,
+        "warnings": warnings,
+    })
+
+
+async def master_cut_plan_handler(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Expected JSON body"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+    try:
+        plan = master.build_beat_synced_switch(
+            body.get("video_ids") or [],
+            int(body.get("played_frames", 73)),
+            bpm=float(body.get("bpm", 120.0)),
+            beats_per_cut=float(body.get("beats_per_cut", 2.0)),
+            offset_seconds=float(body.get("offset_seconds", 0.0)),
+            fade_frames=int(body.get("fade_frames", 0)),
+            pattern=str(body.get("pattern", "round_robin")),
+        )
+    except ValueError as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=400)
+    return web.json_response({"ok": True, "switch": plan})
+
+
 def register(server=None) -> bool:
     """Idempotently register `/h3mv/*` routes without touching `/h3c/*`."""
     global _registered
@@ -78,6 +156,9 @@ def register(server=None) -> bool:
     server.routes.get(CAPABILITIES_ROUTE)(capabilities_handler)
     server.routes.get(POSE_LIST_ROUTE)(pose_list_handler)
     server.routes.post(POSE_PREVIEW_ROUTE)(pose_preview_handler)
+    server.routes.get(FACE_LIST_ROUTE)(face_list_handler)
+    server.routes.post(FACE_PLAN_ROUTE)(face_plan_handler)
+    server.routes.post(MASTER_CUT_PLAN_ROUTE)(master_cut_plan_handler)
     server._h3mv_routes_registered = True
     _registered = True
     return True

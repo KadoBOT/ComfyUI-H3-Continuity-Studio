@@ -2,6 +2,8 @@
 // Hooks cleanly into `window.H3CStudioPlugins` without patching `app.graphToPrompt` or colliding with `h3c.*`.
 
 import { app } from '../../scripts/app.js';
+import { registerFaceHooks } from './h3mv_face_lane.mjs';
+import { registerMultiAngleHooks } from './h3mv_multiangle.mjs';
 import { registerPoseHooks } from './h3mv_pose_lane.mjs';
 
 const STYLE_ID = 'h3mv-studio-style';
@@ -131,6 +133,8 @@ function registerMusicVideoHooks(plugins) {
   });
 
   registerPoseHooks(plugins);
+  registerFaceHooks(plugins);
+  registerMultiAngleHooks(plugins);
   plugins.__h3mvRegistered = true;
   return true;
 }
