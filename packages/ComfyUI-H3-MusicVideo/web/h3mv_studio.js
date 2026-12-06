@@ -119,6 +119,21 @@ function registerMusicVideoHooks(plugins) {
   });
 
   plugins.registerPromptTemplate({
+    id: 'h3mv_pose_plus_face',
+    label: 'Body @video1 + Face @video2',
+    description: 'Drive selected clip simultaneously from full-body DWPose skeleton (@video1) and 478-pt MediaPipe head+face mesh (@video2)',
+    modes: ['music_video'],
+    apply(box) {
+      box.vocals_on_screen = true;
+      box.prompt = [
+        '[Shot 1] Dynamic medium performance of the artist from @image1 following the full-body choreography, arms, and stance from the DWPose skeleton in @video1,',
+        'while simultaneously performing the exact head motion, furrowed eyebrows, eye gaze, and expressive singing lips tracked by the 478-point facial landmark reference in @video2:',
+        '<|lyrics_start|>Insert chorus lyrics here<|lyrics_end|>.',
+      ].join(' ');
+    },
+  });
+
+  plugins.registerPromptTemplate({
     id: 'h3mv_instrumental_cut',
     label: 'Instrumental / Lips Closed',
     description: 'Mark selected clip as non-vocal (rear/environment/dance shot with closed lips)',

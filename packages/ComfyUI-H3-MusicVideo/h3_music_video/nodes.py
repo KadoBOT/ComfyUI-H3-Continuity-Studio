@@ -310,6 +310,9 @@ class H3MV_DWPoseExtractor(io.ComfyNode):
                 io.Int.Input("keyframe_step", default=17, min=1, max=90),
                 io.Combo.Input("backend", options=["auto", "dwpose_onnx", "dwpose", "kinematic_fallback"], default="auto"),
                 io.String.Input("sequence_name", default="default"),
+                io.Boolean.Input("draw_hands", default=True, tooltip="Include 21-keypoint hand/finger bones on the skeleton reference."),
+                io.Boolean.Input("draw_face", default=False, tooltip="Keep False when pairing with H3MV_FaceLandmarkOverlay (@video2) so body skeleton never competes with 478-pt face mesh."),
+                io.Int.Input("max_persons", default=1, min=1, max=4, tooltip="Track only the primary foreground performer (1) or up to 4 dancers."),
             ],
             outputs=[
                 io.Image.Output(display_name="pose_images"),
@@ -328,6 +331,9 @@ class H3MV_DWPoseExtractor(io.ComfyNode):
         keyframe_step: int = 17,
         backend: str = "auto",
         sequence_name: str = "default",
+        draw_hands: bool = True,
+        draw_face: bool = False,
+        max_persons: int = 1,
     ) -> io.NodeOutput:
         res = pose_engine.extract_pose_sequence(
             images,
@@ -336,6 +342,9 @@ class H3MV_DWPoseExtractor(io.ComfyNode):
             keyframe_step=keyframe_step,
             backend=backend,
             cache_dir=pose_engine.pose_cache_dir(sequence_name),
+            draw_hands=draw_hands,
+            draw_face=draw_face,
+            max_persons=max_persons,
         )
         return io.NodeOutput(
             res["pose_images"],

@@ -198,7 +198,7 @@ def _nms_xyxy(boxes: np.ndarray, scores: np.ndarray, iou_thr: float = 0.45) -> l
     return keep
 
 
-def _detect_persons_yolox(det_sess, bgr: np.ndarray, score_thr: float = 0.30) -> list[np.ndarray]:
+def _detect_persons_yolox(det_sess, bgr: np.ndarray, score_thr: float = 0.30, max_persons: int = 1) -> list[np.ndarray]:
     h, w = bgr.shape[:2]
     inp_size = (640, 640)
     r = min(inp_size[0] / h, inp_size[1] / w)
@@ -237,7 +237,10 @@ def _detect_persons_yolox(det_sess, bgr: np.ndarray, score_thr: float = 0.30) ->
     boxes[:, [0, 2]] = np.clip(boxes[:, [0, 2]], 0, w)
     boxes[:, [1, 3]] = np.clip(boxes[:, [1, 3]], 0, h)
     keep = _nms_xyxy(boxes, s, iou_thr=0.45)
-    return [boxes[i] for i in keep[:4]]
+    kept_boxes = [boxes[i] for i in keep]
+    # Rank by foreground area * score so primary performer always wins when max_persons=1.
+    kept_boxes.sort(key=lambda b: float((b[2] - b[0]) * (b[3] - b[1])), reverse=True)
+    return kept_boxes[:max(1, int(max_persons))]
 
 
 def _get_warp_matrix(center: np.ndarray, scale: np.ndarray, dst_w: int, dst_h: int) -> np.ndarray:
@@ -432,7 +435,8 @@ def extract_pose_sequence(
     backend: str = "auto",
     cache_dir: str | os.PathLike | None = None,
     draw_hands: bool = True,
-    draw_face: bool = True,
+    draw_face: bool = False,
+    max_persons: int = 1,
 ) -> dict:
     """Extract a 24 fps DWPose WholeBody skeleton reference video (`@video1`) and 17f-aligned keyframe stills."""
     if normalize_to_24fps:
@@ -477,7 +481,7 @@ def extract_pose_sequence(
     t_count, height, width, _ = frames.shape
     keyframe_indices = select_keyframe_indices(t_count, step=keyframe_step)
 
-    h = hashlib.sha256(f"v2:{tuple(frames.shape)}:{resolved}:{keyframe_step}:{draw_hands}:{draw_face}".encode("utf-8"))
+    h = hashlib.sha256(f"v3:{tuple(frames.shape)}:{resolved}:{keyframe_step}:{draw_hands}:{draw_face}:{max_persons}".encode("utf-8"))
     h.update(frames.numpy().tobytes())
     digest = h.hexdigest()
 
@@ -507,7 +511,7 @@ def extract_pose_sequence(
         for idx in range(t_count):
             rgb_u8 = (np_frames[idx] * 255.0).round().clip(0, 255).astype(np.uint8)
             bgr = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2BGR)
-            bboxes = _detect_persons_yolox(det_sess, bgr, score_thr=0.30)
+            bboxes = _detect_persons_yolox(det_sess, bgr, score_thr=0.30, max_persons=max_persons)
             persons = []
             for box in bboxes:
                 kpts, sc = _infer_dwpose_person(pose_sess, bgr, box)
