@@ -1,10 +1,10 @@
 import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
-import * as model from './h3c_timeline_model.mjs?v=705b601cc43e';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=03d1ef8343bc';
-import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
+import * as model from './h3c_timeline_model.mjs?v=b7e61eb96a73';
+import { importWhisper, importLyrics, sliceLyricsForBox, applyLyricsToBox, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=00bceee32a9c';
+import { loadAudio, loaded, beatTimes, barGrid, drawWave } from './h3c_waveform.mjs?v=0a28d8cde75c';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=31dcd8454416';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {freeAudioSlot} from './h3c_voices.mjs?v=7a2411497104';
+import {freeAudioSlot} from './h3c_voices.mjs?v=0eac77d6d193';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -68,10 +68,28 @@ export class AudioLanes {
     this.message.setAttribute('role','status');
     // Beats are found on request, kept for the session by audio file, and drawn as ticks under each waveform.
     this.beats = new Map();
+    this.downbeats = new Map();
     this.beatMessages = new Map();
     this.drawings = [];
     this.beatButton = button('Detect beats', () => this.detectBeats());
     this.beatButton.title = 'Find beats only in the selected audio lane’s file, drawn as ticks under its waveform';
+    this.quantizeButton = button('Quantize clips to beats', () => this.quantizeClipsToBeats());
+    this.quantizeButton.title = 'Snap clip boundaries to the nearest musical beats while keeping continuing clips on the 17-frame grid';
+    this.bpmInput = node('input', 'h3ct-number');
+    this.bpmInput.type = 'number'; this.bpmInput.min = 20; this.bpmInput.max = 300; this.bpmInput.step = '0.1';
+    this.bpmInput.placeholder = 'BPM'; this.bpmInput.setAttribute('aria-label', 'Song BPM');
+    this.beatsPerBarInput = node('input', 'h3ct-number');
+    this.beatsPerBarInput.type = 'number'; this.beatsPerBarInput.min = 1; this.beatsPerBarInput.max = 16; this.beatsPerBarInput.step = '1';
+    this.beatsPerBarInput.value = '4'; this.beatsPerBarInput.setAttribute('aria-label', 'Beats per bar');
+    this.applyBpmButton = button('Apply BPM grid', () => this.applyManualBpmGrid());
+    this.applyBpmButton.title = 'Generate a regular BPM / bar downbeat grid for the selected audio lane';
+    this.sectionSelect = node('select', 'h3ct-select');
+    this.sectionSelect.setAttribute('aria-label', 'Song section label');
+    for (const label of ['Intro', 'Verse', 'Pre-Chorus', 'Chorus', 'Bridge', 'Drop', 'Outro']) {
+      const opt = node('option', null, label); opt.value = label; this.sectionSelect.append(opt);
+    }
+    this.addSectionButton = button('+ Section marker', () => this.addSectionMarker());
+    this.addSectionButton.title = 'Drop a song section marker at the current playhead or selected clip start';
     this.beatMessage = node('span', 'h3ct-hint');
     this.beatMessage.setAttribute('role', 'status');
     this.snapField = node('label', 'h3ct-field', 'Snap to beats');
@@ -84,13 +102,13 @@ export class AudioLanes {
       try { localStorage.setItem(SNAP_KEY, this.snapInput.checked ? '1' : '0'); } catch { /* storage may be unavailable */ }
     });
     this.snapField.append(this.snapInput);
-    this.textUpload = node('input'); this.textUpload.type = 'file'; this.textUpload.accept = '.json,application/json'; this.textUpload.hidden = true;
+    this.textUpload = node('input'); this.textUpload.type = 'file'; this.textUpload.accept = '.json,.lrc,.srt,application/json,text/plain'; this.textUpload.hidden = true;
     this.textUpload.addEventListener('change', () => {
       const file = this.textUpload.files?.[0]; this.textUpload.value = '';
       if (file) this.importText(file);
     });
     this.textButton = button('+ Text', () => this.textUpload.click());
-    this.textButton.title = 'Import timed text from Whisper JSON';
+    this.textButton.title = 'Import timed lyrics/text from LRC, SRT, or Whisper JSON';
     this.textMessage = node('span', 'h3ct-hint'); this.textMessage.setAttribute('role', 'status');
     this.header.append(node('span', 'h3ct-label', 'Audio'), this.addButton, this.connectedSelect, this.upload,
       this.message);
@@ -114,7 +132,7 @@ export class AudioLanes {
       const file = event.dataTransfer?.files?.[0];
       if (file) {
         event.preventDefault(); event.stopPropagation();
-        if (this.textLane.contains(event.target) && /\.json$/i.test(file.name)) this.importText(file);
+        if (this.textLane.contains(event.target) && /\.(json|lrc|srt)$/i.test(file.name)) this.importText(file);
         else this.addFile(file);
       }
     });
@@ -181,12 +199,72 @@ export class AudioLanes {
     message(`Finding beats for @${clip.slot}…`);
     try {
       const analysis = await loadAudio(url);
-      this.beats.set(url, beatTimes(analysis));
+      const beats = beatTimes(analysis);
+      this.beats.set(url, beats);
+      const bpb = Math.max(1, Math.round(Number(this.beatsPerBarInput?.value) || 4));
+      this.downbeats.set(url, beats.filter((_, idx) => idx % bpb === 0));
+      if (this.bpmInput && Number.isFinite(analysis.tempo)) this.bpmInput.value = String(Math.round(analysis.tempo * 10) / 10);
       message(`@${clip.slot}: ${analysis.beats.length} beats at about ${Math.round(analysis.tempo)} BPM.`
         + (this.snapInput.checked ? '' : ' Tick Snap to beats to use them.'));
       this.redraw(url);
     } catch (error) { message(`Could not find beats for @${clip.slot}: ${error.message}`); }
     finally { this.findingBeats = false; this.renderBeatControls(); }
+  }
+
+  applyManualBpmGrid() {
+    const clip = this.clips.find(c => c.slot === this.selected) ?? this.clips[0];
+    if (!clip) return;
+    const url = this.sourceUrl(clip) ?? `slot:${clip.slot}`;
+    const bpm = Number(this.bpmInput?.value);
+    const bpb = Math.max(1, Math.round(Number(this.beatsPerBarInput?.value) || 4));
+    const duration = model.audioSourceDuration(clip) ?? clip.duration ?? 60;
+    if (!Number.isFinite(bpm) || bpm <= 0) {
+      this.beatMessages.set(clip.slot, {url, text: 'Enter a positive BPM first.'});
+      this.renderBeatControls();
+      return;
+    }
+    const grid = barGrid({bpm, duration, offset: clip.source_start ?? 0, beatsPerBar: bpb});
+    this.beats.set(url, grid.beatTimes);
+    this.downbeats.set(url, grid.downbeats);
+    this.beatMessages.set(clip.slot, {
+      url,
+      text: `@${clip.slot}: ${grid.beats.length} beats (${grid.bars.length} bars) at ${bpm} BPM (${bpb}/4).`,
+    });
+    this.renderBeatControls();
+    this.redraw(url);
+  }
+
+  quantizeClipsToBeats() {
+    const frames = this.beatFrames();
+    if (!frames.length) {
+      this.message.textContent = 'Detect beats or apply a BPM grid before quantizing clips.';
+      return false;
+    }
+    const beatSeconds = frames.map((f) => f / model.FPS);
+    const result = model.quantizeBoxesToBeats(this.editor.state, beatSeconds, {
+      context: this.editor.host.context?.() ?? 39,
+    });
+    if (result.changed) {
+      this.editor.commit();
+      this.message.textContent = `Quantized ${result.adjustments.length} clip(s) to beats (17-frame safe).`;
+    } else {
+      this.message.textContent = 'Clips are already aligned to the beat grid.';
+    }
+    return result.changed;
+  }
+
+  addSectionMarker() {
+    const label = this.sectionSelect?.value || 'Chorus';
+    const frame = Number.isInteger(this.editor.playheadFrame)
+      ? this.editor.playheadFrame
+      : model.baseStartFrame(this.editor.state, this.editor.selected ?? 0);
+    this.editor.state.markers ??= [];
+    const id = `sec_${Date.now().toString(36)}_${this.editor.state.markers.length + 1}`;
+    this.editor.state.markers.push({id, frame: Math.max(0, frame), label, color: '#9dbef1'});
+    this.editor.state.markers.sort((a, b) => a.frame - b.frame);
+    this.editor.commit();
+    this.redraw();
+    this.message.textContent = `Added ${label} marker at ${(frame / model.FPS).toFixed(2)} s.`;
   }
 
   renderBeatControls() {
@@ -199,6 +277,7 @@ export class AudioLanes {
 
   // Draws the waveforms decoded since the lanes were drawn (those of `url`, or every one), with their beats.
   redraw(url = null) {
+    const sections = (this.editor.state?.markers ?? []).map((m) => ({start: (m.frame ?? 0) / model.FPS, label: m.label ?? ''}));
     for (const drawing of this.drawings) {
       if (url && drawing.url !== url) continue;
       const analysis = loaded(drawing.url);
@@ -206,7 +285,7 @@ export class AudioLanes {
       drawing.fallback?.remove();
       drawing.fallback = null;
       drawWave(drawing.canvas, analysis, drawing.clip.source_start, drawing.clip.source_start + drawing.clip.duration,
-        this.beats.get(drawing.url) ?? []);
+        this.beats.get(drawing.url) ?? [], {downbeats: this.downbeats.get(drawing.url) ?? [], sections});
     }
   }
 
@@ -262,8 +341,10 @@ export class AudioLanes {
       const bytes = await file.arrayBuffer();
       const digest = await crypto.subtle.digest('SHA-256', bytes);
       const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
-      const value = importWhisper(JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes)), file.name, hash);
-      await this.editor.host.uploadWhisper?.(file, hash);
+      const rawText = new TextDecoder('utf-8', {fatal:true}).decode(bytes);
+      const isJson = /\.json$/i.test(file.name) || (!/\.(lrc|srt)$/i.test(file.name) && /^\s*\{/.test(rawText));
+      const value = isJson ? importWhisper(JSON.parse(rawText), file.name, hash) : importLyrics(rawText, file.name, hash);
+      if (isJson) await this.editor.host.uploadWhisper?.(file, hash);
       if(originalState!==this.editor.state||targetTrack!==this.selectedTextTrack)throw Error('The project or text lane changed; import the file again.');
       this.text = value;
       this.textSettings.open = true; this.textMessage.textContent = '';
@@ -282,9 +363,11 @@ export class AudioLanes {
     const typing = sameState && this.textSettings.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
     if ((!sameState || this.textKey !== signature) && !typing) {
       this.textKey = signature; this.textState = state; this.textValue = value;
-      this.textSettings.replaceChildren(node('summary', null, 'Timed text · Whisper JSON'), button('Remove text', () => {
-        this.text = null; this.textMessage.textContent = ''; this.editor.commit(); this.editor.inspectClip();
-      }));
+      this.textSettings.replaceChildren(node('summary', null, 'Lyrics & Timed Text · LRC / SRT / Whisper'),
+        button('Inject lyrics into clips', () => this.injectLyricsIntoClips()),
+        button('Remove text', () => {
+          this.text = null; this.textMessage.textContent = ''; this.editor.commit(); this.editor.inspectClip();
+        }));
       if (value) {
         this.textSettings.append(node('div', 'h3ct-hint', `${value.source_name ?? 'Text'} · SHA-256 ${value.source_sha256 ?? 'missing'}`));
         try {
@@ -383,6 +466,33 @@ export class AudioLanes {
       this.selectAudio(slot);
     } catch (error) { this.message.textContent = error.message; if(this.editor.trackEditor)this.editor.trackEditor.message.textContent=error.message; }
     finally { this.busy = false; this.addButton.disabled = false; }
+  }
+
+  injectLyricsIntoClips() {
+    const value = this.text;
+    const boxes = this.editor.state?.boxes ?? [];
+    if (!value?.cues?.length || !boxes.length) {
+      this.textMessage.textContent = 'Import LRC, SRT, or Whisper timed text and add clips first.';
+      return 0;
+    }
+    let updated = 0;
+    for (let i = 0; i < boxes.length; i += 1) {
+      const box = boxes[i];
+      const startSec = model.baseStartFrame(this.editor.state, i) / model.FPS;
+      const durSec = model.visibleFrames(this.editor.state, i) / model.FPS;
+      const lines = sliceLyricsForBox(value, this.clips, startSec, durSec);
+      if (lines.length) {
+        applyLyricsToBox(box, lines, {vocalsOnScreen: true});
+        updated += 1;
+      }
+    }
+    if (updated) {
+      this.editor.commit();
+      this.textMessage.textContent = `Injected <|lyrics_start|> tags into ${updated} vocal clip(s).`;
+    } else {
+      this.textMessage.textContent = 'No timed lyric lines overlapped the current clip ranges.';
+    }
+    return updated;
   }
 
   laneTrackWidth() {
@@ -674,8 +784,13 @@ export class AudioLanes {
     bound.append(toggle);this.settings.append(bound);
     if(!eligibility.ok)this.settings.append(node('div','h3ct-hint',eligibility.conflicts.join(' ')));
     const beats = node('div', 'h3ct-row');
-    beats.append(this.beatButton, this.snapField, this.beatMessage);
+    beats.append(this.beatButton, this.snapField, this.quantizeButton, this.beatMessage);
     this.settings.append(beats);
+    const gridRow = node('div', 'h3ct-row');
+    const bpmField = node('label', 'h3ct-field', 'BPM'); bpmField.append(this.bpmInput);
+    const bpbField = node('label', 'h3ct-field', 'Beats/bar'); bpbField.append(this.beatsPerBarInput);
+    gridRow.append(bpmField, bpbField, this.applyBpmButton, this.sectionSelect, this.addSectionButton);
+    this.settings.append(gridRow);
     const timing = node('div', 'h3ct-row');
     for (const [key, label] of [['start', 'Video start (s)'], ['source_start', 'Source in (s)'], ['duration', 'Length (s)']]) {
       const field = node('label', 'h3ct-field', label);

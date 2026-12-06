@@ -1,5 +1,5 @@
 // Exact transcript import and source/movie clocks; mirrors h3_continuity/timed_text.py.
-import { FPS, resolvedAudio } from './h3c_timeline_model.mjs?v=705b601cc43e';
+import { FPS, resolvedAudio } from './h3c_timeline_model.mjs?v=b7e61eb96a73';
 import {coalesceWindows} from './h3c_audio_windows.mjs?v=31dcd8454416';
 
 function error(field, message) {
@@ -93,6 +93,113 @@ export function importWhisper(data, sourceName, sourceSha256) {
     duration:1, direction:'', cues, ...(words.length ? {words} : {})});
   value.duration = cues.concat(words).reduce((end, item) => Math.max(end, item.end), 0);
   return value;
+}
+
+const LRC_TIME = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+const SRT_TIME = /(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})/;
+const LYRICS_TAG = /<\|lyrics_start\|>[\s\S]*?<\|lyrics_end\|>/g;
+
+export function parseLrc(text) {
+  const entries = [];
+  for (const rawLine of String(text ?? '').split(/\r?\n/)) {
+    const times = [];
+    let match;
+    LRC_TIME.lastIndex = 0;
+    while ((match = LRC_TIME.exec(rawLine)) !== null) {
+      const min = Number(match[1]);
+      const sec = Number(match[2]);
+      const fracRaw = match[3] ?? '0';
+      const frac = Number(fracRaw) / (fracRaw.length === 3 ? 1000 : fracRaw.length === 2 ? 100 : 10);
+      times.push(min * 60 + sec + frac);
+    }
+    if (!times.length) continue;
+    const words = rawLine.replace(LRC_TIME, '').trim();
+    if (!words) continue;
+    for (const start of times) entries.push({start, text: words});
+  }
+  entries.sort((a, b) => a.start - b.start);
+  return entries.map((item, idx) => {
+    const nextStart = entries[idx + 1]?.start;
+    const end = nextStart != null && nextStart > item.start + 0.05
+      ? nextStart
+      : item.start + 3.0;
+    return {id: `cue${idx + 1}`, start: Number(item.start.toFixed(3)), end: Number(end.toFixed(3)), text: item.text};
+  });
+}
+
+export function parseSrt(text) {
+  const cues = [];
+  const blocks = String(text ?? '').trim().split(/\r?\n\s*\r?\n/);
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const timeIdx = lines.findIndex((l) => SRT_TIME.test(l));
+    if (timeIdx < 0) continue;
+    const m = SRT_TIME.exec(lines[timeIdx]);
+    const start = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
+    const end = Number(m[5]) * 3600 + Number(m[6]) * 60 + Number(m[7]) + Number(m[8]) / 1000;
+    const words = lines.slice(timeIdx + 1).join(' ').replace(/<[^>]+>/g, '').trim();
+    if (!words || end <= start) continue;
+    cues.push({id: `cue${cues.length + 1}`, start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), text: words});
+  }
+  return cues;
+}
+
+export function importLyrics(rawText, sourceName, sourceSha256) {
+  const lower = String(sourceName ?? '').toLowerCase();
+  const trimmed = String(rawText ?? '').trim();
+  if (lower.endsWith('.json') || (!lower.endsWith('.lrc') && !lower.endsWith('.srt') && trimmed.startsWith('{'))) {
+    return importWhisper(JSON.parse(trimmed), sourceName, sourceSha256);
+  }
+  const cues = lower.endsWith('.srt') || SRT_TIME.test(trimmed) ? parseSrt(trimmed) : parseLrc(trimmed);
+  if (!cues.length) throw error('import', 'contains no timed lyric lines');
+  const duration = cues.reduce((max, item) => Math.max(max, item.end), 0);
+  return validateTimedText({
+    version: 1,
+    source_name: sourceName,
+    source_sha256: sourceSha256,
+    enabled: true,
+    audio_slot: 'audio1',
+    sync_audio: false,
+    start: 0,
+    source_start: 0,
+    duration,
+    direction: '',
+    cues,
+  });
+}
+
+export function sliceLyricsForBox(timedText, audioClips, boxStartSec, durationSec) {
+  if (!timedText?.cues?.length) return [];
+  const effective = textClock(timedText, audioClips ?? []);
+  const boxEndSec = boxStartSec + durationSec;
+  const matched = [];
+  for (const cue of timedText.cues) {
+    const start = effective.start + (cue.start - effective.source_start);
+    const end = effective.start + (cue.end - effective.source_start);
+    if (end > boxStartSec + 1e-4 && start < boxEndSec - 1e-4) {
+      const words = String(cue.text ?? '').trim();
+      if (words) matched.push(words);
+    }
+  }
+  return matched;
+}
+
+export function applyLyricsToBox(box, lines, {vocalsOnScreen = true} = {}) {
+  const words = (lines ?? []).map((s) => String(s ?? '').trim()).filter(Boolean).join(' ');
+  const current = String(box.prompt ?? '');
+  if (!vocalsOnScreen || !words) {
+    box.prompt = current.replace(LYRICS_TAG, '').replace(/[ \t]{2,}/g, ' ').trim();
+    delete box.vocals_on_screen;
+    return false;
+  }
+  const tag = `<|lyrics_start|>${words}<|lyrics_end|>`;
+  if (LYRICS_TAG.test(current)) {
+    box.prompt = current.replace(LYRICS_TAG, tag);
+  } else {
+    box.prompt = current.trim() ? `${current.trim()} ${tag}` : tag;
+  }
+  box.vocals_on_screen = true;
+  return true;
 }
 
 export function textClock(value, audioClips, placements = null) {

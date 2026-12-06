@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=705b601cc43e';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=b7e61eb96a73';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=31dcd8454416';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=705b601cc43e';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=b7e61eb96a73';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -1105,6 +1105,90 @@ export function soundtrackSlots(state) {
 
 export function soundtrackLine(slots) {
   return slots.length ? `Soundtrack: ${slots.map(slot => `@${slot}`).join(', ')}. H3’s own audio is left out.` : '';
+}
+
+// Auto-quantize Timeline clips to nearest beat boundaries while respecting H3's 17k+5 / 17k grid and avoiding
+// timeline.py's `_drop_conflict` (never setting `exact: true` on a box followed by a `cut: false` continuation).
+export function quantizeBoxesToBeats(state, beatSeconds, {context = 39, exactToleranceFrames = 2} = {}) {
+  const beats = (beatSeconds ?? [])
+    .map((s) => Number(s))
+    .filter((s) => Number.isFinite(s) && s >= 0)
+    .sort((a, b) => a - b)
+    .map((s) => Math.round(s * FPS));
+  if (!beats.length || !state?.boxes?.length) return {changed: false, adjustments: []};
+
+  const maxLimit = Number.isInteger(state.max_frames) ? state.max_frames : MAX_FRAMES;
+  const adjustments = [];
+  let changed = false;
+  let cursor = 0;
+
+  for (let i = 0; i < state.boxes.length; i += 1) {
+    const box = state.boxes[i];
+    if (box.imported === true) {
+      cursor += visibleFrames(state, i);
+      continue;
+    }
+    const fresh = isFresh(state, i);
+    const nextIsCut = i + 1 >= state.boxes.length || isFresh(state, i + 1);
+    const {min: minF, max: maxF} = limits(fresh, context, maxLimit);
+    const beforeFrames = box.frames;
+    const beforeExact = box.exact === true;
+    const approxEnd = cursor + beforeFrames;
+
+    // Pick closest beat frame strictly after cursor + minF - 8 (or closest overall > cursor).
+    let nearest = null;
+    let bestDist = Infinity;
+    for (const bf of beats) {
+      if (bf <= cursor) continue;
+      const dist = Math.abs(bf - approxEnd);
+      if (dist < bestDist) {
+        bestDist = dist;
+        nearest = bf;
+      }
+    }
+
+    let nextFrames = beforeFrames;
+    let nextExact = false;
+    if (nearest !== null) {
+      const desired = Math.min(maxF, Math.max(minF, nearest - cursor));
+      const snapped = Math.min(maxF, Math.max(minF, snapFrames(desired, fresh, context, maxLimit)));
+      if (!nextIsCut) {
+        // Continuing follower: must stay strictly on the 17k+5 / 17k grid (never drop frames!).
+        nextFrames = snapped;
+        nextExact = false;
+      } else if (Math.abs(snapped - desired) <= exactToleranceFrames) {
+        nextFrames = snapped;
+        nextExact = false;
+      } else {
+        // Final box before a cut: exact length lands frame-accurately on the musical beat.
+        nextFrames = desired;
+        nextExact = true;
+      }
+    }
+
+    if (nextFrames !== beforeFrames || nextExact !== beforeExact) {
+      box.frames = nextFrames;
+      if (nextExact) box.exact = true;
+      else delete box.exact;
+      changed = true;
+    }
+    if (tracks.enabled(state) && Number.isInteger(box.start)) {
+      if (box.start !== cursor) {
+        box.start = cursor;
+        changed = true;
+      }
+    }
+    adjustments.push({
+      id: box.id,
+      before: beforeFrames,
+      after: nextFrames,
+      exact: nextExact,
+      startFrame: cursor,
+      endFrame: cursor + nextFrames,
+    });
+    cursor += nextFrames;
+  }
+  return {changed, adjustments};
 }
 
 export function globalFrame(state, index, frame, trackIndex = null) {

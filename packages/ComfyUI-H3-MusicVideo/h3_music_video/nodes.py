@@ -5,6 +5,8 @@ import math
 
 from comfy_api.latest import io
 
+from . import stems as stem_engine
+
 CATEGORY = "H3 Music Video"
 FPS = 24.0
 GRID = 17
@@ -164,3 +166,103 @@ class H3MV_LyricsTag(io.ComfyNode):
         if tagged in base:
             return io.NodeOutput(base)
         return io.NodeOutput(f"{base} {tagged}".strip() if base else tagged)
+
+
+class H3MV_AudioStemAnalyzer(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_AudioStemAnalyzer",
+            display_name="H3MV Audio Stem Analyzer",
+            category=CATEGORY,
+            description="Separates song audio into vocals, drums, bass, and other stems with BPM/beat analysis and mv_cache/stems disk caching.",
+            inputs=[
+                io.Audio.Input("audio"),
+                io.Combo.Input("backend", options=["auto", "spectral", "demucs"], default="auto"),
+                io.String.Input("sequence_name", default="default",
+                                tooltip="Sequence folder under output/h3_sequences/<name>/mv_cache/stems/ for caching stems."),
+            ],
+            outputs=[
+                io.Audio.Output(display_name="vocals"),
+                io.Audio.Output(display_name="drums"),
+                io.Audio.Output(display_name="bass"),
+                io.Audio.Output(display_name="other"),
+                io.Float.Output(display_name="bpm"),
+                io.String.Output(display_name="analysis_json"),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, audio: dict, backend: str = "auto", sequence_name: str = "default") -> io.NodeOutput:
+        result = stem_engine.separate_stems(
+            audio,
+            backend=backend,
+            cache_dir=stem_engine.default_cache_dir(sequence_name),
+        )
+        meta = {
+            "bpm": result["bpm"],
+            "beats": result["beats"],
+            "backend": result["backend"],
+            "cached": result["cached"],
+            "digest": result["digest"],
+        }
+        return io.NodeOutput(
+            result["vocals"],
+            result["drums"],
+            result["bass"],
+            result["other"],
+            float(result["bpm"]),
+            json.dumps(meta, indent=2),
+        )
+
+
+class H3MV_StereoStemPacker(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_StereoStemPacker",
+            display_name="H3MV Stereo Stem Packer",
+            category=CATEGORY,
+            description="Packs CH-L = gated/AGC vocals and CH-R = weighted rhythm (drums+bass+other) for H3C_Timeline pin_target_audio=True.",
+            inputs=[
+                io.Audio.Input("vocals"),
+                io.Audio.Input("drums"),
+                io.Audio.Input("bass"),
+                io.Audio.Input("other"),
+                io.Float.Input("vocal_gate_db", default=-38.0, min=-90.0, max=-6.0, step=1.0),
+                io.Boolean.Input("vocal_agc", default=True),
+                io.Float.Input("drums_weight", default=0.7, min=0.0, max=2.0, step=0.05),
+                io.Float.Input("bass_weight", default=0.7, min=0.0, max=2.0, step=0.05),
+                io.Float.Input("other_weight", default=0.3, min=0.0, max=2.0, step=0.05),
+                io.Float.Input("dither_amp", default=0.0001, min=0.0, max=0.01, step=0.0001),
+            ],
+            outputs=[
+                io.Audio.Output(display_name="stereo_stem_audio"),
+                io.String.Output(display_name="info"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        vocals: dict,
+        drums: dict,
+        bass: dict,
+        other: dict,
+        vocal_gate_db: float = -38.0,
+        vocal_agc: bool = True,
+        drums_weight: float = 0.7,
+        bass_weight: float = 0.7,
+        other_weight: float = 0.3,
+        dither_amp: float = 0.0001,
+    ) -> io.NodeOutput:
+        packed, stats = stem_engine.pack_stereo_stems(
+            vocals, drums, bass, other,
+            vocal_gate_db=vocal_gate_db,
+            vocal_agc=vocal_agc,
+            drums_weight=drums_weight,
+            bass_weight=bass_weight,
+            other_weight=other_weight,
+            dither_amp=dither_amp,
+        )
+        return io.NodeOutput(packed, json.dumps(stats, indent=2))

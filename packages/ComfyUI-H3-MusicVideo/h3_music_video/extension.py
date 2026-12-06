@@ -2,12 +2,12 @@
 
 from comfy_api.latest import ComfyExtension, io
 
-from .nodes import H3MV_BeatGrid, H3MV_LyricsTag
+from .nodes import H3MV_AudioStemAnalyzer, H3MV_BeatGrid, H3MV_LyricsTag, H3MV_StereoStemPacker
 
 
 class H3MusicVideoExtension(ComfyExtension):
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
-        return [H3MV_BeatGrid, H3MV_LyricsTag]
+        return [H3MV_BeatGrid, H3MV_LyricsTag, H3MV_AudioStemAnalyzer, H3MV_StereoStemPacker]
 
 
 async def comfy_entrypoint() -> H3MusicVideoExtension:

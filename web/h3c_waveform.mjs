@@ -124,8 +124,39 @@ export function beatTimes(analysis) {
   return analysis.beats;
 }
 
+// Musical BPM/bar grid over [offset, duration] seconds, marking bar downbeats every `beatsPerBar` beats.
+export function barGrid({bpm, duration, offset = 0, beatsPerBar = 4} = {}) {
+  const tempo = Number(bpm);
+  const total = Number(duration);
+  if (!Number.isFinite(tempo) || tempo <= 0 || !Number.isFinite(total) || total <= 0) {
+    return {beats: [], bars: [], beatTimes: [], downbeats: []};
+  }
+  const bpb = Math.max(1, Math.round(Number(beatsPerBar) || 4));
+  const start = Math.max(0, Number(offset) || 0);
+  const step = 60 / tempo;
+  const beats = [];
+  const bars = [];
+  const beatList = [];
+  const downbeats = [];
+  for (let i = 0; ; i += 1) {
+    const time = start + i * step;
+    if (time > total + 1e-6) break;
+    const bar = Math.floor(i / bpb) + 1;
+    const beatInBar = (i % bpb) + 1;
+    const isDownbeat = beatInBar === 1;
+    beats.push({time, beat: i + 1, bar, beatInBar, isDownbeat});
+    beatList.push(time);
+    if (isDownbeat) {
+      bars.push({bar, time});
+      downbeats.push(time);
+    }
+  }
+  return {beats, bars, beatTimes: beatList, downbeats};
+}
+
 // Draws `peaks` from `from` to `to` seconds of the source across `canvas`, with `beats` (seconds) as ticks below.
-export function drawWave(canvas, analysis, from, to, beats = []) {
+// Optional `options`: `{ downbeats: number[], sections: [{ start: number, label: string }] }`.
+export function drawWave(canvas, analysis, from, to, beats = [], options = {}) {
   const context = canvas.getContext?.('2d');
   if (!context) return;
   const {width, height} = canvas, peaks = analysis.peaks;
@@ -137,17 +168,41 @@ export function drawWave(canvas, analysis, from, to, beats = []) {
   const perPixel = (to - from) / width;
   for (let x = 0; x < width; x++) {
     const start = Math.floor((from + x * perPixel) * PEAKS_PER_SECOND);
-    const end = Math.max(start + 1, Math.floor((from + (x + 1) * perPixel) * PEAKS_PER_SECOND));
+    const end = Math.max(start + 1, Math.floor((from + (x + 1) * PEAKS_PER_SECOND)));
     let peak = 0;
     for (let i = Math.max(0, start); i < Math.min(peaks.length, end); i++) peak = Math.max(peak, peaks[i]);
     const bar = Math.max(1, height * 0.9 * peak / loudest);
     context.fillRect(x, (height - bar) / 2, 1, bar);
   }
-  if (!beats.length) return;
-  context.fillStyle = '#f2c96d';
-  const tick = Math.max(3, Math.round(height / 6));
-  for (const beat of beats) {
-    if (beat < from || beat > to) continue;
-    context.fillRect(Math.round((beat - from) / perPixel), height - tick, Math.max(1, Math.round(width / 2000)), tick);
+  const tickW = Math.max(1, Math.round(width / 2000));
+  if (beats.length) {
+    context.fillStyle = '#f2c96d';
+    const tick = Math.max(3, Math.round(height / 6));
+    for (const beat of beats) {
+      if (beat < from || beat > to) continue;
+      context.fillRect(Math.round((beat - from) / perPixel), height - tick, tickW, tick);
+    }
+  }
+  const downbeats = options?.downbeats ?? [];
+  if (downbeats.length) {
+    context.fillStyle = '#ff9f5a';
+    const barTick = Math.max(6, Math.round(height / 3));
+    for (const beat of downbeats) {
+      if (beat < from || beat > to) continue;
+      context.fillRect(Math.round((beat - from) / perPixel), height - barTick, Math.max(2, tickW), barTick);
+    }
+  }
+  const sections = options?.sections ?? [];
+  if (sections.length) {
+    context.fillStyle = '#9dbef1';
+    for (const section of sections) {
+      const t = Number(section?.start);
+      if (!Number.isFinite(t) || t < from || t > to) continue;
+      const x = Math.round((t - from) / perPixel);
+      context.fillRect(x, 0, Math.max(2, tickW), Math.max(6, Math.round(height / 3)));
+      if (typeof context.fillText === 'function' && section.label) {
+        context.fillText(String(section.label), x + 3, 10);
+      }
+    }
   }
 }

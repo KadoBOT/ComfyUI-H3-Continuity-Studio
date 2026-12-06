@@ -86,6 +86,21 @@ function registerMusicVideoHooks(plugins) {
   });
 
   plugins.registerPromptTemplate({
+    id: 'h3mv_performance_preset',
+    label: 'MV Performance Form',
+    description: 'Insert structured Music Video performance preset (Style Plate, Artist Look, Stem Physics, Vocal Tag)',
+    modes: ['music_video'],
+    apply(box) {
+      box.vocals_on_screen = true;
+      box.prompt = [
+        'Style Plate: Visual style and artist identity locked to @image1.',
+        '[Shot 1] Medium close-up of the artist from @image1 performing on beat; lighting pulses and atmospheric particles react to @audio1 rhythm.',
+        'Artist Vocals: <|lyrics_start|>Insert lyric line here<|lyrics_end|>.',
+      ].join('\n');
+    },
+  });
+
+  plugins.registerPromptTemplate({
     id: 'h3mv_vocal_closeup',
     label: 'Vocal Close-Up',
     description: 'Configure selected clip for front-facing singing with <|lyrics_start|> and vocals_on_screen',
