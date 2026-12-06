@@ -26,7 +26,7 @@ Studio's Story drawer reads each lane's description directly when writing H3's m
 
 Connect an **audio VAE** to the Timeline. Each covered clip receives the matching audio window as a native reference, and continuing clips include the replayed audio context so the reference follows the generated clip clock. Uncovered parts of a clip are silent in that reference; audio outside its placed interval is excluded. A short source is padded, never stretched or looped.
 
-There are **three audio slots**, shared with connected audio references and audio RefMods. A Load Audio file can be placed directly; for computed audio, upload its source file to create a draggable lane. A [character's voice clip](../story/cast.md#voice-clips) has a slot of its own from `@audio4` up.
+Wired node audio inputs use `@audio1`–`@audio3`. Uploaded Timeline audio lanes allocate automatically from `@audio4` up (sharing the `@audio4+` pool with [character voice clips](../story/cast.md#voice-clips)) so they never collide with connected node inputs. Up to **three active audio references** can feed any single clip, shared across connected audio references, uploaded audio lanes, voice clips, and audio RefMods. A Load Audio file can be placed directly; for computed audio, upload its source file to create a draggable lane.
 
 Placement, trim, waveform and descriptions persist with the Timeline. Uploaded files remain in `input/h3_audio`.
 

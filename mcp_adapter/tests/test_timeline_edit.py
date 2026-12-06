@@ -119,3 +119,38 @@ class TimelineEditTest(unittest.TestCase):
                 [TimelineOperation(op='set_settings', settings={'width': 1024})],
             )
         self.assertEqual(raised.exception.code, 'revision_conflict')
+
+    def test_upsert_audio_clip_uploaded_auto_allocates_audio4_and_rejects_wired_slots(self):
+        file_ref = {'filename': 'song.wav', 'subfolder': 'h3_api/audio', 'type': 'input'}
+        # Seed timeline with used audio4..audio6 across different fields so auto-allocation picks audio7.
+        self.doc['timeline']['voice_clips'] = [{'slot': 'audio4', 'file': file_ref}]
+        self.doc['timeline']['disabled_refs'] = ['audio5']
+        self.doc['timeline']['boxes'][0]['prompt'] = 'Hear @audio6.'
+
+        res = self.tools.h3_timeline_edit(
+            self.target, {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_clip={'file': file_ref, 'start': 0, 'source_start': 0, 'duration': 8})],
+        )
+        saved = json.loads(res['document_json'])
+        self.assertEqual(saved['timeline']['audio_clips'][0]['slot'], 'audio7')
+        self.assertEqual(res['applied_operations'], ['upsert_audio_clip:audio7'])
+
+        # Attempting to add a NEW uploaded audio clip on wired audio1..3 is rejected.
+        for wired in ('audio1', 'audio2', 'audio3'):
+            with self.assertRaises(StudioError) as raised:
+                self.tools.h3_timeline_edit(
+                    self.target, {'project': 2, 'snapshot': 1},
+                    [TimelineOperation(op='upsert_audio_clip', audio_clip={'slot': wired, 'file': file_ref, 'start': 0, 'duration': 5})],
+                )
+            self.assertEqual(raised.exception.code, 'invalid_arguments')
+            self.assertIn('@audio4+', str(raised.exception))
+
+        # Updating an existing legacy audio1 clip in place remains allowed.
+        self.doc['timeline']['audio_clips'].append({'slot': 'audio1', 'file': file_ref, 'start': 0, 'duration': 5})
+        res_legacy = self.tools.h3_timeline_edit(
+            self.target, {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_slot='audio1', audio_clip={'slot': 'audio1', 'file': file_ref, 'start': 1, 'duration': 5})],
+        )
+        saved_legacy = json.loads(res_legacy['document_json'])
+        legacy = next(c for c in saved_legacy['timeline']['audio_clips'] if c['slot'] == 'audio1')
+        self.assertEqual(legacy['start'], 1)

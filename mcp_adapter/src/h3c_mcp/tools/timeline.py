@@ -1,5 +1,6 @@
 """Timeline status, regeneration preflight, high-level NLE/document edit, video plan/render, build, and flatten."""
 import copy
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -71,6 +72,64 @@ class TimelineOperation(BaseModel):
     audio_slot: str | None = None
     # scene map
     scene_map: dict[str, Any] | None = None
+
+
+_AUDIO_MENTION_RE = re.compile(r'(?<![\w@])@(audio\d+)(?!\w)', re.IGNORECASE)
+_WIRED_AUDIO_SLOTS = frozenset({'audio1', 'audio2', 'audio3'})
+
+
+def _free_audio_slot(tl: dict[str, Any]) -> str:
+    """Return the first unused canonical slot from audio4 upward, mirroring web/h3c_voices.mjs:freeAudioSlot."""
+    used: set[str] = set()
+    for key in ('audio_clips', 'voice_clips', 'refmods'):
+        for entry in tl.get(key) or []:
+            if isinstance(entry, dict) and isinstance(entry.get('slot'), str):
+                used.add(entry['slot'])
+    for name in tl.get('disabled_refs') or []:
+        if isinstance(name, str):
+            used.add(name)
+    repls = tl.get('reference_replacements')
+    if isinstance(repls, dict):
+        for k, v in repls.items():
+            if isinstance(k, str):
+                used.add(k)
+            if isinstance(v, dict) and isinstance(v.get('source'), str):
+                used.add(v['source'])
+    texts = [tl.get('prompt')]
+    for box in tl.get('boxes') or []:
+        if isinstance(box, dict):
+            texts.append(box.get('prompt'))
+    for bridge in tl.get('bridges') or []:
+        if isinstance(bridge, dict):
+            texts.append(bridge.get('prompt'))
+    for text in texts:
+        if isinstance(text, str):
+            for match in _AUDIO_MENTION_RE.finditer(text):
+                used.add(match.group(1).lower())
+    bible = tl.get('bible')
+    if isinstance(bible, dict):
+        for entity in bible.get('entities') or []:
+            if isinstance(entity, dict) and isinstance(entity.get('voice_clip'), str):
+                used.add(entity['voice_clip'])
+    timed_text = tl.get('timed_text')
+    if isinstance(timed_text, dict) and isinstance(timed_text.get('audio_slot'), str):
+        used.add(timed_text['audio_slot'])
+    for lane in tl.get('text_lanes') or []:
+        if isinstance(lane, dict):
+            att = lane.get('attachment')
+            if isinstance(att, dict) and isinstance(att.get('audio_slot'), str):
+                used.add(att['audio_slot'])
+    dialogue = tl.get('dialogue')
+    if isinstance(dialogue, dict):
+        for cue in dialogue.get('cues') or []:
+            if isinstance(cue, dict):
+                rec = cue.get('recording')
+                if isinstance(rec, dict) and isinstance(rec.get('slot'), str):
+                    used.add(rec['slot'])
+    number = 4
+    while f'audio{number}' in used:
+        number += 1
+    return f'audio{number}'
 
 
 def _ensure_requires(tl: dict[str, Any], feature: str) -> None:
@@ -321,8 +380,23 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             elif slot:
                 existing = next((c for c in clips if isinstance(c, dict) and c.get('slot') == slot), None)
             if existing is not None:
+                if item.audio_slot and 'slot' not in clip:
+                    clip['slot'] = item.audio_slot
                 existing.update(clip)
+                slot = existing.get('slot') or slot
             else:
+                if clip.get('file'):
+                    if not slot:
+                        slot = _free_audio_slot(tl)
+                    elif slot in _WIRED_AUDIO_SLOTS:
+                        raise StudioError(
+                            f'Uploaded audio clip cannot use wired input slot {slot!r}; '
+                            'use @audio4+ or omit slot to auto-allocate from @audio4+.',
+                            code='invalid_arguments',
+                        )
+                    clip['slot'] = slot
+                elif item.audio_slot and 'slot' not in clip:
+                    clip['slot'] = item.audio_slot
                 clips.append(clip)
             applied.append(f'upsert_audio_clip:{clip_id or slot or "new"}')
 

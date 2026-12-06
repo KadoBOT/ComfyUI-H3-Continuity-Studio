@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} fro
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=e18136084069';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=f7264aff9027';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
@@ -12,17 +12,17 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=f6f8d18df512';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c8aa8e93e92e';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=c0cf161d0311';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=35c30f734cb3';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=847ed33550eb';
-import { pictureRefs } from './h3c_pictures.mjs?v=ce26557aa078';
-import { voiceRefs } from './h3c_voices.mjs?v=901c38be7887';
+import { studio } from './h3c_studio.mjs?v=14e8d698c946';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=5f64bec21b1b';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=0cfeba53d294';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=b5d25fc9fe58';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=e058450dee5a';
+import { pictureRefs } from './h3c_pictures.mjs?v=6a0ed8015aec';
+import { voiceRefs } from './h3c_voices.mjs?v=064fb55b6cbf';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=a7346287a5db';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=f1c8e1d2aaa4';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=09b77dfd7158';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=31e657cd6521';
-import { TakesClient } from './h3c_takes.mjs?v=fc6bda27f4ca';
+import { TakesClient } from './h3c_takes.mjs?v=4611ca9e0d80';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=0559f3f3139d';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -1832,15 +1832,36 @@ export class TimelineHost {
     for (const clip of state.audio_clips ?? []) {
       if (!clip.file) continue;
       connected.audios.push({name: clip.slot, title: clip.title || clip.file.filename,
-        file: clip.file.filename, mediaFile: clip.file, conflict: connected.audios.some(ref => ref.name === clip.slot)});
+        file: clip.file.filename, mediaFile: clip.file, audioClip: true,
+        conflict: connected.audios.some(ref => ref.name === clip.slot)
+          ? `@${clip.slot} has both a connected audio input and an uploaded audio clip.` : false});
     }
-    connected.audios.push(...voiceRefs(state));
+    for (const voice of voiceRefs(state)) {
+      const existing = connected.audios.find(ref => ref.name === voice.name);
+      connected.audios.push({...voice, voiceClip: true,
+        conflict: existing
+          ? (existing.audioClip
+            ? `@${voice.name} has both an audio clip and a voice clip.`
+            : `@${voice.name} has both a connected audio input and a voice clip.`)
+          : false});
+    }
     connected.images.push(...pictureRefs(state, viewUrl));
     for (const ref of state.refmods ?? []) {
       if (!includeInactive && (ref.strength ?? 1) <= 0) continue;
       const choice = this.refmodChoices?.find(item => item.name === ref.name && item.member === (ref.member ?? -1));
       const pool = ref.kind === 'audio' ? connected.audios : connected.images;
-      const conflict = pool.some(item => item.name === ref.slot);
+      const existing = pool.find(item => item.name === ref.slot);
+      const conflict = existing
+        ? (ref.kind === 'audio'
+          ? (existing.audioClip
+            ? `@${ref.slot} has both a Timeline audio clip and a RefMod.`
+            : existing.voiceClip
+              ? `@${ref.slot} has both a voice clip and a RefMod.`
+              : `@${ref.slot} has both an audio input and a RefMod.`)
+          : (existing.studio
+            ? `@${ref.slot} has both a Studio picture and a RefMod.`
+            : `@${ref.slot} has both an image input and a RefMod.`))
+        : false;
       pool.push({name: ref.slot, title: choice?.title || ref.name, refmod: true, conflict,
         preview: choice?.thumbnail ? api.apiURL(`/h3c/refmods/thumbnail?${new URLSearchParams({name: ref.name})}`) : null});
     }

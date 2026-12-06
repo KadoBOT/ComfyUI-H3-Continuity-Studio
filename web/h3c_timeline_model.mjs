@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=35c30f734cb3';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=b5d25fc9fe58';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=6bc30d9a9c2b';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=35c30f734cb3';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=b5d25fc9fe58';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -2073,11 +2073,32 @@ export function describeBox(state, index, connected, context, renderIndex = null
   }
   const imported = isImported(state, index);
   if (!text && !imported) problems.push('The prompt is empty.');
+  const conflictMessage = (name) => {
+    const detail = typeof connected.conflicts?.get === 'function' ? connected.conflicts.get(name) : '';
+    if (detail) return detail;
+    if (referenceType(name) === 'audio') {
+      return mods.has(name)
+        ? `@${name} has both an audio input and a RefMod.`
+        : `@${name} has both a connected audio input and an uploaded audio clip.`;
+    }
+    return slotNumber(name) > 16
+      ? `@${name} has both a Studio picture and a RefMod.`
+      : `@${name} has both an image input and a RefMod.`;
+  };
   for (const item of found) {
     if (connected.problems?.has(item.name)) problems.push(connected.problems.get(item.name));
     const pool = connected[{image: 'images', audio: 'audios', video: 'videos', video_audio: 'video_audios'}[item.kind]];
     if (!pool?.has(item.name) && !mods.has(item.name)) problems.push(`@${item.name} is not connected.`);
-    if (connected.conflicts?.has(item.name)) problems.push(`@${item.name} has both an image input and a RefMod.`);
+    if (connected.conflicts?.has(item.name)) {
+      const msg = conflictMessage(item.name);
+      if (!problems.includes(msg)) problems.push(msg);
+    }
+  }
+  for (const name of audios) {
+    if (connected.conflicts?.has(name)) {
+      const msg = conflictMessage(name);
+      if (!problems.includes(msg)) problems.push(msg);
+    }
   }
   for (const name of videos) {
     if (!connected.videos?.has(name) && !problems.includes(`@${name} is not connected.`)) problems.push(`@${name} is not connected.`);
