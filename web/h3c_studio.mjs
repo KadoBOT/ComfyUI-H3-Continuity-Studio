@@ -16,7 +16,7 @@ import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=59bd204b9854';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=5c942d04a4b4';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a59f68670f22';
-import {listCenterTabs, listInspectorModes, matchesMode, onPluginsChanged, registerCenterTab, registerInspectorMode} from './h3c_plugins.mjs?v=1ccdc8151a12';
+import {listCenterTabs, listInspectorModes, matchesMode, onPluginsChanged, registerCenterTab, registerInspectorMode} from './h3c_plugins.mjs?v=04a41cff0e50';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {

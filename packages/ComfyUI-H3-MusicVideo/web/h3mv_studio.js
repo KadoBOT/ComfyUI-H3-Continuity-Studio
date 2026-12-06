@@ -2,6 +2,7 @@
 // Hooks cleanly into `window.H3CStudioPlugins` without patching `app.graphToPrompt` or colliding with `h3c.*`.
 
 import { app } from '../../scripts/app.js';
+import { registerPoseHooks } from './h3mv_pose_lane.mjs';
 
 const STYLE_ID = 'h3mv-studio-style';
 
@@ -129,6 +130,7 @@ function registerMusicVideoHooks(plugins) {
     },
   });
 
+  registerPoseHooks(plugins);
   plugins.__h3mvRegistered = true;
   return true;
 }

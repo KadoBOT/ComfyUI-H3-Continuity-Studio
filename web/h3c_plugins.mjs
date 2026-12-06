@@ -1,11 +1,17 @@
 // Lightweight plugin hook registry for H3 Studio extensions (e.g. ComfyUI-H3-MusicVideo).
 // Pure ES module with zero ComfyUI globals; also publishes `globalThis.H3CStudioPlugins` for external web packs.
 
-const centerTabs = new Map();
-const inspectorModes = new Map();
-const timelineLanes = new Map();
-const promptTemplates = new Map();
-const listeners = new Set();
+const _registry = (typeof globalThis !== 'undefined' && globalThis.__h3cPluginRegistry) || {
+  centerTabs: new Map(),
+  inspectorModes: new Map(),
+  timelineLanes: new Map(),
+  promptTemplates: new Map(),
+  listeners: new Set(),
+};
+if (typeof globalThis !== 'undefined' && !globalThis.__h3cPluginRegistry) {
+  globalThis.__h3cPluginRegistry = _registry;
+}
+const {centerTabs, inspectorModes, timelineLanes, promptTemplates, listeners} = _registry;
 
 function notify() {
   for (const listener of [...listeners]) {

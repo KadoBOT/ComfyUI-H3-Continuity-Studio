@@ -2,11 +2,13 @@
 
 from aiohttp import web
 
-from . import __version__, tiers
+from . import __version__, pose, tiers
 
 HEALTH_ROUTE = "/h3mv/health"
 CAPABILITIES_ROUTE = "/h3mv/capabilities"
-ROUTES = (HEALTH_ROUTE, CAPABILITIES_ROUTE)
+POSE_LIST_ROUTE = "/h3mv/pose/list"
+POSE_PREVIEW_ROUTE = "/h3mv/pose/preview"
+ROUTES = (HEALTH_ROUTE, CAPABILITIES_ROUTE, POSE_LIST_ROUTE, POSE_PREVIEW_ROUTE)
 
 _registered = False
 
@@ -17,6 +19,46 @@ async def health_handler(request):
 
 async def capabilities_handler(request):
     return web.json_response({"ok": True, "version": __version__, **tiers.capabilities()})
+
+
+async def pose_list_handler(request):
+    sequence = request.query.get("sequence", "default")
+    cache_dir = pose.pose_cache_dir(sequence)
+    items = []
+    if cache_dir is not None and cache_dir.is_dir():
+        for entry in sorted(cache_dir.glob("pose_*.pt")):
+            stat = entry.stat()
+            items.append({"file": entry.name, "bytes": stat.st_size, "mtime": stat.st_mtime})
+    return web.json_response({"ok": True, "sequence": sequence, "items": items})
+
+
+async def pose_preview_handler(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Expected JSON body"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "Expected JSON object"}, status=400)
+    src_fps = float(body.get("src_fps", 24.0) or 24.0)
+    raw_frames = max(1, int(body.get("frames", 73) or 73))
+    keyframe_step = max(1, int(body.get("keyframe_step", pose.GRID) or pose.GRID))
+    mode = str(body.get("mode", "add_guide"))
+    has_native_root = bool(body.get("has_native_scene_root", True))
+    frames_24 = max(1, int(round(raw_frames * pose.FPS / src_fps))) if abs(src_fps - pose.FPS) > 1e-3 else raw_frames
+    keyframes = pose.select_keyframe_indices(frames_24, step=keyframe_step)
+    warnings = []
+    if abs(src_fps - pose.FPS) > 1e-3:
+        warnings.append(f"Source {src_fps:.1f} fps will be normalized to 24 fps CFR ({raw_frames}f -> {frames_24}f) via H3MV_FPSNormalize24.")
+    if mode == "imported_video" and not has_native_root:
+        warnings.append("Imported dance clip is at scene root; prepend a native H3 establishing shot to keep H3C_ContinuityProtection active.")
+    return web.json_response({
+        "ok": True,
+        "mode": mode,
+        "src_fps": src_fps,
+        "frames_24fps": frames_24,
+        "keyframe_indices": keyframes,
+        "warnings": warnings,
+    })
 
 
 def register(server=None) -> bool:
@@ -34,6 +76,8 @@ def register(server=None) -> bool:
         return False
     server.routes.get(HEALTH_ROUTE)(health_handler)
     server.routes.get(CAPABILITIES_ROUTE)(capabilities_handler)
+    server.routes.get(POSE_LIST_ROUTE)(pose_list_handler)
+    server.routes.post(POSE_PREVIEW_ROUTE)(pose_preview_handler)
     server._h3mv_routes_registered = True
     _registered = True
     return True

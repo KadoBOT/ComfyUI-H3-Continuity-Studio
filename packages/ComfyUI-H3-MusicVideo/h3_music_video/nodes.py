@@ -2,10 +2,11 @@
 
 import json
 import math
+import os
 
 from comfy_api.latest import io
 
-from . import stems as stem_engine
+from . import pose as pose_engine, stems as stem_engine
 
 CATEGORY = "H3 Music Video"
 FPS = 24.0
@@ -266,3 +267,157 @@ class H3MV_StereoStemPacker(io.ComfyNode):
             dither_amp=dither_amp,
         )
         return io.NodeOutput(packed, json.dumps(stats, indent=2))
+
+
+class H3MV_FPSNormalize24(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_FPSNormalize24",
+            display_name="H3MV FPS Normalize 24fps",
+            category=CATEGORY,
+            description="Smoothly converts external video renders (e.g. 16 fps Wan-Animate / VACE) to 24 fps CFR with 32px-aligned sizing before H3 Timeline ingest.",
+            inputs=[
+                io.Image.Input("images"),
+                io.Float.Input("src_fps", default=16.0, min=1.0, max=240.0, step=0.1),
+                io.Combo.Input("mode", options=["blend", "nearest"], default="blend"),
+                io.Boolean.Input("align_32px", default=True),
+            ],
+            outputs=[
+                io.Image.Output(display_name="images_24fps"),
+                io.String.Output(display_name="info"),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, images, src_fps: float = 16.0, mode: str = "blend", align_32px: bool = True) -> io.NodeOutput:
+        out, info = pose_engine.normalize_fps_to_24(images, src_fps=src_fps, mode=mode, align_32px=align_32px)
+        return io.NodeOutput(out, json.dumps(info, indent=2))
+
+
+class H3MV_DWPoseExtractor(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_DWPoseExtractor",
+            display_name="H3MV DWPose Extractor",
+            category=CATEGORY,
+            description="Extracts a 24 fps dance/body skeleton sequence and 17-frame-aligned pose keyframes for H3 AddGuide or Wan-Animate/VACE.",
+            inputs=[
+                io.Image.Input("images"),
+                io.Float.Input("src_fps", default=24.0, min=1.0, max=240.0, step=0.1),
+                io.Boolean.Input("normalize_to_24fps", default=True),
+                io.Int.Input("keyframe_step", default=17, min=1, max=90),
+                io.Combo.Input("backend", options=["auto", "dwpose", "kinematic_fallback"], default="auto"),
+                io.String.Input("sequence_name", default="default"),
+            ],
+            outputs=[
+                io.Image.Output(display_name="pose_images"),
+                io.Image.Output(display_name="keyframe_poses"),
+                io.String.Output(display_name="keyframe_indices_json"),
+                io.String.Output(display_name="pose_metadata_json"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        images,
+        src_fps: float = 24.0,
+        normalize_to_24fps: bool = True,
+        keyframe_step: int = 17,
+        backend: str = "auto",
+        sequence_name: str = "default",
+    ) -> io.NodeOutput:
+        res = pose_engine.extract_pose_sequence(
+            images,
+            src_fps=src_fps,
+            normalize_to_24fps=normalize_to_24fps,
+            keyframe_step=keyframe_step,
+            backend=backend,
+            cache_dir=pose_engine.pose_cache_dir(sequence_name),
+        )
+        return io.NodeOutput(
+            res["pose_images"],
+            res["keyframe_poses"],
+            json.dumps(res["keyframe_indices"]),
+            json.dumps(res["metadata"], indent=2),
+        )
+
+
+class H3MV_PoseGuideExport(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_PoseGuideExport",
+            display_name="H3MV Pose Guide Export",
+            category=CATEGORY,
+            description="Exports 17-frame-aligned pose keyframes into output/h3_previews for H3C_Timeline AddGuide / First / Last wiring.",
+            inputs=[
+                io.Image.Input("keyframe_poses"),
+                io.String.Input("keyframe_indices_json", default="[0]"),
+                io.String.Input("box_id", default="b001"),
+            ],
+            outputs=[
+                io.String.Output(display_name="guide_manifest_json"),
+                io.Image.Output(display_name="first_frame"),
+                io.Image.Output(display_name="last_frame"),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, keyframe_poses, keyframe_indices_json: str = "[0]", box_id: str = "b001") -> io.NodeOutput:
+        indices = json.loads(keyframe_indices_json or "[0]")
+        manifest = pose_engine.export_pose_guides(keyframe_poses, indices, box_id=box_id)
+        return io.NodeOutput(json.dumps(manifest, indent=2), keyframe_poses[:1], keyframe_poses[-1:])
+
+
+class H3MV_PoseClipIngest(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3MV_PoseClipIngest",
+            display_name="H3MV Pose Clip Ingest (imported-videos-1)",
+            category=CATEGORY,
+            description="Normalizes a Wan-Animate/VACE rendered dance clip to 24 fps CFR and ingests it into an H3 Timeline sequence via imported-videos-1.",
+            inputs=[
+                io.Image.Input("images"),
+                io.String.Input("sequence_name", default="music_video_starter"),
+                io.String.Input("box_id", default="b_pose_001"),
+                io.Float.Input("src_fps", default=16.0, min=1.0, max=240.0, step=0.1),
+                io.Combo.Input("vfi_mode", options=["blend", "nearest"], default="blend"),
+                io.String.Input("clip_name", default="pose_dance"),
+                io.Boolean.Input("has_native_scene_root", default=True),
+            ],
+            outputs=[
+                io.String.Output(display_name="timeline_box_json"),
+                io.String.Output(display_name="info"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        images,
+        sequence_name: str = "music_video_starter",
+        box_id: str = "b_pose_001",
+        src_fps: float = 16.0,
+        vfi_mode: str = "blend",
+        clip_name: str = "pose_dance",
+        has_native_scene_root: bool = True,
+    ) -> io.NodeOutput:
+        import folder_paths
+        seq_folder = os.path.join(folder_paths.get_output_directory(), "h3_sequences", pose_engine._safe_name(sequence_name))
+        res = pose_engine.ingest_pose_rendered_clip(
+            seq_folder,
+            images,
+            box_id=box_id,
+            clip_name=clip_name,
+            src_fps=src_fps,
+            vfi_mode=vfi_mode,
+            has_native_scene_root=has_native_scene_root,
+        )
+        return io.NodeOutput(
+            json.dumps(res["timeline_box"], indent=2),
+            json.dumps({"normalization": res["normalization"], "advisory": res["advisory"]}, indent=2),
+        )
