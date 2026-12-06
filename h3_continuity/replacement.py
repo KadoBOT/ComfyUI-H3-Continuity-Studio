@@ -205,8 +205,9 @@ def static_key(timeline, bridge, context):
             for item in dialogue.projected(timeline)
             if item["state"] != "bound" or any(a < span[1] and b > span[0] for a, b, _ in item["segments"])]
     marks = [{key: mark.get(key) for key in ("id", "box", "take", "start", "end")} for mark in dialogue.observed(timeline)]
-    clips = [{key: clip.get(key) for key in ("slot", "file", "start", "source_start", "duration", "locked", "in_full_video")}
-             for clip in timeline.audio_clips if clip.get("locked") or clip.get("in_full_video")]
+    clips = [{**{key: clip.get(key) for key in ("slot", "file", "start", "source_start", "duration", "locked", "in_full_video")},
+              **({"master_audio": True} if clip.get("master_audio") is True else {})}
+             for clip in timeline.audio_clips if clip.get("locked") or clip.get("in_full_video") or clip.get("master_audio")]
     bound = {clip['slot'] for clip in timeline.audio_clips if 'box_windows' in clip}
     for clip in clips:
         if clip['slot'] in bound:

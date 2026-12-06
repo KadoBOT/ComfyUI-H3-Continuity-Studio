@@ -147,7 +147,8 @@ def _schemas():
     # A clip's other videos: up to three more H3 generations of its time. Native parsing checks the swaps.
     layer = _object({"id": ID, "seed": SEED, "prompt": TEXT, "first": endpoint, "last": endpoint,
                      "previews": _array(preview), "memory": {"enum": ["off", "scene", "scene_tail", "selected", "cast"]},
-                     "memories": _array(moment, maxItems=3), "dialogue": {"enum": ["cues", "manual"]}}, ("id",))
+                     "memories": _array(moment, maxItems=3), "dialogue": {"enum": ["cues", "manual"]},
+                     "vocals_on_screen": BOOL}, ("id",))
     switch = _object({"cuts": _array(_object({"at": FRAME, "to": ID}, ("at", "to")), minItems=1),
                       "fade": {"type": "integer", "minimum": 0, "maximum": 12}, "sound": ID,
                       "align": {"type": "object"}}, ("cuts", "fade", "sound"))
@@ -156,7 +157,8 @@ def _schemas():
                    "last": {"anyOf": [IMAGE, {"const": ""}]}, "previews": _array(preview),
                    "plate_changes": _array(change), "memory": {"enum": ["off", "scene", "scene_tail", "selected", "cast"]},
                    "memories": _array(moment, maxItems=3), "schedule": {}, "source": {}, "cast": {"type": "object"},
-                   "dialogue": {"enum": ["cues", "manual"]}, "layers": _array(layer, maxItems=3), "switch": switch},
+                   "dialogue": {"enum": ["cues", "manual"]}, "vocals_on_screen": BOOL,
+                   "layers": _array(layer, maxItems=3), "switch": switch},
                   extra=True)
     box["anyOf"] = [{"required": ["frames"]}, {"required": ["seconds"]}]
     insertion = _object({"before": ID, "mode": {"const": "insert"}, "frames": {"type": "integer", "enum": [12, 29, 46]},
@@ -178,10 +180,12 @@ def _schemas():
     audio_slot = {"type": "string", "pattern": r"^audio[1-9][0-9]*$"}
     audio = _object({"track": ID, "slot": audio_slot, "file": FILE, "start": NONNEGATIVE,
                      "source_start": NONNEGATIVE, "duration": POSITIVE, "source_duration": POSITIVE, "description": TEXT,
-                     "layer": {"enum": ["music", "soundscape", "shot"]}, "in_full_video": BOOL, "locked": BOOL,
+                     "layer": {"enum": ["music", "soundscape", "shot"]}, "in_full_video": BOOL, "master_audio": BOOL,
+                     "locked": BOOL,
                      'box_windows': box_windows},
                     ("slot", "start", "source_start", "duration"), extra=True)
     line = _object({"version": {"type": "integer", "const": 1}, "prompt": TEXT, "boxes": _array(box, minItems=1),
+                    "workspace_mode": {"enum": ["standard", "music_video"]},
                     "requires": _array({"type": "string", "minLength": 1}, uniqueItems=True),
                     "tracks": _array(_object({"id": ID, "type": {"enum": ["video", "audio", "text"]}, "name": TEXT}, ("id", "type", "name"))),
                     "text_lanes": _array(_object({"track": ID, "attachment": {"type": "object"}}, ("track", "attachment"))),

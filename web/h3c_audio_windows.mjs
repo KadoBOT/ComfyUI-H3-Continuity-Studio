@@ -173,7 +173,7 @@ export function lockEligibility(state, clip) {
   if(!replacedByFile && (state.refmods??[]).some(ref=>ref.slot===resolvedSlot && (ref.strength??1)>0)) {
     conflicts.push('Box-bound audio cannot use an aliased audio RefMod; restore or switch its source before locking.');
   }
-  if(clip.in_full_video && !equivalentWindows(outputWindows(clip,resolveWindows(clip,boxes),parts),outputWindows(candidate,resolveWindows(candidate,boxes),parts))) {
+  if((clip.in_full_video || clip.master_audio) && !equivalentWindows(outputWindows(clip,resolveWindows(clip,boxes),parts),outputWindows(candidate,resolveWindows(candidate,boxes),parts))) {
     for(let index=1;index<state.boxes.length;index++)if((state.bridges??[]).some(b=>b.before===state.boxes[index].id && b.mode!=='replace')) {
       conflicts.push(`Resolve the inserted bridge before box ${index+1} before locking: locking would change this soundtrack's playback.`);
     }

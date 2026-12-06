@@ -1,32 +1,33 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {TrackEditor} from './h3c_track_editor.mjs?v=2c2fa3c411f5';
+import {TrackEditor} from './h3c_track_editor.mjs?v=7154ad3545ad';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=3a0b81702cb5';
+import {listPromptTemplates, listTimelineLanes, matchesMode, onPluginsChanged, registerPromptTemplate, registerTimelineLane} from './h3c_plugins.mjs?v=04a41cff0e50';
 import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=58eb8a9d96d7';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=df3b1e0722c1';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=c1fb10426b20';
-import * as model from './h3c_timeline_model.mjs?v=35c30f734cb3';
-import * as videoLayers from './h3c_layers.mjs?v=35c30f734cb3';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=4e83397ae051';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=35c30f734cb3';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=f1c8e1d2aaa4';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=01c908fa4272';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=6d21a0eaa97c';
+import * as model from './h3c_timeline_model.mjs?v=3734c7e02e96';
+import * as videoLayers from './h3c_layers.mjs?v=3734c7e02e96';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=395789c4f730';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=3734c7e02e96';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=e78c7ab818ec';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=cc9153a5c313';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=6176f29b3562';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=81c10cd8532c';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=9cd54f92108b';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=ce26557aa078';
+import { CastPage } from './h3c_cast.mjs?v=ae5b268b50cd';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=f3613723b8c1';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=b59ca47cba11';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=8dd6d3ba2507';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=c8fc76aa9c9e';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=0e1dffc559be';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=1eceda6a6f95';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=fc6bda27f4ca';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=cb65fdf9ae02';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4f53fe82a7b5';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=76236a4dac02';
 
 export { MAX_TAKES };
 
@@ -726,10 +727,12 @@ export class TimelineEditor {
     this.stackEl.hidden = true;
     this.stackCollapsed = false;
     this.audioLanes = new AudioLanes(this);
+    this.pluginLanesEl = el('div', 'h3ct-plugin-lanes');
+    this._pluginLanes = new Map();
     this.trackEditor = new TrackEditor(this);
     this.dialogue = new DialoguePanel(this);
     this.chain = new ChainSettings(this);
-    lane.append(this.stillsEl, this.rulerEl, this.trackEl, this.trackEditor.root, this.stackEl, this.audioLanes.root, this.audioLanes.settings,
+    lane.append(this.stillsEl, this.rulerEl, this.trackEl, this.trackEditor.root, this.stackEl, this.audioLanes.root, this.pluginLanesEl, this.audioLanes.settings,
       this.dialogue.root, this.playheadOverlay);
     this.hintEl = el('p', 'h3ct-hint');
     this.readOnlyEl = el('p', 'h3ct-hint problem');
@@ -1094,7 +1097,9 @@ export class TimelineEditor {
     this.clipShotsEl = el('div');
     this.clipShotsEl.append(this.previewsEl, this.platesDetails);
     this.tabPanels.still.append(this.layerShotsNote, this.clipShotsEl);
-    this.tabPanels.prompt.append(promptTabs, this.promptRefsEl, this.structureEl, this.promptMarks.root, this.reviseDetails, shared);
+    this.promptTemplateBar = el('div', 'h3ct-row h3ct-prompt-templates');
+    this.promptTemplateBar.hidden = true;
+    this.tabPanels.prompt.append(this.promptTemplateBar, promptTabs, this.promptRefsEl, this.structureEl, this.promptMarks.root, this.reviseDetails, shared);
     this.effectivePromptEl = el('details');
     this.promptReferencesDetails = disclosure('References mentioned in this clip', this.tabPanels.references);
     this.tabPanels.references.append(this.referenceOverviewEl, this.chipsEl,
@@ -1119,7 +1124,22 @@ export class TimelineEditor {
     this.castChipsEl.setAttribute('aria-label', 'Characters, places and props in this clip');
     const cast = el('section');
     cast.append(el('div', 'h3ct-section-heading', 'In this clip'), this.castChipsEl);
-    this.tabPanels.prompt.prepend(cast, this.promptProblemEl, this.dialogueField);
+    this.vocalsInput = el('input');
+    this.vocalsInput.type = 'checkbox';
+    this.vocalsInput.setAttribute('aria-label', 'On-screen vocals (Singing)');
+    this.vocalsBadge = el('span', 'h3ct-hint', 'Closed-Lip');
+    this.vocalsInput.addEventListener('change', () => {
+      const box = this.box();
+      if (!box || this.readOnly.length) return;
+      if (this.vocalsInput.checked) box.vocals_on_screen = true;
+      else delete box.vocals_on_screen;
+      this.commit();
+    });
+    this.vocalsField = el('label', 'h3ct-field h3ct-vocals-field');
+    this.vocalsField.title = 'Mark this clip as on-screen singing (prevents full-video replay bleed across cuts). Untick for rear/instrumental closed-lip shots.';
+    this.vocalsField.append(el('span', 'h3ct-label', 'Vocals'), this.vocalsInput, this.vocalsBadge);
+    this.vocalsField.hidden = true;
+    this.tabPanels.prompt.prepend(cast, this.promptProblemEl, this.dialogueField, this.vocalsField);
     this.checks = new CheckPanel(this);
     this.continuityDetails = new SwitchSection('Continuity check', {auto: true});
     this.continuityDetails.body.append(this.checks.root);
@@ -1140,6 +1160,10 @@ export class TimelineEditor {
     this.panelEl.append(panelHead, this.importMetaEl, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
       ...['prompt', 'still', 'takes', 'box'].map(key => this.tabPanels[key]));
     this.setTab(this.activeTab);
+    this._unsubscribePlugins = onPluginsChanged(() => {
+      this.syncPluginLanes();
+      this.renderPromptTemplates();
+    });
 
     this.refmodsEl = el('details', 'h3ct-advanced');
     this.referencesEl = el('details', 'h3ct-advanced');
@@ -4472,10 +4496,82 @@ export class TimelineEditor {
     this.commit();
   }
 
+  workspaceMode() {
+    return this.state?.workspace_mode === 'music_video' ? 'music_video' : 'standard';
+  }
+
+  isMusicVideoMode() {
+    return this.workspaceMode() === 'music_video';
+  }
+
+  registerTimelineLane(spec) {
+    return registerTimelineLane(spec);
+  }
+
+  registerPromptTemplate(spec) {
+    return registerPromptTemplate(spec);
+  }
+
+  applyWorkspaceMode(mode = this.workspaceMode()) {
+    const mv = mode === 'music_video';
+    this.renderBridgeSwitch();
+    if (this.sceneMap?.root) this.sceneMap.root.hidden = mv;
+    if (this.cast?.preparation?.root) this.cast.preparation.root.hidden = mv;
+    this.syncPluginLanes(mode);
+    this.renderPromptTemplates(mode);
+  }
+
+  syncPluginLanes(mode = this.workspaceMode()) {
+    if (!this.pluginLanesEl) return;
+    const active = new Map(listTimelineLanes().map((spec) => [spec.id, spec]));
+    for (const [id, mounted] of [...this._pluginLanes.entries()]) {
+      if (!active.has(id)) {
+        mounted.root.remove();
+        this._pluginLanes.delete(id);
+      }
+    }
+    for (const [id, spec] of active.entries()) {
+      let mounted = this._pluginLanes.get(id);
+      if (!mounted) {
+        const root = el('div', 'h3ct-plugin-lane');
+        root.dataset.laneId = id;
+        root.setAttribute('aria-label', spec.label);
+        spec.render?.(root, {editor: this, state: this.state, mode});
+        this.pluginLanesEl.append(root);
+        mounted = {spec, root};
+        this._pluginLanes.set(id, mounted);
+      } else {
+        mounted.spec = spec;
+      }
+      const visible = matchesMode(spec, mode);
+      mounted.root.hidden = !visible;
+      if (visible) spec.update?.(mounted.root, {editor: this, state: this.state, mode});
+    }
+    this.pluginLanesEl.hidden = ![...this._pluginLanes.values()].some((m) => !m.root.hidden);
+  }
+
+  renderPromptTemplates(mode = this.workspaceMode()) {
+    if (!this.promptTemplateBar) return;
+    const templates = listPromptTemplates(mode);
+    this.promptTemplateBar.hidden = !templates.length;
+    if (!templates.length) {
+      if (this.promptTemplateBar.firstChild) this.promptTemplateBar.replaceChildren();
+      return;
+    }
+    const label = el('span', 'h3ct-label', 'Templates');
+    const buttons = templates.map((spec) => button(spec.label, spec.description || spec.label, () => {
+      const box = this.box();
+      if (!box || this.readOnly.length) return;
+      spec.apply(box, this.state, this);
+      this.commit();
+    }));
+    this.promptTemplateBar.replaceChildren(label, ...buttons);
+  }
+
   renderBridgeSwitch() {
     const box = this.box(), index = this.selected, fresh = index > 0 && !!box?.cut;
-    this.bridgeDetails.hidden = !fresh;
-    if (!fresh) return;
+    this.bridgeDetails.hidden = !fresh || this.isMusicVideoMode();
+    if (!fresh || this.isMusicVideoMode()) return;
     const bridge = model.bridgeOf(this.state, index);
     const insert = this.bridges.blocked('insert');
     const replace = this.bridges.unavailable() || this.bridges.blocked('replace');
@@ -4655,7 +4751,18 @@ export class TimelineEditor {
     this.memoryDetails.set(memory !== 'off', {disabled: locked,
       state: {off: 'Off', scene: 'Same scene', scene_tail: 'Scene tail (latest)', selected: 'Selected moments', cast: 'Cast'}[memory] ?? memory});
     this.sceneMap.render();
+    if (this.sceneMap?.root) this.sceneMap.root.hidden = this.isMusicVideoMode();
+    if (this.vocalsField) {
+      const hasLyrics = String(box.prompt ?? '').includes('<|lyrics_start|>');
+      const singing = box.vocals_on_screen === true || hasLyrics;
+      this.vocalsField.hidden = !this.isMusicVideoMode() && !singing;
+      this.vocalsInput.checked = box.vocals_on_screen === true;
+      this.vocalsInput.disabled = locked;
+      this.vocalsBadge.textContent = singing ? 'Singing (on-screen vocals)' : 'Rear / Closed-Lip';
+    }
     this.renderBridgeSwitch();
+    this.renderPromptTemplates();
+    this.syncPluginLanes();
     this.renderFeedback();
     this.leftButton.disabled = locked || this.selected === 0;
     this.rightButton.disabled = locked || this.selected >= this.state.boxes.length - 1;

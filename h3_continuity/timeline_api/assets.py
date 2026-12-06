@@ -132,7 +132,7 @@ class Assets:
             elif kind in ("picture", "audio", "video"):
                 folder, root_kind = "h3_api/" + ("pictures" if kind == "picture" else kind), "input"
             else:
-                folder, root_kind = "whisper", "user"
+                folder, root_kind = "h3c_whisper", "user"
             role = self._install(temporary, self.roots[root_kind], Path(folder) / filename, checksum)
             original = self._install(temporary, self.records.root, Path("originals") / filename, checksum)
             asset_id = "asset_" + checksum

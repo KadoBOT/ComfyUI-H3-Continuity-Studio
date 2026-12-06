@@ -6,7 +6,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=35c30f734cb3';
+import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=3734c7e02e96';
 import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
 
 import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=1eceda6a6f95';
@@ -14,8 +14,9 @@ import {historyShortcut} from './h3c_history.mjs?v=0559f3f3139d';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=59bd204b9854';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b1427b395cd3';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4f53fe82a7b5';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=2cf4b6c7d7a9';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=76236a4dac02';
+import {listCenterTabs, listInspectorModes, matchesMode, onPluginsChanged, registerCenterTab, registerInspectorMode} from './h3c_plugins.mjs?v=04a41cff0e50';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -425,8 +426,13 @@ export class Studio {
     this.libraryManager = null;
     this.shuttleSpeed = 0;
     this._reverseTimer = null;
+    this._pluginCenterTabs = new Map();
+    this._pluginInspectorModes = new Map();
+    this._mvHiddenStillPrompts = false;
     this.layout = this.loadLayout();
     this.build();
+    this._unsubscribePlugins = onPluginsChanged(() => this.syncPluginHooks());
+    this.syncPluginHooks();
     this.mobileMedia.addEventListener('change', () => this.layoutChanged());
     this.narrowMedia.addEventListener('change', () => this.layoutChanged());
     window.visualViewport?.addEventListener('resize', () => this.resizeViewport());
@@ -678,7 +684,7 @@ export class Studio {
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
     this.library.setAttribute('aria-label', 'References');
-    const nav = el('nav', 'h3cx-library-nav');
+    const nav = this.nav = el('nav', 'h3cx-library-nav');
     nav.setAttribute('role', 'tablist'); nav.setAttribute('aria-label', 'Workspace views');
     this.pageButtons = {};
     this.pages = {};
@@ -700,9 +706,11 @@ export class Studio {
       this.pageButtons[name].addEventListener('keydown', event => {
         if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
         event.preventDefault();
-        const index = CENTER.indexOf(name), next = event.key === 'Home' ? 0 : event.key === 'End' ? CENTER.length - 1
-          : (index + (event.key === 'ArrowRight' ? 1 : -1) + CENTER.length) % CENTER.length;
-        this.pageButtons[CENTER[next]].click(); this.pageButtons[CENTER[next]].focus();
+        const visible = [...CENTER, ...this._pluginCenterTabs.keys()].filter(key => this.pageButtons[key] && !this.pageButtons[key].hidden);
+        if (!visible.length) return;
+        const index = visible.indexOf(name), next = event.key === 'Home' ? 0 : event.key === 'End' ? visible.length - 1
+          : (index + (event.key === 'ArrowRight' ? 1 : -1) + visible.length) % visible.length;
+        this.pageButtons[visible[next]].click(); this.pageButtons[visible[next]].focus();
       });
       nav.append(this.pageButtons[name]);
     }
@@ -798,11 +806,24 @@ export class Studio {
       'Timeline name, width, height, context frames, carry audio and reference image size stay on the H3 Timeline node.']) notes.append(el('li', null, note));
     const back = decorateIcon(button('', '', () => this.close()), 'left', 'Back to graph', {text:true});
     back.title = 'Close Studio to edit the node settings';
+    this.workspaceModeSelect = el('select');
+    this.workspaceModeSelect.setAttribute('aria-label', 'Workspace mode');
+    for (const [value, label] of [['standard', 'Standard'], ['music_video', 'Music Video']]) {
+      const opt = el('option', null, label);
+      opt.value = value;
+      this.workspaceModeSelect.append(opt);
+    }
+    this.workspaceModeSelect.addEventListener('change', () => this.setWorkspaceMode(this.workspaceModeSelect.value));
+    const workspaceModeField = el('label', 'h3ct-field');
+    workspaceModeField.append(el('span', 'h3ct-label', 'Workspace'), this.workspaceModeSelect);
+    this.workspaceModeNote = el('p', 'h3cx-note', 'Music Video mode hides narrative Story, Scene Map, Reference Prep, Bridge, and multi-pass still prep panels.');
+    this.projectStillSection = section(null, this.projectStill);
     this.pages.project.append(
+      section('Workspace profile', workspaceModeField, this.workspaceModeNote),
       section('Shared prompt', el('p', 'h3cx-note', 'Applies to every clip.'), this.projectPrompt),
       section(null, this.projectChain),
       section('Project & Checkpoints', this.autosaveRow, this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
-      section(null, this.projectStill),
+      this.projectStillSection,
       section('Graph settings', notes, back));
     this.focus.append(focusHead, this.focusBody);
     const center = el('section', 'h3cx-center');
@@ -812,9 +833,11 @@ export class Studio {
     this.mobileMore = el('section', 'h3cx-mobile-more');
     this.mobileMore.setAttribute('aria-label', 'More Studio tools');
     this.mobileMore.append(el('h2', 'h3cx-title', 'Studio tools'));
+    this.mobileMoreButtons = {};
     for (const page of FOCUS.filter(name => name !== 'project')) {
       const label=page==='assets'?'References':page[0].toUpperCase()+page.slice(1);
-      this.mobileMore.append(button(label, `Open ${label}`, () => this.openFocus(page)));
+      const btn = this.mobileMoreButtons[page] = button(label, `Open ${label}`, () => this.openFocus(page));
+      this.mobileMore.append(btn);
     }
     main.append(this.mobileMore);
     this.mobileNav = el('nav', 'h3cx-mobile-nav');
@@ -1655,6 +1678,8 @@ export class Studio {
     this.trimmingPointer = null;
     this.focusedField = null;
     this.remembered = {host:this.host, snapshot:this.snapshot()};
+    const activePlugin = this._pluginCenterTabs?.get(this.focusPage);
+    if (activePlugin) activePlugin.spec.onHide?.({studio: this, host: this.host, editor: this.host?.editor, container: activePlugin.page});
     this.giveBack();
     this.root.hidden = true;
     closingHost?.saved?.syncPolling?.();
@@ -1750,20 +1775,173 @@ export class Studio {
     if (this.root.contains(field) && field.matches('input, textarea, select')) field.scrollIntoView({block:'nearest'});
   }
 
+  workspaceMode() {
+    return this.host?.editor?.state?.workspace_mode === 'music_video' ? 'music_video' : 'standard';
+  }
+
+  setWorkspaceMode(mode) {
+    const normalized = mode === 'music_video' ? 'music_video' : 'standard';
+    const editor = this.host?.editor;
+    if (editor?.state) {
+      if (normalized === 'music_video') editor.state.workspace_mode = 'music_video';
+      else delete editor.state.workspace_mode;
+      editor.commit?.();
+    }
+    this.applyWorkspaceMode(normalized);
+    this.renderNavigation();
+  }
+
+  registerCenterTab(spec) {
+    return registerCenterTab(spec);
+  }
+
+  registerInspectorMode(spec) {
+    return registerInspectorMode(spec);
+  }
+
+  syncPluginHooks(mode = this.workspaceMode()) {
+    const activeTabs = new Map(listCenterTabs().map((spec) => [spec.id, spec]));
+    for (const [id, mounted] of [...this._pluginCenterTabs.entries()]) {
+      if (!activeTabs.has(id)) {
+        mounted.spec.onHide?.({studio: this, host: this.host, editor: this.host?.editor, container: mounted.page});
+        mounted.button.remove();
+        mounted.page.remove();
+        delete this.pageButtons[id];
+        delete this.pages[id];
+        this._pluginCenterTabs.delete(id);
+        if (this.focusPage === id) this.backToViewer();
+      }
+    }
+    for (const [id, spec] of activeTabs.entries()) {
+      let mounted = this._pluginCenterTabs.get(id);
+      if (!mounted) {
+        const page = el('div', 'h3cx-page');
+        page.dataset.page = id;
+        page.id = `h3cx-page-${id}`;
+        page.setAttribute('role', 'tabpanel');
+        page.setAttribute('aria-labelledby', `h3cx-tab-${id}`);
+        page.hidden = true;
+        const tabBtn = button(spec.label, spec.title, () => this.openFocus(id));
+        if (spec.icon) decorateIcon(tabBtn, spec.icon, spec.label, {text: true});
+        tabBtn.setAttribute('role', 'tab');
+        tabBtn.id = `h3cx-tab-${id}`;
+        tabBtn.setAttribute('aria-controls', `h3cx-page-${id}`);
+        tabBtn.addEventListener('keydown', (event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const visible = [...CENTER, ...this._pluginCenterTabs.keys()].filter((key) => this.pageButtons[key] && !this.pageButtons[key].hidden);
+          if (!visible.length) return;
+          const idx = visible.indexOf(id);
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? visible.length - 1
+            : (idx + (event.key === 'ArrowRight' ? 1 : -1) + visible.length) % visible.length;
+          this.pageButtons[visible[next]].click();
+          this.pageButtons[visible[next]].focus();
+        });
+        spec.render?.(page, {studio: this, host: this.host, editor: this.host?.editor});
+        this.nav?.append(tabBtn);
+        this.focusBody?.append(page);
+        this.pageButtons[id] = tabBtn;
+        this.pages[id] = page;
+        mounted = {spec, button: tabBtn, page};
+        this._pluginCenterTabs.set(id, mounted);
+      } else {
+        mounted.spec = spec;
+      }
+      const allowed = matchesMode(spec, mode);
+      mounted.button.hidden = !allowed;
+      if (!allowed && this.focusPage === id) {
+        mounted.spec.onHide?.({studio: this, host: this.host, editor: this.host?.editor, container: mounted.page});
+        this.focusPage = null;
+        this.page = 'box';
+      }
+    }
+
+    const activeModes = new Map(listInspectorModes().map((spec) => [spec.kind, spec]));
+    for (const [kind, mounted] of [...this._pluginInspectorModes.entries()]) {
+      if (!activeModes.has(kind)) {
+        mounted.page.remove();
+        delete this.pages[kind];
+        this._pluginInspectorModes.delete(kind);
+        if (this.inspectorTarget?.kind === kind) {
+          this.inspectorTarget = {kind: 'clip', box: this.host?.editor?.box?.()?.id ?? null};
+        }
+      }
+    }
+    for (const [kind, spec] of activeModes.entries()) {
+      let mounted = this._pluginInspectorModes.get(kind);
+      if (!mounted) {
+        const page = el('div', 'h3cx-page');
+        page.dataset.page = kind;
+        page.hidden = true;
+        spec.render?.(page, {studio: this, host: this.host, editor: this.host?.editor});
+        this.inspector?.append(page);
+        this.pages[kind] = page;
+        mounted = {spec, page};
+        this._pluginInspectorModes.set(kind, mounted);
+      } else {
+        mounted.spec = spec;
+      }
+      if (!matchesMode(spec, mode) && this.inspectorTarget?.kind === kind) {
+        this.inspectorTarget = {kind: 'clip', box: this.host?.editor?.box?.()?.id ?? null};
+      }
+    }
+  }
+
+  applyWorkspaceMode(mode = this.workspaceMode()) {
+    const mv = mode === 'music_video';
+    if (this.root) this.root.dataset.workspaceMode = mode;
+    if (this.workspaceModeSelect && this.workspaceModeSelect.value !== mode) {
+      this.workspaceModeSelect.value = mode;
+    }
+    if (this.pageButtons?.story) this.pageButtons.story.hidden = mv;
+    if (this.mobileMoreButtons?.story) this.mobileMoreButtons.story.hidden = mv;
+    if (mv && this.focusPage === 'story') {
+      this.focusPage = null;
+      this.page = 'box';
+    }
+    if (this.projectStillSection) this.projectStillSection.hidden = mv;
+    const editor = this.host?.editor;
+    if (editor) {
+      const stillPrompts = editor.frameImages?.preparation?.root;
+      if (stillPrompts) {
+        if (mv) {
+          this._mvHiddenStillPrompts = !stillPrompts.hidden;
+          stillPrompts.hidden = true;
+        } else if (this._mvHiddenStillPrompts) {
+          stillPrompts.hidden = false;
+          this._mvHiddenStillPrompts = false;
+        }
+      }
+      if (editor.cast?.preparation?.root) editor.cast.preparation.root.hidden = mv;
+      editor.applyWorkspaceMode?.(mode);
+    }
+    this.syncPluginHooks(mode);
+  }
+
   openFocus(page, {link = true, refreshCast = true} = {}) {
     const referenceSection=page==='pictures'||page==='refmods'?page:null;
     if(referenceSection)page='assets';
-    if (!FOCUS.includes(page)) return;
+    const pluginTab = this._pluginCenterTabs.get(page);
+    if (!FOCUS.includes(page) && !pluginTab) return;
+    const mode = this.workspaceMode();
+    if (page === 'story' && mode === 'music_video') return;
+    if (pluginTab && !matchesMode(pluginTab.spec, mode)) return;
+    const prevPlugin = this._pluginCenterTabs.get(this.focusPage);
+    if (prevPlugin && this.focusPage !== page) {
+      prevPlugin.spec.onHide?.({studio: this, host: this.host, editor: this.host?.editor, container: prevPlugin.page});
+    }
     if (page === 'project') this.refreshProjectActions();
     if (page === 'story') this.refreshNativeStory();
     this.focusPage = page;
     this.libraryPage = page === 'project' ? 'references' : page;
     this.page = page;
-    this.focusTitle.textContent = page === 'assets' ? 'References' : page === 'project' ? 'Project settings'
+    this.focusTitle.textContent = pluginTab ? pluginTab.spec.label
+      : page === 'assets' ? 'References' : page === 'project' ? 'Project settings'
       : page[0].toUpperCase() + page.slice(1);
+    if (pluginTab) pluginTab.spec.onShow?.({studio: this, host: this.host, editor: this.host?.editor, container: pluginTab.page});
     if(page==='assets'&&this.host){this.host.editor.pictures.root.open=true;this.host.editor.refmodsEl.open=true;}
     if(referenceSection)this.pages[referenceSection].scrollIntoView?.({block:'nearest'});
-    if(page==='cast'){const preparation=this.host?.editor.cast?.preparation;if(preparation){if(!preparation.root.open)preparation.root.open=true;else preparation.refresh();}if(refreshCast)this.host?.editor.cast?.refresh({link});}
+    if(page==='cast'){const preparation=this.host?.editor.cast?.preparation;if(preparation && mode !== 'music_video'){if(!preparation.root.open)preparation.root.open=true;else preparation.refresh();}if(refreshCast)this.host?.editor.cast?.refresh({link});}
     if (this.mobileMedia.matches) this.setMobilePage('focus');
     // Below 900 px the Inspector and References float over the centre, where this page opens.
     else if (this.narrowMedia.matches) { this.setInspectorVisible(false); this.setReferencesVisible(false); }
@@ -1771,6 +1949,8 @@ export class Studio {
   }
 
   backToViewer() {
+    const prevPlugin = this._pluginCenterTabs.get(this.focusPage);
+    if (prevPlugin) prevPlugin.spec.onHide?.({studio: this, host: this.host, editor: this.host?.editor, container: prevPlugin.page});
     this.focusPage = null;
     this.page = 'box';
     this.libraryPage = 'references';
@@ -1779,7 +1959,9 @@ export class Studio {
   }
 
   inspect(target) {
-    if (!target || !['clip', 'patch', 'audio', 'text', 'overlap'].includes(target.kind)) return;
+    const builtIn = ['clip', 'patch', 'audio', 'text', 'overlap'];
+    const pluginMode = target ? this._pluginInspectorModes.get(target.kind) : null;
+    if (!target || (!builtIn.includes(target.kind) && (!pluginMode || !matchesMode(pluginMode.spec, this.workspaceMode())))) return;
     this.inspectorTarget = target;
     if (this.host?.editor) {
       this.host.editor.inspectedPatchId = target.kind === 'patch' ? target.patchId : null;
@@ -1789,7 +1971,7 @@ export class Studio {
   }
 
   setPage(page, {link = true} = {}) {
-    if (FOCUS.includes(page)||page==='pictures'||page==='refmods') return this.openFocus(page, {link});
+    if (FOCUS.includes(page)||this._pluginCenterTabs.has(page)||page==='pictures'||page==='refmods') return this.openFocus(page, {link});
     if (page === 'timeline') { this.backToViewer(); this.setLibrary('references'); return; }
     this.backToViewer();
     this.inspect({kind: 'clip', box: this.host?.editor.box()?.id ?? null});
@@ -1797,6 +1979,7 @@ export class Studio {
   }
 
   renderNavigation() {
+    this.applyWorkspaceMode();
     const focused = !!this.focusPage;
     this.focus.hidden = !focused;
     this.player.hidden = focused;
@@ -1807,13 +1990,18 @@ export class Studio {
       control.setAttribute('aria-pressed', String(selected)); control.setAttribute('aria-selected', String(selected));
       control.tabIndex = selected ? 0 : -1;
     }
-    for (const name of FOCUS) this.pages[name].hidden = name !== this.focusPage;
+    for (const name of [...FOCUS, ...this._pluginCenterTabs.keys()]) {
+      if (this.pages[name]) this.pages[name].hidden = name !== this.focusPage;
+    }
     const target = this.inspectorTarget.kind;
     this.pages.box.hidden = target !== 'clip';
     if (this.pages.patch) this.pages.patch.hidden = target !== 'patch';
     this.pages.audio.hidden = target !== 'audio';
     this.pages.text.hidden = target !== 'text';
     this.pages.overlap.hidden=target!=='overlap';
+    for (const [kind, mounted] of this._pluginInspectorModes.entries()) {
+      mounted.page.hidden = target !== kind;
+    }
     const editor = this.host?.editor;
     if (editor) editor.inspectedPatchId = target === 'patch' ? this.inspectorTarget.patchId : null;
     this.clipPromptButton.hidden = target === 'clip' || target === 'patch' || !editor?.box();
@@ -1829,9 +2017,20 @@ export class Studio {
       : patchObj?.kind === 'audio_patch' ? 'Audio patch'
       : patchObj?.kind === 'keyframe_chunk' ? 'Keyframe patch'
       : 'Chunk patch';
-    setText(this.inspectorTitle, target === 'audio' ? `Audio @${this.inspectorTarget.slot}`
+    const activePluginInspector = this._pluginInspectorModes.get(target);
+    const pluginTitle = activePluginInspector
+      ? (typeof activePluginInspector.spec.title === 'function'
+        ? activePluginInspector.spec.title(this.inspectorTarget, {studio: this, editor})
+        : activePluginInspector.spec.title)
+      : null;
+    setText(this.inspectorTitle, pluginTitle ?? (target === 'audio' ? `Audio @${this.inspectorTarget.slot}`
       : target === 'patch' ? (patchBoxIdx >= 0 ? `Clip ${patchBoxIdx + 1} · ${patchLabel}` : patchLabel)
-      : target==='overlap'?'Overlap':target === 'text' ? 'Timed text' : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected');
+      : target==='overlap'?'Overlap':target === 'text' ? 'Timed text' : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected'));
+    if (activePluginInspector) {
+      activePluginInspector.spec.onInspect?.(this.inspectorTarget, {
+        studio: this, host: this.host, editor, container: activePluginInspector.page,
+      });
+    }
     if (target === 'patch' && this.patchInspector && editor) {
       this.patchInspector.show(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
     }

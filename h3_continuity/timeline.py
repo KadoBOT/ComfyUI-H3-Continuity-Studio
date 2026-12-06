@@ -16,6 +16,7 @@ from . import audio_windows
 from . import layers
 from . import patches
 from . import scene_maps
+from . import reference_lanes
 
 MAX_FRAMES = 362
 # A Timeline may raise its box limit to this with "max_frames"; boxes past MAX_FRAMES are sampled in context windows.
@@ -40,6 +41,7 @@ CHUNK_MENTION = re.compile(r"(?<![\w@])@chunk(?!\w)", re.IGNORECASE)
 RAW_TAG = re.compile(r"<(?:Picture|Audio|Video) \d+>")
 IMAGE_SLOT = re.compile(r"@?image(\d+)", re.IGNORECASE)
 MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
+WORKSPACE_MODES = ("standard", "music_video")
 CLIP_EDITS_FEATURE = patches.FEATURE
 IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
@@ -120,6 +122,8 @@ class Timeline:
     dialogue: dict | None = None
     # Whether each box keeps its own typed dialogue instead of the cues; empty without `parse`. Not on Box either.
     manual_dialogue: list = field(default_factory=list)
+    # Whether each box explicitly sings/speaks on screen (e.g. audio-driven vocals without typed <d> or <|lyrics_start|>).
+    vocals_on_screen: list = field(default_factory=list)
     # Continuing boxes only: the guide at the first new frame (True, "auto", or False) and paired context noise.
     continuation_guide: bool | str = True
     context_noise: bool = False
@@ -149,6 +153,10 @@ class Timeline:
     # Imported video clips (`imported-videos-1`): parallel to boxes, excluded from Box so metadata never alters layout_key.
     imported: list = field(default_factory=list)
     import_name: list = field(default_factory=list)
+    # Studio workspace profile ("standard" | "music_video"): UI focus preset; never alters render hashes.
+    workspace_mode: str = "standard"
+    # Auto-referenced pose/choreography (@video1) and face-expression (@video2) timeline lanes.
+    reference_lanes: list = field(default_factory=list)
 
     def __post_init__(self):
         object.__setattr__(self, "_cache", {})
@@ -298,13 +306,20 @@ def parse(text):
     if target is not None and (type(target) is not int or not 1 <= target <= len(boxes)):
         raise _error("render_box must be the number of a box in this timeline")
     parsed = Timeline(_text(data.get("prompt"), "the shared prompt"), [_box(raw, n) for n, raw in enumerate(boxes, 1)], target)
+    mode = data.get("workspace_mode", "standard")
+    if mode not in WORKSPACE_MODES:
+        raise _error("workspace_mode must be standard or music_video")
+    parsed.workspace_mode = mode
     parsed.exact = [_exact(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
     parsed.imported = [_imported(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
     parsed.import_name = [_text(raw.get("import_name"), f"box {n} import_name") for n, raw in enumerate(boxes, 1)]
     for n, raw in enumerate(boxes, 1):
         if raw.get("dialogue", "cues") not in ("cues", "manual"):
             raise _error(f"box {n} dialogue must be cues or manual")
+        if "vocals_on_screen" in raw and type(raw["vocals_on_screen"]) is not bool:
+            raise _error(f"box {n} vocals_on_screen must be true or false")
     parsed.manual_dialogue = [raw.get("dialogue") == "manual" for raw in boxes]
+    parsed.vocals_on_screen = [raw.get("vocals_on_screen") is True for raw in boxes]
     parsed.scene_maps = [scene_maps.validate(raw.get("scene_map"), n) for n, raw in enumerate(boxes, 1)]
     scene_maps.check(parsed, requires)
     parsed.trim_in = [_trim_in(raw, n) for n, raw in enumerate(boxes, 1)]
@@ -342,6 +357,7 @@ def parse(text):
     parsed.timed_text = timed_text.validate(data.get("timed_text"))
     for attachment in parsed.text_lanes:
         attachment["attachment"] = timed_text.validate(attachment.get("attachment"))
+    parsed.reference_lanes = reference_lanes.validate(data.get("reference_lanes"))
     from . import dialogue
     parsed.dialogue = dialogue.validate(data.get("dialogue"))
     parsed.bible = data.get("bible")
@@ -385,6 +401,13 @@ def parse(text):
                 raise _error("audio clip in_full_video must be true or false")
             if clip["in_full_video"] and "file" not in clip:
                 raise _error("only an uploaded audio clip can play in the full video")
+        if "master_audio" in clip:
+            if type(clip["master_audio"]) is not bool:
+                raise _error("audio clip master_audio must be true or false")
+            if clip["master_audio"] and clip.get("in_full_video") is False:
+                raise _error("audio clip master_audio cannot be combined with in_full_video false")
+            if clip["master_audio"] and "file" not in clip and clip["slot"] not in AUDIO_SLOTS:
+                raise _error("uploaded master audio clip needs an audio file")
         if "locked" in clip:
             if type(clip["locked"]) is not bool:
                 raise _error("audio clip locked must be true or false")
@@ -645,7 +668,8 @@ def active_audio_clips(timeline, index, context=0):
     end = start + played_frames(timeline, index) / FPS
     replay = box_length(timeline, index, context)[1] / FPS if context else 0
     windows = resolved_audio(timeline)
-    found = [clip for clip in timeline.audio_clips if clip['slot'] not in timeline.disabled_refs
+    found = [clip for clip in timeline.audio_clips
+             if clip['slot'] not in timeline.disabled_refs and clip.get('master_audio') is not True
              and any(window['slot'] == clip['slot'] and window['start'] < end
                      and window['start'] + window['duration'] > start - (replay if 'box_windows' in clip else 0)
                      for window in windows)]
@@ -1406,6 +1430,7 @@ def assemble_prompt(timeline, index):
     prompt = join_prompts(*(without_disabled_refs(part.strip(), timeline.disabled_refs + inactive)
                             for part in (timeline.prompt, timeline.boxes[index].prompt)))
     prompt = join_prompts(prompt, reference_assets.native_prompt(timeline, index))
+    prompt = join_prompts(prompt, reference_lanes.auto_prompt_text(timeline, index, prompt))
     result = scene_maps.insert(prompt, scene_maps.video_parts(timeline, index))
     cache[key] = result
     return result
@@ -1752,9 +1777,11 @@ def plan_box(timeline, index, context, carry_audio, width, height, ref_image_siz
 def timed_prompt(timeline, index, context, prose, mode, window):
     """`prose` with box `index`'s timed text and its recordings' dialogue, as H3 receives it."""
     from . import dialogue
-    prompt=prose
+    prompt = prose
+    vocals = getattr(timeline, "vocals_on_screen", ())
+    box_vocals = (index < len(vocals) and vocals[index]) or reference_lanes.has_active_face_lane(timeline, index)
     for part in window.get("lanes", [window]):
-        prompt=timed_text.insert(prompt,mode,part)
+        prompt = timed_text.insert(prompt, mode, part, vocals_on_screen=box_vocals)
     return dialogue.insert(prompt, mode, dialogue.box_events(timeline, index, context))
 
 
@@ -1795,8 +1822,10 @@ def text_chain(timeline, index, context):
     if cached is not None:
         return cached
     values = []
+    vocals = getattr(timeline, "vocals_on_screen", ())
     for i in continuation_chain(timeline, index):
-        contract = timed_text.render_contract(text_window(timeline, i, context))
+        box_vocals = (i < len(vocals) and vocals[i]) or reference_lanes.has_active_face_lane(timeline, i)
+        contract = timed_text.render_contract(text_window(timeline, i, context), vocals_on_screen=box_vocals)
         if contract:
             values.append([timeline.boxes[i].id, contract])
     result = _digest(values) if values else ""
@@ -1861,6 +1890,9 @@ def layout_key(timeline, index, context=39):
     sliced_videos = [slot for slot in slots.video_inputs if slot in timeline.video_slices]
     if sliced_videos:
         value["video_slices"] = {"slots": sliced_videos, "start": round(base_start(timeline, index) * FPS)}
+    ref_lane_fp = reference_lanes.fingerprint_for_box(timeline, index, context)
+    if ref_lane_fp:
+        value["reference_lanes"] = ref_lane_fp
     from . import studio_pictures, voice_clips
     pictures = studio_pictures.used(timeline, index)
     if pictures:

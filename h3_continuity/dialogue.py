@@ -245,11 +245,33 @@ def box_events(timeline, index, context):
 
 
 def speaks(timeline, index):
-    """Whether box `index` asks H3 for speech someone may say on screen: typed <d>, or a bound cue over its frames
-    that isn't all voiceover. Independent of carried context, so the Studio can show the same answer."""
-    from . import timeline as rules
-    if "<d>" in timeline.prompt or "<d>" in timeline.boxes[index].prompt:
+    """Whether box `index` asks H3 for speech or singing someone may perform on screen: typed <d> or
+    <|lyrics_start|>, an explicit vocals_on_screen flag, or a bound cue over its frames that isn't all voiceover.
+    Independent of carried context, so the Studio can show the same answer."""
+    from . import timeline as rules, reference_lanes, timed_text
+    vocals = getattr(timeline, "vocals_on_screen", ())
+    box_vocals = index < len(vocals) and vocals[index]
+    if box_vocals:
         return True
+    for text in (timeline.prompt, timeline.boxes[index].prompt):
+        if "<d>" in text or "<|lyrics_start|>" in text:
+            return True
+    # Check active audio-synced lyrics lanes (mode == "lyrics") overlapping this box.
+    box_start_s = rules.base_start(timeline, index)
+    box_frames = rules.played_frames(timeline, index)
+    lanes = [lane["attachment"] for lane in getattr(timeline, "text_lanes", []) if lane.get("attachment")]
+    if not lanes and getattr(timeline, "timed_text", None):
+        lanes = [timeline.timed_text]
+    for att in lanes:
+        if att.get("mode") != "lyrics" or not att.get("enabled"):
+            continue
+        if att.get("only_when_vocals_on_screen") and not reference_lanes.has_active_face_lane(timeline, index):
+            continue
+        win = timed_text.project(att, timeline.audio_clips, box_start_s, box_frames, 0,
+                                 placements=rules.resolved_audio(timeline))
+        items = win["words"] if (att.get("granularity") == "word" and win.get("words")) else win["cues"]
+        if any(not c.get("replay_only") and c.get("text", "").strip() for c in items):
+            return True
     if index < len(timeline.manual_dialogue) and timeline.manual_dialogue[index]:
         return False
     start = round(rules.base_start(timeline, index) * 24)
@@ -335,7 +357,7 @@ def lock_conflicts(timeline):
     positions = {box.id: index for index, box in enumerate(timeline.boxes)}
     for clip in locked_clips(timeline):
         slot = clip["slot"]
-        if clip.get("in_full_video") is not True:
+        if clip.get("in_full_video") is not True and clip.get("master_audio") is not True:
             messages.append(f"@{slot} is locked to the sequence clock but isn't in the full video: turn on "
                             "In the full video, or unlock it.")
         if 'box_windows' in clip:

@@ -15,15 +15,25 @@ from .service import authorize_sequence, sequence_identity
 _internal_validation = contextvars.ContextVar("h3c_api_validation", default=False)
 
 
+def is_admission_enabled() -> bool:
+    """Whether managed timeline_api /prompt admission guarding is enabled."""
+    return os.environ.get("H3C_TIMELINE_API_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+
+
 def admission(body):
     """Raw /prompt cannot acquire an API project, including through computed names."""
-    if _internal_validation.get(): return body
-    from . import service
-    if service._records_provider is None: return body
-    graph = body.get("prompt", {})
+    if not is_admission_enabled() or _internal_validation.get() or not isinstance(body, dict):
+        return body
+    graph = body.get("prompt")
+    if not isinstance(graph, dict) or not graph:
+        return body
     native = [node for node in graph.values() if isinstance(node, dict)
               and node.get("class_type") in ("H3C_Timeline", "H3C_Sequence")]
-    if not native: return body
+    if not native:
+        return body
+    from . import service
+    if service._records_provider is None:
+        return body
     records = service._records_provider()
     for node in native:
         name = node.get("inputs", {}).get("name")

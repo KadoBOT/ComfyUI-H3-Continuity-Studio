@@ -50,6 +50,8 @@ def load_sources(timeline, audios):
     sources = dict(audios)
     for clip in timeline.audio_clips:
         slot = clip["slot"]
+        if clip.get("master_audio") is True:
+            continue
         if slot in timeline.reference_replacements:
             continue
         if slot in timeline.disabled_refs:
@@ -118,7 +120,7 @@ def marked(timeline, snapshots=None):
     """The clips the full video plays instead of H3's audio, as placed, in slot order."""
     clips = []
     for clip in sorted(timeline.audio_clips, key=lambda clip: rules.slot_number(clip['slot'])):
-        if clip.get('in_full_video') is not True:
+        if clip.get('in_full_video') is not True and clip.get('master_audio') is not True:
             continue
         file = reference_replacements.file_for(timeline, clip['slot'])
         if file is None:
@@ -132,6 +134,16 @@ def marked(timeline, snapshots=None):
         clips.append({**{key: clip[key] for key in SOUNDTRACK_KEYS if key != 'file'}, 'file': file,
                       **({'windows': audio_windows.resolve(clip,rules.audio_box_spans(timeline)),
                           'sample_clock': clip['box_windows']['placement']} if 'box_windows' in clip else {})})
+    if not clips:
+        master = (snapshots or {}).get("master_audio")
+        if isinstance(master, dict) and master.get("file") and master.get("duration"):
+            clips.append({
+                "slot": "master_audio",
+                "file": master["file"],
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": float(master["duration"]),
+            })
     return clips
 
 
@@ -141,7 +153,8 @@ def snapshot_replacements(timeline, sources, name, records):
     replacements = reference_replacements.effective(timeline)
     for clip in timeline.audio_clips:
         slot = clip['slot']
-        if clip.get('in_full_video') is not True or reference_replacements.file_for(timeline, slot) is not None:
+        if (clip.get('in_full_video') is not True and clip.get('master_audio') is not True) \
+                or reference_replacements.file_for(timeline, slot) is not None:
             continue
         source = reference_replacements.origin(slot, replacements)
         audio = sources.get(slot) or sources.get(source.get('source'))
@@ -165,6 +178,34 @@ def snapshot_replacements(timeline, sources, name, records):
         records[slot] = dict(replacement=source, digest=digest, file=file, stamp=[stat.st_mtime_ns, stat.st_size])
         changed = True
     return changed
+
+
+def snapshot_master_audio(audio, name, records):
+    """Save wired master_audio input as lossless FLAC once per waveform so Studio playback and full-video muxing
+    stay decoupled from pin_target_audio stem control. Clears the snapshot when disconnected."""
+    if audio is None:
+        return records.pop("master_audio", None) is not None
+    wave = audio["waveform"].detach().float().contiguous().cpu()
+    rate = int(audio["sample_rate"])
+    duration = wave.shape[-1] / rate
+    digest = hashlib.sha256(str((rate, tuple(wave.shape))).encode())
+    digest.update(wave.numpy().tobytes())
+    digest = digest.hexdigest()
+    record = records.get("master_audio", {})
+    if record.get("digest") == digest:
+        from . import studio_pictures
+        found = studio_pictures.path(record.get("file"))
+        if found and record.get("stamp") == [os.stat(found).st_mtime_ns, os.stat(found).st_size]:
+            return False
+    saved = ui.AudioSaveHelper.save_audio(audio, f"h3_sequences/{name}/master_audio_{digest}",
+                                          io.FolderType.output, None)[0]
+    file = dict(saved)
+    path = file_path(file)
+    stat = os.stat(path)
+    records["master_audio"] = dict(
+        digest=digest, file=file, duration=duration, sample_rate=rate, stamp=[stat.st_mtime_ns, stat.st_size]
+    )
+    return True
 
 
 def soundtrack_sources(clips):
@@ -206,6 +247,6 @@ def soundtrack_audio(clips, parts):
 
 
 def named(clips):
-    """'@audio1', '@audio1 and @audio2' or '@audio1, @audio2 and @audio3'."""
-    slots = [f"@{clip['slot']}" for clip in clips]
+    """'@audio1', '@audio1 and @audio2', 'master audio' or '@audio1, @audio2 and @audio3'."""
+    slots = ["master audio" if clip["slot"] == "master_audio" else f"@{clip['slot']}" for clip in clips]
     return slots[0] if len(slots) == 1 else ", ".join(slots[:-1]) + " and " + slots[-1]

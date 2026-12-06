@@ -1,0 +1,43 @@
+name: H3 Music Video Studio CI
+
+on:
+  push:
+    branches: [main, music_video_pose_mapping]
+  pull_request:
+    branches: [main]
+
+jobs:
+  js-web-tests:
+    name: JS & Web Studio Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify module version tags and run JS/Web tests
+        run: node --test tests/js/*.test.mjs tests/web/*.test.mjs
+
+  h3mv-python-tier0:
+    name: H3MV Tier-0 Python Smoke Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install lightweight Tier-0 dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install numpy pillow av aiohttp
+      - name: Verify package import & capabilities (Tier-0)
+        run: |
+          PYTHONPATH=packages/ComfyUI-H3-MusicVideo python -c "
+          from h3_music_video import tiers, pose, face, master, stems
+          caps = tiers.capabilities()
+          assert caps['tiers']['tier0_core']['available'] is True
+          plan = master.build_beat_synced_switch(['b1', 'b1b', 'b1c'], 144, bpm=120.0, fade_frames=2)
+          assert len(plan['cuts']) >= 2
+          print('H3MV Tier-0 smoke OK:', len(plan['cuts']), 'beat cuts')
+          "

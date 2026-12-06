@@ -154,6 +154,53 @@ class ValidationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse([box("a", 107, dialogue="auto")])
 
+    def test_box_vocals_on_screen_validation(self):
+        timeline = parse([box("a", 107), box("b", 107, cut=True, vocals_on_screen=True)])
+        self.assertEqual(timeline.vocals_on_screen, [False, True])
+        with self.assertRaises(ValueError):
+            parse([box("a", 107, vocals_on_screen="yes")])
+
+
+class LyricsSpeaksTest(unittest.TestCase):
+    def test_lyrics_start_prevents_replaying_previous_video_across_cuts(self):
+        # Neither side sings -> replays_previous is True
+        silent = parse([box("a", 73, cut=True, memory="cast"), box("b", 73, cut=True, memory="cast")])
+        self.assertFalse(dialogue.speaks(silent, 0))
+        self.assertFalse(dialogue.speaks(silent, 1))
+        self.assertTrue(rules.replays_previous(silent, 1))
+
+        # Current box sings with <|lyrics_start|> -> speaks=True, replays_previous=False
+        singing_after = parse([
+            box("a", 73, cut=True, memory="cast", prompt="Rear silhouette in rain."),
+            box("b", 73, cut=True, memory="cast", prompt="Front close-up singing <|lyrics_start|>sorry you feel that way<|lyrics_end|>"),
+        ])
+        self.assertFalse(dialogue.speaks(singing_after, 0))
+        self.assertTrue(dialogue.speaks(singing_after, 1))
+        self.assertFalse(rules.replays_previous(singing_after, 1))
+
+        # Previous box sings with <|lyrics_start|> -> replays_previous=False so lip motion doesn't bleed onto cut
+        singing_before = parse([
+            box("a", 73, cut=True, memory="cast", prompt="Front close-up singing <|lyrics_start|>sorry you feel that way<|lyrics_end|>"),
+            box("b", 73, cut=True, memory="cast", prompt="Wide shot, lips closed."),
+        ])
+        self.assertTrue(dialogue.speaks(singing_before, 0))
+        self.assertFalse(dialogue.speaks(singing_before, 1))
+        self.assertFalse(rules.replays_previous(singing_before, 1))
+
+    def test_vocals_on_screen_flag_marks_box_as_speaking(self):
+        flagged = parse([
+            box("a", 73, cut=True, memory="cast", prompt="Instrumental intro."),
+            box("b", 73, cut=True, memory="cast", prompt="Artist singing on beat.", vocals_on_screen=True),
+        ])
+        self.assertFalse(dialogue.speaks(flagged, 0))
+        self.assertTrue(dialogue.speaks(flagged, 1))
+        self.assertFalse(rules.replays_previous(flagged, 1))
+
+        # Shared timeline prompt with <|lyrics_start|> also counts as speaking
+        shared = parse([box("a", 73, cut=True), box("b", 73, cut=True)], prompt="<|lyrics_start|>chorus<|lyrics_end|>")
+        self.assertTrue(dialogue.speaks(shared, 0))
+        self.assertFalse(rules.replays_previous(shared, 1))
+
 
 class LockConflictTest(unittest.TestCase):
     def test_no_lock_no_conflict(self):

@@ -1,0 +1,5 @@
+# Tier 0 (Core Music-Video Studio) requires zero extra Python packages beyond ComfyUI + ComfyUI-H3-Continuity-Studio.
+# Install optional tiers as needed:
+#   Tier 1 (Stems & BPM):  pip install -e ".[stems]"
+#   Tier 2 (Pose Maps):    pip install -e ".[pose]"
+#   Tier 3 (Face Driving): pip install -e ".[face]"

@@ -224,3 +224,25 @@ test('selected moments at a speaking cut add the moment before it', () => {
     [chosen, before]);
   assert.deepEqual(model.memorySources(cutState([cue({start: 5.6, end: 7.9})], {memory: 'selected'}), 1), [before]);
 });
+
+test('<|lyrics_start|> and vocals_on_screen prevent replaying full previous video across cuts and round-trip cleanly', () => {
+  const withLyrics = cutState([], {prompt: 'Front close-up singing <|lyrics_start|>hello<|lyrics_end|>'});
+  assert.equal(model.speaks(withLyrics, 0), false);
+  assert.equal(model.speaks(withLyrics, 1), true);
+  assert.deepEqual(model.memorySources(withLyrics, 1), views);
+
+  const withFlag = cutState([], {vocals_on_screen: true});
+  assert.equal(model.speaks(withFlag, 1), true);
+  assert.deepEqual(model.memorySources(withFlag, 1), views);
+
+  const parsed = model.parseState(model.serialize(model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [
+      {id: 'a', frames: 73, prompt: 'One', seed: 1, cut: true, first: '', last: ''},
+      {id: 'b', frames: 73, prompt: 'Two', seed: 2, cut: true, first: '', last: '', vocals_on_screen: true},
+    ],
+  }))));
+  assert.equal('vocals_on_screen' in parsed.boxes[0], false);
+  assert.equal(parsed.boxes[1].vocals_on_screen, true);
+});
