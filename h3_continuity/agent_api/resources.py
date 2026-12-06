@@ -9,8 +9,13 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRY = 'h3-continuity-video'
-GUIDES = ('TIMELINE-API.md', 'EXTERNAL-TIMELINE.md', 'TIMELINE-TEXT.md', 'TIMELINE-AUDIO.md',
-          'TIMELINE-REFERENCES.md', 'H3-TRANSITIONS.md', 'STORY-TEMPLATES.md', 'MCP.md')
+GUIDES = (
+    'TIMELINE-API.md', 'EXTERNAL-TIMELINE.md', 'TIMELINE-TEXT.md', 'TIMELINE-AUDIO.md',
+    'TIMELINE-REFERENCES.md', 'H3-TRANSITIONS.md', 'STORY-TEMPLATES.md', 'MCP.md',
+    'TIMELINE-VIDEO-LAYERS.md', 'TIMELINE-FULL-VIDEO.md', 'TIMELINE-LONG-EDITS.md',
+    'TIMELINE-PICTURES.md', 'TIMELINE-TAKES.md', 'TIMELINE-BRIDGES.md',
+    'STORY-BIBLE.md', 'CONTINUITY-CHECK.md', 'H3-PROMPT-WRITING.md',
+)
 
 
 class ResourceChanged(ValueError):

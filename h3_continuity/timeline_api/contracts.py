@@ -119,7 +119,8 @@ def _schemas():
                         "height": {"type": "integer", "minimum": 32, "maximum": 16384, "multipleOf": 32},
                         "context_frames": {"type": "integer", "enum": [int(c) for c in timing.CONTEXT_OPTIONS]},
                         "carry_audio": BOOL, "ref_image_size": {"enum": ["match", "max"]},
-                        'audio_context_frames': {'type': 'integer', 'minimum': 0}})
+                        'audio_context_frames': {'type': 'integer', 'minimum': 0},
+                        "pin_target_audio": BOOL})
     target = {"oneOf": [
         _object({"kind": {"enum": ["first", "last"]}}, ("kind",)),
         _object({"kind": {"const": "shot"}, "shot": REVISION}, ("kind", "shot"))]}

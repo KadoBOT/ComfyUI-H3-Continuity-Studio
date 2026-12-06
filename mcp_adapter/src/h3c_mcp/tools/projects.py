@@ -1,0 +1,277 @@
+"""Project listing, reading, saving, workflow snapshots, export/import JSON, duplication, and checkpoints."""
+from typing import Any, Literal
+from urllib.parse import quote, urlencode
+
+from pydantic import Field, StrictInt
+
+from ..context import (
+    PREFIX,
+    Target,
+    managed_project_path,
+    managed_revision,
+    managed_view,
+    parse_json_object,
+)
+from ..transport import StudioError, encoded
+from .registry import ToolGroup, studio_tool
+
+
+class ProjectTools(ToolGroup):
+    category = 'projects'
+
+    @studio_tool(
+        'h3_list_projects',
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=(
+            'GET /h3c/api/v1/projects',
+            'GET /h3c/agent/projects',
+            'GET /h3c/projects',
+            'GET /h3c/projects/by-sequence/{sequence}',
+        ),
+    )
+    def h3_list_projects(
+        self,
+        kind: Literal['managed', 'native'] = 'native',
+        sequence: str | None = None,
+        cursor: str | None = None,
+        limit: int = Field(50, ge=1, le=100),
+    ) -> dict[str, Any]:
+        """List saved native or managed projects with pagination, or resolve a native project by sequence name."""
+        if sequence is not None:
+            if kind != 'native':
+                raise StudioError('Sequence lookup is supported for native projects only.', code='unsupported_target_operation')
+            resolved = self.client.json('/h3c/projects/by-sequence/' + quote(sequence, safe=''))
+            matches = self.client.json('/h3c/projects?' + urlencode({'sequence': sequence}))
+            return dict(
+                sequence=sequence,
+                project_id=resolved.get('project_id') or matches.get('project_id'),
+                projects=matches.get('projects', []),
+            )
+        query = urlencode({'limit': limit, **({'cursor': cursor} if cursor is not None else {})})
+        base = PREFIX + '/projects' if kind == 'managed' else '/h3c/agent/projects'
+        return self.client.json(base + '?' + query)
+
+    @studio_tool(
+        'h3_get_project',
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('GET /h3c/api/v1/projects/{project_id}', 'POST /h3c/agent/projects/read', 'GET /h3c/projects/{id}'),
+    )
+    def h3_get_project(self, target: Target, include_checkpoints: bool = True) -> dict[str, Any]:
+        """Read saved authored document_json (preserves uint64 seeds), revision, readiness, and native checkpoints."""
+        if target.kind == 'managed':
+            return managed_view(self.client.json(managed_project_path(target)))
+        view = self.post('/h3c/agent/projects/read', {'target': target.wire()})
+        if include_checkpoints and 'checkpoints' not in view:
+            try:
+                loaded = self.client.json('/h3c/projects/' + quote(target.project_id, safe=''))
+                if isinstance(loaded.get('checkpoints'), list):
+                    view = {**view, 'checkpoints': loaded['checkpoints']}
+            except StudioError:
+                pass
+        return view
+
+    @studio_tool(
+        'h3_create_project',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/api/v1/projects',),
+    )
+    def h3_create_project(self, document_json: str, request_key: str) -> dict[str, Any]:
+        """Create a managed project with a ready profile and durable idempotency request_key."""
+        return managed_view(self.post(PREFIX + '/projects', parse_json_object(document_json), key=request_key))
+
+    @studio_tool(
+        'h3_save_project',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('PUT /h3c/api/v1/projects/{project_id}', 'POST /h3c/agent/projects/save'),
+    )
+    def h3_save_project(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        document_json: str,
+    ) -> dict[str, Any]:
+        """Replace saved authored data under its current revision. Conflicts require rereading; no automatic merge."""
+        document = parse_json_object(document_json)
+        if target.kind == 'managed':
+            project = self.client.json(
+                managed_project_path(target),
+                method='PUT',
+                body={**document, 'expected_revision': managed_revision(expected_revision)},
+            )
+            return managed_view(project)
+        return self.post(
+            '/h3c/agent/projects/save',
+            dict(target=target.wire(), expected_revision=expected_revision, document=document),
+        )
+
+    @studio_tool(
+        'h3_register_workflow',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/agent/projects/register',),
+    )
+    def h3_register_workflow(
+        self,
+        target: Target,
+        workflow_json: str,
+        expected_revision: dict[str, StrictInt] | None = None,
+    ) -> dict[str, Any]:
+        """Register an explicit native {ui, api} workflow snapshot; existing saved targets require their revision."""
+        if target.kind != 'native':
+            raise StudioError('Managed profiles cannot be replaced with native snapshots.', code='unsupported_target_operation')
+        workflow = parse_json_object(workflow_json)
+        return self.post(
+            '/h3c/agent/projects/register',
+            dict(
+                target=target.wire(),
+                workflow_ui=workflow.get('ui'),
+                workflow_api=workflow.get('api'),
+                expected_revision=expected_revision,
+            ),
+        )
+
+    @studio_tool(
+        'h3_export_workflow',
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('GET /h3c/api/v1/projects/{project_id}/workflow',),
+    )
+    def h3_export_workflow(self, target: Target, mode: Literal['fork', 'attached'] = 'fork') -> dict[str, Any]:
+        """Export an editable managed workflow JSON string (`fork` isolates native edits; `attached` shares state)."""
+        workflow = self.client.json(managed_project_path(target, '/workflow?' + urlencode({'mode': mode})))
+        return dict(workflow_json=encoded(workflow).decode())
+
+    @studio_tool(
+        'h3_project_export_json',
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('GET /h3c/projects/{id}/export',),
+    )
+    def h3_project_export_json(self, project_id: str) -> dict[str, Any]:
+        """Export a lightweight native project JSON archive (metadata, timeline, bible, story_settings; zero media)."""
+        if not project_id.strip():
+            raise StudioError('project_id must be non-empty.', code='invalid_arguments')
+        archive = self.client.json('/h3c/projects/' + quote(project_id, safe='') + '/export')
+        return dict(project_id=project_id, archive_json=encoded(archive).decode())
+
+    @studio_tool(
+        'h3_project_import_json',
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+        open_world=False,
+        routes=('POST /h3c/projects/import',),
+    )
+    def h3_project_import_json(self, archive_json: str, timeline_node: str = '1') -> dict[str, Any]:
+        """Import a lightweight `h3c-project-json` archive into a new independent native project."""
+        payload = parse_json_object(archive_json)
+        if isinstance(payload.get('archive'), dict):
+            payload = payload['archive']
+        data = self.post('/h3c/projects/import', payload)
+        new_id = (data.get('project') or {}).get('id')
+        result = dict(data)
+        if isinstance(new_id, str) and new_id:
+            result['target'] = Target(kind='native', project_id=new_id, timeline_node=timeline_node).wire()
+        return result
+
+    @studio_tool(
+        'h3_project_manage',
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+        open_world=False,
+        routes=('POST /h3c/projects/{id}/duplicate', 'DELETE /h3c/projects/{id}'),
+    )
+    def h3_project_manage(
+        self,
+        action: Literal['duplicate', 'delete'],
+        project_id: str,
+        title: str | None = None,
+        delete_media: bool = False,
+        timeline_node: str = '1',
+        expected_revision: dict[str, StrictInt] | None = None,
+    ) -> dict[str, Any]:
+        """Duplicate a native project (and its sequence folder) or permanently delete a native project."""
+        if not project_id.strip():
+            raise StudioError('project_id must be non-empty.', code='invalid_arguments')
+        if action == 'duplicate':
+            if expected_revision is not None:
+                self.ctx.context(Target(kind='native', project_id=project_id, timeline_node=timeline_node),
+                                 expected_revision, 'saved')
+            body = {'title': title} if title is not None else {}
+            data = self.post('/h3c/projects/' + quote(project_id, safe='') + '/duplicate', body,
+                             timeout=self.client.long_timeout)
+            new_id = (data.get('project') or {}).get('id')
+            result = dict(data)
+            if isinstance(new_id, str) and new_id:
+                result['target'] = Target(kind='native', project_id=new_id, timeline_node=timeline_node).wire()
+            return result
+        suffix = '?delete_media=1' if delete_media else ''
+        return self.client.json(
+            '/h3c/projects/' + quote(project_id, safe='') + suffix,
+            method='DELETE',
+            timeout=self.client.long_timeout if delete_media else None,
+        )
+
+    @studio_tool(
+        'h3_checkpoints',
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+        open_world=False,
+        routes=(
+            'POST /h3c/projects/{id}/checkpoints',
+            'POST /h3c/projects/{id}/checkpoints/{cid}/restore',
+            'DELETE /h3c/projects/{id}/checkpoints/{cid}',
+        ),
+    )
+    def h3_checkpoints(
+        self,
+        action: Literal['save', 'restore', 'delete'],
+        project_id: str,
+        name: str | None = None,
+        checkpoint_id: str | None = None,
+        target: Target | None = None,
+        expected_revision: dict[str, StrictInt] | None = None,
+    ) -> dict[str, Any]:
+        """Save, atomically restore in-place (auto-saving a 'Before restore' safety checkpoint), or delete a checkpoint."""
+        if not project_id.strip():
+            raise StudioError('project_id must be non-empty.', code='invalid_arguments')
+        if action == 'save':
+            if not isinstance(name, str) or not name.strip():
+                raise StudioError('Saving a checkpoint requires a non-empty name.', code='invalid_arguments')
+            if target is not None and expected_revision is not None:
+                context = self.ctx.context(target, expected_revision, 'saved')
+                tl, seq = context['timeline'], context['name']
+            else:
+                loaded = self.client.json('/h3c/projects/' + quote(project_id, safe=''))
+                proj = loaded.get('project') or {}
+                tl, seq = proj.get('timeline') or {}, proj.get('sequence') or ''
+            return self.post(
+                '/h3c/projects/' + quote(project_id, safe='') + '/checkpoints',
+                dict(name=name, timeline=tl, sequence=seq),
+            )
+        if not isinstance(checkpoint_id, str) or not checkpoint_id.strip():
+            raise StudioError(f'Checkpoint {action} requires a non-empty checkpoint_id.', code='invalid_arguments')
+        cp_path = '/h3c/projects/' + quote(project_id, safe='') + '/checkpoints/' + quote(checkpoint_id, safe='')
+        if action == 'restore':
+            return self.post(cp_path + '/restore', {})
+        return self.client.json(cp_path, method='DELETE')

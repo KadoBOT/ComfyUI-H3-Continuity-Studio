@@ -30,6 +30,7 @@ def fixture(project_id='proj-a'):
         'carry_audio': True,
         'ref_image_size': 'match',
         'audio_context_frames': 0,
+        'pin_target_audio': False,
     }
     def node(identity, kind, values):
         return dict(
@@ -380,6 +381,60 @@ class NativeProjectsTest(unittest.TestCase):
                 rejected = timeline_prepare.prepare(dict(version=1, name=context['name'], timeline=context['timeline'],
                     settings=context['settings'], workflow=dict(api=context['workflow']['api'], timeline_node='2'), assets=bad))
                 self.assertFalse(rejected['ok'])
+
+    def test_pin_target_audio_round_trips_in_native_and_managed_contracts(self):
+        from h3_continuity.timeline_api import contracts
+        before = self.registered()
+        document = json.loads(before['document_json'])
+        self.assertIn('pin_target_audio', document['settings'])
+        self.assertFalse(document['settings']['pin_target_audio'])
+        self.assertNotIn('2/H3C_Timeline/pin_target_audio', document['extra_widgets'])
+        document['settings']['pin_target_audio'] = True
+        after = projects.save(self.target, before['revision'], document)
+        self.assertTrue(json.loads(after['document_json'])['settings']['pin_target_audio'])
+        context = projects.context(self.target, after['revision'], 'video')
+        self.assertTrue(context['settings']['pin_target_audio'])
+        self.assertTrue(context['workflow']['api']['2']['inputs']['pin_target_audio'])
+
+        from h3_continuity import timeline_prepare
+        prepared = timeline_prepare.prepare(dict(
+            version=1,
+            name=context['name'],
+            timeline=context['timeline'],
+            settings=context['settings'],
+            workflow=dict(api=context['workflow']['api'], timeline_node='2'),
+        ))
+        self.assertTrue(prepared['ok'], prepared)
+        self.assertTrue(prepared['settings']['pin_target_audio'])
+        self.assertTrue(prepared['workflow']['api']['2']['inputs']['pin_target_audio'])
+
+        base_body = {
+            'name': 'Pin Audio Study',
+            'profile': 'native-turbo4',
+            'timeline': {'version': 1, 'boxes': [{'id': 'a', 'frames': 22, 'prompt': 'Scene'}]},
+            'settings': {'pin_target_audio': True},
+        }
+        validated = contracts.validate('project_create', base_body)
+        self.assertTrue(validated['settings']['pin_target_audio'])
+        contracts.validate('project_create', {**base_body, 'settings': {'pin_target_audio': False}})
+        contracts.validate('project_create', {**base_body, 'settings': {}})
+        with self.assertRaises(contracts.APIError):
+            contracts.validate('project_create', {**base_body, 'settings': {'pin_target_audio': 'yes'}})
+
+    def test_read_includes_lightweight_checkpoints_summary(self):
+        before = self.registered()
+        self.assertEqual(before['checkpoints'], [])
+        line = json.loads(before['document_json'])['timeline']
+        saved_cp = project_store.save_checkpoint('proj-a', 'Before act two', timeline=line, sequence='native-study')
+        after = projects.read(self.target)
+        self.assertEqual(len(after['checkpoints']), 1)
+        summary = after['checkpoints'][0]
+        self.assertEqual(set(summary.keys()), {'id', 'name', 'created', 'sequence', 'boxes'})
+        self.assertEqual(summary['id'], saved_cp['id'])
+        self.assertEqual(summary['name'], 'Before act two')
+        self.assertEqual(summary['sequence'], 'native-study')
+        self.assertEqual(summary['boxes'], 1)
+        self.assertNotIn('active_takes', summary)
 
 
 if __name__ == '__main__':

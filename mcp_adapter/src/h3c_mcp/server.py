@@ -1,5 +1,6 @@
 """MCP transport/negotiation belongs to the SDK; this module binds Studio operations."""
 import functools
+import inspect
 import json
 from typing import Any
 
@@ -7,7 +8,7 @@ import anyio
 from mcp.server import MCPServer
 from mcp.server.mcpserver.resources import Resource
 from mcp.shared.exceptions import MCPError
-from mcp_types import CallToolResult, TextContent, ToolAnnotations
+from mcp_types import CallToolResult, TextContent
 from pydantic import PrivateAttr
 
 from .guidance import Guidance
@@ -31,38 +32,157 @@ class HostResource(Resource):
             raise MCPError(-32602 if error.code == 'unknown_resource' else -32603, str(error)) from error
 
 
-def _safe(function):
-    @functools.wraps(function)
-    def call(*args, **kwargs):
+class H3MCPServer(MCPServer):
+    """MCPServer subclass that lazily syncs host catalog resources so offline ComfyUI never blocks startup."""
+
+    def __init__(self, guidance: Guidance, **kwargs):
+        super().__init__(**kwargs)
+        self._guidance = guidance
+        self._registered_resource_uris: set[str] = set()
+
+    def sync_resources(self) -> bool:
+        """Fetch host catalog and register any newly discovered resources. Returns False if Studio is offline."""
         try:
-            return function(*args, **kwargs)
-        except (StudioError, OSError, ValueError) as error:
-            detail = error.result() if isinstance(error, StudioError) else dict(code='local_or_input_error', message=str(error))
-            return CallToolResult(is_error=True, content=[TextContent(type='text', text=json.dumps({'error': detail}))], structured_content={'error': detail})
+            catalog = self._guidance.catalog()
+        except StudioError:
+            return False
+        for entry in catalog.get('resources', []):
+            uri = entry['uri']
+            if uri not in self._registered_resource_uris:
+                self.add_resource(
+                    HostResource(self._guidance, uri=uri, mime_type=entry.get('mime_type', 'application/octet-stream'))
+                )
+                self._registered_resource_uris.add(uri)
+        return True
+
+    async def list_resources(self):
+        if self._guidance.current is None or not self._registered_resource_uris:
+            await anyio.to_thread.run_sync(self.sync_resources)
+        return await super().list_resources()
+
+
+def _error_result(error: Exception) -> CallToolResult:
+    if isinstance(error, StudioError):
+        detail = error.result()
+    elif isinstance(error, OSError):
+        detail = dict(code='local_io', message=str(error))
+    else:
+        detail = dict(code='invalid_arguments', message=str(error))
+    return CallToolResult(
+        is_error=True,
+        content=[TextContent(type='text', text=json.dumps({'error': detail}))],
+        structured_content={'error': detail},
+    )
+
+
+def _safe(function):
+    is_async = inspect.iscoroutinefunction(function)
+
+    @functools.wraps(function)
+    async def call(*args, **kwargs):
+        try:
+            if is_async:
+                return await function(*args, **kwargs)
+            return await anyio.to_thread.run_sync(lambda: function(*args, **kwargs))
+        except (StudioError, OSError, ValueError, KeyError, TypeError) as error:
+            return _error_result(error)
+
     return call
 
 
-def create_server(client, guidance=None, receipts=None, roots=None, state_dir=None):
+def _register_prompts(server: MCPServer) -> None:
+    @server.prompt(
+        name='author_story',
+        title='Author H3 Story & Timeline',
+        description='Guide an agent through reading H3 authoring skills, checking host readiness, and writing/expanding a story timeline.',
+    )
+    def author_story(premise: str, target_seconds: int = 30, project_id: str = '') -> str:
+        target_note = (
+            f'Inspect existing native project `{project_id}` with `h3_get_project` first.'
+            if project_id else
+            'List existing projects via `h3_list_projects` or `h3_library_search`, or pick/create the target project.'
+        )
+        return (
+            'Follow this workflow for H3 Continuity Studio story authoring:\n'
+            '1. Call `h3_capabilities` and read `skill://h3-continuity-video/SKILL.md` + `skill://h3-continuity-story/SKILL.md` via `h3_read_guidance`.\n'
+            f'2. {target_note}\n'
+            '3. Check AI writer settings with `h3_story_settings_get` and templates with `h3_story_templates`.\n'
+            f'4. Author premise: "{premise}" (target ~{target_seconds}s). Use `h3_story_run` (`outline`, then `expand` per clip) or edit boxes via `h3_timeline_edit`.\n'
+            '5. Poll async Story jobs with `h3_job_status(wait_seconds=15)`. Story outputs are proposals until saved with `h3_save_project` or `h3_timeline_edit`.\n'
+            '6. Validate prompt sections with `h3_prompt_fields` before rendering.'
+        )
+
+    @server.prompt(
+        name='render_and_review',
+        title='Plan, Render & Visually Review Video',
+        description='Safely plan one unit, submit render under a durable request_key, poll progress, and visually inspect output.',
+    )
+    def render_and_review(project_id: str, timeline_node: str = '1', selection_kind: str = 'all') -> str:
+        return (
+            f'Plan and render project `{project_id}` (timeline_node `{timeline_node}`, selection `{selection_kind}`):\n'
+            '1. Read the project with `h3_get_project` and verify `execution_ready` is true and check `revision`.\n'
+            '2. Call `h3_plan_video` first (read-only). If `plan.blocked` is true, inspect `plan.preflight` and confirm continuity rebuild before passing `rebuild_continuity`.\n'
+            '3. Submit with `h3_render_video` using a unique durable `request_key` and the returned `plan_sha256`.\n'
+            '4. Wait for completion with `h3_job_status(job=..., wait_seconds=30)` (repeat if still running; never resubmit with a new key on uncertainty).\n'
+            '5. Inspect status via `h3_timeline_status`, extract a frame (`h3_extract_frame`) or view thumbnails (`h3_view_image`), and build preview/master video via `h3_timeline_build_video`.'
+        )
+
+    @server.prompt(
+        name='continuity_audit',
+        title='Audit Project Continuity & Prompt Structure',
+        description='Inspect rendered takes, Cast/Bible consistency, prompt fields, and continuity check proposals.',
+    )
+    def continuity_audit(project_id: str, timeline_node: str = '1') -> str:
+        return (
+            f'Audit continuity for native project `{project_id}` (timeline_node `{timeline_node}`):\n'
+            '1. Read `h3_get_project` and `h3_timeline_status` to inspect all boxes, layers, patches, and rendered takes.\n'
+            '2. Call `h3_story_bible_status` to review Cast entity assignments and `h3_references_catalog` to inspect Cast reference readiness.\n'
+            '3. Run `h3_prompt_fields` on each clip to spot unstructured text or malformed cues.\n'
+            '4. Optionally run `h3_story_run(action="check", ...)` and poll with `h3_job_status(wait_seconds=20)` for visual continuity feedback.\n'
+            '5. Inspect frames with `h3_extract_frame` + `h3_view_image` and report concrete fixes before saving changes.'
+        )
+
+
+def create_server(client, guidance=None, state_dir=None):
     guidance = guidance or Guidance(client)
-    catalog = guidance.catalog()
-    server = MCPServer('h3-continuity', version='0.1.0', extensions=[SkillsExtension(guidance)],
-        instructions='Read skill://h3-continuity-video/SKILL.md first (or h3_read_guidance). Use saved target identities. '
-                     'Editable authored documents are JSON strings to preserve exact seeds. No browser synchronization. '
-                     'Native results are proposals until explicitly saved/accepted; keep request keys and job receipts.')
-    for entry in catalog['resources']:
-        server.add_resource(HostResource(guidance, uri=entry['uri'], mime_type=entry.get('mime_type', 'application/octet-stream')))
-    @server.resource('skill://{skill}/{+path}', mime_type='text/markdown')
-    def skill_file(skill: str, path: str) -> str | bytes:
-        raw, mime = guidance.read(f'skill://{skill}/{path}')
-        return raw.decode() if mime.startswith('text/') else raw
+    server = H3MCPServer(
+        guidance,
+        name='h3-continuity',
+        version='0.2.0',
+        extensions=[SkillsExtension(guidance)],
+        instructions=(
+            'Read skill://h3-continuity-video/SKILL.md first (or h3_read_guidance). Use saved target identities. '
+            'Editable whole authored documents use document_json strings to preserve exact uint64 seeds; use h3_timeline_edit for typed NLE edits. '
+            'No browser synchronization. Async Story/still results are proposals until explicitly saved; retain request keys and job handles.'
+        ),
+    )
+    # Best-effort initial resource registration; never fail startup if ComfyUI is offline.
+    server.sync_resources()
+
+    @server.resource('skill://{skill}/{+path}')
+    async def skill_file(skill: str, path: str) -> str | bytes:
+        try:
+            raw, mime = await anyio.to_thread.run_sync(guidance.read, f'skill://{skill}/{path}')
+            return raw.decode('utf-8') if mime.startswith('text/') or mime == 'application/json' else raw
+        except StudioError as error:
+            raise MCPError(-32602 if error.code == 'unknown_resource' else -32603, str(error)) from error
+
     @server.resource('h3c://{section}/{+path}')
-    def guide_file(section: str, path: str) -> str | bytes:
-        raw, mime = guidance.read(f'h3c://{section}/{path}')
-        return raw.decode() if mime.startswith('text/') else raw
+    async def guide_file(section: str, path: str) -> str | bytes:
+        try:
+            raw, mime = await anyio.to_thread.run_sync(guidance.read, f'h3c://{section}/{path}')
+            return raw.decode('utf-8') if mime.startswith('text/') or mime == 'application/json' else raw
+        except StudioError as error:
+            raise MCPError(-32602 if error.code == 'unknown_resource' else -32603, str(error)) from error
+
     tools = StudioTools(client, guidance, state_dir)
-    passive = {'h3_capabilities', 'h3_read_guidance', 'h3_list_projects', 'h3_get_project', 'h3_export_workflow', 'h3_plan_video'}
-    for name in sorted(name for name in dir(tools) if name.startswith('h3_')):
-        server.add_tool(_safe(getattr(tools, name)), name=name, structured_output=True,
-                        annotations=ToolAnnotations(read_only_hint=name in passive, destructive_hint=name not in passive,
-                                                    open_world_hint=True))
+    for name, spec in sorted(tools.tool_specs().items()):
+        server.add_tool(
+            _safe(spec.fn),
+            name=name,
+            structured_output=spec.structured_output,
+            annotations=spec.annotations,
+        )
+
+    _register_prompts(server)
     return server
