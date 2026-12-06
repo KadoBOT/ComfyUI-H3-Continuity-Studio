@@ -321,7 +321,8 @@ export function captureWorkflow({workflow, output}, timelineId) {
     const instanceInputs = generator.inputs ?? [];
     const ports = definition
       ? (definition.inputs ?? []).map((input, slot) => {
-          const inst = instanceInputs.find(item => item.name===input.name) ?? instanceInputs[slot];
+          const inst = instanceInputs.find(item => item.name===input.name)
+            ?? (instanceInputs.length===(definition.inputs?.length ?? 0) ? instanceInputs[slot] : null);
           const display = nonEmpty(inst?.label) ?? nonEmpty(input.label) ?? nonEmpty(inst?.localized_name) ?? nonEmpty(input.localized_name) ?? nonEmpty(input.name) ?? '';
           return {name:input.name, display, type:input.type ?? inst?.type, to:targets(definition, path, slot)};
         })

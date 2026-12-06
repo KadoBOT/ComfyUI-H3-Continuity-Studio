@@ -401,3 +401,53 @@ test('a post-processing node between generator and Timeline keeps its output whi
   assert.deepEqual(recipe.bindings.prompt, {node: '9:3', input: 'text'});
   assert.deepEqual(recipe.bindings.seed, {node: '9:4', input: 'seed'});
 });
+
+test('sparse subgraph instance inputs (unconnected widgets omitted) do not mislabel earlier slots by index', () => {
+  const def = {
+    id: 'ming_layer', name: 'Ming Image 0.2 Design Layer', inputNode: {id: INPUT},
+    inputs: [
+      {name: 'prompt', type: 'STRING'},
+      {name: 'value', label: 'width', type: 'INT'},
+      {name: 'value_1', label: 'height', type: 'INT'},
+      {name: 'seed', type: 'INT'},
+    ],
+    nodes: [
+      {id: 3, type: 'TextEncodeMingImageEdit', inputs: [{name: 'prompt', type: 'STRING'}]},
+      {id: 4, type: 'PrimitiveInt', inputs: [{name: 'value', type: 'INT'}]},
+      {id: 5, type: 'PrimitiveInt', inputs: [{name: 'value', type: 'INT'}]},
+      {id: 6, type: 'KSampler', inputs: [{name: 'seed', type: 'INT'}]},
+      {id: 7, type: 'VAEDecode', inputs: []},
+    ],
+    links: [
+      {id: 1, origin_id: INPUT, origin_slot: 0, target_id: 3, target_slot: 0},
+      {id: 2, origin_id: INPUT, origin_slot: 1, target_id: 4, target_slot: 0},
+      {id: 3, origin_id: INPUT, origin_slot: 2, target_id: 5, target_slot: 0},
+      {id: 4, origin_id: INPUT, origin_slot: 3, target_id: 6, target_slot: 0},
+    ],
+  };
+  const workflow = {
+    nodes: [
+      {id: 1, type: 'H3C_Timeline', inputs: [{name: 'still_image', link: 20}]},
+      // Only connected socket inputs serialized on the instance (prompt & seed omitted!)
+      {id: 9, type: 'ming_layer', inputs: [
+        {name: 'value', label: 'width', type: 'INT', link: 10},
+        {name: 'value_1', label: 'height', type: 'INT', link: 11},
+      ]},
+    ],
+    links: [[20, 9, 0, 1, 0, 'IMAGE']],
+    definitions: {subgraphs: [def]},
+  };
+  const output = {
+    '1': {class_type: 'H3C_Timeline', inputs: {still_image: ['9:7', 0]}},
+    '9:3': {class_type: 'TextEncodeMingImageEdit', inputs: {prompt: ''}},
+    '9:4': {class_type: 'PrimitiveInt', inputs: {value: ['99', 0]}},
+    '9:5': {class_type: 'PrimitiveInt', inputs: {value: ['99', 1]}},
+    '9:6': {class_type: 'KSampler', inputs: {seed: 42}},
+    '9:7': {class_type: 'VAEDecode', inputs: {samples: ['9:6', 0]}},
+  };
+  const recipe = captureRecipe({workflow, output}, '1');
+  assert.deepEqual(recipe.bindings.prompt, {node: '9:3', input: 'prompt'});
+  assert.deepEqual(recipe.bindings.seed, {node: '9:6', input: 'seed'});
+  assert.deepEqual(recipe.bindings.size.width, [{node: '9:4', input: 'value'}]);
+  assert.deepEqual(recipe.bindings.size.height, [{node: '9:5', input: 'value'}]);
+});
