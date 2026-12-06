@@ -420,7 +420,7 @@ export function registerFaceHooks(plugins) {
       container._h3mvFaceAdvisory = advisory;
       redrawPreview();
     },
-    onInspect(target, { editor, container }) {
+    onInspect(target, { editor, host, container }) {
       const boxes = editor?.state?.boxes ?? [];
       const idx = Number.isInteger(target?.index) ? target.index : (editor?.selected ?? 0);
       const box = boxes[idx];
@@ -482,7 +482,7 @@ export function registerFaceHooks(plugins) {
           container._h3mvFaceBakeBtn.disabled = true;
           container._h3mvFaceAuthorMsg.textContent = `Baking 478-pt Face @video2 (${plan.frames}f)…`;
           try {
-            const seqName = editor?.host?.sequenceName?.() || 'default';
+            const seqName = String(editor?.host?.sequenceName?.() ?? host?.sequenceName?.() ?? '').trim() || 'default';
             const res = await fetch('/h3mv/face/author', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },

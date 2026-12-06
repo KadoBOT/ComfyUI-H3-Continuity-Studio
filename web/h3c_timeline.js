@@ -12,7 +12,7 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=17d11b353bf6';
+import { studio } from './h3c_studio.mjs?v=9dd3cdeb20cf';
 import { wrapGraphToPrompt } from './h3c_plugins.mjs?v=04a41cff0e50';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=9e763ee17cd8';
 import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=d4a7501b1e94';
@@ -298,6 +298,7 @@ export class TimelineHost {
         this.writeTimeline(text, typing, false, this.editor?.state);
         if (!typing) node.setDirtyCanvas?.(true, true);
       },
+      sequenceName: () => this.sequenceName(),
       context: () => Number.parseInt(widgetValue(node, 'context_frames') ?? '39', 10) || 39,
       connected: () => this.connected(),
       referenceSources: () => this.referenceSources(true),

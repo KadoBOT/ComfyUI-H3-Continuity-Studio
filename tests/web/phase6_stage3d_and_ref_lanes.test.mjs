@@ -1,8 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installDom} from './fake_dom.mjs';
+import {registerHooks} from 'node:module';
+import {findAll, installDom} from './fake_dom.mjs';
 
 installDom();
+globalThis.window ??= globalThis;
+globalThis.addEventListener ??= () => {};
+globalThis.removeEventListener ??= () => {};
+globalThis.innerWidth ??= 1440;
+globalThis.innerHeight ??= 900;
+globalThis.matchMedia ??= () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+document.head ??= document.createElement('head');
+document.body ??= document.createElement('body');
+document.getElementById ??= () => null;
+document.addEventListener ??= () => {};
+document.removeEventListener ??= () => {};
+const origCreate = document.createElement;
+document.createElement = (tag) => {
+  const node = origCreate(tag);
+  node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+  node.style.removeProperty ??= (k) => { delete node.style[k]; };
+  return node;
+};
 const element = Object.getPrototypeOf(document.createElement('div'));
 element.getBoundingClientRect ??= () => ({left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100});
 if (!('validity' in element)) Object.defineProperty(element, 'validity', {get: () => ({valid: true})});
@@ -10,15 +30,66 @@ element.querySelectorAll ??= () => [];
 element.querySelector ??= () => null;
 element.setCustomValidity ??= () => {};
 element.focus ??= () => {};
+element.blur ??= () => {};
+element.close ??= () => {};
+element.showModal ??= () => {};
 element.getContext ??= () => ({
   fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'round',
   fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, fill() {},
   arc() {}, ellipse() {}, quadraticCurveTo() {}, save() {}, restore() {}, translate() {}, rotate() {},
 });
 
+// Stub ComfyUI core modules so real TimelineHost from web/h3c_timeline.js can be instantiated in Node.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith('/scripts/app.js')) return {shortCircuit: true, url: 'h3mv-mock://app.js'};
+    if (specifier.endsWith('/scripts/api.js')) return {shortCircuit: true, url: 'h3mv-mock://api.js'};
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === 'h3mv-mock://app.js') {
+      return {
+        shortCircuit: true,
+        format: 'module',
+        source: `
+          export const app = {
+            rootGraph: null,
+            graph: null,
+            canvas: { pause_rendering: false, setDirty() {} },
+            ui: { settings: { getSettingValue() { return true; }, setSettingValue() {} } },
+            registerExtension() {},
+            graphToPrompt: async () => ({ output: {}, workflow: { nodes: [] } }),
+          };
+        `,
+      };
+    }
+    if (url === 'h3mv-mock://api.js') {
+      return {
+        shortCircuit: true,
+        format: 'module',
+        source: `
+          export const api = {
+            clientId: 'stage3d-test-client',
+            apiURL(path) { return path; },
+            addEventListener() {},
+            removeEventListener() {},
+            async fetchApi() {
+              return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '{"ok":true}' };
+            },
+          };
+        `,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
 const model = await import('../../web/h3c_timeline_model.mjs');
 const timedText = await import('../../web/h3c_timed_text.mjs');
 const plugins = await import('../../web/h3c_plugins.mjs');
+const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+const {TimelineHost} = await import('../../web/h3c_timeline.js');
+const {Studio} = await import('../../web/h3c_studio.mjs');
 const bvh = await import('../../packages/ComfyUI-H3-MusicVideo/web/h3mv_bvh.mjs');
 const stage3d = await import('../../packages/ComfyUI-H3-MusicVideo/web/h3mv_stage3d.mjs');
 const poseLane = await import('../../packages/ComfyUI-H3-MusicVideo/web/h3mv_pose_lane.mjs');
@@ -410,5 +481,326 @@ test('3D Stage preserves BVH on Director JSON apply, avoids duplicate performer 
   } finally {
     unregStage();
     unregFace();
+  }
+});
+
+test('Studio openFocus("h3mv_stage3d") passes editor and Bake to Timeline (@video1) posts real sequenceName and attaches reference_lanes', async () => {
+  plugins.resetPlugins();
+  // Register before Studio construction so render() runs while studio.host is null (matching live ComfyUI startup).
+  const unregStage = stage3d.registerStage3DHooks(plugins);
+  const origFetch = globalThis.fetch;
+  try {
+    const rawState = {
+      version: 1,
+      workspace_mode: 'music_video',
+      prompt: '',
+      boxes: [
+        {id: 'b1', frames: 73, prompt: 'Intro.', seed: 1, cut: true},
+        {id: 'b2', frames: 96, prompt: '', seed: 2, cut: true},
+      ],
+    };
+    const editorHost = {
+      text: JSON.stringify(rawState),
+      read() { return this.text; },
+      write(value) { this.text = value; },
+      sequenceName: () => 'mv_neon_anthem',
+      context: () => 39,
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl: () => '/view',
+      changed() {},
+      async queue() {},
+    };
+    const editor = new TimelineEditor(editorHost);
+    editor.select(1);
+
+    const studio = new Studio();
+    studio.host = {
+      editor,
+      sequenceName: () => 'mv_neon_anthem',
+      watch: () => ({running: false}),
+      title: () => 'Neon Anthem',
+      runningBox: () => null,
+      titleOf: () => '',
+      history: {endGroup() {}, canUndo: () => false, canRedo: () => false, entries: () => [], cursor: () => 0},
+      savedBar: document.createElement('span'),
+    };
+    studio.root.hidden = false;
+    studio.renderNavigation();
+
+    // Open the 3D Stage tab through Studio.openFocus.
+    studio.openFocus('h3mv_stage3d');
+    assert.equal(studio.focusPage, 'h3mv_stage3d');
+    const stagePage = studio.pages.h3mv_stage3d;
+    assert.equal(stagePage.hidden, false);
+    assert.equal(stagePage._h3mvStage.spec.frames, 96);
+
+    const calls = [];
+    let resolveFetch;
+    const fetchDone = new Promise((resolve) => { resolveFetch = resolve; });
+    globalThis.fetch = async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      calls.push({url, method: opts.method, body});
+      queueMicrotask(resolveFetch);
+      return {
+        ok: true,
+        async json() {
+          return {
+            ok: true,
+            file: {type: 'output', subfolder: 'h3_sequences/mv_neon_anthem/mv_cache/previz', filename: 'stage_b2.mp4'},
+            frames: body.spec.frames,
+            render_mode: body.spec.render_mode,
+            performers: [{slot: 'image1', color: 'cyan'}],
+          };
+        },
+      };
+    };
+
+    const clickEl = (node) => node.dispatchEvent({type: 'click', target: node, bubbles: true, button: 0, preventDefault() {}, stopPropagation() {}});
+    const bakeBtn = findAll(stagePage, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Bake to Timeline (@video1)'))[0];
+    assert.ok(bakeBtn, 'Bake to Timeline (@video1) button must be rendered');
+    clickEl(bakeBtn);
+    await fetchDone;
+    // Allow bakeToTimeline microtasks after fetch() to complete.
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, '/h3mv/previz/render');
+    assert.equal(calls[0].method, 'POST');
+    assert.equal(calls[0].body.sequence, 'mv_neon_anthem');
+    assert.equal(calls[0].body.clip_name, 'stage_b2');
+    assert.equal(calls[0].body.spec.frames, 96);
+
+    assert.equal(editor.state.reference_lanes.length, 1);
+    const lane = editor.state.reference_lanes[0];
+    assert.equal(lane.id, 'rl_pose_b2');
+    assert.equal(lane.slot, 'video1');
+    assert.equal(lane.kind, 'pose');
+    assert.equal(lane.start, 73);
+    assert.equal(lane.frames, 96);
+    assert.equal(lane.file.filename, 'stage_b2.mp4');
+    assert.equal(lane.render_mode, 'mannequin');
+    assert.equal(lane.auto_prompt, true);
+    assert.match(stagePage._h3mvStage.statusMsg.textContent, /Baked & attached mannequin @video1 \(96f\) below Clip 2/);
+
+    // Verify commit() persisted reference_lanes into serialized timeline text.
+    const persisted = JSON.parse(editorHost.text);
+    assert.equal(persisted.reference_lanes.length, 1);
+    assert.equal(persisted.reference_lanes[0].id, 'rl_pose_b2');
+
+    // Fallback check: when editor.host omits sequenceName, studio.host.sequenceName() is used instead of 'default'.
+    delete editorHost.sequenceName;
+    let resolveSecond;
+    const secondDone = new Promise((resolve) => { resolveSecond = resolve; });
+    globalThis.fetch = async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      calls.push({url, method: opts.method, body});
+      queueMicrotask(resolveSecond);
+      return {
+        ok: true,
+        async json() {
+          return {
+            ok: true,
+            file: {type: 'output', subfolder: 'h3_sequences/mv_neon_anthem/mv_cache/previz', filename: 'stage_b2_2.mp4'},
+            frames: body.spec.frames,
+            render_mode: body.spec.render_mode,
+            performers: [{slot: 'image1', color: 'cyan'}],
+          };
+        },
+      };
+    };
+    clickEl(bakeBtn);
+    await secondDone;
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].body.sequence, 'mv_neon_anthem');
+
+    // Edge case: HTTP error response surfaces readable status error and re-enables the button.
+    let resolveErr;
+    const errDone = new Promise((resolve) => { resolveErr = resolve; });
+    globalThis.fetch = async () => {
+      queueMicrotask(resolveErr);
+      return {
+        ok: false,
+        status: 500,
+        async json() { return {ok: false, error: 'Previz renderer busy'}; },
+      };
+    };
+    clickEl(bakeBtn);
+    await errDone;
+    await new Promise((r) => setTimeout(r, 10));
+    assert.match(stagePage._h3mvStage.statusMsg.textContent, /Bake failed: Previz renderer busy/);
+    assert.equal(bakeBtn.disabled, false);
+
+    // Edge case: clicking Bake with no editor attached shows a visible status error instead of failing silently.
+    const standalone = document.createElement('div');
+    const stageTab = plugins.listCenterTabs('music_video').find((t) => t.id === 'h3mv_stage3d');
+    stageTab.render(standalone, {});
+    const orphanBakeBtn = findAll(standalone, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Bake to Timeline (@video1)'))[0];
+    clickEl(orphanBakeBtn);
+    assert.equal(calls.length, 2, 'fetch must not fire when no editor is attached');
+    assert.match(standalone._h3mvStage.statusMsg.textContent, /no active timeline editor attached/i);
+
+    // Edge case: switching Studio to a second host routes Bake to host B's editor & sequenceName (not stale host A).
+    const rawStateB = {
+      version: 1,
+      workspace_mode: 'music_video',
+      prompt: '',
+      boxes: [{id: 'c1', frames: 64, prompt: '', seed: 7, cut: true}],
+    };
+    const editorHostB = {
+      text: JSON.stringify(rawStateB),
+      read() { return this.text; },
+      write(value) { this.text = value; },
+      sequenceName: () => 'mv_midnight_run',
+      context: () => 39,
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl: () => '/view',
+      changed() {},
+      async queue() {},
+    };
+    const editorB = new TimelineEditor(editorHostB);
+    studio.host = {
+      editor: editorB,
+      sequenceName: () => 'mv_midnight_run',
+      watch: () => ({running: false}),
+      title: () => 'Midnight Run',
+      runningBox: () => null,
+      titleOf: () => '',
+      history: {endGroup() {}, canUndo: () => false, canRedo: () => false, entries: () => [], cursor: () => 0},
+      savedBar: document.createElement('span'),
+    };
+    studio.openFocus('h3mv_stage3d');
+    assert.equal(stagePage._h3mvStage.spec.frames, 64);
+
+    let resolveB;
+    const bDone = new Promise((resolve) => { resolveB = resolve; });
+    globalThis.fetch = async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      calls.push({url, method: opts.method, body});
+      queueMicrotask(resolveB);
+      return {
+        ok: true,
+        async json() {
+          return {
+            ok: true,
+            file: {type: 'output', subfolder: 'h3_sequences/mv_midnight_run/mv_cache/previz', filename: 'stage_c1.mp4'},
+            frames: body.spec.frames,
+            render_mode: body.spec.render_mode,
+            performers: [{slot: 'image1', color: 'cyan'}],
+          };
+        },
+      };
+    };
+    // Also probe out-of-bounds editor.selected clamping (must clamp to clip 0 with startFrame=0, not bogus sum).
+    editorB.selected = 99;
+    clickEl(bakeBtn);
+    await bDone;
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].body.sequence, 'mv_midnight_run');
+    assert.equal(calls[2].body.clip_name, 'stage_c1');
+    assert.equal(editorB.state.reference_lanes.length, 1);
+    assert.equal(editorB.state.reference_lanes[0].start, 0);
+    assert.equal(editor.state.reference_lanes.length, 1, 'host A editor must not be mutated when baking on host B');
+
+    // Edge case: explicit standalone editor passed to bakeToTimeline must NOT leak unrelated studio.host.sequenceName().
+    const unrelatedEditor = {
+      state: { boxes: [{id: 'u1', frames: 48}] },
+      selected: 0,
+      host: {},
+      commit() {},
+    };
+    let resolveUnrelated;
+    const unrelatedDone = new Promise((resolve) => { resolveUnrelated = resolve; });
+    globalThis.fetch = async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      calls.push({url, method: opts.method, body});
+      queueMicrotask(resolveUnrelated);
+      return {
+        ok: true,
+        async json() {
+          return {
+            ok: true,
+            file: {type: 'output', subfolder: 'h3_sequences/default/mv_cache/previz', filename: 'stage_u1.mp4'},
+            frames: body.spec.frames,
+            render_mode: body.spec.render_mode,
+            performers: [{slot: 'image1', color: 'cyan'}],
+          };
+        },
+      };
+    };
+    await stagePage._h3mvStage.bakeToTimeline(unrelatedEditor);
+    await unrelatedDone;
+    assert.equal(calls.length, 4);
+    assert.equal(calls[3].body.sequence, 'default');
+
+    // Edge case: Studio.close() invokes onHide (stopping playback) and detaches host; Bake after detach must NOT fire on stale host.
+    const playBtn = findAll(stagePage, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Play'))[0];
+    assert.ok(playBtn, 'Play button must exist');
+    clickEl(playBtn);
+    assert.equal(stagePage._h3mvStage.isPlaying(), true);
+    studio.close();
+    assert.equal(stagePage._h3mvStage.isPlaying(), false, 'Studio.close() must trigger onHide and stop playback');
+    assert.equal(studio.host, null);
+
+    clickEl(bakeBtn);
+    assert.equal(calls.length, 4, 'fetch must not fire against stale host after Studio closes');
+    assert.match(stagePage._h3mvStage.statusMsg.textContent, /no active timeline editor attached/i);
+  } finally {
+    globalThis.fetch = origFetch;
+    unregStage();
+  }
+});
+
+test('real TimelineHost forwards sequenceName() to editor.host.sequenceName() dynamically', () => {
+  const nameWidget = {name: 'name', value: 'mv_live_seq'};
+  const timelineWidget = {
+    name: 'timeline',
+    value: JSON.stringify({
+      version: 1,
+      workspace_mode: 'music_video',
+      prompt: '',
+      boxes: [{id: 'b1', frames: 73, prompt: '', seed: 1, cut: true}],
+    }),
+  };
+  const settingWidgets = [
+    {name: 'width', value: 768},
+    {name: 'height', value: 448},
+    {name: 'context_frames', value: 39},
+    {name: 'carry_audio', value: true},
+    {name: 'ref_image_size', value: 768},
+    {name: 'audio_context_frames', value: 39},
+  ];
+  const node = {
+    id: 42,
+    type: 'H3C_Timeline',
+    title: 'H3 Timeline',
+    graph: {id: 'g_live', extra: {}, links: new Map(), getNodeById: () => null, _nodes: []},
+    inputs: [],
+    outputs: [],
+    widgets: [nameWidget, timelineWidget, ...settingWidgets],
+    properties: {},
+    size: [420, 260],
+    setDirtyCanvas() {},
+    addDOMWidget(name, type, element, options) {
+      return {name, type, element, options: {...options}};
+    },
+    addWidget(type, name, value, callback, options) {
+      const w = {type, name, value, callback, options};
+      this.widgets.push(w);
+      return w;
+    },
+  };
+  const host = new TimelineHost(node);
+  try {
+    assert.equal(host.sequenceName(), 'mv_live_seq');
+    assert.equal(typeof host.editor.host.sequenceName, 'function');
+    assert.equal(host.editor.host.sequenceName(), 'mv_live_seq');
+
+    // Changing the node's name widget reflects immediately through editor.host.sequenceName().
+    nameWidget.value = 'mv_encore_take2';
+    assert.equal(host.editor.host.sequenceName(), 'mv_encore_take2');
+  } finally {
+    node.onRemoved?.();
   }
 });

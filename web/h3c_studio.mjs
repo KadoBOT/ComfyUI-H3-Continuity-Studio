@@ -1678,6 +1678,8 @@ export class Studio {
     this.trimmingPointer = null;
     this.focusedField = null;
     this.remembered = {host:this.host, snapshot:this.snapshot()};
+    const activePlugin = this._pluginCenterTabs?.get(this.focusPage);
+    if (activePlugin) activePlugin.spec.onHide?.({studio: this, host: this.host, editor: this.host?.editor, container: activePlugin.page});
     this.giveBack();
     this.root.hidden = true;
     closingHost?.saved?.syncPolling?.();
@@ -1801,7 +1803,7 @@ export class Studio {
     const activeTabs = new Map(listCenterTabs().map((spec) => [spec.id, spec]));
     for (const [id, mounted] of [...this._pluginCenterTabs.entries()]) {
       if (!activeTabs.has(id)) {
-        mounted.spec.onHide?.({studio: this, host: this.host, container: mounted.page});
+        mounted.spec.onHide?.({studio: this, host: this.host, editor: this.host?.editor, container: mounted.page});
         mounted.button.remove();
         mounted.page.remove();
         delete this.pageButtons[id];
@@ -1835,7 +1837,7 @@ export class Studio {
           this.pageButtons[visible[next]].click();
           this.pageButtons[visible[next]].focus();
         });
-        spec.render?.(page, {studio: this, host: this.host});
+        spec.render?.(page, {studio: this, host: this.host, editor: this.host?.editor});
         this.nav?.append(tabBtn);
         this.focusBody?.append(page);
         this.pageButtons[id] = tabBtn;
@@ -1848,7 +1850,7 @@ export class Studio {
       const allowed = matchesMode(spec, mode);
       mounted.button.hidden = !allowed;
       if (!allowed && this.focusPage === id) {
-        mounted.spec.onHide?.({studio: this, host: this.host, container: mounted.page});
+        mounted.spec.onHide?.({studio: this, host: this.host, editor: this.host?.editor, container: mounted.page});
         this.focusPage = null;
         this.page = 'box';
       }
@@ -1871,7 +1873,7 @@ export class Studio {
         const page = el('div', 'h3cx-page');
         page.dataset.page = kind;
         page.hidden = true;
-        spec.render?.(page, {studio: this, host: this.host});
+        spec.render?.(page, {studio: this, host: this.host, editor: this.host?.editor});
         this.inspector?.append(page);
         this.pages[kind] = page;
         mounted = {spec, page};
@@ -1926,7 +1928,7 @@ export class Studio {
     if (pluginTab && !matchesMode(pluginTab.spec, mode)) return;
     const prevPlugin = this._pluginCenterTabs.get(this.focusPage);
     if (prevPlugin && this.focusPage !== page) {
-      prevPlugin.spec.onHide?.({studio: this, host: this.host, container: prevPlugin.page});
+      prevPlugin.spec.onHide?.({studio: this, host: this.host, editor: this.host?.editor, container: prevPlugin.page});
     }
     if (page === 'project') this.refreshProjectActions();
     if (page === 'story') this.refreshNativeStory();
@@ -1936,7 +1938,7 @@ export class Studio {
     this.focusTitle.textContent = pluginTab ? pluginTab.spec.label
       : page === 'assets' ? 'References' : page === 'project' ? 'Project settings'
       : page[0].toUpperCase() + page.slice(1);
-    if (pluginTab) pluginTab.spec.onShow?.({studio: this, host: this.host, container: pluginTab.page});
+    if (pluginTab) pluginTab.spec.onShow?.({studio: this, host: this.host, editor: this.host?.editor, container: pluginTab.page});
     if(page==='assets'&&this.host){this.host.editor.pictures.root.open=true;this.host.editor.refmodsEl.open=true;}
     if(referenceSection)this.pages[referenceSection].scrollIntoView?.({block:'nearest'});
     if(page==='cast'){const preparation=this.host?.editor.cast?.preparation;if(preparation && mode !== 'music_video'){if(!preparation.root.open)preparation.root.open=true;else preparation.refresh();}if(refreshCast)this.host?.editor.cast?.refresh({link});}
@@ -1948,7 +1950,7 @@ export class Studio {
 
   backToViewer() {
     const prevPlugin = this._pluginCenterTabs.get(this.focusPage);
-    if (prevPlugin) prevPlugin.spec.onHide?.({studio: this, host: this.host, container: prevPlugin.page});
+    if (prevPlugin) prevPlugin.spec.onHide?.({studio: this, host: this.host, editor: this.host?.editor, container: prevPlugin.page});
     this.focusPage = null;
     this.page = 'box';
     this.libraryPage = 'references';
@@ -2026,7 +2028,7 @@ export class Studio {
       : target==='overlap'?'Overlap':target === 'text' ? 'Timed text' : editor?.box() ? `Clip ${editor.selected + 1}` : 'No clip selected'));
     if (activePluginInspector) {
       activePluginInspector.spec.onInspect?.(this.inspectorTarget, {
-        studio: this, editor, container: activePluginInspector.page,
+        studio: this, host: this.host, editor, container: activePluginInspector.page,
       });
     }
     if (target === 'patch' && this.patchInspector && editor) {

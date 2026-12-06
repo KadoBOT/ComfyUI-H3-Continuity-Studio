@@ -534,6 +534,9 @@ export function registerStage3DHooks(plugins) {
     title: 'Built-in Three.js 3D Previz Stage (Colored 3D Mannequins & Colored Skeleton Lines for @video1)',
     modes: ['music_video'],
     render(container, ctx = {}) {
+      if (ctx?.studio) container._h3mvStudio = ctx.studio;
+      if (ctx?.host) container._h3mvHost = ctx.host;
+      if (ctx?.editor) container._h3mvEditor = ctx.editor;
       const spec = createDefaultStageSpec();
       const bvhCache = new Map();
       let currentFrame = 0;
@@ -724,8 +727,10 @@ export function registerStage3DHooks(plugins) {
       };
 
       const draw = () => {
-        frameLabel.textContent = `Frame ${currentFrame + 1}/${spec.frames} (${(currentFrame / FPS).toFixed(2)}s)`;
-        frameSlider.max = String(Math.max(1, spec.frames - 1));
+        const totalFrames = Math.max(1, Number(spec.frames) || 1);
+        currentFrame = Math.max(0, Math.min(currentFrame, totalFrames - 1));
+        frameLabel.textContent = `Frame ${currentFrame + 1}/${totalFrames} (${(currentFrame / FPS).toFixed(2)}s)`;
+        frameSlider.max = String(Math.max(1, totalFrames - 1));
         frameSlider.value = String(currentFrame);
         if (threeRenderer) {
           threeRenderer.render(spec, currentFrame, { orbitYaw, orbitPitch, orbitZoom, bvhCache });
@@ -871,21 +876,29 @@ export function registerStage3DHooks(plugins) {
           statusMsg.textContent = `Invalid JSON: ${err.message}`;
         }
       });
-      playBtn.addEventListener('click', () => {
-        playing = !playing;
-        playBtn.textContent = playing ? '⏸ Pause' : '▶ Play';
-        if (playing) {
-          playTimer = setInterval(() => {
-            if (typeof document !== 'undefined' && viewportBox.isConnected === false) {
-              clearInterval(playTimer); playTimer = null; playing = false;
-              return;
-            }
-            currentFrame = (currentFrame + 1) % Math.max(1, spec.frames);
-            draw();
-          }, Math.round(1000 / FPS));
-        } else if (playTimer) {
-          clearInterval(playTimer); playTimer = null;
+      const stopPlayback = () => {
+        if (playTimer) {
+          clearInterval(playTimer);
+          playTimer = null;
         }
+        playing = false;
+        playBtn.textContent = '▶ Play';
+      };
+      playBtn.addEventListener('click', () => {
+        if (playing) {
+          stopPlayback();
+          return;
+        }
+        playing = true;
+        playBtn.textContent = '⏸ Pause';
+        playTimer = setInterval(() => {
+          if (typeof document !== 'undefined' && viewportBox.isConnected === false) {
+            stopPlayback();
+            return;
+          }
+          currentFrame = (currentFrame + 1) % Math.max(1, spec.frames);
+          draw();
+        }, Math.round(1000 / FPS));
       });
       recBtn.addEventListener('click', () => {
         recording = !recording;
@@ -893,9 +906,39 @@ export function registerStage3DHooks(plugins) {
         statusMsg.textContent = recording ? 'Recording live pose edits as keyframes on the active performer…' : 'Stopped recording.';
       });
 
-      const bakeToTimeline = async (editor) => {
-        const boxes = editor?.state?.boxes ?? [];
-        const selIdx = Math.max(0, editor?.selected ?? 0);
+      const resolveStudio = () => container._h3mvStudio || ctx?.studio || null;
+      const resolveHost = () => {
+        const studio = resolveStudio();
+        if (studio && 'host' in studio) return studio.host || null;
+        return container._h3mvHost || ctx?.host || null;
+      };
+      const resolveEditor = (explicit) => {
+        if (explicit) return explicit;
+        const studio = resolveStudio();
+        if (studio && 'host' in studio) return studio.host?.editor || null;
+        return container._h3mvHost?.editor || ctx?.host?.editor || container._h3mvEditor || ctx?.editor || null;
+      };
+      const resolveSequenceName = (editor) => {
+        const candidates = [editor?.host?.sequenceName?.()];
+        const host = resolveHost();
+        if (host && (!host.editor || host.editor === editor)) {
+          candidates.push(host.sequenceName?.());
+        }
+        for (const candidate of candidates) {
+          const trimmed = String(candidate ?? '').trim();
+          if (trimmed) return trimmed;
+        }
+        return 'default';
+      };
+
+      const bakeToTimeline = async (explicitEditor) => {
+        const editor = resolveEditor(explicitEditor);
+        if (!editor?.state) {
+          statusMsg.textContent = 'Bake failed: no active timeline editor attached.';
+          return;
+        }
+        const boxes = editor.state.boxes ?? [];
+        const selIdx = boxes.length ? Math.min(Math.max(0, editor.selected ?? 0), boxes.length - 1) : 0;
         const selBox = boxes[selIdx];
         let startFrame = 0;
         if (Number.isInteger(selBox?.start)) {
@@ -909,17 +952,32 @@ export function registerStage3DHooks(plugins) {
           }
         }
         if (selBox) {
-          spec.frames = Math.max(1, Number(selBox.frames) || spec.frames);
+          const nextFrames = Math.max(1, Number(selBox.frames) || spec.frames);
+          if (nextFrames !== spec.frames) {
+            spec.frames = nextFrames;
+            draw();
+            syncJson();
+          }
         }
         statusMsg.textContent = `Baking ${spec.render_mode} @video1 (${spec.frames}f @ 24fps)…`;
         bakeBtn.disabled = true;
         try {
-          const seqName = editor?.host?.sequenceName?.() || 'default';
+          const seqName = resolveSequenceName(editor);
           const res = await fetch('/h3mv/previz/render', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ spec, sequence: seqName, clip_name: `stage_${selBox?.id || 'clip1'}` }),
           });
+          if (res.ok === false) {
+            let detail = `HTTP ${res.status}`;
+            try {
+              const errData = await res.json();
+              if (errData?.error) detail = errData.error;
+            } catch {
+              // Ignore non-JSON error body and surface HTTP status.
+            }
+            throw new Error(detail);
+          }
           const data = await res.json();
           if (!data.ok) throw new Error(data.error || 'Previz render failed');
           const laneId = `rl_pose_${selBox?.id || 'main'}`;
@@ -938,7 +996,7 @@ export function registerStage3DHooks(plugins) {
             label: `3D Stage (${data.render_mode === 'mannequin' ? 'Mannequins' : 'Skeleton'})`,
             stage_spec: structuredClone(spec),
           });
-          editor?.commit?.();
+          editor.commit?.();
           statusMsg.textContent = `Baked & attached ${data.render_mode} @video1 (${data.frames}f) below Clip ${selIdx + 1}. Overlapping empty clips will auto-mimic it!`;
         } catch (err) {
           statusMsg.textContent = `Bake failed: ${err.message}`;
@@ -948,8 +1006,12 @@ export function registerStage3DHooks(plugins) {
       };
 
       bakeBtn.addEventListener('click', () => {
-        const editor = container._h3mvEditor || ctx.editor;
-        if (editor) void bakeToTimeline(editor);
+        const editor = resolveEditor();
+        if (!editor?.state) {
+          statusMsg.textContent = 'Bake failed: no active timeline editor attached.';
+          return;
+        }
+        void bakeToTimeline(editor);
       });
 
       syncPerformersUi();
@@ -968,16 +1030,36 @@ export function registerStage3DHooks(plugins) {
         }
       });
 
-      container._h3mvStage = { spec, draw, syncJson, bakeToTimeline, setMode: (m) => { modeToggle.value = m; modeToggle.dispatchEvent(new Event('change')); } };
+      container._h3mvStage = {
+        spec,
+        draw,
+        syncJson,
+        bakeToTimeline,
+        stopPlayback,
+        isPlaying: () => playing,
+        statusMsg,
+        setMode: (m) => { modeToggle.value = m; modeToggle.dispatchEvent(new Event('change')); },
+      };
     },
-    onShow({ container, editor }) {
-      container._h3mvEditor = editor;
-      const box = editor?.state?.boxes?.[editor?.selected ?? 0];
-      if (box && container._h3mvStage) {
+    onShow({ container, editor, host, studio } = {}) {
+      const resolvedHost = host !== undefined ? host : (studio && 'host' in studio ? studio.host : undefined);
+      const resolvedEditor = editor || resolvedHost?.editor || null;
+      if (container) {
+        if (studio !== undefined) container._h3mvStudio = studio;
+        if (resolvedHost !== undefined) container._h3mvHost = resolvedHost;
+        container._h3mvEditor = resolvedEditor;
+      }
+      const boxes = resolvedEditor?.state?.boxes ?? [];
+      const selIdx = boxes.length ? Math.min(Math.max(0, resolvedEditor?.selected ?? 0), boxes.length - 1) : 0;
+      const box = boxes[selIdx];
+      if (box && container?._h3mvStage) {
         container._h3mvStage.spec.frames = Math.max(1, Number(box.frames) || 73);
         container._h3mvStage.draw();
         container._h3mvStage.syncJson();
       }
+    },
+    onHide({ container } = {}) {
+      container?._h3mvStage?.stopPlayback?.();
     },
   });
 }

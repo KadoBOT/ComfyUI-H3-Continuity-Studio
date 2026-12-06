@@ -111,7 +111,7 @@ export async function rebakePoseLaneMode(editor, laneClip, nextMode) {
   );
   baseSpec.render_mode = nextMode === 'skeleton' ? 'skeleton' : 'mannequin';
   baseSpec.frames = laneClip.frames || baseSpec.frames;
-  const seqName = editor?.host?.sequenceName?.() || 'default';
+  const seqName = String(editor?.host?.sequenceName?.() ?? '').trim() || 'default';
   const res = await fetch('/h3mv/previz/render', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -219,7 +219,7 @@ export function registerPoseHooks(plugins) {
             const frames = Math.max(1, Number(selBox?.frames) || 73);
             const spec = createDefaultStageSpec({ frames, renderMode: 'mannequin' });
             spec.performers[0].bvh_text = bvhText;
-            const seqName = editor?.host?.sequenceName?.() || 'default';
+            const seqName = String(editor?.host?.sequenceName?.() ?? '').trim() || 'default';
             const res = await fetch('/h3mv/previz/render', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
