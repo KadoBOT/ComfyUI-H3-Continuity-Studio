@@ -8,6 +8,7 @@ import ipaddress
 import json
 import logging
 import math
+import os
 import socket
 import threading
 import time
@@ -559,9 +560,14 @@ def enqueue_release_gate_if_needed(
     return gate_prompt_id
 
 
+def is_prompt_hook_enabled() -> bool:
+    """Whether the local-LLM VRAM prompt hook is allowed to intercept /prompt."""
+    return os.environ.get("H3C_DISABLE_LOCAL_VRAM_HOOK", "").strip().lower() not in ("1", "true", "yes")
+
+
 def on_prompt_handler(json_data: dict) -> dict:
     """ComfyUI PromptServer on_prompt hook scheduling H3C_ReleaseLocalAI ahead of GPU prompts."""
-    if not isinstance(json_data, dict):
+    if not is_prompt_hook_enabled() or not isinstance(json_data, dict):
         return json_data
     if get_resident() is None and not has_active_local_ai():
         return json_data

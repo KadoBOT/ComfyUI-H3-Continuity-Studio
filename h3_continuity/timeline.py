@@ -40,6 +40,7 @@ CHUNK_MENTION = re.compile(r"(?<![\w@])@chunk(?!\w)", re.IGNORECASE)
 RAW_TAG = re.compile(r"<(?:Picture|Audio|Video) \d+>")
 IMAGE_SLOT = re.compile(r"@?image(\d+)", re.IGNORECASE)
 MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
+WORKSPACE_MODES = ("standard", "music_video")
 CLIP_EDITS_FEATURE = patches.FEATURE
 IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
@@ -120,6 +121,8 @@ class Timeline:
     dialogue: dict | None = None
     # Whether each box keeps its own typed dialogue instead of the cues; empty without `parse`. Not on Box either.
     manual_dialogue: list = field(default_factory=list)
+    # Whether each box explicitly sings/speaks on screen (e.g. audio-driven vocals without typed <d> or <|lyrics_start|>).
+    vocals_on_screen: list = field(default_factory=list)
     # Continuing boxes only: the guide at the first new frame (True, "auto", or False) and paired context noise.
     continuation_guide: bool | str = True
     context_noise: bool = False
@@ -149,6 +152,8 @@ class Timeline:
     # Imported video clips (`imported-videos-1`): parallel to boxes, excluded from Box so metadata never alters layout_key.
     imported: list = field(default_factory=list)
     import_name: list = field(default_factory=list)
+    # Studio workspace profile ("standard" | "music_video"): UI focus preset; never alters render hashes.
+    workspace_mode: str = "standard"
 
     def __post_init__(self):
         object.__setattr__(self, "_cache", {})
@@ -298,13 +303,20 @@ def parse(text):
     if target is not None and (type(target) is not int or not 1 <= target <= len(boxes)):
         raise _error("render_box must be the number of a box in this timeline")
     parsed = Timeline(_text(data.get("prompt"), "the shared prompt"), [_box(raw, n) for n, raw in enumerate(boxes, 1)], target)
+    mode = data.get("workspace_mode", "standard")
+    if mode not in WORKSPACE_MODES:
+        raise _error("workspace_mode must be standard or music_video")
+    parsed.workspace_mode = mode
     parsed.exact = [_exact(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
     parsed.imported = [_imported(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
     parsed.import_name = [_text(raw.get("import_name"), f"box {n} import_name") for n, raw in enumerate(boxes, 1)]
     for n, raw in enumerate(boxes, 1):
         if raw.get("dialogue", "cues") not in ("cues", "manual"):
             raise _error(f"box {n} dialogue must be cues or manual")
+        if "vocals_on_screen" in raw and type(raw["vocals_on_screen"]) is not bool:
+            raise _error(f"box {n} vocals_on_screen must be true or false")
     parsed.manual_dialogue = [raw.get("dialogue") == "manual" for raw in boxes]
+    parsed.vocals_on_screen = [raw.get("vocals_on_screen") is True for raw in boxes]
     parsed.scene_maps = [scene_maps.validate(raw.get("scene_map"), n) for n, raw in enumerate(boxes, 1)]
     scene_maps.check(parsed, requires)
     parsed.trim_in = [_trim_in(raw, n) for n, raw in enumerate(boxes, 1)]
@@ -385,6 +397,13 @@ def parse(text):
                 raise _error("audio clip in_full_video must be true or false")
             if clip["in_full_video"] and "file" not in clip:
                 raise _error("only an uploaded audio clip can play in the full video")
+        if "master_audio" in clip:
+            if type(clip["master_audio"]) is not bool:
+                raise _error("audio clip master_audio must be true or false")
+            if clip["master_audio"] and clip.get("in_full_video") is False:
+                raise _error("audio clip master_audio cannot be combined with in_full_video false")
+            if clip["master_audio"] and "file" not in clip and clip["slot"] not in AUDIO_SLOTS:
+                raise _error("uploaded master audio clip needs an audio file")
         if "locked" in clip:
             if type(clip["locked"]) is not bool:
                 raise _error("audio clip locked must be true or false")
@@ -645,7 +664,8 @@ def active_audio_clips(timeline, index, context=0):
     end = start + played_frames(timeline, index) / FPS
     replay = box_length(timeline, index, context)[1] / FPS if context else 0
     windows = resolved_audio(timeline)
-    found = [clip for clip in timeline.audio_clips if clip['slot'] not in timeline.disabled_refs
+    found = [clip for clip in timeline.audio_clips
+             if clip['slot'] not in timeline.disabled_refs and clip.get('master_audio') is not True
              and any(window['slot'] == clip['slot'] and window['start'] < end
                      and window['start'] + window['duration'] > start - (replay if 'box_windows' in clip else 0)
                      for window in windows)]

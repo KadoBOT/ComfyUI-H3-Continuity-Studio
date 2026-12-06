@@ -126,6 +126,36 @@ test('dialogue, timed text, timed-text lane picker, and soundtrackSlots handle a
   assert.ok(values.indexOf('audio4') < values.indexOf('audio10'));
 });
 
+test('master_audio lane plays in full video, stays excluded from active H3 audio refs, and toggles cleanly in AudioLanes', () => {
+  const editor = makeEditor(
+    {
+      boxes: [{id: 'a', frames: 73, cut: true, prompt: 'Singing.'}],
+      audio_clips: [
+        {slot: 'audio1', start: 0, source_start: 0, duration: 10, source_duration: 10, in_full_video: false},
+        {slot: 'audio4', title: 'Master WAV', file: {type: 'input', filename: 'master.wav'}, start: 0, source_start: 0, duration: 10, source_duration: 10, master_audio: true},
+      ],
+    },
+    [{name: 'audio1', title: 'H3StereoStemPacker'}],
+  );
+  assert.deepEqual(model.activeAudioClips(editor.state, 0).map((c) => c.slot), ['audio1']);
+  assert.deepEqual(model.soundtrackSlots(editor.state), ['audio4']);
+
+  const lanes = new AudioLanes(editor);
+  lanes.settings.querySelector = (tag) => all(lanes.settings).find((n) => n.tagName === tag.toUpperCase());
+  lanes.selected = 'audio4';
+  lanes.renderSettings();
+  const masterToggle = all(lanes.settings).find((n) => n.getAttribute?.('aria-label') === 'Master audio only');
+  assert.ok(masterToggle, 'expected Master audio only checkbox');
+  assert.equal(masterToggle.checked, true);
+  masterToggle.checked = false;
+  masterToggle.dispatchEvent({type: 'change'});
+  assert.equal('master_audio' in editor.state.audio_clips[1], false);
+  masterToggle.checked = true;
+  masterToggle.dispatchEvent({type: 'change'});
+  assert.equal(editor.state.audio_clips[1].master_audio, true);
+  assert.equal('in_full_video' in editor.state.audio_clips[1], false);
+});
+
 function makeReplacementEditor(raw, pools) {
   const state = model.parseState(JSON.stringify(raw));
   const editor = {

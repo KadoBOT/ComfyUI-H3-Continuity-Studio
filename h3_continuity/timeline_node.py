@@ -1793,6 +1793,12 @@ class H3C_Timeline(io.ComfyNode):
                             "audio latent with noise_mask = 0.0 (for Stereo-Stem AudioLock / audio-reactive LoRAs) "
                             "instead of sending it as ref_audios.",
                 ),
+                io.Audio.Input(
+                    "master_audio",
+                    optional=True,
+                    tooltip="Optional master soundtrack (e.g. from LoadAudio) muxed into Studio playback and the "
+                            "full video without being sent to H3 or pin_target_audio stem control.",
+                ),
             ],
             outputs=[
                 io.Conditioning.Output(display_name="positive"),
@@ -1903,7 +1909,7 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def execute(cls, clip=None, vae=None, name="h3_story", width=1024, height=576, context_frames=39, carry_audio=True, ref_image_size="match", timeline="{}",
-                audio_vae=None, images=None, audios=None, negative=None, story=None, videos=None, video_audios=None, still_recipe=None, audio_context_frames=0, still_image=None, project_id="", text_generator=None, pin_target_audio=False) -> io.NodeOutput:
+                audio_vae=None, images=None, audios=None, negative=None, story=None, videos=None, video_audios=None, still_recipe=None, audio_context_frames=0, still_image=None, project_id="", text_generator=None, pin_target_audio=False, master_audio=None) -> io.NodeOutput:
         from .timeline_api.service import authorize_sequence, sequence_owner
         owner_job = authorize_sequence(name, sequence_owner(cls), "conditioning")
         parsed = rules.parse(timeline)
@@ -1982,8 +1988,10 @@ class H3C_Timeline(io.ComfyNode):
             raise ValueError("H3 Timeline: continuity recovery requires a selected clip")
         with continuity.sequence_lock(folder):
             records = manifest.get('reference_audio', {})
-            if audio_tracks.snapshot_replacements(parsed, {**source_audios, **audios}, name,
-                                                  records):
+            changed = audio_tracks.snapshot_replacements(parsed, {**source_audios, **audios}, name, records)
+            if audio_tracks.snapshot_master_audio(master_audio, name, records):
+                changed = True
+            if changed:
                 manifest['reference_audio'] = records
                 store.write_manifest(folder, manifest)
         effective_images = {}

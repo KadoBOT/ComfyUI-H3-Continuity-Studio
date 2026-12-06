@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} fro
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=e18136084069';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=2ca3cb72b241';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
@@ -12,17 +12,18 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=f6f8d18df512';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c8aa8e93e92e';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=c0cf161d0311';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=35c30f734cb3';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=847ed33550eb';
-import { pictureRefs } from './h3c_pictures.mjs?v=ce26557aa078';
-import { voiceRefs } from './h3c_voices.mjs?v=901c38be7887';
+import { studio } from './h3c_studio.mjs?v=d1cbedc2a907';
+import { wrapGraphToPrompt } from './h3c_plugins.mjs?v=1ccdc8151a12';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=b7a47eb75b77';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=bf45eb9a51d9';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=705b601cc43e';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=35877a75a9da';
+import { pictureRefs } from './h3c_pictures.mjs?v=3d6a31402013';
+import { voiceRefs } from './h3c_voices.mjs?v=7a2411497104';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=a7346287a5db';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=f1c8e1d2aaa4';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=e7f47f270b02';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=31e657cd6521';
-import { TakesClient } from './h3c_takes.mjs?v=fc6bda27f4ca';
+import { TakesClient } from './h3c_takes.mjs?v=11e2fe3c36fc';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=0559f3f3139d';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -2947,15 +2948,15 @@ app.registerExtension({
     },
   }],
   setup() {
-    const graphToPrompt = app.graphToPrompt;
-    app.graphToPrompt = async function (...args) {
-      for (const host of mounted) {
+    wrapGraphToPrompt(app, {
+      mounted,
+      onBeforePrompt: (host) => {
         syncImageOutputs(host.node, host.editor.state, host.widget?.value);
         host.node.properties ??= {};
         host.node.properties.h3c_image_output_box = Math.max(1, host.editor.selected + 1);
-      }
-      return compileImageOutputs(await graphToPrompt.apply(this, args));
-    };
+      },
+      compile: compileImageOutputs,
+    });
     const STREAM_EVENTS = new Set(['progress', 'progress_state', 'b_preview', 'b_preview_with_metadata']);
     for (const type of WATCH_EVENTS) {
       api.addEventListener(type, (event) => {

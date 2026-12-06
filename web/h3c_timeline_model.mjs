@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=35c30f734cb3';
-import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=6bc30d9a9c2b';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=35c30f734cb3';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=705b601cc43e';
+import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=31dcd8454416';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=705b601cc43e';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -606,6 +606,7 @@ export function parseState(text) {
     ...(Object.hasOwn(data,'tracks') ? {tracks:structuredClone(data.tracks)} : {}),
     ...(Object.hasOwn(data,'text_lanes') ? {text_lanes:structuredClone(data.text_lanes)} : {}),
     ...(Object.hasOwn(data,'overlap_switches') ? {overlap_switches:structuredClone(data.overlap_switches)} : {}),
+    ...(data.workspace_mode === 'music_video' ? {workspace_mode: 'music_video'} : {}),
     prompt: typeof data.prompt === 'string' ? data.prompt : '',
     ...(record(data.reference_preparation) ? {reference_preparation:structuredClone(data.reference_preparation)} : {}),
     ...(record(data.still_prompt_preparation) ? {still_prompt_preparation:structuredClone(data.still_prompt_preparation)} : {}),
@@ -667,6 +668,7 @@ export function parseState(text) {
       ...(box.story_outdated === true ? { story_outdated: true } : {}),
       ...(box.prompt_origin === 'manual' || box.prompt_origin === 'ai' ? { prompt_origin: box.prompt_origin } : {}),
       ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
+      ...(box.vocals_on_screen === true ? { vocals_on_screen: true } : {}),
       ...(record(box.scene_map) ? { scene_map: normalizeSceneMap(box.scene_map) } : {}),
       ...parseClipEdits(box),
       ...parseLayers(box),
@@ -683,6 +685,7 @@ export function serialize(state) {
     ...(tracks.enabled(state) ? {tracks:state.tracks} : {}),
     ...(state.text_lanes ? {text_lanes:state.text_lanes} : {}),
     ...(state.overlap_switches ? {overlap_switches:state.overlap_switches} : {}),
+    ...(state.workspace_mode === 'music_video' ? {workspace_mode: 'music_video'} : {}),
     prompt: state.prompt,
     ...(state.reference_preparation ? {reference_preparation:state.reference_preparation} : {}),
     ...(state.still_prompt_preparation ? {still_prompt_preparation:state.still_prompt_preparation} : {}),
@@ -732,6 +735,7 @@ export function serialize(state) {
       ...(box.story_outdated === true ? { story_outdated: true } : {}),
       ...(box.prompt_origin === 'manual' || box.prompt_origin === 'ai' ? { prompt_origin: box.prompt_origin } : {}),
       ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
+      ...(box.vocals_on_screen === true ? { vocals_on_screen: true } : {}),
       ...(box.scene_map ? { scene_map: box.scene_map } : {}),
       ...serializeClipEdits(box),
       ...(box.layers?.length ? {
@@ -1043,7 +1047,7 @@ export function activeAudioClips(state, index, context = 0, renderIndex = null) 
   const fresh = isFresh(state, index, ti);
   let spans = renderIndex?.spans ?? null;
   return audioClips.filter(clip => {
-    if (!referenceEnabled(state, clip.slot)) return false;
+    if (!referenceEnabled(state, clip.slot) || clip.master_audio === true) return false;
     const after = start - (clip.box_windows && !fresh ? context / FPS : 0);
     // A clip not locked to boxes has one window, its own placement.
     if (!Object.hasOwn(clip, 'box_windows')) return clip.start < end && clip.start + clip.duration > after;
@@ -1093,7 +1097,9 @@ export function editAudioClip(clip, mode, delta) {
 }
 
 export function soundtrackSlots(state) {
-  return (state.audio_clips ?? []).filter(clip => clip.in_full_video === true && clip.file).map(clip => clip.slot)
+  return (state.audio_clips ?? [])
+    .filter(clip => (clip.in_full_video === true && clip.file) || clip.master_audio === true)
+    .map(clip => clip.slot)
     .sort((a, b) => slotNumber(a) - slotNumber(b));
 }
 
@@ -1323,11 +1329,15 @@ function cueFrames(state, cue, renderIndex = null, spans = null) {
   });
 }
 
-// Whether box `index` asks H3 for speech someone may say on screen, as dialogue.speaks: typed <d>, or a bound cue
-// over its frames that isn't all voiceover.
+// Whether box `index` asks H3 for speech or singing someone may perform on screen, as dialogue.speaks: typed <d> or
+// <|lyrics_start|>, an explicit vocals_on_screen flag, or a bound cue over its frames that isn't all voiceover.
 export function speaks(state, index, renderIndex = null) {
   const box = state.boxes[index];
-  if ([state.prompt, box.prompt].some((text) => String(text ?? '').includes('<d>'))) return true;
+  if (box?.vocals_on_screen === true) return true;
+  if ([state.prompt, box.prompt].some((text) => {
+    const value = String(text ?? '');
+    return value.includes('<d>') || value.includes('<|lyrics_start|>');
+  })) return true;
   if (box.dialogue === 'manual') return false;
   const cues = state.dialogue?.cues ?? [];
   if (!cues.length) return false;

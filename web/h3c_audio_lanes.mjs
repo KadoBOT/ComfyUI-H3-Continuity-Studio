@@ -1,10 +1,10 @@
 import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
-import * as model from './h3c_timeline_model.mjs?v=35c30f734cb3';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=b7d175b8a508';
+import * as model from './h3c_timeline_model.mjs?v=705b601cc43e';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=03d1ef8343bc';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
-import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=6bc30d9a9c2b';
+import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=31dcd8454416';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {freeAudioSlot} from './h3c_voices.mjs?v=901c38be7887';
+import {freeAudioSlot} from './h3c_voices.mjs?v=7a2411497104';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -478,7 +478,7 @@ export class AudioLanes {
       item.style.width = `${100 * clip.duration * model.FPS / this.span}%`;
       item.classList.toggle('disabled', !model.referenceEnabled(this.editor.state, clip.slot));
       item.tabIndex = 0; item.setAttribute('role', 'button');
-      const inFullVideo = clip.in_full_video === true && !!clip.file;
+      const inFullVideo = (clip.in_full_video === true && !!clip.file) || clip.master_audio === true;
       item.setAttribute('aria-label', `Edit @${clip.slot} audio clip${inFullVideo ? ', in the full video' : ''}`);
       item.title = `${title} · ${clip.duration.toFixed(3)} s · original speed\n`+(recording.box_windows?`Box ${this.editor.state.boxes.findIndex(b=>b.id===clip.box)+1} · source ${clip.source_start.toFixed(3)}–${(clip.source_start+clip.duration).toFixed(3)} s · follows box`:'Drag to move · edges trim · Shift-drag selects a different source window')
         + (inFullVideo ? '\nIn the full video' : '');
@@ -517,7 +517,7 @@ export class AudioLanes {
         item.append(svg);
         if (pending) pending.fallback = svg;
       }
-      item.append(node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clip.duration.toFixed(2)} s${reference?.replaced ? ' · Replaced source' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`));
+      item.append(node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clip.duration.toFixed(2)} s${reference?.replaced ? ' · Replaced source' : ''}${clip.master_audio === true ? ' · master' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`));
       for (const edge of recording.box_windows || model.audioSourceDuration(clip) === null ? [] : ['left', 'right']) {
         const handle = node('div', `h3ct-audio-handle ${edge}`);
         handle.title = `Drag to trim the ${edge} edge`;
@@ -638,10 +638,21 @@ export class AudioLanes {
       input.setAttribute('aria-label', 'In the full video');
       field.title = 'Play this clip in the full video instead of H3’s audio';
       input.addEventListener('change', () => {
-        if (input.checked) clip.in_full_video = true; else delete clip.in_full_video;
+        if (input.checked) { clip.in_full_video = true; delete clip.master_audio; }
+        else delete clip.in_full_video;
         this.editor.commit();
       });
       field.append(input); row.append(field);
+      const masterField = node('label', 'h3ct-field', 'Master audio only'), masterInput = node('input');
+      masterInput.type = 'checkbox'; masterInput.checked = clip.master_audio === true;
+      masterInput.setAttribute('aria-label', 'Master audio only');
+      masterField.title = 'Play this clip in the full video and beat ruler only; never send it to H3 or pin_target_audio';
+      masterInput.addEventListener('change', () => {
+        if (masterInput.checked) { clip.master_audio = true; delete clip.in_full_video; }
+        else delete clip.master_audio;
+        this.editor.commit();
+      });
+      masterField.append(masterInput); row.append(masterField);
       const lock = node('label', 'h3ct-field', 'Locked to the sequence clock'), locked = node('input');
       locked.type = 'checkbox'; locked.checked = clip.locked === true;
       locked.setAttribute('aria-label', 'Locked to the sequence clock');
