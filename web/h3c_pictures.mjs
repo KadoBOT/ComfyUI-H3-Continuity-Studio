@@ -1,8 +1,8 @@
 // Studio pictures: files uploaded into the Timeline itself, in slots numbered after the node's 16 wired inputs,
 // with no last slot. Every picture list shows them through the host's connected(), and the node loads them with
 // ComfyUI's Load Image.
-import * as model from './h3c_timeline_model.mjs?v=b5d25fc9fe58';
-import { referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
+import * as model from './h3c_timeline_model.mjs?v=2f9ff34f1ec8';
+import { referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
 import { decorateIcon } from './h3c_icons.mjs?v=2123dfc8c97d';
 
 const FIRST_SLOT = 17;
@@ -42,14 +42,15 @@ function namedSlots(state) {
     for (const {name} of model.mentions(text)) names.add(name);
   }
   for (const box of state.boxes) for (const name of [box.first, box.last]) if (name) names.add(name);
-  for (const entity of state.bible?.entities ?? []) {
-    for (const name of entity.pictures ?? []) names.add(name);
-    for (const look of entity.looks ?? []) for (const name of look.pictures ?? []) names.add(name);
+  for (const entity of Array.isArray(state.bible?.entities) ? state.bible.entities : []) {
+    if (!entity || typeof entity !== 'object') continue;
+    for (const name of Array.isArray(entity.pictures) ? entity.pictures : []) names.add(name);
+    for (const look of Array.isArray(entity.looks) ? entity.looks : []) for (const name of Array.isArray(look?.pictures) ? look.pictures : []) names.add(name);
   }
   return names;
 }
 
-const heldSlots = (state) => [...(state.pictures ?? []), ...(state.refmods ?? [])].map((item) => item.slot);
+const heldSlots = (state) => [...(state.pictures ?? []), ...(state.refmods ?? [])].map((item) => item?.slot).filter(Boolean);
 
 // The first `count` slots from image17 up that no picture or RefMod holds and nothing in the Timeline names.
 export function freeSlots(state, count = 1) {
@@ -240,9 +241,9 @@ export class PicturesPanel {
       title.setAttribute('aria-label', `Title of @${picture.slot}`);
       title.addEventListener('change', () => this.setTitle(picture.slot, title.value));
       const row = el('div', 'h3ct-row');
-      row.append(referenceChip(refs.get(picture.slot) ?? {name: picture.slot, title: picture.title || picture.file.filename}));
+      row.append(referenceChip(refs.get(picture.slot) ?? {name: picture.slot, title: picture.title || picture.file?.filename || ''}));
       // Without a title the chip shows the file name already.
-      if (picture.title) row.append(el('span', 'h3ct-hint', picture.file.filename));
+      if (picture.title && picture.file?.filename) row.append(el('span', 'h3ct-hint', picture.file.filename));
       row.append(title,
         button('Replace…', `Upload another file into @${picture.slot}; mentions and frames keep pointing at it`,
           () => this.replace(picture.slot)),

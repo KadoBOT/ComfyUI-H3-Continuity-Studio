@@ -1,7 +1,7 @@
 // Independent typed tracks. This module has no model/DOM dependencies: frame lengths are supplied by callers.
 export const FEATURE = 'timeline-tracks-1';
 export const TYPES = ['video', 'audio', 'text'];
-export const enabled = state => Object.hasOwn(state, 'tracks');
+export const enabled = state => Array.isArray(state?.tracks);
 const fail = message => { throw new Error(`Timeline tracks: ${message}`); };
 const list = value => Array.isArray(value) ? value : fail('expected a list');
 export function visibleLength(box) {

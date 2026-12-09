@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=807393ef914d';
+import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=be453683cbc2';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=b5d25fc9fe58';
-import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=6bc30d9a9c2b';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=b5d25fc9fe58';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=2f9ff34f1ec8';
+import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=2f9ff34f1ec8';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -592,6 +592,49 @@ function serializeClipEdits(box) {
   };
 }
 
+function parseBible(raw) {
+  const copy = structuredClone(raw);
+  const entities = Array.isArray(copy.entities) ? copy.entities.filter(record) : [];
+  copy.entities = entities.map((entity) => {
+    const item = {
+      ...entity,
+      id: typeof entity.id === 'string' ? entity.id : '',
+      name: typeof entity.name === 'string' ? entity.name : '',
+      kind: typeof entity.kind === 'string' ? entity.kind : 'character',
+      description: typeof entity.description === 'string' ? entity.description : '',
+      pictures: Array.isArray(entity.pictures) ? entity.pictures.filter((p) => typeof p === 'string') : [],
+    };
+    if (Object.hasOwn(item, 'aliases')) {
+      item.aliases = Array.isArray(item.aliases) ? item.aliases.filter((a) => typeof a === 'string') : [];
+    }
+    if (Object.hasOwn(item, 'looks')) {
+      item.looks = Array.isArray(item.looks) ? item.looks.filter(record) : [];
+    }
+    if (Object.hasOwn(item, 'pins')) {
+      item.pins = Array.isArray(item.pins) ? item.pins.filter(record) : [];
+    }
+    return item;
+  });
+  return copy;
+}
+
+function parseSchedule(raw) {
+  const copy = structuredClone(raw);
+  copy.entities = Array.isArray(copy.entities) ? copy.entities.filter((id) => typeof id === 'string') : [];
+  return copy;
+}
+
+function parseDialogue(raw) {
+  const copy = structuredClone(raw);
+  if (Object.hasOwn(copy, 'cues')) {
+    copy.cues = Array.isArray(copy.cues) ? copy.cues.filter(record) : [];
+  }
+  if (Object.hasOwn(copy, 'observed')) {
+    copy.observed = Array.isArray(copy.observed) ? copy.observed.filter(record) : [];
+  }
+  return copy;
+}
+
 export function parseState(text) {
   let data;
   try {
@@ -602,36 +645,42 @@ export function parseState(text) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) data = {};
   const boxes = Array.isArray(data.boxes) ? data.boxes.filter((box) => box && typeof box === 'object') : [];
   const markers = parseMarkers(data.markers);
+  const videoSlices = Array.isArray(data.video_slices) ? data.video_slices.filter((item) => typeof item === 'string' && item) : [];
+  const pictures = Array.isArray(data.pictures) ? structuredClone(data.pictures).filter(record) : [];
+  const voiceClips = Array.isArray(data.voice_clips) ? structuredClone(data.voice_clips).filter(record) : [];
   return {
-    ...(Object.hasOwn(data,'tracks') ? {tracks:structuredClone(data.tracks)} : {}),
-    ...(Object.hasOwn(data,'text_lanes') ? {text_lanes:structuredClone(data.text_lanes)} : {}),
-    ...(Object.hasOwn(data,'overlap_switches') ? {overlap_switches:structuredClone(data.overlap_switches)} : {}),
+    ...(Array.isArray(data.tracks) ? {tracks:structuredClone(data.tracks).filter(record)} : {}),
+    ...(Array.isArray(data.text_lanes) ? {text_lanes:structuredClone(data.text_lanes).filter(record)} : {}),
+    ...(Array.isArray(data.overlap_switches) ? {overlap_switches:structuredClone(data.overlap_switches).filter(record)} : {}),
     prompt: typeof data.prompt === 'string' ? data.prompt : '',
     ...(record(data.reference_preparation) ? {reference_preparation:structuredClone(data.reference_preparation)} : {}),
     ...(record(data.still_prompt_preparation) ? {still_prompt_preparation:structuredClone(data.still_prompt_preparation)} : {}),
     ...(record(data.continuity)?{continuity:structuredClone(data.continuity)}:{}),
-    ...(Array.isArray(data.still_requests) ? {still_requests:structuredClone(data.still_requests)} : {}),
+    ...(Array.isArray(data.still_requests) ? {still_requests:structuredClone(data.still_requests).filter(record)} : {}),
     ...(data.timed_text && typeof data.timed_text === 'object'
       ? { timed_text: structuredClone(data.timed_text) } : {}),
     ...(data.reference_descriptions && typeof data.reference_descriptions === 'object'
       ? { reference_descriptions: structuredClone(data.reference_descriptions) } : {}),
-    ...(record(data.reference_replacements) ? {reference_replacements:structuredClone(data.reference_replacements)} : {}),
+    ...(record(data.reference_replacements) ? {
+      reference_replacements: Object.fromEntries(
+        Object.entries(structuredClone(data.reference_replacements)).filter(([, item]) => record(item)),
+      ),
+    } : {}),
     ...(data.context_noise === true ? {context_noise: true} : {}),
     ...(data.continuation_guide === false || data.continuation_guide === 'auto' ? {continuation_guide: data.continuation_guide} : {}),
     ...(Number.isInteger(data.audio_feather) && data.audio_feather > 0 ? {audio_feather: data.audio_feather} : {}),
-    ...(Array.isArray(data.video_slices) && data.video_slices.length ? {video_slices: [...data.video_slices]} : {}),
-    ...(Array.isArray(data.disabled_refs) ? { disabled_refs: [...data.disabled_refs] } : {}),
-    ...(Array.isArray(data.refmods) ? { refmods: structuredClone(data.refmods) } : {}),
-    ...(Array.isArray(data.audio_clips) ? { audio_clips: structuredClone(data.audio_clips) } : {}),
-    ...(Array.isArray(data.pictures) && data.pictures.length ? { pictures: structuredClone(data.pictures) } : {}),
-    ...(Array.isArray(data.voice_clips) && data.voice_clips.length
-      ? { voice_clips: structuredClone(data.voice_clips) } : {}),
+    ...(videoSlices.length ? {video_slices: videoSlices} : {}),
+    ...(Array.isArray(data.disabled_refs) ? { disabled_refs: data.disabled_refs.filter((item) => typeof item === 'string') } : {}),
+    ...(Array.isArray(data.refmods) ? { refmods: structuredClone(data.refmods).filter(record) } : {}),
+    ...(Array.isArray(data.audio_clips) ? { audio_clips: structuredClone(data.audio_clips).filter(record) } : {}),
+    ...(pictures.length ? { pictures } : {}),
+    ...(voiceClips.length ? { voice_clips: voiceClips } : {}),
     ...(data.qwen && typeof data.qwen === 'object' ? { qwen: structuredClone(data.qwen) } : {}),
-    ...(Array.isArray(data.plates) ? { plates: structuredClone(data.plates).map(({pending, job, ...p}) => p) } : {}),
-    ...(record(data.bible) ? { bible: structuredClone(data.bible) } : {}),
+    ...(Array.isArray(data.plates) ? { plates: structuredClone(data.plates).filter(record).map(({pending, job, ...p}) => p) } : {}),
+    ...(record(data.bible) ? { bible: parseBible(data.bible) } : {}),
     ...(record(data.story) ? { story: parseStoryMeta(data.story) } : {}),
     ...(Array.isArray(data.bridges) ? { bridges: structuredClone(data.bridges).filter(record) } : {}),
-    ...(record(data.dialogue) ? { dialogue: structuredClone(data.dialogue) } : {}),
+    ...(record(data.dialogue) ? { dialogue: parseDialogue(data.dialogue) } : {}),
     ...(Array.isArray(data.requires) ? { requires: data.requires.filter((item) => typeof item === 'string') } : {}),
     ...(Number.isInteger(data.max_frames) ? { max_frames: data.max_frames } : {}),
     ...(markers.length ? { markers } : {}),
@@ -652,14 +701,14 @@ export function parseState(text) {
       ...(box.flf_refmods === true ? { flf_refmods: true } : {}),
       ...(box.cut && box.new_scene ? { new_scene: true } : {}),
       ...(box.memory ? { memory: box.memory } : {}),
-      ...(Array.isArray(box.memories) ? { memories: structuredClone(box.memories) } : {}),
-      ...(Array.isArray(box.plate_changes) ? { plate_changes: structuredClone(box.plate_changes) } : {}),
-      ...(Array.isArray(box.plate_edits) ? { plate_edits: structuredClone(box.plate_edits).map(({pending, job, ...p}) => p) } : {}),
+      ...(Array.isArray(box.memories) ? { memories: structuredClone(box.memories).filter(record) } : {}),
+      ...(Array.isArray(box.plate_changes) ? { plate_changes: structuredClone(box.plate_changes).filter(record) } : {}),
+      ...(Array.isArray(box.plate_edits) ? { plate_edits: structuredClone(box.plate_edits).filter(record).map(({pending, job, ...p}) => p) } : {}),
       ...(Array.isArray(box.previews) && box.previews.length
         ? { previews: box.previews.filter((p) => p && typeof p === 'object')
           .map((p) => cleanPreview(p, true)) } : {}),
       ...(record(box.cast) ? { cast: structuredClone(box.cast) } : {}),
-      ...(record(box.schedule) ? { schedule: structuredClone(box.schedule) } : {}),
+      ...(record(box.schedule) ? { schedule: parseSchedule(box.schedule) } : {}),
       ...(record(box.join) ? { join: structuredClone(box.join) } : {}),
       ...(record(box.source) ? { source: structuredClone(box.source) } : {}),
       ...(typeof box.beat === 'string' && box.beat ? { beat: box.beat } : {}),

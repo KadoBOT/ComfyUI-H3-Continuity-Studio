@@ -38,8 +38,10 @@ export function captureWindows(clip, boxes, origin) {
 
 export function resolveWindows(clip, boxes) {
   if (!Object.hasOwn(clip, 'box_windows')) return [{box:null, offset:0, ...placement(clip)}];
+  const byBox = clip.box_windows?.by_box;
+  if (!byBox || typeof byBox !== 'object' || Array.isArray(byBox)) return [];
   return boxes.flatMap(box => {
-    const window = Object.hasOwn(clip.box_windows.by_box, box.id) ? clip.box_windows.by_box[box.id] : null;
+    const window = Object.hasOwn(byBox, box.id) ? byBox[box.id] : null;
     if (!window) return [];
     const duration = Math.min(window.duration, box.duration-window.offset);
     return duration > 0 ? [{box:box.id, ...window, start:box.start+window.offset, duration}] : [];
@@ -48,7 +50,7 @@ export function resolveWindows(clip, boxes) {
 
 export function pruneWindows(state) {
   const ids = new Set(state.boxes.map(box => box.id));
-  for (const clip of state.audio_clips ?? []) if (clip.box_windows) {
+  for (const clip of state.audio_clips ?? []) if (clip?.box_windows?.by_box && typeof clip.box_windows.by_box === 'object') {
     clip.box_windows.by_box = Object.fromEntries(Object.entries(clip.box_windows.by_box).filter(([id]) => ids.has(id)));
   }
 }

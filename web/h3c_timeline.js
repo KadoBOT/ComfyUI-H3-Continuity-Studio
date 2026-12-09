@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} fro
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=f7264aff9027';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=0231d9724497';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
@@ -12,17 +12,17 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=14e8d698c946';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=5f64bec21b1b';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=0cfeba53d294';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=b5d25fc9fe58';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=e058450dee5a';
-import { pictureRefs } from './h3c_pictures.mjs?v=6a0ed8015aec';
-import { voiceRefs } from './h3c_voices.mjs?v=064fb55b6cbf';
+import { studio } from './h3c_studio.mjs?v=cdfbf32729ff';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=47d403da46ef';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=18a2a930f4db';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=2f9ff34f1ec8';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=2b7b6197e8d2';
+import { pictureRefs } from './h3c_pictures.mjs?v=e7127a6f97f7';
+import { voiceRefs } from './h3c_voices.mjs?v=9dd3f8f8c99a';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=09b77dfd7158';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=31e657cd6521';
-import { TakesClient } from './h3c_takes.mjs?v=4611ca9e0d80';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=a75b72d91b57';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=71bc3accbf7e';
+import { TakesClient } from './h3c_takes.mjs?v=85da5c5bd9e3';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=0559f3f3139d';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -413,18 +413,24 @@ export class TimelineHost {
     face.mountWidgets(node);
     for (const name of ['name', ...SETTINGS]) this.chain(findWidget(node, name), () => this.settingChanged(name));
     this.hook('onConfigure', () => {
-      this.configureProject();
-      hide(this.widget);
-      this.projectIdWidget = findWidget(node, 'project_id');
-      if (this.projectIdWidget) hide(this.projectIdWidget);
-      if (!this.project) this.saved.sync?.();
-      Promise.resolve(this.saved?.ready).then(() => {
-        if (!this.removed) return this.migrateLegacyStoryOnce();
-      }).catch(() => {});
-      editor.load();
-      this.schedule(0);
-      this.fit();
-      setTimeout(() => showOwnElement(node, face.root, '.h3ct-face', app.canvas?.graph), 0);
+      try {
+        this.configureProject();
+        hide(this.widget);
+        this.projectIdWidget = findWidget(node, 'project_id');
+        if (this.projectIdWidget) hide(this.projectIdWidget);
+        if (!this.project) this.saved.sync?.();
+        Promise.resolve(this.saved?.ready).then(() => {
+          if (!this.removed) return this.migrateLegacyStoryOnce();
+        }).catch(() => {});
+        editor.load();
+        this.schedule(0);
+        this.fit();
+      } finally {
+        setTimeout(() => {
+          try { showOwnElement(node, face.root, '.h3ct-face', app.canvas?.graph); }
+          catch (error) { this.handleComfyError('showOwnElement', error); }
+        }, 0);
+      }
     });
     this.hook('onConnectionsChange', () => {
       this.controlsRead = null;
@@ -468,7 +474,10 @@ export class TimelineHost {
       editor.destroy();
     });
     if (typeof ResizeObserver === 'function') {
-      this.observer = new ResizeObserver(() => this.relayout());
+      this.observer = new ResizeObserver(() => {
+        try { this.relayout(); }
+        catch (error) { this.handleComfyError('relayout', error); }
+      });
       this.observer.observe(face.root);
     }
     mounted.add(this);
@@ -1176,7 +1185,11 @@ export class TimelineHost {
       const nextIdx = boxes.findIndex((b) => b?.id === prevSelectedId);
       if (nextIdx >= 0) this.editor.selected = nextIdx;
     }
-    this.editor.load();
+    try {
+      this.editor.load();
+    } catch (error) {
+      this.handleComfyError('applyLoadedProject', error);
+    }
     this.schedule(0);
     this.node.setDirtyCanvas?.(true, true);
     const shown = studio();
@@ -1669,7 +1682,9 @@ export class TimelineHost {
   // A Timeline from a newer Studio is kept as written, or undoing back to it would drop what this one doesn't know.
   historyState() {
     const state = this.readState(), text = unknownFeatures(state).length ? this.widget.value : serialize(state);
-    return {timeline: dropReceipts(parseJSON(text)),
+    let parsed;
+    try { parsed = parseJSON(text); } catch { parsed = parseJSON(serialize(state)); }
+    return {timeline: dropReceipts(parsed),
       settings: Object.fromEntries(SETTINGS.map(name => [name, widgetValue(this.node, name)]))};
   }
 
@@ -1812,7 +1827,7 @@ export class TimelineHost {
       && cached.text === text && cached.rev === rev && cached.refmods === refmods) {
       return cached.value;
     }
-    const resolvedState = state ?? parseJSON(text);
+    const resolvedState = state ?? parseState(text);
     const value = referencePools(resolvedState, this.referenceSources(), viewUrl);
     this.connectedCache = {graphVersion, state, text, rev, refmods, value};
     if (!this.connectedFlushQueued) {
@@ -1828,7 +1843,7 @@ export class TimelineHost {
   referenceSources(includeInactive = false, stateOverride) {
     const connected = connectedRefs(this.node);
     let state = stateOverride ?? this.editor?.state;
-    if (!state) { try { state = JSON.parse(this.widget.value); } catch { state = {}; } }
+    if (!state || typeof state !== 'object') state = parseState(this.widget.value);
     for (const clip of state.audio_clips ?? []) {
       if (!clip.file) continue;
       connected.audios.push({name: clip.slot, title: clip.title || clip.file.filename,
@@ -2405,21 +2420,39 @@ export class TimelineHost {
     this.editor.render();
   }
 
+  handleComfyError(phase, error) {
+    const detail = error?.message ? String(error.message) : String(error ?? 'Unknown Timeline error');
+    console.error(`[H3C Timeline] Error during ${phase} (isolated from ComfyUI):`, error);
+    try {
+      this.face?.showError?.(`${phase}: ${detail}`);
+    } catch { /* never let fallback UI reporting throw back into ComfyUI */ }
+  }
+
   chain(widget, extra) {
     if (!widget) return;
     const previous = widget.callback;
+    const host = this;
     widget.callback = function (...args) {
       const result = previous?.apply(this, args);
-      extra();
+      try {
+        extra();
+      } catch (error) {
+        host.handleComfyError(`widget:${widget.name ?? 'unknown'}`, error);
+      }
       return result;
     };
   }
 
   hook(name, extra) {
     const previous = this.node[name];
+    const host = this;
     this.node[name] = function (...args) {
       const result = previous?.apply(this, args);
-      extra(...args);
+      try {
+        extra(...args);
+      } catch (error) {
+        host.handleComfyError(name, error);
+      }
       return result;
     };
   }
@@ -2806,7 +2839,12 @@ export class TimelineHost {
           findWidget(node, name).value = value.settings[name];
         if (value.sequence) findWidget(node, 'name').value = value.sequence;
         node.properties.h3c_asset_bindings = cloneJSON(value.assets ?? []);
-        this.editor.load(); node.setDirtyCanvas?.(true, true);
+        try {
+          this.editor.load();
+        } catch (error) {
+          this.handleComfyError('managedProjectApply', error);
+        }
+        node.setDirtyCanvas?.(true, true);
       },
       status: (message, conflict = false) => { updateManagedStatus(message, conflict); },
       request: async (path, options = {}) => {
@@ -2964,51 +3002,77 @@ app.registerExtension({
     type: 'boolean',
     defaultValue: true,
     onChange: (value) => {
-      for (const host of mounted) host.onAutosaveChanged?.(value !== false);
+      for (const host of mounted) {
+        try { host.onAutosaveChanged?.(value !== false); }
+        catch (error) { host.handleComfyError?.('autosave.onChange', error); }
+      }
     },
   }],
   setup() {
     const graphToPrompt = app.graphToPrompt;
     app.graphToPrompt = async function (...args) {
       for (const host of mounted) {
-        syncImageOutputs(host.node, host.editor.state, host.widget?.value);
-        host.node.properties ??= {};
-        host.node.properties.h3c_image_output_box = Math.max(1, host.editor.selected + 1);
+        try {
+          syncImageOutputs(host.node, host.editor?.state, host.widget?.value);
+          host.node.properties ??= {};
+          host.node.properties.h3c_image_output_box = Math.max(1, (host.editor?.selected ?? 0) + 1);
+        } catch (error) {
+          host.handleComfyError?.('graphToPrompt', error);
+        }
       }
       return compileImageOutputs(await graphToPrompt.apply(this, args));
     };
     const STREAM_EVENTS = new Set(['progress', 'progress_state', 'b_preview', 'b_preview_with_metadata']);
     for (const type of WATCH_EVENTS) {
       api.addEventListener(type, (event) => {
-        watch = watchEvent(watch, type, event.detail);
+        try { watch = watchEvent(watch, type, event.detail); }
+        catch (error) { console.error(`[H3C Timeline] Watch event error (${type}):`, error); return; }
         const stream = STREAM_EVENTS.has(type);
         for (const host of mounted) {
-          if (RUN_ENDS.has(type)) {
-            host.requested = host.requestedBridge = null;
-            host.recoverImageResult(event.detail?.prompt_id);
-            host.schedule(0);
+          try {
+            if (RUN_ENDS.has(type)) {
+              host.requested = host.requestedBridge = null;
+              host.recoverImageResult(event.detail?.prompt_id);
+              host.schedule(0);
+            }
+            if (stream) host.scheduleProgress();
+            else host.showProgress();
+          } catch (error) {
+            host.handleComfyError?.(`event:${type}`, error);
           }
-          if (stream) host.scheduleProgress();
-          else host.showProgress();
         }
       });
     }
     api.addEventListener('execution_success', () => {
       const now = performance.now();
       for (const host of mounted) {
-        const recent = host.executedAt != null && now - host.executedAt < 500;
-        host.schedule(0, {force: !recent});
+        try {
+          const recent = host.executedAt != null && now - host.executedAt < 500;
+          host.schedule(0, {force: !recent});
+        } catch (error) {
+          host.handleComfyError?.('event:execution_success', error);
+        }
       }
     });
     // A saved manifest or background video is ready (or failed): ask for status again.
     api.addEventListener('h3c-full-video', (event) => {
-      for (const host of mounted) if (host.requestBody().name === event.detail?.name) host.schedule(0, {force: true});
+      for (const host of mounted) {
+        try {
+          if (host.requestBody().name === event.detail?.name) host.schedule(0, {force: true});
+        } catch (error) {
+          host.handleComfyError?.('event:h3c-full-video', error);
+        }
+      }
     });
     api.addEventListener('h3c-story', (event) => {
       const jobId = event.detail?.job;
       if (!jobId) return;
       for (const host of mounted) {
-        if (host.checkJob?.id && host.checkJob.id === jobId) host.onCheckJobUpdated?.(jobId);
+        try {
+          if (host.checkJob?.id && host.checkJob.id === jobId) host.onCheckJobUpdated?.(jobId);
+        } catch (error) {
+          host.handleComfyError?.('event:h3c-story', error);
+        }
       }
     });
   },
@@ -3018,11 +3082,30 @@ app.registerExtension({
     nodeType.prototype.onNodeCreated = function (...args) {
       const result = onNodeCreated?.apply(this, args);
       if (!findWidget(this, 'timeline')) return result;
-      const host = new TimelineHost(this);
-      host.editor.startIfEmpty();
-      host.history.reset(host.historyState());
-      this.setSize?.([Math.max(this.size?.[0] ?? 0, 420), Number(this.computeSize?.()?.[1]) || FACE_HEIGHT]);
-      host.schedule(0);
+      try {
+        const host = new TimelineHost(this);
+        host.editor.startIfEmpty();
+        host.history.reset(host.historyState());
+        this.setSize?.([Math.max(this.size?.[0] ?? 0, 420), Number(this.computeSize?.()?.[1]) || FACE_HEIGHT]);
+        host.schedule(0);
+      } catch (error) {
+        console.error('[H3C Timeline] Failed to initialize Timeline node (isolated from ComfyUI):', error);
+        try {
+          if (this.h3cTimeline?.handleComfyError) {
+            this.h3cTimeline.handleComfyError('onNodeCreated', error);
+          } else if (typeof document !== 'undefined' && typeof this.addDOMWidget === 'function') {
+            const box = document.createElement('div');
+            box.className = 'h3ct-face';
+            box.style.cssText = 'padding:6px 8px;color:#ff8a80;font:12px/1.4 system-ui,sans-serif;';
+            box.textContent = `Timeline failed to initialize (workflow loaded safely): ${error?.message ?? error}`;
+            const fallback = this.addDOMWidget('h3c_timeline_error', 'custom', box, {serialize: false, hideOnZoom: false});
+            if (fallback) {
+              fallback.serialize = false;
+              if (fallback.options) fallback.options.serialize = false;
+            }
+          }
+        } catch { /* never spill fallback UI errors into ComfyUI */ }
+      }
       return result;
     };
   },

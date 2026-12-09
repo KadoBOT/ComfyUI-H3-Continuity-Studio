@@ -32,8 +32,8 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
     const style = element('style', CSS); style.id = 'h3cr-style'; document.head.append(style);
   }
   root.classList.add('h3cr-switches');
-  const unique = [...new Map(refs.map(ref => [ref.name, ref])).values()];
-  const blocked = name => name.startsWith('video_audio') && disabled.includes(name.replace('video_audio', 'video'));
+  const unique = [...new Map((refs ?? []).filter(ref => typeof ref?.name === 'string' && ref.name).map(ref => [ref.name, ref])).values()];
+  const blocked = name => typeof name === 'string' && name.startsWith('video_audio') && disabled.includes(name.replace('video_audio', 'video'));
   root.replaceChildren(element('summary', 'References'));
   if(clearDescriptions&&unique.some(ref=>ref.name.startsWith('image'))) {
     const clear=element('button','Clear all cached descriptions');clear.type='button';clear.className='h3ct-button';

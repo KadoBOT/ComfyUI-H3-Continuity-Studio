@@ -15,7 +15,7 @@ export function stillPromptSource(state,instructions='',context=39,references=[]
   return {version:1,instructions,context,prompt:state.prompt??'',bible:copy(state.bible??null),
     reference_descriptions:copy(state.reference_descriptions??{}),reference_replacements:copy(state.reference_replacements??{}),
     disabled_refs:copy(state.disabled_refs??[]),pictures:copy(state.pictures??[]),
-    refmods:copy(state.refmods??[]),approved_references:(state.reference_preparation?.assets??[]).filter(asset=>asset.approved)
+    refmods:copy(state.refmods??[]),approved_references:(Array.isArray(state.reference_preparation?.assets)?state.reference_preparation.assets:[]).filter(asset=>asset?.approved)
       .map(asset=>({key:asset.key??'',slot:asset.slot??'',included:asset.included!==false,
         candidate_id:asset.approved.candidate_id??'',revision:asset.approved.revision??0})).sort((a,b)=>a.key>b.key?1:a.key<b.key?-1:0),
     boxes:(state.boxes??[]).map(box=>({id:box.id,prompt:box.prompt??'',frames:box.frames??null,exact:!!box.exact,cut:!!box.cut,

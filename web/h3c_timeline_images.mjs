@@ -1,6 +1,6 @@
 // Image sockets are compiled into native image readers, keeping video preparation out of image-only graphs.
-import {assemblePrompt,describeBox,droppedFrames,effectivePlates,effectiveRefmods,isFresh,mentions,referenceEnabled,referenceTags} from './h3c_timeline_model.mjs?v=b5d25fc9fe58';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=b5d25fc9fe58';
+import {assemblePrompt,describeBox,droppedFrames,effectivePlates,effectiveRefmods,isFresh,mentions,referenceEnabled,referenceTags} from './h3c_timeline_model.mjs?v=2f9ff34f1ec8';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=2f9ff34f1ec8';
 const imageName = name => /^image_([1-9]\d*)$/.exec(name ?? '')?.[1];
 
 function pictureTags(state, index, context) {
@@ -91,12 +91,16 @@ export function compileImageOutputs(snapshot) {
         text = output[text[0]].inputs.value;
       }
       if (typeof text === 'string' && !Array.isArray(origin.inputs.context_frames)) {
-        const state = JSON.parse(text), seen = new Set();
-        source = pictureTags(state,inputs.box-1,origin.inputs.context_frames??39).find(item=>item.tag===`<Picture ${number}>`)?.name || null;
-        while (state.reference_replacements?.[source]) {
-          if (seen.has(source)) throw new Error(`Timeline reference cycle at @${source}.`);
-          seen.add(source);
-          source = state.reference_replacements[source].source ?? null;
+        let state = null;
+        try { state = JSON.parse(text); } catch { state = null; }
+        if (state && typeof state === 'object') {
+          const seen = new Set();
+          source = pictureTags(state,inputs.box-1,origin.inputs.context_frames??39).find(item=>item.tag===`<Picture ${number}>`)?.name || null;
+          while (state.reference_replacements?.[source]) {
+            if (seen.has(source)) throw new Error(`Timeline reference cycle at @${source}.`);
+            seen.add(source);
+            source = state.reference_replacements[source].source ?? null;
+          }
         }
       }
       for (const [name, input] of Object.entries(origin.inputs)) {
