@@ -1,10 +1,10 @@
-import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
-import * as model from './h3c_timeline_model.mjs?v=b5d25fc9fe58';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=e472f055ab9d';
+import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
+import * as model from './h3c_timeline_model.mjs?v=2f9ff34f1ec8';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=2a2b3cab1d46';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
-import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=6bc30d9a9c2b';
+import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {freeAudioSlot} from './h3c_voices.mjs?v=064fb55b6cbf';
+import {freeAudioSlot} from './h3c_voices.mjs?v=9dd3f8f8c99a';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -474,13 +474,16 @@ export class AudioLanes {
       const item = node('div', 'h3ct-audio-clip');
       item.classList.toggle('box-bound',!!recording.box_windows);
       if(clip.box)item.dataset.box=clip.box;
-      item.style.left = `${100 * clip.start * model.FPS / this.span}%`;
-      item.style.width = `${100 * clip.duration * model.FPS / this.span}%`;
+      const clipStart = Number.isFinite(Number(clip.start)) ? Number(clip.start) : 0;
+      const clipDuration = Number.isFinite(Number(clip.duration)) ? Number(clip.duration) : 0;
+      const clipSourceStart = Number.isFinite(Number(clip.source_start)) ? Number(clip.source_start) : 0;
+      item.style.left = `${100 * clipStart * model.FPS / this.span}%`;
+      item.style.width = `${100 * clipDuration * model.FPS / this.span}%`;
       item.classList.toggle('disabled', !model.referenceEnabled(this.editor.state, clip.slot));
       item.tabIndex = 0; item.setAttribute('role', 'button');
       const inFullVideo = clip.in_full_video === true && !!clip.file;
       item.setAttribute('aria-label', `Edit @${clip.slot} audio clip${inFullVideo ? ', in the full video' : ''}`);
-      item.title = `${title} · ${clip.duration.toFixed(3)} s · original speed\n`+(recording.box_windows?`Box ${this.editor.state.boxes.findIndex(b=>b.id===clip.box)+1} · source ${clip.source_start.toFixed(3)}–${(clip.source_start+clip.duration).toFixed(3)} s · follows box`:'Drag to move · edges trim · Shift-drag selects a different source window')
+      item.title = `${title} · ${clipDuration.toFixed(3)} s · original speed\n`+(recording.box_windows?`Box ${this.editor.state.boxes.findIndex(b=>b.id===clip.box)+1} · source ${clipSourceStart.toFixed(3)}–${(clipSourceStart+clipDuration).toFixed(3)} s · follows box`:'Drag to move · edges trim · Shift-drag selects a different source window')
         + (inFullVideo ? '\nIn the full video' : '');
       const url = reference?.replaced ? null : this.sourceUrl(clip);
       let pending = null;
@@ -507,7 +510,7 @@ export class AudioLanes {
         const peaks = model.audioSourceDuration(clip) === null ? [] : clip.peaks ?? [];
         const max = Math.max(.001, ...peaks);
         for (let i = 0; i < 128; i++) {
-          const source = clip.source_start + (i + .5) / 128 * clip.duration;
+          const source = clipSourceStart + (i + .5) / 128 * clipDuration;
           const peak = peaks[Math.min(peaks.length - 1, Math.floor(source / clip.source_duration * peaks.length))] ?? 0;
           const rect = document.createElementNS(svg.namespaceURI, 'rect');
           const height = Math.max(1, 32 * peak / max);
@@ -517,7 +520,7 @@ export class AudioLanes {
         item.append(svg);
         if (pending) pending.fallback = svg;
       }
-      item.append(node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clip.duration.toFixed(2)} s${reference?.replaced ? ' · Replaced source' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`));
+      item.append(node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clipDuration.toFixed(2)} s${reference?.replaced ? ' · Replaced source' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`));
       for (const edge of recording.box_windows || model.audioSourceDuration(clip) === null ? [] : ['left', 'right']) {
         const handle = node('div', `h3ct-audio-handle ${edge}`);
         handle.title = `Drag to trim the ${edge} edge`;
@@ -669,7 +672,8 @@ export class AudioLanes {
     for (const [key, label] of [['start', 'Video start (s)'], ['source_start', 'Source in (s)'], ['duration', 'Length (s)']]) {
       const field = node('label', 'h3ct-field', label);
       const input = node('input', 'h3ct-number'); input.type = 'number'; input.min = key === 'duration' ? .001 : 0; input.step = '0.001';
-      input.value = Number(clip[key].toFixed(6)); input.setAttribute('aria-label', label);
+      const numVal = Number.isFinite(Number(clip[key])) ? Number(clip[key]) : 0;
+      input.value = Number(numVal.toFixed(6)); input.setAttribute('aria-label', label);
       input.disabled=!!clip.box_windows || (key !== 'start' && sourceDuration === null);
       input.addEventListener('change', () => {
         if(clip.box_windows || (key !== 'start' && sourceDuration === null))return;

@@ -1,9 +1,9 @@
 // Dialogue cues: a recording's exact words at its own source times, mirroring h3_continuity/dialogue.py. Boxes speak
 // them as <d> lines, and replacement bridges keep the footage where someone speaks on screen. The pure helpers seed
 // cues from a transcript or a Story and compute the check key; DialoguePanel edits them on the Audio page.
-import * as model from './h3c_timeline_model.mjs?v=b5d25fc9fe58';
-import {visibleLength} from './h3c_tracks.mjs?v=1ab800797265';
-import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=6bc30d9a9c2b';
+import * as model from './h3c_timeline_model.mjs?v=2f9ff34f1ec8';
+import {visibleLength} from './h3c_tracks.mjs?v=b9e1a5596ac8';
+import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
@@ -320,7 +320,7 @@ export class DialoguePanel {
       + 'screen. Check a cue once its words and times match the recording.'), head, this.list, this.draftEl);
   }
 
-  get cues() { return this.editor.state.dialogue?.cues ?? []; }
+  get cues() { return Array.isArray(this.editor.state.dialogue?.cues) ? this.editor.state.dialogue.cues : []; }
 
   clips() { return (this.editor.state.audio_clips ?? []).filter((clip) => clip.file); }
 

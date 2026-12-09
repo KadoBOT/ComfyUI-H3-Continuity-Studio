@@ -90,9 +90,13 @@ export class StoryShim {
     const prevConfigure = node.onConfigure;
     node.onConfigure = function (...args) {
       const res = prevConfigure?.apply(this, args);
-      self.configured = true;
-      for (const name of HIDDEN_WIDGETS) hide(findWidget(node, name));
-      for (const tl of self.timelines()) tl.h3cTimeline?.migrateLegacyStoryOnce();
+      try {
+        self.configured = true;
+        for (const name of HIDDEN_WIDGETS) hide(findWidget(node, name));
+        for (const tl of self.timelines()) tl.h3cTimeline?.migrateLegacyStoryOnce();
+      } catch (error) {
+        console.error('[H3C Story] Error during onConfigure (isolated from ComfyUI):', error);
+      }
       return res;
     };
   }
@@ -195,11 +199,19 @@ export class StoryShim {
 app.registerExtension({
   name: 'H3C.Story',
   beforeConfigureGraph(graphData) {
-    migrateSerializedStoryDescriptionInputs(graphData);
+    try {
+      migrateSerializedStoryDescriptionInputs(graphData);
+    } catch (error) {
+      console.error('[H3C Story] Error during beforeConfigureGraph (isolated from ComfyUI):', error);
+    }
   },
   nodeCreated(node) {
     if (node.comfyClass !== NODE_TYPE && node.type !== NODE_TYPE) return;
-    migrateStoryDescriptionInputs(node);
-    if (!node.h3cStory) new StoryShim(node);
+    try {
+      migrateStoryDescriptionInputs(node);
+      if (!node.h3cStory) new StoryShim(node);
+    } catch (error) {
+      console.error('[H3C Story] Error during nodeCreated (isolated from ComfyUI):', error);
+    }
   },
 });

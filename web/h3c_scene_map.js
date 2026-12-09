@@ -57,7 +57,11 @@ function hook(node, name, after) {
   const before = node[name];
   node[name] = function (...args) {
     const result = before?.apply(this, args);
-    after.apply(this, args);
+    try {
+      after.apply(this, args);
+    } catch (error) {
+      console.error(`[H3C SceneMap] Error during ${name} (isolated from ComfyUI):`, error);
+    }
     return result;
   };
 }
@@ -69,18 +73,28 @@ app.registerExtension({
     const onNodeCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function (...args) {
       const result = onNodeCreated?.apply(this, args);
-      const editor = this.h3cSceneMap = nodeEditor(this);
-      hook(this, 'onConfigure', () => {
-        editor.reload();
-        setTimeout(() => showOwnElement(this, editor.root, '.h3csm', app.canvas?.graph), 0);
-      });
-      hook(this, 'onExecuted', message => {
-        const file = message?.h3c_scene_map?.[0];
-        if (file) { editor.background = file; editor.loadPicture(); }
-      });
-      hook(this, 'onConnectionsChange', () => editor.loadPicture());
-      hook(this, 'onRemoved', () => editor.destroy());
-      this.setSize?.([Math.max(this.size?.[0] ?? 0, 560), Number(this.computeSize?.()?.[1]) || HEIGHT + 120]);
+      try {
+        const editor = this.h3cSceneMap = nodeEditor(this);
+        hook(this, 'onConfigure', () => {
+          try {
+            editor.reload();
+          } finally {
+            setTimeout(() => {
+              try { showOwnElement(this, editor.root, '.h3csm', app.canvas?.graph); }
+              catch (error) { console.error('[H3C SceneMap] Error showing element:', error); }
+            }, 0);
+          }
+        });
+        hook(this, 'onExecuted', message => {
+          const file = message?.h3c_scene_map?.[0];
+          if (file) { editor.background = file; editor.loadPicture(); }
+        });
+        hook(this, 'onConnectionsChange', () => editor.loadPicture());
+        hook(this, 'onRemoved', () => editor.destroy());
+        this.setSize?.([Math.max(this.size?.[0] ?? 0, 560), Number(this.computeSize?.()?.[1]) || HEIGHT + 120]);
+      } catch (error) {
+        console.error('[H3C SceneMap] Failed to initialize Scene Map node (isolated from ComfyUI):', error);
+      }
       return result;
     };
   },

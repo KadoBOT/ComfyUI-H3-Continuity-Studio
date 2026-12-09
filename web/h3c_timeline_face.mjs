@@ -1,5 +1,5 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
-import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=b5d25fc9fe58';
+import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=2f9ff34f1ec8';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 export const FACE_HEIGHT = 120;
 const STYLE_ID = 'h3ct-face-style';
@@ -10,6 +10,7 @@ const CSS = `
 .h3ct-face [hidden] { display: none !important; }
 .h3ct-face-summary, .h3ct-face-progress { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3ct-face-progress { min-height: 1.45em; color: #aab1bd; }
+.h3ct-face-progress.h3ct-face-error { color: #ff8a80; white-space: normal; }
 .h3ct-face-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .h3ct-conflict-actions { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
 .h3ct-conflict-actions[hidden] { display: none !important; }
@@ -123,9 +124,23 @@ export class TimelineFace {
     this.settings();
     setText(this.summaryEl, summary);
     this.summaryEl.title = summary;
+    this.progressEl.classList.remove('h3ct-face-error');
     setText(this.progressEl, this.seedError || progress);
     setText(this.allButton, allLabel);
     this.nextButton.disabled = !canRender;
     this.allButton.disabled = !canRender;
+  }
+
+  showError(message) {
+    const summary = 'Timeline error — workflow loaded safely';
+    const detail = String(message || 'Unexpected Timeline error; check browser console.');
+    setText(this.summaryEl, summary);
+    this.summaryEl.title = summary;
+    this.progressEl.classList.add('h3ct-face-error');
+    setText(this.progressEl, detail);
+    this.progressEl.title = detail;
+    this.nextButton.disabled = true;
+    this.allButton.disabled = true;
+    this.generateButton.disabled = true;
   }
 }

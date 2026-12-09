@@ -1,32 +1,32 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {TrackEditor} from './h3c_track_editor.mjs?v=8fb9e7bf86ea';
+import {TrackEditor} from './h3c_track_editor.mjs?v=440964d5780e';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=3a0b81702cb5';
-import * as tracks from './h3c_tracks.mjs?v=1ab800797265';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=46f3c3538a2b';
+import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=cc86b4e2ea94';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=4a72bca2c010';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=d47bbfca817a';
-import * as model from './h3c_timeline_model.mjs?v=b5d25fc9fe58';
-import * as videoLayers from './h3c_layers.mjs?v=b5d25fc9fe58';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=91fdd11bfe5c';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=b5d25fc9fe58';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=09b77dfd7158';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=9c28504d4c65';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e94b5b02e02b';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=3c7aa3cb2099';
-import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { CastPage } from './h3c_cast.mjs?v=6576ecc0f326';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=6a0ed8015aec';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=06f43eee8d40';
+import * as model from './h3c_timeline_model.mjs?v=2f9ff34f1ec8';
+import * as videoLayers from './h3c_layers.mjs?v=2f9ff34f1ec8';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=50df795dad83';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=2f9ff34f1ec8';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=a75b72d91b57';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=f8b8c5524ac4';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=55015a3ca0fa';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=cc2c952d44d9';
+import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
+import { CastPage } from './h3c_cast.mjs?v=c7a3dc5ec39a';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=e7127a6f97f7';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=fb59cf2dba97';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=b31ae7e0c659';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=c5543e016ded';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=415c24479cce';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
-import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=1eceda6a6f95';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=4611ca9e0d80';
+import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=cfa5dd63f796';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=85da5c5bd9e3';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=8c46e5b154d3';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=0badcb1b6fd6';
 
 export { MAX_TAKES };
 

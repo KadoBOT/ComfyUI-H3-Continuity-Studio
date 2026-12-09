@@ -39,8 +39,11 @@ function el(tag, className, text) {
   return node;
 }
 
-const mark = (name) => el('span', 'h3cp-mark', name.startsWith('audio') || name.startsWith('video_audio') ? '♪'
-  : name.startsWith('video') ? '▶' : '◇');
+const mark = (name) => {
+  const s = String(name ?? '');
+  return el('span', 'h3cp-mark', s.startsWith('audio') || s.startsWith('video_audio') ? '♪'
+    : s.startsWith('video') ? '▶' : '◇');
+};
 
 export function pictureChoices(value, refs, { none = true } = {}) {
   const choices = none ? [{ value: '', name: '', title: 'None', preview: null, missing: false }] : [];

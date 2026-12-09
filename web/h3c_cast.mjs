@@ -1,9 +1,9 @@
 import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=a839c6939055';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=b5d25fc9fe58';
-import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=8198307be3fa';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=064fb55b6cbf';
+import * as model from './h3c_timeline_model.mjs?v=2f9ff34f1ec8';
+import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=9dd3f8f8c99a';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
@@ -242,8 +242,12 @@ const labelNumber = (label) => Number(/\d+/.exec(label)?.[0] ?? 0);
 // The box's schedule, or for a box without one, its linked entities in label order with the first linked place as
 // its place.
 export function scheduleFor(box, bible) {
-  if (box.schedule) return structuredClone(box.schedule);
-  const known = new Map((bible?.entities ?? []).map((entity) => [entity.id, entity]));
+  if (box.schedule) {
+    const copy = structuredClone(box.schedule);
+    copy.entities = Array.isArray(copy.entities) ? copy.entities : [];
+    return copy;
+  }
+  const known = new Map((Array.isArray(bible?.entities) ? bible.entities : []).map((entity) => [entity.id, entity]));
   const linked = Object.entries(box.cast ?? {}).sort(([a], [b]) => labelNumber(a) - labelNumber(b))
     .map(([, id]) => known.get(id)).filter(Boolean);
   return {entities: [...new Set(linked.filter((entity) => entity.kind !== 'place').map((entity) => entity.id))],
@@ -253,7 +257,8 @@ export function scheduleFor(box, bible) {
 // `schedule` without entity `id`, or with `into` in its place; no entity appears twice.
 export function scheduleWithout(schedule, id, into = null) {
   const swap = (name) => (name === id ? into : name);
-  return {entities: [...new Set(schedule.entities.map(swap).filter(Boolean))], place: swap(schedule.place)};
+  const entities = Array.isArray(schedule?.entities) ? schedule.entities : [];
+  return {entities: [...new Set(entities.map(swap).filter(Boolean))], place: swap(schedule?.place ?? null)};
 }
 
 // `bible` with its style's look set to the trimmed `text`, or without `style` when `text` is empty.
@@ -277,7 +282,7 @@ function nextEntityNumber(bible) {
 
 function nextEntityName(bible, kind) {
   const base = kind === 'place' ? 'Place' : kind === 'prop' ? 'Prop' : 'Character';
-  const taken = new Set((bible?.entities ?? []).map((item) => item.name.toLowerCase()));
+  const taken = new Set((Array.isArray(bible?.entities) ? bible.entities : []).map((item) => String(item?.name ?? '').toLowerCase()));
   let n = 1;
   while (taken.has(`${base} ${n}`.toLowerCase())) n += 1;
   return `${base} ${n}`;
@@ -490,8 +495,9 @@ export class CastPage {
 
   applyEntity(next, options) {
     const bible = this.editor.state.bible;
+    const entities = Array.isArray(bible?.entities) ? bible.entities : [];
     return this.change({action: 'apply', bible: {...structuredClone(bible),
-      entities: bible.entities.map((item) => item.id === next.id ? next : structuredClone(item))}}, options);
+      entities: entities.map((item) => item.id === next.id ? next : structuredClone(item))}}, options);
   }
 
   // What box `index` can pin: its scheduled characters, then its place. Nothing remembers props.
@@ -499,8 +505,8 @@ export class CastPage {
     const {bible, boxes} = this.editor.state;
     if (!bible || !boxes[index]) return [];
     const schedule = scheduleFor(boxes[index], bible);
-    const known = new Map((bible.entities ?? []).map((entity) => [entity.id, entity]));
-    const characters = schedule.entities.map((id) => known.get(id)).filter((entity) => entity?.kind === 'character');
+    const known = new Map((Array.isArray(bible.entities) ? bible.entities : []).map((entity) => [entity.id, entity]));
+    const characters = (Array.isArray(schedule.entities) ? schedule.entities : []).map((id) => known.get(id)).filter((entity) => entity?.kind === 'character');
     const place = known.get(schedule.place);
     return [...characters, ...(place ? [place] : [])].map(({id, name}) => ({id, name}));
   }
@@ -637,7 +643,8 @@ export class CastPage {
     const bible = this.editor.state.bible;
     const box = this.editor.state.boxes.find((item) => item.id === boxId);
     if (!bible || !box) return [];
-    const names = new Map(bible.entities.map((entity) => [entity.id, entity.name]));
+    const entities = Array.isArray(bible.entities) ? bible.entities : [];
+    const names = new Map(entities.map((entity) => [entity.id, entity.name]));
     const found = chipsFor(bible, this.view, this.editor.state.boxes, boxId);
     const unlinked = (chip) => this.unlinkedChip(chip, bible, boxId);
     if (!box.schedule) {
@@ -645,7 +652,8 @@ export class CastPage {
         this.scheduleAdd(box)];
     }
     const linked = new Map(found.filter((chip) => chip.entity).map((chip) => [chip.entity, chip]));
-    return [...box.schedule.entities.filter((id) => names.has(id))
+    const scheduled = Array.isArray(box.schedule.entities) ? box.schedule.entities : [];
+    return [...scheduled.filter((id) => names.has(id))
       .map((id) => this.scheduledChip(box, id, linked.get(id), names)),
     this.scheduleAdd(box), this.schedulePlace(box), ...found.filter((chip) => !chip.entity).map(unlinked)];
   }
@@ -660,7 +668,8 @@ export class CastPage {
     const node = el('span', 'h3cc-chip unlinked');
     const link = el('select', 'h3ct-select');
     link.setAttribute('aria-label', `Link ${chip.label} to an entity`);
-    link.append(option('', 'Link…'), ...bible.entities.map((entity) => option(entity.id, entity.name)),
+    const entities = Array.isArray(bible?.entities) ? bible.entities : [];
+    link.append(option('', 'Link…'), ...entities.map((entity) => option(entity.id, entity.name)),
       option('new', 'New entity from this line'));
     link.disabled = this.busy;
     link.addEventListener('change', () => {
@@ -687,8 +696,9 @@ export class CastPage {
   // Add from Cast lists the characters and props not yet in the box's schedule/cast.
   scheduleAdd(box) {
     const bible = this.editor.state.bible;
+    const entities = Array.isArray(bible?.entities) ? bible.entities : [];
     const schedule = scheduleFor(box, bible);
-    const choices = bible.entities.filter((entity) => entity.kind !== 'place'
+    const choices = entities.filter((entity) => entity.kind !== 'place'
       && (!schedule.entities.includes(entity.id) || !Object.values(box.cast ?? {}).includes(entity.id)));
     const add = el('select', 'h3ct-select');
     add.dataset.key = 'schedule-add';
@@ -704,9 +714,10 @@ export class CastPage {
 
   schedulePlace(box) {
     const place = el('select', 'h3ct-select');
+    const entities = Array.isArray(this.editor.state.bible?.entities) ? this.editor.state.bible.entities : [];
     place.dataset.key = 'schedule-place';
     place.setAttribute('aria-label', 'Where this clip takes place');
-    place.append(option('', 'No place'), ...this.editor.state.bible.entities.filter((entity) => entity.kind === 'place')
+    place.append(option('', 'No place'), ...entities.filter((entity) => entity.kind === 'place')
       .map((entity) => option(entity.id, entity.name)));
     place.value = box.schedule.place ?? '';
     place.disabled = this.busy;
@@ -1011,8 +1022,9 @@ export class CastPage {
     fields.append(field('Name', name), field('Kind', kind));
 
     const images = this.pictures();
+    const entityPictures = Array.isArray(entity.pictures) ? entity.pictures : [];
     const pictures = el('div', 'h3cc-pictures');
-    for (const picture of entity.pictures) {
+    for (const picture of entityPictures) {
       const chip = el('span', 'h3cc-picture');
       chip.dataset.picture = picture;
       chip.append(referenceChip(images.find((ref) => ref.name === picture) ?? {name: picture, missing: true}),
@@ -1023,7 +1035,7 @@ export class CastPage {
         }),
         button('×', `Remove @${picture} from ${entity.name}`, () => {
           this.replacing = null;
-          this.applyEntity({...structuredClone(entity), pictures: entity.pictures.filter((slot) => slot !== picture)});
+          this.applyEntity({...structuredClone(entity), pictures: entityPictures.filter((slot) => slot !== picture)});
         }));
       pictures.append(chip);
     }
@@ -1033,7 +1045,7 @@ export class CastPage {
       this.render();
     }));
     const parts = [fields, field('Pictures', pictures)];
-    if (entity.pictures.includes(this.replacing)) {
+    if (entityPictures.includes(this.replacing)) {
       const from = this.replacing;
       const picker = el('div', 'h3cc-picker');
       fillPicturePicker(picker, {value: from, refs: images, none: false, label: `Replace @${from}`}, (value) => {
@@ -1045,14 +1057,14 @@ export class CastPage {
         (slot) => {
           this.replacing = null;
           const now = this.entityNow(entity.id);
-          return now?.pictures.includes(from) ? this.applyEntity(replacePicture(now, from, slot)) : false;
+          return now?.pictures?.includes(from) ? this.applyEntity(replacePicture(now, from, slot)) : false;
         }));
     } else if (this.addingPicture) {
       const picker = el('div', 'h3cc-picker');
       fillPicturePicker(picker, {value: '', refs: images, none: false, label: `Add picture for ${entity.name}`}, (value) => {
         this.addingPicture = false;
-        if (value && !entity.pictures.includes(value)) {
-          this.applyEntity({...structuredClone(entity), pictures: [...entity.pictures, value]});
+        if (value && !entityPictures.includes(value)) {
+          this.applyEntity({...structuredClone(entity), pictures: [...entityPictures, value]});
         } else {
           this.render();
         }
@@ -1061,7 +1073,7 @@ export class CastPage {
         (slot) => {
           this.addingPicture = false;
           const now = this.entityNow(entity.id);
-          return now ? this.applyEntity({...structuredClone(now), pictures: [...new Set([...now.pictures, slot])]}) : false;
+          return now ? this.applyEntity({...structuredClone(now), pictures: [...new Set([...(now.pictures ?? []), slot])]}) : false;
         }));
     }
 
