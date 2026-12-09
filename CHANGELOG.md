@@ -2,6 +2,20 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.5.0] - 2026-12-09
+
+> Full-parity MCP v0.2.0 refactor with route/node/docs drift guardrails, ComfyUI lifecycle error isolation for malformed AI-authored timelines, sparse subgraph still-input binding fix, and `@audio4+` MCP/docs guards.
+
+### Added
+
+- **MCP v0.2.0 full-parity refactor & drift guardrails (#138).** Refactored the standalone MCP adapter (`mcp_adapter/`) to full typed Studio parity with accurate `ToolAnnotations`, declared route coverage (`h3_continuity/agent_api/coverage.json`), bidirectional tool/doc/skill parity tests, and CI coverage guardrails.
+
+### Fixed
+
+- **ComfyUI lifecycle error isolation & malformed timeline hardening (#142).** Isolated all ComfyUI extension lifecycle hooks in `web/h3c_timeline.js`, `web/h3c_scene_map.js`, and `web/h3c_story.js` (`onNodeCreated`, `onConfigure`, `onConnectionsChange`, `onExecuted`, `onRemoved`, widget callbacks, `app.graphToPrompt`, and API event listeners) so Timeline errors never abort ComfyUI workflow loading (`Loading aborted due to error reloading workflow data`), instead logging cleanly and displaying a non-fatal error state on the node face while preserving raw timeline text. Hardened `parseState()` and Studio UI consumers (`CastPage`, `AudioLanes`, `DialoguePanel`, `PicturesPanel`, `FrameImages`, `ReferenceSwitches`, `compileImageOutputs`) against contract-breaking AI-authored timelines (missing `bible.entities`, `schedule.entities`, `entity.pictures`, non-array `tracks`/`text_lanes`/`overlap_switches`/`dialogue.cues`, or `null`/incomplete array items).
+- **Sparse subgraph still-input binding mismatch (#141).** Restricted the positional `instanceInputs[slot]` fallback in `web/h3c_stills.mjs` (`inspectCandidate`) to dense input lists (`instanceInputs.length === (definition.inputs?.length ?? 0)`), preventing unconnected widget-only inputs on sparse subgraph instances (e.g. Ming Image 0.2 Design Layer, Qwen Image 2.1) from inheriting unrelated slot labels and corrupting `size.width`/`cfg`.
+- **Audio conflict wording & `@audio4+` MCP/docs guards (#140).** Clarified audio slot conflict wording and enforced `@audio4+` uploaded audio lane guards in MCP tools and documentation.
+
 ## [2.4.0] - 2026-12-05
 
 > Start a new take or delete the current take directly from the clip's Takes tab while keeping the clip, plus a companion Rebuild-ending button beside Generate clip matching `Ctrl+Click` on mobile and desktop.
