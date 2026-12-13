@@ -2216,9 +2216,10 @@ class H3C_Timeline(io.ComfyNode):
         if memories:
             memory_args["memories"] = visual_memory.load(folder, by_index, memories, vae=vae, width=width, height=height)
             memory_args["memory_frames"] = [item.get("frames") for item in memories]
+            memory_args["memory_pixels"] = visual_memory.load_pixels(folder, by_index, memories)
             box.prompt = visual_memory.box_prompt(parsed, next_index, context, box, memories)
             sources = list(dict.fromkeys(str(item["index"]) for item in memories))
-            views = "video references (full preceding video included)" if any(item.get("whole") for item in memories) else "earlier 5-frame views"
+            views = "video references (preceding clip tail included)" if any(item.get("whole") for item in memories) else "earlier 5-frame views"
             box.notes.append(f"Visual memory: {len(memories)} {views} from box{'es' if len(sources) > 1 else ''} "
                              f"{', '.join(sources)}.")
         guides = rules.frame_guides(parsed, next_index, context)
@@ -3079,6 +3080,7 @@ class H3C_Timeline(io.ComfyNode):
                 folder, by_index, memories, layer_entries, vae=vae, width=width, height=height
             )
             memory_args["memory_frames"] = [record.get("frames") for record in memories]
+            memory_args["memory_pixels"] = visual_memory.load_pixels(folder, by_index, memories, layer_entries)
             plan.prompt = visual_memory.box_prompt(view, index, context, plan, memories)
         guides = rules.frame_guides(view, index, context)
         end = plan.frames - 1

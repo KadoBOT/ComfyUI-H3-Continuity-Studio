@@ -8,25 +8,51 @@ def _core():
     return nodes_minimax_h3
 
 
-def memory_references(clip, vae, memories, *, memory_frames=()):
+def sample_memory_indices(frame_count, full_video):
+    """Frame indices presented to Qwen3-VL for a visual-memory video window.
+
+    Five-frame views show frame 0. Multi-frame replay windows up to 1 second (<= 24 frames)
+    present their start and closing frames (2 frames = 1 Qwen3-VL temporal block). Longer
+    windows sample at 2 fps plus the closing frame, snapping a small trailing gap (< 0.25 s)
+    onto the closing frame instead of adding an extra near-duplicate 2-frame block.
+    """
+    frame_count = max(1, int(frame_count))
+    if not full_video or frame_count <= 1:
+        return [0]
+    last = frame_count - 1
+    if frame_count <= timing.FPS:
+        return [0, last]
+    step = timing.FPS // 2
+    indices = list(range(0, frame_count, step))
+    if indices[-1] != last:
+        if last - indices[-1] < step // 2:
+            indices[-1] = last
+        else:
+            indices.append(last)
+    return indices
+
+
+def memory_references(clip, vae, memories, *, memory_frames=(), memory_pixels=()):
     """Present source pixels to CLIP while retaining original H3 reference latent dimensions."""
     memory_blocks = []
     if memories:
         items = []
         for i, video in enumerate(memories):
-            # Pixels present the reference to H3's text encoder; the DiT receives the original saved latent.
-            frames = vae.decode(video)
-            frames = frames.reshape(-1, *frames.shape[-3:])
-            delivered = memory_frames[i] if i < len(memory_frames) else None
-            if delivered is not None:
-                frames = frames[:delivered]
-            # Match native reference-video presentation at 2 fps, also showing the outgoing state at the end.
-            full_video = delivered is not None or video.shape[2] > 2
-            indices = list(range(0, len(frames), timing.FPS // 2)) if full_video else [0]
-            if full_video and indices[-1] != len(frames) - 1:
-                indices.append(len(frames) - 1)
-            items.append({"type": "video", "data": frames[indices].clone(),
-                          "timestamps": [frame / timing.FPS for frame in indices]})
+            cached = memory_pixels[i] if i < len(memory_pixels) else None
+            if cached is not None:
+                sampled, timestamps = cached
+                items.append({"type": "video", "data": sampled.clone(), "timestamps": list(timestamps)})
+            else:
+                # Pixels present the reference to H3's text encoder; the DiT receives the original saved latent.
+                frames = vae.decode(video)
+                frames = frames.reshape(-1, *frames.shape[-3:])
+                delivered = memory_frames[i] if i < len(memory_frames) else None
+                if delivered is not None:
+                    frames = frames[:delivered]
+                full_video = delivered is not None or video.shape[2] > 2
+                indices = sample_memory_indices(len(frames), full_video)
+                items.append({"type": "video", "data": frames[indices].clone(),
+                              "timestamps": [frame / timing.FPS for frame in indices]})
             memory_blocks.append({"kind": "video", "latent_t": video.shape[2], "latent_h": video.shape[3],
                                   "latent_w": video.shape[4], "ref_audio_t": 0, "latent": video, "audio_latent": None,
                                   "h3c_memory": True})
@@ -35,7 +61,7 @@ def memory_references(clip, vae, memories, *, memory_frames=()):
 
 
 def encode(plan, clip, vae, audio_vae, width, height, ref_image_size, images, audios, memories=(), *,
-           endpoint_images=None, memory_frames=(), continuation_image=None, skip_ref_audios=()):
+           endpoint_images=None, memory_frames=(), memory_pixels=(), continuation_image=None, skip_ref_audios=()):
     """(positive, latent) for `plan`, a timeline.BoxPlan; `images` / `audios` map slot names to inputs."""
     core = _core()
     slots = plan.slots
@@ -56,7 +82,7 @@ def encode(plan, clip, vae, audio_vae, width, height, ref_image_size, images, au
             and not (slots.mode != "ref2va" and slots.last
                      and (endpoints.get("first") is not None or plan.box.flf_refmods))):
         last = None
-    clip, memory_blocks = memory_references(clip, vae, memories, memory_frames=memory_frames)
+    clip, memory_blocks = memory_references(clip, vae, memories, memory_frames=memory_frames, memory_pixels=memory_pixels)
     if slots.mode != "ref2va":
         blocks = []
         cached_refs = plan.box.flf_refmods and (not plan.fresh or first is not None)

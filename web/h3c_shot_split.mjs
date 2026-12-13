@@ -1,5 +1,5 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { FPS, GRID, isFresh, limits, newId, newSeed } from './h3c_timeline_model.mjs?v=2f9ff34f1ec8';
+import { FPS, GRID, isFresh, limits, newId, newSeed } from './h3c_timeline_model.mjs?v=106f2f659ff7';
 import {splitWindows} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
 
 const number = (shot) => Number(/\d+/.exec(shot.label)[0]);

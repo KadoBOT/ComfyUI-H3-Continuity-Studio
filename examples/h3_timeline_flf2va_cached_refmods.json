@@ -1,8 +1,8 @@
 {
   "id": "fbe0b4af-446b-4de0-8b05-f83ca0616770",
   "revision": 0,
-  "last_node_id": 34,
-  "last_link_id": 74,
+  "last_node_id": 35,
+  "last_link_id": 77,
   "nodes": [
     {
       "id": 1,
@@ -824,7 +824,7 @@
       "id": 26,
       "type": "BasicGuider",
       "pos": [
-        2950,
+        3310,
         0
       ],
       "size": [
@@ -839,7 +839,7 @@
           "localized_name": "model",
           "name": "model",
           "type": "MODEL",
-          "link": 57
+          "link": 75
         },
         {
           "localized_name": "conditioning",
@@ -866,7 +866,7 @@
       "id": 27,
       "type": "BasicScheduler",
       "pos": [
-        3400,
+        3760,
         0
       ],
       "size": [
@@ -986,7 +986,7 @@
       "id": 29,
       "type": "KSamplerSelect",
       "pos": [
-        2950,
+        3310,
         350
       ],
       "size": [
@@ -1031,7 +1031,7 @@
       "id": 30,
       "type": "SamplerCustomAdvanced",
       "pos": [
-        3400,
+        3760,
         350
       ],
       "size": [
@@ -1070,7 +1070,7 @@
           "localized_name": "latent_image",
           "name": "latent_image",
           "type": "LATENT",
-          "link": 65
+          "link": 76
         }
       ],
       "outputs": [
@@ -1099,7 +1099,7 @@
       "id": 31,
       "type": "VAEDecode",
       "pos": [
-        2500,
+        2860,
         700
       ],
       "size": [
@@ -1141,7 +1141,7 @@
       "id": 32,
       "type": "VAEDecodeAudio",
       "pos": [
-        2950,
+        3310,
         700
       ],
       "size": [
@@ -1183,7 +1183,7 @@
       "id": 33,
       "type": "H3C_SaveSegment",
       "pos": [
-        3400,
+        3760,
         700
       ],
       "size": [
@@ -1198,7 +1198,7 @@
           "localized_name": "segment",
           "name": "segment",
           "type": "H3C_SEGMENT",
-          "link": 70
+          "link": 77
         },
         {
           "localized_name": "latent",
@@ -1333,6 +1333,139 @@
         "weight_dtype": "default"
       },
       "title": "Original H3 for stills"
+    },
+    {
+      "id": 35,
+      "type": "H3C_ContinuityProtection",
+      "pos": [
+        2500,
+        140
+      ],
+      "size": [
+        310,
+        210
+      ],
+      "flags": {},
+      "order": 19,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 57
+        },
+        {
+          "localized_name": "latent",
+          "name": "latent",
+          "type": "LATENT",
+          "link": 65
+        },
+        {
+          "localized_name": "segment",
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "link": 70
+        },
+        {
+          "localized_name": "enabled",
+          "name": "enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "enabled"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "strength",
+          "name": "strength",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "mode",
+          "name": "mode",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "attention_balance",
+          "name": "attention_balance",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "attention_balance"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "attention_blocks",
+          "name": "attention_blocks",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "attention_blocks"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "model",
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            75
+          ]
+        },
+        {
+          "localized_name": "latent",
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            76
+          ]
+        },
+        {
+          "localized_name": "segment",
+          "name": "H3C_SEGMENT",
+          "type": "H3C_SEGMENT",
+          "links": [
+            77
+          ]
+        },
+        {
+          "localized_name": "info",
+          "name": "STRING",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3C_ContinuityProtection"
+      },
+      "widgets_values": [
+        true,
+        0.7,
+        "full",
+        1.0,
+        "31-33, 36-44, 47"
+      ],
+      "widgets_values_named": {
+        "enabled": true,
+        "strength": 0.7,
+        "mode": "full",
+        "attention_balance": 1.0,
+        "attention_blocks": "31-33, 36-44, 47"
+      }
     }
   ],
   "links": [
@@ -1428,7 +1561,7 @@
       57,
       25,
       0,
-      26,
+      35,
       0,
       "MODEL"
     ],
@@ -1492,8 +1625,8 @@
       65,
       24,
       2,
-      30,
-      4,
+      35,
+      1,
       "LATENT"
     ],
     [
@@ -1532,8 +1665,8 @@
       70,
       24,
       3,
-      33,
-      0,
+      35,
+      2,
       "H3C_SEGMENT"
     ],
     [
@@ -1567,6 +1700,30 @@
       33,
       4,
       "STRING"
+    ],
+    [
+      75,
+      35,
+      0,
+      26,
+      0,
+      "MODEL"
+    ],
+    [
+      76,
+      35,
+      1,
+      30,
+      4,
+      "LATENT"
+    ],
+    [
+      77,
+      35,
+      2,
+      33,
+      0,
+      "H3C_SEGMENT"
     ]
   ],
   "groups": [],

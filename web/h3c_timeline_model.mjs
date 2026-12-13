@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=2f9ff34f1ec8';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=106f2f659ff7';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=2f9ff34f1ec8';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=106f2f659ff7';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -1427,9 +1427,9 @@ export function memorySources(state, index, renderIndex = null, precomputedMenti
     : box.memory === 'scene_tail' ? sceneTailSources(state, index, ti)
     : box.memory === 'cast' ? castSources(state, index, renderIndex, precomputedMentions) : box.memories ?? [];
   const beforeIndex=tracks.previousIndex(state,index,false,ti);
-  if (beforeIndex===null || !box.cut) return sources;
+  if (beforeIndex===null || !box.cut || box.new_scene) return sources;
   const previous=state.boxes[beforeIndex];
-  if (speaks(state,index,renderIndex) || speaks(state,beforeIndex,renderIndex)) {
+  if (box.memory === 'scene_tail' || speaks(state,index,renderIndex) || speaks(state,beforeIndex,renderIndex)) {
     const before = {box: previous.id, frame: Math.max(0, previous.frames - 5), label: 'the moment before this cut'};
     return sources.some((item) => item.box === before.box && item.frame === before.frame) ? sources : [...sources, before];
   }

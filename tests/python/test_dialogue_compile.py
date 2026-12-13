@@ -158,7 +158,8 @@ class MemoryTest(unittest.TestCase):
                     for item in visual_memory.records(timeline, 1, "", entries, lambda source, entry: True)]
 
     def test_records_read_the_whole_video_only_when_it_is_remembered(self):
-        self.assertEqual(self.records(self.cut()), [(0, 32, True)])
+        # Silent cut replay is capped to the trailing 22-frame (7-token) phase-aligned window of a 107f source (85..107).
+        self.assertEqual(self.records(self.cut()), [(85, 7, True)])
         self.assertEqual(self.records(self.cut(cue(start=5.6, end=7.9))), [(0, 2, False), (102, 2, False)])
 
     def test_layout_follows_the_memory_choice(self):
