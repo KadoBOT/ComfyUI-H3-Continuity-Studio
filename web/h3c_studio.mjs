@@ -10,7 +10,7 @@ import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 
 import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=cfa5dd63f796';
-import {historyShortcut} from './h3c_history.mjs?v=0559f3f3139d';
+import {historyShortcut} from './h3c_history.mjs?v=e8ca899f5c47';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=59bd204b9854';
@@ -2487,6 +2487,11 @@ export class Studio {
       event.preventDefault();
       event.stopPropagation();
       this.host?.[action]();
+      return;
+    }
+    // Keep Ctrl/Cmd+Z and Ctrl/Cmd+Y inside the Studio modal so native text undo never leaks to ComfyUI canvas undo.
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && (lower === 'z' || lower === 'y')) {
+      event.stopPropagation();
       return;
     }
 

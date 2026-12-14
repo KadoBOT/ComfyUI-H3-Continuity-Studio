@@ -913,10 +913,12 @@ export class TimelineEditor {
     this.framesInput.type = 'number';
     this.framesInput.min = '1';
     this.framesInput.step = '1';
+    this.framesInput.dataset.h3cUndoWhenCommitted = '1';
     this.framesInput.addEventListener('change', () => {
       if (model.isImported(this.state, this.selected)) return;
       model.setFrames(this.state, this.selected, this.framesInput.value, this.host.context());
       this.commit();
+      this.framesInput.dataset.h3cCommittedValue = this.framesInput.value;
     });
     this.seedInput = el('input', 'h3ct-number');
     this.seedInput.type = 'text';
@@ -4647,6 +4649,7 @@ export class TimelineEditor {
       ? 'Imported video duration is fixed; drag the clip edges on the Timeline to trim non-destructively.'
       : '';
     this.framesInput.value = String(visibleLen);
+    this.framesInput.dataset.h3cCommittedValue = this.framesInput.value;
     this.seedInput.setCustomValidity('');
     this.seedInput.value = video.seed ?? '';
     this.seedMode.value = box.seed_mode ?? 'fixed';

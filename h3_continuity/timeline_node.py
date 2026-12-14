@@ -798,20 +798,32 @@ def saved_manifest(folder, parsed, persist=False):
 
 def box_problem(parsed, index, entry, folder, entries, known, context, is_done, files=None, *, stale_cache=None):
     """Why saved box `entry` isn't box `index` of `parsed` now, as (kind, sentence), or None. The kinds are
-    "context", "memory", "files", "sources", "layout", "settings" and "remembered", in the order they are checked.
-    The latent is looked for in `files`, or in `folder`."""
+    "length", "context", "memory", "files", "sources", "layout", "settings", "remembered" and
+    "stale_continuation", in the order they are checked. The latent is looked for in `files`, or in `folder`."""
     if _is_imported_entry(entry):
         if store.has_segment_media(files or folder, entry):
             return None
         return "files", _MISSING_IMPORTED_REASON
-    settings = rules.box_settings(rules.is_fresh(parsed, index), rules.box_slots(parsed, index, context if context is not None else 39).mode,
+    eff_context = context if context is not None else 39
+    try:
+        slots = rules.box_slots(parsed, index, eff_context)
+    except ValueError as error:
+        reason = str(error).removeprefix("H3 Timeline: ")
+        return "length", reason[:1].upper() + reason[1:] + ("" if reason.endswith(".") else ".")
+    settings = rules.box_settings(rules.is_fresh(parsed, index), slots.mode,
                                   known.get("width"), known.get("height"), context,
                                   known.get("carry_audio"), known.get("ref_image_size"),
                                   audio_context_frames=known.get('audio_context_frames', 0))
     record = entry.get("timeline") or {}
     if context is None and (record.get("text_chain") or (parsed.timed_text and parsed.timed_text["enabled"])):
         return "context", "Current context_frames is unresolved; timed text continuity cannot be verified."
-    layout = rules.layout_key(parsed, index, context if context is not None else 39)
+    try:
+        if context is not None:
+            rules.box_length(parsed, index, context)
+        layout = rules.layout_key(parsed, index, eff_context)
+    except ValueError as error:
+        reason = str(error).removeprefix("H3 Timeline: ")
+        return "length", reason[:1].upper() + reason[1:] + ("" if reason.endswith(".") else ".")
     saved = record.get("memories", [])
     try:
         memories = visual_memory.records(parsed, index, folder, entries, is_done, known.get("width"), known.get("height"))

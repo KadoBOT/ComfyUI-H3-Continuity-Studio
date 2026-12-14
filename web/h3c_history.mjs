@@ -136,10 +136,27 @@ export function editLabel(before, after) {
   return key === 'prompt' ? 'Edit shared prompt' : key ? `Edit ${title(key)}` : 'Edit Timeline';
 }
 
-// Keep native text undo in fields; project shortcuts act only outside them.
+const NON_TEXT_INPUT_TYPES = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file']);
+
+function isTextUndoTarget(target) {
+  const field = target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+  if (!field) return false;
+  const tag = String(field.tagName || '').toUpperCase();
+  if (tag === 'SELECT') return false;
+  if (tag === 'INPUT') {
+    const type = String(field.type || 'text').toLowerCase();
+    if (NON_TEXT_INPUT_TYPES.has(type)) return false;
+    if (field.dataset?.h3cUndoWhenCommitted === '1' && field.value === (field.dataset.h3cCommittedValue ?? '')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Keep native text undo in text fields; non-text controls and committed number fields run Studio undo/redo.
 export function historyShortcut(event) {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.repeat || event.isComposing
-    || event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return null;
+    || isTextUndoTarget(event.target)) return null;
   const key = event.key.toLowerCase();
   return key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : key === 'y' && !event.shiftKey ? 'redo' : null;
 }

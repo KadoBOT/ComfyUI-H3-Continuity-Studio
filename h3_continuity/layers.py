@@ -301,10 +301,18 @@ def reason(folder, timeline, index, layer, entry, known, context):
     """Why saved layer `entry` isn't `layer` of clip `index` now, or "" when it is current."""
     if not store.has_segment_latents(folder, entry):
         return "Its saved files are missing."
-    if (entry.get("timeline") or {}).get("layout") != layer_key(timeline, index, layer, 39 if context is None else context):
+    eff_context = 39 if context is None else context
+    try:
+        if context is not None:
+            rules.box_length(view(timeline, index, layer), index, context)
+        key = layer_key(timeline, index, layer, eff_context)
+        wanted = settings(timeline, index, layer, known, context)
+    except ValueError as error:
+        text = str(error).removeprefix("H3 Timeline: ")
+        return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")
+    if (entry.get("timeline") or {}).get("layout") != key:
         return "Its prompt or settings changed since it was rendered."
-    if not rules.settings_match((entry.get("timeline") or {}).get("settings") or {},
-                                settings(timeline, index, layer, known, context)):
+    if not rules.settings_match((entry.get("timeline") or {}).get("settings") or {}, wanted):
         return "The node's width, height or reference size changed since it was rendered."
     return ""
 
