@@ -282,5 +282,135 @@ class BundledWorkflowProtectionTest(unittest.TestCase):
                 self.assertEqual(nodes[dst]["inputs"][dslot]["link"], lid, f"{rel}: mismatched in link {lid}")
 
 
+class CutSavedTakeMemoryTest(unittest.TestCase):
+    """Cuts may reference an older saved take on disk when box identity, files and resolution match;
+    continuations still require current memory sources and distinguish outdated sources from unrendered ones."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="h3c-cut-memory-")
+        self.addCleanup(self.temp.cleanup)
+        self.folder = self.temp.name
+        self.entry = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 39,
+            "context_frames": 0,
+            "latent_width": 64,
+            "latent_height": 64,
+            "created": "2026-12-13T10:00:01",
+            "timeline": {"box": "a", "layout": "layout_old"},
+        }
+        store.save_segment(
+            self.folder,
+            self.entry,
+            torch.zeros(1, 24, 12, 4, 4),
+            torch.zeros(1, 32, 2, 65),
+            None,
+        )
+
+    def test_cut_scene_tail_reads_outdated_saved_take_and_clamps_length_drift(self):
+        # Planned length of box 1 drifted to 90f after it was rendered at 39f, so is_done is False.
+        tl = parse([
+            box("a", 90, prompt="Edited prompt on earlier shot."),
+            box("b", 56, prompt="New angle.", cut=True, memory="scene_tail"),
+        ])
+        recs = visual_memory.records(tl, 1, self.folder, {1: self.entry}, lambda idx, e: False, 64, 64)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["box"], "a")
+        self.assertFalse(recs[0].get("whole", False))
+        # Clamped to the last 17-frame phase-aligned 5f window inside the 39f saved take (frame 34).
+        self.assertEqual(recs[0]["frame"], 34)
+        windows = visual_memory.load(self.folder, {1: self.entry}, recs)
+        self.assertEqual(tuple(windows[0].shape), (1, 24, 2, 4, 4))
+
+    def test_cut_scene_replay_reads_outdated_saved_take(self):
+        tl = parse([
+            box("a", 39, prompt="Edited prompt."),
+            box("b", 56, prompt="Silent cut.", cut=True, memory="scene"),
+        ])
+        recs = visual_memory.records(tl, 1, self.folder, {1: self.entry}, lambda idx, e: False, 64, 64)
+        self.assertEqual(len(recs), 1)
+        self.assertTrue(recs[0]["whole"])
+        self.assertEqual(recs[0]["tokens"], 7)
+        windows = visual_memory.load(self.folder, {1: self.entry}, recs)
+        self.assertEqual(tuple(windows[0].shape), (1, 24, 7, 4, 4))
+
+    def test_continuation_still_rejects_outdated_memory_source_with_clear_reason(self):
+        tl = parse([
+            box("a", 39, prompt="Room."),
+            box("b", 34, prompt="Continue.", memory="selected",
+                memories=[{"box": "a", "frame": 0, "label": "setting"}]),
+        ])
+        with self.assertRaisesRegex(ValueError, "outdated and needs re-rendering first"):
+            visual_memory.records(tl, 1, self.folder, {1: self.entry}, lambda idx, e: False, 64, 64)
+
+    def test_cut_still_rejects_missing_latents_wrong_box_and_wrong_resolution(self):
+        tl = parse([
+            box("a", 39, prompt="Room."),
+            box("b", 56, prompt="Cut.", cut=True, memory="scene_tail"),
+        ])
+        wrong_box = {**self.entry, "timeline": {"box": "other"}}
+        with self.assertRaisesRegex(ValueError, "needs rendering first"):
+            visual_memory.records(tl, 1, self.folder, {1: wrong_box}, lambda idx, e: False, 64, 64)
+
+        wrong_res = {**self.entry, "latent_width": 128}
+        with self.assertRaisesRegex(ValueError, "different resolution"):
+            visual_memory.records(tl, 1, self.folder, {1: wrong_res}, lambda idx, e: False, 64, 64)
+
+        os.remove(os.path.join(self.folder, "seg_0001.safetensors"))
+        with self.assertRaisesRegex(ValueError, "needs rendering first"):
+            visual_memory.records(tl, 1, self.folder, {1: self.entry}, lambda idx, e: False, 64, 64)
+
+    def test_box_problem_keeps_cut_current_until_source_is_actually_rerendered(self):
+        from tests.continuity_support import enable_comfy_cpu
+        enable_comfy_cpu()
+        from h3_continuity import timeline_node
+
+        known = {"width": 64, "height": 64, "carry_audio": True, "ref_image_size": "match", "audio_context_frames": 0}
+        tl = parse([
+            box("a", 39, prompt="Original shot."),
+            box("b", 56, prompt="Cut.", cut=True, memory="scene_tail"),
+        ])
+        e1 = {**self.entry, "timeline": {"box": "a", "layout": rules.layout_key(tl, 0, 39),
+                                         "settings": rules.box_settings(True, "t2va", 64, 64, 39, True, "match")}}
+        recs = visual_memory.records(tl, 1, self.folder, {1: e1}, lambda idx, e: True, 64, 64)
+        e2 = {
+            "index": 2,
+            "stem": "seg_0002",
+            "frames": 56,
+            "context_frames": 0,
+            "latent_width": 64,
+            "latent_height": 64,
+            "created": "2026-12-13T10:00:02",
+            "timeline": {
+                "box": "b",
+                "layout": rules.layout_key(tl, 1, 39),
+                "settings": rules.box_settings(True, "t2va", 64, 64, 39, True, "match"),
+                "memories": recs,
+            },
+        }
+        store.save_segment(self.folder, e2, torch.zeros(1, 24, 17, 4, 4), torch.zeros(1, 32, 2, 95), None)
+        entries = {1: e1, 2: e2}
+
+        # Editing box 1's prompt makes box 1 outdated, but box 2 still matches box 1's saved take on disk.
+        tl_edited = parse([
+            box("a", 39, prompt="Edited prompt, not re-rendered yet."),
+            box("b", 56, prompt="Cut.", cut=True, memory="scene_tail"),
+        ])
+        is_done, _ = timeline_node.status_test(tl_edited, self.folder, entries, known, 39)
+        self.assertFalse(is_done(0, e1))
+        self.assertIsNone(timeline_node.box_problem(tl_edited, 1, e2, self.folder, entries, known, 39, is_done))
+
+        # Once box 1 is actually re-rendered (new created timestamp), box 2 is marked remembered/outdated.
+        e1_rerendered = {**e1, "created": "2026-12-13T10:05:00",
+                         "timeline": {**e1["timeline"], "layout": rules.layout_key(tl_edited, 0, 39)}}
+        entries_after = {1: e1_rerendered, 2: e2}
+        is_done_after, _ = timeline_node.status_test(tl_edited, self.folder, entries_after, known, 39)
+        problem = timeline_node.box_problem(tl_edited, 1, e2, self.folder, entries_after, known, 39, is_done_after)
+        self.assertIsNotNone(problem)
+        self.assertEqual(problem[0], "remembered")
+        self.assertIn("Box 1, which it remembers, was rendered again", problem[1])
+
+
 if __name__ == "__main__":
     unittest.main()

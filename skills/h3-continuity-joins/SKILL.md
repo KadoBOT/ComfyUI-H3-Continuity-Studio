@@ -38,7 +38,7 @@ Choose each box's join and visual memory for what that shot needs. A long film m
 
 ## Visual memory
 
-Each remembered moment is a 5-frame native video latent (`<Video N>`) snapped to a 17-frame boundary inside the source box's played footage (never inside carried overlap). Remembered sources must render first, and re-rendering/switching takes on a source marks dependents outdated.
+Each remembered moment is a 5-frame native video latent (`<Video N>`) snapped to a 17-frame boundary inside the source box's played footage (never inside carried overlap). Remembered sources must have a saved render first—cuts can reuse an existing saved take when box identity, latents/media, and resolution match (continuations still require current memory sources), and re-rendering/switching takes on a source marks dependents outdated.
 
 | `memory` | What H3 sees | Best used when |
 | --- | --- | --- |

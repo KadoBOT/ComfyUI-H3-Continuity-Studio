@@ -55,9 +55,12 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
             else:
                 entry = entries.get(source + 1)
                 if (entry is None or (entry.get("timeline") or {}).get("box") != timeline.boxes[source].id
-                        or not (store.has_segment_latents(folder, entry) or store.has_segment_media(folder, entry))
-                        or not is_done(source, entry)):
+                        or not (store.has_segment_latents(folder, entry) or store.has_segment_media(folder, entry))):
                     raise ValueError(f"H3 Timeline: memory source box {source + 1} needs rendering first, "
+                                     f"or set box {index + 1}'s Visual memory to Off")
+                # Cuts reference the saved take on disk; continuations still require current memory sources.
+                if not rules.is_fresh(timeline, index) and not is_done(source, entry):
+                    raise ValueError(f"H3 Timeline: memory source box {source + 1} is outdated and needs re-rendering first, "
                                      f"or set box {index + 1}'s Visual memory to Off")
         is_imported = bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
         if (not is_imported and store.has_segment_latents(entry_dir, entry)
