@@ -244,6 +244,30 @@ class ProtectionSourceTest(unittest.TestCase):
         self.assertEqual(anc.shape[2], 8)
         self.assertTrue(torch.equal(anc, short_video[:, :, :8]))
 
+    def test_cut_memory_accepts_outdated_saved_native_root_but_rejects_missing_latents(self):
+        doc = parsed([
+            dict(id='a', frames=90, prompt='Kitchen', seed=1),
+            dict(id='b', frames=90, prompt='Same-scene cut', seed=2, cut=True, memory='scene_tail'),
+        ])
+        # Outdated scene root (is_done=False) with saved native latents on disk still anchors cut_memory.
+        info = protection.source_info(doc, 1, self.entries, lambda i, e: False, (), 0, folder=self.folder)
+        self.assertEqual(info['status'], 'ready')
+        self.assertEqual(info['mode'], 'cut_memory')
+        front, back, descriptor = protection.load_anchors(self.segment(info))
+        self.assertIsNotNone(front)
+        self.assertIsNone(back)
+        self.assertEqual(descriptor['source_box'], 'a')
+
+        # Imported scene root with is_done=False still skips cleanly.
+        imp_entries = {1: {**self.entries[1], 'imported': True}}
+        imp_info = protection.source_info(doc, 1, imp_entries, lambda i, e: False, (), 0, folder=self.folder)
+        self.assertEqual(imp_info['status'], 'skip')
+
+        # Deleting the native scene root's latents returns error (not a false "Imported clip" skip).
+        Path(self.folder, 'seg_0001.safetensors').unlink()
+        missing_info = protection.source_info(doc, 1, self.entries, lambda i, e: False, (), 0, folder=self.folder)
+        self.assertEqual(missing_info['status'], 'error')
+
 
 if __name__ == '__main__':
     unittest.main()

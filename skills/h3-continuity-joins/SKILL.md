@@ -38,7 +38,7 @@ Choose each box's join and visual memory for what that shot needs. A long film m
 
 ## Visual memory
 
-Each remembered moment is a 5-frame native video latent (`<Video N>`) snapped to a 17-frame boundary inside the source box's played footage (never inside carried overlap). Remembered sources must render first, and re-rendering/switching takes on a source marks dependents outdated.
+Each remembered moment is a 5-frame native video latent (`<Video N>`) snapped to a 17-frame boundary inside the source box's played footage (never inside carried overlap). Remembered sources must have a saved render first—cuts can reuse an existing saved take when box identity, latents/media, and resolution match (continuations still require current memory sources), and re-rendering/switching takes on a source marks dependents outdated.
 
 | `memory` | What H3 sees | Best used when |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ Each remembered moment is a 5-frame native video latent (`<Video N>`) snapped to
 | `selected` | Up to 3 explicit `memories: [{box, frame, label}]` across any earlier box/scene | Callbacks to a specific prop/place in an earlier box |
 | `off` | Nothing (default in raw JSON when omitted!) | Intentionally unrelated new scenes, or continuations needing no earlier recall |
 
-- **At a cut (`scene`/`selected`/`cast`):** H3 normally supplies the whole preceding shot's original latent first to carry layout/clothing across the cut. **Exception:** if the incoming cut speaks or sings (`dialogue` cues or `<d>`), H3 automatically falls back to a short 5-frame moment before the cut so it doesn't mimic old lip movements!
+- **At a same-scene cut (`scene`/`selected`/`cast`):** When neither side speaks, H3 supplies a capped trailing replay (up to 22 frames / ~0.92 s, 7 latent tokens of the preceding clip's own played frames—never prior carried overlap) first to carry layout/clothing/motion across the cut without bloating Qwen3-VL/Veda. **`scene_tail`** always stays at its 5-frame closing moment, **`new_scene: true`** cuts never replay the old scene (keeping only compact `cast`/`selected` views), and if either side speaks (`dialogue` cues or `<d>`), H3 falls back to the 5-frame moment before the cut so it doesn't mimic old lip movements. Qwen3-VL reuses cached raw keyframes (`_mem.zip`) or un-post-processed segment MP4s when available, avoiding full-latent VideoVAE decode.
 
 ## Insertion bridges & splitting
 

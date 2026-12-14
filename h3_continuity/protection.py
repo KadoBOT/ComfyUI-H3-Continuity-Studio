@@ -162,12 +162,15 @@ def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None)
     if root is None:
         return dict(status='skip', reason='Fresh clip or track gap: no carried chain.')
     source = entries.get(root + 1)
+    is_imported = bool(
+        source and (source.get('imported') or (source.get('timeline') or {}).get('imported')
+                    or source.get('has_latents') is False)
+    )
     if (not source or store.box_of(source) != parsed.boxes[root].id
-            or not is_done(root, source)):
+            or (not is_cut and not is_done(root, source))
+            or (is_cut and not is_imported and folder is not None and not store.has_segment_latents(folder, source))):
         return dict(status='error', reason='The chain source needs rendering before protection can run.')
-    if (source.get('imported') or (source.get('timeline') or {}).get('imported')
-            or source.get('has_latents') is False
-            or (folder is not None and not store.has_segment_latents(folder, source))):
+    if is_imported or (folder is not None and not store.has_segment_latents(folder, source)):
         return dict(status='skip', reason='Imported clip root has no native H3 latents; protection skipped.')
     mode = 'cut_memory' if is_cut else 'continuation'
     if is_cut:

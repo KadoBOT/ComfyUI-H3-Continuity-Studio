@@ -1,6 +1,6 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=2f9ff34f1ec8';
-import {parseState, serialize, newSeed, isFresh} from './h3c_timeline_model.mjs?v=2f9ff34f1ec8';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=106f2f659ff7';
+import {parseState, serialize, newSeed, isFresh} from './h3c_timeline_model.mjs?v=106f2f659ff7';
 import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=71bc3accbf7e';
 
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';

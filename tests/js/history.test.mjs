@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {EditHistory, TimelineHistory, editLabel, historyShortcut, editingSnapshot, withLiveReceipts} from '../../web/h3c_history.mjs?v=0559f3f3139d';
-import {Studio} from '../../web/h3c_studio.mjs?v=cdfbf32729ff';
+import {EditHistory, TimelineHistory, editLabel, historyShortcut, editingSnapshot, withLiveReceipts} from '../../web/h3c_history.mjs?v=e8ca899f5c47';
+import {Studio} from '../../web/h3c_studio.mjs?v=2851145fed3e';
 
 const state = (prompt = '', boxes = [{id:'a', prompt, frames:124, seed:1}]) => ({timeline:{prompt:'', boxes}, settings:{width:960}});
 
@@ -210,5 +210,6 @@ test('Studio handles project shortcuts once and blocks ComfyUI from handling the
   assert.deepEqual(calls, ['prevent', 'stop', 'undo']);
   calls.length = 0;
   Studio.prototype.key.call(studio, {...event, target:{closest:() => ({})}});
-  assert.deepEqual(calls, []);
+  // Stops ComfyUI's global canvas undo without preventDefault, keeping native text undo inside the field.
+  assert.deepEqual(calls, ['stop']);
 });

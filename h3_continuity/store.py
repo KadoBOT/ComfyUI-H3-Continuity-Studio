@@ -1,12 +1,14 @@
 """Sequence folders: manifest, segment files and archived takes."""
 
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import tempfile
 import time
+import zipfile
 
 import numpy as np
 import torch
@@ -18,6 +20,7 @@ from .timing import seconds
 
 MANIFEST = "manifest.json"
 OVERLAP_SUFFIX = "_overlap.mp4"
+MEMORY_FRAMES_SUFFIX = "_mem.zip"
 _NAME = re.compile(r"[A-Za-z0-9_\-. ]{1,64}")
 
 
@@ -445,6 +448,63 @@ def load_continuation_frame(folder, entry):
 
 def has_guide_frame(folder, entry):
     return os.path.isfile(os.path.join(folder, entry["stem"] + "_guide.png"))
+
+
+def memory_frames_path(folder, entry):
+    return os.path.join(folder, entry["stem"] + MEMORY_FRAMES_SUFFIX)
+
+
+def save_memory_frames(folder, entry, frames):
+    """Cache raw 24 fps keyframes (17-frame boundaries, 2 fps samples, and closing played frame) in
+    `<stem>_mem.zip` so downstream visual memory can feed Qwen3-VL without re-decoding the H3 video VAE."""
+    if frames is None or getattr(frames, "ndim", 0) != 4 or frames.shape[0] < 1:
+        return None
+    end_idx = min(int(frames.shape[0]), int(entry.get("context_frames") or 0) + max(1, played_frames(entry)))
+    if end_idx < 1:
+        return None
+    picks = sorted(set(range(0, end_idx, 17)) | set(range(0, end_idx, 12)) | {end_idx - 1})
+    path = memory_frames_path(folder, entry)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=f".{entry['stem']}_mem.", suffix=".tmp")
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
+            for idx in picks:
+                array = (frames[idx, ..., :3].clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
+                buf = io.BytesIO()
+                Image.fromarray(array).save(buf, format="JPEG", quality=95, subsampling=0)
+                zf.writestr(f"{idx:06d}.jpg", buf.getvalue())
+        _replace_with_retry(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+    return path
+
+
+def load_memory_frames(folder, entry, indices):
+    """Load exact cached raw frame `indices` from `<stem>_mem.zip` as float32 `[K, H, W, 3]`, or None."""
+    if not indices:
+        return None
+    path = memory_frames_path(folder, entry)
+    if not os.path.isfile(path):
+        return None
+    names = [f"{int(idx):06d}.jpg" for idx in indices]
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            available = set(zf.namelist())
+            if not all(name in available for name in names):
+                return None
+            decoded = []
+            for name in names:
+                with Image.open(io.BytesIO(zf.read(name))) as image:
+                    decoded.append(np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0)
+        return torch.from_numpy(np.stack(decoded, axis=0))
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return None
 
 
 def overlap_video_path(folder, entry):

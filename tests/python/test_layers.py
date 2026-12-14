@@ -256,7 +256,7 @@ class LayerViewTest(unittest.TestCase):
         entry = {"timeline": {"box": "b2", "layer": "b2v1"}, "frames": 90, "context_frames": 0, "created": "layer"}
         found = self.records(parsed, {"b2v1": entry})
         self.assertEqual([(item.get("layer"), item["frame"], item.get("whole", False)) for item in found],
-                         [("b2v1", 0, True), (None, 17, False), ("b2v1", 17, False)])
+                         [("b2v1", 68, True), (None, 17, False), ("b2v1", 17, False)])
         self.assertEqual([item["created"] for item in found], ["layer", "main", "layer"])
         with self.assertRaises(ValueError) as caught:
             self.records(parsed, {})

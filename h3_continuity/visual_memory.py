@@ -8,6 +8,10 @@ DEFINITIONS = re.compile(r"(?m)^subject_definitions:.*$")
 SECTION_BREAK = re.compile(r"\n\s*\n")
 # The first shot of the description, not "(from [Shot 1])" in an I2VA or L2VA alignment line.
 FIRST_SHOT = re.compile(r"(?m)(?:^|:)[ \t]*(\[Shot 1\])")
+# Cap same-scene silent-cut replay to a trailing 22-frame (~0.92 s, 7 latent tokens) window:
+# one full 17-frame H3 cycle plus the closing 5-frame cycle, keeping Qwen3-VL to 1 video block
+# instead of replaying an entire 124-209f clip through Qwen3-VL and Veda dense global attention.
+MAX_REPLAY_FRAMES = 22
 
 
 def window_frame(entry, moment):
@@ -51,9 +55,12 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
             else:
                 entry = entries.get(source + 1)
                 if (entry is None or (entry.get("timeline") or {}).get("box") != timeline.boxes[source].id
-                        or not (store.has_segment_latents(folder, entry) or store.has_segment_media(folder, entry))
-                        or not is_done(source, entry)):
+                        or not (store.has_segment_latents(folder, entry) or store.has_segment_media(folder, entry))):
                     raise ValueError(f"H3 Timeline: memory source box {source + 1} needs rendering first, "
+                                     f"or set box {index + 1}'s Visual memory to Off")
+                # Cuts reference the saved take on disk; continuations still require current memory sources.
+                if not rules.is_fresh(timeline, index) and not is_done(source, entry):
+                    raise ValueError(f"H3 Timeline: memory source box {source + 1} is outdated and needs re-rendering first, "
                                      f"or set box {index + 1}'s Visual memory to Off")
         is_imported = bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
         if (not is_imported and store.has_segment_latents(entry_dir, entry)
@@ -75,20 +82,38 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
         if video != timeline.boxes[source].id:
             record["layer"] = video
         if whole:
-            # Retain replay to preserve the original phase and the group containing the played endpoint.
-            # That last group can encode up to three padding frames; CLIP presentation stops at delivered.
+            # Cap silent-cut replay to a trailing phase-aligned window of the source clip's own played frames
+            # (never replaying prior carried context_frames or an entire 124-209f video through Qwen3-VL + Veda).
+            context = entry.get("context_frames", 0)
             effective_played = min(store.played_frames(entry), trim_end) if trim_end < base_frames else store.played_frames(entry)
             if is_imported or not store.has_segment_latents(entry_dir, entry):
-                effective_played = min(max(1, effective_played), rules.MAX_FRAMES)
-                grid_total = (5 if effective_played <= 5
-                              else timing.GRID_STEP * -(-(effective_played - 5) // timing.GRID_STEP) + 5)
-                delivered = effective_played
+                own_lo = max(0, trim_in)
+                own_hi = max(own_lo + 1, effective_played)
+                start_frame = max(own_lo, own_hi - MAX_REPLAY_FRAMES)
+                delivered = min(MAX_REPLAY_FRAMES, max(1, own_hi - start_frame))
+                grid_total = (5 if delivered <= 5
+                              else timing.GRID_STEP * -(-(delivered - 5) // timing.GRID_STEP) + 5)
                 tokens = timing.tokens_for_frames(grid_total)
             else:
-                delivered = entry.get("context_frames", 0) + max(1, effective_played)
-                tokens = next(t for t in range(1, timing.tokens_for_frames(entry["frames"]) + 1)
-                              if timing.frames_for_tokens(t) >= delivered)
-            record.update(frame=0, tokens=tokens, frames=delivered, whole=True,
+                upper = max(0, (entry["frames"] - 5) // timing.GRID_STEP * timing.GRID_STEP)
+                own_lo = context + max(0, trim_in)
+                own_hi = min(entry["frames"], context + max(1, effective_played))
+                earliest = min(-(-own_lo // timing.GRID_STEP) * timing.GRID_STEP, upper)
+                avail_end = max(earliest + 1, own_hi)
+                if avail_end - earliest > MAX_REPLAY_FRAMES:
+                    start_frame = min(
+                        upper,
+                        max(earliest, -(-(avail_end - MAX_REPLAY_FRAMES) // timing.GRID_STEP) * timing.GRID_STEP),
+                    )
+                else:
+                    start_frame = earliest
+                delivered = max(1, avail_end - start_frame)
+                start_tok = start_frame // timing.GRID_STEP * 5
+                total_tok = timing.tokens_for_frames(entry["frames"])
+                max_tok = max(1, total_tok - start_tok)
+                tokens = next((t for t in range(1, max_tok + 1)
+                               if timing.frames_for_tokens(t) >= delivered), max_tok)
+            record.update(frame=start_frame, tokens=tokens, frames=delivered, whole=True,
                           new_scene=timeline.boxes[index].new_scene)
         if not any(item["index"] == record["index"] and item["frame"] == record["frame"]
                    and item.get("whole", False) == record.get("whole", False)
@@ -140,6 +165,88 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
             raise ValueError(f"H3 Timeline: memory source box {record['index']} has an invalid H3 latent window")
         windows.append(video)
     return windows
+
+
+def _resolve_record_entry(folder, entries, record, layer_entries, manifest_box):
+    from . import stacks
+    entry_dir = folder
+    if "layer" in record:
+        entry = (layer_entries or {}).get(record["layer"])
+        if entry is None:
+            return None, None
+    elif record.get("source_take"):
+        if manifest_box[0] is None:
+            manifest_box[0] = store.load_manifest(folder)
+        resolved = stacks._find_take_by_created(folder, manifest_box[0], record["source_take"])
+        if resolved is None:
+            return None, None
+        entry_dir, entry = resolved
+    else:
+        entry = entries.get(record["index"])
+        if entry is None:
+            return None, None
+    return entry_dir, entry
+
+
+def load_pixels(folder, entries, records, layer_entries=None):
+    """Load pre-decoded RGB presentation frames for Qwen3-VL without running the H3 Video VAE.
+
+    Checks `<stem>_mem.zip` first (raw 24 fps keyframes saved by `H3C_SaveSegment`), then falls back
+    to targeted PyAV reads from an un-post-processed SDR 24 fps `<stem>.mp4` on disk, and returns
+    `None` for any record that still needs `vae.decode(video)`.
+    """
+    import os
+    import numpy as np
+    import torch
+    from . import box_checks, color, conditioning, media
+
+    results = []
+    manifest_box = [None]
+    for record in records:
+        entry_dir, entry = _resolve_record_entry(folder, entries, record, layer_entries, manifest_box)
+        if entry is None:
+            results.append(None)
+            continue
+        tokens = int(record.get("tokens", 2))
+        full_video = record.get("frames") is not None or tokens > 2
+        delivered = int(record["frames"]) if record.get("frames") is not None else timing.frames_for_tokens(tokens)
+        rel_indices = conditioning.sample_memory_indices(delivered, full_video)
+        raw_indices = [int(record["frame"]) + i for i in rel_indices]
+        timestamps = [i / timing.FPS for i in rel_indices]
+
+        # Tier 1: cached raw keyframes written by H3C_SaveSegment (<stem>_mem.zip).
+        lw, lh = entry.get("latent_width"), entry.get("latent_height")
+        cached = store.load_memory_frames(entry_dir, entry, raw_indices)
+        if cached is not None and ((not lw or not lh) or (cached.shape[2] == int(lw) and cached.shape[1] == int(lh))):
+            results.append((cached, timestamps))
+            continue
+
+        # Tier 2: un-post-processed SDR 24 fps native segment MP4 already on disk.
+        is_imported = bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
+        video_info = entry.get("video") if isinstance(entry.get("video"), dict) else None
+        filename = video_info.get("file") if video_info else None
+        space = (video_info.get("color_space") or "sRGB") if video_info else "sRGB"
+        context = int(entry.get("context_frames") or 0)
+        played = store.played_frames(entry)
+        if (not is_imported and lw and lh
+                and filename and os.path.basename(filename) == filename
+                and not box_checks.is_post_processed_video(entry)
+                and space not in color.HDR_SPACES
+                and all(context <= idx < context + played for idx in raw_indices)):
+            video_path = os.path.join(entry_dir, filename)
+            if os.path.isfile(video_path):
+                mp4_indices = [idx - context for idx in raw_indices]
+                try:
+                    found = media.read_frames(video_path, mp4_indices)
+                    stacked = np.stack([found[idx] for idx in mp4_indices], axis=0).astype(np.float32) / 255.0
+                    if stacked.shape[2] == int(lw) and stacked.shape[1] == int(lh):
+                        results.append((torch.from_numpy(stacked), timestamps))
+                        continue
+                except Exception:
+                    pass
+
+        results.append(None)
+    return results
 
 
 def with_note(prompt, records, first_video, cast=False):

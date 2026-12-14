@@ -798,20 +798,32 @@ def saved_manifest(folder, parsed, persist=False):
 
 def box_problem(parsed, index, entry, folder, entries, known, context, is_done, files=None, *, stale_cache=None):
     """Why saved box `entry` isn't box `index` of `parsed` now, as (kind, sentence), or None. The kinds are
-    "context", "memory", "files", "sources", "layout", "settings" and "remembered", in the order they are checked.
-    The latent is looked for in `files`, or in `folder`."""
+    "length", "context", "memory", "files", "sources", "layout", "settings", "remembered" and
+    "stale_continuation", in the order they are checked. The latent is looked for in `files`, or in `folder`."""
     if _is_imported_entry(entry):
         if store.has_segment_media(files or folder, entry):
             return None
         return "files", _MISSING_IMPORTED_REASON
-    settings = rules.box_settings(rules.is_fresh(parsed, index), rules.box_slots(parsed, index, context if context is not None else 39).mode,
+    eff_context = context if context is not None else 39
+    try:
+        slots = rules.box_slots(parsed, index, eff_context)
+    except ValueError as error:
+        reason = str(error).removeprefix("H3 Timeline: ")
+        return "length", reason[:1].upper() + reason[1:] + ("" if reason.endswith(".") else ".")
+    settings = rules.box_settings(rules.is_fresh(parsed, index), slots.mode,
                                   known.get("width"), known.get("height"), context,
                                   known.get("carry_audio"), known.get("ref_image_size"),
                                   audio_context_frames=known.get('audio_context_frames', 0))
     record = entry.get("timeline") or {}
     if context is None and (record.get("text_chain") or (parsed.timed_text and parsed.timed_text["enabled"])):
         return "context", "Current context_frames is unresolved; timed text continuity cannot be verified."
-    layout = rules.layout_key(parsed, index, context if context is not None else 39)
+    try:
+        if context is not None:
+            rules.box_length(parsed, index, context)
+        layout = rules.layout_key(parsed, index, eff_context)
+    except ValueError as error:
+        reason = str(error).removeprefix("H3 Timeline: ")
+        return "length", reason[:1].upper() + reason[1:] + ("" if reason.endswith(".") else ".")
     saved = record.get("memories", [])
     try:
         memories = visual_memory.records(parsed, index, folder, entries, is_done, known.get("width"), known.get("height"))
@@ -2216,9 +2228,10 @@ class H3C_Timeline(io.ComfyNode):
         if memories:
             memory_args["memories"] = visual_memory.load(folder, by_index, memories, vae=vae, width=width, height=height)
             memory_args["memory_frames"] = [item.get("frames") for item in memories]
+            memory_args["memory_pixels"] = visual_memory.load_pixels(folder, by_index, memories)
             box.prompt = visual_memory.box_prompt(parsed, next_index, context, box, memories)
             sources = list(dict.fromkeys(str(item["index"]) for item in memories))
-            views = "video references (full preceding video included)" if any(item.get("whole") for item in memories) else "earlier 5-frame views"
+            views = "video references (preceding clip tail included)" if any(item.get("whole") for item in memories) else "earlier 5-frame views"
             box.notes.append(f"Visual memory: {len(memories)} {views} from box{'es' if len(sources) > 1 else ''} "
                              f"{', '.join(sources)}.")
         guides = rules.frame_guides(parsed, next_index, context)
@@ -3079,6 +3092,7 @@ class H3C_Timeline(io.ComfyNode):
                 folder, by_index, memories, layer_entries, vae=vae, width=width, height=height
             )
             memory_args["memory_frames"] = [record.get("frames") for record in memories]
+            memory_args["memory_pixels"] = visual_memory.load_pixels(folder, by_index, memories, layer_entries)
             plan.prompt = visual_memory.box_prompt(view, index, context, plan, memories)
         guides = rules.frame_guides(view, index, context)
         end = plan.frames - 1

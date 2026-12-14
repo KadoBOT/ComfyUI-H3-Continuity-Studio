@@ -79,7 +79,7 @@ A character can have a voice clip: a recording of its voice that H3 hears in the
 
 On a Timeline with a bible, a box's **Visual memory** in the Box tab can be **Cast**. A Cast box shows the video model earlier moments of what its pictures don't show: its characters as they look now, and its place.
 
-At a cut, every enabled Visual memory mode also supplies the full preceding video's original latent, even when Cast pictures are present. It preserves visual context for object appearance, room layout and movement while the next shot starts from a fresh target. **New scene** keeps that visual history and lets the new prompt define the new setting, time and appearance. **Off** disables it.
+At a same-scene cut without speech, `scene`, `selected` and `cast` also supply a capped trailing replay (up to 22 frames / ~0.92 s of the preceding clip's own played frames, never its prior carried overlap), even when Cast pictures are present. It preserves visual context for object appearance, room layout and movement while the next shot starts from a fresh target. **Scene tail** stays at its 5-frame closing view, **New scene** cuts skip the old-scene replay and keep only compact character/selected views, and **Off** disables visual memory.
 
 **Pins.** To choose the moment Cast remembers, play a box's take in the Studio, pause where a character or place shows well, and press **Pin for…**, beside **Open in new tab** and **Download**. It lists the box's scheduled characters, then its place. Choose one, and the note under the player says, for example, "Pinned box 2 at 3.5 s for Maya." **Pin for…** shows only on a box's current take. On the Cast page, each character and place lists its **Pinned moments**, newest first, with **Remove**; a pin whose box is gone, or that is past its box's end, reads "has no effect". A pin is a Cast edit, so Ctrl+Z undoes it, and deleting a box removes its pins.
 
@@ -88,7 +88,7 @@ At a cut, every enabled Visual memory mode also supplies the full preceding vide
 1. Each scheduled character that no picture in the box shows as it looks now. It's the character's latest pin since its current look began; without one, the middle of its last shot in the first box of that look that schedules it, or 5 frames before that box's end. With neither a pin nor such a box, the character has nothing to remember yet.
 2. The place, unless the box continues the box before at the same place. It's the place's latest pin in its current look; without one, 5 frames before the end of the latest earlier box set there.
 
-At a cut, the full preceding video comes first and replaces automatic moments from that same video. It is independent of Cast's picture filters and moment budget. Explicit Selected moments remain additional references.
+At a same-scene silent cut, the capped trailing replay comes first and replaces automatic moments from that same video. It is independent of Cast's picture filters and moment budget. Explicit Selected moments remain additional references.
 
 A moment is remembered once, and only moments from an entity's current look count, so a look change drops the older ones. A box without a schedule, or on a Timeline without a bible, remembers what Same scene does. The Box tab lists the moments, such as "Box 1 · 2.0 s · showing Tom", and the prompt says what each shows: "<Video 1> is an earlier moment of this film showing <Subject 1>."
 

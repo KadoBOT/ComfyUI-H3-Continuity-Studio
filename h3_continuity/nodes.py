@@ -635,15 +635,20 @@ class H3C_SaveSegment(io.ComfyNode):
                     _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
                 if guide_frames is not None:
                     store.save_guide_frame(folder, entry, guide_frame(guide_frames, entry))
+                    store.save_memory_frames(folder, entry, guide_frames)
                     end_idx = entry["context_frames"] + played if played is not None else entry["frames"]
                     entry["exit_motion"] = round(media.exit_motion_score(guide_frames[:end_idx], fps=24.0), 4)
                 elif images is not None and entry.get("video"):
+                    from . import color
                     v = entry["video"]
                     if (abs(float(fps) - 24.0) > 1e-3
                             or abs(int(v["width"]) - int(width)) > 1 or abs(int(v["height"]) - int(height)) > 1):
                         notes.append("Warning: guide_frames is not connected on a post-processed/interpolated clip; "
                                      "connect the 24 fps first-pass decode to guide_frames so continuing clips do not "
                                      "guide from finished frames.")
+                    elif (images.shape[0] >= entry["frames"] and images.shape[1] == height
+                          and images.shape[2] == width and color_space not in color.HDR_SPACES):
+                        store.save_memory_frames(folder, entry, images)
                 store.save_segment(folder, entry, video, audio_latent, waveform)
                 if segment.regeneration:
                     manifest = regeneration.commit(folder, entry, segment.regeneration, now)
@@ -714,6 +719,11 @@ class H3C_SaveSegment(io.ComfyNode):
                 entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+                from . import color
+                if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
+                        and images.shape[1] == height and images.shape[2] == width
+                        and color_space not in color.HDR_SPACES):
+                    store.save_memory_frames(folder, entry, images)
             store.save_segment(folder, entry, video, audio_latent, waveform)
             manifest.setdefault("bridges", []).append(entry)
             bridges.keep(folder, manifest, keys, now)
@@ -763,6 +773,11 @@ class H3C_SaveSegment(io.ComfyNode):
                 entry["played"] = record["played"]
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+                from . import color
+                if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
+                        and images.shape[1] == height and images.shape[2] == width
+                        and color_space not in color.HDR_SPACES):
+                    store.save_memory_frames(folder, entry, images)
             store.save_segment(folder, entry, video, audio_latent, waveform)
             manifest.setdefault("layers", []).append(entry)
             layers.keep(folder, manifest, set(record.get("layer_ids", [record["layer"]])), now)
@@ -1419,6 +1434,11 @@ class H3C_SaveSegment(io.ComfyNode):
                 entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+                from . import color
+                if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
+                        and images.shape[1] == height and images.shape[2] == width
+                        and color_space not in color.HDR_SPACES):
+                    store.save_memory_frames(folder, entry, images)
             store.save_segment(folder, entry, video, audio_latent, waveform)
             if images is not None:
                 try:

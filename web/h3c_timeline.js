@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} fro
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=0231d9724497';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=b44decabed4d';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
@@ -12,19 +12,19 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=cdfbf32729ff';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=47d403da46ef';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=18a2a930f4db';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=2f9ff34f1ec8';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=2b7b6197e8d2';
-import { pictureRefs } from './h3c_pictures.mjs?v=e7127a6f97f7';
-import { voiceRefs } from './h3c_voices.mjs?v=9dd3f8f8c99a';
+import { studio } from './h3c_studio.mjs?v=2851145fed3e';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=f1c9dfe001a1';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=aeb1ac1b148b';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=106f2f659ff7';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=85e3f33a2d28';
+import { pictureRefs } from './h3c_pictures.mjs?v=54e1682f6060';
+import { voiceRefs } from './h3c_voices.mjs?v=ec217d36df5b';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=a75b72d91b57';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=123dd91bc633';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=71bc3accbf7e';
-import { TakesClient } from './h3c_takes.mjs?v=85da5c5bd9e3';
+import { TakesClient } from './h3c_takes.mjs?v=1e37d65c5b1b';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=0559f3f3139d';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=e8ca899f5c47';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
@@ -689,7 +689,7 @@ export class TimelineHost {
       mismatchProject = null;
       dirty = false;
       choices.hidden = true;
-      this.applyLoadedProject(accepted, {preserveSelection: true});
+      this.applyLoadedProject(accepted, {preserveSelection: true, resetHistory: true});
       const shown = studio();
       if (shown.host === this) shown.hideConflictBanner();
       setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
@@ -750,7 +750,7 @@ export class TimelineHost {
           && typeof loaded.project.revision === 'number'
           && loaded.project.revision > revNow;
         if (diskStrictlyNewer && !isLocallyDirty()) {
-          this.applyLoadedProject(loaded.project, {preserveSelection: true, note: 'Synced external update'});
+          this.applyLoadedProject(loaded.project, {preserveSelection: true, note: 'Synced external update', resetHistory: true});
           showSyncedNote(loaded.project);
         } else {
           showConflict(loaded.project, 'workflow');
@@ -1155,7 +1155,7 @@ export class TimelineHost {
     return createTimelineProject(this, title, this._projectSwitchOptions());
   }
 
-  applyLoadedProject(project, {preserveSelection = false, note = null, checkpoints = null} = {}) {
+  applyLoadedProject(project, {preserveSelection = false, note = null, checkpoints = null, resetHistory = false} = {}) {
     if (!project || typeof project !== 'object') return;
     const prevSelectedId = preserveSelection ? (this.editor?.box?.()?.id ?? null) : null;
     if (project.id) {
@@ -1173,7 +1173,7 @@ export class TimelineHost {
       findWidget(this.node, 'name').value = project.sequence;
     }
     if (project.timeline && typeof project.timeline === 'object') {
-      this.writeTimeline(stringifyJSON(project.timeline), false, true);
+      this.writeTimeline(stringifyJSON(project.timeline), resetHistory, true);
     }
     if (this.editor?.takes) {
       this.editor.takes.ticket = (this.editor.takes.ticket ?? 0) + 1;
@@ -1189,6 +1189,11 @@ export class TimelineHost {
       this.editor.load();
     } catch (error) {
       this.handleComfyError('applyLoadedProject', error);
+    }
+    if (resetHistory && this.history) {
+      this.history.projectIdentity = this.history.identity();
+      this.history.reset(this.historyState());
+      this.history.notify();
     }
     this.schedule(0);
     this.node.setDirtyCanvas?.(true, true);
