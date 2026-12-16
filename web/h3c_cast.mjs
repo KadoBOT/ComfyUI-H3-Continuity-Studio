@@ -1,10 +1,12 @@
 import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=c8ecf583320b';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=6e836031ad76';
+import * as model from './h3c_timeline_model.mjs?v=67b19e516cf1';
 import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=c4dde5a0e087';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=6e2bb38b17ad';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
+import { decorateIcon } from './h3c_icons.mjs?v=2123dfc8c97d';
+import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
 const STALE = 'The Timeline changed while Cast was updating; try again.';
@@ -53,6 +55,26 @@ const CSS = `
 .h3cc-hint { align-self: center; font-size: 12px; color: #aab1bd; }
 .h3cc-clip { min-width: 0; overflow-wrap: anywhere; }
 .h3cc-voice-clip .h3cc-hint { align-self: flex-start; }
+.h3cc-ai-bar { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid #2e3440; border-radius: 6px; background: #1a1d24; }
+.h3cc-ai-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; }
+.h3cc-ai-title { font-size: 12px; font-weight: 600; color: #dfe3ea; }
+.h3cc-ai-sub { font-size: 11px; color: #9ea6b4; }
+.h3cc-ai-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.h3cc-ai-input { flex: 1 1 220px; min-width: 140px; }
+.h3cc-ai-mode { flex: 0 1 auto; }
+.h3cc-ai-status { margin: 0; font-size: 12px; color: #b7c6e0; }
+.h3cc-ai-status.problem { color: #ff8a80; }
+.h3cc-field-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.h3cc-cast .h3fa-trigger { padding: 2px 5px; min-height: 22px; line-height: 1; opacity: .85; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.h3cc-cast .h3fa-trigger:hover, .h3cc-cast .h3fa-trigger[aria-expanded="true"] { opacity: 1; border-color: #5b8fe8; }
+.h3cc-cast .h3fa-trigger svg { width: 14px; height: 14px; }
+.h3cc-cast .h3fa-bar { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding: 8px 10px; border: 1px solid #3c485c; border-radius: 6px; background: #1b2029; }
+.h3cc-cast .h3fa-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.h3cc-cast .h3fa-input { flex: 1 1 180px; min-width: 120px; }
+.h3cc-cast .h3fa-style { flex: 0 0 auto; width: auto; }
+.h3cc-cast .h3fa-proposal { width: 100%; min-width: 0; resize: vertical; }
+.h3cc-cast .h3fa-status { margin: 0; font-size: 12px; color: #aab2bf; }
+.h3cc-cast .h3fa-error { margin: 0; font-size: 12px; color: #ff8a80; }
 `;
 
 function ensureStyle() {
@@ -288,6 +310,487 @@ function nextEntityName(bible, kind) {
   return `${base} ${n}`;
 }
 
+const CAST_AI_MODES = [
+  ['sync', 'Sync with story & clips'],
+  ['generate', 'Generate from premise'],
+  ['extract', 'Extract from clips'],
+];
+
+const CAST_ASSIST_STYLES = [
+  ['short', 'Short'],
+  ['detailed', 'Detailed'],
+  ['elaborate', 'Elaborate'],
+];
+
+class CastFieldAssist {
+  constructor(page) {
+    this.page = page;
+    this.session = null;
+    this.fields = new Map();
+    this._pendingFields = null;
+    this.bar = null;
+    this.requestSeq = 0;
+    this.selectedStyle = 'short';
+  }
+
+  canAssist() {
+    const editor = this.page.editor;
+    return Boolean(editor.host?.hasTextAi?.() && typeof editor.host?.assistPromptField === 'function' && !editor.readOnly?.length);
+  }
+
+  beginRender() {
+    if (this.session && !this.canAssist()) this.reset();
+    this._pendingFields = new Map();
+  }
+
+  // Detach live bar before drawsSame comparison so equal markup can reuse existing DOM nodes.
+  stashBarForDiff() {
+    if (!this.bar || !this.bar.parentNode) return null;
+    const parent = this.bar.parentNode;
+    this.bar.remove();
+    return parent;
+  }
+
+  restoreStashedBar(parent) {
+    this._pendingFields = null;
+    if (parent && this.bar && this.session) parent.append(this.bar);
+  }
+
+  commitRender() {
+    this.fields = this._pendingFields ?? new Map();
+    this._pendingFields = null;
+    if (!this.session) return;
+    const live = this.fields.get(this.session.fieldId);
+    if (!live) {
+      this.reset();
+      return;
+    }
+    this._mountBar(live, {focus: false});
+  }
+
+  reset() {
+    if (this.session?.controller) {
+      const ctrl = this.session.controller;
+      this.session.controller = null;
+      this.requestSeq += 1;
+      ctrl.abort();
+    }
+    this._clearSession({restoreFocus: false});
+  }
+
+  dispose() {
+    this.reset();
+    this.fields.clear();
+    this._pendingFields = null;
+  }
+
+  attach(wrap, anchor, input, meta) {
+    if (!meta || !this.canAssist()) return null;
+    const trigger = el('button', 'h3ct-button h3fa-trigger');
+    trigger.type = 'button';
+    trigger.dataset.key = `cast-assist:${meta.id}`;
+    let lastNonEmpty = input.value.trim() !== '';
+    const applyIcon = (nonEmpty) => {
+      const iconName = nonEmpty ? 'sparkles' : 'wand';
+      const aria = `${nonEmpty ? 'Enhance' : 'Generate'} ${meta.label} with AI`;
+      decorateIcon(trigger, iconName, aria);
+    };
+    applyIcon(lastNonEmpty);
+
+    const isActive = this.session?.fieldId === meta.id;
+    trigger.setAttribute('aria-expanded', String(isActive));
+    if (isActive && this.session.state === 'running') trigger.disabled = true;
+
+    const entry = {
+      wrap,
+      input,
+      button: trigger,
+      meta,
+      composeSubmit: null,
+      composeInput: null,
+      syncIcon: () => {
+        const nonEmpty = input.value.trim() !== '';
+        if (nonEmpty !== lastNonEmpty) {
+          lastNonEmpty = nonEmpty;
+          applyIcon(nonEmpty);
+        }
+        if (this.session?.fieldId === meta.id && this.session.state === 'compose') {
+          if (entry.composeSubmit) setText(entry.composeSubmit, nonEmpty ? 'Enhance' : 'Generate');
+          if (entry.composeInput) {
+            entry.composeInput.placeholder = nonEmpty
+              ? 'Optional direction (e.g. tighter, more vivid details)…'
+              : 'Optional direction (e.g. noir mood, weathered clothes)…';
+          }
+        }
+      },
+    };
+    (this._pendingFields ?? this.fields).set(meta.id, entry);
+
+    input.addEventListener('input', () => entry.syncIcon());
+    trigger.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this._onTriggerClick(entry);
+    });
+    anchor.append(trigger);
+    return trigger;
+  }
+
+  _styleSelect(label) {
+    const select = el('select', 'h3ct-select h3fa-style');
+    select.setAttribute('aria-label', `Writing style for ${label}`);
+    for (const [value, text] of CAST_ASSIST_STYLES) select.append(option(value, text));
+    select.value = this.selectedStyle;
+    select.addEventListener('change', () => { this.selectedStyle = select.value; });
+    return select;
+  }
+
+  _onTriggerClick(entry) {
+    if (!this.canAssist()) return;
+    if (this.session && this.session.fieldId === entry.meta.id) {
+      if (this.session.state === 'running') return;
+      this._clearSession({restoreFocus: true});
+      return;
+    }
+    this.reset();
+    this.session = {
+      fieldId: entry.meta.id,
+      fieldKey: entry.meta.fieldKey,
+      label: entry.meta.label,
+      state: 'compose',
+      feedback: '',
+      followUp: '',
+      proposal: '',
+      hasProposal: false,
+      originalValue: entry.input.value,
+      initialMode: entry.input.value.trim() ? 'enhance' : 'generate',
+      initialFeedback: '',
+      attempt: 0,
+      runningKind: null,
+      error: '',
+      controller: null,
+      requestSeq: 0,
+    };
+    this._mountBar(entry, {focus: true});
+  }
+
+  _removeBar() {
+    if (this.bar) {
+      this.bar.remove();
+      this.bar = null;
+    }
+  }
+
+  _clearSession({restoreFocus = false} = {}) {
+    const prev = this.session;
+    this.session = null;
+    this._removeBar();
+    if (prev) {
+      const entry = this.fields.get(prev.fieldId);
+      if (entry) {
+        entry.button.setAttribute('aria-expanded', 'false');
+        entry.button.disabled = false;
+        entry.composeSubmit = null;
+        entry.composeInput = null;
+        if (restoreFocus) entry.input.focus?.();
+      }
+    }
+  }
+
+  _buildContext(meta) {
+    const state = this.page.editor.state ?? {};
+    const bible = state.bible ?? null;
+    const entities = Array.isArray(bible?.entities) ? bible.entities : [];
+    const boxes = Array.isArray(state.boxes) ? state.boxes : [];
+    const selectedBox = this.page.editor.box?.() ?? boxes[0] ?? null;
+    const lookIdx = meta.look ? boxes.findIndex((box) => box.id === meta.look.from) : -1;
+    const lookBox = lookIdx >= 0 ? boxes[lookIdx] : null;
+    const contextBox = lookBox ?? selectedBox;
+    const styleLook = bible?.style?.look ?? '';
+    const ctx = {
+      story: {
+        ...(state.story && typeof state.story === 'object' ? state.story : {}),
+        style: styleLook,
+      },
+      shared_prompt: state.prompt ?? '',
+      style: styleLook,
+      prompt: contextBox?.prompt ?? '',
+      clip_beat: contextBox?.beat ?? '',
+      cast: entities.map((item) => ({
+        id: item.id,
+        name: item.name,
+        kind: item.kind,
+        description: item.description ?? '',
+        ...(item.voice ? {voice: item.voice} : {}),
+      })),
+    };
+    if (meta.entity) {
+      ctx.entity = {
+        id: meta.entity.id,
+        name: meta.entity.name,
+        kind: meta.entity.kind,
+        description: meta.entity.description ?? '',
+        voice: meta.entity.voice ?? '',
+        pictures: Array.isArray(meta.entity.pictures) ? [...meta.entity.pictures] : [],
+        ...(meta.look ? {look: meta.look.description ?? ''} : {}),
+      };
+    }
+    if (meta.look) {
+      ctx.look_from_box_id = meta.look.from;
+      ctx.look_from_clip = lookIdx >= 0 ? lookIdx + 1 : null;
+    }
+    return ctx;
+  }
+
+  _mountBar(entry, {focus = false} = {}) {
+    this._removeBar();
+    const session = this.session;
+    if (!session || session.fieldId !== entry.meta.id) return;
+
+    entry.composeSubmit = null;
+    entry.composeInput = null;
+    entry.button.setAttribute('aria-expanded', 'true');
+    entry.button.disabled = session.state === 'running';
+
+    const bar = el('div', 'h3fa-bar');
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', `AI assist for ${entry.meta.label}`);
+    bar.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (session.state === 'running') this._cancelRunning(entry);
+      else this._clearSession({restoreFocus: true});
+    });
+
+    let focusTarget = null;
+    if (session.state === 'compose') {
+      const nonEmpty = entry.input.value.trim() !== '';
+      const steer = el('input', 'h3ct-text h3fa-input');
+      steer.type = 'text';
+      steer.value = session.feedback;
+      steer.placeholder = nonEmpty
+        ? 'Optional direction (e.g. tighter, more vivid details)…'
+        : 'Optional direction (e.g. noir mood, weathered clothes)…';
+      steer.setAttribute('aria-label', `Steering feedback for ${entry.meta.label}`);
+      steer.addEventListener('input', () => { session.feedback = steer.value; });
+      steer.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          event.stopPropagation();
+          this._submitCompose(entry);
+        }
+      });
+      const submitBtn = button(nonEmpty ? 'Enhance' : 'Generate', `Run AI assist for ${entry.meta.label}`,
+        () => this._submitCompose(entry), 'h3ct-primary');
+      const cancelBtn = button('Cancel', 'Close AI assist', () => this._clearSession({restoreFocus: true}));
+      entry.composeSubmit = submitBtn;
+      entry.composeInput = steer;
+      const row = el('div', 'h3fa-row');
+      row.append(steer, this._styleSelect(entry.meta.label), submitBtn, cancelBtn);
+      bar.append(row);
+      focusTarget = steer;
+    } else if (session.state === 'running') {
+      const verb = session.runningKind === 'refine' ? 'Refining'
+        : session.runningKind === 'enhance' ? 'Enhancing' : 'Generating';
+      const status = el('p', 'h3fa-status', `${verb} ${entry.meta.label}…`);
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      const cancelBtn = button('Cancel', 'Cancel AI request', () => this._cancelRunning(entry));
+      const row = el('div', 'h3fa-row');
+      row.append(status, cancelBtn);
+      bar.append(row);
+      focusTarget = cancelBtn;
+    } else if (session.state === 'preview') {
+      if (session.error) {
+        const err = el('p', 'h3fa-error', session.error);
+        err.setAttribute('role', 'status');
+        bar.append(err);
+      }
+      const area = el('textarea', 'h3ct-text h3fa-proposal');
+      area.rows = 3;
+      area.value = session.proposal;
+      area.setAttribute('aria-label', `Proposed ${entry.meta.label}`);
+      const followUp = el('input', 'h3ct-text h3fa-input');
+      followUp.type = 'text';
+      followUp.value = session.followUp;
+      followUp.placeholder = 'Optional refinement (e.g. shorter, emphasize silhouette)…';
+      followUp.setAttribute('aria-label', `Follow-up feedback for ${entry.meta.label}`);
+      const acceptBtn = button('Accept', `Apply proposal to ${entry.meta.label}`, () => this._accept(entry), 'h3ct-primary');
+      acceptBtn.disabled = Boolean(this.page.editor.readOnly?.length);
+      const refineBtn = button('Refine', 'Refine this proposal with follow-up feedback', () => this._submitRefine(entry));
+      const syncRefine = () => { refineBtn.disabled = !session.followUp.trim() || !session.proposal.trim(); };
+      syncRefine();
+      area.addEventListener('input', () => { session.proposal = area.value; syncRefine(); });
+      followUp.addEventListener('input', () => { session.followUp = followUp.value; syncRefine(); });
+      followUp.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !refineBtn.disabled) {
+          event.preventDefault();
+          event.stopPropagation();
+          this._submitRefine(entry);
+        }
+      });
+      const tryAgainBtn = button('Try again', 'Generate another option', () => this._submitTryAgain(entry));
+      const discardBtn = button('Discard', 'Discard proposal', () => this._clearSession({restoreFocus: true}));
+      const followRow = el('div', 'h3fa-row');
+      followRow.append(followUp, this._styleSelect(entry.meta.label));
+      const actions = el('div', 'h3fa-row');
+      actions.append(acceptBtn, refineBtn, tryAgainBtn, discardBtn);
+      bar.append(area, followRow, actions);
+      focusTarget = area;
+    } else if (session.state === 'error') {
+      const err = el('p', 'h3fa-error', session.error);
+      err.setAttribute('role', 'status');
+      const retryBtn = button('Retry', 'Retry AI request', () => this._submitRetry(entry), 'h3ct-primary');
+      const cancelBtn = button('Cancel', 'Close AI assist', () => this._clearSession({restoreFocus: true}));
+      const actions = el('div', 'h3fa-row');
+      actions.append(retryBtn, cancelBtn);
+      bar.append(err, actions);
+      focusTarget = retryBtn;
+    }
+
+    entry.wrap.append(bar);
+    this.bar = bar;
+    if (focus) focusTarget?.focus?.();
+  }
+
+  _submitCompose(entry) {
+    const session = this.session;
+    if (!session || session.fieldId !== entry.meta.id || session.state !== 'compose' || !this.canAssist()) return;
+    session.originalValue = entry.input.value;
+    session.initialMode = session.originalValue.trim() ? 'enhance' : 'generate';
+    session.initialFeedback = session.feedback.trim();
+    session.attempt = 0;
+    session.error = '';
+    this._runRequest(entry, {
+      mode: session.initialMode,
+      currentValue: session.originalValue,
+      feedback: session.initialFeedback,
+      attempt: 0,
+      runningKind: session.initialMode,
+    });
+  }
+
+  _submitRefine(entry) {
+    const session = this.session;
+    if (!session || session.fieldId !== entry.meta.id || session.state !== 'preview' || !this.canAssist()) return;
+    const followUp = session.followUp.trim();
+    if (!followUp || !session.proposal.trim()) return;
+    session.error = '';
+    this._runRequest(entry, {
+      mode: 'enhance',
+      currentValue: session.proposal,
+      feedback: followUp,
+      attempt: 0,
+      runningKind: 'refine',
+    });
+  }
+
+  _submitTryAgain(entry) {
+    const session = this.session;
+    if (!session || session.fieldId !== entry.meta.id || session.state !== 'preview' || !this.canAssist()) return;
+    session.error = '';
+    session.attempt += 1;
+    this._runRequest(entry, {
+      mode: session.initialMode,
+      currentValue: session.originalValue,
+      feedback: session.initialFeedback,
+      attempt: session.attempt,
+      runningKind: session.initialMode,
+    });
+  }
+
+  _submitRetry(entry) {
+    const session = this.session;
+    if (!session || session.fieldId !== entry.meta.id || session.state !== 'error' || !this.canAssist()) return;
+    session.error = '';
+    this._runRequest(entry, {
+      mode: session.initialMode,
+      currentValue: session.originalValue,
+      feedback: session.initialFeedback,
+      attempt: session.attempt,
+      runningKind: session.initialMode,
+    });
+  }
+
+  _cancelRunning(entry) {
+    const session = this.session;
+    if (!session || session.state !== 'running') return;
+    const ctrl = session.controller;
+    session.controller = null;
+    session.requestSeq = ++this.requestSeq;
+    session.runningKind = null;
+    session.state = session.hasProposal ? 'preview' : 'compose';
+    ctrl?.abort();
+    const live = this.fields.get(session.fieldId) ?? entry;
+    if (live) this._mountBar(live, {focus: true});
+  }
+
+  async _runRequest(entry, {mode, currentValue, feedback, attempt, runningKind}) {
+    const session = this.session;
+    if (!session) return;
+    const seq = ++this.requestSeq;
+    const controller = new AbortController();
+    session.requestSeq = seq;
+    session.controller = controller;
+    session.state = 'running';
+    session.runningKind = runningKind;
+    session.error = '';
+    this._mountBar(entry, {focus: false});
+
+    const payload = {
+      field_key: entry.meta.fieldKey,
+      mode,
+      style: this.selectedStyle,
+      current_value: mode === 'enhance' ? currentValue : '',
+      feedback,
+      attempt,
+      item_label: entry.meta.itemLabel ?? '',
+      context: this._buildContext(entry.meta),
+    };
+
+    try {
+      const res = await this.page.editor.host.assistPromptField(payload, {signal: controller.signal});
+      if (this.session !== session || session.requestSeq !== seq || controller.signal.aborted) return;
+      const text = typeof res?.text === 'string' ? res.text : '';
+      if (!text.trim()) throw new Error('The AI returned an empty suggestion. Try again.');
+      session.controller = null;
+      session.runningKind = null;
+      session.proposal = text;
+      session.hasProposal = true;
+      session.followUp = '';
+      session.error = '';
+      session.state = 'preview';
+      const live = this.fields.get(session.fieldId) ?? entry;
+      if (live) this._mountBar(live, {focus: true});
+    } catch (err) {
+      if (this.session !== session || session.requestSeq !== seq) return;
+      session.controller = null;
+      session.runningKind = null;
+      if (controller.signal.aborted || err?.name === 'AbortError') {
+        session.state = session.hasProposal ? 'preview' : 'compose';
+      } else {
+        session.error = String(err?.message || err || 'Could not generate suggestion.');
+        session.state = session.hasProposal ? 'preview' : 'error';
+      }
+      const live = this.fields.get(session.fieldId) ?? entry;
+      if (live) this._mountBar(live, {focus: true});
+    }
+  }
+
+  _accept(entry) {
+    const session = this.session;
+    if (!session || session.fieldId !== entry.meta.id || session.state !== 'preview') return;
+    const accepted = session.proposal;
+    const live = this.fields.get(session.fieldId) ?? entry;
+    this._clearSession({restoreFocus: false});
+    if (!live) return;
+    live.input.value = accepted;
+    live.input.dispatchEvent(new Event('input', {bubbles: true}));
+    live.input.focus?.();
+  }
+}
+
 export class CastPage {
   constructor(editor) {
     ensureStyle();
@@ -302,19 +805,135 @@ export class CastPage {
     this.lengths = new Map();
     this.playing = null;
     this.busy = false;
+    this.aiBusy = false;
+    this.aiStatus = '';
+    this.aiError = false;
     this.refreshing = false;
     this.timer = null;
     this.asked = 0;
+    this.castAssist = new CastFieldAssist(this);
     this.root = el('div', 'h3cc-cast');
+    this.aiBar = this._createAiBar();
     this.noteEl = el('p', 'h3cc-note');
     this.noteEl.setAttribute('aria-live', 'polite');
     this.fieldset = el('fieldset', 'h3cc-fieldset');
-    this.root.append(this.noteEl, this.fieldset);
+    this.root.append(this.aiBar, this.noteEl, this.fieldset);
     this.preparation = editor.host.referenceCatalog ? new ReferencePreparationPanel(editor) : null;
     if (this.preparation) this.root.prepend(this.preparation.root);
   }
 
+  _createAiBar() {
+    const section = el('section', 'h3cc-ai-bar');
+    section.setAttribute('aria-label', 'AI Cast Director');
+    const head = el('div', 'h3cc-ai-head');
+    head.append(
+      el('span', 'h3cc-ai-title', 'AI Cast Director'),
+      el('span', 'h3cc-ai-sub', 'Create, update, and bind characters, places, and props with AI'),
+    );
+    const controls = el('div', 'h3cc-ai-controls');
+    this.aiInput = el('input', 'h3ct-text h3cc-ai-input');
+    this.aiInput.type = 'text';
+    this.aiInput.setAttribute('aria-label', 'Cast AI instruction');
+    this.aiInput.placeholder = 'Describe characters/places to create or update, or leave blank to extract from story & clips';
+    this.aiInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.runCastAi();
+      }
+    });
+    this.aiModeSelect = el('select', 'h3ct-select h3cc-ai-mode');
+    this.aiModeSelect.setAttribute('aria-label', 'Cast AI mode');
+    for (const [value, label] of CAST_AI_MODES) this.aiModeSelect.append(option(value, label));
+    this.aiRunBtn = button('Generate / Update Cast', 'Run AI Cast Director to create, update, and bind Cast entities',
+      () => this.runCastAi(), 'h3ct-primary h3cc-ai-run');
+    decorateIcon(this.aiRunBtn, 'wand', 'Generate / Update Cast', {text: true});
+    this.aiCancelBtn = button('Cancel', 'Cancel the running AI Cast job', () => this.cancelCastAi(), 'h3cc-ai-cancel');
+    this.aiCancelBtn.hidden = true;
+    controls.append(this.aiInput, this.aiModeSelect, this.aiRunBtn, this.aiCancelBtn);
+    this.aiStatusEl = el('p', 'h3cc-ai-status');
+    this.aiStatusEl.setAttribute('role', 'status');
+    this.aiStatusEl.setAttribute('aria-live', 'polite');
+    this.aiStatusEl.hidden = true;
+    section.append(head, controls, this.aiStatusEl);
+    return section;
+  }
+
+  _syncAiBar() {
+    if (!this.aiBar) return;
+    const locked = Boolean(this.editor.readOnly?.length);
+    const disabled = locked || this.busy || this.aiBusy;
+    if (this.aiInput) this.aiInput.disabled = disabled;
+    if (this.aiModeSelect) this.aiModeSelect.disabled = disabled;
+    if (this.aiRunBtn) this.aiRunBtn.disabled = disabled;
+    if (this.aiCancelBtn) this.aiCancelBtn.hidden = !this.aiBusy;
+    if (this.aiStatusEl) {
+      setText(this.aiStatusEl, this.aiStatus || '');
+      this.aiStatusEl.hidden = !this.aiStatus;
+      this.aiStatusEl.classList.toggle('problem', Boolean(this.aiError));
+    }
+  }
+
+  async runCastAi() {
+    if (this.aiBusy || this.busy || this.editor.readOnly?.length) return null;
+    const instruction = String(this.aiInput?.value ?? '').trim();
+    const mode = this.aiModeSelect?.value || 'sync';
+    if (typeof this.editor.host?.runStoryCast !== 'function') {
+      this.aiError = true;
+      this.aiStatus = 'AI Cast generation is unavailable on this host.';
+      this._syncAiBar();
+      return null;
+    }
+    this.aiBusy = true;
+    this.aiError = false;
+    this.aiStatus = 'Updating Cast with AI…';
+    this._syncAiBar();
+    this.render();
+    try {
+      const res = await this.editor.host.runStoryCast({
+        instruction,
+        mode,
+        bindClips: true,
+        onProgress: (view) => {
+          const msg = view?.progress || view?.message;
+          if (msg) {
+            this.aiStatus = String(msg);
+            this._syncAiBar();
+          }
+        },
+      });
+      if (instruction && this.aiInput) this.aiInput.value = '';
+      const summaryParts = [];
+      const changes = formatCastChanges(res?.cast_changes);
+      if (changes) summaryParts.push(changes);
+      const bound = Array.isArray(res?.bound_box_ids) ? res.bound_box_ids.length : 0;
+      if (bound > 0) summaryParts.push(`bound ${bound} ${bound === 1 ? 'clip' : 'clips'}`);
+      const notes = Array.isArray(res?.notes) ? res.notes.filter(Boolean) : [];
+      this.aiStatus = summaryParts.length
+        ? `${summaryParts.join('; ')}.`
+        : (notes[0] || 'Cast is up to date.');
+      this.aiError = false;
+      this.viewSignature = null;
+      if (this.editor.state.bible) await this.refresh({force: true});
+      else this.render();
+      return res;
+    } catch (error) {
+      this.aiError = true;
+      this.aiStatus = error?.message || String(error);
+      return null;
+    } finally {
+      this.aiBusy = false;
+      this._syncAiBar();
+      this.render();
+    }
+  }
+
+  cancelCastAi() {
+    this.editor.host?.cancelStoryJob?.();
+  }
+
   destroy() {
+    this.castAssist?.dispose();
     this.preparation?.destroy();
     this.refreshAbort?.abort();
     this.refreshAbort = null;
@@ -729,19 +1348,21 @@ export class CastPage {
   }
 
   render() {
+    this._syncAiBar();
     const active = this.root.contains(document.activeElement) ? document.activeElement : null;
     const focused = active?.dataset.key ?? null;
     const range = active && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
     const bible = this.editor.state.bible ?? null;
     setText(this.noteEl, this.note);
     this.noteEl.hidden = !this.note;
-    this.fieldset.disabled = this.busy;
+    this.fieldset.disabled = this.busy || this.aiBusy;
+    this.castAssist?.beginRender();
     const parts = [];
     const addActions = el('div', 'h3cc-actions');
     addActions.append(button('+ Add entity', 'Add a character, place, or prop to Cast', () => this.addEntity(), 'h3ct-primary'));
     if (!bible || !(bible.entities ?? []).length) {
       parts.push(el('p', 'h3cc-intro', EMPTY_CAST));
-      if (bible) parts.push(this.styleRow(bible));
+      parts.push(this.styleRow(bible ?? {entities: [], next: 1}));
       parts.push(addActions);
     } else {
       const entities = bible.entities ?? [];
@@ -751,15 +1372,18 @@ export class CastPage {
       if (selected) parts.push(this.detail(selected, bible));
     }
     // The controls' listeners hold the state they were drawn from; while it is the same, equal markup keeps them.
+    const stashedBarParent = this.castAssist?.stashBarForDiff() ?? null;
     const drawn = parts.filter(Boolean), from = [this.editor.state, bible, this.view];
     if (from.every((item, index) => item === this.drawnFrom?.[index]) && drawsSame(this.fieldset, drawn)) {
+      this.castAssist?.restoreStashedBar(stashedBarParent);
       this.editor.renderCastChips();
       return;
     }
     this.drawnFrom = from;
     this.fieldset.replaceChildren(...drawn);
+    this.castAssist?.commitRender();
     const again = focused && [...this.fieldset.querySelectorAll('[data-key]')].find((node) => node.dataset.key === focused);
-    if (again && !this.busy) {
+    if (again && !this.busy && !this.aiBusy) {
       again.focus();
       if (range && typeof again.setSelectionRange === 'function') again.setSelectionRange(...range);
     }
@@ -798,12 +1422,20 @@ export class CastPage {
   }
 
   styleRow(bible) {
-    const [text, apply] = this.draft('bible|style', bible.style?.look ?? '', 2, 'Style of every clip',
-      (value) => this.change({action: 'apply', bible: withStyle(this.editor.state.bible, value)},
+    const [text, apply] = this.draft('bible|style', bible?.style?.look ?? '', 2, 'Style of every clip',
+      (value) => this.change({action: 'apply', bible: withStyle(this.editor.state.bible ?? {entities: [], next: 1}, value)},
         {clear: ['bible|style'], note: STYLE_SAVED}), 'style-apply', SAVE_TITLE);
     text.placeholder = 'The look every clip shares, such as the medium, light and colour';
     const row = el('div', 'h3cc-field h3cc-bible-style');
-    row.append(el('span', 'h3ct-label', 'Style'), text, apply);
+    const head = el('div', 'h3cc-field-head');
+    head.append(el('span', 'h3ct-label', 'Visual style'));
+    this.castAssist?.attach(row, head, text, {
+      id: 'cast_style',
+      fieldKey: 'cast_style',
+      label: 'visual style',
+      itemLabel: 'Visual style',
+    });
+    row.append(head, text, apply);
     return row;
   }
 
@@ -1096,13 +1728,31 @@ export class CastPage {
       `${entity.name} description`, (text) => this.applyEntity({...structuredClone(entity), description: text},
         {clear: [`${entity.id}|description`]}), 'description-apply');
     const describe = el('div', 'h3cc-field');
-    describe.append(el('span', 'h3ct-label', 'Description'), description, applyDescription);
+    const describeHead = el('div', 'h3cc-field-head');
+    describeHead.append(el('span', 'h3ct-label', 'Description'));
+    this.castAssist?.attach(describe, describeHead, description, {
+      id: `${entity.id}:cast_description`,
+      fieldKey: 'cast_description',
+      label: `${entity.name} description`,
+      itemLabel: entity.name,
+      entity,
+    });
+    describe.append(describeHead, description, applyDescription);
     const [voice, applyVoice] = this.draft(`${entity.id}|voice`, entity.voice ?? '', 1, `${entity.name} voice`,
       (text) => this.applyEntity(withVoice(entity, text), {clear: [`${entity.id}|voice`], note: VOICE_SAVED}),
       'voice-apply', SAVE_TITLE);
     voice.placeholder = 'How they sound when they speak';
     const speaks = el('div', 'h3cc-field');
-    speaks.append(el('span', 'h3ct-label', 'Voice'), voice, applyVoice);
+    const speaksHead = el('div', 'h3cc-field-head');
+    speaksHead.append(el('span', 'h3ct-label', 'Voice'));
+    this.castAssist?.attach(speaks, speaksHead, voice, {
+      id: `${entity.id}:cast_voice`,
+      fieldKey: 'cast_voice',
+      label: `${entity.name} voice`,
+      itemLabel: entity.name,
+      entity,
+    });
+    speaks.append(speaksHead, voice, applyVoice);
     parts.push(describe, speaks);
     if (entity.kind === 'character') parts.push(this.voiceClipRow(entity));
 
@@ -1129,7 +1779,16 @@ export class CastPage {
       const [text, apply] = this.draft(key, look.description, 2, `Look from clip ${at || 'missing'}`,
         (value) => this.applyEntity(withLook(entity, look.from, value, boxes), {clear: [key]}), `look-apply:${look.from}`);
       const actions = el('div', 'h3cc-actions');
-      actions.append(where, apply, button('Delete', 'Delete this look; existing clip prompts stay unchanged',
+      actions.append(where, apply);
+      this.castAssist?.attach(row, actions, text, {
+        id: `${entity.id}:cast_look:${look.from}`,
+        fieldKey: 'cast_look',
+        label: `${entity.name} look from clip ${at || 'missing'}`,
+        itemLabel: entity.name,
+        entity,
+        look,
+      });
+      actions.append(button('Delete', 'Delete this look; existing clip prompts stay unchanged',
         () => this.applyEntity(withoutLook(entity, look.from))));
       row.append(actions, text);
       if (at) row.append(...this.lookPicture(entity, look, at, images));

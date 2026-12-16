@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6e836031ad76';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=67b19e516cf1';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6e836031ad76';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=67b19e516cf1';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -428,16 +428,75 @@ function slotName(value) {
 
 const record = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 
-function parseStoryMeta(raw) {
+export const STORY_PACING = ['auto', 'fast', 'balanced', 'slow'];
+export const STORY_DIALOGUE_MODES = ['auto', 'none', 'minimal', 'dialogue'];
+export const STORY_PROMPT_DETAILS = ['standard', 'advanced'];
+export const STORY_MAX_SECONDS = 600;
+export const STORY_MAX_CLIPS = 100;
+
+function clampInt(value, min, max, fallback = 0) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+}
+
+export function defaultStoryMeta() {
   return {
-    title: typeof raw.title === 'string' ? raw.title : '',
-    premise: typeof raw.premise === 'string' ? raw.premise : '',
-    rules: typeof raw.rules === 'string' ? raw.rules : '',
-    format: typeof raw.format === 'string' ? raw.format : '',
-    template: typeof raw.template === 'string' ? raw.template : '',
-    idea_images: Array.isArray(raw.idea_images) ? structuredClone(raw.idea_images).filter(record) : [],
-    continuity_notes: typeof raw.continuity_notes === 'string' ? raw.continuity_notes : '',
+    title: '',
+    premise: '',
+    rules: '',
+    format: '',
+    template: '',
+    idea_images: [],
+    continuity_notes: '',
+    total_seconds: 0,
+    pacing: 'auto',
+    clip_count: 0,
+    dialogue_mode: 'auto',
+    dialogue_language: '',
+    audio_mood: '',
+    prompt_detail: 'standard',
   };
+}
+
+export function parseStoryMeta(raw) {
+  const src = record(raw) ? raw : {};
+  const pacing = typeof src.pacing === 'string' && STORY_PACING.includes(src.pacing.trim().toLowerCase())
+    ? src.pacing.trim().toLowerCase() : 'auto';
+  const dialogueMode = typeof src.dialogue_mode === 'string' && STORY_DIALOGUE_MODES.includes(src.dialogue_mode.trim().toLowerCase())
+    ? src.dialogue_mode.trim().toLowerCase() : 'auto';
+  const promptDetail = typeof src.prompt_detail === 'string' && STORY_PROMPT_DETAILS.includes(src.prompt_detail.trim().toLowerCase())
+    ? src.prompt_detail.trim().toLowerCase() : 'standard';
+  return {
+    title: typeof src.title === 'string' ? src.title : '',
+    premise: typeof src.premise === 'string' ? src.premise : '',
+    rules: typeof src.rules === 'string' ? src.rules : '',
+    format: typeof src.format === 'string' ? src.format : '',
+    template: typeof src.template === 'string' ? src.template : '',
+    idea_images: Array.isArray(src.idea_images) ? structuredClone(src.idea_images).filter(record) : [],
+    continuity_notes: typeof src.continuity_notes === 'string' ? src.continuity_notes : '',
+    total_seconds: clampInt(src.total_seconds, 0, STORY_MAX_SECONDS, 0),
+    pacing,
+    clip_count: clampInt(src.clip_count, 0, STORY_MAX_CLIPS, 0),
+    dialogue_mode: dialogueMode,
+    dialogue_language: typeof src.dialogue_language === 'string' ? src.dialogue_language : '',
+    audio_mood: typeof src.audio_mood === 'string' ? src.audio_mood : '',
+    prompt_detail: promptDetail,
+  };
+}
+
+export function isStarterBlankTimeline(state, statusOf = null) {
+  const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
+  if (boxes.length === 0) return true;
+  if (boxes.length !== 1) return false;
+  const box = boxes[0];
+  if (!box || box.imported === true) return false;
+  if (String(box.prompt || '').trim() || String(box.beat || '').trim()) return false;
+  if (typeof statusOf === 'function') {
+    const st = statusOf(box);
+    if (st?.status === 'done' || st?.status === 'outdated' || st?.video) return false;
+  }
+  return true;
 }
 
 export function markDownstreamOutdated(state, changedBoxId, {allLater = false} = {}) {

@@ -20,7 +20,7 @@ In the Studio's Timeline, press **+ Audio** or drop an audio file on the AUDIO l
 - The settings give exact **Video start (s)**, **Source in (s)** and **Length (s)**, and an audition player.
 - Choose **Music**, **Overall soundscape** or **Shot audio / voice**, then describe the sound for the Story writer.
 
-Studio's Story drawer reads each lane's description directly when writing H3's matching audio sections and keeps the reference binding.
+Studio's **Story** writer reads each lane's description directly when writing H3's matching audio sections and keeps the reference binding.
 
 ## How H3 hears it
 

@@ -268,3 +268,104 @@ test('timeline host assistPromptField aborts before fetch if signal already abor
   assert.equal(r3, false);
   assert.equal(host._aiSettingsChecked, true);
 });
+
+test('timeline host story runners forward expanded outline/write/cast/expand/ripple options and support job_id/message', async () => {
+  const methods = [
+    extractTimelineHostMethod(timelineSrc, '_runStoryJob'),
+    extractTimelineHostMethod(timelineSrc, 'editStory'),
+    extractTimelineHostMethod(timelineSrc, 'runStoryOutline'),
+    extractTimelineHostMethod(timelineSrc, 'runStoryWrite'),
+    extractTimelineHostMethod(timelineSrc, 'runStoryCast'),
+    extractTimelineHostMethod(timelineSrc, 'runStoryExpand'),
+    extractTimelineHostMethod(timelineSrc, 'runStoryRipple'),
+  ].join('\n');
+  const HostProto = new Function('parseJSON', 'stringifyJSON', `return class { ${methods} };`)(JSON.parse, JSON.stringify);
+
+  const host = new HostProto();
+  const captured = [];
+  const replaced = [];
+  host.projectId = 'proj_42';
+  host.widget = {value: JSON.stringify({version: 1, boxes: [{id: 'b1', frames: 96, prompt: ''}]})};
+  host.saved = {flush: async () => {}};
+  host.sequenceName = () => 'seq_story';
+  host.editor = {host: {context: () => 39}, renderHead() {}, box: () => ({id: 'b1'})};
+  host.captureSnapshotForStory = async () => ({snapshot: {n1: {}}, timelineId: '7'});
+  host.replaceTimeline = (text) => replaced.push(JSON.parse(text));
+
+  const progressLog = [];
+  host.storyClient = {
+    outline: async (body) => { captured.push(['outline', body]); return {ok: true, job_id: 'j-out'}; },
+    writeStory: async (body) => { captured.push(['write', body]); return {ok: true, job_id: 'j-write'}; },
+    generateCast: async (body) => { captured.push(['cast', body]); return {ok: true, job_id: 'j-cast'}; },
+    expandClip: async (body) => { captured.push(['expand', body]); return {ok: true, job: 'j-exp'}; },
+    rippleDownstream: async (body) => { captured.push(['ripple', body]); return {ok: true, job_id: 'j-rip'}; },
+    pollJob: async (id, onProgress) => {
+      onProgress({state: 'running', message: `Running ${id}`});
+      return {
+        state: 'done',
+        result: {
+          timeline: {version: 1, boxes: [{id: 'b1', prompt: `Prompt for ${id}`}]},
+          cast_changes: {created: ['Mara'], updated: [], removed: [], style_updated: false},
+        },
+      };
+    },
+  };
+
+  await host.runStoryWrite({
+    totalSeconds: 30,
+    pacing: 'fast',
+    clipCount: 6,
+    scope: 'full',
+    replaceExisting: true,
+    advanced: true,
+    updateCast: true,
+    onProgress: (v) => progressLog.push(v.message),
+  });
+  await host.runStoryCast({instruction: 'Add Mara and Harbor', mode: 'generate', bindClips: true});
+  await host.runStoryOutline({totalSeconds: 45, pacing: 'balanced', clipCount: 8, replaceExisting: false, updateCast: true});
+  await host.runStoryExpand('b1', {instruction: 'Add rain', updatePremise: true, advanced: true});
+  await host.runStoryRipple('b1', {advanced: true, updateCast: false, allUnexpanded: true});
+  await host.editStory({text: 'Make her turn left', box: 'b1', advanced: false});
+
+  assert.equal(captured[0][0], 'write');
+  assert.equal(captured[0][1].total_seconds, 30);
+  assert.equal(captured[0][1].pacing, 'fast');
+  assert.equal(captured[0][1].clip_count, 6);
+  assert.equal(captured[0][1].scope, 'full');
+  assert.equal(captured[0][1].replace_existing, true);
+  assert.equal(captured[0][1].advanced, true);
+  assert.equal(captured[0][1].update_cast, true);
+  assert.deepEqual(progressLog, ['Running j-write']);
+
+  assert.equal(captured[1][0], 'cast');
+  assert.equal(captured[1][1].instruction, 'Add Mara and Harbor');
+  assert.equal(captured[1][1].mode, 'generate');
+  assert.equal(captured[1][1].bind_clips, true);
+
+  assert.equal(captured[2][0], 'outline');
+  assert.equal(captured[2][1].total_seconds, 45);
+  assert.equal(captured[2][1].pacing, 'balanced');
+  assert.equal(captured[2][1].clip_count, 8);
+  assert.equal(captured[2][1].replace_existing, false);
+  assert.equal(captured[2][1].update_cast, true);
+
+  assert.equal(captured[3][0], 'expand');
+  assert.equal(captured[3][1].box_id, 'b1');
+  assert.equal(captured[3][1].update_cast, true);
+  assert.equal(captured[3][1].update_premise, true);
+  assert.equal(captured[3][1].advanced, true);
+
+  assert.equal(captured[4][0], 'ripple');
+  assert.equal(captured[4][1].from_box_id, 'b1');
+  assert.equal(captured[4][1].update_cast, false);
+  assert.equal(captured[4][1].advanced, true);
+  assert.equal(captured[4][1].all_unexpanded, true);
+
+  assert.equal(captured[5][0], 'expand');
+  assert.equal(captured[5][1].instruction, 'Make her turn left');
+  assert.equal(captured[5][1].update_cast, true);
+  assert.equal(replaced.length, 6);
+
+  assert.match(timelineSrc, /runStoryCast:\s*\(opts\)\s*=>\s*this\.runStoryCast\(opts\)/);
+  assert.match(timelineSrc, /openStory:\s*\(\)\s*=>\s*this\.openStudio\('story'\)/);
+});

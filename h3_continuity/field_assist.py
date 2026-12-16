@@ -411,6 +411,36 @@ FIELD_INSTRUCTIONS: dict[str, dict] = {
         "Describe the clip-wide non-diegetic musical score (instrumentation, tempo, dynamics, harmonic mood) without "
         "including diegetic sound effects.",
     ),
+    # Cast / Bible fields (4)
+    "cast_description": _spec(
+        "Cast description",
+        None,
+        "Write a concrete, reusable visual description for this Cast entity (appearance, build, wardrobe, materials, "
+        "distinguishing details, or key spatial/architectural features for a place or prop). Describe persistent "
+        "visual traits without narrating clip-specific action, dialogue, or camera moves, and do not invent @imageN slots.",
+        scale="narrative",
+    ),
+    "cast_voice": _spec(
+        "Cast voice",
+        None,
+        "Describe this character's vocal quality concisely (pitch, timbre, cadence, accent, age impression, baseline "
+        "delivery) so dialogue stays consistent across clips. Do not write spoken lines or dialogue tags.",
+        scale="cue",
+    ),
+    "cast_style": _spec(
+        "Visual style",
+        None,
+        "Describe the shared visual style applied across the project (medium, lighting philosophy, palette, surface "
+        "rendering, depth feel). Keep framing clean and full-frame; avoid unsolicited vignette, film grain, or letterboxing.",
+        scale="cue",
+    ),
+    "cast_look": _spec(
+        "Cast look",
+        None,
+        "Describe how this Cast entity's appearance changes starting at this clip (wardrobe change, weathering, wetness, "
+        "damage, prop carried) while remaining clearly recognizable as the same entity. Do not invent @imageN slots.",
+        scale="narrative",
+    ),
 }
 
 _THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
@@ -571,6 +601,47 @@ def build_prompts(
     if shared_prompt:
         sections.append(f"## Shared Prompt\n{shared_prompt}")
 
+    story_ctx = ctx.get("story") if isinstance(ctx.get("story"), dict) else {}
+    bible_ctx = ctx.get("bible") if isinstance(ctx.get("bible"), dict) else {}
+    bible_style_obj = bible_ctx.get("style") if isinstance(bible_ctx.get("style"), dict) else {}
+    fallback_style = str(
+        story_ctx.get("style")
+        or ctx.get("style")
+        or bible_style_obj.get("look")
+        or ""
+    ).strip()
+    story_lines = []
+    for s_key, s_label in (
+        ("title", "Title"),
+        ("premise", "Premise"),
+        ("format", "Format"),
+        ("rules", "Rules"),
+        ("style", "Visual style"),
+        ("audio_mood", "Audio mood"),
+        ("continuity_notes", "Continuity notes"),
+    ):
+        s_val = fallback_style if s_key == "style" else str(story_ctx.get(s_key) or "").strip()
+        if s_val:
+            story_lines.append(f"- {s_label}: {s_val}")
+    if story_lines:
+        sections.append("## Story Context\n" + "\n".join(story_lines))
+
+    entity_ctx = ctx.get("entity")
+    if isinstance(entity_ctx, dict):
+        ent_lines = []
+        for e_key, e_label in (
+            ("name", "Name"),
+            ("kind", "Kind"),
+            ("description", "Base description"),
+            ("voice", "Voice"),
+            ("look", "Current look"),
+        ):
+            e_val = str(entity_ctx.get(e_key) or "").strip()
+            if e_val:
+                ent_lines.append(f"- {e_label}: {e_val}")
+        if ent_lines:
+            sections.append("## Target Cast Entity\n" + "\n".join(ent_lines))
+
     cast = ctx.get("cast")
     if isinstance(cast, list):
         cast_lines = []
@@ -591,6 +662,10 @@ def build_prompts(
             cast_lines.append(f"- {head}: {detail}" if detail else f"- {head}")
         if cast_lines:
             sections.append("## Assigned Cast\n" + "\n".join(cast_lines))
+
+    clip_beat = str(ctx.get("clip_beat") or "").strip()
+    if clip_beat:
+        sections.append(f"## Target Clip Beat\n{clip_beat}")
 
     if shot_number is not None:
         marker = f"<<< TARGET: Shot {shot_number} — {label} >>>"
@@ -683,6 +758,14 @@ def _strip_echoed_prefix(text: str, field_key: str, *, item_index: int | None = 
         if item_label:
             patterns.append(re.compile(rf"^{re.escape(item_label)}(?:\s*\([^)]*\))?\s*:\s*[^\n]*?\s*-\s*", re.IGNORECASE))
         patterns.append(re.compile(r"^(?:retention\s+details?|details?)\s*:\s*", re.IGNORECASE))
+    elif field_key == "cast_description":
+        patterns.append(re.compile(r"^(?:visual\s+description|cast\s+description|entity\s+description|description)\s*:\s*", re.IGNORECASE))
+    elif field_key == "cast_voice":
+        patterns.append(re.compile(r"^(?:cast\s+voice|voice)\s*:\s*", re.IGNORECASE))
+    elif field_key == "cast_style":
+        patterns.append(re.compile(r"^(?:visual\s+style|cast\s+style|bible\s+style|style)\s*:\s*", re.IGNORECASE))
+    elif field_key == "cast_look":
+        patterns.append(re.compile(r"^(?:cast\s+look|look(?:\s+description)?)\s*:\s*", re.IGNORECASE))
 
     for pat in patterns:
         updated = pat.sub("", text, count=1)

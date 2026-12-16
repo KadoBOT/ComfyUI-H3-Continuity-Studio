@@ -6,7 +6,7 @@ Each clip has its own beat and prompt in the Right Inspector's **Write** tab.
 
 ## Clip beat, prompt & 2-tier structured cues
 
-At the top of **Write**, you see the clip's **Beat (Story)** (a free-text 1-line story beat with an **AI ▾** menu for **Expand beat**, **Rewrite clip**, and **Update downstream**) and the **Clip prompt** textarea. Both accept native MiniMax-H3 wording directly — the Story drawer is completely optional.
+At the top of **Prompt**, you see the clip's **Story Beat** (a free-text beat with AI actions for **Expand beat**, **Revise clip with AI** with optional Cast creation/updates, and **Update downstream**) and the **Clip prompt** textarea. Both accept native MiniMax-H3 wording directly — the **Story** tab is completely optional.
 
 On **Shots**, each shot has its description, optional **Style**, and dialogue controls; **Soundscape** holds clip-wide soundscape together with per-shot **Scene sound**. Turn on the **Advanced** switch for more detailed prompts: it adds the tabs **Action**, **Camera**, **Effects**, **Lighting**, **Acting** and **Continuity** after **Shots**. Each tab lists every shot with all of that category's fields—for example **Camera** has composition, shot size, camera position, movement, direction, speed, amplitude, subject, focus and depth of field, and **Action** has initial state, trigger, repeatable actions (**Add Shot N action**), contact, reaction and physical response. Fill in only the fields you need; an empty field adds nothing to the prompt. **Add Shot N effect** adds another numbered effect to a shot. Suggestions accept your own wording. These fields produce readable cue lines inside each shot, not another prompt format. The switch is on whenever the clip has advanced details. Turning it off asks first, then removes them from the prompt; turning it on again brings them back into their shots. On a read-only Timeline the switch only shows or hides those fields and counts the hidden ones, for example **3 hidden**, so you can still read every field there.
 
@@ -43,7 +43,7 @@ Inside **Structured cues & dialogue**, **Effective H3 prompt** (when available, 
 
 ## Shots inside a clip
 
-A clip can hold several `[Shot N]` stages, each with its own timing. A single simple action needs only one. **Split before Shot N** (in the **Guides** tab, or **S** at the playhead) turns a shot boundary into two clips. The Story drawer prefers **short, independently editable clips**, even for a continuous take; for example a 15 s take might be written as 2 + 3 + 4 + 4 + 2 s clips that each continue the last. This is a default, not a rule. You can draw clips of any length.
+A clip can hold several `[Shot N]` stages, each with its own timing. A single simple action needs only one. **Split before Shot N** (in the **Shots** tab, or **S** at the playhead) turns a shot boundary into two clips. The **Story** writer prefers **short, independently editable clips**, even for a continuous take; for example a 15 s take might be written as 2 + 3 + 4 + 4 + 2 s clips that each continue the last. This is a default, not a rule. You can draw clips of any length.
 
 ## Writing for continuity
 

@@ -73,7 +73,7 @@ def _base_payload(**overrides):
 
 
 class FieldAssistCatalogAndPromptsTest(unittest.TestCase):
-    def test_catalog_covers_all_44_canonical_fields(self):
+    def test_catalog_covers_all_48_canonical_fields(self):
         expected_keys = (
             {f["key"] for f in prompt_fields.SHOT_FIELDS if f["key"] != "dialogue"}
             | {
@@ -85,9 +85,13 @@ class FieldAssistCatalogAndPromptsTest(unittest.TestCase):
                 "retention_details",
                 "overall_soundscape",
                 "non_diegetic_music",
+                "cast_description",
+                "cast_voice",
+                "cast_style",
+                "cast_look",
             }
         )
-        self.assertEqual(len(field_assist.FIELD_INSTRUCTIONS), 44)
+        self.assertEqual(len(field_assist.FIELD_INSTRUCTIONS), 48)
         self.assertEqual(set(field_assist.FIELD_INSTRUCTIONS), expected_keys)
 
         for key, entry in field_assist.FIELD_INSTRUCTIONS.items():
@@ -337,7 +341,7 @@ class FieldAssistCatalogAndPromptsTest(unittest.TestCase):
             field_assist.clean_field_output("<think>only thought</think>", "lighting")
         self.assertEqual(str(ctx.exception), "The AI returned an empty suggestion. Try again.")
 
-    def test_catalog_scales_cover_all_44_fields(self):
+    def test_catalog_scales_cover_all_48_fields(self):
         self.assertEqual(field_assist.WRITING_STYLES, ("short", "detailed", "elaborate"))
         self.assertEqual(field_assist.DEFAULT_WRITING_STYLE, "short")
         self.assertEqual(field_assist.FIELD_SCALES, ("token", "cue", "narrative"))
@@ -352,11 +356,69 @@ class FieldAssistCatalogAndPromptsTest(unittest.TestCase):
             "style", "composition", "camera_movement", "camera_speed",
             "camera_amplitude", "shot_size", "effect", "lighting", "dialogue_delivery",
         }
-        expected_narratives = {"shot_description", "subject_description", "summary"}
+        expected_narratives = {
+            "shot_description", "subject_description", "summary",
+            "cast_description", "cast_look",
+        }
         self.assertEqual(by_scale["token"], expected_tokens)
         self.assertEqual(by_scale["narrative"], expected_narratives)
-        self.assertEqual(len(by_scale["cue"]), 32)
-        self.assertEqual(sum(len(v) for v in by_scale.values()), 44)
+        self.assertEqual(len(by_scale["cue"]), 34)
+        self.assertEqual(sum(len(v) for v in by_scale.values()), 48)
+
+    def test_cast_field_assist_prompts_context_and_prefix_stripping(self):
+        ctx = {
+            "story": {
+                "title": "Flooded Cavern",
+                "premise": "A cavern diver encounters a bioluminescent stalker.",
+                "format": "35mm sci-fi thriller",
+                "rules": "Keep lighting grounded in headlamp beams.",
+                "style": "Wet realistic limestone cinematography",
+            },
+            "entity": {
+                "name": "Hanna",
+                "kind": "character",
+                "description": "Diver in scuffed yellow neoprene.",
+                "voice": "Low, calm alto.",
+                "look_from": "b2",
+            },
+        }
+        for key, raw_reply, expected in (
+            ("cast_description", "Visual description: Diver in torn yellow neoprene with brass headlamp.", "Diver in torn yellow neoprene with brass headlamp."),
+            ("cast_voice", "Voice: Steady, quiet alto with slight rasp.", "Steady, quiet alto with slight rasp."),
+            ("cast_style", "Visual style: Clean full-frame wet tungsten realism.", "Clean full-frame wet tungsten realism."),
+            ("cast_look", "Look: Headlamp cracked, neoprene mud-streaked at the knees.", "Headlamp cracked, neoprene mud-streaked at the knees."),
+        ):
+            sys_p, user_p = field_assist.build_prompts(key, "generate", context=ctx)
+            self.assertIn("## Story Context", user_p, key)
+            self.assertIn("Flooded Cavern", user_p, key)
+            self.assertIn("## Target Cast Entity", user_p, key)
+            self.assertIn("Name: Hanna", user_p, key)
+            self.assertTrue(sys_p.strip(), key)
+            self.assertEqual(field_assist.clean_field_output(raw_reply, key), expected)
+
+        # Fallback visual style (top-level `style` and `bible.style.look`) + `clip_beat` context resilience
+        _, user_top_style = field_assist.build_prompts(
+            "cast_look",
+            "generate",
+            context={
+                "style": "Top-level overcast realism",
+                "clip_beat": "Hanna crawls out of the mud trench.",
+                "entity": {"name": "Hanna", "kind": "character", "look": "Mud-caked knees."},
+            },
+        )
+        self.assertIn("- Visual style: Top-level overcast realism", user_top_style)
+        self.assertIn("## Target Clip Beat\nHanna crawls out of the mud trench.", user_top_style)
+        self.assertIn("- Current look: Mud-caked knees.", user_top_style)
+
+        _, user_bible_style = field_assist.build_prompts(
+            "cast_description",
+            "generate",
+            context={
+                "bible": {"style": {"look": "Bible fallback tungsten noir"}},
+                "entity": {"name": "Hanna", "kind": "character"},
+            },
+        )
+        self.assertIn("- Visual style: Bible fallback tungsten noir", user_bible_style)
 
     def test_build_prompts_writing_styles_and_field_scale_boundaries(self):
         # Short uses compact H3 rules (not the full 400-word H3_WRITING_RULES) and proportional bounds per tier

@@ -20,6 +20,8 @@ STORY_ROUTES = {
     'outline': '/h3c/story/outline',
     'expand': '/h3c/story/expand',
     'ripple': '/h3c/story/ripple',
+    'write': '/h3c/story/write',
+    'cast': '/h3c/story/cast',
     'check': '/h3c/story/check',
     'still_prompts': '/h3c/still-prompts/prepare',
 }
@@ -936,7 +938,7 @@ class NativeJobs:
                 )
                 if context.get('prompt'):
                     body['snapshot'] = context['prompt']
-                if action == 'outline' and 'context_frames' not in body and isinstance(context.get('settings'), dict):
+                if action in ('outline', 'write') and 'context_frames' not in body and isinstance(context.get('settings'), dict):
                     if context['settings'].get('context_frames') is not None:
                         body['context_frames'] = context['settings']['context_frames']
             record = dict(request_sha256=request_hash, state='submitting', kind='story', id=identity,
@@ -944,7 +946,10 @@ class NativeJobs:
             self.store.write(key, record)
             try:
                 reply = self._post(STORY_ROUTES[action], body)
-                record.update(state='accepted', remote_id=reply['job'])
+                remote_id = reply.get('job') or reply.get('job_id')
+                if not remote_id:
+                    raise StudioError('Story host acknowledgement did not include a job id.')
+                record.update(state='accepted', remote_id=remote_id)
             except StudioError as error:
                 record.update(state='needs_reconciliation', delivery_error=error.result())
             self.store.write(key, record)

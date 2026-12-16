@@ -155,6 +155,8 @@ BIBLE_ROUTE = "/h3c/timeline/bible"
 OUTLINE_ROUTE = "/h3c/story/outline"
 EXPAND_ROUTE = "/h3c/story/expand"
 RIPPLE_ROUTE = "/h3c/story/ripple"
+WRITE_ROUTE = "/h3c/story/write"
+CAST_ROUTE = "/h3c/story/cast"
 CHUNK_EDIT_ROUTE = "/h3c/story/chunk-edit"
 BRIDGE_DRAFT_ROUTE = "/h3c/story/bridge-draft"
 CHECK_ROUTE = "/h3c/story/check"
@@ -535,6 +537,70 @@ async def story_outline(request):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": "The outline request is not a JSON object."}, status=400)
+    if body.get("sync") is True:
+        def _prepare_sync_outline():
+            try:
+                tl, sequence = story_writer._resolve_timeline_from_body(body)
+                raw_total = body.get("total_seconds")
+                total_seconds = None if raw_total is None else float(raw_total)
+                if total_seconds is not None and (total_seconds < 0 or total_seconds > story_writer.MAX_TOTAL_SECONDS):
+                    raise ValueError(f"total_seconds must be between 0 and {story_writer.MAX_TOTAL_SECONDS}.")
+                raw_pacing = body.get("pacing")
+                pacing = None if raw_pacing is None or raw_pacing == "" else str(raw_pacing).strip().lower()
+                if pacing is not None and pacing not in story_writer.VALID_PACINGS:
+                    raise ValueError(f"pacing must be one of {', '.join(story_writer.VALID_PACINGS)}.")
+                raw_cc = body.get("clip_count")
+                if raw_cc is None or raw_cc == "":
+                    clip_count = None
+                elif isinstance(raw_cc, bool):
+                    raise ValueError(f"clip_count must be an integer between 0 and {story_writer.MAX_PLANNED_BOXES}.")
+                else:
+                    clip_count = int(raw_cc)
+                    if not 0 <= clip_count <= story_writer.MAX_PLANNED_BOXES:
+                        raise ValueError(f"clip_count must be an integer between 0 and {story_writer.MAX_PLANNED_BOXES}.")
+                replace_existing = bool(body.get("replace_existing", False))
+                update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))
+                context_frames = int(39 if body.get("context_frames") is None else body.get("context_frames"))
+                if context_frames < 0:
+                    raise ValueError("context_frames must be non-negative.")
+                raw_rendered = body.get("rendered_ids")
+                rendered_ids = set(str(r) for r in raw_rendered) if isinstance(raw_rendered, (list, tuple, set)) else set()
+                rendered_ids |= story_writer._rendered_box_ids_from_sequence(sequence)
+                snapshot = story_writer._resolve_snapshot_from_body(body)
+            except (ValueError, TypeError) as err:
+                return None, {"ok": False, "error": str(err)}
+            return (tl, sequence, total_seconds, pacing, clip_count, replace_existing, update_cast, context_frames, rendered_ids, snapshot), None
+
+        prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_sync_outline)
+        if error_resp is not None:
+            return web.json_response(error_resp, status=400)
+        tl, sequence, total_seconds, pacing, clip_count, replace_existing, update_cast, context_frames, rendered_ids, snapshot = prepared
+        jobs = story_writer.WRITER_JOBS
+        base_ctx = {
+            "snapshot": snapshot,
+            "timeline_id": body.get("timeline_id"),
+            "settings": body.get("settings") if isinstance(body.get("settings"), dict) else None,
+            "comfy": jobs.comfy,
+            "sequence": sequence,
+            "connected_images": body.get("connected_images"),
+            "connected_audios": body.get("connected_audios"),
+            "connected_videos": body.get("connected_videos"),
+        }
+        try:
+            result = await story_writer.outline(
+                tl,
+                total_seconds=total_seconds,
+                pacing=pacing,
+                clip_count=clip_count,
+                replace_existing=replace_existing,
+                update_cast=update_cast,
+                context_frames=context_frames,
+                rendered_ids=rendered_ids,
+                backend_ctx=base_ctx,
+            )
+            return web.json_response({"ok": True, **result})
+        except (ValueError, TypeError, llm.ChatError, RuntimeError) as err:
+            return web.json_response({"ok": False, "error": str(err)}, status=400)
     return web.json_response(story_writer.WRITER_JOBS.start_outline(body))
 
 
@@ -558,18 +624,22 @@ async def story_ripple(request):
     def _prepare_ripple():
         try:
             tl, sequence = story_writer._resolve_timeline_from_body(body)
-            from_box_id = str(body.get("from_box_id") or "").strip()
-            if not from_box_id:
+            all_unexpanded = bool(body.get("all_unexpanded", False))
+            from_box_id = str(body.get("from_box_id") or "").strip() or None
+            if not from_box_id and not all_unexpanded:
                 raise ValueError("from_box_id is required.")
             include_protected = bool(body.get("include_protected", False))
             all_later = bool(body.get("all_later", False))
+            raw_adv = body.get("advanced")
+            advanced = None if raw_adv is None else bool(raw_adv)
+            update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))
             raw_rendered = body.get("rendered_ids")
             rendered_ids = set(str(r) for r in raw_rendered) if isinstance(raw_rendered, (list, tuple, set)) else set()
             rendered_ids |= story_writer._rendered_box_ids_from_sequence(sequence)
             snapshot = story_writer._resolve_snapshot_from_body(body)
         except (ValueError, TypeError) as err:
             return None, {"ok": False, "error": str(err)}
-        return (tl, sequence, from_box_id, include_protected, all_later, rendered_ids, snapshot), None
+        return (tl, sequence, from_box_id, include_protected, all_later, advanced, update_cast, all_unexpanded, rendered_ids, snapshot), None
 
     prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_ripple)
     if error_resp is not None:
@@ -578,7 +648,7 @@ async def story_ripple(request):
     refused = jobs.busy()
     if refused is not None:
         return web.json_response(refused)
-    tl, sequence, from_box_id, include_protected, all_later, rendered_ids, snapshot = prepared
+    tl, sequence, from_box_id, include_protected, all_later, advanced, update_cast, all_unexpanded, rendered_ids, snapshot = prepared
     project_id = str(body.get("project_id") or "").strip()
     base_ctx = {
         "snapshot": snapshot,
@@ -600,6 +670,158 @@ async def story_ripple(request):
                 rendered_ids=rendered_ids,
                 include_protected=include_protected,
                 all_later=all_later,
+                advanced=advanced,
+                update_cast=update_cast,
+                all_unexpanded=all_unexpanded,
+                backend_ctx={**base_ctx, "job": job},
+            ),
+            request_id=body.get("request_id"),
+            client=str(body.get("client") or ""),
+        )
+    )
+
+
+async def story_write(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "The write story request is not a JSON object."}, status=400)
+    jobs = story_writer.WRITER_JOBS
+    jobs.forget()
+    refused = jobs.busy()
+    if refused is not None:
+        return web.json_response(refused)
+
+    def _prepare_write():
+        try:
+            tl, sequence = story_writer._resolve_timeline_from_body(body)
+            scope = str(body.get("scope") or "full").strip().lower()
+            if scope not in story_writer.VALID_WRITE_SCOPES:
+                raise ValueError(f"scope must be one of {', '.join(story_writer.VALID_WRITE_SCOPES)}.")
+            raw_total = body.get("total_seconds")
+            total_seconds = None if raw_total is None else float(raw_total)
+            if total_seconds is not None and (total_seconds < 0 or total_seconds > story_writer.MAX_TOTAL_SECONDS):
+                raise ValueError(f"total_seconds must be between 0 and {story_writer.MAX_TOTAL_SECONDS}.")
+            raw_pacing = body.get("pacing")
+            pacing = None if raw_pacing is None or raw_pacing == "" else str(raw_pacing).strip().lower()
+            if pacing is not None and pacing not in story_writer.VALID_PACINGS:
+                raise ValueError(f"pacing must be one of {', '.join(story_writer.VALID_PACINGS)}.")
+            raw_cc = body.get("clip_count")
+            if raw_cc is None or raw_cc == "":
+                clip_count = None
+            elif isinstance(raw_cc, bool):
+                raise ValueError(f"clip_count must be an integer between 0 and {story_writer.MAX_PLANNED_BOXES}.")
+            else:
+                clip_count = int(raw_cc)
+                if not 0 <= clip_count <= story_writer.MAX_PLANNED_BOXES:
+                    raise ValueError(f"clip_count must be an integer between 0 and {story_writer.MAX_PLANNED_BOXES}.")
+            replace_existing = bool(body.get("replace_existing", False))
+            raw_adv = body.get("advanced")
+            advanced = None if raw_adv is None else bool(raw_adv)
+            update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))
+            context_frames = int(39 if body.get("context_frames") is None else body.get("context_frames"))
+            if context_frames < 0:
+                raise ValueError("context_frames must be non-negative.")
+            raw_rendered = body.get("rendered_ids")
+            rendered_ids = set(str(r) for r in raw_rendered) if isinstance(raw_rendered, (list, tuple, set)) else set()
+            rendered_ids |= story_writer._rendered_box_ids_from_sequence(sequence)
+            snapshot = story_writer._resolve_snapshot_from_body(body)
+        except (ValueError, TypeError) as err:
+            return None, {"ok": False, "error": str(err)}
+        return (tl, sequence, scope, total_seconds, pacing, clip_count, replace_existing, advanced, update_cast, context_frames, rendered_ids, snapshot), None
+
+    prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_write)
+    if error_resp is not None:
+        return web.json_response(error_resp)
+    jobs.forget()
+    refused = jobs.busy()
+    if refused is not None:
+        return web.json_response(refused)
+    tl, sequence, scope, total_seconds, pacing, clip_count, replace_existing, advanced, update_cast, context_frames, rendered_ids, snapshot = prepared
+    project_id = str(body.get("project_id") or "").strip()
+    base_ctx = {
+        "snapshot": snapshot,
+        "timeline_id": body.get("timeline_id"),
+        "settings": body.get("settings") if isinstance(body.get("settings"), dict) else None,
+        "comfy": jobs.comfy,
+        "sequence": sequence,
+        "connected_images": body.get("connected_images"),
+        "connected_audios": body.get("connected_audios"),
+        "connected_videos": body.get("connected_videos"),
+    }
+    return web.json_response(
+        jobs._launch(
+            "write",
+            project_id,
+            lambda job: story_writer.write_story(
+                tl,
+                scope=scope,
+                total_seconds=total_seconds,
+                pacing=pacing,
+                clip_count=clip_count,
+                replace_existing=replace_existing,
+                advanced=advanced,
+                update_cast=update_cast,
+                context_frames=context_frames,
+                rendered_ids=rendered_ids,
+                backend_ctx={**base_ctx, "job": job},
+            ),
+            request_id=body.get("request_id"),
+            client=str(body.get("client") or ""),
+        )
+    )
+
+
+async def story_cast(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "The cast request is not a JSON object."}, status=400)
+    jobs = story_writer.WRITER_JOBS
+    jobs.forget()
+    refused = jobs.busy()
+    if refused is not None:
+        return web.json_response(refused)
+
+    def _prepare_cast():
+        try:
+            tl, sequence = story_writer._resolve_timeline_from_body(body)
+            instruction = str(body.get("instruction") or "").strip()
+            mode = str(body.get("mode") or "sync").strip().lower()
+            if mode not in story_writer.VALID_CAST_MODES:
+                raise ValueError(f"mode must be one of {', '.join(story_writer.VALID_CAST_MODES)}.")
+            bind_clips = bool(True if body.get("bind_clips") is None else body.get("bind_clips"))
+            snapshot = story_writer._resolve_snapshot_from_body(body)
+        except (ValueError, TypeError) as err:
+            return None, {"ok": False, "error": str(err)}
+        return (tl, sequence, instruction, mode, bind_clips, snapshot), None
+
+    prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_cast)
+    if error_resp is not None:
+        return web.json_response(error_resp)
+    jobs.forget()
+    refused = jobs.busy()
+    if refused is not None:
+        return web.json_response(refused)
+    tl, sequence, instruction, mode, bind_clips, snapshot = prepared
+    project_id = str(body.get("project_id") or "").strip()
+    base_ctx = {
+        "snapshot": snapshot,
+        "timeline_id": body.get("timeline_id"),
+        "settings": body.get("settings") if isinstance(body.get("settings"), dict) else None,
+        "comfy": jobs.comfy,
+        "sequence": sequence,
+        "connected_images": body.get("connected_images"),
+        "connected_audios": body.get("connected_audios"),
+        "connected_videos": body.get("connected_videos"),
+    }
+    return web.json_response(
+        jobs._launch(
+            "cast",
+            project_id,
+            lambda job: story_writer.generate_cast(
+                tl,
+                instruction=instruction,
+                mode=mode,
+                bind_clips=bind_clips,
                 backend_ctx={**base_ctx, "job": job},
             ),
             request_id=body.get("request_id"),
@@ -1269,6 +1491,8 @@ def register():
     routes.post(OUTLINE_ROUTE)(story_outline)
     routes.post(EXPAND_ROUTE)(story_expand)
     routes.post(RIPPLE_ROUTE)(story_ripple)
+    routes.post(WRITE_ROUTE)(story_write)
+    routes.post(CAST_ROUTE)(story_cast)
     routes.post(CHUNK_EDIT_ROUTE)(story_chunk_edit)
     routes.post(BRIDGE_DRAFT_ROUTE)(story_bridge_draft)
     routes.post('/h3c/still-prompts/prepare')(still_prompt_prepare)

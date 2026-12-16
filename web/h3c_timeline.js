@@ -3,27 +3,27 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=b59b5970851c';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=f2eff89b4743';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
-import { StoryClient } from './h3c_story_client.mjs?v=9e3a4df26d80';
+import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=0300a03641e8';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=cdf4190f5d68';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=61a276b21dca';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6e836031ad76';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=dcd18e6c97fc';
-import { pictureRefs } from './h3c_pictures.mjs?v=f47e783e4df7';
-import { voiceRefs } from './h3c_voices.mjs?v=c4dde5a0e087';
+import { studio } from './h3c_studio.mjs?v=b17ccd67d538';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fb9464975ac1';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=45628eea86fd';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=67b19e516cf1';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=534258171d83';
+import { pictureRefs } from './h3c_pictures.mjs?v=d244b180d190';
+import { voiceRefs } from './h3c_voices.mjs?v=6e2bb38b17ad';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=5314daee17bc';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=1f14e23fd945';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=b19b4c1a549b';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=2c11a833f4b5';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=001385a4bad4';
-import { TakesClient } from './h3c_takes.mjs?v=6d8813598bcc';
+import { TakesClient } from './h3c_takes.mjs?v=fa8dbbdeb3c0';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=fb76ed21f9c4';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -369,6 +369,9 @@ export class TimelineHost {
       // edit is recorded when it lands, an Undo right after it also undoes the change before, and Redo loses the edit.
       undoStep: recordStep,
       editStory: (edit, onProgress) => this.editStory(edit, onProgress),
+      runStoryCast: (opts) => this.runStoryCast(opts),
+      cancelStoryJob: () => this.cancelStoryJob(),
+      openStory: () => this.openStudio('story'),
       check: async (boxes) => this.runCheck(boxes),
       runStoryCheck: async (boxes, onProgress) => this.runCheck(boxes, onProgress),
       rendered: () => this.showProgress(),
@@ -429,6 +432,7 @@ export class TimelineHost {
     const face = this.face = new TimelineFace({
       editor,
       open: () => this.openStudio(),
+      openStory: () => this.openStudio('story'),
       renderNext: () => editor.queueNext(),
       renderAll: () => editor.queue(),
     });
@@ -1425,14 +1429,15 @@ export class TimelineHost {
     this.editor?.renderHead?.();
     try {
       const started = await startPromise;
-      if (!started?.job) throw new Error(started?.error ?? 'Story request failed to start.');
-      this.storyJob = { id: started.job };
-      const view = await this.storyClient.pollJob(started.job, (progressView) => {
-        this.storyProgress = progressView?.progress ?? '';
+      const jobId = started?.job ?? started?.job_id ?? null;
+      if (!jobId) throw new Error(started?.error ?? 'Story request failed to start.');
+      this.storyJob = { id: jobId };
+      const view = await this.storyClient.pollJob(jobId, (progressView) => {
+        this.storyProgress = progressView?.progress ?? progressView?.message ?? '';
         onProgress?.(progressView);
       }, { signal: this.storyAbort.signal });
       if ((view?.state !== 'done' && view?.state !== 'partial') || !view.result) {
-        throw new Error(view?.error || view?.progress || 'Story job did not complete.');
+        throw new Error(view?.error || view?.progress || view?.message || 'Story job did not complete.');
       }
       if (view.result.timeline) {
         this.replaceTimeline(stringifyJSON(view.result.timeline));
@@ -1454,30 +1459,110 @@ export class TimelineHost {
     return this.runStoryExpand(boxId, {
       force: true,
       instruction: text,
+      updateCast: edit?.updateCast !== false,
       advanced: Boolean(edit?.advanced),
       onProgress,
     });
   }
 
-  async runStoryOutline({ totalSeconds = 0, onProgress } = {}) {
+  async runStoryOutline({
+    totalSeconds = 0,
+    pacing,
+    clipCount,
+    replaceExisting,
+    updateCast = true,
+    onProgress,
+  } = {}) {
     await this.saved.flush();
     const { snapshot, timelineId } = await this.captureSnapshotForStory();
     const timeline = parseJSON(this.widget.value || '{}');
+    const body = {
+      timeline,
+      total_seconds: totalSeconds,
+      update_cast: updateCast !== false,
+      context_frames: this.editor.host.context(),
+      snapshot,
+      timeline_id: timelineId,
+      sequence: this.sequenceName(),
+      ...(this.projectId ? { project_id: this.projectId } : {}),
+    };
+    if (pacing !== undefined) body.pacing = pacing;
+    if (clipCount !== undefined) body.clip_count = clipCount;
+    if (replaceExisting !== undefined) body.replace_existing = Boolean(replaceExisting);
     return this._runStoryJob(
-      this.storyClient.outline({
-        timeline,
-        total_seconds: totalSeconds,
-        context_frames: this.editor.host.context(),
-        snapshot,
-        timeline_id: timelineId,
-        sequence: this.sequenceName(),
-        ...(this.projectId ? { project_id: this.projectId } : {}),
-      }),
+      this.storyClient.outline(body),
       onProgress,
     );
   }
 
-  async runStoryExpand(boxId, { force = false, instruction = '', updatePremise = false, advanced = false, onProgress } = {}) {
+  async runStoryWrite({
+    totalSeconds = 0,
+    pacing,
+    clipCount,
+    scope = 'full',
+    replaceExisting = false,
+    advanced = false,
+    updateCast = true,
+    onProgress,
+  } = {}) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    const timeline = parseJSON(this.widget.value || '{}');
+    const body = {
+      timeline,
+      total_seconds: totalSeconds,
+      scope,
+      replace_existing: Boolean(replaceExisting),
+      update_cast: updateCast !== false,
+      context_frames: this.editor.host.context(),
+      snapshot,
+      timeline_id: timelineId,
+      sequence: this.sequenceName(),
+      ...(this.projectId ? { project_id: this.projectId } : {}),
+    };
+    if (pacing !== undefined) body.pacing = pacing;
+    if (clipCount !== undefined) body.clip_count = clipCount;
+    if (advanced) body.advanced = true;
+    return this._runStoryJob(
+      this.storyClient.writeStory(body),
+      onProgress,
+    );
+  }
+
+  async runStoryCast({
+    instruction = '',
+    mode = 'sync',
+    bindClips = true,
+    onProgress,
+  } = {}) {
+    await this.saved.flush();
+    const { snapshot, timelineId } = await this.captureSnapshotForStory();
+    const timeline = parseJSON(this.widget.value || '{}');
+    const cleanInstruction = String(instruction || '').trim();
+    const body = {
+      timeline,
+      mode,
+      bind_clips: bindClips !== false,
+      snapshot,
+      timeline_id: timelineId,
+      sequence: this.sequenceName(),
+      ...(this.projectId ? { project_id: this.projectId } : {}),
+    };
+    if (cleanInstruction) body.instruction = cleanInstruction;
+    return this._runStoryJob(
+      this.storyClient.generateCast(body),
+      onProgress,
+    );
+  }
+
+  async runStoryExpand(boxId, {
+    force = false,
+    instruction = '',
+    updatePremise = false,
+    updateCast = true,
+    advanced = false,
+    onProgress,
+  } = {}) {
     await this.saved.flush();
     const { snapshot, timelineId } = await this.captureSnapshotForStory();
     const timeline = parseJSON(this.widget.value || '{}');
@@ -1486,6 +1571,7 @@ export class TimelineHost {
       timeline,
       box_id: boxId,
       force: Boolean(force || cleanInstruction),
+      update_cast: updateCast !== false,
       context_frames: this.editor.host.context(),
       snapshot,
       timeline_id: timelineId,
@@ -1501,7 +1587,14 @@ export class TimelineHost {
     );
   }
 
-  async runStoryRipple(fromBoxId, { includeProtected = false, allLater = false, onProgress } = {}) {
+  async runStoryRipple(fromBoxId, {
+    includeProtected = false,
+    allLater = false,
+    advanced = false,
+    updateCast = true,
+    allUnexpanded = false,
+    onProgress,
+  } = {}) {
     await this.saved.flush();
     const { snapshot, timelineId } = await this.captureSnapshotForStory();
     const timeline = parseJSON(this.widget.value || '{}');
@@ -1511,6 +1604,9 @@ export class TimelineHost {
         from_box_id: fromBoxId,
         include_protected: includeProtected,
         all_later: allLater,
+        update_cast: updateCast !== false,
+        ...(advanced ? { advanced: true } : {}),
+        ...(allUnexpanded ? { all_unexpanded: true } : {}),
         context_frames: this.editor.host.context(),
         snapshot,
         timeline_id: timelineId,

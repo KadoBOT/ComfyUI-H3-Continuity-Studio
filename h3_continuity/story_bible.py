@@ -258,11 +258,10 @@ def status(timeline):
     subjects = []
     for index, box in enumerate(items):
         found = subject_lines(box["prompt"])
-        if box.get("cast") is None:
-            continue
+        box_cast = box.get("cast") if isinstance(box.get("cast"), dict) else {}
         for label, (start, end, text) in found.items():
             current = box["prompt"][start:end]
-            entity = known.get(box["cast"].get(label))
+            entity = known.get(box_cast.get(label))
             item = {"box": box["id"], "label": label, "entity": None, "look": None, "state": "unlinked",
                     "line": current, "text": text}
             if entity is not None:

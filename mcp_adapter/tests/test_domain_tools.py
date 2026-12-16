@@ -150,12 +150,12 @@ class DomainTest(unittest.TestCase):
         self.route('GET', '/h3c/story/settings?project_id=p1&timeline_id=2', {'ok': True, 'settings': {}})
         self.assertTrue(self.tools.h3_story_settings_get(self.target)['ok'])
 
-        self.route('POST', '/h3c/story/settings', {'ok': True, 'settings': {'chunk_media_mode': 'frames'}})
-        updated = self.tools.h3_story_settings_update(chunk_media_mode='frames', target=self.target)
+        self.route('POST', '/h3c/story/settings', {'ok': True, 'settings': {'chunk_media_mode': 'keyframes'}})
+        updated = self.tools.h3_story_settings_update(chunk_media_mode='keyframes', target=self.target)
         sent = json.loads(self.host.requests[-1]['body'])
-        self.assertEqual(sent['chunk_media_mode'], 'frames')
+        self.assertEqual(sent['chunk_media_mode'], 'keyframes')
         self.assertEqual(sent['project_id'], 'p1')
-        self.assertEqual(updated['settings']['chunk_media_mode'], 'frames')
+        self.assertEqual(updated['settings']['chunk_media_mode'], 'keyframes')
 
         self.route('POST', '/h3c/timeline/bible', {'ok': True, 'entities': []})
         self.assertTrue(self.tools.h3_story_bible_status(self.target, self.rev)['ok'])

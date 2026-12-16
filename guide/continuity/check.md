@@ -9,10 +9,10 @@ In the Studio, the **Takes** tab of a rendered clip shows **Continuity check**.
 [![The Continuity check panel with a drift-only result](../assets/screens/check.png){ align=right width=300 }](../assets/screens/check.png)
 
 - **Check** checks that clip, even when it has a current result.
-- **Check rendered clips**, in the **Story** drawer, checks every rendered clip without a current result, in Timeline order.
-- Progress shows in the Story drawer and activity strip, and **Cancel** stops the check while keeping the clips it finished.
+- **Check rendered clips**, in the **Story** tab, checks every rendered clip without a current result, in Timeline order.
+- Progress shows in the **Story** toolbar and activity strip, and **Cancel** stops the check while keeping the clips it finished.
 
-The check uses the AI backend configured in the **Story** drawer — either a ComfyUI **Generate Text** node wired to `H3C_Timeline.text_generator` or the HTTP API endpoint saved in Studio's AI settings (with **Send pictures** and **Thinking**). For each clip it receives:
+The check uses the AI backend configured in **Story → Brief → AI Backend & Settings** — either a ComfyUI **Generate Text** node wired to `H3C_Timeline.text_generator` or the HTTP API endpoint saved in Studio's AI settings (with **Send pictures** and **Thinking**). For each clip it receives:
 
 - **Frames of the render**: the middle of each shot (after any frames replayed from the clip before), then the last frame. More than 5 shots give 5, evenly chosen. A clip whose source has no shots gives 3 evenly spaced frames. Each frame is labelled with its shot and time.
 - The **pictures of the clip's scheduled characters, props and place** as the look in force there has them, with the bible's wording.

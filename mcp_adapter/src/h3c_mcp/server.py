@@ -93,8 +93,8 @@ def _safe(function):
 def _register_prompts(server: MCPServer) -> None:
     @server.prompt(
         name='author_story',
-        title='Author H3 Story & Timeline',
-        description='Guide an agent through reading H3 authoring skills, checking host readiness, and writing/expanding a story timeline.',
+        title='Author H3 Story, Cast & Timeline',
+        description='Guide an agent through reading H3 authoring skills, configuring Cast and Story brief, and writing or expanding a full story timeline.',
     )
     def author_story(premise: str, target_seconds: int = 30, project_id: str = '') -> str:
         target_note = (
@@ -103,13 +103,14 @@ def _register_prompts(server: MCPServer) -> None:
             'List existing projects via `h3_list_projects` or `h3_library_search`, or pick/create the target project.'
         )
         return (
-            'Follow this workflow for H3 Continuity Studio story authoring:\n'
+            'Follow this workflow for H3 Continuity Studio story and Cast authoring:\n'
             '1. Call `h3_capabilities` and read `skill://h3-continuity-video/SKILL.md` + `skill://h3-continuity-story/SKILL.md` via `h3_read_guidance`.\n'
             f'2. {target_note}\n'
             '3. Check AI writer settings with `h3_story_settings_get` and templates with `h3_story_templates`.\n'
-            f'4. Author premise: "{premise}" (target ~{target_seconds}s). Use `h3_story_run` (`outline`, then `expand` per clip) or edit boxes via `h3_timeline_edit`.\n'
-            '5. Poll async Story jobs with `h3_job_status(wait_seconds=15)`. Story outputs are proposals until saved with `h3_save_project` or `h3_timeline_edit`.\n'
-            '6. Validate prompt sections with `h3_prompt_fields` before rendering.'
+            f'4. Set the creative brief on `timeline.story` (premise: "{premise}", `total_seconds: {target_seconds}`, `pacing`, `format`, `dialogue_mode`, `audio_mood`, `prompt_detail`) and optional visual style / Cast entities directly via `h3_timeline_edit` (`set_story`, `set_bible_style`, `upsert_cast_entity`, `remove_cast_entity`, `set_box_cast`, `set_box_schedule`).\n'
+            '5. Generate with `h3_story_run`: use `action="write"` (`scope="full"|"empty_prompts"|"unrendered"`, `total_seconds`, `pacing`, `clip_count`, `update_cast=True`) for one-shot full story + Cast + prompts, `action="outline"` then `action="expand"` (with `update_cast=True`) for stage-by-stage editing, `action="cast"` (`mode="sync"|"generate"|"extract"`) to author or sync Cast entities and clip bindings, or `action="ripple"` (`from_box_id` or `all_unexpanded=True`) for downstream updates.\n'
+            '6. Poll async Story/Cast jobs with `h3_job_status(wait_seconds=15)`. Job outputs are proposals until explicitly persisted via `h3_save_project` or `h3_timeline_edit`. Use `h3_story_bible_status` / `h3_story_bible_update` (`apply` with optional `links`, or `assign`) when syncing `<Subject N>` prompt bindings.\n'
+            '7. Validate prompt sections with `h3_prompt_fields` before rendering.'
         )
 
     @server.prompt(

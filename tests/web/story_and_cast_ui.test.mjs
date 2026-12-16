@@ -1,0 +1,617 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buttonNamed, findAll, installDom } from './fake_dom.mjs';
+
+function setupStudioDom() {
+  installDom();
+  const body = document.createElement('body');
+  const docEl = document.createElement('html');
+  document.body = body;
+  document.documentElement = docEl;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  Object.defineProperty(proto, 'isConnected', {
+    configurable: true,
+    get() {
+      let cur = this;
+      while (cur) {
+        if (cur === document.body || cur === document.head) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    },
+  });
+  Object.defineProperty(proto, 'nextSibling', {
+    configurable: true,
+    get() {
+      const list = this.parentNode?.childNodes;
+      if (!list) return null;
+      const i = list.indexOf(this);
+      return i >= 0 && i + 1 < list.length ? list[i + 1] : null;
+    },
+  });
+  proto.insertBefore ??= function insertBefore(node, ref) {
+    node.parentNode?.removeChild(node);
+    const idx = ref ? this.childNodes.indexOf(ref) : -1;
+    if (idx < 0) this.childNodes.push(node);
+    else this.childNodes.splice(idx, 0, node);
+    node.parentNode = this;
+    return node;
+  };
+  proto.getBoundingClientRect ??= () => ({ left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100 });
+  proto.getClientRects ??= () => [proto.getBoundingClientRect()];
+  proto.setCustomValidity ??= () => {};
+  proto.checkValidity ??= () => true;
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
+  proto.focus ??= function focus() { document.activeElement = this; };
+  proto.blur ??= function blur() { if (document.activeElement === this) document.activeElement = null; };
+  proto.matches ??= function matches(selector) {
+    const tag = this.tagName?.toLowerCase() ?? '';
+    return selector.split(',').some((raw) => {
+      const s = raw.trim();
+      if (!s) return false;
+      if (s === tag) return true;
+      if (s.startsWith('.') && this.classList?.contains(s.slice(1))) return true;
+      return false;
+    });
+  };
+  proto.closest ??= function closest(selector) {
+    for (let cur = this; cur; cur = cur.parentNode) {
+      if (cur.matches?.(selector)) return cur;
+    }
+    return null;
+  };
+  proto.querySelector ??= function querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  };
+  proto.querySelectorAll ??= function querySelectorAll(selector) {
+    const matchOne = (node, s) => {
+      if (s === 'video:not(.h3cx-live)') return node.tagName === 'VIDEO' && !node.classList?.contains('h3cx-live');
+      if (s.startsWith('.')) return Boolean(node.classList?.contains(s.slice(1)));
+      if (s.startsWith('[') && s.endsWith(']')) {
+        const inner = s.slice(1, -1);
+        const eq = inner.indexOf('=');
+        if (eq < 0) return node.getAttribute?.(inner) != null;
+        const k = inner.slice(0, eq).trim();
+        const v = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+        return node.getAttribute?.(k) === v;
+      }
+      return node.tagName?.toLowerCase() === s.toLowerCase();
+    };
+    const parts = selector.split(',').map((p) => p.trim()).filter(Boolean);
+    return findAll(this, (node) => node !== this && parts.some((p) => matchOne(node, p)));
+  };
+  proto.pause ??= function pause() { this.paused = true; };
+  proto.play ??= function play() { this.paused = false; return Promise.resolve(); };
+  proto.load ??= () => {};
+  proto.showModal ??= function showModal() { this.open = true; };
+  proto.close ??= function close() { this.open = false; };
+  proto.scrollIntoView ??= () => {};
+  proto.setPointerCapture ??= () => {};
+  proto.releasePointerCapture ??= () => {};
+  proto.click = function click() {
+    if (!this.disabled) {
+      this.dispatchEvent({ type: 'click', target: this, bubbles: true, button: 0, preventDefault() {}, stopPropagation() {} });
+    }
+  };
+  const patchStyle = (node) => {
+    node.style.setProperty = function setProperty(k, v) { this[k] = v; };
+    node.style.removeProperty = function removeProperty(k) { delete this[k]; };
+    return node;
+  };
+  patchStyle(body);
+  patchStyle(docEl);
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = patchStyle(origCreate(tag));
+    if (String(tag).toLowerCase() === 'video') {
+      node.paused = true;
+      node.currentTime = 0;
+      node.duration = 10;
+      node.readyState = 2;
+      node.playbackRate = 1;
+    }
+    return node;
+  };
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window = globalThis;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  globalThis.innerWidth = 1440;
+  globalThis.innerHeight = 900;
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.localStorage = { getItem: () => null, setItem() {} };
+  globalThis.Event ??= class Event {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+    }
+    preventDefault() {}
+    stopPropagation() {}
+  };
+  globalThis.CustomEvent ??= class CustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+      this.detail = init.detail;
+    }
+    preventDefault() {}
+    stopPropagation() {}
+  };
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '', paddingLeft: '0px', paddingRight: '0px' });
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+}
+
+const byAria = (root, label) => findAll(root, (node) => node.getAttribute?.('aria-label') === label)[0];
+const byClass = (root, name) => findAll(root, (node) => node.classList?.contains(name));
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function makeHarness(doc, {
+  status = null,
+  hasTextAi = true,
+  storySettings = { preferred_backend: 'http', base_url: 'https://api.example.com/v1', model: 'gpt-4.1', thinking: 'on', chunk_media_mode: 'auto' },
+} = {}) {
+  setupStudioDom();
+  const [{ Studio }, { TimelineEditor }, { TimelineFace }, model] = await Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+    import('../../web/h3c_timeline_face.mjs'),
+    import('../../web/h3c_timeline_model.mjs'),
+  ]);
+
+  const calls = {
+    write: [],
+    outline: [],
+    expand: [],
+    ripple: [],
+    cast: [],
+    editStory: [],
+    assist: [],
+    savedSettings: [],
+    cancelled: 0,
+  };
+
+  let currentSettings = { ...storySettings };
+  const storyClient = {
+    getTemplates: async () => ({ ok: true, templates: [{ id: 'custom:noir.md', name: 'Noir' }], examples: [] }),
+    loadSettings: async () => ({
+      ok: true,
+      active_backend: currentSettings.preferred_backend || 'http',
+      settings: { ...currentSettings },
+      hosts: [],
+      has_key: true,
+    }),
+    saveSettings: async (payload) => {
+      calls.savedSettings.push(payload);
+      currentSettings = { ...currentSettings, ...payload };
+      return { ok: true, active_backend: 'http', settings: { ...currentSettings } };
+    },
+  };
+
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 39,
+    connected: () => ({ images: [{ name: 'image1', kind: 'image', title: 'Hero' }], audios: [], videos: [], video_audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+    undoStep() {},
+    refresh() {},
+    sequenceName: () => 'story-seq',
+    hasVideo: () => true,
+    hasTextAi: () => hasTextAi,
+    setAiHttpReady() {},
+    history: { canUndo: false, canRedo: false, entries: [], index: 0, endGroup() {} },
+    watch: () => ({ running: false, preview: null }),
+    runningBox: () => null,
+    title: () => 'Story Sequence',
+    titleOf: (id) => id,
+    savedBar: document.createElement('span'),
+    storyClient,
+    story: () => null,
+    bible: async (body) => ({ ok: true, subjects: [], in_force: {}, bible: body.bible ?? host.editor.state.bible }),
+    runStoryWrite: async (opts) => {
+      calls.write.push(opts);
+      opts?.onProgress?.({ state: 'running', progress: 'Writing clip 1 of 2…' });
+      return {
+        notes: ['Planned 2 clips (~30s).'],
+        suggestions: [{ what: 'Mara portrait', description: 'Upload a reference portrait for Mara.', why: 'Keeps face consistent', boxes: [1, 2] }],
+        cast_changes: { created: ['Mara', 'Harbor'], updated: [], removed: [], style_updated: true },
+        expanded_box_ids: ['b1', 'b2'],
+      };
+    },
+    runStoryOutline: async (opts) => {
+      calls.outline.push(opts);
+      return {
+        notes: ['Outline ready.'],
+        suggestions: [],
+        cast_changes: { created: ['Mara'], updated: [], removed: [], style_updated: false },
+      };
+    },
+    runStoryExpand: async (boxId, opts) => {
+      calls.expand.push({ boxId, ...opts });
+      return {
+        notes: ['Clip expanded.'],
+        cast_changes: { created: ['Lantern'], updated: [], removed: [], style_updated: false },
+      };
+    },
+    runStoryRipple: async (fromBoxId, opts) => {
+      calls.ripple.push({ fromBoxId, ...opts });
+      return {
+        notes: ['Updated 1 downstream clip.'],
+        cast_changes: { created: [], updated: ['Mara'], removed: [], style_updated: false },
+        expanded_box_ids: ['b2'],
+      };
+    },
+    runStoryCast: async (opts) => {
+      calls.cast.push(opts);
+      opts?.onProgress?.({ state: 'running', message: 'Syncing Cast…' });
+      return {
+        notes: ['Cast synced.'],
+        cast_changes: { created: ['Detective Nox'], updated: ['Mara'], removed: [], style_updated: true },
+        bound_box_ids: ['b1', 'b2'],
+      };
+    },
+    editStory: async (edit, onProgress) => {
+      calls.editStory.push(edit);
+      onProgress?.({ state: 'running', message: 'Revising clip…' });
+      return {
+        note: 'Clip revised.',
+        cast_changes: { created: ['Raincoat'], updated: [], removed: [], style_updated: false },
+      };
+    },
+    assistPromptField: async (payload) => {
+      calls.assist.push(payload);
+      return { ok: true, text: `AI proposal for ${payload.field_key}`, backend: 'http' };
+    },
+    cancelStoryJob: () => { calls.cancelled += 1; },
+  };
+
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  if (status) editor.setStatus(status);
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+  studio.refresh();
+  return { studio, editor, host, calls, TimelineFace, model };
+}
+
+test('TimelineFace, bottom toolbar AI Story CTA, and starter blank Viewer CTA navigate directly to Story', async () => {
+  // 1. Starter timeline with 1 untouched blank unrendered clip
+  const { studio, editor, TimelineFace } = await makeHarness({
+    version: 1,
+    prompt: '',
+    boxes: [{ id: 'b1', frames: 96, prompt: '', beat: '', seed: 1, cut: true, first: '', last: '' }],
+  });
+
+  // TimelineFace optional Story button
+  let storyOpened = 0;
+  const faceWithStory = new TimelineFace({ open: () => {}, openStory: () => { storyOpened += 1; } });
+  const faceStoryBtn = buttonNamed(faceWithStory.root, 'Story');
+  assert.ok(faceStoryBtn, 'TimelineFace renders Story quick-open button when openStory is provided');
+  faceStoryBtn.click();
+  assert.equal(storyOpened, 1);
+
+  const faceWithoutStory = new TimelineFace({ open: () => {} });
+  const absentStoryBtn = findAll(faceWithoutStory.root, (n) => n.tagName === 'BUTTON' && n.textContent.trim() === 'Story');
+  assert.equal(absentStoryBtn.length, 0, 'TimelineFace omits Story button when openStory is absent');
+
+  // Viewer starter CTA is visible on a blank unrendered 1-clip timeline
+  assert.equal(studio.starterCta.hidden, false, 'starter CTA is visible on untouched blank starter clip');
+  const starterWriteBtn = buttonNamed(studio.starterCta, 'Write full story with AI');
+  assert.ok(starterWriteBtn, 'starter CTA displays Write full story with AI button');
+  starterWriteBtn.click();
+  assert.equal(studio.page, 'story', 'clicking starter CTA opens Story workspace');
+  assert.equal(studio.storyQuickButton.getAttribute('aria-pressed'), 'true');
+
+  // Navigate away and use the bottom timeline toolbar AI Story button
+  studio.openFocus('cast');
+  assert.equal(studio.page, 'cast');
+  assert.equal(studio.storyQuickButton.getAttribute('aria-pressed'), 'false');
+  studio.storyQuickButton.click();
+  assert.equal(studio.page, 'story', 'bottom toolbar AI Story button opens Story workspace');
+
+  // Once the clip has a prompt, the starter CTA hides cleanly
+  editor.state.boxes[0].prompt = 'A misty harbor at dawn.';
+  studio.refresh();
+  assert.equal(studio.starterCta.hidden, true, 'starter CTA hides once clip is no longer blank');
+});
+
+test('Expanded Story workspace persists duration/pacing/format/audio/detail, two-way syncs Visual Style, runs Write/Outline/Expand, renders Cast/Notes/Suggestions, and saves Thinking effort', async () => {
+  const { studio, editor, calls } = await makeHarness({
+    version: 1,
+    prompt: '',
+    story: { title: 'Harbor Run', premise: 'A courier escapes across a rainy pier.' },
+    bible: { entities: [], next: 1, style: { look: '35mm neon noir' } },
+    boxes: [{ id: 'b1', frames: 96, prompt: '', beat: '', seed: 1, cut: true, first: '', last: '' }],
+  });
+
+  studio.openFocus('story');
+  await tick();
+
+  // Visual style two-way sync: loads from bible.style.look and writes back to bible.style.look
+  const styleInput = byAria(studio.storyPage, 'Visual style');
+  assert.equal(styleInput.value, '35mm neon noir');
+  styleInput.value = 'Warm 16mm Kodak film grain';
+  styleInput.dispatchEvent(new Event('input', { bubbles: true }));
+  assert.equal(editor.state.bible.style.look, 'Warm 16mm Kodak film grain');
+
+  // Duration preset pill 30s + pacing + clip count + format preset chip + dialogue + audio + detail
+  const preset30 = buttonNamed(studio.storyPage, '30s');
+  assert.ok(preset30);
+  preset30.click();
+  assert.equal(editor.state.story.total_seconds, 30);
+
+  const pacingSelect = byAria(studio.storyPage, 'Pacing');
+  pacingSelect.value = 'fast';
+  pacingSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  assert.equal(editor.state.story.pacing, 'fast');
+
+  const clipCountInput = byAria(studio.storyPage, 'Target clips');
+  clipCountInput.value = '6';
+  clipCountInput.dispatchEvent(new Event('change', { bubbles: true }));
+  assert.equal(editor.state.story.clip_count, 6);
+
+  const trailerChip = buttonNamed(studio.storyPage, 'Trailer');
+  trailerChip.click();
+  assert.equal(editor.state.story.format, 'Trailer');
+
+  const dialogueSelect = byAria(studio.storyPage, 'Dialogue mode');
+  dialogueSelect.value = 'minimal';
+  dialogueSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  assert.equal(editor.state.story.dialogue_mode, 'minimal');
+
+  const langInput = byAria(studio.storyPage, 'Dialogue language');
+  langInput.value = 'English';
+  langInput.dispatchEvent(new Event('input', { bubbles: true }));
+  assert.equal(editor.state.story.dialogue_language, 'English');
+
+  const moodInput = byAria(studio.storyPage, 'Audio and music mood');
+  moodInput.value = 'Tense synth pulse';
+  moodInput.dispatchEvent(new Event('input', { bubbles: true }));
+  assert.equal(editor.state.story.audio_mood, 'Tense synth pulse');
+
+  const detailSelect = byAria(studio.storyPage, 'Prompt detail');
+  detailSelect.value = 'advanced';
+  detailSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  assert.equal(editor.state.story.prompt_detail, 'advanced');
+
+  // Primary CTA: Write full story (in Story top command bar)
+  const writeBtn = buttonNamed(studio.pages.story, 'Write full story');
+  assert.ok(writeBtn);
+  writeBtn.click();
+  await tick();
+  await tick();
+
+  assert.equal(calls.write.length, 1);
+  assert.equal(calls.write[0].totalSeconds, 30);
+  assert.equal(calls.write[0].pacing, 'fast');
+  assert.equal(calls.write[0].clipCount, 6);
+  assert.equal(calls.write[0].scope, 'full');
+  assert.equal(calls.write[0].replaceExisting, undefined, 'auto existing-clips mode defers blank-starter detection to backend');
+  assert.equal(calls.write[0].advanced, true);
+  assert.equal(calls.write[0].updateCast, true);
+
+  // Cast changes summary + Notes & Suggestions rendered in Story workspace
+  const castBadge = byClass(studio.pages.story, 'h3cx-story-cast-summary')[0];
+  assert.equal(castBadge.hidden, false);
+  assert.match(castBadge.textContent, /Created 2 cast \(Mara, Harbor\), style updated/);
+  const feedbackPanel = byClass(studio.pages.story, 'h3cx-story-results')[0];
+  assert.equal(feedbackPanel.hidden, false);
+  assert.match(feedbackPanel.textContent, /Planned 2 clips/);
+  assert.match(feedbackPanel.textContent, /Upload a reference portrait for Mara/);
+
+  // Secondary CTAs: Generate outline & cast (with Existing clips = replace) + Expand all clips
+  const existingSelect = byAria(studio.pages.story, 'Existing clips');
+  existingSelect.value = 'replace';
+  buttonNamed(studio.pages.story, 'Generate outline & cast').click();
+  await tick();
+  await tick();
+  assert.equal(calls.outline.length, 1);
+  assert.equal(calls.outline[0].totalSeconds, 30);
+  assert.equal(calls.outline[0].pacing, 'fast');
+  assert.equal(calls.outline[0].clipCount, 6);
+  assert.equal(calls.outline[0].replaceExisting, true);
+  assert.equal(calls.outline[0].updateCast, true);
+
+  buttonNamed(studio.pages.story, 'Expand all clips').click();
+  await tick();
+  await tick();
+  assert.equal(calls.write.length, 2);
+  assert.equal(calls.write[1].scope, 'empty_prompts');
+
+  // Granular Thinking effort select: normalizes legacy 'on' -> 'medium' and saves 'high'
+  const thinkingSelect = byAria(studio.storyPage, 'Thinking effort');
+  assert.equal(thinkingSelect.value, 'medium', 'legacy thinking="on" normalizes to "medium"');
+  thinkingSelect.value = 'high';
+  buttonNamed(studio.storyPage, 'Save AI settings').click();
+  await tick();
+  assert.equal(calls.savedSettings.length, 1);
+  assert.equal(calls.savedSettings[0].thinking, 'high');
+});
+
+test('Living editable Outline marks downstream clips outdated on beat edit, runs Update downstream, and inserts clips', async () => {
+  const { studio, editor, calls } = await makeHarness({
+    version: 1,
+    prompt: '',
+    story: { title: 'Chase', premise: 'A chase through rain.' },
+    bible: { entities: [{ id: 'e1', kind: 'character', name: 'Mara', pictures: [], description: 'Courier', looks: [] }], next: 2 },
+    boxes: [
+      { id: 'b1', frames: 96, prompt: 'P1', beat: 'Mara enters alley.', seed: 1, cut: true, first: '', last: '', schedule: { entities: ['e1'], place: null } },
+      { id: 'b2', frames: 96, prompt: 'P2', beat: 'Mara climbs fire escape.', seed: 2, cut: false, first: '', last: '' },
+      { id: 'b3', frames: 96, prompt: 'P3', beat: 'New scene on rooftop.', seed: 3, cut: true, new_scene: true, first: '', last: '' },
+    ],
+  });
+
+  studio.openFocus('story');
+  studio.setStoryTab('outline');
+  await tick();
+
+  const beat1 = byAria(studio.pages.story, 'Clip 1 beat');
+  assert.ok(beat1, 'Outline renders editable beat textarea for clip 1');
+  beat1.value = 'Mara kicks open the rusty gate.';
+  beat1.dispatchEvent(new Event('input', { bubbles: true }));
+
+  assert.equal(editor.state.boxes[0].beat, 'Mara kicks open the rusty gate.');
+  assert.equal(editor.beatInput.value, 'Mara kicks open the rusty gate.', 'editing beat in Story Outline immediately syncs Clip Inspector beatInput');
+  assert.equal(editor.state.boxes[1].story_outdated, true, 'downstream same-scene clip is marked story_outdated');
+  assert.equal(editor.state.boxes[2].story_outdated, undefined, 'clip after new_scene is not marked outdated');
+
+  beat1.dispatchEvent(new Event('change', { bubbles: true }));
+  assert.equal(editor.beatInput.value, 'Mara kicks open the rusty gate.', 'Clip Inspector beatInput stays synced after change commit');
+
+  const outdatedPills = byClass(studio.pages.story, 'h3cx-beat-pill').filter((n) => n.classList.contains('is-warn'));
+  assert.equal(outdatedPills.length, 1);
+  assert.equal(outdatedPills[0].textContent, 'Story changed');
+
+  // Update downstream forwards to runStoryRipple with the clip immediately before the first outdated clip (b1)
+  buttonNamed(studio.pages.story, 'Update downstream').click();
+  await tick();
+  await tick();
+  assert.equal(calls.ripple.length, 1);
+  assert.equal(calls.ripple[0].fromBoxId, 'b1');
+  assert.equal(calls.ripple[0].updateCast, true);
+
+  // + After inserts a clip right after clip 1
+  const addAfterBtns = findAll(studio.pages.story, (n) => n.tagName === 'BUTTON' && n.textContent.trim() === '+ After');
+  assert.equal(addAfterBtns.length, 3);
+  addAfterBtns[0].click();
+  assert.equal(editor.state.boxes.length, 4, '+ After inserts a new clip into the timeline');
+});
+
+test('Cast AI Director runs runStoryCast with instruction & mode, and inline Cast field-assist works for style, description, voice, and look', async () => {
+  const { studio, editor, calls } = await makeHarness({
+    version: 1,
+    prompt: 'Shared Noir',
+    story: { title: 'Rain', premise: 'Detective meets informant.' },
+    bible: {
+      style: { look: '35mm noir' },
+      entities: [{
+        id: 'e1',
+        kind: 'character',
+        name: 'Mara',
+        pictures: [],
+        description: 'Weathered courier',
+        voice: 'Low rasp',
+        looks: [{ from: 'b1', description: 'Soaked trenchcoat' }],
+      }],
+      next: 2,
+    },
+    boxes: [{ id: 'b1', frames: 96, prompt: 'Mara arrives.', beat: 'Mara enters in rain.', seed: 1, cut: true, first: '', last: '' }],
+  });
+
+  studio.openFocus('cast');
+  await tick();
+
+  // 1. AI Cast Director bar
+  const aiInput = byAria(editor.cast.root, 'Cast AI instruction');
+  const aiMode = byAria(editor.cast.root, 'Cast AI mode');
+  const aiRunBtn = buttonNamed(editor.cast.root, 'Generate / Update Cast');
+  assert.ok(aiInput && aiMode && aiRunBtn, 'AI Cast Director controls render on Cast page');
+
+  aiInput.value = 'Add Detective Nox in wool coat';
+  aiMode.value = 'generate';
+  aiRunBtn.click();
+  await tick();
+  await tick();
+
+  assert.equal(calls.cast.length, 1);
+  assert.equal(calls.cast[0].instruction, 'Add Detective Nox in wool coat');
+  assert.equal(calls.cast[0].mode, 'generate');
+  assert.equal(calls.cast[0].bindClips, true);
+  assert.equal(editor.cast.aiStatusEl.hidden, false);
+  assert.match(editor.cast.aiStatusEl.textContent, /Created 1 cast \(Detective Nox\), updated 1 \(Mara\), style updated; bound 2 clips\./);
+
+  // 2. Inline AI field-assist on all 4 Cast fields: cast_style, cast_description, cast_voice, cast_look
+  const expectedAssistCases = [
+    { key: 'cast_style', aria: 'Enhance visual style with AI', targetAria: 'Style of every clip' },
+    { key: 'cast_description', aria: 'Enhance Mara description with AI', targetAria: 'Mara description' },
+    { key: 'cast_voice', aria: 'Enhance Mara voice with AI', targetAria: 'Mara voice' },
+    { key: 'cast_look', aria: 'Enhance Mara look from clip 1 with AI', targetAria: 'Look from clip 1' },
+  ];
+
+  for (const item of expectedAssistCases) {
+    const trigger = byAria(editor.cast.root, item.aria);
+    assert.ok(trigger, `Cast field-assist trigger exists for ${item.key}`);
+    trigger.click();
+    const enhanceBtn = buttonNamed(editor.cast.root, 'Enhance');
+    assert.ok(enhanceBtn, `Compose bar renders Enhance button for ${item.key}`);
+    enhanceBtn.click();
+    await tick();
+    await tick();
+    const acceptBtn = buttonNamed(editor.cast.root, 'Accept');
+    assert.ok(acceptBtn, `Preview bar renders Accept button for ${item.key}`);
+    acceptBtn.click();
+    const fieldArea = byAria(editor.cast.root, item.targetAria);
+    assert.equal(fieldArea.value, `AI proposal for ${item.key}`, `Accept writes proposal into ${item.key} textarea`);
+  }
+
+  assert.deepEqual(
+    calls.assist.map((c) => c.field_key),
+    ['cast_style', 'cast_description', 'cast_voice', 'cast_look'],
+  );
+  assert.equal(calls.assist[0].context.story.style, '35mm noir');
+  assert.equal(calls.assist[0].context.prompt, 'Mara arrives.');
+  assert.equal(Array.isArray(calls.assist[0].context.cast), true);
+  assert.equal(calls.assist[0].context.cast[0].name, 'Mara');
+  assert.equal(calls.assist[1].context.entity.name, 'Mara');
+  assert.equal(calls.assist[3].context.entity.look, 'Soaked trenchcoat');
+  assert.equal(calls.assist[3].context.prompt, 'Mara arrives.');
+  assert.equal(calls.assist[3].context.look_from_box_id, 'b1');
+  assert.equal(calls.assist[3].context.clip_beat, 'Mara enters in rain.');
+});
+
+test('Clip Inspector edits Story Beat marking downstream outdated, defaults Revise Cast toggle ON, and forwards updateCast in Revise & Feedback', async () => {
+  const { editor, calls } = await makeHarness({
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 96, prompt: 'P1', beat: 'First beat.', seed: 1, cut: true, first: '', last: '' },
+      { id: 'b2', frames: 96, prompt: 'P2', beat: 'Second beat.', seed: 2, cut: false, first: '', last: '' },
+    ],
+  });
+
+  // 1. Compact editable Story Beat in Clip Inspector Prompt tab
+  const beatInput = byAria(editor.panelEl, 'Clip story beat');
+  assert.ok(beatInput);
+  assert.equal(beatInput.value, 'First beat.');
+  beatInput.value = 'Revised first beat.';
+  beatInput.dispatchEvent(new Event('input', { bubbles: true }));
+  assert.equal(editor.state.boxes[0].beat, 'Revised first beat.');
+  assert.equal(editor.state.boxes[1].story_outdated, true, 'editing Clip Inspector story beat marks downstream outdated');
+
+  // 2. Revise clip with AI has Allow AI to create/update Cast checked by default and forwards updateCast
+  assert.equal(editor.reviseCastCheckbox.checked, true, 'Allow AI to create/update Cast defaults ON');
+  editor.reviseInput.value = 'Switch to pouring rain with a red lantern';
+  editor.reviseApplyBtn.click();
+  await tick();
+  await tick();
+  assert.equal(calls.expand.length, 1);
+  assert.equal(calls.expand[0].boxId, 'b1');
+  assert.equal(calls.expand[0].updateCast, true);
+  assert.equal(calls.expand[0].instruction, 'Switch to pouring rain with a red lantern');
+
+  // Unchecking forwards updateCast: false
+  editor.reviseCastCheckbox.checked = false;
+  editor.reviseInput.value = 'Tighter close-up';
+  editor.reviseApplyBtn.click();
+  await tick();
+  await tick();
+  assert.equal(calls.expand.length, 2);
+  assert.equal(calls.expand[1].updateCast, false);
+
+  // 3. Story feedback forwards updateCast: true and displays cast_changes in editMessage
+  editor.feedbackInput.value = 'Give her a yellow raincoat';
+  editor.feedbackButton.click();
+  await tick();
+  await tick();
+  assert.equal(calls.editStory.length, 1);
+  assert.equal(calls.editStory[0].updateCast, true);
+  assert.match(editor.editMessage.textContent, /Clip revised\. \(Created 1 cast \(Raincoat\)\)/);
+});

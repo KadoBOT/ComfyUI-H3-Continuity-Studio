@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from h3c_mcp.tools import JobHandle, StudioTools, Target
-from h3c_mcp.transport import StudioClient
+from h3c_mcp.transport import StudioClient, StudioError
 from tests.support import FixtureStudio
 
 
@@ -56,11 +56,26 @@ class StoryJobsTest(unittest.TestCase):
         self.assertEqual(again['state'], 'needs_reconciliation')
         self.assertEqual(sum(r['path'] == '/h3c/story/outline' for r in self.host.requests), 1)
 
-    def test_story_action_routes_cover_outline_expand_ripple_check_and_still_prompts(self):
+    def test_story_action_routes_cover_outline_expand_ripple_write_cast_check_and_still_prompts(self):
         cases = [
-            ('outline', '/h3c/story/outline', {'total_seconds': 12}),
-            ('expand', '/h3c/story/expand', {'box_id': 'b1', 'force': True}),
-            ('ripple', '/h3c/story/ripple', {'from_box_id': 'b1', 'all_later': True}),
+            ('outline', '/h3c/story/outline', {
+                'total_seconds': 30, 'pacing': 'balanced', 'clip_count': 6,
+                'replace_existing': True, 'update_cast': True,
+            }),
+            ('expand', '/h3c/story/expand', {
+                'box_id': 'b1', 'force': True, 'instruction': 'Add the biomech monster to Cast',
+                'update_premise': False, 'update_cast': True, 'advanced': True,
+            }),
+            ('ripple', '/h3c/story/ripple', {
+                'from_box_id': 'b1', 'all_later': True, 'advanced': True, 'update_cast': True,
+            }),
+            ('write', '/h3c/story/write', {
+                'total_seconds': 45, 'pacing': 'slow', 'clip_count': 8,
+                'scope': 'full', 'replace_existing': True, 'advanced': True, 'update_cast': True,
+            }),
+            ('cast', '/h3c/story/cast', {
+                'instruction': 'Extract monster and flooded hall', 'mode': 'extract', 'bind_clips': True,
+            }),
             ('check', '/h3c/story/check', {'boxes': ['b1']}),
             ('still_prompts', '/h3c/still-prompts/prepare', {'instructions': 'keep style'}),
         ]
@@ -72,8 +87,109 @@ class StoryJobsTest(unittest.TestCase):
                 posted = json.loads(next(r['body'] for r in reversed(self.host.requests) if r['path'] == path))
                 self.assertEqual(posted['request_id'], res['job']['id'])
                 self.assertNotIn('story', posted)
-                if action == 'ripple':
-                    self.assertTrue(posted['all_later'])
+                for key, expected in kwargs.items():
+                    self.assertEqual(posted[key], expected)
+
+    def test_story_write_propagates_context_frames_and_accepts_job_id_response(self):
+        self.context['settings'] = {'context_frames': 39}
+        self.route('POST', '/h3c/story/write', {'job_id': 'write-job-1', 'status': 'running'})
+        res = self.tools.h3_story_run(
+            'write', self.target, self.rev, 'write-with-ctx',
+            total_seconds=60, scope='empty_prompts', pacing='fast',
+        )
+        self.assertEqual(res['state'], 'accepted')
+        self.assertEqual(res['data']['remote_id'], 'write-job-1')
+        posted = json.loads(next(r['body'] for r in reversed(self.host.requests) if r['path'] == '/h3c/story/write'))
+        self.assertEqual(posted['context_frames'], 39)
+        self.assertEqual(posted['scope'], 'empty_prompts')
+        self.assertEqual(posted['pacing'], 'fast')
+
+    def test_story_outline_and_write_do_not_forward_unsupported_params(self):
+        self.route('POST', '/h3c/story/outline', {'ok': True, 'job': 'job-outline-clean'})
+        self.tools.h3_story_run(
+            'outline', self.target, self.rev, 'outline-no-dead-params',
+            total_seconds=20, instruction='ignored', advanced=True,
+        )
+        outline_posted = json.loads(next(r['body'] for r in reversed(self.host.requests) if r['path'] == '/h3c/story/outline'))
+        self.assertEqual(outline_posted['total_seconds'], 20)
+        self.assertNotIn('instruction', outline_posted)
+        self.assertNotIn('advanced', outline_posted)
+
+        self.route('POST', '/h3c/story/write', {'ok': True, 'job': 'job-write-clean'})
+        self.tools.h3_story_run(
+            'write', self.target, self.rev, 'write-no-dead-params',
+            total_seconds=30, instruction='ignored', advanced=True,
+        )
+        write_posted = json.loads(next(r['body'] for r in reversed(self.host.requests) if r['path'] == '/h3c/story/write'))
+        self.assertEqual(write_posted['total_seconds'], 30)
+        self.assertTrue(write_posted['advanced'])
+        self.assertNotIn('instruction', write_posted)
+
+    def test_story_ripple_allows_all_unexpanded_without_from_box_id_and_validates_args(self):
+        self.route('POST', '/h3c/story/ripple', {'ok': True, 'job': 'job-unexpanded'})
+        res = self.tools.h3_story_run(
+            'ripple', self.target, self.rev, 'ripple-unexpanded',
+            all_unexpanded=True, update_cast=False,
+        )
+        self.assertEqual(res['state'], 'accepted')
+        posted = json.loads(next(r['body'] for r in reversed(self.host.requests) if r['path'] == '/h3c/story/ripple'))
+        self.assertNotIn('from_box_id', posted)
+        self.assertTrue(posted['all_unexpanded'])
+        self.assertFalse(posted['update_cast'])
+
+        with self.assertRaises(StudioError) as err:
+            self.tools.h3_story_run('ripple', self.target, self.rev, 'ripple-bad')
+        self.assertEqual(err.exception.code, 'invalid_arguments')
+
+        with self.assertRaises(StudioError) as err2:
+            self.tools.h3_story_run('write', self.target, self.rev, 'write-neg', total_seconds=-5)
+        self.assertEqual(err2.exception.code, 'invalid_arguments')
+
+        with self.assertRaises(StudioError) as err3:
+            self.tools.h3_story_run('outline', self.target, self.rev, 'outline-neg', clip_count=-1)
+        self.assertEqual(err3.exception.code, 'invalid_arguments')
+
+    def test_story_bible_update_forwards_links_and_assign_delta(self):
+        bible = {'entities': [{'id': 'e1', 'kind': 'character', 'name': 'Mara', 'pictures': [], 'description': 'Runner', 'looks': []}], 'next': 2}
+        links = {'b1': {'<Subject 1>': 'e1', '<Subject 2>': None, '<Subject 3>': 'new'}}
+        self.route('POST', '/h3c/timeline/bible', {'ok': True, 'bible': bible, 'casts': {'b1': {'<Subject 1>': 'e1'}}})
+        res = self.tools.h3_story_bible_update('apply', self.target, self.rev, bible=bible, links=links)
+        self.assertTrue(res['ok'])
+        posted = json.loads(next(r['body'] for r in reversed(self.host.requests) if r['path'] == '/h3c/timeline/bible'))
+        self.assertEqual(posted['action'], 'apply')
+        self.assertEqual(posted['bible'], bible)
+        self.assertEqual(posted['links'], links)
+
+        with self.assertRaises(StudioError) as err:
+            self.tools.h3_story_bible_update('apply', self.target, self.rev)
+        self.assertEqual(err.exception.code, 'invalid_arguments')
+
+        self.route('POST', '/h3c/timeline/bible', {
+            'ok': True, 'prompts': {'b1': 'subject_definitions:\n<Subject 1> is Mara.'},
+            'casts': {'b1': {'<Subject 1>': 'e1'}}, 'schedules': {'b1': {'entities': ['e1'], 'place': None}},
+            'subject': '<Subject 1>', 'changed': True,
+        })
+        assigned = self.tools.h3_story_bible_update('assign', self.target, self.rev, box='b1', entity='e1')
+        self.assertTrue(assigned['changed'])
+        self.assertEqual(assigned['subject'], '<Subject 1>')
+
+    def test_story_settings_update_supports_thinking_efforts_and_chunk_media_modes(self):
+        for thinking in ('off', 'on', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', True, False):
+            with self.subTest(thinking=thinking):
+                self.route('POST', '/h3c/story/settings', {'ok': True, 'settings': {'thinking': thinking}})
+                res = self.tools.h3_story_settings_update(thinking=thinking)
+                self.assertTrue(res['ok'])
+                sent = json.loads(self.host.requests[-1]['body'])
+                self.assertEqual(sent['thinking'], thinking)
+
+        for mode in ('auto', 'video_audio', 'video', 'keyframes'):
+            with self.subTest(chunk_media_mode=mode):
+                self.route('POST', '/h3c/story/settings', {'ok': True, 'settings': {'chunk_media_mode': mode}})
+                res = self.tools.h3_story_settings_update(chunk_media_mode=mode, target=self.target)
+                self.assertTrue(res['ok'])
+                sent = json.loads(self.host.requests[-1]['body'])
+                self.assertEqual(sent['chunk_media_mode'], mode)
+                self.assertEqual(sent['project_id'], 'p1')
 
     def test_recovery_adopts_only_matching_request_and_supports_cancel(self):
         self.host.routes[('POST', '/h3c/story/expand')] = lambda request: None

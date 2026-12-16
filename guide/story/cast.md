@@ -2,11 +2,18 @@
 
 The **Story bible** is the Timeline's **Entity Registry** of **characters, places and props**. Each entity has a name, a kind, its pictures, a description, a voice, optional voice clip, pinned moments and its **looks** over time; each clip schedules which entities appear in it. It lives in the Timeline, so saving the project, Export and Import carry it. **Rendering never reads it**: the clip prompts are still what render. Studio's Story writer reads Cast when outlining, expanding or updating beats, and the Vision model can [check](../continuity/check.md) rendered clips against it.
 
-## The Cast drawer
+## The Cast workspace & AI Cast Director
 
-Open the **Cast** drawer from Studio's collapsed 56px Left Rail (click the expand icon for a wider 2-column layout).
+Open the **Cast** tab in Studio's centre workspace (beside **Viewer**, **Story**, and **References**).
 
-**Reference images** opens first. Filter Characters, Locations or Objects, or search by name; filtering does not change which categories are generated. Select a reference in the thumbnail list to edit one description and inspect its candidates (click any thumbnail for a full-size preview). On a phone, **Back to references** returns to the list.
+At the top of the **Cast** workspace, the **AI Cast Director** lets AI create, extract, or update your Cast entities and bind them to clips directly:
+
+- Enter an optional instruction (for example *"Add a weathered biomech guardian and flooded containment hall"* or leave blank to extract from your story brief and clip prompts).
+- Choose a mode: **Sync with story & clips** (updates Cast and binds clips), **Generate from premise**, or **Extract from clips**.
+- Click **Generate / Update Cast** (`/h3c/story/cast`) to create or update characters, places, props, and visual style, bind `box.cast` and `box.schedule`, and promote clip visual memory to **Cast** (never inventing non-existent `@imageN` picture links). Progress, **Cancel**, and a summary of created/updated/removed entries appear inline.
+- Individual Cast fields — **Visual Style**, entity **Description**, **Voice**, and **Look** wording — also include AI field-assist buttons (`cast_style`, `cast_description`, `cast_voice`, `cast_look`).
+
+**Reference images** sits alongside the Cast registry. Filter Characters, Locations or Objects, or search by name; filtering does not change which categories are generated. Select a reference in the thumbnail list to edit one description and inspect its candidates (click any thumbnail for a full-size preview). On a phone, **Back to references** returns to the list.
 
 Each category tab has its own **Prepare** switch for **Generate missing**; **Include in batch** controls one asset. Generator settings and stop-after-current remain beside the batch action. **Add object** opens a short object form. Seed and dimensions live under Advanced.
 
@@ -30,7 +37,7 @@ One row per entity shows its first picture, name and kind, the clips it appears 
 | **Pinned moments** | See [Remembering the cast](#remember-the-cast). |
 | **Merge into…**, **Delete entity** | Merge transfers schedules and looks to another entity; delete removes the entity from the registry and changes no prompt. |
 
-The **Style** row above the list holds the shared visual look for the Story writer.
+The **Style** row above the list holds the shared visual look (`timeline.bible.style.look`) for the Story writer and stays two-way synced with **Story → Brief → Visual Style**.
 
 ### A look's picture
 
@@ -40,13 +47,13 @@ A look can have its own picture. When a character changes outfit, choose the pic
 
 [![The Clip panel's chips: Mara, Front porch and Add](../assets/screens/box-chips.png){ align=right width=240 }](../assets/screens/box-chips.png)
 
-Above the Clip panel's tabs, chips show the selected clip's **schedule**: who is in it and where (*Mara · from clip 3* names the entity and the look in force), with × to remove from the schedule, **Add…** and **Place**. Click a chip to open its entity in the Cast drawer.
+Above the Clip panel's tabs, chips show the selected clip's **schedule**: who is in it and where (*Mara · from clip 3* names the entity and the look in force), with × to remove from the schedule, **Add…** and **Place**. Click a chip to open its entity in the **Cast** tab.
 
 ## Writing with Cast
 
-Studio's [Story](writer.md) drawer reads the Cast entity registry whenever the Timeline has one, and outlining can add new characters, places and props the story needs with their kind, description and voice.
+Studio's [Story](writer.md) tab reads and updates the Cast entity registry across **Write Full Story**, **Generate Outline & Cast**, **Expand / Revise clip with AI**, and **Update Downstream** whenever **Auto-create & update Cast** (or **Allow AI to create/update Cast** in clip revision) is enabled:
 
-- **Living outline & schedules**: generating an outline reads existing Cast entries without overwriting them, and attaches each clip's schedule and join. Schedules and joins you saved are preserved.
+- **Full Cast creation & editing**: AI can create, update, or remove characters, places, and props (including text-only entries before reference plates exist), update `bible.style.look`, attach clip `schedule` and `<Subject N>` `cast` bindings, and promote `memory` from `scene` to `cast` automatically.
 - **Joins**: click any seam pill between clips on the Timeline (or the clip header's Join chip) to set **Continue**, **Transition**, **Cut**, or **New scene** with an optional join cue.
 - **Direct clip prompts**: expanding a beat writes directly into the clip's prompt using the entity descriptions, voices, looks and pictures active at that clip. Clips are plain text you own — there is no hidden compiled prompt layer.
 - **Priority**: your Story rules, premise, Cast entries, clip beat, and shot rules take precedence over a [template](templates.md).
@@ -54,7 +61,7 @@ Studio's [Story](writer.md) drawer reads the Cast entity registry whenever the T
 
 ### Cast edits after Story expansion
 
-Cast is a clean **Entity Registry**: editing an entity's description, voice or look updates the registry without rewriting your existing clip prompts. When you want AI to refresh unrendered clips against updated Cast entries, use **AI ▾ → Rewrite clip** in the **Write** tab or **Update downstream** in the **Story** drawer.
+Cast is a clean **Entity Registry**: manual edits to an entity's description, voice or look update the registry without rewriting your existing clip prompts. When you want AI to refresh unrendered clips against updated Cast entries, use **Revise clip with AI** in the clip's **Prompt** tab or **Update Downstream** in the **Story** tab.
 
 ## Voice clips
 
