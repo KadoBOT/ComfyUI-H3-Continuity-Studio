@@ -1,0 +1,1049 @@
+// Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
+import * as model from './h3c_timeline_model.mjs?v=d29fbc30c803';
+import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=d29fbc30c803';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=ed44e3695fd4';
+import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=c8ecf583320b';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
+import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+
+const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
+const STYLE_ID = 'h3c-still-batch-style';
+const CSS = `
+.h3ct-still-batch{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.h3ct-still-batch>.h3ct-hint{margin:0;font-size:12px}
+.h3csb-dialog{width:min(640px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:85dvh;padding:16px;box-sizing:border-box;
+  background:#1d2027;color:var(--input-text,#dfe3ea);border:1px solid #535b6c;border-radius:8px;font:13px/1.45 system-ui,sans-serif;
+  overflow:hidden}
+.h3csb-dialog[open]{display:flex;flex-direction:column;gap:10px}
+.h3csb-dialog::backdrop{background:#0009}
+.h3csb-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.h3csb-head h2{margin:0;font-size:15px;font-weight:600}
+.h3csb-scopes{display:flex;flex-wrap:wrap;gap:4px;padding:2px;border-radius:7px;background:#ffffff08;width:fit-content;max-width:100%}
+.h3csb-scopes button{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:3px 10px;border:0;border-radius:5px;
+  background:transparent;color:#aab1bd;font:inherit;font-size:12px;font-weight:500;cursor:pointer}
+.h3csb-scopes button:hover{color:#e8ecf2;background:#ffffff0d}
+.h3csb-scopes button[aria-pressed="true"]{background:#2a3a55;color:#e3edff}
+.h3csb-kinds{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:12px;color:#c9d1dd}
+.h3csb-kinds label,.h3csb-option{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.h3csb-list{flex:1 1 auto;min-height:100px;max-height:44vh;overflow-y:auto;border:1px solid #2c313c;border-radius:6px;background:#15171c}
+.h3csb-row{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid #262b36;font-size:12px;cursor:pointer}
+.h3csb-row:last-child{border-bottom:0}
+.h3csb-row.disabled{opacity:.58;cursor:default}
+.h3csb-row-main{display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-width:0}
+.h3csb-row-title{font-weight:500;color:#dfe3ea}
+.h3csb-row-sub{font-size:11px;color:#aab1bd;overflow-wrap:anywhere}
+.h3csb-badges{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;flex-shrink:0}
+.h3csb-badge{padding:1px 6px;border-radius:9px;background:#ffffff12;color:#c9d1dd;font-size:11px;white-space:nowrap}
+.h3csb-badge.guide{background:#244838;color:#9de2be}
+.h3csb-badge.candidate{background:#2a3a55;color:#c5dcff}
+.h3csb-badge.disabled{background:#343a46;color:#9aa3b2}
+.h3csb-badge.missing{background:#3d2f1e;color:#f0c47a}
+.h3csb-option-wrap{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid #2c313c;border-radius:6px;background:#15171c}
+.h3csb-option-wrap small{color:#aab1bd;font-size:11px;padding-left:20px}
+.h3csb-progress{display:flex;flex-direction:column;gap:4px}
+.h3csb-progress progress{width:100%;height:8px;accent-color:#5283d6}
+.h3csb-status{margin:0;font-size:12px;color:#c3cad4;overflow-wrap:anywhere}
+.h3csb-status.error{color:#ff9e96}
+.h3csb-warnings{margin:0;padding-left:18px;font-size:11px;color:#f0c47a}
+.h3csb-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding-top:4px}
+.h3csb-foot-note{margin-right:auto;font-size:12px;color:#aab1bd}
+.h3csb-empty{margin:0;padding:18px 12px;text-align:center;color:#aab1bd;font-size:12px}
+`;
+
+export function canonicalTarget(target) {
+  if (!target || typeof target !== 'object') return {kind: 'first'};
+  if (target.kind === 'shot') return target.shot === 1 ? {kind: 'first'} : {kind: 'shot', shot: target.shot};
+  if (target.kind === 'last') return {kind: 'last'};
+  return {kind: 'first'};
+}
+
+export function targetKey(target) {
+  const norm = canonicalTarget(target);
+  return norm.kind === 'shot' ? `shot:${norm.shot}` : norm.kind;
+}
+
+export function targetLabel(target) {
+  const norm = canonicalTarget(target);
+  return norm.kind === 'shot' ? `Shot ${norm.shot}` : norm.kind === 'last' ? 'Last' : 'First';
+}
+
+export function itemKey(boxId, target) {
+  return `${boxId}:${targetKey(target)}`;
+}
+
+function previewTarget(item) {
+  return item?.target ? canonicalTarget(item.target) : (item?.shot === 1 ? {kind: 'first'} : {kind: 'shot', shot: item?.shot});
+}
+
+function findPreview(box, target) {
+  const want = targetKey(target);
+  return (box?.previews ?? []).find((item) => targetKey(previewTarget(item)) === want) ?? null;
+}
+
+export function resolveContinuingFollower(state, index, trackIndex = null) {
+  return model.continuingFollower(state, index, trackIndex);
+}
+
+export function resolveLastFrameDisabled(state, index, trackIndex = null) {
+  return model.isLastFrameDisabled(state, index, trackIndex);
+}
+
+export function resolveTargetPrompt(state, boxIndex, target) {
+  const box = state?.boxes?.[boxIndex];
+  if (!box) return {prompt: '', source: 'none'};
+  const norm = canonicalTarget(target);
+  const saved = findPreview(box, norm);
+  if (typeof saved?.still_prompt === 'string' && saved.still_prompt.trim()) {
+    return {prompt: saved.still_prompt, source: 'manual'};
+  }
+  const prepared = preparedStillPrompt(state, box.id, norm)?.prompt;
+  if (typeof prepared === 'string' && prepared.trim()) {
+    return {prompt: prepared, source: 'prepared'};
+  }
+  if (typeof box.prompt === 'string' && box.prompt.trim()) {
+    return {prompt: box.prompt, source: 'clip'};
+  }
+  return {prompt: '', source: 'none'};
+}
+
+function hasRenderedVideo(status, boxId) {
+  const row = status?.boxes?.find?.((item) => item?.id === boxId);
+  if (!row) return false;
+  return row.status === 'done' || row.status === 'outdated' || Boolean(row.video?.file);
+}
+
+function hasInFlightReceipt(state, boxId, target) {
+  const want = targetKey(target);
+  return (state?.still_requests ?? []).some((receipt) => (
+    receipt && !receipt.historical && !TERMINAL_STATES.has(receipt.state)
+    && receipt.box === boxId && receipt.target?.kind !== 'patch_frame'
+    && targetKey(receipt.target) === want
+  ));
+}
+
+const targetOrder = ({target, frame}) => (target.kind === 'first' ? -1 : target.kind === 'last' ? Infinity : frame);
+
+export function collectStillBatchEntries(state, {
+  context = 39,
+  images = [],
+  status = null,
+  selectedIndex = 0,
+  trackIndex = null,
+} = {}) {
+  const boxes = state?.boxes ?? [];
+  if (!boxes.length) return [];
+  const ti = trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state) : null);
+  const entries = [];
+  for (let index = 0; index < boxes.length; index++) {
+    const box = boxes[index];
+    const imported = model.isImported(state, index);
+    const follower = resolveContinuingFollower(state, index, ti);
+    const lastDisabled = resolveLastFrameDisabled(state, index, ti);
+    const continuing = !model.isFresh(state, index, ti);
+    const prevIdx = continuing ? tracks.previousIndex(state, index, true, ti) : null;
+    const prevRendered = prevIdx !== null && hasRenderedVideo(status, boxes[prevIdx]?.id);
+    const targets = frameTargets(state, index, context, ti).slice().sort((a, b) => targetOrder(a) - targetOrder(b));
+    for (const {target: rawTarget, frame} of targets) {
+      const target = canonicalTarget(rawTarget);
+      const key = itemKey(box.id, target);
+      const label = `Clip ${index + 1} · ${targetLabel(target)}`;
+      const disabledContinuousLast = target.kind === 'last' && lastDisabled;
+      const continuousPredecessorRendered = target.kind === 'first' && continuing && prevRendered;
+      const saved = findPreview(box, target);
+      const inheritedGuide = target.kind !== 'shot' && !saved?.guide && !disabledContinuousLast
+        ? endpointGuide(state, index, context, target.kind, ti) : null;
+      const hasGuide = !disabledContinuousLast && Boolean(saved?.guide || inheritedGuide?.guide);
+      const endpointRef = !disabledContinuousLast && !hasGuide && target.kind !== 'shot'
+        ? endpointReference(state, index, target.kind, images, ti) : null;
+      const hasEndpointRef = Boolean(endpointRef);
+      const candidateCount = saved?.images?.length ?? (saved?.image ? 1 : 0);
+      const hasCandidates = candidateCount > 0;
+      const inFlight = hasInFlightReceipt(state, box.id, target);
+      const {prompt, source: promptSource} = resolveTargetPrompt(state, index, target);
+      const hasPrompt = Boolean(prompt.trim());
+
+      let ineligibleReason = '';
+      if (disabledContinuousLast) {
+        ineligibleReason = follower !== null
+          ? `Disabled — uses Clip ${follower + 1} First (continuous)`
+          : 'Disabled — continuous with next clip';
+      } else if (imported) {
+        ineligibleReason = 'Imported video clip';
+      } else if (!hasPrompt) {
+        ineligibleReason = 'No frame or clip prompt';
+      } else if (inFlight) {
+        ineligibleReason = 'Already queued or running';
+      }
+      const eligible = !ineligibleReason;
+
+      let statusKind = 'missing';
+      let statusLabel = 'Missing';
+      if (disabledContinuousLast) {
+        statusKind = 'disabled';
+        statusLabel = follower !== null ? `Disabled → Clip ${follower + 1} First` : 'Disabled';
+      } else if (imported) {
+        statusKind = 'imported';
+        statusLabel = 'Imported';
+      } else if (inFlight) {
+        statusKind = 'in_flight';
+        statusLabel = 'In progress';
+      } else if (!hasPrompt) {
+        statusKind = 'no_prompt';
+        statusLabel = 'No prompt';
+      } else if (hasGuide) {
+        statusKind = 'guide';
+        statusLabel = 'Guide in use';
+      } else if (hasEndpointRef) {
+        statusKind = 'endpoint';
+        statusLabel = `Endpoint @${endpointRef.name}`;
+      } else if (hasCandidates) {
+        statusKind = 'candidate';
+        statusLabel = `Candidate (${candidateCount})`;
+      }
+
+      const hint = continuousPredecessorRendered && prevIdx !== null
+        ? `Predecessor Clip ${prevIdx + 1} is already rendered`
+        : '';
+
+      entries.push({
+        key,
+        boxId: box.id,
+        boxIndex: index,
+        clipNumber: index + 1,
+        target,
+        frame,
+        label,
+        imported,
+        disabledContinuousLast,
+        continuingFollowerIndex: disabledContinuousLast ? follower : null,
+        continuousPredecessorRendered,
+        predecessorClipNumber: continuousPredecessorRendered && prevIdx !== null ? prevIdx + 1 : null,
+        hasGuide,
+        hasEndpointRef,
+        endpointRefName: endpointRef?.name ?? null,
+        candidateCount,
+        hasCandidates,
+        inFlight,
+        prompt,
+        promptSource,
+        seed: saved?.still_seed,
+        continuityOff: saved?.still_continuity === 'off',
+        eligible,
+        ineligibleReason,
+        status: statusKind,
+        statusLabel,
+        hint,
+        isCurrentClip: index === selectedIndex,
+      });
+    }
+  }
+  return entries;
+}
+
+export function selectBatchKeys(entries, {
+  scope = 'missing',
+  kinds = ['first', 'last', 'shot'],
+  selectedIndex = null,
+} = {}) {
+  const kindSet = new Set(kinds);
+  const picked = new Set();
+  for (const entry of entries ?? []) {
+    if (!entry.eligible || !kindSet.has(entry.target.kind)) continue;
+    if (scope === 'missing') {
+      if (!entry.hasGuide && !entry.hasEndpointRef && !entry.hasCandidates && !entry.continuousPredecessorRendered) {
+        picked.add(entry.key);
+      }
+    } else if (scope === 'unaccepted') {
+      if (!entry.hasGuide && !entry.hasEndpointRef && !entry.continuousPredecessorRendered) {
+        picked.add(entry.key);
+      }
+    } else if (scope === 'clip') {
+      const matchesClip = selectedIndex != null ? entry.boxIndex === selectedIndex : entry.isCurrentClip;
+      if (matchesClip) picked.add(entry.key);
+    } else if (scope === 'all') {
+      picked.add(entry.key);
+    }
+  }
+  return picked;
+}
+
+export function defaultMissingCount(entries) {
+  return selectBatchKeys(entries, {scope: 'missing'}).size;
+}
+
+export class StillBatchClient {
+  constructor({
+    readState,
+    context,
+    contextFrames = () => 39,
+    generateStill,
+    recoverStills,
+    stillControls,
+    referenceCatalog,
+    openReferencePreparation,
+    readBoundary,
+    pinGuide,
+    writeState,
+    undoStep,
+    ready,
+    onChange = () => {},
+    pollMs = 3000,
+  }) {
+    Object.assign(this, {
+      readState,
+      context,
+      contextFrames,
+      generateStill,
+      recoverStills,
+      stillControls,
+      referenceCatalog,
+      openReferencePreparation,
+      readBoundary,
+      pinGuide,
+      writeState,
+      undoStep,
+      ready,
+      onChange,
+      pollMs,
+    });
+    this.batch = null;
+    this.lastOutcome = null;
+    this._wake = null;
+    this._settledPromptIds = new Set();
+  }
+
+  get busy() {
+    return Boolean(this.batch);
+  }
+
+  stopAfterCurrent() {
+    if (this.batch && !this.batch.stop) {
+      this.batch.stop = true;
+      this.onChange();
+    }
+  }
+
+  notifySettled(promptId) {
+    if (!this.batch) return;
+    if (promptId) this._settledPromptIds.add(promptId);
+    if (!this._wake) return;
+    if (!promptId || !this.batch.currentPromptId || this.batch.currentPromptId === promptId) {
+      const wake = this._wake;
+      this._wake = null;
+      wake();
+    }
+  }
+
+  _wait(ms, promptId = null) {
+    if (promptId && this._settledPromptIds.delete(promptId)) return Promise.resolve();
+    return new Promise((resolve) => {
+      let timer = null;
+      const done = () => {
+        if (timer != null) { clearTimeout(timer); timer = null; }
+        if (this._wake === done) this._wake = null;
+        if (promptId) this._settledPromptIds.delete(promptId);
+        resolve();
+      };
+      this._wake = done;
+      timer = setTimeout(done, ms);
+      timer.unref?.();
+    });
+  }
+
+  async _tryAutoAccept(item, image, ctx) {
+    if (!image?.file || typeof this.writeState !== 'function') return {accepted: false};
+    const contextFrames = this.contextFrames();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (ctx !== this.context?.()) return {accepted: false};
+      const liveState = this.readState();
+      const before = model.serialize(liveState);
+      const index = liveState.boxes.findIndex((box) => box.id === item.boxId);
+      if (index < 0) return {accepted: false};
+      const ti = tracks.enabled(liveState) ? tracks.buildIndex(liveState) : null;
+      const target = canonicalTarget(item.target);
+      if (target.kind === 'last' && resolveLastFrameDisabled(liveState, index, ti)) {
+        return {accepted: false, warning: `${item.label}: kept as candidate (Last frame is disabled on continuous join).`};
+      }
+      const opening = target.kind === 'first' && !model.isFresh(liveState, index, ti);
+      const nextIdx = tracks.followingIndex(liveState, index, ti);
+      const ending = target.kind === 'last' && nextIdx !== null && !model.isFresh(liveState, nextIdx, ti);
+      let boundary = null;
+      if (opening || ending) {
+        if (typeof this.readBoundary !== 'function') {
+          return {accepted: false, warning: `${item.label}: kept as candidate (could not verify continuous boundary before auto-accept).`};
+        }
+        try {
+          boundary = await this.readBoundary(ending ? liveState.boxes[nextIdx].id : item.boxId);
+        } catch (err) {
+          if (ctx !== this.context?.()) return {accepted: false};
+          return {accepted: false, warning: `${item.label}: kept as candidate (${err?.message ?? err}).`};
+        }
+        if (ctx !== this.context?.()) return {accepted: false};
+        if (opening && (!boundary || boundary.renderedA || boundary.renderedB)) {
+          return {
+            accepted: false,
+            warning: `${item.label}: kept as candidate (predecessor or clip is already rendered; accepting would convert Continue to Cut).`,
+          };
+        }
+      }
+      let pinned = null;
+      if (typeof this.pinGuide === 'function') {
+        try {
+          pinned = await this.pinGuide(image.file);
+        } catch (err) {
+          if (ctx !== this.context?.()) return {accepted: false};
+          return {accepted: false, warning: `${item.label}: kept as candidate (${err?.message ?? err}).`};
+        }
+      }
+      if (ctx !== this.context?.()) return {accepted: false};
+      if (before !== model.serialize(this.readState())) {
+        if (attempt === 2) {
+          return {accepted: false, warning: `${item.label}: kept as candidate (Timeline changed during auto-accept).`};
+        }
+        continue;
+      }
+      const nextState = structuredClone(this.readState());
+      try {
+        applyFrameGuide(nextState, item.boxId, target, image.file, {context: contextFrames, boundary});
+        if (pinned) acceptSceneAnchor(nextState, item.boxId, target, pinned);
+      } catch (err) {
+        return {accepted: false, warning: `${item.label}: kept as candidate (${err?.message ?? err}).`};
+      }
+      this.undoStep?.();
+      await this.writeState(nextState);
+      this.undoStep?.();
+      return {accepted: true};
+    }
+    return {accepted: false};
+  }
+
+  async run(items, {autoAccept = false} = {}) {
+    if (this.batch) throw new Error('Still batch generation is already running.');
+    if (!Array.isArray(items) || !items.length) throw new Error('Select at least one still to generate.');
+    await this.ready?.();
+    const ctx = this.context?.();
+
+    if (typeof this.stillControls === 'function') {
+      const controls = await this.stillControls();
+      if (ctx !== this.context?.()) return {state: 'cancelled', completed: 0, total: items.length, accepted: 0, skipped: 0, warnings: []};
+      if (!controls) {
+        throw new Error("Connect an image workflow to this Timeline's still_image input before generating stills.");
+      }
+    }
+
+    // One-shot reference readiness preflight across all target boxes.
+    const initialState = this.readState();
+    const refFlags = preparationOf(initialState).generate ?? {};
+    if (Object.values(refFlags).some(Boolean) && typeof this.referenceCatalog === 'function') {
+      const catalog = await this.referenceCatalog();
+      if (ctx !== this.context?.()) return {state: 'cancelled', completed: 0, total: items.length, accepted: 0, skipped: 0, warnings: []};
+      const missingSet = new Set();
+      for (const boxId of new Set(items.map((item) => item.boxId))) {
+        for (const key of requiredAssets(this.readState(), boxId, catalog)) missingSet.add(key);
+      }
+      const missing = [...missingSet];
+      if (missing.length) {
+        await this.openReferencePreparation?.(missing);
+        const outcome = {
+          state: 'blocked',
+          blocked: 'references',
+          missing,
+          completed: 0,
+          total: items.length,
+          accepted: 0,
+          skipped: 0,
+          warnings: [],
+          error: 'Prepare and approve the missing references, or disable their preparation requirement.',
+        };
+        this.lastOutcome = outcome;
+        this.onChange();
+        return outcome;
+      }
+    }
+
+    const batch = this.batch = {
+      items: items.map((item) => ({
+        key: item.key ?? itemKey(item.boxId, item.target),
+        boxId: item.boxId,
+        target: canonicalTarget(item.target),
+        label: item.label ?? `${item.boxId} · ${targetLabel(item.target)}`,
+      })),
+      total: items.length,
+      completed: 0,
+      accepted: 0,
+      skipped: 0,
+      current: null,
+      currentPromptId: null,
+      autoAccept: Boolean(autoAccept),
+      stop: false,
+      warnings: [],
+    };
+    this.lastOutcome = null;
+    this._settledPromptIds.clear();
+    this.onChange();
+
+    let outcomeState = 'done';
+    let errorMessage = '';
+    let failedLabel = '';
+
+    try {
+      for (const item of batch.items) {
+        if (batch.stop || ctx !== this.context?.()) {
+          outcomeState = 'stopped';
+          break;
+        }
+        const liveState = this.readState();
+        const boxIndex = liveState.boxes.findIndex((box) => box.id === item.boxId);
+        if (boxIndex < 0 || model.isImported(liveState, boxIndex)) {
+          batch.skipped++;
+          this.onChange();
+          continue;
+        }
+        const ti = tracks.enabled(liveState) ? tracks.buildIndex(liveState) : null;
+        if (item.target.kind === 'last' && resolveLastFrameDisabled(liveState, boxIndex, ti)) {
+          batch.skipped++;
+          this.onChange();
+          continue;
+        }
+        const resolved = frameTargets(liveState, boxIndex, this.contextFrames(), ti)
+          .find((entry) => targetKey(entry.target) === targetKey(item.target));
+        if (!resolved || hasInFlightReceipt(liveState, item.boxId, item.target)) {
+          batch.skipped++;
+          this.onChange();
+          continue;
+        }
+        const {prompt} = resolveTargetPrompt(liveState, boxIndex, item.target);
+        if (!prompt.trim()) {
+          batch.skipped++;
+          this.onChange();
+          continue;
+        }
+        const box = liveState.boxes[boxIndex];
+        const saved = findPreview(box, item.target);
+        const seed = saved?.still_seed != null ? saved.still_seed : model.newSeed();
+        const request = {
+          box: item.boxId,
+          target: structuredClone(item.target),
+          frame: resolved.frame,
+          prompt,
+          seed,
+          source: null,
+          ...(saved?.still_continuity === 'off' ? {continuity: 'off'} : {}),
+        };
+
+        batch.current = item;
+        batch.currentPromptId = null;
+        this.onChange();
+
+        let receipt = await this.generateStill(request);
+        batch.currentPromptId = receipt?.prompt_id ?? null;
+        this.onChange();
+
+        while (receipt && !TERMINAL_STATES.has(receipt.state)) {
+          if (receipt.state === 'unknown') {
+            throw new Error(
+              `${item.label} acknowledgement is unknown. Recover the existing request before resuming batch generation.`,
+            );
+          }
+          await this._wait(this.pollMs, receipt.prompt_id);
+          if (ctx !== this.context?.()) {
+            outcomeState = 'stopped';
+            break;
+          }
+          await this.recoverStills?.();
+          if (ctx !== this.context?.()) {
+            outcomeState = 'stopped';
+            break;
+          }
+          const latest = (this.readState().still_requests ?? []).find(
+            (row) => row.prompt_id === receipt.prompt_id && (!receipt.request_id || row.request_id === receipt.request_id),
+          );
+          if (latest) receipt = latest;
+        }
+        if (ctx !== this.context?.()) {
+          outcomeState = 'stopped';
+          break;
+        }
+        if (receipt?.state === 'cancelled') {
+          batch.stop = true;
+          outcomeState = 'stopped';
+          break;
+        }
+        if (receipt?.state !== 'complete') {
+          failedLabel = item.label;
+          throw new Error(
+            `${item.label} generation ${receipt?.state ?? 'failed'}${receipt?.error ? ': ' + receipt.error : ''}. `
+            + `Earlier candidates (${batch.completed} of ${batch.total}) are retained.`,
+          );
+        }
+
+        if (batch.autoAccept) {
+          const accepted = await this._tryAutoAccept(item, receipt.images?.[0], ctx);
+          if (accepted.accepted) batch.accepted++;
+          if (accepted.warning) batch.warnings.push(accepted.warning);
+        }
+        batch.completed++;
+        batch.currentPromptId = null;
+        this.onChange();
+      }
+      if (batch.stop && outcomeState === 'done') outcomeState = 'stopped';
+    } catch (error) {
+      outcomeState = 'failed';
+      errorMessage = error?.message ?? String(error);
+      throw error;
+    } finally {
+      const wake = this._wake;
+      this._wake = null;
+      this._settledPromptIds.clear();
+      wake?.();
+      this.lastOutcome = {
+        state: outcomeState,
+        completed: batch.completed,
+        total: batch.total,
+        accepted: batch.accepted,
+        skipped: batch.skipped,
+        warnings: [...batch.warnings],
+        error: errorMessage,
+        failedLabel,
+      };
+      this.batch = null;
+      this.onChange();
+    }
+    return this.lastOutcome;
+  }
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function ensureStyle() {
+  if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
+  const style = el('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  document.head.append(style);
+}
+
+const SCOPES = [
+  ['missing', 'Missing'],
+  ['unaccepted', 'Unaccepted'],
+  ['clip', 'Current clip'],
+  ['all', 'All'],
+];
+
+const KINDS = [
+  ['first', 'First'],
+  ['last', 'Last'],
+  ['shot', 'Interior shots'],
+];
+
+export class StillBatchControl {
+  constructor(editor) {
+    ensureStyle();
+    this.editor = editor;
+    this.host = editor.host;
+    this.scope = 'missing';
+    this.kinds = new Set(['first', 'last', 'shot']);
+    this.selectedKeys = null;
+    this.customSelection = false;
+    this.autoAccept = false;
+    this.message = '';
+    this.error = false;
+    this.context = this.host?.referenceContext?.();
+
+    this.root = el('div', 'h3ct-still-batch');
+    this.root.setAttribute('aria-label', 'Batch still generation');
+    this.button = el('button', 'h3ct-button', 'Generate stills');
+    this.button.type = 'button';
+    decorateIcon(this.button, 'stills', 'Generate stills', {text: true});
+    this.button.addEventListener('click', () => this.open());
+
+    this.stopButton = el('button', 'h3ct-button', 'Stop after current');
+    this.stopButton.type = 'button';
+    this.stopButton.hidden = true;
+    this.stopButton.addEventListener('click', () => this.stop());
+
+    this.statusEl = el('span', 'h3ct-hint');
+    this.statusEl.setAttribute('role', 'status');
+    this.statusEl.hidden = true;
+
+    this.root.append(this.button, this.stopButton, this.statusEl);
+    this.buildDialog();
+    this.render();
+  }
+
+  buildDialog() {
+    const dialog = this.dialog = el('dialog', 'h3csb-dialog');
+    dialog.setAttribute('aria-label', 'Batch generate stills');
+    dialog.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.close();
+      }
+    });
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.close();
+    });
+
+    const head = el('div', 'h3csb-head');
+    this.closeTopButton = el('button', 'h3ct-button', 'Close');
+    this.closeTopButton.type = 'button';
+    this.closeTopButton.addEventListener('click', () => this.close());
+    head.append(el('h2', null, 'Batch generate stills'), this.closeTopButton);
+
+    this.scopesEl = el('div', 'h3csb-scopes');
+    this.scopesEl.setAttribute('role', 'group');
+    this.scopesEl.setAttribute('aria-label', 'Still batch scope');
+    this.scopeButtons = {};
+    for (const [id, label] of SCOPES) {
+      const btn = el('button', null, label);
+      btn.type = 'button';
+      btn.dataset.scope = id;
+      btn.addEventListener('click', () => this.setScope(id));
+      this.scopeButtons[id] = btn;
+      this.scopesEl.append(btn);
+    }
+
+    this.kindsEl = el('div', 'h3csb-kinds');
+    this.kindInputs = {};
+    for (const [kind, label] of KINDS) {
+      const wrap = el('label');
+      const input = el('input');
+      input.type = 'checkbox';
+      input.checked = true;
+      input.dataset.kind = kind;
+      input.addEventListener('change', () => {
+        if (input.checked) this.kinds.add(kind);
+        else this.kinds.delete(kind);
+        this.customSelection = false;
+        this.renderDialog();
+      });
+      this.kindInputs[kind] = input;
+      wrap.append(input, el('span', null, label));
+      this.kindsEl.append(wrap);
+    }
+
+    this.listEl = el('div', 'h3csb-list');
+    this.listEl.setAttribute('aria-label', 'Stills to generate');
+
+    const optionWrap = el('div', 'h3csb-option-wrap');
+    const optionLabel = el('label', 'h3csb-option');
+    this.autoAcceptInput = el('input');
+    this.autoAcceptInput.type = 'checkbox';
+    this.autoAcceptInput.checked = false;
+    this.autoAcceptInput.setAttribute('aria-label', 'Auto-accept generated stills as guides (chain continuity)');
+    this.autoAcceptInput.addEventListener('change', () => {
+      this.autoAccept = Boolean(this.autoAcceptInput.checked);
+    });
+    optionLabel.append(this.autoAcceptInput, el('span', null, 'Auto-accept generated stills as guides (chain continuity)'));
+    optionWrap.append(
+      optionLabel,
+      el('small', null, 'Off saves reviewable candidates. On accepts each new still as its frame guide before preparing the next, while keeping rendered continuous joins intact.'),
+    );
+
+    this.progressWrap = el('div', 'h3csb-progress');
+    this.progressWrap.hidden = true;
+    this.progressEl = el('progress');
+    this.progressEl.setAttribute('aria-label', 'Batch still generation progress');
+    this.progressTextEl = el('p', 'h3csb-status');
+    this.progressWrap.append(this.progressEl, this.progressTextEl);
+
+    this.dialogStatusEl = el('p', 'h3csb-status');
+    this.dialogStatusEl.setAttribute('role', 'status');
+    this.dialogStatusEl.hidden = true;
+    this.warningsEl = el('ul', 'h3csb-warnings');
+    this.warningsEl.hidden = true;
+
+    const foot = el('div', 'h3csb-foot');
+    this.footNoteEl = el('span', 'h3csb-foot-note');
+    this.dialogStopButton = el('button', 'h3ct-button', 'Stop after current');
+    this.dialogStopButton.type = 'button';
+    this.dialogStopButton.hidden = true;
+    this.dialogStopButton.addEventListener('click', () => this.stop());
+    this.runButton = el('button', 'h3ct-button h3ct-primary', 'Generate stills');
+    this.runButton.type = 'button';
+    this.runButton.addEventListener('click', () => this.start());
+    this.closeBottomButton = el('button', 'h3ct-button', 'Close');
+    this.closeBottomButton.type = 'button';
+    this.closeBottomButton.addEventListener('click', () => this.close());
+    foot.append(this.footNoteEl, this.dialogStopButton, this.closeBottomButton, this.runButton);
+
+    dialog.append(head, this.scopesEl, this.kindsEl, this.listEl, optionWrap, this.progressWrap,
+      this.dialogStatusEl, this.warningsEl, foot);
+  }
+
+  entries() {
+    const state = this.editor?.state ?? {boxes: []};
+    const images = this.host?.connected?.()?.images ?? [];
+    return collectStillBatchEntries(state, {
+      context: this.host?.context?.() ?? 39,
+      images,
+      status: this.editor?.status ?? null,
+      selectedIndex: this.editor?.selected ?? 0,
+    });
+  }
+
+  effectiveSelection(entries) {
+    if (!this.customSelection || !this.selectedKeys) {
+      return selectBatchKeys(entries, {
+        scope: this.scope,
+        kinds: [...this.kinds],
+        selectedIndex: this.editor?.selected ?? 0,
+      });
+    }
+    const eligible = new Set(entries.filter((entry) => entry.eligible).map((entry) => entry.key));
+    return new Set([...this.selectedKeys].filter((key) => eligible.has(key)));
+  }
+
+  setScope(scope) {
+    this.scope = scope;
+    this.customSelection = false;
+    this.selectedKeys = null;
+    this.renderDialog();
+  }
+
+  open() {
+    if (!this.host?.startStillBatch) return;
+    if (!this.dialog.parentNode) {
+      const mount = (typeof document !== 'undefined' ? document.body : null) ?? this.root;
+      mount.append(this.dialog);
+    }
+    this.customSelection = false;
+    this.selectedKeys = null;
+    this.message = '';
+    this.error = false;
+    this.dialog.showModal?.();
+    this.dialog.open = true;
+    this.renderDialog();
+  }
+
+  close() {
+    if (this.dialog.open) {
+      this.dialog.close?.();
+      this.dialog.open = false;
+    }
+  }
+
+  stop() {
+    this.host?.stopStillBatch?.();
+    this.render();
+  }
+
+  async start() {
+    if (!this.host?.startStillBatch || this.host.stillBatch?.()) return;
+    if (this.editor?.promptDraftsReady?.() === false) {
+      this.message = 'Finish or discard the unsaved prompt fields before generating stills.';
+      this.error = true;
+      this.render();
+      return;
+    }
+    const entries = this.entries();
+    const chosen = this.effectiveSelection(entries);
+    const items = entries.filter((entry) => chosen.has(entry.key));
+    if (!items.length) {
+      this.message = 'Select at least one eligible still to generate.';
+      this.error = true;
+      this.render();
+      return;
+    }
+    this.message = '';
+    this.error = false;
+    this.render();
+    try {
+      const outcome = await this.host.startStillBatch(items, {autoAccept: this.autoAccept});
+      if (outcome?.blocked === 'references') {
+        this.message = outcome.error || 'Prepare and approve missing references first.';
+        this.error = false;
+        this.close();
+      } else if (outcome) {
+        const suffix = outcome.accepted ? `, ${outcome.accepted} accepted` : '';
+        this.message = outcome.state === 'stopped'
+          ? `Stopped after ${outcome.completed} of ${outcome.total} stills${suffix}. Earlier candidates were kept.`
+          : `Generated ${outcome.completed} of ${outcome.total} stills${suffix}.`;
+        this.error = false;
+      }
+    } catch (err) {
+      this.message = err?.message ?? String(err);
+      this.error = true;
+    } finally {
+      this.customSelection = false;
+      this.selectedKeys = null;
+      this.render();
+    }
+  }
+
+  render() {
+    const ctx = this.host?.referenceContext?.();
+    if (ctx !== this.context) {
+      this.context = ctx;
+      this.message = '';
+      this.error = false;
+      this.customSelection = false;
+      this.selectedKeys = null;
+      this.close();
+    }
+    const available = typeof this.host?.startStillBatch === 'function';
+    this.root.hidden = !available;
+    if (!available) return;
+
+    const batch = this.host?.stillBatch?.() ?? null;
+    const entries = this.entries();
+    const missing = defaultMissingCount(entries);
+    const readonly = Boolean(this.editor?.readOnly?.length);
+    const hasBoxes = (this.editor?.state?.boxes?.length ?? 0) > 0;
+
+    if (batch) {
+      setIconLabel(this.button, `Generating stills ${batch.completed}/${batch.total}…`);
+      this.button.disabled = false;
+      this.button.title = 'Open batch still generation progress';
+      this.stopButton.hidden = false;
+      this.stopButton.disabled = Boolean(batch.stop);
+      setText(this.stopButton, batch.stop ? 'Stopping…' : 'Stop after current');
+      this.statusEl.hidden = false;
+      setText(
+        this.statusEl,
+        batch.current
+          ? `${batch.current.label}${batch.stop ? ' (stopping after current)' : ''}`
+          : `Preparing ${batch.total} stills…`,
+      );
+    } else {
+      const label = missing > 0 ? `Generate stills (${missing})` : 'Generate stills';
+      setIconLabel(this.button, label);
+      this.button.disabled = readonly || !hasBoxes;
+      this.button.title = readonly
+        ? 'Timeline is read-only.'
+        : !hasBoxes
+          ? 'Add clips to generate stills.'
+          : missing > 0
+            ? `Batch generate stills (${missing} missing across the Timeline)`
+            : 'Batch generate stills across clips';
+      this.stopButton.hidden = true;
+      const note = this.message || '';
+      this.statusEl.hidden = !note;
+      setText(this.statusEl, note);
+    }
+
+    if (this.dialog.open) this.renderDialog(entries, batch);
+  }
+
+  renderDialog(entries = this.entries(), batch = this.host?.stillBatch?.() ?? null) {
+    const readonly = Boolean(this.editor?.readOnly?.length);
+    const busy = Boolean(batch);
+    const kinds = [...this.kinds];
+    const selectedIndex = this.editor?.selected ?? 0;
+    const chosen = this.effectiveSelection(entries);
+    if (!this.customSelection) this.selectedKeys = new Set(chosen);
+
+    for (const [id, label] of SCOPES) {
+      const count = selectBatchKeys(entries, {scope: id, kinds, selectedIndex}).size;
+      const btn = this.scopeButtons[id];
+      btn.setAttribute('aria-pressed', String(!this.customSelection && this.scope === id));
+      btn.disabled = busy;
+      setText(btn, `${label} (${count})`);
+    }
+    for (const [kind] of KINDS) {
+      const input = this.kindInputs[kind];
+      input.checked = this.kinds.has(kind);
+      input.disabled = busy;
+    }
+    this.autoAcceptInput.checked = this.autoAccept;
+    this.autoAcceptInput.disabled = busy || readonly;
+
+    const rows = [];
+    for (const entry of entries) {
+      if (!this.kinds.has(entry.target.kind)) continue;
+      const row = el('label', `h3csb-row${entry.eligible ? '' : ' disabled'}`);
+      row.dataset.key = entry.key;
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = entry.eligible && chosen.has(entry.key);
+      box.disabled = busy || readonly || !entry.eligible;
+      box.setAttribute('aria-label', `Select ${entry.label}`);
+      box.addEventListener('change', () => {
+        const next = new Set(this.effectiveSelection(this.entries()));
+        if (box.checked) next.add(entry.key);
+        else next.delete(entry.key);
+        this.selectedKeys = next;
+        this.customSelection = true;
+        this.renderDialog();
+      });
+
+      const main = el('span', 'h3csb-row-main');
+      main.append(el('span', 'h3csb-row-title', entry.label));
+      const detail = entry.ineligibleReason || entry.hint;
+      if (detail) main.append(el('span', 'h3csb-row-sub', detail));
+
+      const badges = el('span', 'h3csb-badges');
+      if (entry.eligible && entry.promptSource !== 'none') {
+        const promptBadge = {manual: 'Manual prompt', prepared: 'Prepared prompt', clip: 'Clip prompt'}[entry.promptSource];
+        if (promptBadge) badges.append(el('span', 'h3csb-badge', promptBadge));
+      }
+      const badgeClass = entry.status === 'guide' || entry.status === 'endpoint'
+        ? 'guide'
+        : entry.status === 'candidate'
+          ? 'candidate'
+          : entry.status === 'missing'
+            ? 'missing'
+            : 'disabled';
+      badges.append(el('span', `h3csb-badge ${badgeClass}`, entry.statusLabel));
+
+      row.append(box, main, badges);
+      rows.push(row);
+    }
+
+    if (rows.length) this.listEl.replaceChildren(...rows);
+    else this.listEl.replaceChildren(el('p', 'h3csb-empty', 'No stills match the selected frame types.'));
+
+    this.progressWrap.hidden = !batch;
+    if (batch) {
+      this.progressEl.max = Math.max(1, batch.total);
+      this.progressEl.value = batch.completed;
+      setText(
+        this.progressTextEl,
+        `Generating ${batch.current?.label ?? 'stills'}: ${batch.completed} of ${batch.total}`
+        + (batch.accepted ? ` · ${batch.accepted} accepted` : '')
+        + (batch.stop ? ' (stopping after current)' : ''),
+      );
+    }
+
+    const lastOutcome = !batch ? this.host?.stillBatchOutcome?.() : null;
+    const statusText = this.message || lastOutcome?.error || '';
+    this.dialogStatusEl.hidden = !statusText;
+    this.dialogStatusEl.classList.toggle('error', Boolean(this.error || lastOutcome?.state === 'failed'));
+    setText(this.dialogStatusEl, statusText);
+
+    const warnings = batch ? batch.warnings : (lastOutcome?.warnings ?? []);
+    this.warningsEl.hidden = !warnings.length;
+    if (warnings.length) {
+      this.warningsEl.replaceChildren(...warnings.map((w) => el('li', null, w)));
+    } else {
+      this.warningsEl.replaceChildren();
+    }
+
+    const count = chosen.size;
+    const disabledCount = entries.filter((entry) => entry.disabledContinuousLast).length;
+    setText(
+      this.footNoteEl,
+      `${count} selected` + (disabledCount ? ` · ${disabledCount} continuous Last disabled` : ''),
+    );
+    this.dialogStopButton.hidden = !busy;
+    this.dialogStopButton.disabled = Boolean(batch?.stop);
+    setText(this.dialogStopButton, batch?.stop ? 'Stopping…' : 'Stop after current');
+    this.runButton.disabled = busy || readonly || count === 0;
+    setText(this.runButton, busy ? 'Generating…' : count === 1 ? 'Generate 1 still' : `Generate ${count} stills`);
+  }
+
+  destroy() {
+    this.close();
+    this.dialog.remove();
+  }
+}

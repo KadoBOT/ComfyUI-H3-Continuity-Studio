@@ -52,6 +52,7 @@ for (const [kind, url] of [['first', '/view?filename=first.png&subfolder=frames&
   ['last', '/view?filename=last.png&subfolder=frames&type=input']]) {
   test(`${kind} reference fills the shared Timeline/Shot marker and Shots image`, () => {
     const target = editor();
+    target.state.boxes[1].cut = true;
     const before = model.serialize(target.state);
     const mark = marker(target, kind), accepted = hero(target, kind);
     assert.equal(images(mark)[0]?.dataset.src, url);
@@ -61,6 +62,49 @@ for (const [kind, url] of [['first', '/view?filename=first.png&subfolder=frames&
     assert.equal(model.serialize(target.state), before, 'displaying a reference does not create a guide');
   });
 }
+
+test('continuous follower disables clip Last reference non-destructively and delegates to next clip First', async () => {
+  const target = editor();
+  target.renderTrack = () => {};
+  target.renderPanel = () => {};
+  // Clip b has cut: false (continuous), while clip a still holds saved last='image18' and a saved last guide.
+  target.state.boxes[0].previews = [{target: {kind: 'last'}, frame: 72, guide: file('old_a_last.png'), still_prompt: 'Saved A last'}];
+  const before = model.serialize(target.state);
+  const mark = marker(target, 'last');
+  assert.equal(mark.classList.contains('continuous-linked'), true);
+  assert.equal(images(mark).length, 0, 'clip a disabled last slot and guide are not rendered');
+  assert.match(mark.textContent, /→ Clip 2 First/);
+
+  const accepted = hero(target, 'last');
+  assert.equal(target.frameImages.promptEl.disabled, true);
+  assert.equal(target.frameImages.generateButton.disabled, true);
+  assert.equal(target.frameImages.uploadButton.disabled, true);
+  assert.match(target.frameImages.boundaryHintEl.textContent, /Last frame disabled \(continuous\)/);
+  assert.match(target.frameImages.boundaryHintEl.textContent, /preserved/);
+  assert.equal(model.serialize(target.state), before, 'rendering disabled Last never deletes saved Last data');
+
+  // Once clip b accepts a First guide, clip a's disabled Last marker and panel preview clip b's First guide.
+  target.state.boxes[1].previews = [{target: {kind: 'first'}, frame: 0, guide: file('b_first.png')}];
+  const linkedMark = marker(target, 'last');
+  assert.equal(images(linkedMark)[0]?.dataset.src, viewUrl(file('b_first.png')));
+  assert.equal(linkedMark.classList.contains('accepted'), true);
+  const linkedAccepted = hero(target, 'last');
+  assert.equal(images(linkedAccepted)[0]?.src, viewUrl(file('b_first.png')));
+  const jumpBtn = findAll(linkedAccepted, node => node.tagName === 'BUTTON' && /Edit Clip 2 · First frame/.test(node.textContent))[0];
+  assert.ok(jumpBtn, 'jump button points to Clip 2 First frame');
+  jumpBtn.click();
+  await Promise.resolve();
+  assert.equal(target.selected, 1);
+  assert.equal(target.frameImages.boxId, 'b');
+  assert.deepEqual(target.frameImages.target, {kind: 'first'});
+
+  // Switching clip b to Cut immediately reactivates clip a's preserved Last data.
+  target.selected = 0;
+  target.state.boxes[1].cut = true;
+  const restoredMark = marker(target, 'last');
+  assert.equal(restoredMark.classList.contains('continuous-linked'), false);
+  assert.equal(images(restoredMark)[0]?.dataset.src, viewUrl(file('old_a_last.png')));
+});
 
 test('node previews without a media file appear in both views and the enlarged image', async () => {
   const target = editor();
@@ -115,5 +159,18 @@ test('a long Timeline resolves connected references once for all its frame marke
   target.host.connected = () => { reads++; return {images: refs, audios: []}; };
   target.renderStills(88 * 73, 1200);
   assert.equal(reads, 1);
-  assert.equal(images(target.stillsEl).length, 89, 'First on clip 1 and Last on all 88 clips');
+  assert.equal(images(target.stillsEl).length, 2, 'First on clip 1 and Last on final clip 88 while clips 1..87 are continuous');
+
+  // With cut boundaries, all 88 Last references are active and connected() is still resolved once.
+  target.state.boxes = Array.from({length: 88}, (_, index) => ({
+    ...target.state.boxes[0],
+    id: `cut${index}`,
+    cut: index > 0,
+    first: index === 0 ? 'image17' : '',
+    flf_refmods: false,
+  }));
+  reads = 0;
+  target.renderStills(88 * 73, 1200);
+  assert.equal(reads, 1);
+  assert.equal(images(target.stillsEl).length, 89, 'First on clip 1 and Last on all 88 cut clips');
 });

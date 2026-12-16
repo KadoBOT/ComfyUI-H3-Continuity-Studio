@@ -411,7 +411,8 @@ STRUCTURED_PROMPT_INSTRUCTIONS = """Structured MiniMax H3 JSON output (following
 - `shots`: 1 or more shots in playback order. Shot 1 has `start_seconds: 0` (no timestamp). Later shots have strictly increasing `start_seconds` within the clip duration and `transition` (`"cut"`, `"continue"`, or `""`).
 - Put each shot's main visual narrative in `description` (do NOT put `Sound:`, `Breathing:`, `Lighting:`, or other cue labels inside `description` — use the dedicated JSON fields). Put diegetic shot foley in `scene_sound`, and spoken lines in `dialogue` (with stable speaker IDs like `["S1"]`, `language` like `"English"`, verbatim `text`).
 - `overall_soundscape`: 1-4 sentences summarizing clip-wide ambient & physical sound (do not repeat dialogue here; use `"N/A"` only for complete silence).
-- `non_diegetic_music`: audience-only background music description (instrumentation, tempo, dynamics), or `"N/A"` if none."""
+- `non_diegetic_music`: audience-only background music description (instrumentation, tempo, dynamics), or `"N/A"` if none.
+- `ending_summary`: a concrete visual snapshot of the EXACT final frame at `t = duration` seconds (after the clip's action and camera movement complete) — specify final subject locations, completed poses/expressions, updated prop/object states, final camera framing/position, and visible physical consequences. Whenever action or camera motion occurs, make `ending_summary` clearly visually distinct from the opening frame (never merely restate the beat or opening pose)."""
 
 ADVANCED_PROMPT_INSTRUCTIONS = """Advanced prompt mode is ON — apply the MiniMax H3 Singularity enhanced writing structure on top of the official MiniMax H3 sections.
 Every per-shot field is optional (leave truly inapplicable fields as `""` or `[]`), so omit anything that does not apply to the shot, but actively populate many meaningful fields across `action`, `camera`, `lighting`, `acting`, and `continuity` inside each shot object (never leave all advanced categories blank):
@@ -2240,9 +2241,22 @@ async def expand_clip(
     user_parts.append("\n".join(clip_lines))
 
     if next_idx is not None:
-        next_beat = str(boxes[next_idx].get("beat") or "").strip()
+        next_box = boxes[next_idx]
+        next_transition = (
+            "starts a new scene" if next_box.get("new_scene")
+            else ("starts with a camera cut" if next_box.get("cut") else "continues seamlessly from this clip's ending")
+        )
+        next_beat = str(next_box.get("beat") or "").strip()
+        boundary_line = f"Following clip boundary: Clip {next_idx + 1} {next_transition}."
         if next_beat:
-            user_parts.append(f"Upcoming next clip beat (for smooth flow only; do not play it yet): {next_beat}")
+            boundary_line += f" Upcoming next clip beat (for smooth flow only; do not play it yet): {next_beat}"
+        user_parts.append(boundary_line)
+    else:
+        user_parts.append("Following clip boundary: final clip of the sequence.")
+    user_parts.append(
+        f"For `ending_summary`, write a concrete visual snapshot of the exact final frame after {dur_s}s "
+        "(final subject positions, completed poses/expressions, updated prop states, final camera framing, and physical consequences)."
+    )
 
     images = [img for img in story["idea_images"] if isinstance(img, dict)]
     if immediate_prev_idx is not None:

@@ -6,11 +6,11 @@ The **Story bible** is the Timeline's **Entity Registry** of **characters, place
 
 Open the **Cast** drawer from Studio's collapsed 56px Left Rail (click the expand icon for a wider 2-column layout).
 
-**Reference images** opens first. Filter Characters, Locations or Objects, or search by name; filtering does not change which categories are generated. Select a reference in the thumbnail list to edit one description and review its images. On a phone, **Back to references** returns to the list.
+**Reference images** opens first. Filter Characters, Locations or Objects, or search by name; filtering does not change which categories are generated. Select a reference in the thumbnail list to edit one description and inspect its candidates (click any thumbnail for a full-size preview). On a phone, **Back to references** returns to the list.
 
-**Batch options** selects categories for **Generate missing**; **Include in batch** controls one asset. Generator settings and stop-after-current remain beside the batch action. **Add object** opens a short object form. Seed and dimensions live under Advanced.
+Each category tab has its own **Prepare** switch for **Generate missing**; **Include in batch** controls one asset. Generator settings and stop-after-current remain beside the batch action. **Add object** opens a short object form. Seed and dimensions live under Advanced.
 
-An uploaded reference is ready immediately. A generated candidate needs an explicit **Use as reference** approval; an out-of-date candidate cannot silently replace the approved image. Prompt edits survive catalog refreshes, and generation or upload errors leave the editor available for recovery.
+An uploaded reference is ready immediately. **Auto-approve** (on by default) automatically approves newly generated or uploaded candidates for references that do not have an approved image yet, while keeping already-approved references unchanged when you regenerate to compare candidates. Whenever unapproved candidates are ready, approve individually right from the list row (**Approve**) or approve the entire visible category in one undoable step with **Approve ready (N)**; an out-of-date candidate can never silently replace an approved image. Prompt edits survive catalog refreshes, and generation or upload errors leave the editor available for recovery.
 
 [![The Cast page with three entities](../assets/screens/cast-built.png)](../assets/screens/cast-built.png)
 

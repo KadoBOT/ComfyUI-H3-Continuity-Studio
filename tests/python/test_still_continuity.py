@@ -350,7 +350,11 @@ class StillContinuityResolveTest(unittest.TestCase):
         self.assertEqual(len(plan["sources"]), 3)
         self.assertEqual(plan["sources"][0]["kind"], "guide")
         self.assertEqual(plan["sources"][0]["box_id"], "b2")
-        self.assertEqual(plan["sources"][0]["label"], "earlier guide in this clip")
+        self.assertEqual(plan["sources"][0]["label"], "opening frame of this clip (t=0s)")
+        self.assertTrue(plan["sources"][0]["same_clip"])
+        self.assertTrue(plan["sources"][0]["same_clip_opening"])
+        self.assertEqual(plan["target_kind"], "last")
+        self.assertEqual(plan["duration_seconds"], 1.6)
         self.assertEqual(plan["sources"][1]["kind"], "video_frame")
         self.assertEqual(plan["sources"][1]["box_id"], "b1")
         self.assertEqual(plan["sources"][2]["kind"], "video_frame")
@@ -528,6 +532,64 @@ class PromptClauseAndApiSummaryTest(unittest.TestCase):
 
         vl_only = still_continuity.prompt_clause({"reason": "cut"}, [], vl_summary="Warm brass elevator.")
         self.assertEqual(vl_only, "Continuity details: Warm brass elevator.")
+
+        # Cut Last frame with same-clip opening ref X + duration + time-invariant VL traits
+        last_same = still_continuity.prompt_clause(
+            {"reason": "cut", "target_kind": "last", "duration_seconds": 5.0},
+            [("<Picture 3>", {"scope": "full", "same_clip": True, "same_clip_opening": True})],
+            target_kind="last",
+            vl_summary="Woman in burgundy trench coat in rain-slicked brick alley.",
+            duration_s=5.0,
+        )
+        self.assertIn("FINAL frame 5 seconds later", last_same)
+        self.assertIn("EARLIER opening moment (t = 0s)", last_same)
+        self.assertIn("do NOT copy the opening pose", last_same)
+        self.assertIn("Time-invariant identity and setting traits", last_same)
+
+        # Cut Last frame with sheets-only (X omitted from pixel refs, VL-only)
+        last_vl_only = still_continuity.prompt_clause(
+            {"reason": "cut", "target_kind": "last", "duration_seconds": 4.0},
+            [],
+            target_kind="last",
+            vl_summary="Warm tungsten café interior, woman in green wool coat.",
+            duration_s=4.0,
+        )
+        self.assertIn("FINAL frame after 4 seconds", last_vl_only)
+        self.assertIn("Time-invariant identity and setting traits", last_vl_only)
+
+    def test_project_last_frame_prompt_extracts_end_state_and_closing_shot(self):
+        multi_shot = (
+            "subject_definitions:\n"
+            "<Subject 1> is Mira wearing a dark green coat; appearance reference: @image1\n\n"
+            "detailed_description:\n"
+            "Clean modern digital cinematography, warm tungsten light.\n"
+            "[Shot 1] Wide shot. Initial state: <Subject 1> stands near the doorway holding a closed brass key.\n"
+            "Trigger: She hears footsteps.\n"
+            "End state: <Subject 1> sits beside the window looking out.\n"
+            "[Shot 2] At 00:02.000, Close-up. Initial state: <Subject 1> reaches toward the tabletop lamp.\n"
+            "End state: <Subject 1> has switched the lamp off, resting both palms flat on the dark wooden table in dim blue twilight.\n\n"
+            "overall_soundscape:\nRain against glass.\n\n"
+            "non_diegetic_music:\nLow cello."
+        )
+        end_state = still_continuity.extract_closing_end_state(multi_shot)
+        self.assertIn("switched the lamp off", end_state)
+        self.assertNotIn("doorway", end_state)
+
+        projected = still_continuity.project_last_frame_prompt(
+            multi_shot,
+            duration_s=5.0,
+            ending_summary="Mira rests both hands on the darkened table beside the unlit lamp.",
+        )
+        self.assertIn("t = 5 seconds", projected)
+        self.assertIn("Mira rests both hands on the darkened table", projected)
+        self.assertIn("switched the lamp off", projected)
+        self.assertIn("@image1", projected)
+        self.assertNotIn("Initial state:", projected)
+        self.assertNotIn("subject_definitions:", projected)
+        self.assertNotIn("detailed_description:", projected)
+        self.assertNotIn("overall_soundscape:", projected)
+        self.assertNotIn("non_diegetic_music:", projected)
+        self.assertNotIn("doorway", projected)
 
     def test_surgical_preamble_conflict_stripping_never_mutates_shot_body(self):
         raw_prompt = (

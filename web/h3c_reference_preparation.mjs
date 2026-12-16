@@ -3,6 +3,34 @@ import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
 export const REFERENCE_CATEGORIES = ['cast','locations','props'];
+const AUTO_APPROVE_KEY = 'h3c_ref_auto_approve';
+
+export function readAutoApprovePreference() {
+  try {
+    const stored = globalThis.localStorage?.getItem(AUTO_APPROVE_KEY);
+    return stored == null ? true : stored !== 'false';
+  } catch { return true; }
+}
+
+export function writeAutoApprovePreference(enabled) {
+  try { globalThis.localStorage?.setItem(AUTO_APPROVE_KEY, enabled ? 'true' : 'false'); } catch {}
+}
+
+export function latestCurrentCandidate(row) {
+  const candidates = row?.candidates ?? [];
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    if (candidates[i]?.input_fingerprint === row.input_fingerprint) return candidates[i];
+  }
+  return null;
+}
+
+export function approvableReferences(rows) {
+  return rows.flatMap(row => {
+    if (!row || row.status === 'approved' || row.status === 'orphan') return [];
+    const candidate = latestCurrentCandidate(row);
+    return candidate ? [{row, candidate}] : [];
+  });
+}
 
 export function preparationOf(state) {
   return state.reference_preparation ?? {version:1, generate:{cast:false,locations:false,props:false}, assets:[], requests:[]};
@@ -27,7 +55,7 @@ export function requiredAssets(state, boxId, catalog) {
 
 export class ReferenceClient {
   constructor(host) {
-    this.host=host;this.batch=null;
+    this.host=host;this.batch=null;this.autoApprovePending=new Set();
     this.jobs=new ImageJobClient({request:(path,body)=>host.request(path,body),
       capture:request=>host.prepareReference(request),context:()=>host.referenceContext(),
       owner:host.referenceOwner?()=>host.referenceOwner():undefined,
@@ -79,9 +107,21 @@ export class ReferenceClient {
     }
     await this.host.writeReferenceState(state,options);check();
     if(receipt.state==='submitting'&&!preparationOf(this.host.referenceState()).generate[row.category])throw Error('Reference preparation was disabled before submission.');
+    if(receipt.state==='failed'||receipt.state==='cancelled')this.autoApprovePending.delete(receipt.prompt_id);
+    if(receipt.state==='complete'&&this.autoApprovePending.delete(receipt.prompt_id)&&row&&row.status!=='orphan'&&row.status!=='approved'&&receipt.input_fingerprint===row.input_fingerprint) {
+      const first=(receipt.images??[])[0];
+      if(first) {
+        try {
+          await applyReferenceApproval(this.host,{asset_key:receipt.asset_key,candidate_id:first.prompt_id+':'+first.batch_index,expected_revision:row.approved?.revision??0});
+          return receipt;
+        } catch {
+          // Keep the finished candidate saved if approval fails or edits raced.
+        }
+      }
+    }
     this.host.referenceChanged();return receipt;
   }
-  async generateAsset(key) {
+  async generateAsset(key,{autoApprove=false}={}) {
     if(this.host.referenceReady)await this.host.referenceReady();
     const context=this.host.referenceContext(),before=this.host.referenceState();
     const rows=await this.host.referenceCatalog();
@@ -91,12 +131,28 @@ export class ReferenceClient {
     const preparation=preparationOf(before);
     if(!preparation.generate[row.category])throw Error('Enable '+row.category+' reference preparation first.');
     if(preparation.requests.some(r=>r.asset_key===key&&!r.historical&&!['complete','failed','cancelled'].includes(r.state)))throw Error('This reference already has a submitted image; recover it before generating another.');
+    const shouldAutoApprove=Boolean(autoApprove&&row.status!=='approved');
     const state=structuredClone(before),stored=state.reference_preparation??=preparationOf(state);
     const index=stored.assets.findIndex(a=>a.key===key);
     const {prompt_parts,...plain}=structuredClone(row);
     if(index<0)stored.assets.push(plain);else stored.assets[index]={...stored.assets[index],...plain};
     await this.host.writeReferenceState(state);
-    return this.jobs.generate({asset_key:key,input_fingerprint:row.input_fingerprint,prompt:row.prompt,...(row.seed!=null?{seed:row.seed}:{}),...(row.size?{size:row.size}:{})});
+    const receipt=await this.jobs.generate({asset_key:key,input_fingerprint:row.input_fingerprint,prompt:row.prompt,...(row.seed!=null?{seed:row.seed}:{}),...(row.size?{size:row.size}:{})});
+    if(shouldAutoApprove&&receipt?.prompt_id&&!['failed','cancelled'].includes(receipt.state)) {
+      if(receipt.state==='complete') {
+        const first=(receipt.images??[])[0];
+        if(first&&receipt.input_fingerprint===row.input_fingerprint) {
+          try {
+            await applyReferenceApproval(this.host,{asset_key:key,candidate_id:first.prompt_id+':'+first.batch_index,expected_revision:row.approved?.revision??0});
+          } catch {
+            // Keep the saved candidate if approval fails.
+          }
+        }
+      } else {
+        this.autoApprovePending.add(receipt.prompt_id);
+      }
+    }
+    return receipt;
   }
   // The panel is told when a request changed, or the check failed, not after every check.
   // A finished image whose candidate was never saved (the reference was edited while it rendered, before this was kept).
@@ -140,7 +196,7 @@ export class ReferenceClient {
     finally {if(changed)this.host.referenceChanged();}
   }
   stopAfterCurrent() {if(this.batch&&!this.batch.stop){this.batch.stop=true;this.host.referenceChanged();}}
-  async generateSelected(keys) {
+  async generateSelected(keys,{autoApprove=false}={}) {
     if(this.batch)throw Error('Reference preparation is already running.');
     if(this.host.referenceReady)await this.host.referenceReady();
     const context=this.host.referenceContext();
@@ -152,7 +208,7 @@ export class ReferenceClient {
         if(!row||row.status==='orphan'||!preparationOf(this.host.referenceState()).generate[row.category])break;
         if(row.status==='approved'||row.candidates?.some(c=>c.input_fingerprint===row.input_fingerprint)){this.batch.completed++;continue;}
         this.batch.current=row.name;this.host.referenceChanged();
-        let receipt=await this.generateAsset(key);
+        let receipt=await this.generateAsset(key,{autoApprove});
         while(!['complete','failed','cancelled'].includes(receipt.state)) {
           await this.recover();
           if(context!==this.host.referenceContext())return;
@@ -175,22 +231,32 @@ export function settledPreparation(value) {
 }
 
 
-export async function applyReferenceApproval(host,request) {
+export async function applyReferenceApprovals(host,approvals) {
+  if(!Array.isArray(approvals)||!approvals.length)throw Error('Select at least one reference candidate to approve.');
   if(host.referenceReady)await host.referenceReady();
   const context=host.referenceContext(),timeline=stringifyJSON(host.referenceState());
-  const result=await host.request('/h3c/reference-assets/approve',{...request,timeline});
+  const payload=approvals.length===1?{...approvals[0],timeline}:{approvals,timeline};
+  const result=await host.request('/h3c/reference-assets/approve',payload);
   if(context!==host.referenceContext()||timeline!==stringifyJSON(host.referenceState()))throw Error('The Timeline changed during reference approval; current edits were preserved.');
-  if(!result.ok)throw Error(result.error??'Could not approve the reference.');
+  if(!result.ok||!result.timeline)throw Error(result.error??'Could not approve the reference.');
   if(host.referenceCatalog) {
-    const candidate=preparationOf(host.referenceState()).assets.find(a=>a.key===request.asset_key)?.candidates?.find(c=>c.id===request.candidate_id);
-    const row=(await host.referenceCatalog()).find(r=>r.key===request.asset_key);
+    const assets=preparationOf(host.referenceState()).assets;
+    const rows=await host.referenceCatalog();
     if(context!==host.referenceContext()||timeline!==stringifyJSON(host.referenceState()))throw Error('The Timeline changed during reference approval; current edits were preserved.');
-    if(!row||!candidate||row.input_fingerprint!==candidate.input_fingerprint)throw Error('The reference source or design changed during approval; review a current candidate.');
+    for(const request of approvals) {
+      const candidate=assets.find(a=>a.key===request.asset_key)?.candidates?.find(c=>c.id===request.candidate_id);
+      const row=rows.find(r=>r.key===request.asset_key);
+      if(!row||!candidate||row.input_fingerprint!==candidate.input_fingerprint)throw Error('The reference source or design changed during approval; review a current candidate.');
+    }
   }
   host.undoStep?.();
   const saved=host.writeReferenceState(result.timeline);
   host.undoStep?.();
   await saved;host.referenceChanged();return result;
+}
+
+export async function applyReferenceApproval(host,request) {
+  return applyReferenceApprovals(host,[request]);
 }
 
 
@@ -217,7 +283,7 @@ const sheetSized=row=>(row.category==='cast'||row.category==='locations')&&row.r
 
 export class ReferencePreparationPanel {
   constructor(editor) {
-    this.editor=editor;this.host=editor.host;this.rows=[];this.asked=0;this.busy=false;this.message='';this.capability=null;this.controlsError='';this.selectedKey=null;this.filter='all';this.search='';this.mobileDetail=false;this.drafts=new Map();this.showObject=false;this.context=this.host.referenceContext?.();
+    this.editor=editor;this.host=editor.host;this.rows=[];this.asked=0;this.busy=false;this.message='';this.capability=null;this.controlsError='';this.selectedKey=null;this.filter='all';this.search='';this.mobileDetail=false;this.drafts=new Map();this.showObject=false;this.autoApprove=readAutoApprovePreference();this.previewDialog=null;this.context=this.host.referenceContext?.();
     this.root=element('details','h3cr-preparation');
     this.root.append(element('summary',null,'Reference images'));
     this.body=element('div','h3cr-body');this.root.append(this.body);
@@ -246,10 +312,19 @@ export class ReferencePreparationPanel {
       .h3cr-track{flex:0 0 26px;height:14px;border-radius:7px;background:#3a404c;box-shadow:inset 0 0 0 1px #4a5160;position:relative;transition:background .15s}
       .h3cr-track::after{content:'';position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:#8b93a1;transition:transform .15s,background .15s}
       .h3cr-prepare[aria-checked=true] .h3cr-track{background:#3f6fbf;box-shadow:none}.h3cr-prepare[aria-checked=true] .h3cr-track::after{transform:translateX(12px);background:#fff}
-      .h3cr-workspace{display:grid;grid-template-columns:minmax(170px,240px) minmax(0,1fr);gap:16px;align-items:start;min-width:0}
-      .h3cr-master{max-height:55vh;overflow-y:auto;border-top:1px solid #343a46;min-width:0}.h3cr-item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:8px;border:0;border-bottom:1px solid #343a46;background:transparent;color:inherit;cursor:pointer;font:inherit;min-height:68px}
-      .h3cr-item:hover{background:#262c37}.h3cr-item[aria-pressed=true]{background:#2a3c55}.h3cr-item:focus-visible{outline:2px solid #9dbef1;outline-offset:-2px}
-      .h3cr-item img,.h3cr-item .h3cr-thumb{width:48px;height:48px;flex:0 0 48px;object-fit:cover;background:#252b35;border-radius:3px;display:flex;align-items:center;justify-content:center}
+      .h3cr-workspace{display:grid;grid-template-columns:minmax(200px,280px) minmax(0,1fr);gap:16px;align-items:start;min-width:0}
+      .h3cr-master{max-height:55vh;overflow-y:auto;border-top:1px solid #343a46;min-width:0}
+      .h3cr-item-row{display:flex;align-items:center;gap:6px;border-bottom:1px solid #343a46;padding-right:6px}
+      .h3cr-item-row:hover{background:#262c37}.h3cr-item-row[data-selected=true]{background:#2a3c55}
+      .h3cr-item{display:flex;align-items:center;gap:10px;flex:1 1 auto;min-width:0;text-align:left;padding:8px;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;min-height:60px}
+      .h3cr-item:focus-visible{outline:2px solid #9dbef1;outline-offset:-2px}
+      .h3cr-item img,.h3cr-item .h3cr-thumb{width:64px;height:40px;flex:0 0 64px;object-fit:contain;background:#10131a;border-radius:3px;display:flex;align-items:center;justify-content:center}
+      .h3cr-row-approve{flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;padding:4px 8px;font-size:12px;white-space:nowrap}
+      .h3cr-row-approve svg{width:14px;height:14px}
+      .h3cr-auto-approve{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#c3cad4;cursor:pointer;user-select:none}
+      .h3cr-candidate-thumb{padding:0;border:1px solid #343a46;border-radius:4px;background:#10131a;cursor:zoom-in;overflow:hidden;width:100%;display:block}
+      .h3cr-candidate-thumb:hover{border-color:#8ab4ff}.h3cr-candidate-thumb:focus-visible{outline:2px solid #8fbcff;outline-offset:1px}
+      .h3cr-candidate-thumb img{display:block}
       .h3cr-item-meta{display:flex;flex-direction:column;gap:3px;min-width:0}.h3cr-item-name{font-weight:500;overflow-wrap:anywhere}.h3cr-item-status{font-size:12px;color:#bec7d6}
       .h3cr-detail{min-width:0}.h3cr-detail .h3cr-asset{border:0;padding:0;gap:10px}.h3cr-detail .h3cr-title{gap:10px}.h3cr-detail .h3cr-title>strong{font-size:16px;font-weight:600;margin-right:auto}
       .h3cr-include{display:flex;align-items:center;gap:5px;font-size:12px;color:#c3cad4}.h3cr-detail textarea{font:13px/1.5 system-ui;min-height:110px;max-width:75ch;box-sizing:border-box}
@@ -258,12 +333,35 @@ export class ReferencePreparationPanel {
       .h3cr-advanced .h3cr-actions{margin-top:8px}.h3cr-advanced label{display:flex;flex-direction:column;gap:4px;flex:1 1 100px;font-size:12px;color:#c3cad4}
       .h3cr-used{display:flex;gap:5px;flex-wrap:wrap;font-size:12px}.h3cr-used .h3ct-button{font-size:12px;padding:2px 6px}.h3cr-back{display:none!important}.h3cr-batch-options{border-top:1px solid #343a46;padding-top:6px}.h3cr-batch-options summary{font-size:12px;font-weight:400}
       .h3cr-object{padding:10px 0;border-bottom:1px solid #343a46}.h3cr-empty{padding:20px 8px;color:#c3cad4;font-size:13px}
-      @media(max-width:600px){.h3cr-workspace{display:block}.h3cr-mobile-detail .h3cr-master{display:none}.h3cr-workspace:not(.h3cr-mobile-detail) .h3cr-detail{display:none}.h3cr-back{display:inline-flex!important}.h3cr-filters input{max-width:100%!important}.h3cr-item{min-height:72px}.h3cr-toolbar{gap:6px}}
+      @media(max-width:600px){.h3cr-workspace{display:block}.h3cr-mobile-detail .h3cr-master{display:none}.h3cr-workspace:not(.h3cr-mobile-detail) .h3cr-detail{display:none}.h3cr-back{display:inline-flex!important}.h3cr-filters input{max-width:100%!important}.h3cr-item{min-height:64px}.h3cr-row-approve{min-height:36px}.h3cr-toolbar{gap:6px}}
       `;document.head.append(style);
     }
     this.render();
   }
-  destroy() {this.asked++;}
+  closePreview() {
+    const dialog=this.previewDialog;this.previewDialog=null;dialog?.close?.();dialog?.remove?.();
+  }
+  destroy() {this.asked++;this.closePreview();}
+  previewImage(file,label,opener) {
+    this.closePreview();
+    const dialog=this.previewDialog=element('dialog','h3cr-image-preview');dialog.setAttribute('aria-label',`${label} preview`);
+    dialog.style.cssText='width:min(1200px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);padding:12px;box-sizing:border-box;overflow:auto;background:#15171c;color:var(--input-text,#ddd);border:1px solid #535b6c;border-radius:8px;font:14px/1.45 system-ui,sans-serif';
+    const finish=()=>{
+      dialog.remove();
+      if(this.previewDialog===dialog){this.previewDialog=null;if(opener?.isConnected!==false)opener?.focus?.({preventScroll:true});}
+    };
+    const dismiss=()=>{dialog.close?.();finish();};
+    const head=element('div');head.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px';
+    const close=action('Close',dismiss);head.append(element('strong',null,label),close);
+    const img=element('img');img.src=this.host.viewUrl(file);img.alt=label;
+    img.style.cssText='display:block;width:auto;height:auto;max-width:100%;max-height:calc(100dvh - 96px);margin:auto;object-fit:contain';
+    dialog.append(head,img);
+    dialog.addEventListener('click',event=>{if(event.target===dialog)dismiss();});
+    dialog.addEventListener('keydown',event=>{event.stopPropagation?.();if(event.key==='Escape'){event.preventDefault?.();dismiss();}});
+    dialog.addEventListener('cancel',event=>{event.preventDefault?.();event.stopPropagation?.();dismiss();});
+    dialog.addEventListener('close',finish);
+    (document.body??this.root).append(dialog);dialog.showModal?.();close.focus?.();
+  }
   async open(keys=[]) {
     this.highlight=new Set(keys);this.root.open=true;await this.refresh();
     this.root.dispatchEvent(new CustomEvent('h3c-show-page',{bubbles:true,detail:{page:'cast'}}));
@@ -299,13 +397,14 @@ export class ReferencePreparationPanel {
   }
   editRow(row,values) {
     const current=this.rows.find(r=>r.key===row.key);
-    if(!current||current.input_fingerprint!==row.input_fingerprint){this.message='This reference changed while editing. Review its current description before saving.';this.render();return;}
+    if(!current||current.input_fingerprint!==row.input_fingerprint){this.message='This reference changed while editing. Review its current description before saving.';this.render();return false;}
     this.commit(state=>{
       const preparation=state.reference_preparation??=preparationOf(state);
       let stored=preparation.assets.find(a=>a.key===row.key);
       if(!stored){const {prompt_parts,...plain}=row;preparation.assets.push(stored=structuredClone(plain));}
       Object.assign(stored,values);
     });
+    return true;
   }
   // Everything the Studio adds around the description, each part editable and switchable for this reference only.
   partsPanel(row,readonly) {
@@ -377,9 +476,18 @@ export class ReferencePreparationPanel {
     const image=await this.host.importGuide(file),pin=await this.host.pinGuide(image);
     const rows=await this.host.referenceCatalog(),current=rows.find(r=>r.key===row.key);
     if(context!==this.host.referenceContext?.()||current?.input_fingerprint!==fingerprint)throw Error('The reference changed during upload.');
-    const request_id=crypto.randomUUID(),prompt_id=crypto.randomUUID();
-    this.editRow(current,{candidates:[...(current.candidates??[]),{id:prompt_id+':0',file:pin.file,sha256:pin.sha256,
+    const request_id=crypto.randomUUID(),prompt_id=crypto.randomUUID(),candidate_id=prompt_id+':0';
+    const saved=this.editRow(current,{candidates:[...(current.candidates??[]),{id:candidate_id,file:pin.file,sha256:pin.sha256,
       input_fingerprint:fingerprint,request_id,prompt_id,batch_index:0,provenance:{origin:'uploaded'}}]});
+    if(saved&&this.autoApprove&&current.status!=='approved'&&this.host.approveReference) {
+      await this.host.approveReference({asset_key:current.key,candidate_id,expected_revision:current.approved?.revision??0});
+    }
+  }
+  async approveMany(items) {
+    const requests=items.map(({row,candidate})=>({asset_key:row.key,candidate_id:candidate.id,expected_revision:row.approved?.revision??0}));
+    if(!requests.length)return;
+    if(this.host.approveReferences)await this.host.approveReferences(requests);
+    else for(const request of requests)await this.host.approveReference(request);
   }
   choose(key){this.selectedKey=key;this.mobileDetail=true;this.render();}
   setFilter(category){this.filter=category;this.mobileDetail=false;this.render();}
@@ -398,13 +506,27 @@ export class ReferencePreparationPanel {
     if(!filtered.some(r=>r.key===this.selectedKey))this.selectedKey=filtered[0]?.key??null;
     const selected=filtered.find(r=>r.key===this.selectedKey);
     const toolbar=element('div','h3cr-toolbar'),names=Object.fromEntries(categories);
-    const needed=this.rows.filter(r=>(this.filter==='all'||r.category===this.filter)&&flags[r.category]&&r.included!==false&&['missing','outdated'].includes(r.status));
+    const scoped=this.rows.filter(r=>this.filter==='all'||r.category===this.filter);
+    const needed=scoped.filter(r=>flags[r.category]&&r.included!==false&&['missing','outdated'].includes(r.status)&&!latestCurrentCandidate(r));
+    const approvable=approvableReferences(scoped);
     const scope=this.filter==='all'?'':` ${names[this.filter].toLowerCase()}`;
-    const generate=action(`Generate missing${scope} (${needed.length})`,()=>this.run(()=>this.host.generateSelectedReferences(needed.map(r=>r.key))));
-    generate.classList.add('h3ct-primary');generate.disabled=!!busy||readonly||this.capability!==true||!needed.length;
+    const generate=action(`Generate missing${scope} (${needed.length})`,()=>this.run(()=>this.host.generateSelectedReferences(needed.map(r=>r.key),{autoApprove:this.autoApprove})));
+    if(needed.length||!approvable.length)generate.classList.add('h3ct-primary');
+    generate.disabled=!!busy||readonly||this.capability!==true||!needed.length;
     generate.title=this.capability!==true?this.generatorNote()
       :this.filter!=='all'&&!flags[this.filter]?`Turn on Prepare ${names[this.filter].toLowerCase()} to generate them.`
       :!Object.values(flags).some(Boolean)?'Open a category and turn on its preparation.':!needed.length?'Included references are ready.':'Generate included missing or outdated references.';
+    const approveAll=action(`Approve ready${scope} (${approvable.length})`,()=>this.run(()=>this.approveMany(approvable)));
+    approveAll.dataset.action='approve-ready';approveAll.hidden=!approvable.length;
+    if(approvable.length&&!needed.length)approveAll.classList.add('h3ct-primary');
+    approveAll.disabled=!!busy||readonly||!approvable.length;
+    approveAll.title=`Approve the latest current candidate for ${approvable.length} ready ${approvable.length===1?'reference':'references'} in one step.`;
+    const autoInput=element('input');autoInput.type='checkbox';autoInput.checked=this.autoApprove;autoInput.disabled=readonly;
+    autoInput.setAttribute('aria-label','Auto-approve generated references');
+    autoInput.addEventListener('change',()=>{this.autoApprove=autoInput.checked;writeAutoApprovePreference(this.autoApprove);this.render();});
+    const autoApprove=element('label','h3cr-auto-approve');
+    autoApprove.title='Automatically approve newly generated or uploaded references that do not have an approved image yet. Already-approved references stay unchanged when regenerating so you can compare candidates.';
+    autoApprove.append(autoInput,element('span',null,'Auto-approve'));
     const settings=iconButton('settings','Generator settings',()=>this.run(()=>this.host.openStillGenerator()));settings.dataset.action='generator-settings';settings.disabled=!this.host.openStillGenerator;
     const stop=action('Stop after current image',()=>this.host.stopReferencePreparation());stop.hidden=!this.host.referenceBatch?.();
     const addObject=action(this.showObject?'Close object form':'Add object',()=>{this.showObject=!this.showObject;this.render();});addObject.disabled=readonly;
@@ -436,7 +558,7 @@ export class ReferencePreparationPanel {
       prepare.addEventListener('click',()=>this.commit(state=>setPreparationCategory(state,category,!on)));
       toolbar.append(prepare,element('span','h3cr-count'));
     }
-    toolbar.append(generate,settings,stop,addObject);
+    toolbar.append(generate,approveAll,autoApprove,settings,stop,addObject);
     const parts=[filters,toolbar];
     if(this.capability===false||this.controlsError)parts.push(element('p','h3cr-note',this.generatorNote()+' You can still upload images.'));
     const batch=this.host.referenceBatch?.();if(batch){const progress=element('progress');progress.max=batch.keys.length;progress.value=batch.completed;progress.setAttribute('aria-label','Reference preparation progress');parts.push(progress,element('p','h3cr-note',`Preparing ${batch.current??'references'}: ${batch.completed} of ${batch.keys.length}${batch.stop?' (stopping after this image)':''}`));}
@@ -444,11 +566,22 @@ export class ReferencePreparationPanel {
     if(this.showObject)parts.push(this.objectForm());
     const workspace=element('div','h3cr-workspace');workspace.classList.toggle('h3cr-mobile-detail',this.mobileDetail);
     const master=element('div','h3cr-master');master.setAttribute('aria-label','Reference list');
-    const statusLabel=row=>row.existing_images?.length&&row.status==='missing'?'Ready':({approved:'Approved',missing:row.candidates?.length?'Needs approval':'Missing',outdated:'Out of date',candidates:'Needs approval'}[row.status]??row.status);
-    for(const row of filtered){const button=action('',()=>this.choose(row.key));button.className='h3cr-item';button.setAttribute('aria-label',`Edit ${row.name} reference`);button.setAttribute('aria-pressed',String(row.key===this.selectedKey));
-      const approved=row.candidates?.find(c=>c.id===row.approved?.candidate_id),picture=approved??row.existing_images?.[0]??row.candidates?.[0];
+    const statusLabel=row=>row.existing_images?.length&&row.status==='missing'?'Ready':({approved:'Approved',missing:row.candidates?.length?'Needs approval':'Missing',outdated:latestCurrentCandidate(row)?'Needs approval':'Out of date',candidates:'Needs approval'}[row.status]??row.status);
+    for(const row of filtered){
+      const rowWrap=element('div','h3cr-item-row');rowWrap.dataset.asset=row.key;rowWrap.dataset.selected=String(row.key===this.selectedKey);
+      const button=action('',()=>this.choose(row.key));button.className='h3cr-item';button.setAttribute('aria-label',`Edit ${row.name} reference`);button.setAttribute('aria-pressed',String(row.key===this.selectedKey));
+      const approved=row.candidates?.find(c=>c.id===row.approved?.candidate_id),currentCandidate=latestCurrentCandidate(row);
+      const picture=(row.status==='approved'?(approved??row.existing_images?.[0]):null)??currentCandidate??approved??row.existing_images?.[0]??row.candidates?.at(-1);
       if(picture){const image=element('img');image.src=this.host.viewUrl(picture.file);image.alt='';button.append(image);}else{const placeholder=element('span','h3cr-thumb');placeholder.append(icon('stills'));button.append(placeholder);}
-      const text=element('span','h3cr-item-meta');text.append(element('span','h3cr-item-name',row.name),element('span','h3cr-item-status',statusLabel(row)));button.append(text);master.append(button);
+      const text=element('span','h3cr-item-meta');text.append(element('span','h3cr-item-name',row.name),element('span','h3cr-item-status',statusLabel(row)));button.append(text);rowWrap.append(button);
+      if(row.status!=='approved'&&row.status!=='orphan'&&currentCandidate) {
+        const quickApprove=action('',()=>this.run(()=>this.host.approveReference({asset_key:row.key,candidate_id:currentCandidate.id,expected_revision:row.approved?.revision??0})));
+        quickApprove.classList.add('h3cr-row-approve');quickApprove.dataset.action='inline-approve';
+        quickApprove.setAttribute('aria-label',`Approve ${row.name} reference`);quickApprove.title=`Approve latest candidate for ${row.name}`;
+        quickApprove.disabled=readonly||!!busy;quickApprove.append(icon('check'),element('span',null,'Approve'));
+        rowWrap.append(quickApprove);
+      }
+      master.append(rowWrap);
     }
     if(!filtered.length)master.append(element('p','h3cr-empty',this.loading?'Loading reference images…':this.rows.length?'No references match this filter.':'References appear here when characters, locations or objects are linked to clips.'));
     const detail=this.detail=element('div','h3cr-detail');workspace.append(master,detail);
@@ -471,21 +604,27 @@ export class ReferencePreparationPanel {
         size.addEventListener('change',()=>{if(size.value===''){this.editRow(row,{size:undefined});return;}const base=sheetSized(row)&&!row.size?(dimension==='width'?{height:Math.max(32,Math.round(Number(size.value)*9/16/32)*32)}:{width:Math.max(32,Math.round(Number(size.value)*16/9/32)*32)}):this.controls??{},width=Number(dimension==='width'?size.value:row.size?.width??base.width),height=Number(dimension==='height'?size.value:row.size?.height??base.height);if(Number.isInteger(width)&&width>0&&Number.isInteger(height)&&height>0)this.editRow(row,{size:{width,height}});else {this.message='Choose positive width and height, or use Generator settings.';this.render();}});const dimensionLabel=element('label',null,dimension==='width'?'Width':'Height');dimensionLabel.append(size);fields.append(dimensionLabel);
       }
       const advanced=element('details','h3cr-advanced');advanced.append(element('summary',null,'Advanced: seed and dimensions'),fields);
-      const controls=element('div','h3cr-actions'),generateOne=action(row.status==='approved'?'Regenerate reference':row.candidates.length?'Regenerate candidate':'Generate reference',()=>this.run(()=>this.host.generateReference(row.key)));
+      const controls=element('div','h3cr-actions'),generateOne=action(row.status==='approved'?'Regenerate reference':row.candidates.length?'Regenerate candidate':'Generate reference',()=>this.run(()=>this.host.generateReference(row.key,{autoApprove:this.autoApprove})));
       generateOne.disabled=readonly||!!busy||!flags[row.category]||this.capability!==true||row.status==='orphan';
       const upload=element('input');upload.type='file';upload.accept='image/*';upload.setAttribute('aria-label','Upload '+row.name+' reference');upload.hidden=true;upload.addEventListener('change',()=>this.run(()=>this.upload(row,upload.files[0])));
       const uploadButton=action('Upload candidate',()=>upload.click());uploadButton.disabled=readonly||!!busy||row.status==='orphan';
       controls.append(generateOne,uploadButton,upload);card.append(controls);
       const candidates=element('div','h3cr-candidates');
+      const thumbOf=(file,label)=>{
+        const image=element('img');image.src=this.host.viewUrl(file);image.alt=label;
+        const preview=action('',()=>this.previewImage(file,label,preview));preview.className='h3cr-candidate-thumb';
+        preview.setAttribute('aria-label',`Preview ${label}`);preview.setAttribute('aria-haspopup','dialog');preview.title=`Click to preview ${label}`;
+        preview.append(image);return preview;
+      };
       for(const original of row.existing_images??[]) {
-        const item=element('div','h3cr-candidate'),image=element('img');image.src=this.host.viewUrl(original.file);image.alt=row.name+' uploaded reference';
-        item.append(image,element('span','h3cr-status','Uploaded reference — ready'));candidates.append(item);
+        const item=element('div','h3cr-candidate');
+        item.append(thumbOf(original.file,row.name+' uploaded reference'),element('span','h3cr-status','Uploaded reference — ready'));candidates.append(item);
       }
       for(const candidate of row.candidates??[]) {
-        const item=element('div','h3cr-candidate'),image=element('img');image.src=this.host.viewUrl(candidate.file);image.alt=row.name+' candidate';
+        const item=element('div','h3cr-candidate');
         const accept=action(row.approved?.candidate_id===candidate.id?'Approved reference':'Use as reference',()=>this.run(()=>this.host.approveReference({asset_key:row.key,candidate_id:candidate.id,expected_revision:row.approved?.revision??0})));
         accept.disabled=readonly||!!busy||row.status==='orphan'||candidate.input_fingerprint!==row.input_fingerprint||row.approved?.candidate_id===candidate.id;
-        item.append(image,accept);if(candidate.input_fingerprint!==row.input_fingerprint)item.append(element('span','h3cr-status','Out of date'));candidates.append(item);
+        item.append(thumbOf(candidate.file,row.name+' candidate'),accept);if(candidate.input_fingerprint!==row.input_fingerprint)item.append(element('span','h3cr-status','Out of date'));candidates.append(item);
       }
       card.replaceChildren(title,used,candidates,description,prompt,this.partsPanel(row,readonly),controls,advanced);detail.append(card);
     }

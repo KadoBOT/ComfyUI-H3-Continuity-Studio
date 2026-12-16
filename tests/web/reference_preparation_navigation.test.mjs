@@ -156,3 +156,123 @@ test('only a workflow without a pixel generator asks for one',async()=>{
  const panel=await open();panel.host.stillControls=async()=>null;await panel.refresh();
  assert.equal(panel.capability,false);assert.ok(panel.body.textContent.includes('Connect a pixel image recipe'));
 });
+
+test('inline row Approve button approves the latest current candidate without opening detail',async()=>{
+ const stale={id:'c0',file:{type:'output',filename:'old.png'},sha256:'0'.repeat(64),input_fingerprint:'stale',request_id:'r0',prompt_id:'p0',batch_index:0,provenance:{}};
+ const fresh={id:'c1',file:{type:'output',filename:'fresh.png'},sha256:'1'.repeat(64),input_fingerprint:'b-v1',request_id:'r1',prompt_id:'p1',batch_index:0,provenance:{}};
+ const panel=await open();
+ panel.host.viewUrl=file=>'/view/'+file.filename;
+ panel.host.referenceCatalog=async()=>[
+  {...rows[0],status:'approved',approved:{candidate_id:'a0',revision:1},candidates:[{id:'a0',file:{type:'output',filename:'a.png'},sha256:'a'.repeat(64),input_fingerprint:'a-v1'}]},
+  {...rows[1],status:'candidates',candidates:[stale,fresh]},
+ ];
+ await panel.refresh();
+ // Selected stays on Mara ('a'), NOT 'b'
+ assert.equal(panel.selectedKey,'a');
+ // Master thumbnail for 'b' shows latest current candidate ('fresh.png'), not stale first ('old.png')
+ const rowB=findAll(panel.body,n=>n.classList?.contains('h3cr-item-row')&&n.dataset.asset==='b')[0];
+ const thumbB=findAll(rowB,n=>n.tagName==='IMG')[0];
+ assert.equal(thumbB.src,'/view/fresh.png');
+ // Only unapproved row 'b' has an inline Approve button
+ const inlineButtons=findAll(panel.body,n=>n.dataset?.action==='inline-approve');
+ assert.equal(inlineButtons.length,1);
+ assert.equal(inlineButtons[0].getAttribute('aria-label'),'Approve The field reference');
+ const sent=[];panel.host.approveReference=async req=>sent.push(req);
+ inlineButtons[0].fire('click');await new Promise(setImmediate);
+ assert.deepEqual(sent,[{asset_key:'b',candidate_id:'c1',expected_revision:0}]);
+ assert.equal(panel.selectedKey,'a');
+});
+
+test('toolbar Approve ready (N) batch-approves unapproved current candidates in scope and skips stale or approved rows',async()=>{
+ const panel=await open();
+ const cand=(id,fp)=>({id,file:{type:'output',filename:id+'.png'},sha256:'a'.repeat(64),input_fingerprint:fp,request_id:'r',prompt_id:id,batch_index:0,provenance:{}});
+ panel.host.referenceCatalog=async()=>[
+  {...rows[0],status:'candidates',candidates:[cand('a-old','stale'),cand('a-new','a-v1')]},
+  {...rows[1],status:'outdated',approved:{candidate_id:'b-old',revision:2},candidates:[cand('b-old','stale'),cand('b-new','b-v1')]},
+  {...row('c','Lantern','props'),status:'outdated',candidates:[cand('c-old','stale')]},
+  {...row('d','Koi','cast'),status:'approved',approved:{candidate_id:'d-1',revision:1},candidates:[cand('d-1','d-v1'),cand('d-2','d-v1')]},
+ ];
+ await panel.refresh();
+ const approveAll=()=>findAll(panel.body,n=>n.dataset?.action==='approve-ready')[0];
+ assert.equal(approveAll().hidden,false);
+ assert.equal(approveAll().textContent,'Approve ready (2)');
+ const batches=[];panel.host.approveReferences=async items=>batches.push(items);
+ approveAll().fire('click');await new Promise(setImmediate);
+ assert.deepEqual(batches,[[
+  {asset_key:'a',candidate_id:'a-new',expected_revision:0},
+  {asset_key:'b',candidate_id:'b-new',expected_revision:2},
+ ]]);
+ // Category scoping
+ panel.setFilter('cast');
+ assert.equal(approveAll().textContent,'Approve ready characters (1)');
+ panel.setFilter('props');
+ assert.equal(approveAll().hidden,true);
+});
+
+test('Auto-approve checkbox defaults ON, persists in localStorage, and forwards autoApprove option to generation and uploads',async()=>{
+ const store=new Map();
+ const prevStorage=globalThis.localStorage;
+ globalThis.localStorage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v))};
+ try {
+  const panel=await open();
+  const autoBox=()=>findAll(panel.body,n=>n.tagName==='INPUT'&&n.getAttribute('aria-label')==='Auto-approve generated references')[0];
+  assert.equal(autoBox().checked,true);
+  const calls=[];
+  panel.host.generateSelectedReferences=async(keys,opts)=>calls.push(['batch',keys,opts]);
+  panel.host.generateReference=async(key,opts)=>calls.push(['one',key,opts]);
+  generateButton(panel).fire('click');await new Promise(setImmediate);
+  const oneBtn=()=>findAll(panel.body,n=>n.tagName==='BUTTON'&&n.textContent==='Generate reference')[0];
+  oneBtn().fire('click');await new Promise(setImmediate);
+  assert.deepEqual(calls,[
+   ['batch',['a','b'],{autoApprove:true}],
+   ['one','a',{autoApprove:true}],
+  ]);
+  // Toggle OFF and verify persistence + forwarding
+  autoBox().checked=false;autoBox().fire('change');
+  assert.equal(store.get('h3c_ref_auto_approve'),'false');
+  calls.length=0;
+  generateButton(panel).fire('click');await new Promise(setImmediate);
+  oneBtn().fire('click');await new Promise(setImmediate);
+  assert.deepEqual(calls,[
+   ['batch',['a','b'],{autoApprove:false}],
+   ['one','a',{autoApprove:false}],
+  ]);
+ } finally {
+  globalThis.localStorage=prevStorage;
+ }
+});
+
+test('clicking a candidate thumbnail opens a preview dialog and destroy cleans it up',async()=>{
+ const panel=await open();
+ const cand={id:'c1',file:{type:'output',filename:'sheet.png'},sha256:'a'.repeat(64),input_fingerprint:'a-v1',request_id:'r',prompt_id:'p',batch_index:0,provenance:{}};
+ panel.host.referenceCatalog=async()=>[{...rows[0],status:'candidates',candidates:[cand]}];
+ await panel.refresh();
+ const thumb=findAll(panel.body,n=>n.classList?.contains('h3cr-candidate-thumb'))[0];
+ assert.ok(thumb);
+ thumb.fire('click');
+ assert.ok(panel.previewDialog);
+ assert.equal(panel.previewDialog.tagName,'DIALOG');
+ panel.destroy();
+ assert.equal(panel.previewDialog,null);
+});
+
+test('outdated row with a fresh current candidate previews the fresh candidate rather than the stale approved image',async()=>{
+ const staleApproved={id:'c-old',file:{type:'output',filename:'old-approved.png'},sha256:'0'.repeat(64),input_fingerprint:'old-fp',request_id:'r0',prompt_id:'p0',batch_index:0,provenance:{}};
+ const freshCandidate={id:'c-new',file:{type:'output',filename:'fresh-regen.png'},sha256:'1'.repeat(64),input_fingerprint:'a-v1',request_id:'r1',prompt_id:'p1',batch_index:0,provenance:{}};
+ const uploadedRef={file:{type:'input',filename:'uploaded.png'}};
+ const panel=await open();
+ panel.host.viewUrl=file=>'/view/'+file.filename;
+ panel.host.referenceCatalog=async()=>[
+  {...rows[0],status:'outdated',approved:{candidate_id:'c-old',revision:1},candidates:[staleApproved,freshCandidate]},
+  {...rows[1],status:'approved',existing_images:[uploadedRef],candidates:[{id:'b-alt',file:{type:'output',filename:'alt.png'},sha256:'2'.repeat(64),input_fingerprint:'b-v1',request_id:'r2',prompt_id:'p2',batch_index:0,provenance:{}}]},
+ ];
+ await panel.refresh();
+ const rowA=findAll(panel.body,n=>n.classList?.contains('h3cr-item-row')&&n.dataset.asset==='a')[0];
+ assert.equal(findAll(rowA,n=>n.tagName==='IMG')[0].src,'/view/fresh-regen.png');
+ assert.ok(rowA.textContent.includes('Needs approval'));
+ const approveA=findAll(rowA,n=>n.dataset?.action==='inline-approve')[0];
+ assert.ok(approveA);
+ // Approved row backed by an uploaded existing_image keeps showing the uploaded image over an unapproved alt candidate
+ const rowB=findAll(panel.body,n=>n.classList?.contains('h3cr-item-row')&&n.dataset.asset==='b')[0];
+ assert.equal(findAll(rowB,n=>n.tagName==='IMG')[0].src,'/view/uploaded.png');
+});

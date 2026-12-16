@@ -10,8 +10,9 @@ import re
 
 from PIL import Image, ImageOps
 
-from . import cast_memory, layers, media, store
+from . import cast_memory, layers, media, prompt_fields, store, story_bible
 from . import timeline as rules
+from .timing import FPS
 
 MODES = ("off", "continue", "scene", "scene_tail", "selected", "cast")
 MID_ACTION_MIN_FRAMES = 15
@@ -169,15 +170,24 @@ def _within_box_guide(parsed, index, target, context_frames, folder):
     best = max(earlier, key=lambda item: item["frame"])
     if folder is not None and not _guide_file_exists(best["guide"]):
         return None
+    best_frame = int(best["frame"])
+    same_clip_opening = best_frame == 0
+    if same_clip_opening:
+        guide_label = "opening frame of this clip (t=0s)"
+    else:
+        elapsed_s = round(best_frame / FPS, 1)
+        guide_label = f"earlier guide in this clip (t={elapsed_s:g}s)"
     return {
         "kind": "guide",
         "box": index,
         "box_id": parsed.boxes[index].id,
         "clip": index + 1,
-        "frame": int(best["frame"]),
+        "frame": best_frame,
         "closing": False,
-        "label": "earlier guide in this clip",
+        "label": guide_label,
         "scope": "full",
+        "same_clip": True,
+        "same_clip_opening": same_clip_opening,
         "pin": None,
         "file": copy.deepcopy(best["guide"]),
         "video_path": None,
@@ -605,12 +615,15 @@ def resolve(
     previews = box.previews if box_previews is None else box_previews
     saved_preview = _matching_preview(previews, norm_target)
     new_scene = bool(box.new_scene)
+    duration_seconds = round(_box_played(parsed, index) / FPS, 1)
 
     if continuity == "off" or (saved_preview and saved_preview.get("still_continuity") == "off"):
         return {
             "active": False,
             "mode": "off",
             "reason": "disabled_on_still",
+            "target_kind": norm_target["kind"],
+            "duration_seconds": duration_seconds,
             "new_scene": new_scene,
             "inherited": False,
             "summary": "Off for this shot",
@@ -631,6 +644,8 @@ def resolve(
             "active": False,
             "mode": "off",
             "reason": "off",
+            "target_kind": norm_target["kind"],
+            "duration_seconds": duration_seconds,
             "new_scene": new_scene,
             "inherited": True,
             "summary": "Off (Visual memory is off)",
@@ -692,6 +707,8 @@ def resolve(
             "active": False,
             "mode": mode,
             "reason": reason,
+            "target_kind": norm_target["kind"],
+            "duration_seconds": duration_seconds,
             "new_scene": new_scene,
             "inherited": explicit is None,
             "summary": _build_summary(False, mode, reason, [], []),
@@ -703,6 +720,8 @@ def resolve(
         "active": True,
         "mode": mode,
         "reason": reason,
+        "target_kind": norm_target["kind"],
+        "duration_seconds": duration_seconds,
         "new_scene": new_scene,
         "inherited": explicit is None,
         "summary": _build_summary(True, mode, reason, sources, missing),
@@ -824,33 +843,247 @@ def strip_preamble_conflicts(prompt, conflicting_phrases):
     return body, stripped
 
 
-def prompt_clause(plan, slot_entries, *, target_kind="first", vl_summary=""):
+_OPENING_ONLY_CUES = frozenset({"initial_state", "trigger"})
+_AUDIO_ONLY_CUES = frozenset({"dialogue", "scene_sound"})
+_PRESERVED_VISUAL_CUES = frozenset({
+    "style", "lighting", "light_direction", "colour_contrast", "reflections",
+    "atmosphere", "materials", "depth_of_field", "continuity", "recovery",
+})
+_DIALOGUE_TAG_RE = re.compile(r"<d>[\s\S]*?(?:</d>|$)", re.IGNORECASE)
+_SHOT_CLOCK_PREFIX_RE = re.compile(r"^\s*At\s+\d+:[0-5]\d\.\d{3},\s*", re.IGNORECASE)
+_INLINE_OPENING_CUE_RE = re.compile(r"(?:^|\s)(?:Initial state|Trigger):\s*[^\n]+", re.IGNORECASE)
+_STRUCTURED_STYLE_HEADER_RE = re.compile(r"^\s*(?:subject_definitions|summary|retention_analysis|detailed_description|integrated_multimodal_description)\s*:\s*$", re.IGNORECASE)
+
+
+def extract_closing_end_state(prompt, *, shot_number=None):
+    """Extract the `End state:` cue text from the closing (or requested) shot of an H3 prompt, or ''."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return ""
+    parsed_fields = prompt_fields.read(prompt)
+    shot_end_states = {}
+    for section in parsed_fields.get("sections", ()):
+        if section.get("key") not in prompt_fields.SHOTS:
+            continue
+        for entry in section.get("entries", ()):
+            if entry.get("kind") == "cue" and (entry.get("value") or {}).get("key") == "end_state":
+                text = str(entry["value"].get("text") or "").strip()
+                if text:
+                    shot_end_states[entry.get("shot")] = text
+    if not shot_end_states:
+        matches = re.findall(r"(?im)^[ \t]*End state:\s*(.+)$", prompt)
+        return matches[-1].strip() if matches else ""
+    if shot_number is not None and shot_number in shot_end_states:
+        return shot_end_states[shot_number]
+    ordered = sorted(
+        ((k if isinstance(k, int) else 0, v) for k, v in shot_end_states.items()),
+        key=lambda pair: pair[0],
+    )
+    return ordered[-1][1]
+
+
+def project_last_frame_prompt(
+    prompt,
+    *,
+    duration_s=None,
+    ending_summary="",
+    frame=None,
+    played=None,
+    carried=0,
+):
+    """Project a clip's video prompt into a focused final-frame still prompt representing the scene after N seconds.
+
+    Preserves `@imageN` / `@stillN` mentions and subject definitions needed by the closing shot so reference
+    discovery and native `<Picture N>` rewriting stay intact, while foregrounding the completed end state Y
+    and suppressing opening-only `Initial state:` / earlier shots / audio sections.
+    """
+    if not isinstance(prompt, str) or not prompt.strip():
+        return ""
+    from .still_prompt_preparation import _shots
+
+    shots, style = _shots(prompt)
+    chosen_num = shots[-1]["number"]
+    if len(shots) > 1 and frame is not None and played is not None:
+        last_frame = max(0, int(played) - (0 if carried else 1))
+        shot_frames = rules._shot_frames(prompt, int(carried or 0), last_frame)
+        timed = [s for s in shots if s["number"] in shot_frames and shot_frames[s["number"]] <= int(frame)]
+        if timed:
+            chosen_num = timed[-1]["number"]
+    selected = next((s for s in shots if s["number"] == chosen_num), shots[-1])
+
+    end_state = extract_closing_end_state(prompt, shot_number=chosen_num)
+    clean_ending = str(ending_summary or "").strip()
+    has_explicit_end = bool(end_state or clean_ending)
+
+    # Pull structured visual entries for the closing shot when available so we drop audio/dialogue
+    # and opening-only `Initial state:` / `Trigger:` cues (which anchor the model on X).
+    closing_narrative = ""
+    kept_cues = []
+    parsed_fields = prompt_fields.read(prompt)
+    shot_entries = [
+        entry
+        for section in parsed_fields.get("sections", ())
+        if section.get("key") in prompt_fields.SHOTS
+        for entry in section.get("entries", ())
+        if entry.get("shot") == chosen_num
+    ]
+    if shot_entries:
+        for entry in shot_entries:
+            kind = entry.get("kind")
+            val = entry.get("value") or {}
+            if kind == "narrative":
+                text = _DIALOGUE_TAG_RE.sub("", str(val.get("text") or "")).strip()
+                if has_explicit_end and text:
+                    text = _INLINE_OPENING_CUE_RE.sub("", text).strip()
+                if text:
+                    closing_narrative = (closing_narrative + " " + text).strip()
+            elif kind == "cue":
+                ckey = val.get("key")
+                ctext = _DIALOGUE_TAG_RE.sub("", str(val.get("text") or "")).strip()
+                if not ctext or ckey in _AUDIO_ONLY_CUES or ckey == "end_state":
+                    continue
+                if has_explicit_end and ckey in _OPENING_ONLY_CUES:
+                    continue
+                if ckey in _PRESERVED_VISUAL_CUES or not has_explicit_end:
+                    spec = next((f for f in prompt_fields.SHOT_FIELDS if f["key"] == ckey), None)
+                    prefix = spec["prefix"].replace(" N", f" {val['index']}" if val.get("index") else "") if spec else ckey
+                    kept_cues.append(f"{prefix}: {ctext}")
+            elif kind == "existing":
+                text = _DIALOGUE_TAG_RE.sub("", str(val.get("text") or "")).strip()
+                if has_explicit_end and text:
+                    text = _INLINE_OPENING_CUE_RE.sub("", text).strip()
+                if text:
+                    kept_cues.append(text)
+    if not closing_narrative and not kept_cues:
+        raw_shot = _DIALOGUE_TAG_RE.sub("", selected.get("text") or "")
+        raw_shot = _VIDEO_FOOTER_RE.split(raw_shot, maxsplit=1)[0]
+        raw_shot = _SHOT_CLOCK_PREFIX_RE.sub("", raw_shot).strip()
+        if has_explicit_end:
+            raw_shot = _INLINE_OPENING_CUE_RE.sub("", raw_shot).strip()
+        closing_narrative = raw_shot
+
+    # Preserve subject definitions referenced in the closing shot, end state, or ending summary.
+    closing_blob = "\n".join(filter(None, [end_state, clean_ending, closing_narrative, *kept_cues]))
+    all_defs = story_bible.subject_lines(prompt)
+    labels = set(re.findall(r"<Subject [1-9]\d*>", closing_blob))
+    if not labels and len(shots) == 1:
+        labels = set(all_defs.keys())
+    def_lines = [f"{label} is {all_defs[label][2]}" for label in sorted(labels & all_defs.keys())]
+
+    # Extract clean visual style (avoiding duplicating subject_definitions or raw section headers).
+    style_pieces = [
+        _DIALOGUE_TAG_RE.sub("", str((entry.get("value") or {}).get("text") or "")).strip()
+        for section in parsed_fields.get("sections", ())
+        if section.get("key") in prompt_fields.SHOTS
+        for entry in section.get("entries", ())
+        if entry.get("kind") == "style" and entry.get("shot") is None
+    ]
+    style_pieces = [piece for piece in style_pieces if piece]
+    if style_pieces:
+        clean_style = "\n".join(style_pieces)
+    else:
+        raw_style = _DIALOGUE_TAG_RE.sub("", strip_video_only_sections(style)).strip()
+        # Strip any subject_definitions block or structured section headers if `_shots` returned pre-shot text.
+        if re.search(r"^\s*subject_definitions\s*:", raw_style, re.IGNORECASE | re.MULTILINE):
+            parts_style = re.split(
+                r"^\s*(?:detailed_description|integrated_multimodal_description)\s*:\s*$",
+                raw_style,
+                maxsplit=1,
+                flags=re.IGNORECASE | re.MULTILINE,
+            )
+            raw_style = parts_style[1].strip() if len(parts_style) > 1 else ""
+        clean_style = "\n".join(
+            line for line in raw_style.splitlines() if not _STRUCTURED_STYLE_HEADER_RE.match(line)
+        ).strip()
+    dur_label = f"{duration_s:g} seconds" if isinstance(duration_s, (int, float)) and duration_s > 0 else "the full clip duration"
+
+    parts = []
+    if has_explicit_end:
+        end_pieces = []
+        if end_state:
+            end_pieces.append(end_state.rstrip(". ") + ".")
+        if clean_ending and clean_ending.casefold().rstrip(". ") not in end_state.casefold():
+            end_pieces.append(clean_ending.rstrip(". ") + ".")
+        parts.append(
+            f"Single still frame at the END of a {dur_label} shot (t = {dur_label}, after {dur_label} have elapsed). "
+            f"Depict ONLY this completed final state: {' '.join(end_pieces)} "
+            f"Do NOT depict the opening pose, starting positions, or initial framing."
+        )
+    else:
+        parts.append(
+            f"Single still frame at the END of a {dur_label} shot (t = {dur_label}, after all described action, "
+            f"movement, and camera motion have completely finished). Depict ONLY the final reached end state of the "
+            f"scene after {dur_label} have elapsed, NOT the opening pose, starting positions, or initial framing."
+        )
+
+    if def_lines:
+        parts.append("\n".join(def_lines))
+    if clean_style:
+        parts.append(clean_style)
+    shot_context = "\n".join(filter(None, [closing_narrative, *kept_cues])).strip()
+    if shot_context:
+        if has_explicit_end:
+            parts.append(
+                f"Clip context (the {dur_label} of action that just completed — render ONLY the final state above, "
+                f"not the starting state):\n{shot_context}"
+            )
+        else:
+            parts.append(shot_context)
+    return "\n\n".join(parts).strip()
+
+
+def prompt_clause(plan, slot_entries, *, target_kind="first", vl_summary="", duration_s=None):
     """Build a concise continuity directive for the still prompt, or '' when inactive."""
     summary = (vl_summary or "").strip()
     entries = list(slot_entries or ())
     if not entries and not summary:
         return ""
 
-    full_tokens = [token for token, src in entries if (src or {}).get("scope", "full") != "subject_only"]
+    full_entries = [(token, src) for token, src in entries if (src or {}).get("scope", "full") != "subject_only"]
+    full_tokens = [token for token, _ in full_entries]
     subject_tokens = [token for token, src in entries if (src or {}).get("scope") == "subject_only"]
 
     parts = []
     reason = (plan or {}).get("reason", "")
+    effective_dur = duration_s if isinstance(duration_s, (int, float)) and duration_s > 0 else (plan or {}).get("duration_seconds")
+    elapsed = f"{effective_dur:g} seconds" if isinstance(effective_dur, (int, float)) and effective_dur > 0 else "the full clip duration"
+
     if full_tokens:
-        refs = _join_tokens(full_tokens)
-        if reason == "continue" and target_kind == "first":
-            parts.append(
-                f"Seamlessly continue from {refs}, keeping the exact same people, hair, wardrobe, carried props, "
-                f"architectural setting, lighting, color grade, and spatial composition."
-            )
+        if target_kind == "last":
+            opening_tokens = [token for token, src in full_entries if (src or {}).get("same_clip")]
+            prior_tokens = [token for token, src in full_entries if not (src or {}).get("same_clip")]
+            if opening_tokens:
+                refs = _join_tokens(opening_tokens)
+                parts.append(
+                    f"{refs} shows an EARLIER opening moment (t = 0s) of this same {elapsed} clip — NOT the target moment. "
+                    f"Render the FINAL frame {elapsed} later, after all described movement, action, and camera motion have "
+                    f"completely finished. Preserve ONLY the time-invariant identity (same people, facial features, hair, "
+                    f"wardrobe), architectural setting, materials, and visual style from {refs}, while depicting the "
+                    f"progressed end state (new subject positions, completed poses, updated prop/object states, and final "
+                    f"camera framing after {elapsed}) — do NOT copy the opening pose, starting positions, held-object states, "
+                    f"or initial framing of {refs}."
+                )
+            if prior_tokens:
+                refs = _join_tokens(prior_tokens)
+                parts.append(
+                    f"Maintain visual continuity of people, wardrobe, setting, materials, and lighting style with {refs}, "
+                    f"while depicting ONLY the completed final frame at the end of this {elapsed} clip rather than copying "
+                    f"{refs}'s pose, positions, or framing."
+                )
         else:
-            parts.append(
-                f"Maintain strict visual continuity with {refs}: preserve the exact same returning people, hair, "
-                f"facial features, wardrobe, carried props, architectural setting, materials, light fixtures, "
-                f"lighting warmth, and color grade, while rendering the exact new camera angle, framing, "
-                f"composition, and subject facing/movement direction described in this shot rather than copying "
-                f"{refs}'s pose or composition."
-            )
+            refs = _join_tokens(full_tokens)
+            if reason == "continue" and target_kind == "first":
+                parts.append(
+                    f"Seamlessly continue from {refs}, keeping the exact same people, hair, wardrobe, carried props, "
+                    f"architectural setting, lighting, color grade, and spatial composition."
+                )
+            else:
+                parts.append(
+                    f"Maintain strict visual continuity with {refs}: preserve the exact same returning people, hair, "
+                    f"facial features, wardrobe, carried props, architectural setting, materials, light fixtures, "
+                    f"lighting warmth, and color grade, while rendering the exact new camera angle, framing, "
+                    f"composition, and subject facing/movement direction described in this shot rather than copying "
+                    f"{refs}'s pose or composition."
+                )
     if subject_tokens:
         refs = _join_tokens(subject_tokens)
         parts.append(
@@ -859,14 +1092,21 @@ def prompt_clause(plan, slot_entries, *, target_kind="first", vl_summary=""):
         )
     if summary:
         active_tokens = full_tokens or subject_tokens
-        if active_tokens:
+        if target_kind == "last":
+            if active_tokens:
+                parts.append(f"Time-invariant identity and setting traits from {_join_tokens(active_tokens)}: {summary}")
+            else:
+                parts.append(
+                    f"Time-invariant identity and setting traits (preserve while depicting the FINAL frame after {elapsed}): {summary}"
+                )
+        elif active_tokens:
             parts.append(f"Continuity facts from {_join_tokens(active_tokens)}: {summary}")
         else:
             parts.append(f"Continuity details: {summary}")
     return "\n\n".join(parts)
 
 
-def apply_prompt_continuity(prompt, plan, slot_entries, *, target_kind="first", vl_summary="", conflicting_phrases=()):
+def apply_prompt_continuity(prompt, plan, slot_entries, *, target_kind="first", vl_summary="", conflicting_phrases=(), duration_s=None):
     """Apply continuity grounding to a still prompt; leaves prompt byte-for-byte untouched when inactive."""
     summary = (vl_summary or "").strip()
     entries = list(slot_entries or ())
@@ -874,7 +1114,7 @@ def apply_prompt_continuity(prompt, plan, slot_entries, *, target_kind="first", 
         return prompt, []
     cleaned = strip_video_only_sections(prompt)
     cleaned, stripped = strip_preamble_conflicts(cleaned, conflicting_phrases)
-    clause = prompt_clause(plan, entries, target_kind=target_kind, vl_summary=summary)
+    clause = prompt_clause(plan, entries, target_kind=target_kind, vl_summary=summary, duration_s=duration_s)
     if not clause:
         return cleaned, stripped
     return cleaned.rstrip() + "\n\n" + clause, stripped

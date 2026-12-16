@@ -1135,9 +1135,12 @@ def resolved_previews(timeline, index, context):
 
 
 def accepted_endpoints(timeline, index, context):
-    """Accepted PNGs at delivered endpoints, including the shared opening of a continuing box."""
+    """Accepted PNGs at delivered endpoints; continuous clips resolve Last exclusively from the next clip's First."""
     frames, carried = box_length(timeline, index, context)
-    positions = {'first': 0, 'last': frames - (0 if carried else 1)}
+    after = continuing_follower(timeline, index)
+    positions = {'first': 0}
+    if after is None:
+        positions['last'] = frames - (0 if carried else 1)
     result = {}
     for item in resolved_previews(timeline, index, context):
         if item.get('guide'):
@@ -1146,6 +1149,12 @@ def accepted_endpoints(timeline, index, context):
                     if key in result and result[key] != item['guide']:
                         raise _error(f"box {index + 1} has conflicting guides at its {key} endpoint")
                     result[key] = item['guide']
+    if after is not None:
+        for item in resolved_previews(timeline, after, context):
+            if item['frame'] == 0 and item.get('guide'):
+                if 'last' in result and result['last'] != item['guide']:
+                    raise _error(f"box {after + 1} has conflicting guides at its first endpoint")
+                result['last'] = item['guide']
     return result
 
 
@@ -1184,6 +1193,8 @@ def frame_text(timeline, index, frame, context):
 def frame_guides(timeline, index, context):
     """Generated-frame positions; local frame 0 is the shared boundary on continuing boxes."""
     frames, carried = box_length(timeline, index, context)
+    end = frames + carried - 1
+    after = continuing_follower(timeline, index)
     guides = {}
     for item in resolved_previews(timeline, index, context):
         if not item.get("guide"):
@@ -1191,20 +1202,22 @@ def frame_guides(timeline, index, context):
         frame = item["frame"] + (carried - 1 if carried else 0)
         if frame >= frames + carried:
             raise _error(f"box {index + 1} has a saved guide past its end: move that guide earlier or remove it")
+        # When the next connected clip continues this clip, this clip's own last-frame guide is disabled
+        # (preserved on disk, ignored at render) so the effective last frame ALWAYS comes from the next clip's first frame.
+        if after is not None and frame == end and not (carried == 0 and frame == 0):
+            continue
         timed_text.check_anchor(item["guide"], frame_text(timeline, index, item["frame"], context),
                                 f"box {index + 1} guide")
         if frame in guides and guides[frame] != item["guide"]:
             raise _error(f"box {index + 1} has two different preview guides at frame {item['frame']}")
         guides[frame] = item["guide"]
-    after=following_index(timeline,index)
-    if after is not None and not is_fresh(timeline,after):
+    if after is not None:
         for item in resolved_previews(timeline, after, context):
             if item["frame"] == 0 and item.get("guide"):
                 timed_text.check_anchor(item["guide"], frame_text(timeline, after, 0, context),
-                                        f"box {index + 2} guide")
-                end = frames + carried - 1
+                                        f"box {after + 1} guide")
                 if end in guides and guides[end] != item["guide"]:
-                    raise _error(f"box {index + 1} has conflicting guides at its shared boundary")
+                    raise _error(f"box {after + 1} has conflicting guides at its first endpoint")
                 guides[end] = item["guide"]
     return sorted(guides.items())
 
@@ -1219,11 +1232,16 @@ def guide_chain(timeline, index, context=39):
     values = []
     for i in continuation_chain(timeline, index):
         own = []
+        after = continuing_follower(timeline, i)
         if any(p.get("guide") for p in timeline.boxes[i].previews):
-            own = [[p["frame"], p["guide"]] for p in resolved_previews(timeline, i, context) if p.get("guide")]
-        after = following_index(timeline, i)
-        if (after is not None and not is_fresh(timeline, after)
-                and any(p.get("guide") for p in timeline.boxes[after].previews)):
+            frames, carried = box_length(timeline, i, context)
+            last_local = frames - (0 if carried else 1)
+            own = [
+                [p["frame"], p["guide"]]
+                for p in resolved_previews(timeline, i, context)
+                if p.get("guide") and not (after is not None and p["frame"] == last_local and not (carried == 0 and last_local == 0))
+            ]
+        if after is not None and any(p.get("guide") for p in timeline.boxes[after].previews):
             own += [["end", p["guide"]] for p in resolved_previews(timeline, after, context)
                     if p["frame"] == 0 and p.get("guide")]
         if own:
@@ -1269,6 +1287,12 @@ def following_index(timeline, index):
         return None
     after=indices[position+1]
     return after if timeline.placements[timeline.boxes[index].id]["end"]==timeline.placements[timeline.boxes[after].id]["start"] else None
+
+
+def continuing_follower(timeline, index):
+    """Index of the adjacent same-track clip that continues box `index`, or None."""
+    after = following_index(timeline, index)
+    return after if after is not None and not is_fresh(timeline, after) else None
 
 
 def continuation_chain(timeline,index):
@@ -1594,8 +1618,9 @@ def box_slots(timeline, index, context=39):
         return cached
     box = timeline.boxes[index]
     fresh = is_fresh(timeline, index)
+    after = continuing_follower(timeline, index)
     first = box.first if fresh and box.first not in timeline.disabled_refs else ""
-    last = box.last if box.last not in timeline.disabled_refs else ""
+    last = "" if after is not None else (box.last if box.last not in timeline.disabled_refs else "")
     keyframes = [name for name in (first, last) if name]
     found = mentions(assemble_prompt(timeline, index))
     images = [name for kind, name in found if kind == "image"]
@@ -1612,7 +1637,8 @@ def box_slots(timeline, index, context=39):
     images = [name for name in images if name not in mod_slots]
     audios = [name for name in audios if name not in mod_slots]
     endpoint_first = endpoint_last = False
-    if any(p.get("guide") for b in timeline.boxes[index:index + 2] for p in b.previews):
+    guide_boxes = [box, timeline.boxes[after]] if after is not None else [box]
+    if any(p.get("guide") for b in guide_boxes for p in b.previews):
         frames, carried = box_length(timeline, index, context)
         guides = frame_guides(timeline, index, context)
         endpoint_first = fresh and any(frame == 0 for frame, _ in guides)
@@ -1745,6 +1771,9 @@ def plan_box(timeline, index, context, carry_audio, width, height, ref_image_siz
                      "connect H3 Context Windows between the model and the sampler.")
     if box.first and not fresh:
         notes.append(f"Box {n} continues box {index}, so its first frame {box.first} is not used.")
+    after = continuing_follower(timeline, index)
+    if box.last and after is not None:
+        notes.append(f"Box {n} continues into box {after + 1}, so its own last frame {box.last} is disabled; box {after + 1}'s first frame is used instead.")
     if slots.first and slots.last and frames == 1:
         notes.append(f"Box {n} plays 1 frame, so its last frame {slots.last} is not used.")
     if RAW_TAG.search(text):

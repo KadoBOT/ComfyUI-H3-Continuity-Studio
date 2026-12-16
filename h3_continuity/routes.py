@@ -412,6 +412,8 @@ async def still_prepare(request):
                         workflow,
                         previous_prompt=prev_prompt,
                         target_prompt=target_prompt,
+                        target_kind=plan.get('target_kind', 'first'),
+                        duration_s=plan.get('duration_seconds'),
                     )
                     if isinstance(vl_result, dict):
                         facts = str(vl_result.get('facts') or '').strip()
@@ -450,6 +452,12 @@ async def scene_map_preview(request):
 async def reference_approve(request):
     try:
         body = await _object(request)
+        if 'approvals' in body:
+            approvals = body['approvals']
+            timeline = await _run(_SEQUENCE_EXECUTOR, reference_assets.approve_many, json.loads(body['timeline']),
+                                  approvals, body)
+            approved_keys = [item['asset_key'] for item in approvals]
+            return web.json_response({'ok': True, 'timeline': timeline, 'approved_keys': approved_keys})
         timeline = await _run(_SEQUENCE_EXECUTOR, reference_assets.approve, json.loads(body['timeline']),
                               body['asset_key'], body['candidate_id'], body['expected_revision'], body)
         return web.json_response({'ok': True, 'timeline': timeline})

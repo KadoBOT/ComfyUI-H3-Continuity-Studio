@@ -113,7 +113,7 @@ def prepare(recipe, workflow, request, references):
     body = dict(request, recipe=recipe, workflow=workflow)
     frame = request.get("frame", 0)
     # Normalize source-slot notation before reference discovery. Transport ordinals are assigned later.
-    original_prompt=body.get('prompt')
+    original_prompt = body.get('_original_prompt') if isinstance(body.get('_original_prompt'), str) else body.get('prompt')
     body=copy.deepcopy(body)
     if isinstance(body.get('prompt'),str):
         body['prompt']=re.sub(r'<image([1-9]\d*)>',lambda m:'@image'+m[1],body['prompt'],flags=re.I)
@@ -224,6 +224,7 @@ def prepare(recipe, workflow, request, references):
         patch_source = next((ref for ref in unique if ref.get('slot') == 'patch_source'), None)
         has_same_scene_video = any(
             ref.get('video_memory')
+            and not (ref.get('continuity_source') or {}).get('same_clip')
             and (ref.get('continuity_source') or {}).get('kind') == 'video_frame'
             and (ref.get('continuity_source') or {}).get('scope', 'full') != 'subject_only'
             for ref in unique
@@ -237,6 +238,7 @@ def prepare(recipe, workflow, request, references):
                 (
                     ref for ref in unique
                     if ref.get('video_memory')
+                    and not (ref.get('continuity_source') or {}).get('same_clip')
                     and (ref.get('continuity_source') or {}).get('kind') == 'video_frame'
                     and (ref.get('continuity_source') or {}).get('scope', 'full') != 'subject_only'
                 ),
@@ -249,7 +251,11 @@ def prepare(recipe, workflow, request, references):
             environment = next((ref for role in ('scene_layout', 'location', 'scene anchor', 'current action state') for ref in unique if role in _roles(ref)), None)
             priority = {'scene_layout': 0, 'location': 1, 'identity': 2, 'additional identity': 2, 'appearance': 3, 'prop': 4,
                         'scene anchor': 5, 'current action state': 6, 'video continuity': 7}
-        unique.sort(key=lambda ref: (ref is not environment, min((priority.get(role, 7) for role in _roles(ref)), default=7)))
+        def _ref_sort_key(ref):
+            is_same_clip = bool((ref.get('continuity_source') or {}).get('same_clip'))
+            base = 8 if is_same_clip else min((priority.get(role, 7) for role in _roles(ref)), default=7)
+            return (ref is not environment, base)
+        unique.sort(key=_ref_sort_key)
     if PH3_IMAGE_CLASS in classes and not auto and not size:
         node = 'h3c_ph3_size'
         if node in graph:
@@ -359,6 +365,7 @@ def prepare(recipe, workflow, request, references):
                 target_kind=target_kind,
                 vl_summary=continuity_vl,
                 conflicting_phrases=continuity_conflicts,
+                duration_s=continuity_info.get('duration_s'),
             )
         continuity_refs = [
             {

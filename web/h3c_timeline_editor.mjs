@@ -1,32 +1,33 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {TrackEditor} from './h3c_track_editor.mjs?v=5883157bded4';
+import {TrackEditor} from './h3c_track_editor.mjs?v=f3c5ab4cbeb9';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=46f3c3538a2b';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=fd0761049771';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=5cb19e5ff579';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=80c46d48c507';
-import * as model from './h3c_timeline_model.mjs?v=106f2f659ff7';
-import * as videoLayers from './h3c_layers.mjs?v=106f2f659ff7';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=7be1edb6eab7';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=106f2f659ff7';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=123dd91bc633';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=6476621c4a9c';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=fbdd3c0d95a0';
+import * as model from './h3c_timeline_model.mjs?v=d29fbc30c803';
+import * as videoLayers from './h3c_layers.mjs?v=d29fbc30c803';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=ae1e5aa0e078';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=d29fbc30c803';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=8b718f23c971';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=d1ec6f242a12';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=96b52141b856';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=55015a3ca0fa';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=dcb6ddab1602';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=f46686ec4ec0';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
-import { CastPage } from './h3c_cast.mjs?v=6f8f3089a2e1';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=54e1682f6060';
+import { CastPage } from './h3c_cast.mjs?v=6ca03735ae46';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=b731324ef46b';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=e5004dd603dd';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=e8655329d596';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=86cebd3e38c2';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=f2c41b0b6c3c';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=cfa5dd63f796';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=1e37d65c5b1b';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=3491d7f9e2d2';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a772d1b714c4';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=ce0e20d366f2';
 
 export { MAX_TAKES };
 
@@ -200,6 +201,9 @@ const CSS = `
 .h3ct-still.interior img, .h3ct-still.interior .h3ct-still-empty { height: 32px; }
 .h3ct-still.interior .h3ct-still-caption, .h3ct-targets.interior .h3ct-still-caption { display: grid; gap: 0; }
 .h3ct-still.accepted { border-color: #66bc90; }
+.h3ct-still.continuous-linked, .h3ct-target.continuous-linked { border-style: dashed; opacity: 0.78; }
+.h3ct-still.continuous-linked .h3ct-still-caption small, .h3ct-target.continuous-linked .h3ct-still-caption small { color: #8ab4f8; }
+.h3ct-last-disabled-field { opacity: 0.72; }
 .h3ct-still.selected { outline: 2px solid #7aa2f7; outline-offset: -2px; }
 .h3ct-still:hover, .h3ct-still:focus-visible { z-index: 2; }
 .h3ct-guide-mark { position: absolute; bottom: 0; height: 10px; border-left: 2px solid #66bc90; }
@@ -626,7 +630,8 @@ export class TimelineEditor {
     this.root.addEventListener('keydown', (event) => {
       if (!event.ctrlKey && !event.metaKey && !event.altKey) event.stopPropagation();
     });
-    this.frameImages = new FrameImages(this);
+    this.frameImages = new FrameImages(this, {isStillBatchBusy: () => Boolean(this.host?.stillBatchBusy?.())});
+    this.stillBatch = new StillBatchControl(this);
     this.build();
     this.render();
   }
@@ -999,10 +1004,18 @@ export class TimelineEditor {
       return block;
     };
     const frames = el('div', 'h3ct-row');
-    const lastField = group('Last frame', this.lastPicker, this.lastNote, upload('last'));
+    this.lastUploadButton = upload('last');
+    this.lastField = group('Last frame', this.lastPicker, this.lastNote, this.lastUploadButton);
     imageDrop(this.firstField, file => this.dropGuide(file, 'first'));
-    imageDrop(lastField, file => this.dropGuide(file, 'last'));
-    frames.append(this.firstField, lastField);
+    imageDrop(this.lastField, file => {
+      if (!this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected)) {
+        const after = model.continuingFollower(this.state, this.selected);
+        this.frameImages.note(`Clip ${this.selected + 1}'s Last frame is disabled because Clip ${after + 1} continues it. Edit Clip ${after + 1} · First instead.`);
+        return;
+      }
+      this.dropGuide(file, 'last');
+    });
+    frames.append(this.firstField, this.lastField);
     const joins = el('div', 'h3ct-row'); joins.append(this.sceneField, this.joinField);
     this.frameSettings = section('First & last frame', (on) => this.toggleFrames(on), frames);
     this.joinSettings = section('Cut', (on) => {
@@ -1148,7 +1161,7 @@ export class TimelineEditor {
     this.pictures = new PicturesPanel(this);
     this.cast = new CastPage(this);
     this.castEl = this.cast.root;
-    this.root.append(head, this.importVideoInput, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, lane, this.trackEditor.footer, this.hintEl,
+    this.root.append(head, this.importVideoInput, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, this.stillBatch.root, lane, this.trackEditor.footer, this.hintEl,
       this.panelEl);
     this.renderRefmods();
   }
@@ -1299,6 +1312,7 @@ export class TimelineEditor {
     else this.promptForm?.destroy?.();
     clearTimeout(this.typingTimer);
     this.frameImages.destroy();
+    this.stillBatch?.destroy?.();
     this.replacements.destroy();
     for (const marks of [...this.sectionMarks, this.promptMarks, this.sharedMarks]) marks.destroy();
     this.card.hide();
@@ -1395,13 +1409,19 @@ export class TimelineEditor {
       bridgeTakes: this.takes.bridgeRoot, continuity: this.checks.root, bridgeSettings: this.bridges.root,
       overlapSettings:this.trackEditor.overlap.root, audioSettings: this.audioLanes.settings, dialogueSettings: this.dialogue.root, timedTextSettings: this.audioLanes.textSettings,
       audioHeader: this.audioLanes.header, timedTextHeader: this.audioLanes.textHeader,
-      stillPrompts: this.frameImages.preparation.root, stillInstructions:this.frameImages.preparation.instructionsRoot, chainSettings: this.chain.root};
+      stillPrompts: this.frameImages.preparation.root, stillBatch: this.stillBatch.root, stillInstructions:this.frameImages.preparation.instructionsRoot, chainSettings: this.chain.root};
   }
 
   // Upload… beside a frame picker: the new picture becomes the `end` frame of the box chosen when it was pressed.
   uploadFrame(end) {
     const box = this.box();
     if (!box) return;
+    if (end === 'last' && !this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected)) {
+      const after = model.continuingFollower(this.state, this.selected);
+      this.frameImages.open(box.id, {kind: 'last'}, {active: this.activeTab === 'still'});
+      this.frameImages.note(`Clip ${this.selected + 1}'s Last frame is disabled because Clip ${after + 1} continues it. Edit Clip ${after + 1} · First instead.`);
+      return;
+    }
     this.frameImages.open(box.id, {kind:end}, {active: this.activeTab === 'still'});
     this.frameImages.chooseUpload();
   }
@@ -1411,6 +1431,12 @@ export class TimelineEditor {
     const box = this.box();
     if (!box) return;
     target = typeof target === 'string' ? {kind: target} : target;
+    if (target?.kind === 'last' && !this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected)) {
+      const after = model.continuingFollower(this.state, this.selected);
+      this.frameImages.open(box.id, target, {active: this.activeTab === 'still'});
+      this.frameImages.note(`Clip ${this.selected + 1}'s Last frame is disabled because Clip ${after + 1} continues it. Edit Clip ${after + 1} · First instead.`);
+      return;
+    }
     this.frameImages.open(box.id, target, {active: this.activeTab === 'still'});
     this.frameImages.upload(file, box.id, target).catch(error => this.frameImages.note(error.message));
   }
@@ -3569,6 +3595,7 @@ export class TimelineEditor {
 
   renderHead() {
     this.frameImages.preparation.render();
+    this.stillBatch?.render?.();
     this.feedbackEl.hidden = !(this.host.hasTextGenerator?.() || this.host.story?.()) || !this.state.boxes.some(box => box.prompt.trim());
     this.feedbackButton.disabled = !!this.host.story?.()?.job || !!this.host.storyBusy?.() || !this.box();
     const count = this.state.boxes.length;
@@ -4447,18 +4474,27 @@ export class TimelineEditor {
   }
 
   // Off clears both frames, kept until the switch comes back on; on with nothing kept shows the empty pickers.
+  // When Last is disabled by a continuous follower, never clear or overwrite preserved video.last.
   toggleFrames(on) {
     const video = this.video(), key = `frames:${video.id}`;
+    const lastDisabled = !this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected);
     this.pins.set(key, on);
     if (on) {
       const kept = this.stash.get(key);
       this.stash.delete(key);
       if (!kept) return this.renderPanel();
-      Object.assign(video, kept);
+      if (lastDisabled) {
+        if (Object.hasOwn(kept, 'first')) video.first = kept.first;
+      } else {
+        Object.assign(video, kept);
+      }
     } else {
-      if (video.first || video.last) this.stash.set(key, {first: video.first ?? '', last: video.last ?? ''});
+      const entry = lastDisabled
+        ? (video.first ? {first: video.first} : null)
+        : ((video.first || video.last) ? {first: video.first ?? '', last: video.last ?? ''} : null);
+      if (entry) this.stash.set(key, entry);
       video.first = '';
-      video.last = '';
+      if (!lastDisabled) video.last = '';
     }
     this.commit();
   }
@@ -4598,20 +4634,30 @@ export class TimelineEditor {
       this.video().first = value;
       this.commit();
     });
+    const continuousNext = !layer ? model.continuingFollower(this.state, this.selected, trackIndex) : null;
+    const lastDisabled = continuousNext !== null;
     fillPicturePicker(this.lastPicker, {value: video.last, refs: frames, label: 'Last frame'}, (value) => {
+      if (!this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected)) return;
       this.video().last = value;
       this.commit();
     });
+    const bible = !!this.state.bible, locked = this.readOnly.length > 0, kind = model.joinKind(box);
+    this.lastField.classList.toggle('h3ct-last-disabled-field', lastDisabled);
+    this.lastUploadButton.disabled = locked || lastDisabled;
+    for (const btn of this.lastPicker.querySelectorAll('button')) btn.disabled = locked || lastDisabled;
     this.firstField.hidden = !layer && !model.isFresh(this.state, this.selected, trackIndex);
     if (layer) this.firstNote.hidden = this.lastNote.hidden = true;
     else {
       this.fillEndpointNote(this.firstNote, this.selected, 'first', cache);
       this.fillEndpointNote(this.lastNote, this.selected, 'last', cache);
     }
-    const bible = !!this.state.bible, locked = this.readOnly.length > 0, kind = model.joinKind(box);
     const framesKey = `frames:${video.id}`;
-    this.frameSettings.set(!!(video.first || video.last) || this.pins.has(framesKey), {disabled: locked,
-      state: [video.first && `@${video.first}`, video.last && `@${video.last}`].filter(Boolean).join(' → ')});
+    this.frameSettings.set(!!(video.first || (!lastDisabled && video.last)) || this.pins.has(framesKey), {disabled: locked,
+      state: [
+        !this.firstField.hidden && video.first && `@${video.first}`,
+        !lastDisabled && video.last && `@${video.last}`,
+        lastDisabled && `→ Clip ${continuousNext + 1} First`,
+      ].filter(Boolean).join(' · ')});
     this.cutField.hidden = true;
     this.cutInput.checked = !!box.cut;
     this.sceneField.hidden = !box.cut || bible;
@@ -5039,7 +5085,11 @@ export class TimelineEditor {
       pick.setAttribute('aria-label',`${targetLabel(target)} image`);
       pick.setAttribute('aria-pressed',String(this.frameImages.target.kind===target.kind&&this.frameImages.target.shot===target.shot));
       this.fillStill(pick,boxObj,target,targetLabel(target),images,{index:this.selected,trackIndex,flfMode});
-      imageDrop(pick,file=>{pick.click();this.dropGuide(file,target);});
+      imageDrop(pick,file=>{
+        pick.click();
+        if(target.kind==='last'&&model.isLastFrameDisabled(this.state,this.selected,trackIndex)) return;
+        this.dropGuide(file,target);
+      });
       picks.push(pick);
     }
     replaceChanged(this.stripEl, picks, node => [node.dataset.box, node.dataset.target].join('|'));
@@ -5127,9 +5177,36 @@ export class TimelineEditor {
   }
 
   // Under FLF2VA the accepted First/Last still is the Settings frame; say so where the picker reads None.
+  // When Last is disabled by a continuous follower, always explain the link to Clip N+1's First frame.
   fillEndpointNote(note,index,kind,cache=null) {
     const renderIndex = cache?.renderIndex ?? null;
     const trackIndex = renderIndex?.trackIndex ?? null;
+    if (kind === 'last') {
+      const after = model.continuingFollower(this.state, index, trackIndex);
+      if (after !== null) {
+        const delegated = endpointGuide(this.state, index, this.host.context(), 'last', trackIndex)?.guide;
+        const url = delegated ? this.host.viewUrl(delegated) : '';
+        const savedSlot = this.state.boxes[index]?.last || '';
+        const key = `continuous:${after}:${savedSlot}:${url}`;
+        if (note._endpointKey === key) {
+          note.hidden = false;
+          return;
+        }
+        note._endpointKey = key;
+        note.replaceChildren();
+        note.hidden = false;
+        if (url) {
+          const img = el('img'); img.src = url; img.alt = ''; img.draggable = false;
+          img.style.cssText = 'height:32px;width:auto;vertical-align:middle;margin-right:6px;border-radius:3px';
+          note.append(img);
+        }
+        note.append(
+          `Disabled (continuous): uses Clip ${after + 1}'s First frame.`
+          + (savedSlot ? ` Saved @${savedSlot} is preserved if Clip ${after + 1} switches to Cut.` : ''),
+        );
+        return;
+      }
+    }
     const guide=this.runsFlf(index, cache?.connectedSets ?? null, renderIndex)?endpointGuide(this.state,index,this.host.context(),kind,trackIndex)?.guide:null;
     const url = guide ? this.host.viewUrl(guide) : '';
     const key = url ? `${kind}:${url}` : '';
@@ -5149,6 +5226,29 @@ export class TimelineEditor {
   fillStill(mark,box,target,label,images,ctx=null) {
     const index=ctx?.index ?? this.state.boxes.indexOf(box),endpoint=target.kind!=='shot'&&index>=0;
     const trackIndex=ctx?.trackIndex ?? null;
+    if (target.kind === 'last' && index >= 0) {
+      const continuousNext = model.continuingFollower(this.state, index, trackIndex);
+      if (continuousNext !== null) {
+        const delegated = endpointGuide(this.state, index, this.host.context(), 'last', trackIndex);
+        const nextBox = this.state.boxes[continuousNext];
+        const nextSaved = nextBox?.previews?.find(p => p.target
+          ? (p.target.kind === 'first' || (p.target.kind === 'shot' && p.target.shot === 1))
+          : p.shot === 1);
+        const file = delegated?.guide ?? nextSaved?.images?.[0]?.file ?? nextSaved?.image;
+        const url = file ? this.host.viewUrl(file) : null;
+        if (url) {
+          const img = el('img'); img.dataset.src = url; img.alt = ''; img.draggable = false; mark.append(img);
+        } else mark.append(el('span', 'h3ct-still-empty', '→'));
+        const caption = el('span', 'h3ct-still-caption');
+        caption.append(el('b', null, label), el('small', null, `→ Clip ${continuousNext + 1} First`));
+        mark.append(caption);
+        mark.classList.add('continuous-linked');
+        mark.classList.toggle('accepted', !!delegated?.guide);
+        mark.title += ` · disabled (continuous): uses Clip ${continuousNext + 1} First`;
+        return;
+      }
+    }
+    mark.classList.remove('continuous-linked');
     const saved=box.previews?.find(p=>p.target
       ? (p.target.kind==='shot'&&p.target.shot===1?target.kind==='first':p.target.kind===target.kind&&p.target.shot===target.shot)
       : (p.shot===1?target.kind==='first':target.kind==='shot'&&p.shot===target.shot));
@@ -5248,7 +5348,11 @@ export class TimelineEditor {
           && this.frameImages.target.kind===target.kind && this.frameImages.target.shot===target.shot);
         this.fillStill(mark,box,target,`${index+1} · ${targetLabel(target)}`,images,fillCtx);
         if(target.kind==='last'&&box.layers?.length) this.markClosing(mark,index);
-        imageDrop(mark,file=>{mark.click();this.dropGuide(file,target);});
+        imageDrop(mark,file=>{
+          mark.click();
+          if(target.kind==='last'&&model.isLastFrameDisabled(this.state,index,trackIndex)) return;
+          this.dropGuide(file,target);
+        });
         marks.push(mark);
       }
     }

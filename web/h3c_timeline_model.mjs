@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=106f2f659ff7';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=d29fbc30c803';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=106f2f659ff7';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=d29fbc30c803';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -33,6 +33,18 @@ const FILE_ANNOTATION = /(?:^|\s)\[(input|output|temp)\]$/;
 
 export function isFresh(state, index, trackIndex = null) {
   return !!state.boxes[index]?.cut || (tracks.enabled(state) ? tracks.previousIndex(state,index,false,trackIndex)===null : index===0);
+}
+
+// Index of the adjacent same-track clip that continues box `index`, or null when `index` ends at a cut, gap, or the timeline end.
+export function continuingFollower(state, index, trackIndex = null) {
+  const after = tracks.followingIndex(state, index, trackIndex);
+  return after !== null && !isFresh(state, after, trackIndex) ? after : null;
+}
+
+// When the next connected clip continues `index`, `index`'s own Last frame is disabled (preserved on disk, never deleted)
+// and its effective last frame always resolves from the next clip's First frame.
+export function isLastFrameDisabled(state, index, trackIndex = null) {
+  return continuingFollower(state, index, trackIndex) !== null;
 }
 
 export function isImported(state, index) {
@@ -2095,8 +2107,9 @@ export function describeBox(state, index, connected, context, renderIndex = null
   const box = state.boxes[index];
   const ti = renderIndex?.trackIndex ?? null;
   const fresh = isFresh(state, index, ti);
+  const nextContinuous = continuingFollower(state, index, ti);
   const first = fresh && referenceEnabled(state, box.first) ? box.first : '';
-  const last = referenceEnabled(state, box.last) ? box.last : '';
+  const last = nextContinuous === null && referenceEnabled(state, box.last) ? box.last : '';
   const keyframes = [first, last].filter(Boolean);
   const activeZero = activeAudioClips(state, index, 0, renderIndex);
   const text = assemblePrompt(state, index, renderIndex, activeZero);
@@ -2161,9 +2174,9 @@ export function describeBox(state, index, connected, context, renderIndex = null
   let guides = [];
   const acceptedFrames = box.flf_refmods ? acceptedGuideFrames(state, index, context, ti) : [];
   const acceptedFirst = fresh && acceptedFrames.includes(0);
-  const acceptedLast = acceptedFrames.includes(box.frames - (fresh ? 1 : 0))
-    || (box.flf_refmods && state.boxes[index + 1] && !isFresh(state, index + 1, ti)
-      && acceptedGuideFrames(state, index + 1, context, ti).includes(0));
+  const acceptedLast = nextContinuous !== null
+    ? (box.flf_refmods && acceptedGuideFrames(state, nextContinuous, context, ti).includes(0))
+    : acceptedFrames.includes(box.frames - (fresh ? 1 : 0));
   // Raw audio rides along as the same audio reference REF2VA builds; raw video has no FLF2VA form.
   if (box.flf_refmods && (!fresh || first || acceptedFirst) && !videos.length) {
     mode = 'FLF2VA';

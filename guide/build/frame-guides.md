@@ -56,6 +56,7 @@ Select models you have installed; nothing is downloaded. Other image generators 
 ### Continuity between stills
 
 - Still requests use relevant Cast pictures and references named in the frame image prompt. With the video prompt fallback, reference selection follows the selected shot. Mention a picture wired directly to the still generator by its `@stillN` alias to include it.
+- **Cut & final clip Last frames:** When a clip ends at a **Cut** (or is the final clip) and its **Last** frame prompt is blank, still generation automatically projects the closing shot's elapsed end state (`End state:` / `ending_summary` after the clip's duration) instead of copying the opening state. When approved Cast and Location sheets (or a prior rendered same-scene video frame) are available, the clip's own **First** guide is omitted from pixel references on **Last** so the generator depicts the scene after N seconds rather than a minor edit of the start frame; when sheets are absent, the opening guide stays as a secondary reference paired with N-second temporal-delta guidance.
 - **Use as scene anchor** promotes the current accepted image; **Choose an accepted scene anchor** then **Use selected scene anchor** reuses an anchor from another scene when you return to a place.
 - A camera cut keeps the anchor; a new scene starts another one. Changing an anchor marks dependent candidates as out of date.
 - Without a chosen video take, accept First first, then Shot and Last in order: each new candidate receives the preceding accepted guide.
@@ -63,11 +64,20 @@ Select models you have installed; nothing is downloaded. Other image generators 
 
 ### Prepare all still prompts
 
-A prepared still prompt fills the frame field when the target has no saved edit. You can edit it for that target or clear it to use the video prompt. Generation never calls the converter.
+A prepared still prompt fills the frame field when the target has no saved edit. You can edit it for that target or clear it to use the video prompt. Generation never calls the converter. On continuous joins, the shared boundary prompt is attached to the following clip's **First** frame rather than the preceding clip's disabled **Last** frame.
+
+### Batch generate stills
+
+Click **Generate stills (N)** in the Timeline toolbar (beside **Prepare all still prompts**) to generate stills across multiple clips in one sequential run instead of clicking through markers one by one:
+
+- **Scopes & selection:** Choose **Missing** *(default — targets without a guide, endpoint reference, or candidates)*, **Unaccepted**, **Current clip**, or **All**, filter by **First**, **Last**, or **Interior shots**, and toggle individual stills in the checklist.
+- **Chronological order & continuous joins:** Stills run in timeline order (**First** → interior **Shot N** → enabled **Last**). Disabled continuous **Last** frames are skipped automatically because they always resolve to the next clip's **First** frame. When a predecessor clip already has rendered video, the continuing clip's **First** frame is unchecked by default in **Missing** and **Unaccepted** scopes with a hint (still manually checkable).
+- **Auto-accept (optional):** Off by default so generated images stay reviewable candidates. Turn on **Auto-accept generated stills as guides (chain continuity)** to accept each completed still as its frame guide and scene anchor before preparing the next; rendered continuous joins are never converted into cuts.
+- **Progress, stop & resume:** Live progress and **Stop after current** appear in both the toolbar and Studio activity bar without clearing unrelated ComfyUI queue items. If a run stops or fails, earlier candidates stay saved so running **Generate stills** on **Missing** resumes cleanly at the remaining targets.
 
 ## How guides meet neighbouring clips
 
-- On an unrendered **Continue** join, accepting clip B's First image assigns the same image to clip A's Last and clip B's First.
+- **Continuous joins disable the preceding Last frame:** When clip B continues clip A (**Continue**), clip A's own **Last** frame is **disabled** (not deleted — any existing Last prompt, candidates, or guide stay preserved if you switch clip B back to a **Cut**). Clip A's effective last frame always resolves to clip B's **First** frame across the Timeline strip, Shots tab (showing clip B's **First** preview with a button to jump directly to it), Settings tab, video renders, and batch still generation.
 - If either neighbour has rendered material, accepting a replacement at B's First sets B to **Cut** and leaves A alone.
 - When a verified saved predecessor ending exists, the First panel offers **Use saved predecessor ending**, which reuses that exact ending and restores **Continue**.
 - Last targets the last *delivered* frame, including [exact-length](exact-lengths.md) trimming. Guides can use individual frames, not just the 17-frame grid.

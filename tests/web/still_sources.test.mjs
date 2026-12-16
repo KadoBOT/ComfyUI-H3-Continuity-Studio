@@ -350,3 +350,50 @@ test('still generation with continuity and 64-bit BigInt seed/stamps serializes 
   assert.equal(editor.state.boxes[0].previews[0].images[0].file.filename, 'still_b2.png');
   assert.equal(editor.state.boxes[0].previews[0].images[0].seed, BigInt(bigSeed));
 });
+
+test('FrameImages disables single-still Generate while isStillBatchBusy returns true', async () => {
+  const {editor} = panel();
+  let busy = true;
+  const frames = new FrameImages(editor, {isStillBatchBusy: () => busy});
+  frames.boxId = 'a';
+  frames.target = {kind: 'first'};
+  frames.refreshControls = () => {};
+  let called = 0;
+  frames.host.generateStill = async () => { called += 1; return {state: 'complete'}; };
+  frames.renderGenerateControls();
+  assert.equal(frames.generateButton.disabled, true);
+  assert.match(frames.generateButton.title, /batch/i);
+  await frames.generate();
+  assert.equal(called, 0);
+  busy = false;
+  frames.renderGenerateControls();
+  assert.equal(frames.generateButton.disabled, false);
+  await frames.generate();
+  assert.equal(called, 1);
+});
+
+test('blank cut Last prompt shows end-state excerpt with clip duration and refuses mutation when continuous', async () => {
+  const {frames, editor} = panel();
+  editor.state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [
+      {id: 'a', frames: 96, prompt: 'Wide shot. End state: Mira stands at the open door holding the lantern.', ending_summary: 'Mira stands at the open doorway with the lantern raised.', cut: true},
+      {id: 'b', frames: 96, prompt: 'Next shot.', cut: true},
+    ],
+  }));
+  frames.boxId = 'a';
+  frames.target = {kind: 'last'};
+  frames.refreshControls = () => {};
+  frames.host.generateStill = async request => ({state: 'complete', request});
+  frames.renderGenerateControls();
+  assert.equal(frames.promptExcerpt.hidden, false);
+  assert.match(frames.promptExcerpt.textContent, /Using end state \(4s\): Mira stands at the open doorway/);
+
+  // Make Clip 2 continuous -> Clip 1 Last refuses generate/upload/accept/saveField.
+  editor.state.boxes[1].cut = false;
+  frames.renderGenerateControls();
+  assert.equal(frames.generateButton.disabled, true);
+  await assert.rejects(frames.generate(), /Last frame is disabled/);
+  await assert.rejects(frames.accept({filename: 'x.png', subfolder: '', type: 'output'}), /Last frame is disabled/);
+});

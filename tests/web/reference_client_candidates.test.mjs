@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installDom} from './fake_dom.mjs';
-import {ReferenceClient} from '../../web/h3c_reference_preparation.mjs';
+import {ReferenceClient,applyReferenceApprovals} from '../../web/h3c_reference_preparation.mjs';
 installDom();
 
 const image={file:{type:'output',filename:'sheet.png'},sha256:'a'.repeat(64),prompt_id:'p1',batch_index:0};
@@ -77,4 +77,93 @@ test('generateSelected and generateAsset stop cleanly before mutating state when
   assert.equal(writes,0,'must not mutate state while conflict is unresolved');
   assert.equal(prompts,0,'must not prepare or queue generation while conflict is unresolved');
   assert.equal(references.batch,null);
+});
+
+test('applyReferenceApprovals sends single or batch payloads and commits as one undo step',async()=>{
+  const cand=(id,fp)=>({id,file:{type:'output',filename:id+'.png'},sha256:'a'.repeat(64),input_fingerprint:fp});
+  const state={boxes:[],reference_preparation:{version:1,generate:{cast:true,locations:true,props:false},requests:[],assets:[
+    {key:'a',category:'cast',role:'identity',candidates:[cand('p1:0','fp-a')]},
+    {key:'b',category:'locations',role:'location',candidates:[cand('p2:0','fp-b')]},
+  ]}};
+  const sent=[],writes=[];let undoSteps=0,changed=0;
+  const host={
+    referenceContext:()=> 'ctx',
+    referenceState:()=>state,
+    referenceCatalog:async()=>[
+      {key:'a',input_fingerprint:'fp-a'},
+      {key:'b',input_fingerprint:'fp-b'},
+    ],
+    request:async(url,body)=>{sent.push({url,body});return {ok:true,timeline:{...structuredClone(state),approved_batch:true}};},
+    writeReferenceState:async next=>{writes.push(next);Object.assign(state,structuredClone(next));},
+    undoStep:()=>{undoSteps++;},
+    referenceChanged:()=>{changed++;},
+  };
+  await applyReferenceApprovals(host,[
+    {asset_key:'a',candidate_id:'p1:0',expected_revision:0},
+    {asset_key:'b',candidate_id:'p2:0',expected_revision:0},
+  ]);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].url,'/h3c/reference-assets/approve');
+  assert.equal(sent[0].body.approvals.length,2);
+  assert.equal(writes.length,1);
+  assert.equal(undoSteps,2);
+  assert.equal(changed,1);
+});
+
+test('ReferenceClient auto-approves newly generated unapproved assets on completion, but skips already-approved or stale assets',async()=>{
+  const makeHarness=(rowStatus='missing',catalogFp='fp-a')=>{
+    const state={boxes:[],reference_preparation:{version:1,generate:{cast:true,locations:false,props:false},requests:[],assets:[]}};
+    const approvedCalls=[];
+    let resultState='queued';
+    const host={
+      referenceContext:()=> 'ctx',
+      referenceState:()=>state,
+      referenceChanged(){},
+      referenceCatalog:async()=>{
+        const savedAsset=state.reference_preparation.assets.find(a=>a.key==='a');
+        return [{key:'a',name:'Mara',category:'cast',role:'identity',status:savedAsset?.approved?'approved':rowStatus,
+          input_fingerprint:catalogFp,prompt:'Mara prompt',candidates:savedAsset?.candidates??[],approved:savedAsset?.approved}];
+      },
+      prepareReference:async req=>({ok:true,prompt_id:'p-auto',prompt:{},outputs:[],provenance:{prompt:'x'},request:{...req,request_id:'r-auto',workflow:{ui:{}}}}),
+      request:async(url,body)=>{
+        if(url==='/prompt')return {prompt_id:body.prompt_id};
+        if(url==='/h3c/reference-assets/result')return {ok:true,state:resultState,images:resultState==='complete'?[{file:{type:'output',filename:'sheet.png'},sha256:'a'.repeat(64),prompt_id:'p-auto',batch_index:0}]:[]};
+        if(url==='/h3c/reference-assets/approve'){
+          approvedCalls.push(body);
+          const next=JSON.parse(body.timeline);
+          const asset=next.reference_preparation.assets.find(a=>a.key===body.asset_key);
+          asset.approved={candidate_id:body.candidate_id,revision:(body.expected_revision??0)+1};
+          return {ok:true,timeline:next};
+        }
+        return {ok:true};
+      },
+      writeReferenceState:async next=>{Object.assign(state,structuredClone(next));},
+    };
+    return {state,approvedCalls,setComplete:()=>{resultState='complete';},client:new ReferenceClient(host)};
+  };
+
+  // 1. Missing asset with autoApprove: true -> auto-approved on completion
+  const missing=makeHarness('missing','fp-a');
+  await missing.client.generateAsset('a',{autoApprove:true});
+  missing.setComplete();
+  await missing.client.recover();
+  assert.equal(missing.approvedCalls.length,1);
+  assert.equal(missing.approvedCalls[0].asset_key,'a');
+  assert.equal(missing.approvedCalls[0].candidate_id,'p-auto:0');
+  assert.equal(missing.state.reference_preparation.assets[0].approved.candidate_id,'p-auto:0');
+
+  // 2. Already-approved asset with autoApprove: true -> NOT overwritten on regeneration
+  const existing=makeHarness('approved','fp-a');
+  await existing.client.generateAsset('a',{autoApprove:true});
+  existing.setComplete();
+  await existing.client.recover();
+  assert.equal(existing.approvedCalls.length,0);
+  assert.equal(existing.state.reference_preparation.assets[0].candidates.length,1);
+
+  // 3. Batch generateSelected with autoApprove: true -> auto-approves missing item
+  const batch=makeHarness('missing','fp-a');
+  batch.setComplete();
+  await batch.client.generateSelected(['a'],{autoApprove:true});
+  assert.equal(batch.approvedCalls.length,1);
+  assert.equal(batch.state.reference_preparation.assets[0].approved.candidate_id,'p-auto:0');
 });

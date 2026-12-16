@@ -1,9 +1,9 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { isFresh, globalFrame, lookAt, assemblePrompt, referenceEnabled } from './h3c_timeline_model.mjs?v=106f2f659ff7';
+import { isFresh, globalFrame, lookAt, assemblePrompt, referenceEnabled, continuingFollower, isLastFrameDisabled } from './h3c_timeline_model.mjs?v=d29fbc30c803';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 
 import {framePrompt} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=71bc3accbf7e';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=ed44e3695fd4';
 
 const SHOT = /^\[Shot (\d+)\]$/i;
 // Every edit and redraw reads the shots of every clip, and parsing a long prompt is slow; the text alone decides them.
@@ -74,10 +74,19 @@ export function acceptedGuideFrames(state, index, context, trackIndex = null) {
 
 // The accepted guide that sits on a clip's First or Last frame, whether it is saved against that marker or as a free
 // "Frame guide" at the same frame (the renderer reads both the same way). Returns {preview, guide} or null.
+// When a clip is followed by a continuous clip, its own Last guide is disabled and resolves to the next clip's First.
 export function endpointGuide(state, index, context, kind, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  if (kind === 'last') {
+    const after = continuingFollower(state, index, ti);
+    if (after !== null) {
+      const delegated = endpointGuide(state, after, context, 'first', ti);
+      return delegated ? {...delegated, delegatedFrom: state.boxes[after].id, delegatedIndex: after} : null;
+    }
+  }
   const owned = (state.boxes[index]?.previews ?? []).filter(p => p.guide);
   if (!owned.length) return null;
-  const targets = targetFrames(state, index, context, trackIndex);
+  const targets = targetFrames(state, index, context, ti);
   const frame = (kind === 'last' ? targets.at(-1) : targets[0])?.frame;
   if (frame == null) return null;
   const resolved = p => {
@@ -93,7 +102,8 @@ export function endpointGuide(state, index, context, kind, trackIndex = null) {
 // Settings endpoints are reference slots, separate from generated/uploaded still guides.
 export function endpointReference(state, index, kind, images, trackIndex = null) {
   const ti = trackIndex?.trackIndex ?? trackIndex;
-  if (!['first','last'].includes(kind) || (kind === 'first' && !isFresh(state,index,ti))) return null;
+  if (!['first','last'].includes(kind) || (kind === 'first' && !isFresh(state,index,ti))
+    || (kind === 'last' && isLastFrameDisabled(state,index,ti))) return null;
   const slot = state.boxes[index]?.[kind];
   if (!slot || !referenceEnabled(state,slot)) return null;
   return images.find(ref => ref.name === slot && !ref.refmod && !ref.problem && (ref.preview || ref.mediaFile)) ?? null;
@@ -102,9 +112,12 @@ export function endpointReference(state, index, kind, images, trackIndex = null)
 // Free "Frame guide" stills on a clip's first or last frame become its First and Last stills, so converting to FLF2VA
 // leaves one image per endpoint instead of the same picture twice. An endpoint that already owns a guide is left alone.
 export function adoptEndpointGuides(state, index, context, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex;
   const box = state.boxes[index];
-  const targets = targetFrames(state, index, context, trackIndex);
-  const ends = [['first', targets[0].frame], ['last', targets.at(-1).frame]].filter(([kind, frame]) => kind === 'first' || frame !== 0);
+  const targets = targetFrames(state, index, context, ti);
+  const lastDisabled = isLastFrameDisabled(state, index, ti);
+  const ends = [['first', targets[0].frame], ...(!lastDisabled ? [['last', targets.at(-1).frame]] : [])]
+    .filter(([kind, frame]) => kind === 'first' || frame !== 0);
   let changed = false;
   for (const [kind, frame] of ends) {
     const free = (box.previews ?? []).find(p => !p.target && p.guide && p.frame === frame);
@@ -249,10 +262,16 @@ export function applyFrameGuide(state, boxId, target, file, {context = 39, bound
     return value?.kind === 'last' && targetFrames(state,at,context).at(-1).frame === 0 ? {kind:'first'} : value;
   };
   target = physicalTarget(index,target);
+  const continuousNext = target.kind === 'last' ? continuingFollower(state, index) : null;
+  if (continuousNext !== null) {
+    throw new Error(`Clip ${index + 1}'s Last frame is disabled because Clip ${continuousNext + 1} continues it. Set Clip ${continuousNext + 1}'s First frame instead.`);
+  }
   const resolved = frameTargets(state,index,context).find(item => sameTarget(item.target,target));
   if (!resolved) throw new Error('This target was removed or its timing is unreadable.');
   if (!file?.filename) throw new Error('Choose an imported PNG.');
-  const box = state.boxes[index], previous = state.boxes[index - 1];
+  const box = state.boxes[index];
+  const prevIndex = tracks.previousIndex(state, index, true);
+  const previous = prevIndex !== null ? state.boxes[prevIndex] : null;
   if (boundary?.reuseEnding) {
     const ending = boundary.ending;
     if (target.kind !== 'first' || !previous || boundary.a !== previous.id || boundary.b !== box.id
@@ -276,18 +295,12 @@ export function applyFrameGuide(state, boxId, target, file, {context = 39, bound
     }
   };
   assertAvailable(index,target,resolved.frame);
-  const opening = target.kind === 'first' && index > 0 && !box.cut;
-  const next=state.boxes[index+1];
-  const ending=target.kind==='last'&&next&&!next.cut;
-  const pair=opening||ending;
-  const left=opening?index-1:index,right=opening?index:index+1;
-  if (pair && (boundary?.a !== state.boxes[left].id || boundary?.b !== state.boxes[right].id
+  const opening = target.kind === 'first' && prevIndex !== null && !isFresh(state, index);
+  const left = opening ? prevIndex : -1;
+  if (opening && (boundary?.a !== state.boxes[left].id || boundary?.b !== box.id
     || typeof boundary.renderedA !== 'boolean' || typeof boundary.renderedB !== 'boolean'))
     throw new Error('The continuation boundary changed. Read its saved takes again.');
-  const paired = pair && !boundary.renderedA && !boundary.renderedB;
-  const otherIndex=opening?left:right;
-  const other=paired?frameTargets(state,otherIndex,context).at(opening?-1:0):null;
-  if (paired) assertAvailable(otherIndex,other.target,other.frame);
+  const paired = opening && !boundary.renderedA && !boundary.renderedB;
   const assign = (at, selectedTarget, frame) => {
     const owner = state.boxes[at];
     owner.previews ??= [];
@@ -310,7 +323,7 @@ export function applyFrameGuide(state, boxId, target, file, {context = 39, bound
     });
   };
   if (opening && !paired) box.cut = true;
+  // Continuous boundaries live solely on Clip B's First guide; Clip A's disabled Last guide/candidates stay preserved untouched.
   assign(index,target,resolved.frame);
-  if (paired) assign(otherIndex,other.target,other.frame);
-  return {changedBoxIds:paired ? [state.boxes[left].id,state.boxes[right].id] : [box.id]};
+  return {changedBoxIds:paired ? [state.boxes[left].id,box.id] : [box.id]};
 }

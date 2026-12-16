@@ -77,13 +77,21 @@ field and physically plausible occlusion. Preserve location geometry while adapt
 camera. Describe one unified scene, with every subject illuminated and grounded within that environment.
 
 Each context contains only its selected source shot and applicable visual context. First is its opening visible
-moment; an interior Shot is its requested moment; Last is the reached state at the supplied actual box end.
+moment; an interior Shot is its requested moment; Last is the reached end state at the supplied actual box end
+after `duration_seconds` of action and camera movement.
+For standalone Last targets (`next_boundary` is `cut` or `end`), depict the concrete scene state AFTER
+`duration_seconds` have elapsed: treat `ending_summary` and `end_state` (when supplied) as authoritative for
+final subject positions, completed poses/expressions, updated prop/object states, environmental aftermath, and
+the camera framing/position reached after any camera movement (push-in, pull-out, pan, tilt, orbit, tracking).
+Never paraphrase or repeat the opening First frame when action or camera motion occurred during the clip.
+Continuous boundaries are owned by the following clip's First target (informed by `predecessor_ending` when
+supplied): compare the predecessor ending and the new clip's opening, preserving reached state, screen direction,
+prop ownership and appearance. If their states conflict or the endpoint is ambiguous, list the issue for review
+instead of inventing an event.
 Freeze action into one visible state. Exclude future events, motion sequences, dialogue, sound, music, timestamps
 and H3 markup from prompt prose. Shot markers are temporal stages; they do not imply a cut or a new camera.
-Continuous Last and next First share one canonical record and must receive the exact same prompt. Compare both
-contexts, preserving reached state, screen direction, prop ownership and appearance. If their states conflict or
-the endpoint is ambiguous, list the issue for review instead of inventing an event. Keep logical @imageN names;
-never write native <Picture N> tokens, Qwen image ordinals or subject placeholder labels in the saved prose.
+Keep logical @imageN names; never write native <Picture N> tokens, Qwen image ordinals or subject placeholder
+labels in the saved prose.
 Return exactly the requested IDs and members. Do not rewrite the story, timing, cast, schedule or instructions.
 Reply only with the JSON object required by the response schema."""
 NATIVE = re.compile(r'<(?:Subject|Picture|Audio|Video|Speaker)\s+\d+>|</?d>|<scenetrans>|\[(?:Shot|Audio)\b', re.I)
@@ -558,12 +566,18 @@ def _context(document, parsed, index, target, context, shots, style, frames):
                         *(entity['description'] for entity in entities)])
     refs = list(dict.fromkeys([slot for kind, slot in rules.mentions(visual) if kind == 'image'] +
                             [slot for entity in entities for slot in entity['pictures']]))
-    endpoint = box.get(target['kind'], '') if target['kind'] == 'last' or target['kind'] == 'first' and rules.is_fresh(parsed, index) else ''
+    is_disabled_last = target['kind'] == 'last' and rules.continuing_follower(parsed, index) is not None
+    endpoint = box.get(target['kind'], '') if (
+        (target['kind'] == 'last' and not is_disabled_last)
+        or (target['kind'] == 'first' and rules.is_fresh(parsed, index))
+    ) else ''
     if endpoint and endpoint not in refs:
         refs.append(endpoint)
     refs = [slot for slot in refs if not rules.reference_disabled(slot, parsed.disabled_refs)]
+    duration_seconds = round(played / FPS, 1)
     result = dict(box=box['id'], target=dict(target), frame=frame, generated_ms=round((frame + max(0, carried - 1)) * 1000 / FPS),
                   end_ms=round((played + carried) * 1000 / FPS), delivered_ms=round(played * 1000 / FPS),
+                  duration_seconds=duration_seconds,
                   shot=shot, subject_definitions=definitions, entities=entities, references=refs,
                   shared_visual_context=_visual(document.get('prompt', '')), style=_visual(style),
                   endpoint_reference=endpoint if endpoint in refs else '',
@@ -572,34 +586,66 @@ def _context(document, parsed, index, target, context, shots, style, frames):
     beat = str(box.get('beat') or '').strip()
     if beat:
         result['beat'] = beat
-    ending_summary = str(box.get('ending_summary') or '').strip()
-    if ending_summary and target['kind'] == 'last':
-        result['ending_summary'] = ending_summary
+    if target['kind'] == 'last':
+        after = rules.following_index(parsed, index)
+        if after is None:
+            result['next_boundary'] = 'end'
+        elif not rules.is_fresh(parsed, after):
+            result['next_boundary'] = 'continue'
+        elif parsed.boxes[after].new_scene:
+            result['next_boundary'] = 'new_scene'
+        else:
+            result['next_boundary'] = 'cut'
+        ending_summary = str(box.get('ending_summary') or '').strip()
+        if ending_summary:
+            result['ending_summary'] = ending_summary
+        from . import still_continuity
+        end_state = still_continuity.extract_closing_end_state(box['prompt'], shot_number=chosen)
+        if end_state:
+            result['end_state'] = end_state
     return result
 
 
 def plan(document, instructions=DEFAULT_INSTRUCTIONS, context=39, references=()):
-    """Pure selected-shot tasks, with one canonical Last/next-First row on native continuous boundaries."""
+    """Pure selected-shot tasks; continuous boundaries belong to the next clip's First target."""
     parsed = rules.parse(json.dumps(document))
     if not parsed.boxes or any(not box.prompt.strip() for box in parsed.boxes):
         raise ValueError('Write a prompt for every Timeline box before preparing still prompts.')
-    records = []
+    meta = []
     for index, box in enumerate(parsed.boxes):
         played, carried = rules.box_length(parsed, index, context)
         last = played - (0 if carried else 1)
         shots, style = _shots(box.prompt)
         frames = rules._shot_frames(box.prompt, carried, last)
+        meta.append((played, carried, last, shots, style, frames))
+    records = []
+    for index, box in enumerate(parsed.boxes):
+        played, carried, last, shots, style, frames = meta[index]
+        continuing_after = rules.continuing_follower(parsed, index)
         targets = [dict(kind='first'), *[dict(kind='shot', shot=shot['number']) for shot in shots
-                   if shot['number'] != 1 and shot['number'] in frames], *([dict(kind='last')] if last else [])]
+                   if shot['number'] != 1 and shot['number'] in frames],
+                   *([dict(kind='last')] if last and continuing_after is None else [])]
         for target in targets:
             member = dict(box=box.id, target=target)
             item = _context(document, parsed, index, target, context, shots, style, frames)
-            if target['kind'] == 'first' and index and not rules.is_fresh(parsed, index):
-                record = next(record for record in records if record['id'] == parsed.boxes[index - 1].id + ':last')
-                record['members'].append(member)
-                record['contexts'].append(item)
-            else:
-                records.append(dict(id=_identifier(member), members=[member], contexts=[item]))
+            if target['kind'] == 'first' and not rules.is_fresh(parsed, index):
+                prev_idx = rules.previous_index(parsed, index, adjacent=True)
+                if prev_idx is not None:
+                    _, _, prev_last, prev_shots, prev_style, prev_frames = meta[prev_idx]
+                    if prev_last:
+                        prev_ctx = _context(document, parsed, prev_idx, dict(kind='last'), context, prev_shots, prev_style, prev_frames)
+                        item['predecessor_ending'] = {
+                            'box': prev_ctx['box'],
+                            'duration_seconds': prev_ctx['duration_seconds'],
+                            'shot': prev_ctx['shot'],
+                            **({'ending_summary': prev_ctx['ending_summary']} if prev_ctx.get('ending_summary') else {}),
+                            **({'end_state': prev_ctx['end_state']} if prev_ctx.get('end_state') else {}),
+                            **({'beat': prev_ctx['beat']} if prev_ctx.get('beat') else {}),
+                        }
+                        item['references'] = list(dict.fromkeys([*item['references'], *prev_ctx['references']]))
+                        if prev_ctx['issues']:
+                            item['issues'] = list(dict.fromkeys([*item['issues'], *prev_ctx['issues']]))
+            records.append(dict(id=_identifier(member), members=[member], contexts=[item]))
     return dict(source=projection(document, instructions, context, references), prompts=records)
 
 

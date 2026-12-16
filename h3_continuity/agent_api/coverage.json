@@ -452,6 +452,7 @@
       "status": "mcp_covered",
       "tools": [
         "h3_stills_generate",
+        "h3_stills_generate_batch",
         "h3_stills_prepare"
       ]
     },
@@ -832,6 +833,7 @@
         "h3_stills_pin",
         "h3_stills_prepare",
         "h3_stills_generate",
+        "h3_stills_generate_batch",
         "h3_references_catalog",
         "h3_references_prepare",
         "h3_references_generate",

@@ -340,9 +340,19 @@ def sources(body):
         else:
             vl_available = bool(workflow and hasattr(image_descriptions, 'has_vision_provider')
                                 and image_descriptions.has_vision_provider(workflow))
+        after_continuous = (
+            rules.continuing_follower(parsed, index)
+            if isinstance(target, dict) and target.get('kind') == 'last'
+            else None
+        )
         return {'ok': True, 'choices': choices, 'suggested': suggested,
                 'source_prompt': None,
                 'guide_source': _previous_guide(parsed, index, frame, context),
+                'disabled_by_continuous_next': after_continuous is not None,
+                'delegated_to': (
+                    {'box': parsed.boxes[after_continuous].id, 'clip': after_continuous + 1, 'target': {'kind': 'first'}}
+                    if after_continuous is not None else None
+                ),
                 'continuity': still_continuity.api_summary(plan, vl_available=vl_available)}
     except (ValueError, OSError, TypeError, KeyError) as error:
         return {'ok': False, 'error': str(error), 'choices': []}
@@ -553,6 +563,44 @@ def _port(locator, conditioner):
     return port
 
 
+def _resolve_still_prompt(body, parsed, index, target):
+    """Resolve effective input prompt and whether it fell back to the clip's raw video prompt."""
+    from . import still_continuity
+    raw = body.get('prompt')
+    if raw is not None and not isinstance(raw, str):
+        raise ValueError('H3 still prompt must be text')
+    clip_prompt = parsed.boxes[index].prompt or ''
+    if isinstance(raw, str) and raw.strip():
+        return raw, raw.strip() == clip_prompt.strip()
+    norm = still_continuity._normalize_target(target)
+    saved = still_continuity._matching_preview(parsed.boxes[index].previews, norm)
+    if saved and isinstance(saved.get('still_prompt'), str) and saved['still_prompt'].strip():
+        return saved['still_prompt'], False
+    prep = parsed.still_prompt_preparation
+    if isinstance(prep, dict):
+        box_id = parsed.boxes[index].id
+        for record in prep.get('prompts') or ():
+            if not isinstance(record, dict) or not isinstance(record.get('prompt'), str) or not record['prompt'].strip():
+                continue
+            for member in record.get('members') or ():
+                if (
+                    isinstance(member, dict)
+                    and member.get('box') == box_id
+                    and still_continuity._normalize_target(member.get('target')) == norm
+                ):
+                    return record['prompt'], False
+    return clip_prompt, True
+
+
+def _explicit_continuity_off(body, parsed, index, target):
+    if body.get('continuity') == 'off':
+        return True
+    from . import still_continuity
+    norm = still_continuity._normalize_target(target)
+    saved = still_continuity._matching_preview(parsed.boxes[index].previews, norm)
+    return bool(saved and saved.get('still_continuity') == 'off')
+
+
 def prepare(body):
     """Copy the current compiled recipe into one owned IMAGE output; do not submit or evaluate."""
     try:
@@ -560,16 +608,42 @@ def prepare(body):
         index = next((i for i, box in enumerate(parsed.boxes) if box.id == body.get('box')), None)
         if index is None:
             raise ValueError('H3 still target box is missing')
-        prompt = body.get('prompt', '')
-        if not isinstance(prompt, str):
-            raise ValueError('H3 still prompt must be text')
-        prompt = prompt if prompt.strip() else parsed.boxes[index].prompt
-        if not prompt.strip():
+        target = body.get('target') or {'kind': 'first'}
+        if isinstance(target, dict) and target.get('kind') == 'last':
+            after = rules.continuing_follower(parsed, index)
+            if after is not None:
+                raise ValueError(
+                    f"Clip {index + 1}'s Last frame is disabled because Clip {after + 1} continues it; "
+                    f"generate Clip {after + 1}'s First frame instead."
+                )
+        raw_prompt, is_video_fallback = _resolve_still_prompt(body, parsed, index, target)
+        if not raw_prompt.strip():
             raise ValueError('Enter a frame image prompt or a clip video prompt before generating candidates.')
-        body = dict(body, prompt=prompt)
         context = int((body.get('settings') or {}).get('context_frames') or 39)
-        frame = _target_frame(parsed, index, body.get('target') or {'kind': 'first'}, context)
-        reference_text, entities = _frame_reference_scope(body, parsed, index, frame, context)
+        frame = _target_frame(parsed, index, target, context)
+        played, carried = rules.box_length(parsed, index, context)
+        duration_s = round(played / rules.FPS, 1)
+        scope_body = dict(body, prompt=raw_prompt)
+        reference_text, entities = _frame_reference_scope(scope_body, parsed, index, frame, context)
+        effective_input_prompt = raw_prompt
+        if (
+            isinstance(target, dict)
+            and target.get('kind') == 'last'
+            and is_video_fallback
+            and not _explicit_continuity_off(body, parsed, index, target)
+        ):
+            from . import still_continuity
+            projected = still_continuity.project_last_frame_prompt(
+                raw_prompt,
+                duration_s=duration_s,
+                ending_summary=parsed.boxes[index].ending_summary,
+                frame=frame,
+                played=played,
+                carried=carried,
+            )
+            if projected:
+                effective_input_prompt = projected
+        body = dict(body, prompt=effective_input_prompt, _original_prompt=raw_prompt, _duration_s=duration_s)
         from . import reference_assets
         reference_assets.require_ready(json.loads(body['timeline']), parsed.boxes[index].id, body)
         recipe = body['recipe']
@@ -622,7 +696,25 @@ def prepare(body):
         primary_src = None
         primary_label = None
         if plan.get('active') and plan.get('sources'):
+            target_kind = (body.get('target') or {'kind': 'first'}).get('kind', 'first')
+            has_prior_same_scene_video = (
+                target_kind == 'last'
+                and not plan.get('new_scene')
+                and any(
+                    s.get('kind') == 'video_frame'
+                    and s.get('box') != index
+                    and s.get('scope', 'full') != 'subject_only'
+                    for s in plan['sources']
+                )
+            )
             for idx_src, src in enumerate(plan['sources']):
+                if has_prior_same_scene_video and (src.get('same_clip_opening') or (src.get('same_clip') and src.get('frame') == 0)):
+                    continuity_skipped.append({
+                        'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
+                        'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
+                        'reason': 'omitted_same_clip_opening',
+                    })
+                    continue
                 if primary_src is not None:
                     continuity_skipped.append({
                         'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
@@ -697,6 +789,7 @@ def prepare(body):
                 target_kind=target_kind,
                 vl_summary=vl_summary,
                 conflicting_phrases=vl_conflicts,
+                duration_s=body.get('_duration_s'),
             )
         native['source_pin'] = json.dumps({'body': request_context, 'pin': source, 'references': owners,
                                          'guide_source': guide_source})
@@ -712,6 +805,8 @@ def prepare(body):
         graph['h3c_still_output'] = {'class_type': 'SaveImage', 'inputs': {'images': list(output),
             'filename_prefix': 'h3_previews/still_' + str(uuid.uuid4())}}
         provenance = {key: copy.deepcopy(body.get(key)) for key in ('request_id', 'box', 'target', 'prompt', 'seed', 'source', 'size')}
+        if isinstance(body.get('_original_prompt'), str):
+            provenance['prompt'] = body['_original_prompt']
         provenance.update(recipe_sha256=digest, conditioning=mode, frame=frame, guide_source=guide_source,
                           effective_prompt=native['prompt'],
                           seed=_scalar(graph, graph[bindings['seed']['node']]['inputs'][bindings['seed']['input']]),
@@ -1136,19 +1231,44 @@ def resolve_continuity_for_request(body):
 
 def resolve_continuity_context(body):
     """Resolve `(plan, folder, previous_prompt, target_prompt)` for surgical VL continuity grounding."""
+    from . import still_continuity
     parsed, folder, _ = _sequence(body)
     index = next((i for i, box in enumerate(parsed.boxes) if box.id == body.get('box')), None)
     if index is None:
         return None, folder, '', ''
     plan = _continuity_plan(body, parsed, index, folder)
-    raw_prompt = body.get('prompt') if isinstance(body.get('prompt'), str) and body.get('prompt').strip() else parsed.boxes[index].prompt
+    target = body.get('target') or {'kind': 'first'}
+    if isinstance(target, dict) and target.get('kind') == 'last' and rules.continuing_follower(parsed, index) is not None:
+        return None, folder, '', ''
+    raw_prompt, is_video_fallback = _resolve_still_prompt(body, parsed, index, target)
+    target_prompt = raw_prompt or ''
+    if (
+        isinstance(target, dict)
+        and target.get('kind') == 'last'
+        and is_video_fallback
+        and target_prompt.strip()
+        and not _explicit_continuity_off(body, parsed, index, target)
+    ):
+        context = int((body.get('settings') or {}).get('context_frames') or 39)
+        frame = _target_frame(parsed, index, target, context)
+        played, carried = rules.box_length(parsed, index, context)
+        projected = still_continuity.project_last_frame_prompt(
+            target_prompt,
+            duration_s=round(played / rules.FPS, 1),
+            ending_summary=parsed.boxes[index].ending_summary,
+            frame=frame,
+            played=played,
+            carried=carried,
+        )
+        if projected:
+            target_prompt = projected
     prev_prompt = ''
     for src in (plan or {}).get('sources') or ():
         src_box = src.get('box')
         if isinstance(src_box, int) and 0 <= src_box < len(parsed.boxes) and src_box != index:
             prev_prompt = parsed.boxes[src_box].prompt or ''
             break
-    return plan, folder, prev_prompt, raw_prompt or ''
+    return plan, folder, prev_prompt, target_prompt
 
 
 def _ref_role_kinds(ref):
@@ -1305,6 +1425,7 @@ def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entit
     vl_conflicts = list(body.get('vl_conflicting_phrases') or []) if plan.get('active') else []
     skipped = []
     superseded_sheets = []
+    target_kind = (body.get('target') or {'kind': 'first'}).get('kind', 'first')
     if plan.get('active') and plan.get('sources'):
         recipe_cfg = body.get('recipe') or {}
         graph = (body.get('workflow') or {}).get('api') or {}
@@ -1325,6 +1446,60 @@ def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entit
                 skipped.append({**skip_entry, 'reason': 'unreadable'})
                 continue
             prepared_candidates.append((src, skip_entry, ref))
+
+        # Hybrid Q1 rule for cut/standalone `last` targets: when approved Cast + Location sheets (or a rendered
+        # same-scene predecessor video anchor) already supply visual identity & setting, omit the clip's own
+        # opening guide X from pixel refs so image generators do not copy X's pose/composition. When sheets are
+        # absent, keep X as a secondary continuity ref paired with the N-second end-state prompt & VL filter.
+        has_location_sheet = any(_ref_role_kinds(r) & {'location', 'scene_layout'} for r in refs)
+        has_prior_same_scene_video = (
+            not plan.get('new_scene')
+            and any(
+                src.get('kind') == 'video_frame'
+                and src.get('box') != index
+                and src.get('scope', 'full') != 'subject_only'
+                for src, _, _ in prepared_candidates
+            )
+        )
+        story_box = parsed.story[index] if index < len(parsed.story) else {}
+        schedule = story_box.get('schedule') or {}
+        bible_by_id = {
+            e['id']: e
+            for e in (parsed.bible or {}).get('entities', [])
+            if isinstance(e, dict) and e.get('id')
+        }
+        scheduled_chars = [
+            eid for eid in (schedule.get('entities') or ())
+            if (bible_by_id.get(eid) or {}).get('kind') == 'character'
+        ]
+        for eid in (story_box.get('cast') or {}).values():
+            if (bible_by_id.get(eid) or {}).get('kind') == 'character' and eid not in scheduled_chars:
+                scheduled_chars.append(eid)
+        if scheduled_chars:
+            covered_chars = {
+                str(r.get('asset_key', '')).split(':')[1]
+                for r in refs
+                if str(r.get('asset_key', '')).startswith('entity:') and (_ref_role_kinds(r) & {'identity', 'appearance'})
+            }
+            has_cast_coverage = (
+                all(eid in covered_chars for eid in scheduled_chars)
+                if covered_chars
+                else any(_ref_role_kinds(r) & {'identity', 'appearance'} for r in refs)
+            )
+        else:
+            has_cast_coverage = True
+        omit_same_clip_opening = (
+            target_kind == 'last'
+            and ((has_location_sheet and has_cast_coverage) or has_prior_same_scene_video)
+        )
+        if omit_same_clip_opening:
+            filtered_candidates = []
+            for src, skip_entry, ref in prepared_candidates:
+                if src.get('same_clip'):
+                    skipped.append({**skip_entry, 'reason': 'omitted_same_clip_opening'})
+                else:
+                    filtered_candidates.append((src, skip_entry, ref))
+            prepared_candidates = filtered_candidates
 
         # On same-scene cuts with ready rendered video frames, rendered video supersedes redundant pre-viz
         # location/scene_layout sheets (while keeping explicit @mentions, identity/cast, prop, and blocking maps).
@@ -1377,7 +1552,6 @@ def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entit
             existing_keys.add(dedup_key)
             refs.append(ref)
             added += 1
-    target_kind = (body.get('target') or {'kind': 'first'}).get('kind', 'first')
     request_payload = dict(body, frame=frame)
     request_payload['_continuity'] = {
         'plan': plan,
@@ -1386,5 +1560,6 @@ def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entit
         'skipped': skipped,
         'superseded_sheets': superseded_sheets,
         'target_kind': target_kind,
+        'duration_s': body.get('_duration_s'),
     }
     return image_recipe.prepare(body['recipe'], body['workflow'], request_payload, refs)

@@ -502,9 +502,17 @@ def _empty_continuity():
     return {'facts': '', 'conflicting_phrases': []}
 
 
-def _continuity_user_prompt(scope, frame_count, previous_prompt='', target_preamble=''):
+def _continuity_user_prompt(scope, frame_count, previous_prompt='', target_preamble='', *, target_kind='first', duration_s=None, same_clip_opening=False):
     labels = ', '.join(f'<Picture {i}>' for i in range(1, frame_count + 1))
-    parts = [f'Reference image(s) {labels} are frames from the preceding shot.']
+    is_last_target = (target_kind == 'last') or bool(same_clip_opening)
+    if is_last_target:
+        dur_note = f' of this {duration_s:g}-second clip' if isinstance(duration_s, (int, float)) and duration_s > 0 else ' of this clip'
+        parts = [
+            f'Reference image(s) {labels} show an EARLIER / OPENING moment{dur_note}. '
+            f'We are generating the FINAL frame at the end of the clip after the action has progressed.'
+        ]
+    else:
+        parts = [f'Reference image(s) {labels} are frames from the preceding shot.']
     prev_clean = (previous_prompt or '').strip()
     if prev_clean:
         parts.append(f'Previous shot prompt (for verifying visible wardrobe/props in the frames):\n{prev_clean}')
@@ -512,7 +520,24 @@ def _continuity_user_prompt(scope, frame_count, previous_prompt='', target_pream
     if scope != 'subject_only' and preamble_clean:
         parts.append(f'Next shot opening global style preamble (before [Shot 1]):\n{preamble_clean}')
 
-    if scope == 'subject_only':
+    if is_last_target and scope != 'subject_only':
+        parts.append(
+            'Return ONLY one valid JSON object (no markdown, no code fences, no extra text) with exactly two keys:\n'
+            '1. "continuity_facts": ONE concise plain-text paragraph (45 to 80 words) describing ONLY TIME-INVARIANT '
+            'visual identity and setting facts ACTUALLY VISIBLE in the frame(s) that remain true after the clip finishes:\n'
+            '   - Every person\'s apparent age, build, facial features, hair color/style, and worn clothing (jacket, shirt, '
+            'collar/tie, trousers, shoes).\n'
+            '   - The fixed architectural materials, wall/floor colors, fixed furniture/fixtures, and overall visual style / '
+            'color grade of the setting.\n'
+            '   - STRICTLY OMIT body pose, hand gestures, facial expression, gaze direction, where people stand or sit, '
+            'camera angle/framing, left/right placement, AND any transient held/carried objects or props that may move, '
+            'be set down, opened, or change during the clip.\n'
+            '2. "conflicting_phrases": a JSON array of exact verbatim substring(s) copied from the opening global style '
+            'preamble above that describe a DIFFERENT location\'s lighting color, light fixture, or atmosphere/haze '
+            'contradicting the real setting visible in the reference frame(s). Return [] if none contradict or if no '
+            'preamble was provided.'
+        )
+    elif scope == 'subject_only':
         parts.append(
             'Return ONLY one valid JSON object (no markdown, no code fences, no extra text) with exactly two keys:\n'
             '1. "continuity_facts": ONE concise plain-text paragraph (40 to 75 words) describing ONLY camera-invariant '
@@ -676,6 +701,8 @@ async def describe_continuity(
     extract_fn=None,
     previous_prompt='',
     target_prompt='',
+    target_kind='first',
+    duration_s=None,
 ):
     """Extract structured camera-invariant continuity facts + conflicting preamble phrases from ready sources.
 
@@ -701,6 +728,8 @@ async def describe_continuity(
             return _empty_continuity()
 
         scope = selected[0].get('scope', 'full')
+        same_clip_opening = any(isinstance(s, dict) and s.get('same_clip') for s in selected)
+        is_last_target = (target_kind == 'last') or same_clip_opening
         prev_clean = still_continuity.strip_video_only_sections(previous_prompt) if previous_prompt else ''
         target_preamble = still_continuity.extract_preamble(target_prompt) if (target_prompt and scope != 'subject_only') else ''
 
@@ -715,7 +744,8 @@ async def describe_continuity(
             hasher.update(b':prev:')
             hasher.update(hashlib.sha256(prev_clean.encode('utf-8')).digest())
         digest = 'sha256:' + hasher.hexdigest()
-        source_key = f'{digest}:subject_only' if scope == 'subject_only' else digest
+        mode_suffix = ':subject_only' if scope == 'subject_only' else (':last_time_invariant' if is_last_target else '')
+        source_key = f'{digest}{mode_suffix}'
         cache_key = f'{source_key}:{CONTINUITY}'
 
         if isinstance(state, dict):
@@ -736,7 +766,15 @@ async def describe_continuity(
                 return None
             return encoded
 
-        user_content = _continuity_user_prompt(scope, len(png_list), prev_clean, target_preamble)
+        user_content = _continuity_user_prompt(
+            scope,
+            len(png_list),
+            prev_clean,
+            target_preamble,
+            target_kind=target_kind,
+            duration_s=duration_s,
+            same_clip_opening=same_clip_opening,
+        )
 
         # 1. Try external H3C_Story vision provider(s) if configured
         candidates = []
