@@ -353,6 +353,8 @@ const CSS = `
   font-size: 11px; color: #aab1bd; pointer-events: none; }
 .h3ct-hint { margin: 0; font-size: 12px; color: #aab1bd; }
 .h3ct-hint.problem, .h3ct-mode.problem { color: #ff8a80; }
+.h3ct-refmod-problem { margin: 0 0 8px 34px; }
+.h3ct-refmod-problem[hidden] { display: none; }
 .h3ct-panel { display: flex; flex-direction: column; gap: 6px; padding: 6px; background: rgba(0,0,0,.18);
   border: 1px solid var(--border-color, #333); border-radius: 6px; }
 .h3ct-panel[hidden], .h3ct-field[hidden] { display: none; }
@@ -860,16 +862,6 @@ export class TimelineEditor {
     this.structureEl.addEventListener('scroll', () => this.card.hide());
     this.chipsEl = el('div', 'h3ct-chips');
     this.modeEl = el('div', 'h3ct-mode');
-    this.convertButton = button('Convert to FLF2VA', '', () => {
-      this.host.undoStep?.();
-      this.box().flf_refmods = true;
-      adoptEndpointGuides(this.state, this.selected, this.host.context());
-      this.commit();
-      this.host.undoStep?.();
-    });
-    this.convertHint = el('p', 'h3ct-hint');
-    this.convertRow = el('div', 'h3ct-row');
-    this.convertRow.append(this.convertButton, this.convertHint);
     this.promptProblemEl = el('p', 'h3ct-hint problem');
     this.dialogueSelect = el('select', 'h3ct-select');
     this.dialogueSelect.append(option('cues', 'From the cues'), option('manual', 'Typed in the prompt'));
@@ -901,12 +893,10 @@ export class TimelineEditor {
     this.refmodFramesInput.type = 'checkbox';
     this.refmodFramesInput.setAttribute('aria-label', 'FLF2VA + cached RefMods');
     this.refmodFramesInput.addEventListener('change', () => {
-      if (this.refmodFramesInput.checked) this.box().flf_refmods = true;
-      else delete this.box().flf_refmods;
-      this.commit();
+      this.setFlfRefmods(this.refmodFramesInput.checked);
     });
     this.refmodFramesField = field('FLF2VA + cached RefMods', this.refmodFramesInput);
-    this.refmodFramesField.title = 'Experimental. Fresh clips use native First/Last endpoints. Continuous clips keep the full carried video/audio overlap without creating a still. Additional image references use cached RefMods, and audio references are passed on as audio references. Use FLF2VA video model weights. Stills also reuse compressed image references and accepted guides, with less reference detail. Raw video references retain REF2VA.';
+    this.refmodFramesField.title = 'Experimental. Fresh clips use native First/Last endpoints. Continuous clips keep the full carried video/audio overlap without creating a still. Additional image references use cached RefMods, and audio references are passed on as audio references. Use FLF2VA video model weights and FLF2VA-compatible LoRAs. Stills also reuse compressed image references and accepted guides, with less reference detail. Raw video references retain REF2VA.';
     this.exactInput = el('input');
     this.exactInput.type = 'checkbox';
     this.exactInput.addEventListener('change', () => {
@@ -1115,21 +1105,22 @@ export class TimelineEditor {
     this.tabPanels.references.append(this.referenceOverviewEl, this.chipsEl,
       button('Accepted appearance plates', 'Open Shots to inspect accepted plates', () => this.setTab('still')));
     this.tabPanels.prompt.append(this.promptReferencesDetails, this.effectivePromptEl);
-    this.tabPanels.box.append(this.modeEl, this.convertRow, this.videoSettings, this.frameSettings.root, this.uploadNote,
-      this.joinSettings.root, this.lengthSettings.root, this.seedSettings.root, this.bridgeDetails.root);
+    this.refmodHint = el('p', 'h3ct-hint',
+      'First/Last become start and end frames; mentioned images become cached RefMods; audio stays. Experimental — needs FLF2VA weights and FLF2VA-compatible LoRAs.');
+    this.refmodProblemEl = el('p', 'h3ct-hint problem h3ct-refmod-problem');
+    this.refmodProblemEl.hidden = true;
+    this.refmodSection = section('FLF2VA + cached RefMods', (on) => this.setFlfRefmods(on), this.refmodHint);
+    this.refmodSection.titleEl.title = this.refmodFramesField.title;
+    this.refmodSection.root.append(this.refmodProblemEl);
+    this.tabPanels.box.append(this.modeEl, this.videoSettings, this.frameSettings.root, this.uploadNote,
+      this.refmodSection.root, this.joinSettings.root, this.lengthSettings.root, this.seedSettings.root, this.bridgeDetails.root);
     this.memoryEl = el('div');
     this.memoryDetails = section('Visual memory', (on) => {
       this.video().memory = on ? (this.state.bible ? 'cast' : 'scene') : 'off';
       this.commit();
     }, this.memoryEl);
-    this.refmodSection = section('FLF2VA + cached RefMods', (on) => {
-      if (on) this.box().flf_refmods = true;
-      else delete this.box().flf_refmods;
-      this.commit();
-    }, el('p', 'h3ct-hint', 'Experimental. Needs FLF2VA video model weights.'));
-    this.refmodSection.titleEl.title = this.refmodFramesField.title;
     this.sceneMap = new SceneMapSection(this);
-    this.tabPanels.box.append(this.refmodSection.root, this.memoryDetails.root, this.sceneMap.root);
+    this.tabPanels.box.append(this.memoryDetails.root, this.sceneMap.root);
     this.castChipsEl = el('div', 'h3cc-chips');
     this.castChipsEl.setAttribute('aria-label', 'Characters, places and props in this clip');
     const cast = el('section');
@@ -4499,6 +4490,22 @@ export class TimelineEditor {
     this.commit();
   }
 
+  setFlfRefmods(on) {
+    const box = this.box();
+    if (!box || this.readOnly.length) return;
+    const next = !!on;
+    if (!!box.flf_refmods === next) return;
+    this.host.undoStep?.();
+    if (next) {
+      box.flf_refmods = true;
+      adoptEndpointGuides(this.state, this.selected, this.host.context());
+    } else {
+      delete box.flf_refmods;
+    }
+    this.commit();
+    this.host.undoStep?.();
+  }
+
   // On inserts time when it can, else a replacement around the cut; off takes the bridge out.
   toggleBridge(on) {
     if (!on) model.removeBridge(this.state, this.selected);
@@ -4670,7 +4677,6 @@ export class TimelineEditor {
     this.joinSettings.set(kind !== 'continue', {disabled: locked,
       state: kind === 'continue' ? `Continues clip ${this.selected}` : bible ? JOIN_LABELS[kind] : ''});
     this.refmodFramesInput.checked = !!box.flf_refmods;
-    this.refmodSection.set(!!box.flf_refmods, {disabled: locked});
     const isImportedBox = model.isImported(this.state, this.selected);
     const renderedLen = model.renderedFrames(this.state, this.selected);
     const visibleLen = model.visibleFrames(this.state, this.selected);
@@ -5632,14 +5638,35 @@ export class TimelineEditor {
     const carry = !info.fresh ? ` · ${this.host.context()} carried frames` : '';
     setText(this.modeEl, `${layer ? `Video ${label} runs` : 'Runs'} as ${mode}${carry}${tags ? `: ${tags}` : ''}${guides}${problems}${reason ? ` · Renders again: ${reason}` : ''}`);
     this.modeEl.classList.toggle('problem', info.problems.length > 0);
-    const conversion = !layer && info.mode === 'REF2VA' ? model.flfConversion(this.state, this.selected, connectedSets, context, renderIndex) : null;
-    this.convertRow.hidden = !conversion;
-    if (conversion) {
-      this.convertButton.disabled = !conversion.ok;
-      this.convertButton.title = conversion.ok ? 'Turn on FLF2VA + cached RefMods: First/Last frames become start and end frames, '
-        + 'mentioned images become cached RefMods, and audio stays an audio reference. Needs FLF2VA video model weights.' : conversion.reason;
-      setText(this.convertHint, conversion.ok ? 'First/Last become start and end frames; images become cached RefMods; audio stays.' : conversion.reason);
-      this.convertHint.classList.toggle('problem', !conversion.ok);
+    if (this.refmodFramesInput) this.refmodFramesInput.checked = !!box.flf_refmods;
+    if (this.refmodSection) {
+      this.refmodSection.hidden = !!layer;
+      if (!layer) {
+        const locked = this.readOnly.length > 0;
+        const on = !!box.flf_refmods;
+        const conversion = model.flfConversion(this.state, this.selected, connectedSets, context, renderIndex);
+        const blocked = !conversion.ok;
+        const ref2va = info.mode === 'REF2VA';
+        const disabled = locked || (!on && blocked);
+        const state = on
+          ? (info.mode === 'FLF2VA' ? 'Active' : ref2va ? 'Still REF2VA' : 'Waiting for First frame')
+          : blocked
+            ? (ref2va ? 'Unavailable' : 'Needs First frame')
+            : ref2va ? 'Convert from REF2VA' : '';
+        const title = blocked
+          ? conversion.reason
+          : on
+            ? 'Turn off FLF2VA + cached RefMods.'
+            : ref2va
+              ? 'Turn on FLF2VA + cached RefMods: First/Last frames become start and end frames, mentioned images become cached RefMods, and audio stays an audio reference. Needs FLF2VA video model weights and FLF2VA-compatible LoRAs.'
+              : (this.refmodFramesField?.title ?? '');
+        this.refmodSection.set(on, {disabled, title, state});
+        const showProblem = blocked && (on || ref2va);
+        if (this.refmodProblemEl) {
+          this.refmodProblemEl.hidden = !showProblem;
+          setText(this.refmodProblemEl, showProblem ? conversion.reason : '');
+        }
+      }
     }
     this.effectivePromptEl.hidden = !this.state.timed_text || !!layer;
     const status = this.stale ? null : this.statusOf(box);

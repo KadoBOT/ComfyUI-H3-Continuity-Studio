@@ -18,9 +18,9 @@ const doc = (first = {}) => ({version: 1, prompt: '', boxes: [
   {id: 'a1', frames: 48, exact: true, prompt: 'Street.', seed: 7, cut: false, memory: 'scene', first: 'image3', ...first},
   {id: 'b2', frames: 48, exact: false, prompt: 'Kitchen.', seed: 9, cut: true, memory: 'off'}]});
 
-function panel(state = doc()) {
+function panel(state = doc(), images = [{name: 'image3', kind: 'image', title: 'Kitchen'}]) {
   const host = {text: JSON.stringify(state), read() { return this.text; }, write(value) { this.text = value; },
-    context: () => 39, connected: () => ({images: [{name: 'image3', kind: 'image', title: 'Kitchen'}], audios: []}),
+    context: () => 39, connected: () => ({images, audios: []}),
     viewUrl: (file) => `/view?filename=${file.filename}`, changed() {}, async queue() {}};
   return new TimelineEditor(host);
 }
@@ -140,4 +140,88 @@ test('read-only Timelines keep their switches still', () => {
   const before = editor.host.text;
   heading(editor, 'Fixed seed').click();
   assert.equal(editor.host.text, before);
+});
+
+test('Settings has one unified FLF2VA + cached RefMods switch that converts REF2VA clips and adopts endpoint guides', () => {
+  const state = doc({
+    first: 'image3',
+    prompt: '@image4 walks to the door.',
+    previews: [{shot: 1000, frame: 0, guide: {filename: 'g0.png', subfolder: 'h3_previews', type: 'output'}}],
+  });
+  const editor = panel(state, [
+    {name: 'image3', kind: 'image', title: 'Opening'},
+    {name: 'image4', kind: 'image', title: 'Character'},
+  ]);
+  const flfButtons = findAll(editor.tabPanels.box, (node) => /FLF2VA/i.test(node.textContent ?? '')
+    && (node.tagName === 'BUTTON' || node.getAttribute?.('role') === 'switch'));
+  assert.equal(flfButtons.length, 1, 'Settings must contain only one FLF2VA control');
+  const sw = heading(editor, 'FLF2VA + cached RefMods');
+  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+  assert.equal(sw.disabled, false);
+  assert.equal(sw.children[2].textContent, 'Convert from REF2VA');
+  assert.equal(editor.refmodProblemEl.hidden, true);
+
+  sw.click();
+  const afterOn = saved(editor);
+  assert.equal(afterOn.boxes[0].flf_refmods, true);
+  assert.deepEqual(afterOn.boxes[0].previews[0].target, {kind: 'first'}, 'turning on adopts free endpoint guides');
+  assert.equal(on(editor, 'FLF2VA + cached RefMods'), true);
+  assert.equal(sw.children[2].textContent, 'Active');
+  assert.equal(editor.refmodFramesInput.checked, true);
+
+  sw.click();
+  assert.equal(saved(editor).boxes[0].flf_refmods, undefined);
+  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+  assert.equal(editor.refmodFramesInput.checked, false);
+
+  // Toggling via the native ComfyUI node widget backing input uses the same path and syncs the switch.
+  editor.refmodFramesInput.checked = true;
+  editor.refmodFramesInput.fire('change');
+  assert.equal(saved(editor).boxes[0].flf_refmods, true);
+  assert.equal(on(editor, 'FLF2VA + cached RefMods'), true);
+});
+
+test('FLF2VA + cached RefMods switch disables with inline reason when REF2VA cannot convert, but stays switchable off if already on', () => {
+  const editor = panel(doc({first: '', prompt: '@image3 walks.'}));
+  const sw = heading(editor, 'FLF2VA + cached RefMods');
+  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+  assert.equal(sw.disabled, true);
+  assert.equal(sw.children[2].textContent, 'Unavailable');
+  assert.equal(editor.refmodProblemEl.hidden, false);
+  assert.match(editor.refmodProblemEl.textContent, /needs a First frame/);
+
+  // If flf_refmods was already enabled before the clip became blocked, the switch stays enabled so it can be turned off.
+  editor.state.boxes[0].flf_refmods = true;
+  editor.renderPanel();
+  assert.equal(on(editor, 'FLF2VA + cached RefMods'), true);
+  assert.equal(sw.disabled, false);
+  assert.equal(sw.children[2].textContent, 'Still REF2VA');
+  assert.equal(editor.refmodProblemEl.hidden, false);
+  sw.click();
+  assert.equal(saved(editor).boxes[0].flf_refmods, undefined);
+  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+});
+
+test('FLF2VA + cached RefMods is enabled on continuing clips without First frame and hidden on alternate video layers', () => {
+  const state = doc();
+  state.boxes[1].cut = false;
+  state.boxes[1].prompt = '@image3 looks around.';
+  const editor = panel(state);
+  editor.select(1);
+  const sw = heading(editor, 'FLF2VA + cached RefMods');
+  assert.equal(editor.refmodSection.hidden, false);
+  assert.equal(sw.disabled, false);
+  assert.equal(sw.children[2].textContent, 'Convert from REF2VA');
+  sw.click();
+  assert.equal(saved(editor).boxes[1].flf_refmods, true);
+
+  // Editing an alternate video layer hides the box-level FLF2VA switch.
+  const layered = doc();
+  Object.assign(layered.boxes[0], {frames: 90, layers: [LAYER], switch: {cuts: [{at: 27, to: 'b2v1'}], fade: 6, sound: 'screen'}});
+  layered.boxes[0].id = 'b2x';
+  layered.requires = ['video-layers-1'];
+  const layerEd = panel(layered);
+  assert.equal(layerEd.refmodSection.hidden, false);
+  layerEd.pick('b2v1');
+  assert.equal(layerEd.refmodSection.hidden, true);
 });

@@ -263,7 +263,6 @@ test('Play join button is visible inside Studio (.h3cx-studio) when clips around
   editor.queueBatch = false;
   editor.videoStatusOf = () => null;
   editor.modeEl = document.createElement('p');
-  editor.convertRow = document.createElement('div');
   editor.effectivePromptEl = document.createElement('details');
   editor.checks = {render: () => {}};
   editor.bridges = {render: () => {}};

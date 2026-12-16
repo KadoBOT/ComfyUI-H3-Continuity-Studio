@@ -66,12 +66,12 @@ A **bridge** is a generated move between two rendered clips; see [Joins and brid
 :   Review, rate, and switch saved [takes](../continuity/takes.md), click **Add to Comp** to layer a saved take over `[In, Out]` with zero GPU render, and inspect [continuity check](../continuity/check.md) results.
 
 **Settings tab (Length, Seed, Join, Bridge, Visual memory, FLF2VA & Layers)**
-:   Configure clip **Length** (with **Exact length** for [frame-exact edits](exact-lengths.md)), **Seed** & **Seed mode**, join type, **Bridge** controls (**Insert bridge** and **AI Draft Bridge**), [Visual memory](../continuity/visual-memory.md), **+ Video** layers ([Videos in one clip](video-layers.md)), and **FLF2VA + cached RefMods** (an experimental per-clip switch that converts first, last and reference images into reusable RefMods for the matching example workflow).
+:   Configure clip **Length** (with **Exact length** for [frame-exact edits](exact-lengths.md)), **Seed** & **Seed mode**, join type, **Bridge** controls (**Insert bridge** and **AI Draft Bridge**), [Visual memory](../continuity/visual-memory.md), **+ Video** layers ([Videos in one clip](video-layers.md)), and **FLF2VA + cached RefMods** (an experimental per-clip switch right under **First & last frame** that converts first, last and reference images into reusable RefMods for FLF2VA workflows).
 
-    A clip that runs as REF2VA shows **Convert to FLF2VA** under its mode line. The button turns this switch on: the clip's First and Last frames, and accepted guides at those frames, become its start and end frames, and the images it mentions become cached image RefMods. Audio it mentions (`@audio1`, or an audio clip in the audio lane under this clip) stays an audio reference, encoded by the H3 audio VAE exactly as REF2VA encodes it and numbered before any audio RefMods. The button is disabled, with the reason beside it, when the clip cannot convert:
+    On a clip that currently runs as REF2VA, **FLF2VA + cached RefMods** reads **Convert from REF2VA**. Turning it on adopts accepted First and Last guides as the clip's start and end frames and turns mentioned images into cached image RefMods. Audio it mentions (`@audio1`, or an audio clip in the audio lane under this clip) stays an audio reference, encoded by the H3 audio VAE exactly as REF2VA encodes it and numbered before any audio RefMods. Use FLF2VA base weights together with FLF2VA-compatible LoRAs (disable Ref2VA-trained LoRAs such as LMS sharpness that patch `adaln_proj` and can break Frame 0 locking). The switch is disabled with the reason shown inline when the clip cannot convert:
 
     - **Raw video** (`@video1`, `@video_audio1`): the Studio cannot convert a video to a RefMod. Create a video RefMod with RefForge's **Create H3 RefMod** node, assign it on the **References** view, and mention that slot instead.
-    - **No First frame** on a fresh clip: choose one under **Shots** or accept a First guide.
+    - **No First frame** on a fresh clip: choose one under **First & last frame** or accept a First guide under **Shots**.
 
 ## Rendering
 
