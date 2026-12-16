@@ -2,6 +2,17 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.7.0] - 2026-12-16
+
+> Seamless looped video support (`loop_to_start`) on the final clip across backend generation, zero-stutter full-video & cyclic audio export, Studio UI, MCP (`h3_timeline_edit` `op: "set_loop"`), docs, user guide, and shipped skills.
+
+### Added
+
+- **Seamless looped video support (`loop_to_start`, #147).** Added an optional **Loop to start** mode on the timeline's final clip (supporting both multi-clip and 1-clip timelines across linear and `tracks` modes, while disallowing imported, freeze-frame, and multi-layer stacked last clips):
+  - **First-frame targeting & staleness tracking:** Automatically resolves Clip 1's opening frame (rendered visible frame 0 -> accepted `first` guide -> `first` slot), matches Clip 1's aspect/crop framing for unrendered sources, persists `loop_source` on saved segments to detect staleness (`stale_loop` / `loop_tail_trimmed` seam warnings and top-level `status.loop`), suppresses the late continuity-protection capstone on the closing clip, and non-destructively overrides/preserves the last clip's own `last` frame and stills.
+  - **Zero-stutter wrap & cyclic audio crossfade:** Keeps the final clip's saved segment intact while trimming the duplicate closing timeline frame (`1/24` s, preserving 48/72fps midpoints) during complete full-video exports (`full` and `draft`, linear and `tracks`) and applying cyclic raised-cosine audio crossfade (`apply_loop_audio_crossfade`) to prevent wrap hitches and audio clicks.
+  - **Studio UI & MCP parity:** Added the last-clip **Loop to start** switch in clip Settings and Frame Images with a live linked Clip 1 preview, stale/missing/trimmed banners, timeline cues, auto-looping full-video playback preview, structural-edit cleanup invariants (add, delete, reorder, split, freeze), typed MCP `h3_timeline_edit` `op: "set_loop"`, `disabled_loop_last` handling in `h3_stills_generate_batch`, and synced `coverage.json`, docs, user guide, and skills.
+
 ## [2.6.0] - 2026-12-16
 
 > Chronological batch still generation (Studio UI + MCP `h3_stills_generate_batch`), cut/continuous Last-frame continuity & delegation, reference auto/batch approval, deduplicated FLF2VA Settings switch, and timeline status/undo/cut visual-memory hardening.
