@@ -174,3 +174,175 @@ test('a long Timeline resolves connected references once for all its frame marke
   assert.equal(reads, 1);
   assert.equal(images(target.stillsEl).length, 89, 'First on clip 1 and Last on all 88 cut clips');
 });
+
+test('loop_to_start links last clip Last marker/panel to Clip 1 non-destructively and mounts Loop to start UI only on last clip', async () => {
+  const element = Object.getPrototypeOf(document.createElement('div'));
+  element.getBoundingClientRect ??= () => ({left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100});
+  if (!('validity' in element)) Object.defineProperty(element, 'validity', {get: () => ({valid: true})});
+  element.querySelectorAll ??= () => [];
+  element.querySelector ??= () => null;
+  element.setCustomValidity ??= () => {};
+  element.focus ??= () => {};
+  const {stillPromptSource} = await import('../../web/h3c_still_prompt_preparation.mjs');
+  const doc = {version: 1, prompt: '', boxes: [
+    {id: 'a', frames: 73, exact: true, cut: true, prompt: 'Opening shot.', seed: 1, first: 'image17'},
+    {id: 'b', frames: 73, exact: true, cut: true, prompt: 'Closing shot.', seed: 2, last: 'image18',
+      previews: [{target: {kind: 'last'}, frame: 72, guide: file('saved_b_last.png'), still_prompt: 'Saved B last'}]},
+  ]};
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(next) { this.text = next; },
+    context: () => 39,
+    connected: () => ({images: refs, audios: []}),
+    viewUrl,
+    changed() {},
+  };
+  const ed = new TimelineEditor(host);
+  try {
+    // On Clip 1 (not last), Loop to start section is hidden.
+    assert.equal(ed.loopSection.hidden, true);
+    // On Clip 2 (last), Loop to start section is visible and OFF.
+    ed.select(1);
+    assert.equal(ed.loopSection.hidden, false);
+    assert.equal(ed.loopSection.open, false);
+
+    // Fingerprint changes when loop_to_start toggles.
+    const fpBefore = stillPromptSource(ed.state, '', 39, refs);
+    assert.equal(fpBefore.boxes[1].loop_to_start, false);
+
+    const events = [];
+    ed.trackEl.addEventListener('h3c-loop-mode-changed', (ev) => events.push(ev.detail));
+
+    // Toggle Loop to start ON via the section method.
+    assert.equal(ed.setLoopToStart(true), true);
+    assert.equal(ed.state.boxes[1].loop_to_start, true);
+    assert.equal(ed.state.boxes[1].last, 'image18', 'saved box.last preserved');
+    assert.match(ed.loopSection.root.textContent, /trimmed on full-video export/);
+    assert.doesNotMatch(ed.loopSection.root.textContent, /trimmed on flatten/);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].enabled, true);
+    assert.equal(stillPromptSource(ed.state, '', 39, refs).boxes[1].loop_to_start, true);
+
+    // Header summary shows loop badge and Clip 2 tile shows Loop badge.
+    assert.match(ed.summaryEl.textContent, /↻ Loop/);
+    const badges = findAll(ed.trackEl, (n) => n.classList?.contains('h3ct-loop-badge'));
+    assert.equal(badges.length, 1);
+    assert.match(badges[0].textContent, /↻ Loop/);
+
+    // Frame Settings mirrors linked last state and disables Last controls.
+    assert.equal(ed.lastUploadButton.disabled, true);
+    assert.match(ed.lastNote.textContent, /Loop to start: uses Clip 1/);
+    assert.match(ed.lastNote.textContent, /Saved @image18 is preserved/);
+
+    // Shots strip Last tile shows Clip 1 First preview and loop-linked class.
+    const lastStill = findAll(ed.stillsEl, (n) => n.dataset?.box === 'b' && n.dataset?.target === 'last')[0];
+    assert.ok(lastStill);
+    assert.equal(lastStill.classList.contains('loop-linked'), true);
+    assert.match(lastStill.textContent, /↻ Clip 1 First/);
+
+    // FrameImages Last view renders Clip 1 opening frame, disables controls, and offers jump + turn-off actions.
+    ed.frameImages.open('b', {kind: 'last'}, {active: true});
+    assert.equal(ed.frameImages.root.classList.contains('h3ct-last-loop'), true);
+    assert.equal(ed.frameImages.promptEl.disabled, true);
+    assert.equal(ed.frameImages.generateButton.disabled, true);
+    assert.equal(ed.frameImages.uploadButton.disabled, true);
+    assert.match(ed.frameImages.titleEl.textContent, /loops to Clip 1 First/);
+    assert.match(ed.frameImages.boundaryHintEl.textContent, /preserved/);
+    const turnOffBtn = findAll(ed.frameImages.acceptedEl, (n) => n.tagName === 'BUTTON' && /Turn off Loop to start/.test(n.textContent))[0];
+    const jumpBtn = findAll(ed.frameImages.acceptedEl, (n) => n.tagName === 'BUTTON' && /Edit Clip 1 · First frame/.test(n.textContent))[0];
+    assert.ok(turnOffBtn && jumpBtn);
+
+    // Stale loop status updates header state, badge, and seam banner (even when last clip is fresh/cut!).
+    ed.setStatus({
+      ok: true,
+      message: 'Ready',
+      loop: {
+        enabled: true, box_index: 1, box_id: 'b', source_box_index: 0, source_box_id: 'a',
+        source_kind: 'segment', ready: true, stale: true, trim_active: true, reason: '',
+        preview: file('c1_frame0.png'),
+      },
+      boxes: [
+        {id: 'a', status: 'done', first_thumb: file('c1_frame0.png'), video: {file: file('a.mp4')}},
+        {id: 'b', status: 'outdated', reason: 'Clip 1 frame 0 changed',
+          seam_warnings: [{kind: 'stale_loop', box: 'b', message: 'Clip 1 opening frame changed after Clip 2 rendered.'}]},
+      ],
+    });
+    assert.match(ed.loopSection.root.textContent, /Clip 1 opening frame changed/);
+    assert.equal(ed.seamBannerEl.hidden, false, 'stale_loop appears in seam banner even for fresh Cut clip');
+    assert.match(ed.seamBannerEl.textContent, /Clip 1 opening frame changed/);
+    assert.match(ed.seamBannerEl.textContent, /Turn off Loop to start/);
+    assert.match(ed.seamBannerEl.textContent, /Re-render clip 2/);
+
+    // Clicking jump switches to Clip 1 First frame.
+    jumpBtn.click();
+    await Promise.resolve();
+    assert.equal(ed.selected, 0);
+    assert.equal(ed.frameImages.boxId, 'a');
+    assert.deepEqual(ed.frameImages.target, {kind: 'first'});
+
+    // Turning Loop to start OFF restores preserved box.last and saved Last guide.
+    ed.select(1);
+    assert.equal(ed.setLoopToStart(false), true);
+    assert.equal(ed.state.boxes[1].loop_to_start, undefined);
+    assert.equal(ed.state.boxes[1].last, 'image18');
+    assert.equal(ed.lastUploadButton.disabled, false);
+    assert.equal(ed.seamBannerEl.hidden, true, 'turning off loop hides stale_loop banner immediately');
+    const restoredLast = findAll(ed.stillsEl, (n) => n.dataset?.box === 'b' && n.dataset?.target === 'last')[0];
+    assert.equal(restoredLast.classList.contains('loop-linked'), false);
+    assert.equal(images(restoredLast)[0]?.dataset.src, viewUrl(file('saved_b_last.png')));
+
+    // Adding a second video layer clears loop_to_start proactively.
+    ed.setLoopToStart(true);
+    assert.equal(ed.state.boxes[1].loop_to_start, true);
+    ed.addVideo();
+    assert.equal(ed.state.boxes[1].loop_to_start, undefined);
+    assert.equal(ed.loopSection.hidden, true, 'hidden while editing a video layer');
+  } finally {
+    ed.destroy();
+  }
+});
+
+test('resolveLoopTargetInfo suppresses first_thumb fallback when Clip 1 has a frame-0 visual edit', async () => {
+  const {resolveLoopTargetInfo} = await import('../../web/h3c_shot_preview.mjs');
+  const makeStatus = (preview = null) => ({
+    ok: true,
+    loop: {
+      enabled: true, box_index: 1, box_id: 'b', source_box_index: 0, source_box_id: 'a',
+      source_kind: 'segment', ready: true, stale: false, trim_active: true, reason: '',
+      preview,
+    },
+    boxes: [
+      {id: 'a', status: 'done', first_thumb: file('raw_a_first.png'), video: {file: file('a.mp4')}},
+      {id: 'b', status: 'done', video: {file: file('b.mp4')}},
+    ],
+  });
+  const base = (firstPatch = {}) => model.parseState(JSON.stringify({version: 1, prompt: '', boxes: [
+    {id: 'a', frames: 73, exact: true, cut: true, prompt: 'Open.', seed: 1, ...firstPatch},
+    {id: 'b', frames: 73, exact: true, cut: true, prompt: 'Close.', seed: 2, loop_to_start: true},
+  ]}));
+
+  // Unedited Clip 1 allows first_thumb fallback when status.loop.preview is absent.
+  assert.deepEqual(resolveLoopTargetInfo(base(), {status: makeStatus(null)}).file, file('raw_a_first.png'));
+  // Audio patch or bypassed visual patch at frame 0 still allows first_thumb.
+  assert.deepEqual(resolveLoopTargetInfo(base({
+    patches: [
+      {id: 'p_aud', kind: 'audio_patch', in_frame: 0, out_frame: 24, audio_mode: 'mute'},
+      {id: 'p_byp', kind: 'ai_chunk', in_frame: 0, out_frame: 24, bypass: true},
+    ],
+  }), {status: makeStatus(null)}).file, file('raw_a_first.png'));
+
+  // Frame-0 visual edits suppress first_thumb fallback on both serverLoop and local fallback paths.
+  for (const [label, patch] of [
+    ['trim_in', {trim_in: 12}],
+    ['freeze', {freeze: {source_take: 't1', source_frame: 5, frames: 24}}],
+    ['layers', {layers: [{id: 'v2', prompt: 'Alt', seed: 3}], switch: {cuts: [{at: 20, to: 'v2'}], fade: 0, sound: 'screen'}}],
+    ['visual patch at frame 0', {patches: [{id: 'p_vis', kind: 'ai_chunk', in_frame: 0, out_frame: 24}]}],
+  ]) {
+    const s = base(patch);
+    assert.equal(resolveLoopTargetInfo(s, {status: makeStatus(null)}).file, null, `${label}: serverLoop path keeps preview null`);
+    const localOnly = makeStatus(null);
+    delete localOnly.loop;
+    assert.equal(resolveLoopTargetInfo(s, {status: localOnly}).file, null, `${label}: local fallback keeps preview null`);
+  }
+});

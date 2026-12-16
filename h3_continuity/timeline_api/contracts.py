@@ -152,7 +152,7 @@ def _schemas():
                       "fade": {"type": "integer", "minimum": 0, "maximum": 12}, "sound": ID,
                       "align": {"type": "object"}}, ("cuts", "fade", "sound"))
     box = _object({"track": ID, "start": FRAME, "id": ID, "frames": POSITIVE, "seconds": POSITIVE, "seed": SEED, "prompt": TEXT,
-                   "cut": BOOL, "new_scene": BOOL, "exact": BOOL, "first": {"anyOf": [IMAGE, {"const": ""}]},
+                   "cut": BOOL, "new_scene": BOOL, "exact": BOOL, "loop_to_start": BOOL, "first": {"anyOf": [IMAGE, {"const": ""}]},
                    "last": {"anyOf": [IMAGE, {"const": ""}]}, "previews": _array(preview),
                    "plate_changes": _array(change), "memory": {"enum": ["off", "scene", "scene_tail", "selected", "cast"]},
                    "memories": _array(moment, maxItems=3), "schedule": {}, "source": {}, "cast": {"type": "object"},

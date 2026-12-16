@@ -126,6 +126,9 @@ def inspect(folder, parsed, known, box_id, *, rebuild=False):
         previous = rules.previous_index(parsed, later)
         if previous is not None and not rules.is_fresh(parsed, later):
             dependencies.add(parsed.boxes[previous].id)
+        first_idx = rules.first_clip_index(parsed)
+        if first_idx is not None and first_idx != later and rules.is_loop_closing(parsed, later):
+            dependencies.add(parsed.boxes[first_idx].id)
         dependencies.update(item["box"] for item in (entries.get(box.id, {}).get("timeline") or {}).get("memories", []))
         if dependencies & changed:
             changed.add(box.id)

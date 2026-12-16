@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=d29fbc30c803';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6e836031ad76';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=d29fbc30c803';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6e836031ad76';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -41,10 +41,128 @@ export function continuingFollower(state, index, trackIndex = null) {
   return after !== null && !isFresh(state, after, trackIndex) ? after : null;
 }
 
-// When the next connected clip continues `index`, `index`'s own Last frame is disabled (preserved on disk, never deleted)
-// and its effective last frame always resolves from the next clip's First frame.
+// Index of the first clip in timeline playback order, or null when the timeline has no clips.
+// Linear: 0. Tracks: highest-priority clip covering frame 0, or earliest start.
+export function firstClipIndex(state, trackIndex = null) {
+  const boxes = state?.boxes;
+  if (!Array.isArray(boxes) || !boxes.length) return null;
+  if (!tracks.enabled(state)) return 0;
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const spans = ti?.placements ?? tracks.placements(state, (item, i) => visibleFrames(state, i));
+  const priority = new Map((state.tracks ?? []).map((t, i) => [t.id, i]));
+  const coveringZero = [];
+  for (let i = 0; i < spans.length; i++) {
+    if (spans[i].start <= 0 && spans[i].end > 0) coveringZero.push(i);
+  }
+  const pickHighest = (indices) => {
+    let best = indices[0];
+    let bestPrio = priority.get(spans[best].track) ?? -1;
+    for (let k = 1; k < indices.length; k++) {
+      const idx = indices[k];
+      const prio = priority.get(spans[idx].track) ?? -1;
+      if (prio > bestPrio || (prio === bestPrio && idx > best)) {
+        best = idx;
+        bestPrio = prio;
+      }
+    }
+    return best;
+  };
+  if (coveringZero.length) return pickHighest(coveringZero);
+  let minStart = Infinity;
+  for (const p of spans) if (p.start < minStart) minStart = p.start;
+  const earliest = [];
+  for (let i = 0; i < spans.length; i++) {
+    if (spans[i].start === minStart) earliest.push(i);
+  }
+  const positive = earliest.filter((i) => spans[i].end > spans[i].start);
+  return pickHighest(positive.length ? positive : earliest);
+}
+
+// Index of the last clip in timeline playback order, or null when the timeline has no clips.
+// Linear: boxes.length - 1. Tracks: highest-priority clip ending at max(end) with no continuing follower.
+export function lastClipIndex(state, trackIndex = null) {
+  const boxes = state?.boxes;
+  if (!Array.isArray(boxes) || !boxes.length) return null;
+  if (!tracks.enabled(state)) return boxes.length - 1;
+  const ti = trackIndex?.trackIndex ?? trackIndex ?? tracks.buildIndex(state, (item, i) => visibleFrames(state, i));
+  const spans = ti.placements;
+  let maxEnd = -Infinity;
+  for (const p of spans) if (p.end > maxEnd) maxEnd = p.end;
+  const priority = new Map((state.tracks ?? []).map((t, i) => [t.id, i]));
+  const atEnd = [];
+  for (let i = 0; i < spans.length; i++) {
+    if (spans[i].end === maxEnd) atEnd.push(i);
+  }
+  const terminal = atEnd.filter((i) => continuingFollower(state, i, ti) === null);
+  if (!terminal.length) return null;
+  let best = terminal[0];
+  let bestPrio = priority.get(spans[best].track) ?? -1;
+  for (let k = 1; k < terminal.length; k++) {
+    const idx = terminal[k];
+    const prio = priority.get(spans[idx].track) ?? -1;
+    if (prio > bestPrio || (prio === bestPrio && idx > best)) {
+      best = idx;
+      bestPrio = prio;
+    }
+  }
+  return best;
+}
+
+export function isLastClip(state, index, trackIndex = null) {
+  const last = lastClipIndex(state, trackIndex);
+  return last !== null && index === last;
+}
+
+export function loopDisallowedReason(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) return 'Clip not found.';
+  if (box.imported === true) return 'Loop to start is unavailable on imported video clips.';
+  if (box.freeze) return 'Loop to start is unavailable on freeze-frame clips.';
+  if (box.layers?.length) return 'Loop to start is unavailable on clips with multiple video layers.';
+  return '';
+}
+
+export function isLoopClosing(state, index, trackIndex = null) {
+  const box = state?.boxes?.[index];
+  if (!box || box.loop_to_start !== true) return false;
+  if (!isLastClip(state, index, trackIndex)) return false;
+  return !loopDisallowedReason(state, index);
+}
+
+export function isLoopEnabled(state, trackIndex = null) {
+  const last = lastClipIndex(state, trackIndex);
+  return last !== null && isLoopClosing(state, last, trackIndex);
+}
+
+export function isLoopTrimActive(state, trackIndex = null) {
+  const last = lastClipIndex(state, trackIndex);
+  if (last === null || !isLoopClosing(state, last, trackIndex)) return false;
+  const box = state.boxes[last];
+  const rendered = renderedFrames(state, last);
+  if (Number.isInteger(box.trim_out) && box.trim_out < rendered) return false;
+  const visible = visibleFrames(state, last);
+  if (visible < 1) return false;
+  return totalFrames(state, trackIndex) > 1;
+}
+
+export function clearNonLastLoop(state, trackIndex = null) {
+  const boxes = state?.boxes;
+  if (!Array.isArray(boxes)) return;
+  const last = lastClipIndex(state, trackIndex);
+  for (let i = 0; i < boxes.length; i++) {
+    const box = boxes[i];
+    if (!box) continue;
+    if (box.loop_to_start === false || (box.loop_to_start && i !== last)) {
+      delete box.loop_to_start;
+    }
+  }
+}
+
+// When the next connected clip continues `index`, or when `index` is the looped last clip,
+// `index`'s own Last frame is disabled (preserved on disk, never deleted) and its effective
+// last frame resolves from the linked First frame.
 export function isLastFrameDisabled(state, index, trackIndex = null) {
-  return continuingFollower(state, index, trackIndex) !== null;
+  return continuingFollower(state, index, trackIndex) !== null || isLoopClosing(state, index, trackIndex);
 }
 
 export function isImported(state, index) {
@@ -711,6 +829,7 @@ export function parseState(text) {
       ...(box.imported === true ? { imported: true } : {}),
       ...(typeof box.import_name === 'string' && box.import_name ? { import_name: box.import_name } : {}),
       ...(box.flf_refmods === true ? { flf_refmods: true } : {}),
+      ...(box.loop_to_start === true ? { loop_to_start: true } : {}),
       ...(box.cut && box.new_scene ? { new_scene: true } : {}),
       ...(box.memory ? { memory: box.memory } : {}),
       ...(Array.isArray(box.memories) ? { memories: structuredClone(box.memories).filter(record) } : {}),
@@ -778,6 +897,7 @@ export function serialize(state) {
       ...(box.imported === true ? { imported: true } : {}),
       ...(typeof box.import_name === 'string' && box.import_name ? { import_name: box.import_name } : {}),
       ...(box.flf_refmods ? { flf_refmods: true } : {}),
+      ...(box.loop_to_start === true ? { loop_to_start: true } : {}),
       ...(box.new_scene ? { new_scene: true } : {}),
       ...(box.memory ? { memory: box.memory } : {}),
       ...(box.memories ? { memories: box.memories } : {}),
@@ -888,6 +1008,7 @@ export function normalize(state, context) {
     box.frames = box.frames == null ? defaultFrames(fresh, context) : playedFrames(box.frames, box.exact || box.imported === true, fresh);
     clampSwitch(state, index);
   });
+  clearNonLastLoop(state);
   if (state.bridges) state.bridges = keptBridges(state);
   return state;
 }
@@ -1198,6 +1319,7 @@ export function addBox(state, context, frames) {
     frames: frames == null ? defaultFrames(fresh, context) : snapFrames(frames, fresh, context),
     prompt: '', seed: newSeed(), cut: false, first: '', last: '', memory: 'scene',
   });
+  clearNonLastLoop(state);
   return index;
 }
 
@@ -1234,6 +1356,7 @@ export function addImportedBox(state, { id = null, frames, importName = '', star
     box.start = boxStart;
   }
   state.boxes.push(box);
+  clearNonLastLoop(state);
   return index;
 }
 
@@ -1275,6 +1398,7 @@ export function duplicateBox(state, index, context) {
   state.boxes.splice(index + 1, 0, { ...structuredClone(state.boxes[index]), id: newId(state), seed: newSeed(), cut: false });
   const copy = state.boxes[index + 1];
   delete copy.new_scene;
+  delete copy.loop_to_start;
   // The copy follows a clip with several videos, so it starts with a Cut; its videos get ids of their own.
   if (copy.layers?.length) {
     copy.cut = true;
@@ -2108,8 +2232,10 @@ export function describeBox(state, index, connected, context, renderIndex = null
   const ti = renderIndex?.trackIndex ?? null;
   const fresh = isFresh(state, index, ti);
   const nextContinuous = continuingFollower(state, index, ti);
+  const loopClosing = isLoopClosing(state, index, ti);
+  const loopRequested = box.loop_to_start === true && isLastClip(state, index, ti);
   const first = fresh && referenceEnabled(state, box.first) ? box.first : '';
-  const last = nextContinuous === null && referenceEnabled(state, box.last) ? box.last : '';
+  const last = nextContinuous === null && !loopClosing && referenceEnabled(state, box.last) ? box.last : '';
   const keyframes = [first, last].filter(Boolean);
   const activeZero = activeAudioClips(state, index, 0, renderIndex);
   const text = assemblePrompt(state, index, renderIndex, activeZero);
@@ -2174,9 +2300,23 @@ export function describeBox(state, index, connected, context, renderIndex = null
   let guides = [];
   const acceptedFrames = box.flf_refmods ? acceptedGuideFrames(state, index, context, ti) : [];
   const acceptedFirst = fresh && acceptedFrames.includes(0);
-  const acceptedLast = nextContinuous !== null
-    ? (box.flf_refmods && acceptedGuideFrames(state, nextContinuous, context, ti).includes(0))
-    : acceptedFrames.includes(box.frames - (fresh ? 1 : 0));
+  const acceptedLast = loopClosing
+    ? true
+    : nextContinuous !== null
+      ? (box.flf_refmods && acceptedGuideFrames(state, nextContinuous, context, ti).includes(0))
+      : acceptedFrames.includes(box.frames - (fresh ? 1 : 0));
+  if (loopRequested) {
+    const disallowed = loopDisallowedReason(state, index);
+    if (disallowed) problems.push(disallowed);
+    else if (firstClipIndex(state, ti) === index) {
+      const played = playedFrames(box.frames, box.exact || box.imported === true, fresh);
+      if (played < 2) problems.push('Loop to start on a single clip requires at least 2 frames.');
+      const hasFirstGuide = acceptedGuideFrames(state, index, context, ti).includes(0);
+      if (!first && !hasFirstGuide) {
+        problems.push('Loop to start on a single clip requires a First frame (choose a First frame in Settings or accept a First guide in Shots).');
+      }
+    }
+  }
   // Raw audio rides along as the same audio reference REF2VA builds; raw video has no FLF2VA form.
   if (box.flf_refmods && (!fresh || first || acceptedFirst) && !videos.length) {
     mode = 'FLF2VA';
@@ -2199,16 +2339,24 @@ export function describeBox(state, index, connected, context, renderIndex = null
       tags.push({name,tag:'<' + labels[kind] + ' ' + (++counters[kind]) + '>'});
     }
   } else if (!audios.length && !videos.length && images.every((name) => !mods.has(name) && keyframes.includes(name))) {
-    mode = keyframes.length ? 'FLF2VA' : 'T2VA';
+    mode = keyframes.length || loopClosing ? 'FLF2VA' : 'T2VA';
     keyframes.forEach((name, i) => {
       if (!tags.some((item) => item.name === name)) tags.push({ name, tag: `<Picture ${i + 1}>` });
     });
+    if (loopClosing) {
+      const firstNum = (firstClipIndex(state, ti) ?? 0) + 1;
+      guides = [{ name: `Clip ${firstNum} frame 0`, frame: 'last' }];
+    }
   } else {
     mode = 'REF2VA';
     images.sort((a, b) => slotNumber(a) - slotNumber(b));
     audios.sort((a, b) => slotNumber(a) - slotNumber(b));
     tags = referenceTags(images, audios, refmodsList, effectivePlates(state, index, 0, renderIndex), videos, videoAudios);
     guides = [['first', first], ['last', last]].filter(([, name]) => name).map(([frame, name]) => ({ name, frame }));
+    if (loopClosing) {
+      const firstNum = (firstClipIndex(state, ti) ?? 0) + 1;
+      guides.push({ name: `Clip ${firstNum} frame 0`, frame: 'last' });
+    }
     const rawImages = images.filter(name => !mods.has(name)).length;
     const rawAudios = audios.filter(name => !mods.has(name)).length;
     if (rawImages > MAX_REF_IMAGES) problems.push(`${rawImages} images; H3 takes at most ${MAX_REF_IMAGES}.`);
@@ -2628,6 +2776,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     ? activeTakeCreated
     : (typeof box.source_take === 'string' && box.source_take.trim() ? box.source_take : null);
 
+  const wasLoopedLast = isLoopClosing(state, index);
   const rootSourceBox = box.source_box ?? box.id;
   const freshExact = (framesCount) => Boolean(box.exact || framesCount !== playedFrames(framesCount, false, true));
 
@@ -2646,6 +2795,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     setTrimFields(box, tIn, f, rendered);
     setTrimFields(rightBox, f, tOut, rendered);
     state.boxes.splice(index + 1, 0, rightBox);
+    clearNonLastLoop(state);
     return { leftIndex: index, rightIndex: index + 1, leftId: box.id, rightId };
   }
 
@@ -2659,15 +2809,18 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       ...cloneClipMeta(box),
       cut: true,
       ...(freshExact(rendered) ? { exact: true } : {}),
+      ...(wasLoopedLast ? { loop_to_start: true } : {}),
       source_take: pinnedTake,
       source_box: rootSourceBox,
       ...(rightPatches.length ? { patches: rightPatches } : {}),
     };
+    if (wasLoopedLast) delete box.loop_to_start;
     setTrimFields(box, tIn, f, rendered);
     setTrimFields(rightBox, f, tOut, rendered);
     if (leftPatches.length) box.patches = leftPatches;
     else delete box.patches;
     state.boxes.splice(index + 1, 0, rightBox);
+    clearNonLastLoop(state);
     return { leftIndex: index, rightIndex: index + 1, leftId: box.id, rightId };
   }
 
@@ -2728,8 +2881,10 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     seed: newSeed(),
     cut: true,
     ...(freshExact(rightFrames) ? { exact: true } : {}),
+    ...(wasLoopedLast ? { loop_to_start: true } : {}),
     ...(rightPatches.length ? { patches: rightPatches } : {}),
   };
+  if (wasLoopedLast) delete box.loop_to_start;
   box.frames = leftFrames;
   if (leftFrames !== playedFrames(leftFrames, false, leftFresh)) box.exact = true;
   if (leftPatches.length) box.patches = leftPatches;
@@ -2737,6 +2892,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
   delete box.trim_in;
   delete box.trim_out;
   state.boxes.splice(index + 1, 0, rightBox);
+  clearNonLastLoop(state);
   return { leftIndex: index, rightIndex: index + 1, leftId: box.id, rightId };
 }
 
@@ -2837,6 +2993,7 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
 
   if (tailBox) state.boxes.splice(index + 1, 0, branchBox, tailBox);
   else state.boxes.splice(index + 1, 0, branchBox);
+  clearNonLastLoop(state);
 
   return {
     branchIndex: index + 1,
@@ -2893,6 +3050,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
       shiftTrackClips(state, box.track, freezeStart, holdFrames, new Set([box.id]));
     }
     state.boxes.splice(index + 1, 0, freezeBox);
+    clearNonLastLoop(state);
     return {
       freezeIndex: index + 1,
       freezeId: freezeBox.id,
@@ -2910,6 +3068,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
       shiftTrackClips(state, box.track, freezeStart, holdFrames);
     }
     state.boxes.splice(index, 0, freezeBox);
+    clearNonLastLoop(state);
     return { freezeIndex: index, freezeId: freezeBox.id, split: false };
   }
 
@@ -2919,6 +3078,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     shiftTrackClips(state, box.track, freezeStart, holdFrames, new Set([box.id]));
   }
   state.boxes.splice(index + 1, 0, freezeBox);
+  clearNonLastLoop(state);
   return { freezeIndex: index + 1, freezeId: freezeBox.id, split: false };
 }
 
@@ -3081,6 +3241,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
     return { promotedIndex: boxIndex, promotedId: box.id, indices: [boxIndex] };
   }
 
+  const wasLoopedLast = isLoopClosing(state, boxIndex);
   const rootSourceBox = box.source_box ?? box.id;
   const freshExact = Boolean(box.exact || rendered !== playedFrames(rendered, false, true));
 
@@ -3116,25 +3277,33 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
       ...cloneClipMeta(box),
       cut: true,
       ...(freshExact ? { exact: true } : {}),
+      ...(wasLoopedLast ? { loop_to_start: true } : {}),
       source_take: baseTake,
       source_box: rootSourceBox,
       ...(splitOut.right.length ? { patches: splitOut.right } : {}),
     };
+    if (wasLoopedLast) delete box.loop_to_start;
     setTrimFields(box, tIn, sIn, rendered);
     setTrimFields(afterBox, sOut, tOut, rendered);
     if (splitIn.left.length) box.patches = splitIn.left;
     else delete box.patches;
     state.boxes.splice(boxIndex + 1, 0, middleBox, afterBox);
+    clearNonLastLoop(state);
     return { promotedIndex: boxIndex + 1, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1, boxIndex + 2] };
   }
 
   if (hasBefore) {
     const splitIn = splitPatchesAt(state, others, sIn, patchCreatedById);
     const middleBox = makeMiddle(true);
+    if (wasLoopedLast) {
+      delete box.loop_to_start;
+      middleBox.loop_to_start = true;
+    }
     setTrimFields(box, tIn, sIn, rendered);
     if (splitIn.left.length) box.patches = splitIn.left;
     else delete box.patches;
     state.boxes.splice(boxIndex + 1, 0, middleBox);
+    clearNonLastLoop(state);
     return { promotedIndex: boxIndex + 1, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1] };
   }
 
@@ -3151,6 +3320,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   if (splitOut.right.length) box.patches = splitOut.right;
   else delete box.patches;
   state.boxes.splice(boxIndex, 0, middleBox);
+  clearNonLastLoop(state);
   return { promotedIndex: boxIndex, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1] };
 }
 

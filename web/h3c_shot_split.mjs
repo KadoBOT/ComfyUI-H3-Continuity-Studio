@@ -1,5 +1,5 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { FPS, GRID, isFresh, limits, newId, newSeed } from './h3c_timeline_model.mjs?v=d29fbc30c803';
+import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed } from './h3c_timeline_model.mjs?v=6e836031ad76';
 import {splitWindows} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
 
 const number = (shot) => Number(/\d+/.exec(shot.label)[0]);
@@ -130,9 +130,13 @@ export function splitBox(state, index, shotNumber, context) {
   const timing = splitTiming(state, index, shotNumber, context);
   const original = state.boxes[index], parsed = promptShots(original.prompt);
   const halves = [parsed.shots.slice(0, timing.at), parsed.shots.slice(timing.at)];
+  const wasLoopedLast = isLoopClosing(state, index);
   const left = { ...structuredClone(original), frames: timing.left, last: '' };
+  delete left.loop_to_start;
   const right = { ...structuredClone(original), id: timing.left ? newId(state) : original.id,
     seed: newSeed(), frames: timing.right, cut: true, first: '' };
+  if (wasLoopedLast) right.loop_to_start = true;
+  else delete right.loop_to_start;
   if (timing.left) {
     delete right.new_scene;
     delete right.join;
@@ -146,7 +150,7 @@ export function splitBox(state, index, shotNumber, context) {
     if (!box.frames) continue;
     const offset = side ? timing.ms : 0;
     box.prompt = halfPrompt(parsed, halves[side], state.prompt, offset, side || timing.carry ? '' : box.first,
-      box.last, (box.frames + (side ? 0 : timing.carry)) / FPS);
+      side && wasLoopedLast ? '' : box.last, (box.frames + (side ? 0 : timing.carry)) / FPS);
     const shotMap = new Map(halves[side].map((s, i) => [number(s), i + 1]));
     // A saved guide can sit outside its named shot: partition by position.
     const boundary = timing.cut + (timing.carry ? 1 : 0);
@@ -186,5 +190,6 @@ export function splitBox(state, index, shotNumber, context) {
   // At the replay boundary the preceding box already contains the entire left half.
   splitWindows(state, original.id, timing.left ? left.id : null, right.id, timing.cut / FPS);
   state.boxes.splice(index, 1, ...(timing.left ? [left, right] : [right]));
+  clearNonLastLoop(state);
   return timing;
 }

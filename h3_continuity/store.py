@@ -86,7 +86,7 @@ def manifest_stamp(folder):
     return (st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
 
 
-def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), *, blend_seams=True):
+def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), *, blend_seams=True, loop_trim=False):
     """Version the ordered delivered videos and their saved audio sources, then those of the spliced `bridges`, then
     the `soundtrack_sources` of the clips the full video plays instead of their audio.
     With `blend_seams=False` (fast draft/preview), omits overlap sidecars and uses a distinct prefix."""
@@ -115,11 +115,14 @@ def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), 
         sources.append([entry, stamps])
     if sources and soundtrack_sources:
         sources.append(["soundtrack", list(soundtrack_sources)])
+    if sources and loop_trim:
+        sources.append(["loop_trim", True])
     prefix = "smallest-clip-size-1" if blend_seams else "fast-draft-1"
     return hashlib.sha1(json.dumps([prefix, sources], sort_keys=True).encode("utf-8")).hexdigest() if sources else None
 
 
-def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key="full_video", *, blend_seams=None):
+def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key="full_video", *, blend_seams=None,
+                       loop_trim=False):
     """The saved video recorded under `key` ("full_video", "draft_video", or "preview_video") while its sources
     are the ones it was built from, else None."""
     if blend_seams is None:
@@ -127,7 +130,7 @@ def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key=
     record = manifest.get(key)
     if (record and os.path.basename(record["file"]) == record["file"]
             and record["sources"] == full_video_fingerprint(folder, manifest, bridges, soundtrack_sources,
-                                                            blend_seams=blend_seams)
+                                                            blend_seams=blend_seams, loop_trim=loop_trim)
             and os.path.isfile(os.path.join(folder, record["file"]))):
         return record
     return None
@@ -415,6 +418,8 @@ def undo_moves(folder, moves, archived):
 
 
 def _save_frame(path, image):
+    if getattr(image, "ndim", 0) == 4 and image.shape[0] == 1:
+        image = image[0]
     array = (image[..., :3].clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
     Image.fromarray(array).save(path)
 
@@ -425,6 +430,27 @@ def _load_frame(path):
     with Image.open(path) as image:
         array = np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0
     return torch.from_numpy(array)[None]
+
+
+def save_first_frame(folder, entry, image):
+    _save_frame(os.path.join(folder, entry["stem"] + "_first.png"), image)
+
+
+def load_first_frame(folder, entry):
+    return _load_frame(os.path.join(folder, entry["stem"] + "_first.png"))
+
+
+def save_first_guide_frame(folder, entry, image):
+    """The first played frame of a fresh segment's raw 24 fps latent decode, before any upscale or grade."""
+    _save_frame(os.path.join(folder, entry["stem"] + "_first_guide.png"), image)
+
+
+def load_first_guide_frame(folder, entry):
+    return _load_frame(os.path.join(folder, entry["stem"] + "_first_guide.png"))
+
+
+def has_first_guide_frame(folder, entry):
+    return os.path.isfile(os.path.join(folder, entry["stem"] + "_first_guide.png"))
 
 
 def save_last_frame(folder, entry, image):

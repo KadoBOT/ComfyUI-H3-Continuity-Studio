@@ -714,6 +714,23 @@
       ],
       "source": "guide/output/full-video-and-projects.md"
     },
+    "seamless_loop_video": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-joins",
+        "h3-continuity-references"
+      ],
+      "tools": [
+        "h3_get_project",
+        "h3_save_project",
+        "h3_timeline_edit",
+        "h3_timeline_status",
+        "h3_plan_video",
+        "h3_render_video",
+        "h3_timeline_build_video"
+      ],
+      "source": "guide/build/frame-guides.md"
+    },
     "shot_split": {
       "exposure": "data",
       "skills": [

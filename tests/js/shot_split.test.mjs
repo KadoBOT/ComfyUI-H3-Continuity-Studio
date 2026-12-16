@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseState, serialize } from '../../web/h3c_timeline_model.mjs?v=d29fbc30c803';
-import { splitBox } from '../../web/h3c_shot_split.mjs?v=96b52141b856';
-import { syncTargets, acceptedGuideFrames } from '../../web/h3c_shot_preview.mjs?v=d29fbc30c803';
+import { parseState, serialize } from '../../web/h3c_timeline_model.mjs?v=6e836031ad76';
+import { splitBox } from '../../web/h3c_shot_split.mjs?v=2161e4dc95fe';
+import { syncTargets, acceptedGuideFrames } from '../../web/h3c_shot_preview.mjs?v=6e836031ad76';
 import { CONTEXT, guideFile, shotGuideTimeline, savedGuideSplitTimeline, unstructuredGuideTimeline } from './shot_split_fixtures.mjs';
 
 test('Split before Shot N keeps a targeted Shot guide with its shot', () => {
@@ -57,4 +57,23 @@ test('existing paired guides and interior guides survive target sync and save/re
     assert.deepEqual(reloaded.boxes.map((box) => [box.prompt, box.cut, box.previews]),
       timeline.boxes.map((box) => [box.prompt, box.cut, box.previews]));
   }
+});
+
+test('splitBox transfers loop_to_start from looped last clip to the new right half and strips it from the left half', () => {
+  const timeline = shotGuideTimeline();
+  timeline.boxes[0].loop_to_start = true;
+  const state = parseState(JSON.stringify(timeline));
+  splitBox(state, 0, 2, CONTEXT);
+  assert.equal(state.boxes.length, 2);
+  assert.equal(state.boxes[0].loop_to_start, undefined, 'left half loses loop_to_start');
+  assert.equal(state.boxes[1].loop_to_start, true, 'new last clip (right half) inherits loop_to_start');
+
+  // Splitting a non-last clip leaves loop_to_start strictly on the final clip.
+  const multi = shotGuideTimeline();
+  multi.boxes.push({ id: 'tail', frames: 73, exact: true, cut: true, prompt: 'Tail.', seed: 9, loop_to_start: true });
+  const multiState = parseState(JSON.stringify(multi));
+  splitBox(multiState, 0, 2, CONTEXT);
+  assert.equal(multiState.boxes[0].loop_to_start, undefined);
+  assert.equal(multiState.boxes[1].loop_to_start, undefined);
+  assert.equal(multiState.boxes[2].loop_to_start, true);
 });

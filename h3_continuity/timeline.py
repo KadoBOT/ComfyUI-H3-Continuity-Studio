@@ -69,6 +69,7 @@ class Box:
     ending_summary: str = ""
     story_outdated: bool = False
     prompt_origin: str = "ai"
+    loop_to_start: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "_ready", True)
@@ -713,12 +714,15 @@ def _box(raw, n):
         prompt_origin = "ai"
     elif prompt_origin not in ("ai", "manual"):
         raise _error(f"box {n} prompt_origin must be 'ai' or 'manual'")
+    loop_to_start = raw.get("loop_to_start", False)
+    if type(loop_to_start) is not bool:
+        raise _error(f"box {n} loop_to_start must be true or false")
     return Box(box_id, frames, _text(raw.get("prompt"), f"box {n} prompt"), seed, bool(raw.get("cut")),
                _image_slot(raw.get("first"), f"box {n} first frame"),
                _image_slot(raw.get("last"), f"box {n} last frame"), _previews(raw.get("previews", []), n),
                _changes(raw.get("plate_changes", []), n), raw.get("memory", "off"), raw.get("memories", []),
                bool(raw.get("new_scene")), raw.get("flf_refmods") is True,
-               beat, ending_summary, story_outdated, prompt_origin)
+               beat, ending_summary, story_outdated, prompt_origin, loop_to_start)
 
 
 def _bridges(raw, parsed):
@@ -1135,11 +1139,12 @@ def resolved_previews(timeline, index, context):
 
 
 def accepted_endpoints(timeline, index, context):
-    """Accepted PNGs at delivered endpoints; continuous clips resolve Last exclusively from the next clip's First."""
+    """Accepted PNGs at delivered endpoints; continuous and looped clips ignore their own Last guide."""
     frames, carried = box_length(timeline, index, context)
     after = continuing_follower(timeline, index)
+    looping = is_loop_closing(timeline, index)
     positions = {'first': 0}
-    if after is None:
+    if after is None and not looping:
         positions['last'] = frames - (0 if carried else 1)
     result = {}
     for item in resolved_previews(timeline, index, context):
@@ -1195,6 +1200,7 @@ def frame_guides(timeline, index, context):
     frames, carried = box_length(timeline, index, context)
     end = frames + carried - 1
     after = continuing_follower(timeline, index)
+    looping = is_loop_closing(timeline, index)
     guides = {}
     for item in resolved_previews(timeline, index, context):
         if not item.get("guide"):
@@ -1202,9 +1208,9 @@ def frame_guides(timeline, index, context):
         frame = item["frame"] + (carried - 1 if carried else 0)
         if frame >= frames + carried:
             raise _error(f"box {index + 1} has a saved guide past its end: move that guide earlier or remove it")
-        # When the next connected clip continues this clip, this clip's own last-frame guide is disabled
-        # (preserved on disk, ignored at render) so the effective last frame ALWAYS comes from the next clip's first frame.
-        if after is not None and frame == end and not (carried == 0 and frame == 0):
+        # When the next connected clip continues this clip, or this last clip loops to start, this clip's own
+        # last-frame guide is preserved on disk but ignored at render.
+        if (after is not None or looping) and frame == end and not (carried == 0 and frame == 0):
             continue
         timed_text.check_anchor(item["guide"], frame_text(timeline, index, item["frame"], context),
                                 f"box {index + 1} guide")
@@ -1233,13 +1239,14 @@ def guide_chain(timeline, index, context=39):
     for i in continuation_chain(timeline, index):
         own = []
         after = continuing_follower(timeline, i)
+        looping = is_loop_closing(timeline, i)
         if any(p.get("guide") for p in timeline.boxes[i].previews):
             frames, carried = box_length(timeline, i, context)
             last_local = frames - (0 if carried else 1)
             own = [
                 [p["frame"], p["guide"]]
                 for p in resolved_previews(timeline, i, context)
-                if p.get("guide") and not (after is not None and p["frame"] == last_local and not (carried == 0 and last_local == 0))
+                if p.get("guide") and not ((after is not None or looping) and p["frame"] == last_local and not (carried == 0 and last_local == 0))
             ]
         if after is not None and any(p.get("guide") for p in timeline.boxes[after].previews):
             own += [["end", p["guide"]] for p in resolved_previews(timeline, after, context)
@@ -1293,6 +1300,114 @@ def continuing_follower(timeline, index):
     """Index of the adjacent same-track clip that continues box `index`, or None."""
     after = following_index(timeline, index)
     return after if after is not None and not is_fresh(timeline, after) else None
+
+
+def is_freeze(timeline, index):
+    """True when box `index` is a non-destructive freeze-frame hold clip."""
+    return 0 <= index < len(timeline.freeze) and isinstance(timeline.freeze[index], dict)
+
+
+def first_clip_index(timeline):
+    """Index of the clip providing timeline Frame 0 (or earliest placed clip in tracks mode), or None."""
+    if not timeline.boxes:
+        return None
+    if timeline.tracks is None:
+        return 0
+    priority = {t["id"]: i for i, t in enumerate(timeline.tracks)}
+    placed = [(i, timeline.placements[box.id]) for i, box in enumerate(timeline.boxes) if box.id in timeline.placements]
+    if not placed:
+        return 0
+    covering = [(i, p) for i, p in placed if p["start"] <= 0 < p["end"]]
+    if covering:
+        return max(covering, key=lambda item: (priority.get(item[1]["track"], -1), item[0]))[0]
+    min_start = min(p["start"] for _, p in placed)
+    earliest = [(i, p) for i, p in placed if p["start"] == min_start]
+    return max(earliest, key=lambda item: (priority.get(item[1]["track"], -1), item[0]))[0]
+
+
+def last_clip_index(timeline):
+    """Index of the clip ending the timeline (highest-priority clip at max(end) with no continuing follower), or None."""
+    if not timeline.boxes:
+        return None
+    if timeline.tracks is None:
+        return len(timeline.boxes) - 1
+    priority = {t["id"]: i for i, t in enumerate(timeline.tracks)}
+    placed = [(i, timeline.placements[box.id]) for i, box in enumerate(timeline.boxes) if box.id in timeline.placements]
+    if not placed:
+        return len(timeline.boxes) - 1
+    max_end = max(p["end"] for _, p in placed)
+    candidates = [
+        (i, p) for i, p in placed
+        if p["end"] == max_end and continuing_follower(timeline, i) is None
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: (priority.get(item[1]["track"], -1), item[0]))[0]
+
+
+def loop_ineligible_reason(timeline, index):
+    """Why box `index` cannot use Loop to start, or '' if eligible."""
+    if not (0 <= index < len(timeline.boxes)):
+        return "Clip is missing."
+    if index != last_clip_index(timeline):
+        return "Loop to start is only available on the last clip."
+    if continuing_follower(timeline, index) is not None:
+        return "Loop to start is unavailable because another clip continues this clip."
+    if is_imported(timeline, index):
+        return "Imported video clips cannot loop to start because they are not generated by H3."
+    if is_freeze(timeline, index):
+        return "Freeze-frame clips cannot loop to start."
+    if layers.stacked(timeline, index):
+        return "Multi-layer stacked clips cannot loop to start; flatten or remove extra layers first."
+    return ""
+
+
+def is_loop_closing(timeline, index):
+    """True when box `index` is the eligible last clip with `loop_to_start` active."""
+    if not (0 <= index < len(timeline.boxes)):
+        return False
+    if not timeline.boxes[index].loop_to_start:
+        return False
+    return not loop_ineligible_reason(timeline, index)
+
+
+def is_loop_enabled(timeline):
+    """True when the timeline's last clip has an eligible `loop_to_start` enabled."""
+    last_idx = last_clip_index(timeline)
+    return last_idx is not None and is_loop_closing(timeline, last_idx)
+
+
+def is_loop_tail_trimmed(timeline, index):
+    """True when `trim_out` cuts off the closing frame of box `index`."""
+    if not (0 <= index < len(timeline.boxes)):
+        return False
+    trim_out = timeline.trim_out[index] if index < len(timeline.trim_out) else None
+    return trim_out is not None and trim_out < played_frames(timeline, index)
+
+
+def total_timeline_frames(timeline):
+    """Total visible movie frames before any loop wrap-frame trim."""
+    if not timeline.boxes:
+        return 0
+    if timeline.tracks is not None:
+        spans = tracks.output_spans(tracks.document(timeline))
+        return spans[-1]["outputEnd"] if spans else 0
+    return (
+        sum(visible_frames(timeline, i) for i in range(len(timeline.boxes)))
+        + sum(bridge["frames"] for bridge in timeline.bridges)
+    )
+
+
+def is_loop_trim_active(timeline):
+    """True when full-video assembly trims 1 duplicate wrap frame from the looped last clip."""
+    last_idx = last_clip_index(timeline)
+    if last_idx is None or not is_loop_closing(timeline, last_idx):
+        return False
+    if is_loop_tail_trimmed(timeline, last_idx):
+        return False
+    if visible_frames(timeline, last_idx) < 1:
+        return False
+    return total_timeline_frames(timeline) > 1
 
 
 def continuation_chain(timeline,index):
@@ -1619,8 +1734,9 @@ def box_slots(timeline, index, context=39):
     box = timeline.boxes[index]
     fresh = is_fresh(timeline, index)
     after = continuing_follower(timeline, index)
+    looping = is_loop_closing(timeline, index)
     first = box.first if fresh and box.first not in timeline.disabled_refs else ""
-    last = "" if after is not None else (box.last if box.last not in timeline.disabled_refs else "")
+    last = "" if (after is not None or looping) else (box.last if box.last not in timeline.disabled_refs else "")
     keyframes = [name for name in (first, last) if name]
     found = mentions(assemble_prompt(timeline, index))
     images = [name for kind, name in found if kind == "image"]
@@ -1643,6 +1759,8 @@ def box_slots(timeline, index, context=39):
         guides = frame_guides(timeline, index, context)
         endpoint_first = fresh and any(frame == 0 for frame, _ in guides)
         endpoint_last = any(frame == frames + carried - 1 for frame, _ in guides)
+    if looping:
+        endpoint_last = True
     effective_first = "" if endpoint_first else first
     effective_last = "" if endpoint_last else last
     # Raw audio rides along as the same audio reference block REF2VA builds; raw video has no FLF2VA form.
@@ -1759,6 +1877,25 @@ def plan_box(timeline, index, context, carry_audio, width, height, ref_image_siz
         raise _error(f"box {n} mentions {len(slots.references)} images; H3 takes at most {MAX_REF_IMAGES} references")
     if len(slots.audio_inputs) > MAX_REF_AUDIOS:
         raise _error(f"box {n} mentions {len(slots.audios)} audios; H3 takes at most {MAX_REF_AUDIOS} references")
+    last_idx = last_clip_index(timeline)
+    first_idx = first_clip_index(timeline)
+    looping = is_loop_closing(timeline, index)
+    if box.loop_to_start and index == last_idx:
+        ineligible = loop_ineligible_reason(timeline, index)
+        if ineligible:
+            raise _error(f"box {n}: {ineligible}")
+    if looping and first_idx == index:
+        if frames < 2:
+            raise _error(f"box {n} needs at least 2 frames to loop to start")
+        has_first_guide = any(
+            item.get("guide") and item["frame"] == 0
+            for item in resolved_previews(timeline, index, context)
+        )
+        has_first_slot = bool(box.first and box.first not in timeline.disabled_refs)
+        if not has_first_guide and not has_first_slot:
+            raise _error(
+                f"box {n} needs a First frame (image slot or accepted First guide) to loop a 1-clip timeline"
+            )
     notes = []
     dropped = dropped_frames(timeline, index)
     if dropped:
@@ -1774,6 +1911,10 @@ def plan_box(timeline, index, context, carry_audio, width, height, ref_image_siz
     after = continuing_follower(timeline, index)
     if box.last and after is not None:
         notes.append(f"Box {n} continues into box {after + 1}, so its own last frame {box.last} is disabled; box {after + 1}'s first frame is used instead.")
+    if box.last and looping and first_idx is not None:
+        notes.append(f"Box {n} loops back to box {first_idx + 1}'s first frame, so its own last frame {box.last} is preserved but ignored.")
+    if box.loop_to_start and index != last_idx:
+        notes.append(f"Box {n} is not the last clip, so loop_to_start is ignored.")
     if slots.first and slots.last and frames == 1:
         notes.append(f"Box {n} plays 1 frame, so its last frame {slots.last} is not used.")
     if RAW_TAG.search(text):
@@ -1861,6 +2002,8 @@ def layout_key(timeline, index, context=39):
             value["previous"] = timeline.boxes[before].id if before is not None else None
     if box.flf_refmods:
         value["flf_refmods"] = True
+    if is_loop_closing(timeline, index):
+        value["loop_to_start"] = True
     map_digest = scene_maps.digest(timeline, index)
     if map_digest:
         value["scene_map"] = map_digest
@@ -1972,8 +2115,17 @@ def segment_matches(entry, layout, settings, media=None):
 
 
 def render_order(timeline):
-    if timeline.tracks is None: return list(range(len(timeline.boxes)))
-    return sorted(range(len(timeline.boxes)),key=lambda i:(box_start(timeline,i),i))
+    if timeline.tracks is None:
+        return list(range(len(timeline.boxes)))
+    order = sorted(range(len(timeline.boxes)), key=lambda i: (box_start(timeline, i), i))
+    if is_loop_enabled(timeline):
+        first_idx = first_clip_index(timeline)
+        last_idx = last_clip_index(timeline)
+        if first_idx is not None and last_idx is not None and first_idx != last_idx:
+            if order.index(first_idx) > order.index(last_idx):
+                order.remove(last_idx)
+                order.insert(order.index(first_idx) + 1, last_idx)
+    return order
 
 
 def next_box(count, segments_by_index, is_done, order=None):

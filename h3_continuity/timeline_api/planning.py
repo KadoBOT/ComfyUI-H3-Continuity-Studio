@@ -145,19 +145,40 @@ class Planner:
             asset_identity = box_reuse_asset_identity(prepared, project)
         identity = {"profile_sha256": project["profile_sha256"], "settings": prepared["settings"], "assets": asset_identity}
         units, by_box = [], {}
+        first_idx = rules.first_clip_index(parsed)
+        last_idx = rules.last_clip_index(parsed)
         for index in rules.render_order(parsed):
             box=parsed.boxes[index]
             dependencies = []
             if not rules.is_fresh(parsed, index):
                 dependencies.append("box:" + parsed.boxes[rules.previous_index(parsed,index)].id)
             dependencies.extend("box:" + parsed.boxes[source].id for source, _, _ in rules.memory_sources(parsed, index))
+            looping_multi = first_idx is not None and first_idx != index and rules.is_loop_closing(parsed, index)
+            if looping_multi:
+                dependencies.append("box:" + parsed.boxes[first_idx].id)
             length = prepared["boxes"][index]
+            unit_identity = {**identity, "layout": rules.layout_key(parsed, index, context)}
+            if looping_multi and parsed.boxes[first_idx].id in by_box:
+                unit_identity["loop_source"] = by_box[parsed.boxes[first_idx].id]["input_sha256"]
             unit = {"id": "box:" + box.id, "kind": "box", "box_id": box.id, "index": index + 1,
                     "dependencies": list(dict.fromkeys(dependencies)), "frames": length["frames"],
                     "generated_frames": length["generated"], "carried_frames": length["carried"],
                     "delivered_range": length["delivered_range"], "generated_range": length["generated_range"],
-                    "input_sha256": digest({**identity, "layout": rules.layout_key(parsed, index, context)})}
+                    "input_sha256": digest(unit_identity)}
             conflict = rules.carry_conflict(parsed, index, context)
+            if not conflict and box.loop_to_start and index == last_idx:
+                conflict = rules.loop_ineligible_reason(parsed, index)
+            if not conflict and rules.is_loop_closing(parsed, index) and first_idx == index:
+                if length["frames"] < 2:
+                    conflict = f"Box {index + 1} needs at least 2 frames to loop to start."
+                else:
+                    has_first_guide = any(
+                        item.get("guide") and item["frame"] == 0
+                        for item in rules.resolved_previews(parsed, index, context)
+                    )
+                    has_first_slot = bool(box.first and box.first not in parsed.disabled_refs)
+                    if not has_first_guide and not has_first_slot:
+                        conflict = f"Box {index + 1} needs a First frame (image slot or accepted First guide) to loop a 1-clip timeline."
             if conflict: unit["blocked_reason"] = conflict
             by_box[box.id] = unit
             units.append(unit)
@@ -270,6 +291,15 @@ class Planner:
             units = [unit for unit in units if unit["id"] == "box:" + receipt["box"]]
             units[0]["rebuild_continuity"] = receipt
         ranges, offset = splice_ranges(units)
+        parsed_plan = rules.parse(canonical(prepared["timeline"]).decode("utf-8"))
+        if receipt is None and rules.is_loop_trim_active(parsed_plan) and offset > 1:
+            offset -= 1
+            if ranges:
+                last_r = ranges[-1]["range"]
+                if last_r[1] - last_r[0] > 1:
+                    last_r[1] -= 1
+                elif len(ranges) > 1 and last_r[1] - last_r[0] == 1:
+                    ranges.pop()
         result = {"api_version": 1, "project_id": project["id"], "revision": project["revision"],
                   "profile_sha256": project["profile_sha256"], "fingerprint": prepared["fingerprint"],
                   "assets_sha256": digest(project.get("assets", [])), "manifest_sha256": status.get("manifest_sha256", digest(status)),

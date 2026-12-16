@@ -315,3 +315,100 @@ test('pendingFullPlay forces autoplay across paused so_far placeholder and clear
   assert.equal(studio.pendingRegion, null);
 });
 
+test('seamless loop playback: videoClock 1-frame trim, auto-loop on full/1-clip take, session override, and reset on toggle', async () => {
+  const {videoClock} = await import('../../web/h3c_partial_video.mjs');
+  const {isLoopTrimActive} = await import('../../web/h3c_timeline_model.mjs');
+
+  // 1. videoClock trims 1 frame from final clip when loop trim is active, and skips when tail-trimmed.
+  const loopedState = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 73, exact: true, cut: true, prompt: 'Start.'},
+      {id: 'b', frames: 48, exact: true, cut: true, prompt: 'End.', loop_to_start: true},
+    ],
+  };
+  assert.equal(isLoopTrimActive(loopedState), true);
+  assert.deepEqual(videoClock(loopedState), [
+    [0, 120, 0, 1],
+  ]);
+
+  const tailTrimmed = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 73, exact: true, cut: true, prompt: 'Start.'},
+      {id: 'b', frames: 48, exact: true, cut: true, trim_out: 40, prompt: 'End.', loop_to_start: true},
+    ],
+  };
+  assert.equal(isLoopTrimActive(tailTrimmed), false);
+  assert.deepEqual(videoClock(tailTrimmed), [
+    [0, 113, 0, 1],
+  ]);
+
+  // Multi-clip with 1-frame last clip: isLoopTrimActive is true, and a 1-frame final span after a bridge is popped cleanly.
+  const oneFrameLast = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 73, exact: true, cut: true, prompt: 'Start.'},
+      {id: 'b', frames: 1, exact: true, cut: true, prompt: 'End.', loop_to_start: true},
+    ],
+    bridges: [{before: 'b', frames: 12, prompt: 'Bridge.'}],
+  };
+  assert.equal(isLoopTrimActive(oneFrameLast), true);
+  assert.deepEqual(videoClock(oneFrameLast), [
+    [0, 73, 0, 1],
+    [73, 12, 73, 0],
+  ]);
+
+  // 2. Studio auto-enables native video.loop in 'full' view (not multi-clip 'take'), respects override, resets on toggle.
+  const status = {
+    ok: true,
+    full_video: {filename: 'full.mp4', subfolder: '', type: 'output'},
+    video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: true, quality: 'master', master_ready: true, needs_master: false, building: false, error: ''},
+    boxes: [
+      {id: 'a', status: 'done', video: {file: {filename: 'a.mp4', subfolder: '', type: 'output'}}},
+      {id: 'b', status: 'done', video: {file: {filename: 'b.mp4', subfolder: '', type: 'output'}}},
+    ],
+  };
+  const {studio} = makeStudio(status, {fullHref: '/view?filename=full.mp4'});
+  studio.host.editor.state = structuredClone(loopedState);
+  studio.host.editor.activeRange = () => null;
+  studio.host.editor.loopRange = false;
+  studio.activeVideo = () => studio.screen.querySelector('video:not(.h3cx-live)');
+
+  // Multi-clip 'take' view does NOT auto-loop.
+  studio.view = 'take';
+  studio.refreshPlayer(idleWatch);
+  let video = studio.activeVideo();
+  assert.equal(video.loop, false, 'multi-clip take view should not auto-loop');
+
+  // Switching to 'full' view auto-enables native video.loop.
+  studio.view = 'full';
+  studio.refreshPlayer(idleWatch);
+  video = studio.activeVideo();
+  assert.equal(video.loop, true, 'full view auto-loops when loop_to_start is enabled');
+
+  // Explicit user toggle OFF overrides auto-loop for the session.
+  studio.toggleLoop(false);
+  assert.equal(video.loop, false, 'explicit user toggle disables auto-loop');
+  studio.refreshPlayer(idleWatch);
+  assert.equal(studio.activeVideo().loop, false, 'session override persists across refreshPlayer');
+
+  // Toggling loop_to_start OFF then ON resets the session override.
+  studio.host.editor.state.boxes[1].loop_to_start = false;
+  studio.refreshPlayer(idleWatch);
+  assert.equal(studio.activeVideo().loop, false);
+  studio.host.editor.state.boxes[1].loop_to_start = true;
+  studio.refreshPlayer(idleWatch);
+  assert.equal(studio.activeVideo().loop, true, 're-enabling loop_to_start resets session override');
+
+  // 1-clip looped timeline auto-loops in 'take' view too!
+  studio.host.editor.state = {
+    version: 1,
+    boxes: [{id: 'a', frames: 73, exact: true, cut: true, prompt: 'Solo.', first: 'image1', loop_to_start: true}],
+  };
+  studio.host.editor.selected = 0;
+  studio.view = 'take';
+  studio.refreshPlayer(idleWatch);
+  assert.equal(studio.activeVideo().loop, true, '1-clip looped timeline auto-loops in take view');
+});
+

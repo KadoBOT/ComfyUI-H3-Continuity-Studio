@@ -1,6 +1,6 @@
 // Image sockets are compiled into native image readers, keeping video preparation out of image-only graphs.
-import {assemblePrompt,continuingFollower,describeBox,droppedFrames,effectivePlates,effectiveRefmods,isFresh,mentions,referenceEnabled,referenceTags} from './h3c_timeline_model.mjs?v=d29fbc30c803';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=d29fbc30c803';
+import {assemblePrompt,continuingFollower,describeBox,droppedFrames,effectivePlates,effectiveRefmods,isFresh,isLoopClosing,mentions,referenceEnabled,referenceTags} from './h3c_timeline_model.mjs?v=6e836031ad76';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6e836031ad76';
 const imageName = name => /^image_([1-9]\d*)$/.exec(name ?? '')?.[1];
 
 function pictureTags(state, index, context) {
@@ -11,13 +11,16 @@ function pictureTags(state, index, context) {
   if(layout.mode!=='REF2VA') {
     const frames=acceptedGuideFrames(state,index,Number(context)),fresh=isFresh(state,index);
     const after=continuingFollower(state,index);
+    const loopClosing=isLoopClosing(state,index);
     const firstFile=fresh&&frames.includes(0);
     const lastFile=!(fresh&&box.frames===1)&&(
-      after!==null
-        ? acceptedGuideFrames(state,after,Number(context)).includes(0)
-        : frames.includes(box.frames-(fresh?1:0)));
+      loopClosing
+        ? true
+        : after!==null
+          ? acceptedGuideFrames(state,after,Number(context)).includes(0)
+          : frames.includes(box.frames-(fresh?1:0)));
     const firstName=fresh&&referenceEnabled(state,box.first)?box.first:'';
-    const lastName=after===null&&referenceEnabled(state,box.last)?box.last:'';
+    const lastName=after===null&&!loopClosing&&referenceEnabled(state,box.last)?box.last:'';
     const selectedImages=mentions(assemblePrompt(state,index)).filter(item=>item.kind==='image').map(item=>item.name);
     const referencedLast=selectedImages.includes(lastName);
     const effectiveLast=firstFile&&box.frames===1&&!referencedLast?'':lastName;

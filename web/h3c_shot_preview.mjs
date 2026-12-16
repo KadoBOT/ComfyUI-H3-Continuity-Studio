@@ -1,9 +1,12 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { isFresh, globalFrame, lookAt, assemblePrompt, referenceEnabled, continuingFollower, isLastFrameDisabled } from './h3c_timeline_model.mjs?v=d29fbc30c803';
+import {
+  isFresh, globalFrame, lookAt, assemblePrompt, referenceEnabled, continuingFollower, isLastFrameDisabled,
+  firstClipIndex, lastClipIndex, isLastClip, isLoopClosing, isLoopTrimActive, loopDisallowedReason, playedFrames, renderedFrames,
+} from './h3c_timeline_model.mjs?v=6e836031ad76';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 
 import {framePrompt} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=ed44e3695fd4';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=001385a4bad4';
 
 const SHOT = /^\[Shot (\d+)\]$/i;
 // Every edit and redraw reads the shots of every clip, and parsing a long prompt is slow; the text alone decides them.
@@ -83,6 +86,14 @@ export function endpointGuide(state, index, context, kind, trackIndex = null) {
       const delegated = endpointGuide(state, after, context, 'first', ti);
       return delegated ? {...delegated, delegatedFrom: state.boxes[after].id, delegatedIndex: after} : null;
     }
+    if (isLoopClosing(state, index, ti)) {
+      const first = firstClipIndex(state, ti);
+      if (first !== null) {
+        const delegated = endpointGuide(state, first, context, 'first', ti);
+        return delegated ? {...delegated, delegatedFrom: state.boxes[first].id, delegatedIndex: first, loopDelegated: true} : null;
+      }
+      return null;
+    }
   }
   const owned = (state.boxes[index]?.previews ?? []).filter(p => p.guide);
   if (!owned.length) return null;
@@ -107,6 +118,180 @@ export function endpointReference(state, index, kind, images, trackIndex = null)
   const slot = state.boxes[index]?.[kind];
   if (!slot || !referenceEnabled(state,slot)) return null;
   return images.find(ref => ref.name === slot && !ref.refmod && !ref.problem && (ref.preview || ref.mediaFile)) ?? null;
+}
+
+// Resolve the effective Loop-to-start target and status for the timeline's last clip, preferring fresh
+// server status.loop when available and falling back to local timeline state (Clip 1 rendered frame 0,
+// First guide, or First reference slot).
+export function resolveLoopTargetInfo(state, { status = null, images = [], context = 39, trackIndex = null, boxIndex = null } = {}) {
+  const boxes = state?.boxes;
+  if (!Array.isArray(boxes) || !boxes.length) return null;
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const lastIndex = boxIndex ?? lastClipIndex(state, ti);
+  const firstIndex = firstClipIndex(state, ti);
+  if (lastIndex == null || firstIndex == null || !boxes[lastIndex] || !boxes[firstIndex]) return null;
+
+  const lastBox = boxes[lastIndex];
+  const firstBox = boxes[firstIndex];
+  const clipNumber = firstIndex + 1;
+  const lastClipNumber = lastIndex + 1;
+  const singleClip = firstIndex === lastIndex;
+  const isLast = isLastClip(state, lastIndex, ti);
+  const disallowed = loopDisallowedReason(state, lastIndex);
+  const enabled = isLoopClosing(state, lastIndex, ti);
+  const requested = lastBox.loop_to_start === true && isLast;
+  const renderedLast = renderedFrames(state, lastIndex);
+  const tailTrimmed = enabled && Number.isInteger(lastBox.trim_out) && lastBox.trim_out < renderedLast;
+  const trimActive = isLoopTrimActive(state, ti);
+  const hasPreservedLast = Boolean(
+    lastBox.last
+    || (lastBox.previews ?? []).some((item) => {
+      const target = item?.target ?? (item?.shot === 1 ? { kind: 'first' } : { kind: 'shot', shot: item?.shot });
+      return target?.kind === 'last' && (item.guide || item.still_prompt || item.images?.length);
+    }),
+  );
+
+  const hasFrameZeroVisualEdit = Boolean(
+    (Number.isInteger(firstBox.trim_in) && firstBox.trim_in > 0)
+    || firstBox.freeze
+    || firstBox.layers?.length
+    || (firstBox.patches ?? []).some((p) => !p.bypass && p.kind !== 'audio_patch' && p.in_frame <= 0),
+  );
+  const firstRef = endpointReference(state, firstIndex, 'first', images, ti);
+  const firstGuide = endpointGuide(state, firstIndex, context, 'first', ti);
+  const firstStatus = status?.boxes?.find?.((item) => item?.id === firstBox.id) ?? null;
+  const lastStatus = status?.boxes?.find?.((item) => item?.id === lastBox.id) ?? null;
+  const serverLoop = status?.loop
+    && status.loop.box_id === lastBox.id
+    && status.loop.source_box_id === firstBox.id
+    ? status.loop : null;
+
+  let sourceKind = 'missing';
+  let file = null;
+  let previewUrl = null;
+  let slot = null;
+  let ready = false;
+  let stale = false;
+  let reason = '';
+
+  if (serverLoop && Boolean(serverLoop.enabled) === enabled && enabled) {
+    sourceKind = serverLoop.source_kind || 'missing';
+    ready = Boolean(serverLoop.ready);
+    stale = Boolean(serverLoop.stale);
+    reason = serverLoop.reason || '';
+    file = serverLoop.preview ?? null;
+    if (sourceKind === 'slot') {
+      slot = firstRef?.name ?? (firstBox.first && referenceEnabled(state, firstBox.first) ? firstBox.first : null);
+      if (!file) file = firstRef?.mediaFile ?? null;
+      previewUrl = firstRef?.preview ?? null;
+    } else if (sourceKind === 'guide' && !file) {
+      file = firstGuide?.guide ?? null;
+    } else if (sourceKind === 'segment' && !file && !hasFrameZeroVisualEdit) {
+      file = firstStatus?.first_thumb ?? null;
+    }
+  } else if (singleClip) {
+    const played = playedFrames(lastBox.frames, lastBox.exact || lastBox.imported === true, isFresh(state, lastIndex, ti));
+    if (firstGuide?.guide) {
+      sourceKind = 'guide';
+      file = firstGuide.guide;
+      ready = played >= 2;
+    } else if (firstRef) {
+      sourceKind = 'slot';
+      slot = firstRef.name;
+      file = firstRef.mediaFile ?? null;
+      previewUrl = firstRef.preview ?? null;
+      ready = played >= 2;
+    } else if (firstBox.first && referenceEnabled(state, firstBox.first)) {
+      sourceKind = 'slot';
+      slot = firstBox.first;
+      ready = played >= 2;
+    } else {
+      sourceKind = 'missing';
+      ready = false;
+      reason = 'Loop to start on a single clip requires a First frame (choose one in Settings or accept a First guide in Shots).';
+    }
+    if (played < 2) {
+      ready = false;
+      reason = 'Loop to start on a single clip requires at least 2 frames.';
+    }
+  } else {
+    const hasRenderedFirst = Boolean(firstStatus?.first_thumb || firstStatus?.video?.file);
+    if (hasRenderedFirst) {
+      sourceKind = 'segment';
+      file = hasFrameZeroVisualEdit ? null : (firstStatus?.first_thumb ?? null);
+      ready = true;
+    } else if (firstGuide?.guide) {
+      sourceKind = 'guide';
+      file = firstGuide.guide;
+      ready = true;
+    } else if (firstRef) {
+      sourceKind = 'slot';
+      slot = firstRef.name;
+      file = firstRef.mediaFile ?? null;
+      previewUrl = firstRef.preview ?? null;
+      ready = true;
+    } else if (firstBox.first && referenceEnabled(state, firstBox.first)) {
+      sourceKind = 'slot';
+      slot = firstBox.first;
+      ready = true;
+    } else {
+      sourceKind = 'missing';
+      ready = false;
+      reason = `Clip ${clipNumber} has no rendered frame 0 or First frame yet. Render Clip ${clipNumber} or set its First frame.`;
+    }
+  }
+
+  if (enabled && !stale && lastStatus?.seam_warnings?.some?.((w) => w?.kind === 'stale_loop')) {
+    stale = true;
+  }
+  if (disallowed) {
+    ready = false;
+    reason = disallowed;
+  }
+
+  const sourceLabel = sourceKind === 'segment'
+    ? `Clip ${clipNumber} · rendered frame 0`
+    : sourceKind === 'guide'
+      ? `Clip ${clipNumber} · First guide`
+      : sourceKind === 'slot'
+        ? `Clip ${clipNumber} · First frame${slot ? ` (@${slot})` : ''}`
+        : `Clip ${clipNumber} · First frame missing`;
+
+  let headerState = 'Off';
+  if (disallowed) headerState = 'Unavailable';
+  else if (enabled) {
+    if (stale) headerState = `⟳ Clip ${clipNumber} changed`;
+    else if (!ready) headerState = `⚠ Needs Clip ${clipNumber} frame`;
+    else if (sourceKind === 'segment') headerState = `↻ Clip ${clipNumber} frame 0`;
+    else if (sourceKind === 'guide') headerState = `↻ Clip ${clipNumber} First guide`;
+    else headerState = `↻ Clip ${clipNumber} First${slot ? ` (@${slot})` : ''}`;
+  }
+
+  return {
+    firstIndex,
+    lastIndex,
+    firstBoxId: firstBox.id,
+    lastBoxId: lastBox.id,
+    clipNumber,
+    lastClipNumber,
+    singleClip,
+    isLast,
+    disallowed,
+    requested,
+    enabled,
+    sourceKind,
+    sourceLabel,
+    headerState,
+    file,
+    previewUrl,
+    slot,
+    ready,
+    stale,
+    tailTrimmed,
+    trimActive,
+    reason,
+    hasPreservedLast,
+  };
 }
 
 // Free "Frame guide" stills on a clip's first or last frame become its First and Last stills, so converting to FLF2VA
@@ -265,6 +450,10 @@ export function applyFrameGuide(state, boxId, target, file, {context = 39, bound
   const continuousNext = target.kind === 'last' ? continuingFollower(state, index) : null;
   if (continuousNext !== null) {
     throw new Error(`Clip ${index + 1}'s Last frame is disabled because Clip ${continuousNext + 1} continues it. Set Clip ${continuousNext + 1}'s First frame instead.`);
+  }
+  if (target.kind === 'last' && isLoopClosing(state, index)) {
+    const firstNum = (firstClipIndex(state) ?? 0) + 1;
+    throw new Error(`Clip ${index + 1}'s Last frame is linked to Clip ${firstNum}'s First frame because Loop to start is enabled. Edit Clip ${firstNum}'s First frame or turn off Loop to start.`);
   }
   const resolved = frameTargets(state,index,context).find(item => sameTarget(item.target,target));
   if (!resolved) throw new Error('This target was removed or its timing is unreadable.');

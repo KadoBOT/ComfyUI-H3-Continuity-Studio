@@ -197,7 +197,7 @@ class StillsTools(ToolGroup):
         continuity: Literal['auto', 'off'] | None = None,
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Plan (dry_run=true) or batch-submit owned still candidate jobs chronologically under deterministic child request keys, skipping disabled continuous Last frames."""
+        """Plan (dry_run=true) or batch-submit owned still candidate jobs chronologically under deterministic child request keys, skipping disabled continuous and loop-to-start Last frames."""
         wire_targets = None
         if targets is not None:
             wire_targets = []

@@ -1,8 +1,8 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=d29fbc30c803';
+import * as model from './h3c_timeline_model.mjs?v=6e836031ad76';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=d29fbc30c803';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=ed44e3695fd4';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=6e836031ad76';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=001385a4bad4';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=c8ecf583320b';
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
@@ -140,6 +140,8 @@ export function collectStillBatchEntries(state, {
     const box = boxes[index];
     const imported = model.isImported(state, index);
     const follower = resolveContinuingFollower(state, index, ti);
+    const loopClosing = model.isLoopClosing(state, index, ti);
+    const loopFirstNum = loopClosing ? (model.firstClipIndex(state, ti) ?? 0) + 1 : null;
     const lastDisabled = resolveLastFrameDisabled(state, index, ti);
     const continuing = !model.isFresh(state, index, ti);
     const prevIdx = continuing ? tracks.previousIndex(state, index, true, ti) : null;
@@ -149,13 +151,15 @@ export function collectStillBatchEntries(state, {
       const target = canonicalTarget(rawTarget);
       const key = itemKey(box.id, target);
       const label = `Clip ${index + 1} · ${targetLabel(target)}`;
-      const disabledContinuousLast = target.kind === 'last' && lastDisabled;
+      const disabledLoopLast = target.kind === 'last' && loopClosing;
+      const disabledContinuousLast = target.kind === 'last' && lastDisabled && !disabledLoopLast;
+      const disabledLast = target.kind === 'last' && lastDisabled;
       const continuousPredecessorRendered = target.kind === 'first' && continuing && prevRendered;
       const saved = findPreview(box, target);
-      const inheritedGuide = target.kind !== 'shot' && !saved?.guide && !disabledContinuousLast
+      const inheritedGuide = target.kind !== 'shot' && !saved?.guide && !disabledLast
         ? endpointGuide(state, index, context, target.kind, ti) : null;
-      const hasGuide = !disabledContinuousLast && Boolean(saved?.guide || inheritedGuide?.guide);
-      const endpointRef = !disabledContinuousLast && !hasGuide && target.kind !== 'shot'
+      const hasGuide = !disabledLast && Boolean(saved?.guide || inheritedGuide?.guide);
+      const endpointRef = !disabledLast && !hasGuide && target.kind !== 'shot'
         ? endpointReference(state, index, target.kind, images, ti) : null;
       const hasEndpointRef = Boolean(endpointRef);
       const candidateCount = saved?.images?.length ?? (saved?.image ? 1 : 0);
@@ -165,7 +169,9 @@ export function collectStillBatchEntries(state, {
       const hasPrompt = Boolean(prompt.trim());
 
       let ineligibleReason = '';
-      if (disabledContinuousLast) {
+      if (disabledLoopLast) {
+        ineligibleReason = `Disabled — Loop to start uses Clip ${loopFirstNum} First`;
+      } else if (disabledContinuousLast) {
         ineligibleReason = follower !== null
           ? `Disabled — uses Clip ${follower + 1} First (continuous)`
           : 'Disabled — continuous with next clip';
@@ -180,7 +186,10 @@ export function collectStillBatchEntries(state, {
 
       let statusKind = 'missing';
       let statusLabel = 'Missing';
-      if (disabledContinuousLast) {
+      if (disabledLoopLast) {
+        statusKind = 'disabled';
+        statusLabel = `Loop → Clip ${loopFirstNum} First`;
+      } else if (disabledContinuousLast) {
         statusKind = 'disabled';
         statusLabel = follower !== null ? `Disabled → Clip ${follower + 1} First` : 'Disabled';
       } else if (imported) {
@@ -217,6 +226,7 @@ export function collectStillBatchEntries(state, {
         label,
         imported,
         disabledContinuousLast,
+        disabledLoopLast,
         continuingFollowerIndex: disabledContinuousLast ? follower : null,
         continuousPredecessorRendered,
         predecessorClipNumber: continuousPredecessorRendered && prevIdx !== null ? prevIdx + 1 : null,
@@ -364,7 +374,10 @@ export class StillBatchClient {
       const ti = tracks.enabled(liveState) ? tracks.buildIndex(liveState) : null;
       const target = canonicalTarget(item.target);
       if (target.kind === 'last' && resolveLastFrameDisabled(liveState, index, ti)) {
-        return {accepted: false, warning: `${item.label}: kept as candidate (Last frame is disabled on continuous join).`};
+        const reason = model.isLoopClosing(liveState, index, ti)
+          ? 'Last frame is linked by Loop to start'
+          : 'Last frame is disabled on continuous join';
+        return {accepted: false, warning: `${item.label}: kept as candidate (${reason}).`};
       }
       const opening = target.kind === 'first' && !model.isFresh(liveState, index, ti);
       const nextIdx = tracks.followingIndex(liveState, index, ti);

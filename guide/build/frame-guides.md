@@ -71,7 +71,7 @@ A prepared still prompt fills the frame field when the target has no saved edit.
 Click **Generate stills (N)** in the Timeline toolbar (beside **Prepare all still prompts**) to generate stills across multiple clips in one sequential run instead of clicking through markers one by one:
 
 - **Scopes & selection:** Choose **Missing** *(default — targets without a guide, endpoint reference, or candidates)*, **Unaccepted**, **Current clip**, or **All**, filter by **First**, **Last**, or **Interior shots**, and toggle individual stills in the checklist.
-- **Chronological order & continuous joins:** Stills run in timeline order (**First** → interior **Shot N** → enabled **Last**). Disabled continuous **Last** frames are skipped automatically because they always resolve to the next clip's **First** frame. When a predecessor clip already has rendered video, the continuing clip's **First** frame is unchecked by default in **Missing** and **Unaccepted** scopes with a hint (still manually checkable).
+- **Chronological order & continuous joins:** Stills run in timeline order (**First** → interior **Shot N** → enabled **Last**). Disabled continuous **Last** frames and looped last-clip **Last** frames (**Loop to start**) are skipped automatically because they always resolve to the following clip's or Clip 1's **First** frame. When a predecessor clip already has rendered video, the continuing clip's **First** frame is unchecked by default in **Missing** and **Unaccepted** scopes with a hint (still manually checkable).
 - **Auto-accept (optional):** Off by default so generated images stay reviewable candidates. Turn on **Auto-accept generated stills as guides (chain continuity)** to accept each completed still as its frame guide and scene anchor before preparing the next; rendered continuous joins are never converted into cuts.
 - **Progress, stop & resume:** Live progress and **Stop after current** appear in both the toolbar and Studio activity bar without clearing unrelated ComfyUI queue items. If a run stops or fails, earlier candidates stay saved so running **Generate stills** on **Missing** resumes cleanly at the remaining targets.
 
@@ -81,6 +81,15 @@ Click **Generate stills (N)** in the Timeline toolbar (beside **Prepare all stil
 - If either neighbour has rendered material, accepting a replacement at B's First sets B to **Cut** and leaves A alone.
 - When a verified saved predecessor ending exists, the First panel offers **Use saved predecessor ending**, which reuses that exact ending and restores **Continue**.
 - Last targets the last *delivered* frame, including [exact-length](exact-lengths.md) trimming. Guides can use individual frames, not just the 17-frame grid.
+
+## Seamless loop (Loop to start)
+
+To create an infinite looping video that transitions smoothly back into the beginning of your sequence, select the **last clip** and turn on **Loop to start** in its **Settings** tab (directly under **First & last frame**).
+
+- **Last clip only:** **Loop to start** is available only on the final clip (in independent video lanes, the highest-priority clip ending at the Timeline's end with no continuing follower). Adding, moving, or deleting clips clears the flag from any clip that ceases to be last; splitting a looped last clip keeps **Loop to start** on the new trailing half. Imported, freeze-frame, and multi-layer stacked clips cannot be looped as the last clip (though all three work normally on Clip 1 as the loop source).
+- **How Clip 1's opening frame is resolved:** On multi-clip Timelines, Studio resolves the closing target in order: (1) Clip 1's **rendered visible frame 0**, (2) Clip 1's accepted **First** still guide, or (3) Clip 1's **First frame** image slot. On **1-clip Timelines**, Clip 1 loops back into its own opening frame and requires an authored First frame (slot or accepted First guide) and at least 2 frames.
+- **Non-destructive Last frame preservation:** Turning **Loop to start** on disables editing the last clip's own **Last** frame without deleting it—any saved `Last` slot, prompt, candidates, or guide stays preserved and reactivates if you turn **Loop to start** off. Both the **Settings** tab and the **Shots** tab show Clip 1's resolved frame preview, source badge, and a shortcut to jump straight to Clip 1's **First** frame; **Batch generate stills** skips the looped last frame automatically.
+- **Staleness & zero-stutter export:** If Clip 1 is re-rendered or its opening frame changes after the last clip renders, Studio marks the last clip **outdated** with a `stale_loop` warning so you can regenerate the loop ending. During full or draft video assembly, Studio automatically trims the final duplicate wrap frame (`1/24` s, preserving 48/72 fps midpoints) and applies a 35 ms raised-cosine cyclic audio crossfade so playback wraps seamlessly into frame 0—and Stage full-video playback loops automatically while **Loop to start** is active.
 
 ## Guides inside a shot
 

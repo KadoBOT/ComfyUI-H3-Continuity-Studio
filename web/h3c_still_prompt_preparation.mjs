@@ -19,7 +19,7 @@ export function stillPromptSource(state,instructions='',context=39,references=[]
       .map(asset=>({key:asset.key??'',slot:asset.slot??'',included:asset.included!==false,
         candidate_id:asset.approved.candidate_id??'',revision:asset.approved.revision??0})).sort((a,b)=>a.key>b.key?1:a.key<b.key?-1:0),
     boxes:(state.boxes??[]).map(box=>({id:box.id,prompt:box.prompt??'',frames:box.frames??null,exact:!!box.exact,cut:!!box.cut,
-      new_scene:!!box.new_scene,first:box.first??'',last:box.last??'',source:copy(box.source??null),
+      new_scene:!!box.new_scene,first:box.first??'',last:box.last??'',loop_to_start:!!box.loop_to_start,source:copy(box.source??null),
       schedule:copy(box.schedule??null),cast:copy(box.cast??null),join:copy(box.join??null)})),
     references:references.map(ref=>({name:ref.name,file:copy(ref.mediaFile??(ref.file&&typeof ref.file==='object'?ref.file:null)),description:ref.description??''}))};
 }

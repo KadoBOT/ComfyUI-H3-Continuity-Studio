@@ -14,6 +14,11 @@ from ..context import (
     parse_json_object,
     parse_uint64_seed,
 )
+from ..jobs import (
+    _is_loop_disallowed_box,
+    _last_clip_index,
+    _tracks_enabled,
+)
 from ..transport import StudioError, encoded
 from .registry import ToolGroup, studio_tool
 
@@ -23,6 +28,7 @@ class TimelineOperation(BaseModel):
 
     op: Literal[
         'set_settings',
+        'set_loop',
         'upsert_box',
         'delete_box',
         'trim_box',
@@ -42,8 +48,11 @@ class TimelineOperation(BaseModel):
     # Common targeting fields
     box_id: str | None = None
     index: int | None = None
+    box_index: int | None = None
     # set_settings
     settings: dict[str, Any] | None = None
+    # set_loop
+    loop: bool | None = None
     # upsert_box / split_box
     box: dict[str, Any] | None = None
     seed: int | str | None = None
@@ -154,6 +163,32 @@ def _normalize_seed_in_dict(obj: dict[str, Any]) -> None:
         obj['seed'] = parse_uint64_seed(obj['seed'])
 
 
+def _validate_loop_target(tl: dict[str, Any], idx: int) -> None:
+    boxes = tl.get('boxes') or []
+    last_idx = _last_clip_index(tl)
+    if last_idx is None or idx != last_idx:
+        raise StudioError('loop_to_start is only allowed on the last clip.', code='invalid_arguments')
+    box = boxes[idx]
+    if not isinstance(box, dict):
+        raise StudioError('Loop target clip must be a JSON object.', code='invalid_arguments')
+    if box.get('imported') is True:
+        raise StudioError('loop_to_start is not allowed on an imported last clip.', code='invalid_arguments')
+    if box.get('freeze'):
+        raise StudioError('loop_to_start is not allowed on a freeze-frame last clip.', code='invalid_arguments')
+    if box.get('layers'):
+        raise StudioError('loop_to_start is not allowed on a multi-layer last clip.', code='invalid_arguments')
+
+
+def _cleanup_loop_flags(tl: dict[str, Any]) -> None:
+    boxes = tl.get('boxes') or []
+    last_idx = _last_clip_index(tl)
+    for idx, box in enumerate(boxes):
+        if not isinstance(box, dict):
+            continue
+        if idx != last_idx or box.get('loop_to_start') is not True or _is_loop_disallowed_box(box):
+            box.pop('loop_to_start', None)
+
+
 def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -176,25 +211,77 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             doc_settings.update(item.settings)
             applied.append('set_settings')
 
+        elif op == 'set_loop':
+            if not isinstance(item.loop, bool):
+                raise StudioError('set_loop requires a boolean loop value.', code='invalid_arguments')
+            boxes = tl['boxes']
+            if not boxes:
+                raise StudioError('Timeline has no clips to configure loop_to_start.', code='invalid_arguments')
+            if item.box_id is not None:
+                idx, box = _find_box(tl, item.box_id)
+            else:
+                explicit_idx = item.box_index if item.box_index is not None else item.index
+                if explicit_idx is not None:
+                    if not isinstance(explicit_idx, int) or isinstance(explicit_idx, bool) or not 0 <= explicit_idx < len(boxes):
+                        raise StudioError(f'Timeline box index {explicit_idx!r} out of range.', code='invalid_arguments')
+                    idx = explicit_idx
+                    box = boxes[idx]
+                else:
+                    last_idx = _last_clip_index(tl)
+                    if last_idx is None:
+                        raise StudioError('Timeline has no clips to configure loop_to_start.', code='invalid_arguments')
+                    idx = last_idx
+                    box = boxes[idx]
+            if item.loop:
+                _validate_loop_target(tl, idx)
+                for other in boxes:
+                    if isinstance(other, dict):
+                        other.pop('loop_to_start', None)
+                box['loop_to_start'] = True
+            else:
+                box.pop('loop_to_start', None)
+                _cleanup_loop_flags(tl)
+            applied.append(f"set_loop:{box['id']}={'on' if item.loop else 'off'}")
+
         elif op == 'upsert_box':
             payload = copy.deepcopy(item.box or {})
             box_id = item.box_id or payload.get('id')
             if not isinstance(box_id, str) or not box_id.strip():
                 raise StudioError('upsert_box requires box_id (or box.id).', code='invalid_arguments')
             payload['id'] = box_id
+            requested_loop = None
+            if 'loop_to_start' in payload:
+                raw_loop = payload.pop('loop_to_start')
+                if raw_loop is not None and not isinstance(raw_loop, bool):
+                    raise StudioError('box.loop_to_start must be a boolean.', code='invalid_arguments')
+                requested_loop = raw_loop
             if item.seed is not None:
                 payload['seed'] = parse_uint64_seed(item.seed)
             else:
                 _normalize_seed_in_dict(payload)
             boxes = tl['boxes']
-            existing = next((b for b in boxes if isinstance(b, dict) and b.get('id') == box_id), None)
-            if existing is not None:
+            existing_idx = next((i for i, b in enumerate(boxes) if isinstance(b, dict) and b.get('id') == box_id), None)
+            if existing_idx is not None:
+                existing = boxes[existing_idx]
                 existing.update(payload)
+                if requested_loop is False:
+                    existing.pop('loop_to_start', None)
+                elif requested_loop is True:
+                    existing['loop_to_start'] = True
+                target_idx = existing_idx
             else:
-                if item.index is not None and 0 <= item.index <= len(boxes):
-                    boxes.insert(item.index, payload)
+                if requested_loop is True:
+                    payload['loop_to_start'] = True
+                insert_idx = item.index if item.index is not None else item.box_index
+                if insert_idx is not None and 0 <= insert_idx <= len(boxes):
+                    boxes.insert(insert_idx, payload)
+                    target_idx = insert_idx
                 else:
                     boxes.append(payload)
+                    target_idx = len(boxes) - 1
+            if requested_loop is True:
+                _validate_loop_target(tl, target_idx)
+            _cleanup_loop_flags(tl)
             applied.append(f'upsert_box:{box_id}')
 
         elif op == 'delete_box':
@@ -204,6 +291,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             tl['boxes'].pop(idx)
             if isinstance(tl.get('bridges'), list):
                 tl['bridges'] = [b for b in tl['bridges'] if not (isinstance(b, dict) and b.get('before') == item.box_id)]
+            _cleanup_loop_flags(tl)
             applied.append(f'delete_box:{item.box_id}')
 
         elif op == 'trim_box':
@@ -220,6 +308,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 if item.trim_out <= (box.get('trim_in') or 0):
                     raise StudioError('trim_out must exceed trim_in.', code='invalid_arguments')
                 box['trim_out'] = item.trim_out
+            _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'trim_box:{item.box_id}')
 
@@ -229,6 +318,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             if any(isinstance(b, dict) and b.get('id') == item.new_box_id for b in tl['boxes']):
                 raise StudioError(f'Box id {item.new_box_id!r} already exists.', code='invalid_arguments')
             idx, left = _find_box(tl, item.box_id)
+            was_loop_closing = bool(left.get('loop_to_start') is True) and idx == _last_clip_index(tl)
             old_trim_in = int(left.get('trim_in') or 0)
             old_trim_out = left.get('trim_out')
             split_at = old_trim_in + item.frame
@@ -237,6 +327,8 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             right = copy.deepcopy(left)
             right['id'] = item.new_box_id
             right['trim_in'] = split_at
+            if _tracks_enabled(tl) and type(left.get('start')) is int:
+                right['start'] = left['start'] + item.frame
             if old_trim_out is not None:
                 right['trim_out'] = old_trim_out
             else:
@@ -247,8 +339,14 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 right['source_take'] = item.source_take
                 left.setdefault('source_take', item.source_take)
             right.setdefault('source_box', left.get('source_box') or left['id'])
+            left.pop('loop_to_start', None)
+            if was_loop_closing and not _is_loop_disallowed_box(right):
+                right['loop_to_start'] = True
+            else:
+                right.pop('loop_to_start', None)
             left['trim_out'] = split_at
             tl['boxes'].insert(idx + 1, right)
+            _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'split_box:{item.box_id}->{item.new_box_id}')
 
@@ -260,7 +358,9 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 box.pop('freeze', None)
             else:
                 box['freeze'] = copy.deepcopy(item.freeze)
+                box.pop('loop_to_start', None)
                 _ensure_requires(tl, 'clip-edits-1')
+            _cleanup_loop_flags(tl)
             applied.append(f'freeze_frame:{item.box_id}')
 
         elif op == 'add_patch':
@@ -349,6 +449,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 layers.append(layer)
             if item.switch is not None:
                 box['switch'] = copy.deepcopy(item.switch)
+            box.pop('loop_to_start', None)
             _ensure_requires(tl, 'video-layers-1')
             applied.append(f'upsert_layer:{item.box_id}/{lid}')
 
@@ -498,7 +599,7 @@ class TimelineTools(ToolGroup):
         expected_revision: dict[str, StrictInt],
         operations: list[TimelineOperation],
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE & settings editor: boxes, trims, splits, freezes, patches, markers, layers, audio, scene maps."""
+        """Revision-checked, uint64-safe NLE & settings editor: boxes, seamless loop, trims, splits, freezes, patches, markers, layers, audio, scene maps."""
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
             expected_num = managed_revision(expected_revision)

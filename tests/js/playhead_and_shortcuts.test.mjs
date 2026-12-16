@@ -1977,3 +1977,65 @@ test('Trimmed/split clip inspector shows visible length and queueBatchTarget com
   assert.equal(queuedTimelines[1].boxes[1].source_box, undefined);
   assert.equal(model.visibleFrames(editor.state, 1), 75);
 });
+
+test('Transport Loop toggles native video.loop without a range, updates tooltip, and pauses native loop during playRegion', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 73, exact: true, cut: true, prompt: 'Start.', seed: 1 },
+      { id: 'b', frames: 48, exact: true, cut: true, prompt: 'End.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      full_video: { filename: 'full.mp4', subfolder: '', type: 'output' },
+      full_video_clock: [[0, 121, 0, 1]],
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', subfolder: '', type: 'output' }, frames: 73, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', subfolder: '', type: 'output' }, frames: 48, fps: 24 } },
+      ],
+    },
+  });
+  try {
+    editor.fullLink.setAttribute('href', '/view?filename=full.mp4');
+    studio.setView('full');
+    const video = studio.activeVideo();
+    assert.ok(video);
+    assert.equal(video.loop, false);
+    assert.equal(studio.transport.loopButton.title, 'Loop playback');
+
+    // Clicking Loop without an In/Out range toggles native video.loop = true.
+    studio.transport.loopButton.click();
+    assert.equal(video.loop, true);
+    assert.equal(studio.transport.loopButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(studio.transport.loopButton.title, 'Loop playback (on)');
+
+    // playRegion forces video.loop = false during region playback and restores it on cleanup.
+    studio.playRegion({ start: 0.5, end: 1.5, view: 'full', loop: false });
+    assert.equal(video.loop, false, 'playRegion suppresses native HTML5 video.loop');
+    studio._clearRegionPlayback();
+    assert.equal(video.loop, true, 'cleanup restores native video.loop');
+
+    // Marking a range switches loop tooltip to Loop marked range.
+    editor.setRange(10, 40);
+    studio.syncTransport();
+    assert.match(studio.transport.loopButton.title, /Loop marked range/);
+
+    // Clearing range and toggling Loop OFF restores video.loop = false.
+    editor.clearRange();
+    studio.toggleLoop(false);
+    assert.equal(video.loop, false);
+    assert.equal(studio.transport.loopButton.title, 'Loop playback');
+
+    // Enabling Loop to start via TimelineEditor dispatches h3c-loop-mode-changed and auto-enables video.loop.
+    editor.select(1);
+    editor.setLoopToStart(true);
+    assert.equal(studio.activeVideo().loop, true, 'h3c-loop-mode-changed auto-enables native video.loop in full view');
+    assert.equal(studio.transport.loopButton.getAttribute('aria-pressed'), 'true');
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});

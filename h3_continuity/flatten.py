@@ -28,6 +28,7 @@ def _grid_frames_for(visible_frames: int) -> int:
 
 def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
     """Clear clip-edits and legacy layers on `timeline` box `index` and update its flattened length/exact flag."""
+    was_tail_trimmed = rules.is_loop_tail_trimmed(timeline, index)
     if index < len(getattr(timeline, "patches", [])):
         timeline.patches[index] = []
     if index < len(getattr(timeline, "trim_in", [])):
@@ -48,6 +49,8 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
     timeline.layers.pop(box.id, None)
     timeline.switches.pop(box.id, None)
     box.frames = int(out_played)
+    if box.loop_to_start and (was_tail_trimmed or (len(timeline.boxes) == 1 and box.frames < 2)):
+        box.loop_to_start = False
     fresh = rules.is_fresh(timeline, index)
     exact_flag = box.frames != rules.snap_frames(box.frames, fresh)
     if len(timeline.exact) < len(timeline.boxes):
@@ -287,7 +290,9 @@ def flatten_instant_cpu(
             shutil.copy2(src_mp4, staged_mp4)
             video_frames = int(stack_entry["video"].get("frames") or out_played)
             last_idx = max(0, video_frames - 1)
-            last_rgb = media.read_frames(staged_mp4, [last_idx])[last_idx]
+            edge_frames = media.read_frames(staged_mp4, [0, last_idx])
+            first_rgb = edge_frames[0]
+            last_rgb = edge_frames[last_idx]
 
             store.align(live_manifest, [b.id for b in timeline.boxes])
             store.archive_box(folder, live_manifest, box.id, now)
@@ -375,6 +380,7 @@ def flatten_instant_cpu(
             if out_frames > out_ctx + out_played:
                 entry["played"] = out_played
 
+            store.save_first_frame(folder, entry, torch.from_numpy(first_rgb.astype("float32") / 255.0))
             store.save_last_frame(folder, entry, torch.from_numpy(last_rgb.astype("float32") / 255.0))
             store.save_segment(folder, entry, out_video, out_audio, out_wave)
             for key in ("full_video", "draft_video", "preview_video", "partial_video"):

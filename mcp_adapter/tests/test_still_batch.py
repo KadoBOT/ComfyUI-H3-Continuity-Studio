@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from tests.support import FixtureStudio
-from h3c_mcp.jobs import NativeJobs
+from h3c_mcp.jobs import NativeJobs, _is_last_frame_disabled
 from h3c_mcp.tools import JobHandle, StudioTools, Target
 from h3c_mcp.tools.stills import StillBatchItem
 from h3c_mcp.transport import StudioClient, StudioError
@@ -295,6 +295,70 @@ class StillBatchTest(unittest.TestCase):
                 dry_run=True,
             )
         self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_loop_to_start_skips_last_target_in_linear_single_clip_and_tracks_mode(self):
+        # 1. Multi-clip linear timeline: looped last clip skips 'last' with disabled_loop_last.
+        self.context['timeline'] = dict(
+            version=1,
+            boxes=[
+                dict(id='c1', frames=73, cut=True, prompt='Opening loop frame.'),
+                dict(id='c2', frames=73, cut=True, prompt='Middle.', loop_to_start=True),  # stale non-last -> ignored
+                dict(id='c3', frames=73, cut=True, prompt='Closing loop return.', loop_to_start=True),
+            ],
+        )
+        res = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'loop-linear', scope='missing', dry_run=True,
+        )
+        planned = [(p['box'], p['target']['kind']) for p in res['planned']]
+        self.assertIn(('c2', 'last'), planned)
+        self.assertIn(('c3', 'first'), planned)
+        self.assertNotIn(('c3', 'last'), planned)
+        skipped = {(s['box'], s['target']['kind']): s for s in res['skipped']}
+        self.assertEqual(skipped[('c3', 'last')]['reason'], 'disabled_loop_last')
+        self.assertEqual(skipped[('c3', 'last')]['loop_source_box'], 'c1')
+        self.assertEqual(skipped[('c3', 'last')]['loop_source_clip'], 1)
+
+        # Even explicit scope='selected' skips disabled_loop_last.
+        sel = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'loop-sel',
+            scope='selected', targets=[dict(box='c3', frame_target=dict(kind='last'))], dry_run=True,
+        )
+        self.assertEqual(sel['planned'], [])
+        self.assertEqual(sel['skipped'][0]['reason'], 'disabled_loop_last')
+
+        # 2. 1-clip looped timeline: plans 'first', skips 'last' referencing self.
+        self.context['timeline'] = dict(
+            version=1,
+            boxes=[dict(id='only', frames=73, cut=True, prompt='Solo loop.', loop_to_start=True)],
+        )
+        solo = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'loop-solo', scope='missing', dry_run=True,
+        )
+        self.assertEqual([(p['box'], p['target']['kind']) for p in solo['planned']], [('only', 'first')])
+        self.assertEqual(solo['skipped'][0]['reason'], 'disabled_loop_last')
+        self.assertEqual(solo['skipped'][0]['loop_source_box'], 'only')
+        self.assertEqual(solo['skipped'][0]['loop_source_clip'], 1)
+
+        # 3. Tracks mode: highest-priority clip covering frame 0 is loop_source, highest-priority clip at max_end skips last.
+        self.context['timeline'] = dict(
+            version=1,
+            requires=['timeline-tracks-1'],
+            tracks=[dict(id='v1', type='video', name='V1'), dict(id='v2', type='video', name='V2')],
+            boxes=[
+                dict(id='base1', track='v1', start=0, frames=73, cut=True, prompt='Base 1.'),
+                dict(id='top0', track='v2', start=0, frames=39, cut=True, prompt='Top opening.'),
+                dict(id='tail', track='v1', start=73, frames=73, cut=True, prompt='Tail.', loop_to_start=True),
+            ],
+        )
+        tr = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'loop-tracks', scope='missing', dry_run=True,
+        )
+        skipped_tr = {(s['box'], s['target']['kind']): s for s in tr['skipped']}
+        self.assertEqual(skipped_tr[('tail', 'last')]['reason'], 'disabled_loop_last')
+        self.assertEqual(skipped_tr[('tail', 'last')]['loop_source_box'], 'top0')
+        self.assertEqual(skipped_tr[('tail', 'last')]['loop_source_clip'], 2)
+        self.assertTrue(_is_last_frame_disabled(self.context['timeline'], 2))
+        self.assertFalse(_is_last_frame_disabled(self.context['timeline'], 0))
 
 
 if __name__ == '__main__':

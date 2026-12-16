@@ -1,4 +1,5 @@
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
+import { isLoopTrimActive } from './h3c_timeline_model.mjs?v=6e836031ad76';
 // The video the Studio plays and downloads as the full video: the assembled full video; or, while a Timeline that
 // splits a video across clips still has clips to render, the partial video (rendered clips, the source for the rest);
 // or else the video so far (the clips rendered from the first one on, with the soundtrack), so timing can be checked
@@ -29,12 +30,20 @@ export const previewTitle = (preview) => `Play ${clips(preview)} of ${preview.to
 // Build a [[videoStart, frames, timelineAt, moves]] clock directly from Timeline state using visibleFrames/visibleLength.
 export function videoClock(state, duration) {
   if (!state?.boxes?.length) return [];
-  return tracks.outputSpans(state, duration).map((span) => [
+  const rows = tracks.outputSpans(state, duration).map((span) => [
     span.outputStart,
     span.outputEnd - span.outputStart,
     span.start,
     span.bridgeId ? 0 : 1,
   ]);
+  if (isLoopTrimActive(state) && rows.length) {
+    const last = rows[rows.length - 1];
+    if (last[3] === 1) {
+      if (last[1] > 1) last[1] -= 1;
+      else if (rows.length > 1 && last[1] === 1) rows.pop();
+    }
+  }
+  return rows;
 }
 
 // Map a clip take's video playback time to its Timeline frame, honoring visibleFrames and raw-take trim_in offset.

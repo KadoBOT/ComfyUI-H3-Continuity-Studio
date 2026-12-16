@@ -2252,7 +2252,17 @@ async def expand_clip(
             boundary_line += f" Upcoming next clip beat (for smooth flow only; do not play it yet): {next_beat}"
         user_parts.append(boundary_line)
     else:
-        user_parts.append("Following clip boundary: final clip of the sequence.")
+        if box.get("loop_to_start") is True:
+            first_beat = str(boxes[0].get("beat") or "").strip() if boxes else ""
+            loop_line = (
+                "Following clip boundary: this final clip loops seamlessly back into Clip 1's opening frame "
+                "(guide motion, camera framing, and lighting smoothly back toward Clip 1's opening state without a sudden snap)."
+            )
+            if first_beat:
+                loop_line += f" Clip 1 opening beat: {first_beat}"
+            user_parts.append(loop_line)
+        else:
+            user_parts.append("Following clip boundary: final clip of the sequence.")
     user_parts.append(
         f"For `ending_summary`, write a concrete visual snapshot of the exact final frame after {dur_s}s "
         "(final subject positions, completed poses/expressions, updated prop states, final camera framing, and physical consequences)."

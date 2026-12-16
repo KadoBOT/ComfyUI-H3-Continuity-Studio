@@ -61,7 +61,7 @@ def image_model_instructions(model):
     return {'P-H3-Image': PH3_IMAGE, 'MiniMax H3 Image': MINIMAX_IMAGE}.get(model, '')
 
 COMPONENTS = ('subject', 'setting', 'style', 'lighting', 'color', 'camera')
-BOX_FIELDS = ('id', 'prompt', 'frames', 'exact', 'cut', 'new_scene', 'first', 'last', 'source', 'schedule', 'cast', 'join')
+BOX_FIELDS = ('id', 'prompt', 'frames', 'exact', 'cut', 'new_scene', 'loop_to_start', 'first', 'last', 'source', 'schedule', 'cast', 'join')
 DEFAULT_INSTRUCTIONS = """Prepare one rich prompt for a single visible instant at each supplied target.
 Describe six concrete components: subject and visible state; setting and approved spatial layout; visual style
 and material detail; lighting and atmosphere; color palette; camera and composition. The prompt combines them
@@ -493,8 +493,8 @@ def projection(document, instructions=None, context=39, references=()):
         instructions = (document.get('still_prompt_preparation') or {}).get('instructions', DEFAULT_INSTRUCTIONS)
     boxes = []
     for box in document.get('boxes', []):
-        boxes.append({key: copy.deepcopy(box.get(key, False if key in ('exact', 'cut', 'new_scene') else
-                      '' if key in ('first', 'last', 'prompt') else None)) for key in BOX_FIELDS})
+        boxes.append({key: copy.deepcopy(bool(box.get(key)) if key in ('exact', 'cut', 'new_scene', 'loop_to_start') else
+                      box.get(key, '' if key in ('first', 'last', 'prompt') else None)) for key in BOX_FIELDS})
     return dict(version=1, instructions=instructions, context=int(context), prompt=document.get('prompt', ''),
                 bible=copy.deepcopy(document.get('bible')), reference_descriptions=copy.deepcopy(document.get('reference_descriptions', {})),
                 reference_replacements=copy.deepcopy(document.get('reference_replacements', {})),
@@ -566,7 +566,9 @@ def _context(document, parsed, index, target, context, shots, style, frames):
                         *(entity['description'] for entity in entities)])
     refs = list(dict.fromkeys([slot for kind, slot in rules.mentions(visual) if kind == 'image'] +
                             [slot for entity in entities for slot in entity['pictures']]))
-    is_disabled_last = target['kind'] == 'last' and rules.continuing_follower(parsed, index) is not None
+    is_disabled_last = target['kind'] == 'last' and (
+        rules.continuing_follower(parsed, index) is not None or rules.is_loop_closing(parsed, index)
+    )
     endpoint = box.get(target['kind'], '') if (
         (target['kind'] == 'last' and not is_disabled_last)
         or (target['kind'] == 'first' and rules.is_fresh(parsed, index))
@@ -589,7 +591,7 @@ def _context(document, parsed, index, target, context, shots, style, frames):
     if target['kind'] == 'last':
         after = rules.following_index(parsed, index)
         if after is None:
-            result['next_boundary'] = 'end'
+            result['next_boundary'] = 'loop' if rules.is_loop_closing(parsed, index) else 'end'
         elif not rules.is_fresh(parsed, after):
             result['next_boundary'] = 'continue'
         elif parsed.boxes[after].new_scene:
@@ -622,9 +624,10 @@ def plan(document, instructions=DEFAULT_INSTRUCTIONS, context=39, references=())
     for index, box in enumerate(parsed.boxes):
         played, carried, last, shots, style, frames = meta[index]
         continuing_after = rules.continuing_follower(parsed, index)
+        looping_last = rules.is_loop_closing(parsed, index)
         targets = [dict(kind='first'), *[dict(kind='shot', shot=shot['number']) for shot in shots
                    if shot['number'] != 1 and shot['number'] in frames],
-                   *([dict(kind='last')] if last and continuing_after is None else [])]
+                   *([dict(kind='last')] if last and continuing_after is None and not looping_last else [])]
         for target in targets:
             member = dict(box=box.id, target=target)
             item = _context(document, parsed, index, target, context, shots, style, frames)

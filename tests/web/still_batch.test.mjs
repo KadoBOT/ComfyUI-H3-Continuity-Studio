@@ -718,3 +718,58 @@ test('TimelineHost stillBatchClient onChange guards FrameImages.renderGenerateCo
     node.onRemoved?.();
   }
 });
+
+test('still batch skips looped last clip Last target in collection, run(), and auto-accept', async () => {
+  let state = makeTimeline([
+    {id: 'b1', frames: 48, cut: true, prompt: 'Opening.'},
+    {id: 'b2', frames: 48, cut: true, prompt: 'Closing loop.', loop_to_start: true},
+  ]);
+  const entries = collectStillBatchEntries(state, {context: 17});
+  const b2Last = entries.find((e) => e.key === 'b2:last');
+  assert.ok(b2Last);
+  assert.equal(b2Last.eligible, false);
+  assert.equal(b2Last.disabledLoopLast, true);
+  assert.equal(b2Last.disabledContinuousLast, false);
+  assert.equal(b2Last.status, 'disabled');
+  assert.equal(b2Last.statusLabel, 'Loop → Clip 1 First');
+  assert.match(b2Last.ineligibleReason, /Loop to start uses Clip 1 First/);
+
+  const selected = selectBatchKeys(entries, {scope: 'all'});
+  assert.equal(selected.has('b2:last'), false);
+  assert.deepEqual([...selected], ['b1:first', 'b1:last', 'b2:first']);
+
+  // If loop_to_start is turned on mid-batch before b2:last executes, run() skips it cleanly.
+  const generated = [];
+  const client = new StillBatchClient({
+    readState: () => state,
+    context: () => 'ctx-loop',
+    contextFrames: () => 17,
+    stillControls: async () => ({adapter: 'pixels'}),
+    generateStill: async (req) => {
+      generated.push(`${req.box}:${req.target.kind}`);
+      return {
+        prompt_id: `p_${generated.length}`,
+        request_id: `r_${generated.length}`,
+        state: 'complete',
+        images: [{file: {filename: `f_${generated.length}.png`, subfolder: 'h3_previews', type: 'output'}}],
+      };
+    },
+    writeState: async (next) => { state = structuredClone(next); },
+  });
+  const outcome = await client.run([
+    {boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+    {boxId: 'b2', target: {kind: 'last'}, label: 'Clip 2 · Last'},
+  ]);
+  assert.deepEqual(generated, ['b1:first']);
+  assert.equal(outcome.completed, 1);
+  assert.equal(outcome.skipped, 1);
+
+  // _tryAutoAccept directly refuses looped Last with a specific Loop to start warning.
+  const auto = await client._tryAutoAccept(
+    {boxId: 'b2', target: {kind: 'last'}, label: 'Clip 2 · Last'},
+    {file: {filename: 'cand.png', subfolder: 'h3_previews', type: 'output'}},
+    'ctx-loop',
+  );
+  assert.equal(auto.accepted, false);
+  assert.match(auto.warning, /Loop to start/);
+});
