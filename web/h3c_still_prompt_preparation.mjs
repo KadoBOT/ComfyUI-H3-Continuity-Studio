@@ -140,7 +140,7 @@ export class StillPromptPreparation {
     if(!this.busy) {
       const stale=stillPromptsStale(this.editor.state,currentSource(this.editor,this.instructionsEl.value));
       setText(this.status,stale?'Still prompts are out of date. Regenerate to use the current Timeline; existing prompts and images remain available.':
-        saved?.prompts?.length?`${saved.prompts.length} prepared prompts across all clips. Continuous Last and next First share their prompt.`:
+        saved?.prompts?.length?`${saved.prompts.length} prepared prompts across all clips. Continuous boundaries use the next clip's First prompt.`:
           `${this.editor.state.boxes.length} clips`);
     }
     const selected=preparedStillPrompt(this.editor.state,boxId,target);this.components.hidden=!selected;

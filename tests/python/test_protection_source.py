@@ -137,6 +137,10 @@ class ProtectionSourceTest(unittest.TestCase):
     def test_ending_and_authored_guides_suppress_capstone_not_front(self):
         doc = parsed()
         doc.boxes[1].last = 'image1'
+        # While box c continues box b, box b's preserved last slot is disabled and does NOT suppress capstone protection.
+        self.assertEqual(self.info(doc)['capstone_suppressed'], '')
+        # Once box c is a cut, box b's authored last slot is active and suppresses capstone protection.
+        doc.boxes[2].cut = True
         for info in (self.info(ending=39), self.info(guides=[(60, 'guide.png')]), self.info(doc)):
             front, back, descriptor = protection.load_anchors(self.segment(info))
             self.assertIsNotNone(front)

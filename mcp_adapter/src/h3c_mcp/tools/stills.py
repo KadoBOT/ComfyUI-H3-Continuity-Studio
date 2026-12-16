@@ -1,7 +1,7 @@
 """Stills, Cast reference assets, still-prompt instructions, image descriptions, and scene maps."""
 from typing import Any, Literal
 
-from pydantic import StrictInt
+from pydantic import BaseModel, ConfigDict, StrictInt, ValidationError
 
 from ..context import Target, parse_uint64_seed
 from ..transport import StudioError
@@ -59,6 +59,21 @@ def _build_reference_payload(
     if size is not None:
         payload['size'] = size
     return payload
+
+
+class ReferenceApprovalItem(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    asset_key: str
+    candidate_id: str
+    approval_revision: StrictInt
+
+
+class StillBatchItem(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    box: str
+    frame_target: dict[str, Any] | None = None
+    seed: int | str | None = None
+    continuity: Literal['auto', 'off'] | None = None
 
 
 class StillsTools(ToolGroup):
@@ -161,6 +176,59 @@ class StillsTools(ToolGroup):
         return self.native_jobs.start_still(target, expected_revision, args, request_key, reference=False)
 
     @studio_tool(
+        'h3_stills_generate_batch',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/stills/prepare', 'POST /prompt'),
+    )
+    def h3_stills_generate_batch(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        request_key: str,
+        recipe: dict[str, Any],
+        scope: Literal['missing', 'unaccepted', 'all', 'selected'] = 'missing',
+        targets: list[StillBatchItem] | None = None,
+        box_ids: list[str] | None = None,
+        kinds: list[Literal['first', 'last', 'shot']] | None = None,
+        size: dict[str, Any] | None = None,
+        continuity: Literal['auto', 'off'] | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Plan (dry_run=true) or batch-submit owned still candidate jobs chronologically under deterministic child request keys, skipping disabled continuous Last frames."""
+        wire_targets = None
+        if targets is not None:
+            wire_targets = []
+            for item in targets:
+                if isinstance(item, StillBatchItem):
+                    wire_targets.append(item.model_dump(exclude_none=True))
+                elif isinstance(item, dict):
+                    try:
+                        wire_targets.append(StillBatchItem.model_validate(item).model_dump(exclude_none=True))
+                    except ValidationError as error:
+                        raise StudioError(f'Invalid still batch target item: {error}', code='invalid_arguments') from error
+                else:
+                    raise StudioError(
+                        'Each still batch target must be an object with box and optional frame_target/seed/continuity.',
+                        code='invalid_arguments',
+                    )
+        return self.native_jobs.start_still_batch(
+            target,
+            expected_revision,
+            recipe,
+            request_key,
+            scope=scope,
+            targets=wire_targets,
+            box_ids=box_ids,
+            kinds=kinds,
+            size=size,
+            continuity=continuity,
+            dry_run=dry_run,
+        )
+
+    @studio_tool(
         'h3_references_catalog',
         read_only=True,
         destructive=False,
@@ -243,15 +311,47 @@ class StillsTools(ToolGroup):
         self,
         target: Target,
         expected_revision: dict[str, StrictInt],
-        asset_key: str,
-        candidate_id: str,
-        approval_revision: StrictInt,
+        asset_key: str | None = None,
+        candidate_id: str | None = None,
+        approval_revision: StrictInt | None = None,
+        approvals: list[ReferenceApprovalItem] | None = None,
     ) -> dict[str, Any]:
-        """Approve a generated Cast/reference candidate under its approval_revision; returns proposed timeline for explicit save."""
+        """Approve one or a batch of generated Cast/reference candidates; returns proposed timeline for explicit save."""
+        if approvals is not None:
+            if any(value is not None for value in (asset_key, candidate_id, approval_revision)):
+                raise StudioError(
+                    'Pass either approvals (batch) or asset_key/candidate_id/approval_revision (single), not both.',
+                    code='invalid_arguments',
+                )
+            if not approvals:
+                raise StudioError('Provide at least one reference approval item.', code='invalid_arguments')
+            items = []
+            for raw in approvals:
+                try:
+                    item = raw if isinstance(raw, ReferenceApprovalItem) else ReferenceApprovalItem.model_validate(raw)
+                except ValidationError as error:
+                    raise StudioError(str(error), code='invalid_arguments') from error
+                items.append({
+                    'asset_key': item.asset_key,
+                    'candidate_id': item.candidate_id,
+                    'expected_revision': item.approval_revision,
+                })
+            payload: dict[str, Any] = {'approvals': items}
+        else:
+            if asset_key is None or candidate_id is None or approval_revision is None:
+                raise StudioError(
+                    'Provide asset_key, candidate_id, and approval_revision, or a non-empty approvals list.',
+                    code='invalid_arguments',
+                )
+            payload = {
+                'asset_key': asset_key,
+                'candidate_id': candidate_id,
+                'expected_revision': approval_revision,
+            }
         _, body = self.ctx.domain(
             target,
             expected_revision,
-            {'asset_key': asset_key, 'candidate_id': candidate_id, 'expected_revision': approval_revision},
+            payload,
             execution=True,
         )
         return self.post('/h3c/reference-assets/approve', body)

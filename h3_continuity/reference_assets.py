@@ -511,42 +511,86 @@ def _free_slot(document):
     return 'image'+str(number)
 
 
-def approve(document, asset_key, candidate_id, expected_revision, body=None):
-    row = _row(document,asset_key,body)
-    current = (row.get('approved') or {}).get('revision',0)
-    if type(expected_revision) is not int or current!=expected_revision:
-        raise ValueError('Reference approval changed; review the current candidates again.')
-    candidate = next((c for c in row['candidates'] if c['id']==candidate_id),None)
-    if not candidate or candidate['input_fingerprint']!=row['input_fingerprint']:
-        raise ValueError('Reference design changed; generate or upload a current candidate.')
-    pin = stills.pin_image(candidate['file'])
-    if pin['sha256']!=candidate['sha256']:
-        raise ValueError('Reference candidate image bytes changed.')
-    for source in candidate.get('provenance',{}).get('references',[]):
-        if source.get('file') and stills.pin_image(source['file'])['sha256']!=source['sha256']:
-            raise ValueError('A source reference image changed since this candidate was generated.')
+def approve_many(document, approvals, body=None):
+    if not isinstance(approvals, list) or not approvals:
+        raise ValueError('Provide at least one reference approval.')
+    rows_by_key = {r['key']: r for r in catalog(document, body)}
+    requested_keys = set()
+    normalized = []
+    for entry in approvals:
+        if not isinstance(entry, dict):
+            raise ValueError('Each reference approval must be an object with asset_key, candidate_id and expected_revision.')
+        asset_key = entry.get('asset_key')
+        candidate_id = entry.get('candidate_id')
+        expected_revision = entry.get('expected_revision')
+        if not isinstance(asset_key, str) or not asset_key or not isinstance(candidate_id, str) or not candidate_id:
+            raise ValueError('Each reference approval requires asset_key and candidate_id.')
+        if asset_key in requested_keys:
+            raise ValueError('Duplicate reference asset in batch approval: ' + asset_key)
+        requested_keys.add(asset_key)
+        normalized.append((asset_key, candidate_id, expected_revision))
+
+    validated = []
+    for asset_key, candidate_id, expected_revision in normalized:
+        row = rows_by_key.get(asset_key)
+        if not row or row['status'] == 'orphan':
+            raise ValueError('Reference owner was removed; choose a current Story entity or scene.')
+        if row['role'] == 'scene_layout' and any(src in requested_keys for src in row.get('sources', [])):
+            raise ValueError('Approve scene sources before approving composed scene ' + row['name'] + '.')
+        current = (row.get('approved') or {}).get('revision', 0)
+        if type(expected_revision) is not int or current != expected_revision:
+            raise ValueError('Reference approval changed; review the current candidates again.')
+        candidate = next((c for c in row['candidates'] if c['id'] == candidate_id), None)
+        if not candidate or candidate['input_fingerprint'] != row['input_fingerprint']:
+            raise ValueError('Reference design changed; generate or upload a current candidate.')
+        pin = stills.pin_image(candidate['file'])
+        if pin['sha256'] != candidate['sha256']:
+            raise ValueError('Reference candidate image bytes changed.')
+        for source in candidate.get('provenance', {}).get('references', []):
+            if source.get('file') and stills.pin_image(source['file'])['sha256'] != source['sha256']:
+                raise ValueError('A source reference image changed since this candidate was generated.')
+        validated.append((row, candidate, current))
+
     result = copy.deepcopy(document)
     state = validate(result.get('reference_preparation'))
     result['reference_preparation'] = state
-    stored = next(a for a in state['assets'] if a['key']==asset_key)
-    slot = stored.get('slot') or _free_slot(result)
-    picture = {'slot':slot,'file':copy.deepcopy(candidate['file']),'title':row['name']}
-    existing = next((i for i,p in enumerate(result.get('pictures',[])) if p['slot']==slot),None)
-    if existing is None:result.setdefault('pictures',[]).append(picture)
-    else:result['pictures'][existing]=picture
-    if row.get('entity'):
-        bible = copy.deepcopy(result['bible'])
-        entity = next(e for e in bible['entities'] if e['id']==row['entity'])
-        owner = next(look for look in entity['looks'] if look['from']==row['from']) if row.get('from') else entity
-        owner['pictures'] = [s for s in owner.get('pictures',[]) if s!=stored.get('slot')]+[slot]
+    bible = None
+    for row, candidate, current in validated:
+        stored = next(a for a in state['assets'] if a['key'] == row['key'])
+        slot = stored.get('slot') or _free_slot(result)
+        picture = {'slot': slot, 'file': copy.deepcopy(candidate['file']), 'title': row['name']}
+        existing = next((i for i, p in enumerate(result.get('pictures', [])) if p['slot'] == slot), None)
+        if existing is None:
+            result.setdefault('pictures', []).append(picture)
+        else:
+            result['pictures'][existing] = picture
+        if row.get('entity'):
+            if bible is None:
+                bible = copy.deepcopy(result['bible'])
+            entity = next(e for e in bible['entities'] if e['id'] == row['entity'])
+            owner = next(look for look in entity['looks'] if look['from'] == row['from']) if row.get('from') else entity
+            owner['pictures'] = [s for s in owner.get('pictures', []) if s != stored.get('slot')] + [slot]
+        stored.update(
+            input_sources=copy.deepcopy(row['input_sources']),
+            slot=slot,
+            approved={'candidate_id': candidate['id'], 'revision': current + 1},
+        )
+    if bible is not None:
         answer = story_bible.apply(result, bible)
         result['bible'] = answer['bible']
         for box in result.get('boxes', []):
             if box['id'] in answer['casts']:
                 box['cast'] = answer['casts'][box['id']]
-    stored.update(input_sources=copy.deepcopy(row['input_sources']),slot=slot,approved={'candidate_id':candidate_id,'revision':current+1})
     rules.parse(json.dumps(result))
     return result
+
+
+def approve(document, asset_key, candidate_id, expected_revision, body=None):
+    return approve_many(
+        document,
+        [{'asset_key': asset_key, 'candidate_id': candidate_id, 'expected_revision': expected_revision}],
+        body=body,
+    )
 
 
 def _native_prompt_map(parsed):

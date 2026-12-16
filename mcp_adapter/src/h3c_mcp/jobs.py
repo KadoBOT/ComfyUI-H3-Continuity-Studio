@@ -2,12 +2,19 @@
 import copy
 import hashlib
 import json
+import math
+import re
 import uuid
 from urllib.parse import quote, urlencode
 
-from .context import NativeContextHelper
+from .context import NativeContextHelper, parse_uint64_seed
 from .receipts import ReceiptStore
 from .transport import StudioError, encoded
+
+_FPS = 24
+_STILL_TERMINAL = frozenset({'complete', 'failed', 'cancelled'})
+_STILL_SCOPES = frozenset({'missing', 'unaccepted', 'all', 'selected'})
+_STILL_KINDS = frozenset({'first', 'last', 'shot'})
 
 STORY_ROUTES = {
     'outline': '/h3c/story/outline',
@@ -71,6 +78,242 @@ def closure(api, outputs):
     for identity in outputs:
         visit(identity)
     return result
+
+
+def _box_visible_frames(box):
+    if not isinstance(box, dict):
+        return 0
+    freeze = box.get('freeze')
+    if isinstance(freeze, dict) and type(freeze.get('frames')) is int:
+        rendered = freeze['frames']
+    else:
+        raw = box.get('frames')
+        rendered = raw if type(raw) is int else 0
+    trim_in = box.get('trim_in') if type(box.get('trim_in')) is int and box.get('trim_in', 0) > 0 else 0
+    trim_out = min(rendered, box['trim_out']) if type(box.get('trim_out')) is int else rendered
+    return max(0, trim_out - trim_in)
+
+
+def _tracks_enabled(timeline):
+    return isinstance(timeline.get('tracks'), list)
+
+
+def _previous_index(timeline, index, adjacent=True):
+    boxes = timeline.get('boxes') or []
+    if not _tracks_enabled(timeline):
+        return index - 1 if index > 0 else None
+    if not 0 <= index < len(boxes):
+        return None
+    box = boxes[index]
+    track = box.get('track')
+    target_start = box.get('start', 0)
+    before = None
+    best_start = None
+    for i, other in enumerate(boxes):
+        if other.get('track') != track:
+            continue
+        start = other.get('start', 0)
+        if start < target_start or (start == target_start and i < index):
+            if best_start is None or start > best_start or (start == best_start and i > before):
+                before = i
+                best_start = start
+    if before is None:
+        return None
+    if adjacent and boxes[before].get('start', 0) + _box_visible_frames(boxes[before]) != target_start:
+        return None
+    return before
+
+
+def _following_index(timeline, index):
+    boxes = timeline.get('boxes') or []
+    if not _tracks_enabled(timeline):
+        return index + 1 if index + 1 < len(boxes) else None
+    if not 0 <= index < len(boxes):
+        return None
+    box = boxes[index]
+    track = box.get('track')
+    target_start = box.get('start', 0)
+    after = None
+    best_start = None
+    for i, other in enumerate(boxes):
+        if other.get('track') != track:
+            continue
+        start = other.get('start', 0)
+        if start > target_start or (start == target_start and i > index):
+            if best_start is None or start < best_start or (start == best_start and i < after):
+                after = i
+                best_start = start
+    if after is None:
+        return None
+    if target_start + _box_visible_frames(box) != boxes[after].get('start', 0):
+        return None
+    return after
+
+
+def _is_fresh(timeline, index):
+    boxes = timeline.get('boxes') or []
+    if not 0 <= index < len(boxes):
+        return True
+    return bool(boxes[index].get('cut')) or _previous_index(timeline, index, adjacent=False) is None
+
+
+def _continuing_follower(timeline, index):
+    after = _following_index(timeline, index)
+    if after is not None and not _is_fresh(timeline, after):
+        return after
+    return None
+
+
+def _is_last_frame_disabled(timeline, index):
+    return _continuing_follower(timeline, index) is not None
+
+
+def _shot_frames(prompt, carried, last):
+    text = prompt if isinstance(prompt, str) else ''
+    dialogue = list(re.finditer(r'<d>[\s\S]*?(?:</d>|$)', text))
+    base = ['integrated_multimodal_description', 'overall_soundscape', 'non_diegetic_music']
+    ref = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', *base[1:]]
+    headers = [
+        m for m in re.finditer(r'^[ \t]*(' + '|'.join(dict.fromkeys(base + ref)) + r'):', text, re.MULTILINE)
+        if not any(d.start() <= m.start() < d.end() for d in dialogue)
+    ]
+    structured = [m[1] for m in headers] in (base, ref)
+    start, end = 0, len(text)
+    if structured:
+        scene = next(i for i, m in enumerate(headers) if m[1] in ('detailed_description', base[0]))
+        start, end = headers[scene].end(), headers[scene + 1].start()
+    source = text[start:end]
+    marked = source if structured else re.sub(r'<d>[\s\S]*?(?:</d>|$)', lambda m: ' ' * len(m[0]), source)
+    flags = re.MULTILINE if structured else re.MULTILINE | re.IGNORECASE
+    markers = [
+        m for m in re.finditer(r'^[ \t]*\[Shot ([1-9]\d*)\](?=\s|$)', marked, flags)
+        if not structured or not any(d.start() <= start + m.start() < d.end() for d in dialogue)
+    ]
+    numbers = [int(m[1]) for m in markers]
+    frames = {}
+    for i, marker in enumerate(markers):
+        shot = int(marker[1])
+        if numbers.count(shot) != 1:
+            continue
+        body = source[marker.end():markers[i + 1].start() if i + 1 < len(markers) else len(source)].strip()
+        match = re.match(r'At (\d+):(\d+)\.(\d+),', body, re.IGNORECASE)
+        generated = math.floor((int(match[1]) * 60 + int(match[2]) + int(match[3]) / 1000) * _FPS + 0.5) if match else 0
+        frame = 0 if shot == 1 else max(0, generated - (carried - 1 if carried else 0)) if match else None
+        if frame is not None and frame <= last:
+            frames[shot] = frame
+    return frames
+
+
+def _canonical_still_target(raw):
+    if raw is None:
+        return {'kind': 'first'}
+    if not isinstance(raw, dict):
+        raise StudioError('frame_target must be an object with kind first, last, or shot.', code='invalid_arguments')
+    kind = raw.get('kind')
+    if kind == 'first':
+        if set(raw) - {'kind'}:
+            raise StudioError('first target accepts no extra fields.', code='invalid_arguments')
+        return {'kind': 'first'}
+    if kind == 'last':
+        if set(raw) - {'kind'}:
+            raise StudioError('last target accepts no extra fields.', code='invalid_arguments')
+        return {'kind': 'last'}
+    if kind == 'shot':
+        shot = raw.get('shot')
+        if type(shot) is not int or shot < 1 or (set(raw) - {'kind', 'shot'}):
+            raise StudioError('shot target requires a positive integer shot number.', code='invalid_arguments')
+        return {'kind': 'first'} if shot == 1 else {'kind': 'shot', 'shot': shot}
+    raise StudioError('frame_target.kind must be first, last, or shot.', code='invalid_arguments')
+
+
+def _still_target_key(target):
+    norm = _canonical_still_target(target)
+    return f"shot:{norm['shot']}" if norm['kind'] == 'shot' else norm['kind']
+
+
+def _preview_target_key(item):
+    if not isinstance(item, dict):
+        return None
+    if isinstance(item.get('target'), dict):
+        try:
+            return _still_target_key(item['target'])
+        except StudioError:
+            return None
+    shot = item.get('shot')
+    if type(shot) is int and shot >= 1:
+        return 'first' if shot == 1 else f'shot:{shot}'
+    return None
+
+
+def _box_frame_targets(timeline, index, context_frames):
+    boxes = timeline.get('boxes') or []
+    box = boxes[index]
+    fresh = _is_fresh(timeline, index)
+    carried = 0 if fresh else context_frames
+    frames = box.get('frames') if type(box.get('frames')) is int else _box_visible_frames(box)
+    last = max(0, frames - (1 if fresh else 0))
+    shot_map = _shot_frames(box.get('prompt', ''), carried, last)
+    targets = [({'kind': 'first'}, 0)]
+    for shot_num, frame in sorted(((n, f) for n, f in shot_map.items() if n != 1), key=lambda pair: (pair[1], pair[0])):
+        targets.append(({'kind': 'shot', 'shot': shot_num}, frame))
+    if last != 0:
+        targets.append(({'kind': 'last'}, last))
+    return targets
+
+
+def _resolve_saved_still_prompt(timeline, box, target):
+    tkey = _still_target_key(target)
+    for item in box.get('previews') or ():
+        if _preview_target_key(item) == tkey:
+            text = item.get('still_prompt')
+            if isinstance(text, str) and text.strip():
+                return text, 'manual'
+    prep = timeline.get('still_prompt_preparation')
+    if isinstance(prep, dict):
+        for record in prep.get('prompts') or ():
+            if not isinstance(record, dict):
+                continue
+            for member in record.get('members') or ():
+                if (isinstance(member, dict) and member.get('box') == box.get('id')
+                        and isinstance(member.get('target'), dict)
+                        and _preview_target_key({'target': member['target']}) == tkey):
+                    text = record.get('prompt')
+                    if isinstance(text, str) and text.strip():
+                        return text, 'prepared'
+    clip_prompt = box.get('prompt')
+    if isinstance(clip_prompt, str) and clip_prompt.strip():
+        return clip_prompt, 'clip'
+    return '', 'none'
+
+
+def _has_in_flight_still(timeline, box_id, tkey):
+    for receipt in timeline.get('still_requests') or ():
+        if not isinstance(receipt, dict) or receipt.get('historical'):
+            continue
+        if receipt.get('state') in _STILL_TERMINAL:
+            continue
+        if receipt.get('box') != box_id:
+            continue
+        target = receipt.get('target')
+        if isinstance(target, dict) and target.get('kind') == 'patch_frame':
+            continue
+        if _preview_target_key({'target': target}) == tkey:
+            return True
+    return False
+
+
+def _has_rendered_status(native_status, box_id):
+    if not isinstance(native_status, dict):
+        return False
+    for row in native_status.get('boxes') or ():
+        if isinstance(row, dict) and row.get('id', row.get('box')) == box_id:
+            return row.get('status') in ('done', 'outdated') or bool((row.get('video') or {}).get('file'))
+    return False
+
+
+def _disabled_refs_set(timeline):
+    raw = timeline.get('disabled_refs') or ()
+    return {item for item in raw if isinstance(item, str)}
 
 
 class NativeJobs:
@@ -325,6 +568,252 @@ class NativeJobs:
                 context['workflow']['ui'], prepared['outputs'], metadata={'h3c_still': metadata},
                 identity=prepared['prompt_id'], result_receipt=receipt,
             )
+
+    def start_still_batch(
+        self,
+        target,
+        revision,
+        recipe,
+        request_key,
+        *,
+        scope='missing',
+        targets=None,
+        box_ids=None,
+        kinds=None,
+        size=None,
+        continuity=None,
+        dry_run=False,
+    ):
+        if scope not in _STILL_SCOPES:
+            raise StudioError('scope must be missing, unaccepted, all, or selected.', code='invalid_arguments')
+        if continuity is not None and continuity not in ('auto', 'off'):
+            raise StudioError('continuity must be auto or off.', code='invalid_arguments')
+        if not isinstance(recipe, dict) or not recipe:
+            raise StudioError('Provide a still recipe object.', code='invalid_arguments')
+        if not isinstance(request_key, str) or not request_key.strip() or len(request_key) > 200:
+            raise StudioError('Use a nonempty request_key of at most 200 characters.', code='invalid_request_key')
+        if kinds is None:
+            kind_set = set(_STILL_KINDS)
+        else:
+            if not isinstance(kinds, (list, tuple)) or not kinds or any(k not in _STILL_KINDS for k in kinds):
+                raise StudioError('kinds must be a nonempty list of first, last, or shot.', code='invalid_arguments')
+            kind_set = set(kinds)
+        if scope == 'selected':
+            if not isinstance(targets, list) or not targets:
+                raise StudioError('scope="selected" requires a nonempty targets list.', code='invalid_arguments')
+        elif targets is not None:
+            raise StudioError('targets may only be supplied when scope="selected".', code='invalid_arguments')
+
+        context, base_body = self.ctx.domain(target, revision, {}, execution=not dry_run)
+        timeline = context.get('timeline') if isinstance(context.get('timeline'), dict) else {}
+        boxes = timeline.get('boxes') or []
+        by_id = {box['id']: idx for idx, box in enumerate(boxes) if isinstance(box, dict) and isinstance(box.get('id'), str)}
+        context_frames = int((context.get('settings') or {}).get('context_frames') or 39)
+        native_status = context.get('native_status') if isinstance(context.get('native_status'), dict) else {}
+        disabled_refs = _disabled_refs_set(timeline)
+
+        box_filter = None
+        if box_ids is not None:
+            if not isinstance(box_ids, list) or not box_ids or any(not isinstance(b, str) or b not in by_id for b in box_ids):
+                raise StudioError('box_ids must list existing box ids.', code='invalid_selection')
+            box_filter = set(box_ids)
+
+        selected_specs = None
+        if scope == 'selected':
+            selected_specs = {}
+            for raw in targets:
+                if not isinstance(raw, dict) or not isinstance(raw.get('box'), str) or raw['box'] not in by_id:
+                    raise StudioError('Each selected target must identify an existing box.', code='invalid_selection')
+                idx = by_id[raw['box']]
+                norm_target = _canonical_still_target(raw.get('frame_target'))
+                tkey = _still_target_key(norm_target)
+                valid_keys = {_still_target_key(t) for t, _ in _box_frame_targets(timeline, idx, context_frames)}
+                if tkey not in valid_keys:
+                    raise StudioError(f"Target {tkey!r} does not exist on box {raw['box']!r}.", code='invalid_selection')
+                item_cont = raw.get('continuity')
+                if item_cont is not None and item_cont not in ('auto', 'off'):
+                    raise StudioError('Target continuity override must be auto or off.', code='invalid_arguments')
+                item_seed = parse_uint64_seed(raw['seed']) if raw.get('seed') is not None else None
+                pair = (raw['box'], tkey)
+                if pair not in selected_specs:
+                    selected_specs[pair] = {'seed': item_seed, 'continuity': item_cont}
+
+        planned = []
+        skipped = []
+        for idx, box in enumerate(boxes):
+            box_id = box['id']
+            if box_filter is not None and box_id not in box_filter:
+                continue
+            imported = box.get('imported') is True
+            follower = _continuing_follower(timeline, idx)
+            last_disabled = follower is not None
+            continuing = not _is_fresh(timeline, idx)
+            prev_idx = _previous_index(timeline, idx, adjacent=True) if continuing else None
+            prev_rendered = prev_idx is not None and _has_rendered_status(native_status, boxes[prev_idx]['id'])
+            box_targets = _box_frame_targets(timeline, idx, context_frames)
+            for frame_target, frame in box_targets:
+                tkey = _still_target_key(frame_target)
+                if scope == 'selected':
+                    spec = selected_specs.get((box_id, tkey))
+                    if spec is None:
+                        continue
+                else:
+                    spec = None
+                    if frame_target['kind'] not in kind_set:
+                        continue
+
+                def skip(reason, **extra):
+                    entry = {'box': box_id, 'clip': idx + 1, 'target': copy.deepcopy(frame_target), 'reason': reason}
+                    entry.update(extra)
+                    skipped.append(entry)
+
+                if frame_target['kind'] == 'last' and last_disabled:
+                    skip('disabled_continuous_last', successor_box=boxes[follower]['id'], successor_clip=follower + 1)
+                    continue
+                if imported:
+                    skip('imported_clip')
+                    continue
+                if _has_in_flight_still(timeline, box_id, tkey):
+                    skip('in_flight')
+                    continue
+                prompt_text, prompt_source = _resolve_saved_still_prompt(timeline, box, frame_target)
+                if not prompt_text.strip():
+                    skip('empty_prompt')
+                    continue
+
+                saved_preview = next((p for p in (box.get('previews') or ()) if _preview_target_key(p) == tkey), None)
+                has_free_guide = frame_target['kind'] in ('first', 'last') and any(
+                    isinstance(p, dict) and not p.get('target') and p.get('guide') and p.get('frame') == frame
+                    for p in (box.get('previews') or ())
+                )
+                has_guide = bool((saved_preview and saved_preview.get('guide')) or has_free_guide)
+                endpoint_slot = ''
+                if frame_target['kind'] == 'first' and not continuing:
+                    endpoint_slot = str(box.get('first') or '')
+                elif frame_target['kind'] == 'last' and not last_disabled:
+                    endpoint_slot = str(box.get('last') or '')
+                has_endpoint_ref = bool(endpoint_slot and endpoint_slot not in disabled_refs)
+                has_candidates = bool(saved_preview and ((saved_preview.get('images') or []) or saved_preview.get('image')))
+
+                if scope in ('missing', 'unaccepted'):
+                    if has_guide:
+                        skip('has_guide')
+                        continue
+                    if has_endpoint_ref:
+                        skip('has_endpoint_ref', slot=endpoint_slot)
+                        continue
+                    if scope == 'missing' and has_candidates:
+                        skip('has_candidates')
+                        continue
+                    if frame_target['kind'] == 'first' and continuing and prev_rendered:
+                        skip('predecessor_rendered', predecessor_box=boxes[prev_idx]['id'], predecessor_clip=prev_idx + 1)
+                        continue
+
+                item_seed = spec['seed'] if (spec and spec['seed'] is not None) else (
+                    parse_uint64_seed(saved_preview['still_seed'])
+                    if (saved_preview and saved_preview.get('still_seed') is not None)
+                    else None
+                )
+                saved_cont = saved_preview.get('still_continuity') if isinstance(saved_preview, dict) else None
+                eff_cont = (
+                    spec['continuity'] if (spec and spec['continuity'] is not None)
+                    else continuity if continuity is not None
+                    else ('off' if saved_cont == 'off' else None)
+                )
+
+                child_key = f'{request_key}#{box_id}:{tkey}'
+                if len(child_key) > 256:
+                    raise StudioError('Derived still batch request key exceeds 256 characters; shorten request_key.',
+                                      code='invalid_request_key')
+                still_args = {
+                    'box': box_id,
+                    'target': copy.deepcopy(frame_target),
+                    'recipe': copy.deepcopy(recipe),
+                }
+                if prompt_source in ('manual', 'prepared'):
+                    still_args['prompt'] = prompt_text
+                if item_seed is not None:
+                    still_args['seed'] = item_seed
+                if size is not None:
+                    still_args['size'] = copy.deepcopy(size)
+                if eff_cont is not None:
+                    still_args['continuity'] = eff_cont
+
+                planned.append({
+                    'box': box_id,
+                    'clip': idx + 1,
+                    'target': copy.deepcopy(frame_target),
+                    'target_key': tkey,
+                    'frame': frame,
+                    'request_key': child_key,
+                    'prompt_source': prompt_source,
+                    'seed': item_seed,
+                    'continuity': eff_cont or 'auto',
+                    'args': still_args,
+                })
+
+        if dry_run:
+            return {
+                'dry_run': True,
+                'target': target.wire(),
+                'revision': revision,
+                'scope': scope,
+                'total': len(planned),
+                'submitted_count': 0,
+                'planned': [
+                    {k: v for k, v in item.items() if k not in ('args', 'target_key')}
+                    for item in planned
+                ],
+                'skipped': skipped,
+                'jobs': [],
+            }
+
+        # Phase 1: Verify idempotency hashes & prepare all unsubmitted items before queueing any /prompt job.
+        prepared_entries = []
+        for item in planned:
+            req_hash = digest(dict(kind='still', target=target.wire(), revision=revision, args=item['args']))
+            existing = self.store.load(item['request_key'])
+            if existing is not None:
+                if existing.get('request_sha256') != req_hash:
+                    raise StudioError('Request key already belongs to different content.', code='idempotency_conflict')
+                prepared_entries.append((item, req_hash, None, None))
+                continue
+            body = {**copy.deepcopy(base_body), **copy.deepcopy(item['args'])}
+            body['request_id'] = str(uuid.uuid4())
+            prepared = self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
+            prepared_entries.append((item, req_hash, body['request_id'], prepared))
+
+        # Phase 2: Claim receipts and submit prepared graphs in chronological order.
+        jobs = []
+        ui_workflow = context['workflow']['ui']
+        for item, req_hash, request_id, prepared in prepared_entries:
+            with self.store.claim(item['request_key'], req_hash) as record:
+                if record is not None:
+                    jobs.append(self._result(record))
+                    continue
+                if prepared is None:
+                    body = {**copy.deepcopy(base_body), **copy.deepcopy(item['args'])}
+                    request_id = str(uuid.uuid4())
+                    body['request_id'] = request_id
+                    prepared = self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
+                receipt = dict(request_id=request_id, prompt_id=prepared['prompt_id'], provenance=prepared['provenance'])
+                metadata = {**receipt, 'collector': 'h3c_still_output'}
+                jobs.append(self._submit_locked(
+                    item['request_key'], req_hash, target, 'still', prepared['prompt'],
+                    ui_workflow, prepared['outputs'], metadata={'h3c_still': metadata},
+                    identity=prepared['prompt_id'], result_receipt=receipt,
+                ))
+
+        return {
+            'dry_run': False,
+            'target': target.wire(),
+            'revision': revision,
+            'scope': scope,
+            'total': len(planned),
+            'submitted_count': len(jobs),
+            'skipped': skipped,
+            'jobs': jobs,
+        }
 
     def start_story(self, target, revision, action, args, key):
         if target.kind != 'native':

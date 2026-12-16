@@ -47,7 +47,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         server = create_server(offline_http, state_dir=Path(self.directory.name))
         async with Client(server) as client:
             tools = (await client.list_tools()).tools
-            self.assertEqual(len(tools), 62)
+            self.assertEqual(len(tools), 63)
             prompts = (await client.list_prompts()).prompts
             self.assertEqual({p.name for p in prompts}, {'author_story', 'render_and_review', 'continuity_audit'})
             self.assertEqual((await client.list_resources()).resources, [])

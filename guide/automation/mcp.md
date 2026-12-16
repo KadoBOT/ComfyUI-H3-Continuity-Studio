@@ -136,7 +136,7 @@ python "C:\AI Tools\Continuity Studio\skills\install.py" --target "$env:USERPROF
 
 It links all eight skills (Windows junctions), preserving ordinary existing folders. Remote host guidance takes precedence over an older local copy. Detailed per-tool parameter contracts and verification evidence are in [docs/MCP.md](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/docs/MCP.md).
 
-## Tool reference (62 tools)
+## Tool reference (63 tools)
 
 | Category | Tools |
 | --- | --- |
@@ -147,7 +147,7 @@ It links all eight skills (Windows junctions), preserving ordinary existing fold
 | **Media & visual review** | `h3_upload_media`, `h3_import_video`, `h3_extract_frame`, `h3_download_media`, `h3_view_image` |
 | **Takes** | `h3_takes_list`, `h3_takes_use`, `h3_takes_clear`, `h3_takes_rate`, `h3_takes_delete` |
 | **Story & Prompt AI** | `h3_story_templates`, `h3_story_settings_get`, `h3_story_settings_update`, `h3_story_run`, `h3_story_draft`, `h3_story_bible_status`, `h3_story_bible_update`, `h3_prompt_fields`, `h3_prompt_assist` |
-| **Stills, references & scene maps** | `h3_stills_sources`, `h3_stills_pin`, `h3_stills_prepare`, `h3_stills_generate`, `h3_references_catalog`, `h3_references_prepare`, `h3_references_generate`, `h3_references_approve`, `h3_still_prompt_instructions`, `h3_image_description_read`, `h3_image_description_update`, `h3_scene_map_images`, `h3_scene_map_preview` |
+| **Stills, references & scene maps** | `h3_stills_sources`, `h3_stills_pin`, `h3_stills_prepare`, `h3_stills_generate`, `h3_stills_generate_batch`, `h3_references_catalog`, `h3_references_prepare`, `h3_references_generate`, `h3_references_approve`, `h3_still_prompt_instructions`, `h3_image_description_read`, `h3_image_description_update`, `h3_scene_map_images`, `h3_scene_map_preview` |
 | **Jobs** | `h3_job_status`, `h3_cancel_job`, `h3_resume_job`, `h3_abandon_job` |
 
 ## Saved editing and recovery

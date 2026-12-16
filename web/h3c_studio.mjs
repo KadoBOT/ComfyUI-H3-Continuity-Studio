@@ -6,16 +6,16 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=106f2f659ff7';
+import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=d29fbc30c803';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 
 import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=cfa5dd63f796';
-import {historyShortcut} from './h3c_history.mjs?v=e8ca899f5c47';
+import {historyShortcut} from './h3c_history.mjs?v=fb76ed21f9c4';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=59bd204b9854';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=bcfadf895531';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a772d1b714c4';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=c3b5c467a196';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=ce0e20d366f2';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -421,6 +421,7 @@ export class Studio {
     this._conflictCallbacks = null;
     this._syncNoticeOnDismiss = null;
     this._activityOverride = null;
+    this._stillBatchActivity = false;
     this._userToggledBackend = null;
     this.libraryManager = null;
     this.shuttleSpeed = 0;
@@ -1078,6 +1079,7 @@ export class Studio {
   }
 
   showActivity({text = '', onStop = null, actionLabel = '', onAction = null} = {}) {
+    this._stillBatchActivity = false;
     this._activityOverride = {text, onStop, actionLabel, onAction};
     setText(this.writerMessage, text);
     this.activityStopBtn.hidden = typeof onStop !== 'function';
@@ -1088,11 +1090,30 @@ export class Studio {
   }
 
   hideActivity() {
+    this._stillBatchActivity = false;
     this._activityOverride = null;
     if (this.writerMessage) setText(this.writerMessage, '');
     if (this.activityStopBtn) this.activityStopBtn.hidden = true;
     if (this.activityActionBtn) this.activityActionBtn.hidden = true;
     this._syncActivityVisibility?.();
+  }
+
+  _syncStillBatchActivity(host) {
+    const batch = host?.stillBatch?.() ?? host?.editor?.host?.stillBatch?.() ?? null;
+    if (batch) {
+      if (this._activityOverride && !this._stillBatchActivity) return;
+      const text = `Generating stills (${batch.completed}/${batch.total})`
+        + (batch.current?.label ? ` · ${batch.current.label}` : '')
+        + (batch.stop ? ' · stopping after current…' : '');
+      const stop = host?.stopStillBatch ? () => host.stopStillBatch()
+        : host?.editor?.host?.stopStillBatch ? () => host.editor.host.stopStillBatch()
+        : null;
+      this.showActivity({text, onStop: batch.stop ? null : stop});
+      this._stillBatchActivity = true;
+    } else if (this._stillBatchActivity) {
+      this._stillBatchActivity = false;
+      this.hideActivity();
+    }
   }
 
   _syncActivityVisibility() {
@@ -1990,6 +2011,7 @@ export class Studio {
     this.refreshProjectTrigger();
     setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
     this.stopButton.hidden = host.editor.host.projectAttached === true || !(watch.running && !watch.turn);
+    this._syncStillBatchActivity(host);
     this._syncActivityVisibility();
     this.renderNavigation();
     const full = host.editor.fullLink.hidden ? null : host.editor.fullLink.getAttribute('href');
@@ -2044,6 +2066,7 @@ export class Studio {
     this.place(regions.readOnly, this.notice);
     if (regions.seamBanner) this.place(regions.seamBanner, this.notice);
     this.place(regions.stillPrompts, this.actionsSlot);
+    if (regions.stillBatch) this.place(regions.stillBatch, this.actionsSlot);
     if(regions.stillInstructions)this.place(regions.stillInstructions,this.projectStill);
     this.place(regions.lane, this.track);
     this.place(regions.laneFooter, this.track);
@@ -2457,7 +2480,7 @@ export class Studio {
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
-    const inModal = Boolean(this.historyDialog?.open || this.projectErrorDialog?.open);
+    const inModal = Boolean(this.historyDialog?.open || this.projectErrorDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
       if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {

@@ -1,7 +1,7 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=106f2f659ff7';
-import {parseState, serialize, newSeed, isFresh} from './h3c_timeline_model.mjs?v=106f2f659ff7';
-import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=71bc3accbf7e';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference} from './h3c_shot_preview.mjs?v=d29fbc30c803';
+import {parseState, serialize, newSeed, isFresh, continuingFollower} from './h3c_timeline_model.mjs?v=d29fbc30c803';
+import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=ed44e3695fd4';
 
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
@@ -60,8 +60,9 @@ export function imageDrop(node, onFile) {
 }
 
 export class FrameImages {
-  constructor(editor) {
+  constructor(editor, {isStillBatchBusy = null} = {}) {
     this.editor=editor;this.host=editor.host;this.target={kind:'first'};this.boxId=null;
+    this.isStillBatchBusy=isStillBatchBusy;
     this.root=el('div',null,'h3ct-frame-images');
     this.root.addEventListener('h3c-image-error',event=>this.note(event.detail));
     this.titleEl=el('strong');this.titleEl.tabIndex=-1;this.promptEl=el('textarea',null,'h3ct-text');this.promptEl.rows=5;
@@ -100,7 +101,14 @@ export class FrameImages {
     this.generateButton.classList.add('h3ct-primary');
     const actions=el('div',null,'h3ct-row h3ct-image-actions');actions.append(this.generateButton,this.uploadButton,this.settingsButton);
     this.additionalReferencesEl=el('p',null,'h3ct-hint');this.additionalReferencesEl.hidden=true;
-    this.acceptedEl=el('div',null,'h3ct-image-hero');imageDrop(this.acceptedEl,file=>this.upload(file).catch(error=>this.note(error.message)));
+    this.acceptedEl=el('div',null,'h3ct-image-hero');imageDrop(this.acceptedEl,file=>{
+      const continuousNext=this.disabledLastFollower();
+      if(continuousNext!==null) {
+        this.note(`Clip ${this.editor.state.boxes.findIndex(b=>b.id===this.boxId)+1}'s Last frame is disabled because Clip ${continuousNext+1} continues it. Edit Clip ${continuousNext+1} · First instead.`);
+        return;
+      }
+      this.upload(file).catch(error=>this.note(error.message));
+    });
     this.candidatesEl=el('div',null,'h3ct-candidates');this.endingEl=el('div',null,'h3ct-row');
     this.recoveryEl=el('div');
     this.noteEl=el('p',null,'h3ct-hint');this.noteEl.setAttribute('role','status');
@@ -124,6 +132,27 @@ export class FrameImages {
   note(text) {
     setText(this.noteEl,text);
     if (this.editor.uploadNote) {setText(this.editor.uploadNote,text);this.editor.uploadNote.hidden=!text;}
+  }
+  batchBusy() {
+    return !!(this.isStillBatchBusy?.() || this.editor?.isStillBatchBusy?.());
+  }
+  disabledLastFollower(boxId=this.boxId,target=this.target) {
+    if(target?.kind!=='last') return null;
+    const index=this.editor.state.boxes.findIndex(box=>box.id===boxId);
+    return index<0 ? null : continuingFollower(this.editor.state,index);
+  }
+  jumpToTarget(boxIndex,target) {
+    const nextBox=this.editor.state.boxes[boxIndex];
+    if(!nextBox) return;
+    if(typeof this.editor.openStillTarget==='function') {
+      this.editor.openStillTarget(nextBox.id,target);
+      return;
+    }
+    this.editor.selected=boxIndex;
+    this.editor.selectedShot=target.shot??1;
+    this.open(nextBox.id,target,{active:this.isTabActive()});
+    this.editor.renderTrack?.();
+    this.editor.renderPanel?.();
   }
   live() {
     const editor=this.editor, selectedId=editor.box()?.id;
@@ -249,6 +278,7 @@ export class FrameImages {
     this.render();
   }
   saveField(field,value) {
+    if(this.disabledLastFollower()!==null) return;
     this.live();const {box,frame}=this.location();
     if(field==='still_prompt'&&typeof value==='string') {
       this.promptEditing=false;
@@ -330,8 +360,58 @@ export class FrameImages {
     const box=this.editor.state.boxes.find(box=>box.id===this.boxId);
     this.renderRecovery();
     this.root.hidden=!box && !(this.editor.state.still_requests?.length);if (!box) return;
-    const stillName=this.target.kind!=='shot'&&this.editor.runsFlf?.(this.editor.state.boxes.indexOf(box))?`${targetLabel(this.target)} frame`:targetLabel(this.target);
-    setText(this.titleEl,`Clip ${this.editor.state.boxes.indexOf(box)+1} · ${stillName} image${this.generatorLabel?` · ${this.generatorLabel}`:''}`);
+    const index=this.editor.state.boxes.indexOf(box);
+    const continuousNext=this.disabledLastFollower(this.boxId,this.target);
+    const saved=box.previews?.find(item=>key(itemTarget(item))===key(this.target));
+    this.root.classList.toggle('h3ct-last-disabled',continuousNext!==null);
+    if(continuousNext!==null) {
+      const nextBox=this.editor.state.boxes[continuousNext];
+      setText(this.titleEl,`Clip ${index+1} · Last frame (uses Clip ${continuousNext+1} First)`);
+      this.uploadButton.disabled=true;
+      this.promptEl.disabled=true;
+      this.seedEl.disabled=true;
+      this.additionalReferencesEl.hidden=true;
+      this.promptSummary.hidden=true;
+      this.seedSection.set(this.seedEl.value!=='',{disabled:true,state:'Disabled while continuous'});
+      this.continuitySection.set(false,{disabled:true,state:`Linked to Clip ${continuousNext+1} · First`,
+        title:`Clip ${index+1} continues into Clip ${continuousNext+1}, so its Last frame always uses Clip ${continuousNext+1}'s First frame.`});
+      this.continuityBody.replaceChildren();
+      this.renderGenerateControls();
+      this.preparation.render(this.boxId,this.target);
+      const hasPreserved=!!(box.last||saved?.guide||saved?.still_prompt||saved?.images?.length);
+      this.boundaryHintEl.hidden=false;
+      setText(this.boundaryHintEl,`Last frame disabled (continuous): Clip ${index+1}'s last frame always uses Clip ${continuousNext+1}'s First frame.`
+        +(hasPreserved?` Your saved Last frame data for Clip ${index+1} is preserved and will reactivate if Clip ${continuousNext+1} is switched to Cut.`:''));
+      this.acceptedEl.replaceChildren();this.candidatesEl.replaceChildren();
+      const delegated=endpointGuide(this.editor.state,index,this.host.context(),'last');
+      const nextSaved=nextBox?.previews?.find(item=>key(itemTarget(item))==='first');
+      const preview=delegated?.guide??nextSaved?.images?.[0]?.file??nextSaved?.image;
+      if(preview) {
+        this.acceptedEl.append(this.image(preview,`Clip ${continuousNext+1} · First frame`));
+        const caption=el('div',null,'h3ct-row');
+        caption.append(el('span',delegated?.guide?`Using Clip ${continuousNext+1} · First frame`:`Previewing Clip ${continuousNext+1} · First candidate`,delegated?.guide?'h3ct-guide-status':'h3ct-hint'));
+        this.acceptedEl.append(caption);
+      } else {
+        const empty=el('div',null,'h3ct-image-empty');
+        const art=el('span',null,'h3ct-image-empty-icon');art.append(icon('image'));
+        empty.append(art,el('span',`Linked to Clip ${continuousNext+1} · First`),el('small',`Clip ${continuousNext+1}'s First frame has no guide yet.`));
+        this.acceptedEl.append(empty);
+      }
+      const jump=button(`Edit Clip ${continuousNext+1} · First frame →`,()=>this.jumpToTarget(continuousNext,{kind:'first'}));
+      jump.classList.add('h3ct-primary');
+      const jumpRow=el('div',null,'h3ct-row');jumpRow.append(jump);
+      this.acceptedEl.append(jumpRow);
+      this.root.classList.remove('h3ct-has-candidates');
+      this.candidatePicker.hidden=true;
+      this.candidateTitle.hidden=true;
+      this.candidateHint.hidden=true;
+      return;
+    }
+    this.promptEl.disabled=false;
+    this.seedEl.disabled=false;
+    this.promptSummary.hidden=false;
+    const stillName=this.target.kind!=='shot'&&this.editor.runsFlf?.(index)?`${targetLabel(this.target)} frame`:targetLabel(this.target);
+    setText(this.titleEl,`Clip ${index+1} · ${stillName} image${this.generatorLabel?` · ${this.generatorLabel}`:''}`);
     this.uploadButton.disabled=typeof this.host.importGuide!=='function';
     const additionalReferences=this.additionalReferences??[],sceneMaps=this.sceneMaps??[];
     this.additionalReferencesEl.hidden=!additionalReferences.length&&!sceneMaps.length;
@@ -339,20 +419,17 @@ export class FrameImages {
       additionalReferences.length?`Connected picture aliases: ${additionalReferences.join(', ')}. Mention an alias in the frame image prompt to include that picture.`:'',
       sceneMaps.length?`Blocking map included as ${sceneMaps.join(', ')}: its camera and who stands where are described to the model automatically, unless the clip prompt names ${sceneMaps[0]} itself. Best for wide shots; each reference adds about 35 s.`:'',
     ].filter(Boolean).join(' '));
-    const saved=box.previews?.find(item=>key(itemTarget(item))===key(this.target));
     if(!this.promptEditing) {
       const prompt=this.framePrompt();
       if(this.promptEl.value!==prompt) this.promptEl.value=prompt;
     }
     this.renderGenerateControls();
     this.preparation.render(this.boxId,this.target);
-    this.seedSection.set(this.seedEl.value!=='',{state:this.seedEl.value?'':'Random for each candidate'});
-    const index=this.editor.state.boxes.indexOf(box),next=this.editor.state.boxes[index+1];
+    this.seedSection.set(this.seedEl.value!=='',{disabled:false,state:this.seedEl.value?'':'Random for each candidate'});
     this.renderContinuity(box,index,saved);
-    const paired=this.target.kind==='first'&&index>0&&!box.cut?`Clip ${index} Last`:
-      this.target.kind==='last'&&next&&!next.cut?`Clip ${index+2} First`:null;
+    const paired=this.target.kind==='first'&&!isFresh(this.editor.state,index)?`Clip ${index}'s Last frame`:null;
     this.boundaryHintEl.hidden=!paired;
-    setText(this.boundaryHintEl,paired?`Continuous boundary: using a guide also sets ${paired} while both clips are unrendered.`:'');
+    setText(this.boundaryHintEl,paired?`Continuous boundary: this First frame also supplies ${paired}.`:'');
     this.acceptedEl.replaceChildren();this.candidatesEl.replaceChildren();
     const guide=this.currentGuide(saved)?.guide;
     const reference=!guide?endpointReference(this.editor.state,index,this.target.kind,this.host.connected().images):null;
@@ -439,16 +516,38 @@ export class FrameImages {
     return prompt.trim()?prompt:this.location().box.prompt;
   }
   renderGenerateControls() {
-    const source=this.candidatePrompt(),empty=!source.trim();
+    const boxIndex=this.boxId?this.editor.state.boxes.findIndex(box=>box.id===this.boxId):-1;
+    if(boxIndex<0||!frameTargets(this.editor.state,boxIndex,this.host.context()).some(item=>key(item.target)===key(this.target))) {
+      this.generateButton.disabled=true;
+      return;
+    }
+    const continuousNext=this.disabledLastFollower();
+    const batchBusy=this.batchBusy();
+    if(continuousNext!==null) {
+      this.promptExcerpt.hidden=true;
+      this.generateButton.disabled=true;
+      setIconLabel(this.generateButton,'Generate candidates');
+      this.generateButton.title=`Disabled while Clip ${continuousNext+1} continues this clip. Edit Clip ${continuousNext+1} · First instead.`;
+      return;
+    }
+    const loc=this.location(),source=this.candidatePrompt(),empty=!source.trim();
     this.promptExcerpt.hidden=!!this.framePrompt().trim();
     if(!this.promptExcerpt.hidden) {
       const summary=promptSections(source)?.find(section=>section.key==='summary');
       const excerpt=summary?summary.fields.map(part=>part.value.trim()).filter(Boolean).join(' '):source.trim();
-      setText(this.promptExcerpt,excerpt?`Using video prompt: ${excerpt}`:'Enter a frame image prompt or a clip video prompt.');
+      if(this.target.kind==='last'&&excerpt) {
+        const durS=Math.round(((loc.box.frames??0)/24)*10)/10;
+        const ending=(loc.box.ending_summary??'').trim();
+        const endMatch=[...source.matchAll(/^End state:\s*(.+)$/gim)].at(-1);
+        const endCue=ending||endMatch?.[1]?.trim()||excerpt;
+        setText(this.promptExcerpt,`Using end state (${durS}s): ${endCue}`);
+      } else {
+        setText(this.promptExcerpt,excerpt?`Using video prompt: ${excerpt}`:'Enter a frame image prompt or a clip video prompt.');
+      }
     }
-    this.generateButton.disabled=!!this.generating||empty||typeof this.host.generateStill!=='function'||this.recipeAvailable===false;
+    this.generateButton.disabled=!!this.generating||batchBusy||empty||typeof this.host.generateStill!=='function'||this.recipeAvailable===false;
     setIconLabel(this.generateButton,this.generating?'Generating candidates…':'Generate candidates');
-    this.generateButton.title=this.generating?'Preparing or submitting still candidates.':empty?'Enter a frame image prompt or a clip video prompt.':
+    this.generateButton.title=this.generating?'Preparing or submitting still candidates.':batchBusy?'Still batch generation is running.':empty?'Enter a frame image prompt or a clip video prompt.':
       this.generateButton.disabled?'Configure a local still recipe to generate images.':'Generate image candidates for this frame';
   }
   renderRecovery() {
@@ -503,15 +602,31 @@ export class FrameImages {
     const dialog=this.previewDialog;this.previewDialog=null;dialog?.close();dialog?.remove();
   }
   chooseUpload() {
+    const continuousNext=this.disabledLastFollower();
+    if(continuousNext!==null) {
+      const index=this.editor.state.boxes.findIndex(b=>b.id===this.boxId);
+      this.note(`Clip ${index+1}'s Last frame is disabled because Clip ${continuousNext+1} continues it. Edit Clip ${continuousNext+1} · First instead.`);
+      return;
+    }
     const input=el('input');input.type='file';input.accept='image/*';
     const boxId=this.boxId,target=structuredClone(this.target);
     input.addEventListener('change',()=>{if(input.files[0]) this.upload(input.files[0],boxId,target).catch(error=>this.note(error.message));});input.click();
   }
   async upload(file,boxId=this.boxId,target=structuredClone(this.target)) {
+    const continuousNext=this.disabledLastFollower(boxId,target);
+    if(continuousNext!==null) {
+      const index=this.editor.state.boxes.findIndex(b=>b.id===boxId);
+      throw new Error(`Clip ${index+1}'s Last frame is disabled because Clip ${continuousNext+1} continues it. Set Clip ${continuousNext+1}'s First frame instead.`);
+    }
     const imported=await this.host.importGuide(file);
     return this.accept(imported,{boxId,target});
   }
   async accept(file,{boxId=this.boxId,target=structuredClone(this.target),reuseEnding=false,candidate}={}) {
+    const continuousNext=this.disabledLastFollower(boxId,target);
+    if(continuousNext!==null) {
+      const index=this.editor.state.boxes.findIndex(b=>b.id===boxId);
+      throw new Error(`Clip ${index+1}'s Last frame is disabled because Clip ${continuousNext+1} continues it. Set Clip ${continuousNext+1}'s First frame instead.`);
+    }
     let boundary,pinned;
     const checkAnchor=()=>{const anchor=sceneAnchor(this.editor.state,this.editor.state.boxes.findIndex(b=>b.id===boxId)),used=(candidate?.references??[]).find(ref=>ref.roles?.includes('scene anchor'));
       if(used&&(used.sha256!==anchor?.sha256||used.revision!==anchor?.revision))throw Error('The scene anchor changed. Regenerate this candidate before using it as a guide.');};
@@ -584,8 +699,15 @@ export class FrameImages {
     this.endingEl.append(this.image(file,'Verified predecessor ending'),button('Use saved predecessor ending',()=>this.accept(file,{boxId,target:{kind:'first'},reuseEnding:true})));
   }
   async generate() {
-    if(this.generating) return;
+    if(this.generating||this.batchBusy()) return;
     const boxId=this.boxId,target=structuredClone(this.target);
+    const continuousNext=this.disabledLastFollower(boxId,target);
+    if(continuousNext!==null) {
+      const index=this.editor.state.boxes.findIndex(b=>b.id===boxId);
+      const message=`Clip ${index+1}'s Last frame is disabled because Clip ${continuousNext+1} continues it. Generate Clip ${continuousNext+1}'s First frame instead.`;
+      this.note(message);
+      throw new Error(message);
+    }
     this.generating=true;this.render();this.note('Preparing still candidate generation…');
     try {
       if(this.sourcesFailed||this.pendingSources) {
@@ -625,13 +747,18 @@ export class FrameImages {
     this.host.undoStep?.();saved.images.splice(index,1);this.editor.commit();this.host.undoStep?.();this.render();
   }
   // The guide shown for the current target: its own, or for First/Last a free Frame guide on that same frame.
+  // When Last is disabled by a continuous follower, always resolves to the next clip's First guide.
   currentGuide(saved) {
+    const index=this.editor.state.boxes.findIndex(box=>box.id===this.boxId);
+    if(this.target.kind==='last'&&index>=0&&continuingFollower(this.editor.state,index)!==null) {
+      return endpointGuide(this.editor.state,index,this.host.context(),'last');
+    }
     if(saved?.guide) return {preview:saved,guide:saved.guide};
     if(this.target.kind==='shot') return null;
-    const index=this.editor.state.boxes.findIndex(box=>box.id===this.boxId);
     return index<0?null:endpointGuide(this.editor.state,index,this.host.context(),this.target.kind);
   }
   removeGuide() {
+    if(this.disabledLastFollower()!==null) return;
     this.live();const {box}=this.location();
     const current=this.currentGuide(box.previews?.find(item=>key(itemTarget(item))===key(this.target)));
     const saved=current?.preview;

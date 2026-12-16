@@ -45,7 +45,7 @@ class DomainTest(unittest.TestCase):
 
     def test_registry_exposes_all_tools_annotations_and_routes(self):
         defs = get_tool_definitions()
-        self.assertEqual(len(defs), 62)
+        self.assertEqual(len(defs), 63)
         self.assertTrue(defs['h3_job_status'].annotations.read_only_hint)
         self.assertFalse(defs['h3_job_status'].annotations.destructive_hint)
         self.assertTrue(defs['h3_takes_delete'].annotations.destructive_hint)
@@ -199,8 +199,37 @@ class DomainTest(unittest.TestCase):
         self.assertTrue(self.tools.h3_references_catalog(self.target, self.rev)['ok'])
         self.route('POST', '/h3c/reference-assets/prepare', {'ok': True, 'prompt_id': 'p'})
         self.assertTrue(self.tools.h3_references_prepare(self.target, self.rev, 'k', 'fp', 'prompt', {'version': 2})['ok'])
-        self.route('POST', '/h3c/reference-assets/approve', {'ok': True, 'timeline': {}})
+        self.route('POST', '/h3c/reference-assets/approve', {'ok': True, 'timeline': {}, 'approved_keys': ['k1', 'k2']})
         self.assertTrue(self.tools.h3_references_approve(self.target, self.rev, 'k', 'c1', 0)['ok'])
+        batch_res = self.tools.h3_references_approve(
+            self.target,
+            self.rev,
+            approvals=[
+                {'asset_key': 'k1', 'candidate_id': 'c1', 'approval_revision': 0},
+                {'asset_key': 'k2', 'candidate_id': 'c2', 'approval_revision': 1},
+            ],
+        )
+        self.assertTrue(batch_res['ok'])
+        self.assertEqual(
+            json.loads(self.host.requests[-1]['body'])['approvals'],
+            [
+                {'asset_key': 'k1', 'candidate_id': 'c1', 'expected_revision': 0},
+                {'asset_key': 'k2', 'candidate_id': 'c2', 'expected_revision': 1},
+            ],
+        )
+        with self.assertRaises(StudioError):
+            self.tools.h3_references_approve(self.target, self.rev, approvals=[])
+        with self.assertRaises(StudioError):
+            self.tools.h3_references_approve(
+                self.target,
+                self.rev,
+                asset_key='k1',
+                candidate_id='c1',
+                approval_revision=0,
+                approvals=[{'asset_key': 'k1', 'candidate_id': 'c1', 'approval_revision': 0}],
+            )
+        with self.assertRaises(StudioError):
+            self.tools.h3_references_approve(self.target, self.rev)
         self.route('POST', '/h3c/still-prompts/instructions', {'ok': True, 'instructions': '...'})
         self.assertTrue(self.tools.h3_still_prompt_instructions(self.target, self.rev)['ok'])
         self.route('POST', '/h3c/images/description', {'ok': True, 'description': 'A lighthouse'})

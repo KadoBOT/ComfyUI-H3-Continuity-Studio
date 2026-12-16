@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (62 tools)
+## Tool catalog (63 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -328,7 +328,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `target` (native), `expected_revision`, `box`, `frame_target?`
 - **Routes**: `POST /h3c/stills/sources`
-- **Behavior**: Lists eligible saved frame sources and continuity pins for generating a still guide on a native box.
+- **Behavior**: Lists eligible saved frame sources and continuity pins for generating a still guide on a native box. When `frame_target` is `last` on a clip followed by a continuing clip, reports `disabled_by_continuous_next: true` and `delegated_to` (pointing to the next clip's `first` target).
 
 #### `h3_stills_pin`
 - **Safety**: `WRITE`, `IDEM`
@@ -340,13 +340,19 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `target` (native), `expected_revision`, `box`, `recipe`, `frame_target?`, `seed?`, `size?`, `source?`, `continuity?`, `vl_summary?`, `options?`
 - **Routes**: `POST /h3c/stills/prepare`
-- **Behavior**: Prepares a native still generation graph and provenance without queueing. The host always uses the selected clip's saved prompt verbatim (with optional still-video continuity context).
+- **Behavior**: Prepares a native still generation graph and provenance without queueing. Resolves saved `still_prompt` > `still_prompt_preparation` > clip prompt fallback (automatically projecting closing end-state framing for blank/fallback cut or final `last` frames, and using hybrid reference/VL continuity). Rejects disabled continuous `last` targets — target the following clip's `first` frame instead.
 
 #### `h3_stills_generate`
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `target` (native), `expected_revision`, `request_key`, `box`, `recipe`, `frame_target?`, `seed?`, `size?`, `source?`, `continuity?`, `vl_summary?`, `options?`
 - **Routes**: `POST /h3c/stills/prepare`, `POST /prompt`
-- **Behavior**: Prepares, persists an owned receipt, and submits one still candidate job under a durable `request_key`. Poll via `h3_job_status`; accept explicitly via `h3_save_project` or `h3_timeline_edit`.
+- **Behavior**: Prepares, persists an owned receipt, and submits one still candidate job under a durable `request_key` (with the same cut-`last` end-state resolution and disabled continuous-`last` rejection as `h3_stills_prepare`). Poll via `h3_job_status`; accept explicitly via `h3_save_project` or `h3_timeline_edit`.
+
+#### `h3_stills_generate_batch`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native), `expected_revision`, `request_key`, `recipe`, `scope` (`missing` | `unaccepted` | `all` | `selected`, default `missing`), `targets?` (list of `{box, frame_target?, seed?, continuity?: auto | off}` for `scope="selected"`), `box_ids?`, `kinds?` (list of `first` | `last` | `shot`, default all three), `size?`, `continuity?` (`auto` | `off`), `dry_run` (default `false`)
+- **Routes**: `POST /h3c/stills/prepare`, `POST /prompt`
+- **Behavior**: Plans (`dry_run=true`) or batch-submits owned still candidate jobs chronologically across eligible clips under deterministic idempotent child keys (`{request_key}#{box}:{target}`). Automatically skips disabled continuous `last` frames (resolved from the following clip's `first`), imported clips, empty prompts, and in-flight requests; in `missing`/`unaccepted` scopes also skips continuous `first` frames whose predecessor clip already has rendered video. Prepares all unsubmitted items before queueing any `/prompt` runs so validation failures leak zero jobs; poll each returned handle via `h3_job_status`.
 
 #### `h3_references_catalog`
 - **Safety**: `RO`, `IDEM`
@@ -368,9 +374,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_references_approve`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `target` (native), `expected_revision`, `asset_key`, `candidate_id`, `approval_revision`
+- **Parameters**: `target` (native), `expected_revision`, and either single (`asset_key`, `candidate_id`, `approval_revision`) or batch (`approvals`: list of `{asset_key, candidate_id, approval_revision}` items)
 - **Routes**: `POST /h3c/reference-assets/approve`
-- **Behavior**: Approves a generated Cast/reference candidate under its `approval_revision` (distinct from project revision) and returns the proposed Timeline for explicit save.
+- **Behavior**: Approves one or an atomic batch of generated Cast/reference candidates under their `approval_revision` (distinct from project revision), allocating unique picture slots and returning the proposed Timeline for explicit save.
 
 #### `h3_still_prompt_instructions`
 - **Safety**: `RO`, `IDEM`

@@ -177,7 +177,7 @@ def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None)
         reason = 'Cut memory clip: anchor statistical protection active.'
     elif ending:
         reason = 'A following clip holds the ending.'
-    elif guides or parsed.boxes[index].last:
+    elif guides or (timeline.continuing_follower(parsed, index) is None and parsed.boxes[index].last):
         reason = 'An authored frame guide owns the target pose.'
     else:
         reason = ''

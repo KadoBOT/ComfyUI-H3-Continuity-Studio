@@ -1,9 +1,9 @@
-import {ReferenceClient,applyReferenceApproval,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=a839c6939055';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=c8ecf583320b';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=b44decabed4d';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=d5600d40cee3';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
@@ -12,19 +12,20 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=2851145fed3e';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=f1c9dfe001a1';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=aeb1ac1b148b';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=106f2f659ff7';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=85e3f33a2d28';
-import { pictureRefs } from './h3c_pictures.mjs?v=54e1682f6060';
-import { voiceRefs } from './h3c_voices.mjs?v=ec217d36df5b';
+import { studio } from './h3c_studio.mjs?v=32c2db4beb6f';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=affb40e73c0f';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=e703d6306d65';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d29fbc30c803';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=2bbe5e95807d';
+import { pictureRefs } from './h3c_pictures.mjs?v=b731324ef46b';
+import { voiceRefs } from './h3c_voices.mjs?v=74ce8c81f79c';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=123dd91bc633';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=71bc3accbf7e';
-import { TakesClient } from './h3c_takes.mjs?v=1e37d65c5b1b';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=d1ec6f242a12';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=8b718f23c971';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=ed44e3695fd4';
+import { TakesClient } from './h3c_takes.mjs?v=3491d7f9e2d2';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=e8ca899f5c47';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=fb76ed21f9c4';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
@@ -315,10 +316,10 @@ export class TimelineHost {
       referenceState:()=>this.referenceState(),referenceContext:()=>this.referenceContext(),
       referenceCatalog:()=>this.referenceCatalog(),referenceBusy:()=>this.referenceClient?.busy,
       referenceBatch:()=>this.referenceClient?.batch,
-      generateReference:key=>this.generateReference(key),
-      generateSelectedReferences:keys=>this.referenceClient.generateSelected(keys),
+      generateReference:(key,options)=>this.generateReference(key,options),
+      generateSelectedReferences:(keys,options)=>this.referenceClient.generateSelected(keys,options),
       stopReferencePreparation:()=>this.referenceClient.stopAfterCurrent(),
-      approveReference:request=>this.approveReference(request),reuseReferenceScene:(key,source)=>this.reuseReferenceScene(key,source),
+      approveReference:request=>this.approveReference(request),approveReferences:approvals=>this.approveReferences(approvals),reuseReferenceScene:(key,source)=>this.reuseReferenceScene(key,source),
       referenceReadiness:boxId=>this.referenceReadiness(boxId),
       openReferencePreparation:keys=>this.editor.cast.preparation.open(keys),
       stillSources: (request, options) => this.stillSources(request, options),
@@ -331,6 +332,11 @@ export class TimelineHost {
       stillPromptJob: () => this.stillPromptJob,
       cancelStillPrompts: () => this.cancelStillPrompts(),
       generateStill: request => this.generateStill(request),
+      stillBatch: () => this.stillBatch(),
+      stillBatchOutcome: () => this.stillBatchOutcome(),
+      stillBatchBusy: () => this.stillBatchBusy(),
+      startStillBatch: (items, options) => this.startStillBatch(items, options),
+      stopStillBatch: () => this.stopStillBatch(),
       openStillGenerator: () => this.openStillGenerator(),
       hasVideo: () => this.hasVideoOutput(),
       readBoundary: (boxId, options) => this.readBoundary(boxId, options),
@@ -373,6 +379,35 @@ export class TimelineHost {
     this.stillClient=new StillClient({context:()=>stringifyJSON([this.node.graph?.id,findWidget(this.node,'name')?.value,this.project?.project?.sequence,!!this.removed]),capture:request=>this.prepareStill(request),read:()=>this.readState(),
       write:(state,options)=>this.writeStillState(state,options),request:(url,body)=>this.stillRequest(url,body),
       owner:()=>this.projectStore?.clientId??''});
+    this.stillBatchClient=new StillBatchClient({
+      readState:()=>this.readState(),
+      context:()=>this.referenceContext(),
+      contextFrames:()=>Number.parseInt(widgetValue(node,'context_frames')??'39',10)||39,
+      generateStill:request=>this.generateStill(request),
+      recoverStills:()=>this.recoverStills(),
+      stillControls:()=>this.stillControls(),
+      referenceCatalog:()=>this.referenceCatalog(),
+      openReferencePreparation:keys=>this.editor.cast.preparation.open(keys),
+      readBoundary:(boxId,options)=>this.readBoundary(boxId,options),
+      pinGuide:async file=>{const result=await this.stillRequest('/h3c/stills/pin',{file});if(!result.ok)throw Error(result.error??'Cannot verify guide.');return result;},
+      writeState:(state,options)=>this.writeStillState(state,options),
+      undoStep:recordStep,
+      ready:async()=>{
+        await this.saved.ready;
+        if(this.project?.conflict||this.saved?.hasConflict){
+          this.saved?.syncConflictBanner?.();
+          throw Error('Resolve the story conflict before generating stills.');
+        }
+      },
+      onChange:()=>{
+        this.editor?.stillBatch?.render?.();
+        const fi=this.editor?.frameImages;
+        if(fi?.boxId&&this.editor?.state?.boxes?.some(box=>box.id===fi.boxId)){
+          try{fi.renderGenerateControls?.();}catch{}
+        }
+        this.showProgress();
+      },
+    });
     this.referenceHost={referenceState:()=>this.readState(),referenceContext:()=>this.referenceContext(),
       referenceOwner:()=>this.projectStore?.clientId??'',
       writeReferenceState:(state,options)=>this.writeStillState(state,options),referenceCatalog:()=>this.referenceCatalog(),
@@ -464,6 +499,7 @@ export class TimelineHost {
       this.preflightAbort?.abort();
       this.preflightAbort = null;
       this.referenceClient.stopAfterCurrent();
+      this.stillBatchClient?.stopAfterCurrent();
       this.removed = true;
       this.storyAbort?.abort();
       this.checkAbort?.abort();
@@ -1306,7 +1342,7 @@ export class TimelineHost {
       || watch.running || watch.turn || watch.remaining > 0 || Boolean(this.storyJob) || Boolean(this.checkJob)
       || (graph?._nodes ?? []).some(node => node.h3cTimeline?.storyJob || node.h3cTimeline?.checkJob || node.h3cTimeline?.editor.queuing
         || node.h3cTimeline?.editor.queueBatch || node.h3cTimeline?.submitting || node.h3cTimeline?.feed
-        || node.h3cTimeline?.referenceClient?.busy || node.h3cTimeline?.stillClient?.active.size || node.h3cTimeline?.stillClient?.recovering || node.h3cTimeline?.editor.frameImages.generating
+        || node.h3cTimeline?.referenceClient?.busy || node.h3cTimeline?.stillBatchClient?.busy || node.h3cTimeline?.stillClient?.active.size || node.h3cTimeline?.stillClient?.recovering || node.h3cTimeline?.editor.frameImages.generating
         || node.h3cTimeline?.editor.pictures.busy || node.h3cTimeline?.editor.cast.busy);
     return busy ? 'Finish or cancel Story writing/checking, or use Stop & clear queue, before creating a project.' : null;
   }
@@ -1650,6 +1686,7 @@ export class TimelineHost {
   async stop() {
     if (this.project) throw new Error('API jobs retain their queue receipts. Follow this job in the project status.');
     this.feed?.stop();
+    this.stillBatchClient?.stopAfterCurrent();
     await api.clearItems('queue');
     await api.interrupt();
   }
@@ -2133,10 +2170,11 @@ export class TimelineHost {
     const job=this.stillPromptJob?.id;
     if(job)await this.stillRequest('/h3c/story/cancel',{job});
   }
-  async generateReference(key) {
-    const result=await this.referenceClient.generateAsset(key);this.recoverReferences();return result;
+  async generateReference(key,options) {
+    const result=await this.referenceClient.generateAsset(key,options);this.recoverReferences();return result;
   }
   async approveReference(request) {return applyReferenceApproval(this.referenceHost,request);}
+  async approveReferences(approvals) {return applyReferenceApprovals(this.referenceHost,approvals);}
   recoverImageResult(promptId) {
     if(this.removed||!promptId)return;
     const state=this.readState();
@@ -2154,7 +2192,7 @@ export class TimelineHost {
       run();
     };
     scheduleKind(preparationOf(state).requests,()=>this.recoverReferences());
-    scheduleKind(state.still_requests??[],()=>this.recoverStills());
+    scheduleKind(state.still_requests??[],()=>{this.recoverStills();this.stillBatchClient?.notifySettled(promptId);});
   }
   async recoverReferences() {
     clearTimeout(this.referenceTimer);this.referenceTimer=null;
@@ -2236,6 +2274,12 @@ export class TimelineHost {
     read.catch(()=>{if(this.controlsRead===read)this.controlsRead=null;});
     return read;
   }
+
+  stillBatch() { return this.stillBatchClient?.batch ?? null; }
+  stillBatchOutcome() { return this.stillBatchClient?.lastOutcome ?? null; }
+  stillBatchBusy() { return Boolean(this.stillBatchClient?.busy); }
+  startStillBatch(items, options) { return this.stillBatchClient.run(items, options); }
+  stopStillBatch() { this.stillBatchClient?.stopAfterCurrent(); }
 
   async generateStill(request) {
     if(this.editor?.promptDraftsReady?.()===false)throw new Error('Finish or discard the unsaved prompt fields before generating.');
