@@ -2,6 +2,23 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.6.0] - 2026-12-16
+
+> Chronological batch still generation (Studio UI + MCP `h3_stills_generate_batch`), cut/continuous Last-frame continuity & delegation, reference auto/batch approval, deduplicated FLF2VA Settings switch, and timeline status/undo/cut visual-memory hardening.
+
+### Added
+
+- **Batch still generation & reference auto/batch approval (#145).** Added chronological multi-clip still generation (`web/h3c_still_batch.mjs`, Studio toolbar **Generate stills (N)** dialog, and activity bar progress/stop controls) with full MCP parity via `h3_stills_generate_batch` (`missing` / `unaccepted` / `all` / `selected` scopes, `dry_run`, deterministic idempotent child keys, and atomic pre-validation). Upgraded **Cast → Reference images** with per-category Prepare switches, **Auto-approve** for newly generated/uploaded unapproved references, inline row **Approve**, and atomic **Approve ready (N)** (`POST /h3c/references/approve` `approvals[]` and `h3_references_approve`).
+
+### Changed
+
+- **Unified FLF2VA + cached RefMods switch in clip Settings (#146).** Merged the duplicate **Convert to FLF2VA** button row and **FLF2VA + cached RefMods** switch into one switch directly under **First & last frame**, sharing `setFlfRefmods()` with the native node toggle (`h3c_clip_refmods`) so turning it on consistently adopts endpoint guides, shows inline status (`Convert from REF2VA`, `Active`, `Unavailable`, `Still REF2VA`) and blocking reasons, hides on alternate video layers, and documents FLF2VA-compatible LoRA requirements.
+
+### Fixed
+
+- **Cut Last-frame end-state projection & continuous-join Last delegation (#145).** When clip B continues clip A (`cut: false`), clip A's own Last frame is disabled non-destructively (preserving saved prompts/candidates/guides) and resolves from clip B's First frame across Timeline markers, Shots, Settings, video renders, protection, still preparation, and batch generation. Cut/final Last prompts automatically project the closing shot's elapsed end state (`End state:` / `ending_summary`), prioritize approved Cast/Location sheets over pinning the clip's opening frame, and cache target-kind/duration-aware VL continuity summaries.
+- **Timeline status resilience, Studio undo isolation & cut visual-memory reuse (#143).** Guarded `box_slots`, `box_length`, and `layout_key` so length/drop conflicts mark only affected clips outdated without hiding rendered clips; isolated Studio undo/redo (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Y`) from ComfyUI's canvas undo and reset history on clean project load; capped same-scene silent-cut replay to a phase-aligned 22-frame window, cached Qwen frames without Stage-1 VideoVAE decode, wired `H3C_ContinuityProtection` in bundled examples, and allowed cuts to reuse outdated saved takes on disk.
+
 ## [2.5.0] - 2026-12-09
 
 > Full-parity MCP v0.2.0 refactor with route/node/docs drift guardrails, ComfyUI lifecycle error isolation for malformed AI-authored timelines, sparse subgraph still-input binding fix, and `@audio4+` MCP/docs guards.
