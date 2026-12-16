@@ -154,7 +154,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `target`, `expected_revision?`
 - **Routes**: `POST /h3c/timeline/status`, `GET /h3c/api/v1/projects/{project_id}`
-- **Behavior**: Inspects box, bridge, layer, patch, seam-warning, flatten-eligibility, and media export status in a consistent shape across managed and native projects.
+- **Behavior**: Inspects box, bridge, layer, patch, seam-warning (including `stale_loop` and `loop_tail_trimmed`), flatten-eligibility, seamless loop summary (`status.loop`: `{enabled, box_index, box_id, source_box_index, source_box_id, source_kind, ready, stale, trim_active, reason, preview}` plus per-box `loop_to_start` on the last clip), and media export status in a consistent shape across managed and native projects.
 
 #### `h3_timeline_regeneration`
 - **Safety**: `RO`, `IDEM`
@@ -168,9 +168,10 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Routes**: `POST /h3c/agent/projects/read`, `POST /h3c/agent/projects/save`, `GET /h3c/api/v1/projects/{project_id}`, `PUT /h3c/api/v1/projects/{project_id}`
 - **Behavior**: Revision-checked, `uint64`-seed-safe NLE and settings editor that preserves unknown metadata and automatically manages required `timeline.requires` feature flags (`clip-edits-1`, `video-layers-1`, `scene-map-1`). Supported `operations[].op` values:
   - `set_settings` (`settings`, including `pin_target_audio` and chain settings)
-  - `upsert_box` (`box_id`, `box`, `seed?`, `index?`), `delete_box` (`box_id`)
+  - `set_loop` (`loop` boolean, optional `box_id` or `box_index` defaulting to the last clip — sets/clears `loop_to_start` on the last clip only, rejecting non-last, imported, freeze-frame, or multi-layer last clips, and omitting `loop_to_start` when `false`)
+  - `upsert_box` (`box_id`, `box` including optional last-clip `loop_to_start`, `seed?`, `index?`), `delete_box` (`box_id`) — automatically strips `loop_to_start` from any box that ceases to be the last clip
   - `trim_box` (`box_id`, `trim_in?`, `trim_out?`, `clear_trim_out?`)
-  - `split_box` (`box_id`, `frame`, `new_box_id?`, `source_take?`, `seed?`)
+  - `split_box` (`box_id`, `frame`, `new_box_id?`, `source_take?`, `seed?`) — transfers `loop_to_start` from `left` to `right` when splitting a looped last clip
   - `freeze_frame` (`box_id`, `freeze` or `frame` + `source_take`, `new_box_id?`, `index?`)
   - `add_patch` (`box_id`, `patch`), `update_patch` (`box_id`, `patch_id`, `patch`), `remove_patch` (`box_id`, `patch_id`)
   - `add_marker` (`marker`), `remove_marker` (`marker_id`)
@@ -194,7 +195,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `target` (native), `expected_revision`, `quality` (`draft` | `master`, default `draft`)
 - **Routes**: `POST /h3c/timeline/video/build`
-- **Behavior**: Triggers on-demand build of a native timeline's fast `draft` preview / video-so-far / partial video or final seam-blended `master` full MP4.
+- **Behavior**: Triggers on-demand build of a native timeline's fast `draft` preview / video-so-far / partial video or final seam-blended `master` full MP4. When seamless looping (`loop_to_start: true` on the last clip, without trimming off the closing frame) is active on a complete sequence with > 1 total frame, full/draft assembly automatically trims the final duplicate wrap frame (1 timeline frame = `1/24` s, preserving interpolated 48/72 fps midpoints) and applies a 35 ms raised-cosine cyclic audio crossfade so playback wraps cleanly into Clip 1 frame 0 without a 1-frame freeze or audio click.
 
 #### `h3_timeline_flatten`
 - **Safety**: `WRITE`
@@ -328,7 +329,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `target` (native), `expected_revision`, `box`, `frame_target?`
 - **Routes**: `POST /h3c/stills/sources`
-- **Behavior**: Lists eligible saved frame sources and continuity pins for generating a still guide on a native box. When `frame_target` is `last` on a clip followed by a continuing clip, reports `disabled_by_continuous_next: true` and `delegated_to` (pointing to the next clip's `first` target).
+- **Behavior**: Lists eligible saved frame sources and continuity pins for generating a still guide on a native box. When `frame_target` is `last` on a clip followed by a continuing clip, reports `disabled_by_continuous_next: true` and `delegated_to` (pointing to the next clip's `first` target); when `frame_target` is `last` on a looped last clip (`loop_to_start: true`), reports `disabled_by_loop_to_start: true` and `delegated_to` (pointing to Clip 1's `first` target).
 
 #### `h3_stills_pin`
 - **Safety**: `WRITE`, `IDEM`
@@ -340,19 +341,19 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `target` (native), `expected_revision`, `box`, `recipe`, `frame_target?`, `seed?`, `size?`, `source?`, `continuity?`, `vl_summary?`, `options?`
 - **Routes**: `POST /h3c/stills/prepare`
-- **Behavior**: Prepares a native still generation graph and provenance without queueing. Resolves saved `still_prompt` > `still_prompt_preparation` > clip prompt fallback (automatically projecting closing end-state framing for blank/fallback cut or final `last` frames, and using hybrid reference/VL continuity). Rejects disabled continuous `last` targets — target the following clip's `first` frame instead.
+- **Behavior**: Prepares a native still generation graph and provenance without queueing. Resolves saved `still_prompt` > `still_prompt_preparation` > clip prompt fallback (automatically projecting closing end-state framing for blank/fallback cut or final `last` frames, and using hybrid reference/VL continuity). Rejects disabled continuous `last` targets (target the following clip's `first` frame instead) and looped last-clip `last` targets (`loop_to_start: true` locks the last frame to Clip 1's frame 0).
 
 #### `h3_stills_generate`
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `target` (native), `expected_revision`, `request_key`, `box`, `recipe`, `frame_target?`, `seed?`, `size?`, `source?`, `continuity?`, `vl_summary?`, `options?`
 - **Routes**: `POST /h3c/stills/prepare`, `POST /prompt`
-- **Behavior**: Prepares, persists an owned receipt, and submits one still candidate job under a durable `request_key` (with the same cut-`last` end-state resolution and disabled continuous-`last` rejection as `h3_stills_prepare`). Poll via `h3_job_status`; accept explicitly via `h3_save_project` or `h3_timeline_edit`.
+- **Behavior**: Prepares, persists an owned receipt, and submits one still candidate job under a durable `request_key` (with the same cut-`last` end-state resolution and disabled continuous/looped `last` rejection as `h3_stills_prepare`). Poll via `h3_job_status`; accept explicitly via `h3_save_project` or `h3_timeline_edit`.
 
 #### `h3_stills_generate_batch`
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `target` (native), `expected_revision`, `request_key`, `recipe`, `scope` (`missing` | `unaccepted` | `all` | `selected`, default `missing`), `targets?` (list of `{box, frame_target?, seed?, continuity?: auto | off}` for `scope="selected"`), `box_ids?`, `kinds?` (list of `first` | `last` | `shot`, default all three), `size?`, `continuity?` (`auto` | `off`), `dry_run` (default `false`)
 - **Routes**: `POST /h3c/stills/prepare`, `POST /prompt`
-- **Behavior**: Plans (`dry_run=true`) or batch-submits owned still candidate jobs chronologically across eligible clips under deterministic idempotent child keys (`{request_key}#{box}:{target}`). Automatically skips disabled continuous `last` frames (resolved from the following clip's `first`), imported clips, empty prompts, and in-flight requests; in `missing`/`unaccepted` scopes also skips continuous `first` frames whose predecessor clip already has rendered video. Prepares all unsubmitted items before queueing any `/prompt` runs so validation failures leak zero jobs; poll each returned handle via `h3_job_status`.
+- **Behavior**: Plans (`dry_run=true`) or batch-submits owned still candidate jobs chronologically across eligible clips under deterministic idempotent child keys (`{request_key}#{box}:{target}`). Automatically skips disabled continuous `last` frames (`disabled_continuous_last`, resolved from the following clip's `first`), looped last-clip `last` frames (`disabled_loop_last`, resolved from Clip 1's opening frame), imported clips, empty prompts, and in-flight requests; in `missing`/`unaccepted` scopes also skips continuous `first` frames whose predecessor clip already has rendered video. Prepares all unsubmitted items before queueing any `/prompt` runs so validation failures leak zero jobs; poll each returned handle via `h3_job_status`.
 
 #### `h3_references_catalog`
 - **Safety**: `RO`, `IDEM`

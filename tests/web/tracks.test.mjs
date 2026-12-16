@@ -58,3 +58,100 @@ test('generation validation and scene memory use the selected track',()=>{
  assert.equal(model.carryConflict(s,2,39),'');s.boxes[2].start=60;
  assert.match(model.carryConflict(s,2,39),/adjacent/);
 });
+
+test('tracks mode loop helpers honor track priority and TrackEditor enforces last-clip invariant and loop badge', async () => {
+ const {installDom, findAll} = await import('./fake_dom.mjs');
+ installDom();
+ const element = Object.getPrototypeOf(document.createElement('div'));
+ element.getBoundingClientRect ??= () => ({left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100});
+ if (!('validity' in element)) Object.defineProperty(element, 'validity', {get: () => ({valid: true})});
+ element.querySelectorAll ??= () => [];
+ element.querySelector ??= () => null;
+ element.setCustomValidity ??= () => {};
+ element.focus ??= () => {};
+ const {TrackEditor} = await import('../../web/h3c_track_editor.mjs');
+ const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+
+ // Fixture has v1: A [0,48), B [48,120) and v2 (higher priority): C [24,72).
+ const s = sample();
+ assert.equal(model.firstClipIndex(s), 0, 'A covers frame 0');
+ assert.equal(model.lastClipIndex(s), 2, 'B ends at max(end)=120');
+
+ // Equal-priority tie-break for firstClipIndex picks higher box index (parity with backend/MCP).
+ const equalTie = {
+  version: 1,
+  tracks: [{id: 'v1', type: 'video', name: 'Video 1'}],
+  boxes: [
+   {id: 'x', track: 'v1', start: 0, frames: 24, exact: true, cut: true, prompt: 'X', seed: 1},
+   {id: 'y', track: 'v1', start: 0, frames: 24, exact: true, cut: true, prompt: 'Y', seed: 2},
+  ],
+ };
+ assert.equal(model.firstClipIndex(equalTie), 1, 'equal-priority firstClipIndex breaks ties by higher index');
+
+ // When every clip ending at max(end) has a continuing follower, lastClipIndex returns null (parity with backend/MCP).
+ const nonTerminal = {
+  version: 1,
+  tracks: [{id: 'v1', type: 'video', name: 'Video 1'}],
+  boxes: [
+   {id: 'x', track: 'v1', start: 0, frames: 48, exact: true, cut: true, prompt: 'X', seed: 1},
+   {id: 'y', track: 'v1', start: 48, frames: 0, exact: true, cut: false, prompt: 'Y', seed: 2},
+  ],
+ };
+ // Override visible length via trim_in === rendered so x ends at 48 with continuing follower y at 48..48;
+ // wait: y itself has no continuing follower, so verify with custom trackIndex where atEnd has only non-terminal.
+ const fakeTi = {
+  placements: [{id: 'x', track: 'v1', start: 0, end: 48}, {id: 'y', track: 'v1', start: 48, end: 47}],
+  nextIndex: [1, null],
+  prevIndex: [null, 0],
+  prevAnyIndex: [null, 0],
+  posInTrack: [0, 1],
+  byTrack: new Map([['v1', [0, 1]]]),
+  durationFrames: 48,
+ };
+ assert.equal(model.lastClipIndex(nonTerminal, fakeTi), null, 'returns null when no at-end clip is terminal');
+
+ // If a higher-priority track v2 also covers frame 0 and ends at 120, higher-priority track wins!
+ s.boxes[1].start = 0; // C covers [0,48) on v2 (higher priority than v1)
+ assert.equal(model.firstClipIndex(s), 1, 'higher-priority v2 clip covering frame 0 wins as firstClipIndex');
+ const topTail = {id: 'D', track: 'v2', start: 72, frames: 48, exact: true, cut: true, prompt: 'Top tail', seed: 4, loop_to_start: true};
+ s.boxes.push(topTail);
+ assert.equal(model.lastClipIndex(s), 3, 'higher-priority v2 clip ending at max(end)=120 wins as lastClipIndex');
+ assert.equal(model.isLastClip(s, 3), true);
+ assert.equal(model.isLastClip(s, 2), false);
+ assert.equal(model.isLoopClosing(s, 3), true);
+ assert.equal(model.isLoopEnabled(s), true);
+
+ // TrackEditor renders the Loop badge on the looped last clip and clears loop_to_start if another clip moves later.
+ const host = {
+  text: model.serialize(s),
+  read() { return this.text; },
+  write(v) { this.text = v; },
+  context: () => 39,
+  connected: () => ({images: [], audios: []}),
+  viewUrl: (f) => `/view?filename=${f.filename}`,
+  changed() {},
+ };
+ const ed = new TimelineEditor(host);
+ try {
+  // Without an opening frame on Clip C yet, the track badge warns; once Clip C has a First guide it turns ready.
+  let badges = findAll(ed.trackEditor.rows, (n) => n.classList?.contains('h3ct-loop-badge'));
+  assert.equal(badges.length, 1);
+  assert.match(badges[0].textContent, /⚠ Loop/);
+  ed.state.boxes[1].previews = [{target: {kind: 'first'}, frame: 0, guide: {filename: 'c_first.png', subfolder: '', type: 'output'}}];
+  ed.renderTrack();
+  badges = findAll(ed.trackEditor.rows, (n) => n.classList?.contains('h3ct-loop-badge'));
+  assert.equal(badges.length, 1);
+  assert.match(badges[0].textContent, /↻ Loop/);
+  const loopedTile = findAll(ed.trackEditor.rows, (n) => n.dataset?.boxId === 'D')[0];
+  assert.equal(loopedTile.classList.contains('loop-closing'), true);
+
+  // Adding a clip at frame 120 makes D non-last; TrackEditor.mutate() clears D.loop_to_start automatically.
+  ed.playheadFrame = 120;
+  ed.trackEditor.selectedTrack = 'v1';
+  ed.trackEditor.addClip();
+  const dBox = ed.state.boxes.find((b) => b.id === 'D');
+  assert.equal(dBox.loop_to_start, undefined, 'TrackEditor.mutate clears loop_to_start once clip is no longer last');
+ } finally {
+  ed.destroy();
+ }
+});

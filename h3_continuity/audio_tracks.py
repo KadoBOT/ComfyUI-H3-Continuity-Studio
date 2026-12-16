@@ -176,12 +176,13 @@ def soundtrack_sources(clips):
     return sources
 
 
-def place(clips, sources, parts):
+def place(clips, sources, parts, *, loop_wrap=False):
     """The full video's audio: `clips` from their decoded `sources` by slot, on the full video's clock.
 
     `parts` holds (played frames, is a bridge) for the full video's boxes and bridges in order. A clip starts with
     the box its start falls in, after the bridges before that box, and plays straight through; it is cut at the end.
-    Overlapping clips add up within full scale. Returns (waveform [C, S], sample_rate)."""
+    Overlapping clips add up within full scale. When `loop_wrap=True`, cyclically crossfades the loop wrap boundary
+    using any extra soundtrack samples past the trimmed final frame. Returns (waveform [C, S], sample_rate)."""
     rate = sources[clips[0]["slot"]]["sample_rate"]
     waves = {}
     for clip in clips:
@@ -192,17 +193,46 @@ def place(clips, sources, parts):
             wave = comfy.audio.resample(wave, source["sample_rate"], rate)
         waves[clip["slot"]] = wave
     channels = 2 if any(wave.shape[0] >= 2 for wave in waves.values()) else 1
-    out = torch.zeros(channels, sample_at_frame(sum(part['frames'] for part in parts), rate))
+    total_frames = sum(part['frames'] for part in parts)
+    total_samples = sample_at_frame(total_frames, rate)
+    out = torch.zeros(channels, total_samples)
     for clip in clips:
         wave = waves[clip["slot"]]
         wave = wave[:channels] if wave.shape[0] >= channels else wave.repeat(channels, 1)
         windows = audio_windows.on_output(clip,clip.get('windows',audio_windows.resolve(clip,[])),parts)
         out += samples(dict(waveform=wave,sample_rate=rate),windows,0,out.shape[-1],clip.get('sample_clock'))
-    return out.clamp_(-1, 1), rate
+    out = out.clamp_(-1, 1)
+    if loop_wrap and parts and total_samples > 0:
+        from . import media
+        last_part = dict(parts[-1])
+        last_part['frames'] = last_part['frames'] + 1
+        if last_part.get('coverage'):
+            cov = [dict(span) for span in last_part['coverage']]
+            cov[-1]['frames'] = cov[-1]['frames'] + 1
+            last_part['coverage'] = cov
+        extended_parts = [*parts[:-1], last_part]
+        tail_end = sample_at_frame(total_frames + 1, rate)
+        tail_len = max(0, tail_end - total_samples)
+        extra_tail = None
+        if tail_len >= 2:
+            tail = torch.zeros(channels, tail_len)
+            has_tail_coverage = False
+            boundary_sec = total_frames / FPS
+            for clip in clips:
+                wave = waves[clip["slot"]]
+                wave = wave[:channels] if wave.shape[0] >= channels else wave.repeat(channels, 1)
+                ext_windows = audio_windows.on_output(clip, clip.get('windows', audio_windows.resolve(clip, [])), extended_parts)
+                if any(w['start'] + w['duration'] > boundary_sec + 1e-9 for w in ext_windows):
+                    has_tail_coverage = True
+                    tail += samples(dict(waveform=wave, sample_rate=rate), ext_windows, total_samples, tail_end, clip.get('sample_clock'))
+            if has_tail_coverage:
+                extra_tail = tail.clamp_(-1, 1)
+        out = media.apply_loop_audio_crossfade(out, rate, extra_tail=extra_tail).clamp_(-1, 1)
+    return out, rate
 
 
-def soundtrack_audio(clips, parts):
-    return place(clips, {clip["slot"]: read(clip["file"]) for clip in clips}, parts)
+def soundtrack_audio(clips, parts, *, loop_wrap=False):
+    return place(clips, {clip["slot"]: read(clip["file"]) for clip in clips}, parts, loop_wrap=loop_wrap)
 
 
 def named(clips):

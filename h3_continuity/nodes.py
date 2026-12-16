@@ -157,6 +157,7 @@ UNSAVED = (
     "stack_stem",
     "stack_video",
     "patch_ids",
+    "loop_trim",
 )
 # Sentinel distinguishing an omitted/unconnected optional lazy socket from a connected unevaluated one (None).
 _UNCONNECTED = object()
@@ -635,6 +636,8 @@ class H3C_SaveSegment(io.ComfyNode):
                     _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
                 if guide_frames is not None:
                     store.save_guide_frame(folder, entry, guide_frame(guide_frames, entry))
+                    if entry["context_frames"] == 0 and guide_frames.shape[0] > 0:
+                        store.save_first_guide_frame(folder, entry, guide_frames[0])
                     store.save_memory_frames(folder, entry, guide_frames)
                     end_idx = entry["context_frames"] + played if played is not None else entry["frames"]
                     entry["exit_motion"] = round(media.exit_motion_score(guide_frames[:end_idx], fps=24.0), 4)
@@ -951,7 +954,7 @@ class H3C_SaveSegment(io.ComfyNode):
                                                   crf, _spliced_bridges(folder, manifest, segment, keys),
                                                   record.get("soundtrack", ()), managed_owner=sequence_owner(cls),
                                                   replaced=_replaced(folder, manifest, record), background=True,
-                                                  restack=segment.restack))
+                                                  restack=segment.restack, loop_trim=bool(record.get("loop_trim"))))
             if notes:
                 info += " " + " ".join(notes)
         _notify(sequence.name)
@@ -1238,6 +1241,10 @@ class H3C_SaveSegment(io.ComfyNode):
             if staged_mp4 is not None:
                 os.replace(staged_mp4, os.path.join(folder, stem + ".mp4"))
                 staged_mp4 = None
+            base_first = os.path.join(base_dir, base_entry["stem"] + "_first.png")
+            dst_first = os.path.join(folder, stem + "_first.png")
+            if os.path.isfile(base_first) and os.path.abspath(base_first) != os.path.abspath(dst_first):
+                shutil.copy2(base_first, dst_first)
             base_last = os.path.join(base_dir, base_entry["stem"] + "_last.png")
             dst_last = os.path.join(folder, stem + "_last.png")
             if os.path.isfile(base_last) and os.path.abspath(base_last) != os.path.abspath(dst_last):
@@ -1313,6 +1320,7 @@ class H3C_SaveSegment(io.ComfyNode):
                         waveform = raw_wave
 
             staged_mp4 = None
+            staged_first_rgb = None
             staged_last_rgb = None
             if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
                 src_mp4 = os.path.join(folder, stack_video["file"])
@@ -1324,7 +1332,9 @@ class H3C_SaveSegment(io.ComfyNode):
                     shutil.copy2(src_mp4, staged_mp4)
                     frame_total = int(stack_video.get("frames") or record.get("played") or frames)
                     last_idx = max(0, frame_total - 1)
-                    staged_last_rgb = media.read_frames(staged_mp4, [last_idx])[last_idx]
+                    edge_frames = media.read_frames(staged_mp4, [0, last_idx])
+                    staged_first_rgb = edge_frames[0]
+                    staged_last_rgb = edge_frames[last_idx]
                 except BaseException:
                     if os.path.exists(staged_mp4):
                         os.remove(staged_mp4)
@@ -1371,6 +1381,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     dst_mp4 = os.path.join(folder, dst_file)
                     os.replace(staged_mp4, dst_mp4)
                     staged_mp4 = None
+                    store.save_first_frame(folder, entry, torch.from_numpy(staged_first_rgb.astype("float32") / 255.0))
                     store.save_last_frame(folder, entry, torch.from_numpy(staged_last_rgb.astype("float32") / 255.0))
                     entry["video"] = {**stack_video, "file": dst_file}
 
@@ -1394,7 +1405,7 @@ class H3C_SaveSegment(io.ComfyNode):
                                                   crf, _spliced_bridges(folder, manifest, segment, keys),
                                                   record.get("soundtrack", ()), managed_owner=sequence_owner(cls),
                                                   replaced=_replaced(folder, manifest, record), background=True,
-                                                  restack=segment.restack))
+                                                  restack=segment.restack, loop_trim=bool(record.get("loop_trim"))))
             if notes:
                 info += " " + " ".join(notes)
         _notify(sequence.name)
@@ -1521,6 +1532,7 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
                 raise
             overlap_record = {"file": overlap_file, "frames": int(overlap_images.shape[0]), "fps": fps,
                               "color_space": color_space, "codec": codec}
+    store.save_first_frame(folder, entry, new_images[0])
     store.save_last_frame(folder, entry, last_image)
     entry["video"] = {"file": file, "fps": fps, "width": encoded[0], "height": encoded[1], "frames": expected,
                       "color_space": color_space, "codec": codec}
@@ -1549,11 +1561,12 @@ def _not_rebuilt(error):
     return f"Full video not rebuilt: {str(error).removeprefix('H3 Timeline: ').rstrip('.')}."
 
 
-def ordered_parts(manifest, spliced=(), replaced=(), *, timeline=None):
+def ordered_parts(manifest, spliced=(), replaced=(), *, timeline=None, loop_trim=False):
     """The full video's parts in order, each (entry, first frame, frames, inserts time): every saved segment, each
     `spliced` bridge before the segment of its box, and each `replaced` candidate at its box's join in place of the
     frames it covers on both sides. When `timeline` is provided, raw (unstacked) segments are sliced to their
-    non-destructive `[trim_in : trim_out]` visible range without double-trimming already-sliced stacks."""
+    non-destructive `[trim_in : trim_out]` visible range without double-trimming already-sliced stacks.
+    When `loop_trim=True`, trims 1 duplicate wrap frame from the final part so the loop repeats seamlessly."""
     segments = manifest["segments"]
     by_box = {(entry.get("timeline") or {}).get("box"): entry for entry in segments}
     leading = {entry["box"]: entry for entry in spliced}
@@ -1593,6 +1606,12 @@ def ordered_parts(manifest, spliced=(), replaced=(), *, timeline=None):
         if count < 1:
             raise ValueError(f"H3 Timeline: replacements leave no frame of segment {entry['index']}")
         parts.append((entry, first, count, False))
+    if loop_trim and parts:
+        last_entry, last_first, last_count, last_inserted = parts[-1]
+        if last_count > 1:
+            parts[-1] = (last_entry, last_first, last_count - 1, last_inserted)
+        elif len(parts) > 1 and last_count == 1:
+            parts.pop()
     return parts
 
 
@@ -1621,7 +1640,7 @@ def audio_parts(manifest, ordered):
     return result
 
 
-def _generated_audio(folder, parts):
+def _generated_audio(folder, parts, *, loop_wrap=False):
     """The parts' own audio, each window from its saved waveform, tick-aligned across carried seams."""
     items = []
     for part in parts:
@@ -1630,7 +1649,7 @@ def _generated_audio(folder, parts):
         sr = e.get("audio_sample_rate")
         wave = store.load_waveform(folder, e) if sr else None
         items.append((e, first, count, store.played_frames(e), wave, sr, inserted))
-    return media.assemble_entry_audio(items)
+    return media.assemble_entry_audio(items, loop_wrap=loop_wrap)
 
 
 def _video_windows(folder, parts):
@@ -1702,7 +1721,7 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 
 
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
-                       background=False, kind="full", restack=None, blend_seams=None, preset=None):
+                       background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it plays them instead of the
     segments' audio, on the Timeline's clock: only spliced bridges add time.
@@ -1719,6 +1738,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
         blend_seams = (kind == "full")
     if preset is None:
         preset = "medium" if kind == "full" else "veryfast"
+    effective_loop_trim = bool(loop_trim) and kind in ("full", "draft")
     with sequence_lock(folder):
         from .timeline_api.service import authorize_sequence
         authorize_sequence(name, managed_owner, "full_video")
@@ -1737,15 +1757,18 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
             except ValueError:
                 sources = ()
             existing_master = store.current_full_video(folder, manifest, [*spliced, *replaced], sources,
-                                                       key="full_video", blend_seams=True)
+                                                       key="full_video", blend_seams=True,
+                                                       loop_trim=effective_loop_trim)
             if existing_master is not None:
                 return f"Full video: {os.path.join(folder, existing_master['file'])}."
         if background:
             plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
-                                          defer_audio=True, blend_seams=blend_seams, preset=preset)
+                                          defer_audio=True, blend_seams=blend_seams, preset=preset,
+                                          loop_trim=effective_loop_trim)
         else:
             plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
-                                          blend_seams=blend_seams, preset=preset)
+                                          blend_seams=blend_seams, preset=preset,
+                                          loop_trim=effective_loop_trim)
         if plan is not None:
             plan["kind"] = kind
             plan["restack"] = restack
@@ -1838,7 +1861,7 @@ def _notify(name):
 
 
 def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, *, defer_audio=False,
-                     blend_seams=True, preset="medium"):
+                     blend_seams=True, preset="medium", loop_trim=False):
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
     segments = manifest["segments"]
     if not segments:
@@ -1854,14 +1877,14 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
     except ValueError as error:
         return None, _not_rebuilt(error)
     fingerprint = store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources,
-                                               blend_seams=blend_seams)
+                                               blend_seams=blend_seams, loop_trim=loop_trim)
     if fingerprint is None:
         return None, "Full video not rebuilt: a segment video or audio source is missing."
     master_fingerprint = (fingerprint if blend_seams
                           else store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources,
-                                                            blend_seams=True))
+                                                            blend_seams=True, loop_trim=loop_trim))
     try:
-        ordered = ordered_parts(manifest, spliced, replaced)
+        ordered = ordered_parts(manifest, spliced, replaced, loop_trim=loop_trim)
     except ValueError as error:
         return None, _not_rebuilt(error)
     raw_seams = _video_seams(folder, ordered)
@@ -1873,15 +1896,16 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                           copy.deepcopy(ordered))
     elif soundtrack:
         try:
-            audio = audio_tracks.soundtrack_audio(soundtrack, audio_parts(manifest, ordered))
+            audio = audio_tracks.soundtrack_audio(soundtrack, audio_parts(manifest, ordered), loop_wrap=loop_trim)
         except ValueError as error:
             return None, _not_rebuilt(error)
     else:
-        audio = _generated_audio(folder, ordered)
+        audio = _generated_audio(folder, ordered, loop_wrap=loop_trim)
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
+            "loop_trim": bool(loop_trim),
             "windows": _video_windows(folder, ordered),
             "seams": raw_seams if blend_seams else None, "audio": audio, "_deferred_audio": deferred_audio,
             "crf": crf, "heard": audio_tracks.named(soundtrack) if soundtrack else ""}, ""
@@ -1906,17 +1930,18 @@ def _finish_full_video(plan):
     folder, name = plan["folder"], plan["name"]
     kind = plan.get("kind", "full")
     key, suffix = VIDEO_KINDS[kind]
+    loop_trim = bool(plan.get("loop_trim", False))
     audio = plan["audio"]
     deferred = plan.get("_deferred_audio")
     if audio is None and deferred is not None:
         soundtrack, parts_for_soundtrack, ordered = deferred
         if soundtrack:
             try:
-                audio = audio_tracks.soundtrack_audio(soundtrack, parts_for_soundtrack)
+                audio = audio_tracks.soundtrack_audio(soundtrack, parts_for_soundtrack, loop_wrap=loop_trim)
             except ValueError as error:
                 return _not_rebuilt(error)
         else:
-            audio = _generated_audio(folder, ordered)
+            audio = _generated_audio(folder, ordered, loop_wrap=loop_trim)
     temporary = os.path.join(folder, f"{name}{suffix.removesuffix('.mp4')}.{threading.get_ident()}.tmp.mp4")
     seams = plan.get("seams")
     report = {}
@@ -1941,11 +1966,11 @@ def _finish_full_video(plan):
         joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
         if (joined != plan["segments"] or store.full_video_fingerprint(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                blend_seams=verify_blend) != expected_fp):
+                blend_seams=verify_blend, loop_trim=loop_trim) != expected_fp):
             discarded_written = True
         elif kind == "draft" and store.current_full_video(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                key="full_video", blend_seams=True) is not None:
+                key="full_video", blend_seams=True, loop_trim=loop_trim) is not None:
             discarded_written = True
             existing = latest["full_video"]["file"]
             try:

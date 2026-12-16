@@ -449,12 +449,18 @@ def normalize(line):
     except ValueError as error:
         fail("timeline", str(error))
     line["version"], line["prompt"] = 1, parsed.prompt
+    last_idx = rules.last_clip_index(parsed)
     for index, (raw, box) in enumerate(zip(line.setdefault("boxes", []), parsed.boxes)):
         # The dataclass owns recognized normalization, the dictionary owns opaque consumer fields.
         normalized = dataclasses.asdict(box)
         if not box.flf_refmods:
             normalized.pop("flf_refmods")
             raw.pop("flf_refmods", None)
+        if not box.loop_to_start or index != last_idx:
+            if box.loop_to_start and index != last_idx:
+                box.loop_to_start = False
+            normalized.pop("loop_to_start", None)
+            raw.pop("loop_to_start", None)
         for field_name, default_val in (("beat", ""), ("ending_summary", ""), ("story_outdated", False), ("prompt_origin", "ai")):
             if field_name not in raw and normalized.get(field_name) == default_val:
                 normalized.pop(field_name, None)
@@ -662,7 +668,8 @@ def _prepare(body):
                           delivered_range=[start, start + plan.frames],
                           generated_range=[start - plan.carried, start - plan.carried + plan.generated],
                           carry_range=[start - plan.carried, start], effective_prompt=plan.prompt,
-                          text_window=plan.text_window, guides=[dict(frame=frame, file=file) for frame, file in guides], notes=plan.notes))
+                          text_window=plan.text_window, guides=[dict(frame=frame, file=file) for frame, file in guides], notes=plan.notes,
+                          **({"loop_to_start": True} if rules.is_loop_closing(parsed, index) else {})))
     inputs["name"], inputs["timeline"] = name, compact(line)
     if ui is not None:
         node = ui_node(ui, target, "H3C_Timeline")

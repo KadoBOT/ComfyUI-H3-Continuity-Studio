@@ -172,3 +172,109 @@ test('FrameImages.renderGenerateControls guards stale/null boxId and picks closi
   assert.match(frames.promptExcerpt.textContent, /Using end state \(4s\): Mira sets the brass key on the marble counter\./);
   assert.doesNotMatch(frames.promptExcerpt.textContent, /doorway/);
 });
+
+test('loop_to_start model invariants: last-clip only, serialization, disallowed types, single-clip validation, and picture outputs', async () => {
+  const {syncImageOutputs} = await import('../../web/h3c_timeline_images.mjs');
+  // 1. Existing timelines without loop_to_start serialize identically and add no requires token.
+  const plain = model.parseState(JSON.stringify({version: 1, prompt: '', boxes: [
+    {id: 'a', frames: 73, exact: true, cut: true, prompt: 'Opening.', seed: 1, first: 'image1'},
+    {id: 'b', frames: 68, cut: false, prompt: 'Closing.', seed: 2, last: 'image2'},
+  ]}));
+  const plainSaved = JSON.parse(model.serialize(plain));
+  assert.equal('loop_to_start' in plainSaved.boxes[0], false);
+  assert.equal('loop_to_start' in plainSaved.boxes[1], false);
+  assert.equal(plainSaved.requires, undefined);
+
+  // 2. Enabling loop_to_start on last clip round-trips without requires, disables last non-destructively, and guides FLF2VA.
+  plain.boxes[1].loop_to_start = true;
+  const loopedText = model.serialize(plain);
+  const loopedDoc = JSON.parse(loopedText);
+  assert.equal(loopedDoc.boxes[1].loop_to_start, true);
+  assert.equal(loopedDoc.boxes[1].last, 'image2', 'saved box.last is preserved on disk');
+  assert.equal(loopedDoc.requires, undefined, 'loop_to_start adds no mandatory requires token');
+  const reloaded = model.parseState(loopedText);
+  assert.equal(model.isLoopClosing(reloaded, 1), true);
+  assert.equal(model.isLoopClosing(reloaded, 0), false);
+  assert.equal(model.isLoopEnabled(reloaded), true);
+  assert.equal(model.isLoopTrimActive(reloaded), true);
+  assert.equal(model.isLastFrameDisabled(reloaded, 1), true);
+
+  const info = model.describeBox(reloaded, 1, {images: new Set(['image1', 'image2']), audios: new Set()}, 39);
+  assert.equal(info.mode, 'FLF2VA');
+  assert.deepEqual(info.guides, [{name: 'Clip 1 frame 0', frame: 'last'}]);
+  assert.deepEqual(info.problems, []);
+
+  // syncImageOutputs counts the loop-closing Last frame guide so FLF2VA has at least image_1.
+  const fakeNode = {
+    outputs: [],
+    properties: {},
+    widgets: [{name: 'context_frames', value: 39}],
+    addOutput(name, type) { this.outputs.push({name, type}); },
+  };
+  syncImageOutputs(fakeNode, reloaded, loopedText);
+  assert.ok(fakeNode.outputs.some((o) => o.name === 'image_1'));
+
+  // 3. Last-clip-only invariant enforced on normalize, addBox, moveBox, duplicateBox, removeBox.
+  reloaded.boxes[0].loop_to_start = true;
+  model.normalize(reloaded, 39);
+  assert.equal(reloaded.boxes[0].loop_to_start, undefined, 'normalize strips loop_to_start from non-last clip');
+  assert.equal(reloaded.boxes[1].loop_to_start, true);
+
+  model.addBox(reloaded, 39);
+  assert.equal(reloaded.boxes[1].loop_to_start, undefined, 'addBox clears loop_to_start from previous last clip');
+  reloaded.boxes[2].loop_to_start = true;
+  model.moveBox(reloaded, 2, -1, 39);
+  assert.equal(reloaded.boxes[1].loop_to_start, undefined, 'moveBox clears loop_to_start when moved off last');
+  reloaded.boxes[2].loop_to_start = true;
+  model.duplicateBox(reloaded, 2, 39);
+  assert.equal(reloaded.boxes[2].loop_to_start, undefined, 'duplicateBox clears loop_to_start from original');
+  assert.equal(reloaded.boxes[3].loop_to_start, undefined, 'duplicateBox does not copy loop_to_start to duplicate');
+
+  // 4. Disallowed last-clip types: imported, freeze, stacked layers.
+  for (const [label, patch] of [
+    ['imported', {imported: true, frames: 48, exact: true}],
+    ['freeze', {freeze: {source_take: 't1', source_frame: 0, frames: 24}, frames: 24, exact: true}],
+    ['layers', {layers: [{id: 'v2', prompt: 'Alt', seed: 9}], switch: {cuts: [{at: 20, to: 'v2'}], fade: 0, sound: 'screen'}}],
+  ]) {
+    const s = model.parseState(JSON.stringify({version: 1, prompt: '', boxes: [
+      {id: 'a', frames: 48, exact: true, cut: true, prompt: 'First.', seed: 1},
+      {id: 'b', frames: 48, exact: true, cut: true, prompt: 'Last.', seed: 2, loop_to_start: true, ...patch},
+    ]}));
+    assert.equal(model.isLoopClosing(s, 1), false, `${label} cannot be loop closing`);
+    const desc = model.describeBox(s, 1, {images: new Set(), audios: new Set()}, 39);
+    assert.ok(desc.problems.some((p) => /Loop to start is unavailable/.test(p)), `${label} surfaces problem`);
+  }
+
+  // 5. Single-clip loop requires authored First frame and >= 2 frames.
+  const singleMissing = model.parseState(JSON.stringify({version: 1, prompt: '', boxes: [
+    {id: 'solo', frames: 73, exact: true, cut: true, prompt: 'Orbit.', seed: 1, loop_to_start: true},
+  ]}));
+  const soloMissingDesc = model.describeBox(singleMissing, 0, {images: new Set(), audios: new Set()}, 39);
+  assert.ok(soloMissingDesc.problems.some((p) => /single clip requires a First frame/i.test(p)));
+
+  singleMissing.boxes[0].frames = 1;
+  singleMissing.boxes[0].first = 'image1';
+  const soloShortDesc = model.describeBox(singleMissing, 0, {images: new Set(['image1']), audios: new Set()}, 39);
+  assert.ok(soloShortDesc.problems.some((p) => /at least 2 frames/i.test(p)));
+
+  singleMissing.boxes[0].frames = 73;
+  const soloOkDesc = model.describeBox(singleMissing, 0, {images: new Set(['image1']), audios: new Set()}, 39);
+  assert.deepEqual(soloOkDesc.problems, []);
+  assert.equal(soloOkDesc.mode, 'FLF2VA');
+
+  // 6. endpointGuide delegates looped Last to Clip 1 First, and applyFrameGuide rejects Last on looped last clip.
+  const guided = model.parseState(JSON.stringify({version: 1, prompt: '', boxes: [
+    {id: 'a', frames: 73, exact: true, cut: true, prompt: 'Start.', seed: 1, previews: [{target: {kind: 'first'}, frame: 0, guide: file('c1_first')}]},
+    {id: 'b', frames: 73, exact: true, cut: true, prompt: 'End.', seed: 2, loop_to_start: true, previews: [{target: {kind: 'last'}, frame: 72, guide: file('preserved_last')}]},
+  ]}));
+  const delegated = endpointGuide(guided, 1, 39, 'last');
+  assert.deepEqual(delegated?.guide, file('c1_first'));
+  assert.equal(delegated?.loopDelegated, true);
+  assert.equal(delegated?.delegatedFrom, 'a');
+  assert.throws(
+    () => applyFrameGuide(guided, 'b', {kind: 'last'}, file('rejected'), {context: 39}),
+    /Loop to start/,
+  );
+  // Preserved Last guide remains untouched.
+  assert.deepEqual(guided.boxes[1].previews[0].guide, file('preserved_last'));
+});

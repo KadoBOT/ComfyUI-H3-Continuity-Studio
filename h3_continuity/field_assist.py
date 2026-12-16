@@ -546,6 +546,11 @@ def build_prompts(
     carry_frames = ctx.get("carry_frames")
     if isinstance(carry_frames, (int, float)) and not isinstance(carry_frames, bool) and carry_frames > 0:
         timing_lines.append(f"- Replay carry frames: {int(carry_frames)}")
+    if ctx.get("loop_to_start") is True:
+        timing_lines.append(
+            "- Loop to start: this final clip transitions seamlessly back into Clip 1's opening frame; "
+            "guide closing motion, camera framing, and lighting smoothly back toward that opening state."
+        )
     shot_timing = ctx.get("shot_timing")
     if isinstance(shot_timing, dict):
         st_parts = []
@@ -1098,6 +1103,11 @@ def _format_timing_lines(ctx: dict) -> list[str]:
     carry_frames = ctx.get("carry_frames")
     if isinstance(carry_frames, (int, float)) and not isinstance(carry_frames, bool) and carry_frames > 0:
         timing_lines.append(f"- Replay carry frames: {int(carry_frames)}")
+    if ctx.get("loop_to_start") is True:
+        timing_lines.append(
+            "- Loop to start: this final clip transitions seamlessly back into Clip 1's opening frame; "
+            "guide closing motion, camera framing, and lighting smoothly back toward that opening state."
+        )
     shots_timing = ctx.get("shots_timing")
     if isinstance(shots_timing, list) and shots_timing:
         for st in shots_timing:

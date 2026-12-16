@@ -154,3 +154,169 @@ class TimelineEditTest(unittest.TestCase):
         saved_legacy = json.loads(res_legacy['document_json'])
         legacy = next(c for c in saved_legacy['timeline']['audio_clips'] if c['slot'] == 'audio1')
         self.assertEqual(legacy['start'], 1)
+
+    def test_set_loop_and_structural_invariants_linear(self):
+        # Single-clip timeline: set_loop defaults to last clip (b1) and omits requires flag.
+        res1 = self.tools.h3_timeline_edit(
+            self.target, {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='set_loop', loop=True)],
+        )
+        saved1 = json.loads(res1['document_json'])
+        self.assertTrue(saved1['timeline']['boxes'][0]['loop_to_start'])
+        self.assertNotIn('requires', saved1['timeline'])
+        self.assertEqual(res1['applied_operations'], ['set_loop:b1=on'])
+
+        # Appending a new last clip via upsert_box strips loop_to_start from former last clip b1.
+        res2 = self.tools.h3_timeline_edit(
+            self.target, {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b2', box={'frames': 68, 'prompt': 'Second'})],
+        )
+        saved2 = json.loads(res2['document_json'])
+        self.assertNotIn('loop_to_start', saved2['timeline']['boxes'][0])
+        self.assertNotIn('loop_to_start', saved2['timeline']['boxes'][1])
+
+        # Attempting to enable loop on non-last clip b1 (by box_id or box_index) is rejected.
+        for bad_op in (
+            TimelineOperation(op='set_loop', box_id='b1', loop=True),
+            TimelineOperation(op='set_loop', box_index=0, loop=True),
+            TimelineOperation(op='upsert_box', box_id='b1', box={'loop_to_start': True}),
+        ):
+            with self.assertRaises(StudioError) as err:
+                self.tools.h3_timeline_edit(self.target, {'project': 3, 'snapshot': 1}, [bad_op])
+            self.assertEqual(err.exception.code, 'invalid_arguments')
+
+        # Enable loop on b2 via explicit box_index, then split b2 -> transfers loop_to_start to b2_right.
+        res3 = self.tools.h3_timeline_edit(
+            self.target, {'project': 3, 'snapshot': 1},
+            [
+                TimelineOperation(op='set_loop', box_index=1, loop=True),
+                TimelineOperation(op='split_box', box_id='b2', new_box_id='b2_right', frame=30, source_take='2026-11-08T10:00:00'),
+            ],
+        )
+        saved3 = json.loads(res3['document_json'])
+        by_id3 = {b['id']: b for b in saved3['timeline']['boxes']}
+        self.assertNotIn('loop_to_start', by_id3['b1'])
+        self.assertNotIn('loop_to_start', by_id3['b2'])
+        self.assertTrue(by_id3['b2_right']['loop_to_start'])
+
+        # Deleting looped last clip leaves the new last clip unlooped.
+        res4 = self.tools.h3_timeline_edit(
+            self.target, {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='delete_box', box_id='b2_right')],
+        )
+        saved4 = json.loads(res4['document_json'])
+        self.assertTrue(all('loop_to_start' not in b for b in saved4['timeline']['boxes']))
+
+        # Enable then disable loop: disabling omits loop_to_start cleanly.
+        res5 = self.tools.h3_timeline_edit(
+            self.target, {'project': 5, 'snapshot': 1},
+            [
+                TimelineOperation(op='set_loop', loop=True),
+                TimelineOperation(op='set_loop', loop=False),
+            ],
+        )
+        saved5 = json.loads(res5['document_json'])
+        self.assertTrue(all('loop_to_start' not in b for b in saved5['timeline']['boxes']))
+        self.assertEqual(res5['applied_operations'], ['set_loop:b2=on', 'set_loop:b2=off'])
+
+    def test_set_loop_rejects_disallowed_last_clip_types(self):
+        cases = [
+            ('imported', {'id': 'imp', 'frames': 48, 'imported': True, 'prompt': ''}),
+            ('freeze', {'id': 'frz', 'frames': 24, 'freeze': {'source_take': 't1', 'source_frame': 0, 'frames': 24}, 'prompt': ''}),
+            ('layers', {'id': 'stk', 'frames': 68, 'layers': [{'id': 'l2', 'prompt': 'Alt'}], 'switch': {'cuts': []}, 'prompt': 'Main'}),
+        ]
+        for label, bad_box in cases:
+            with self.subTest(kind=label):
+                self.doc['timeline']['boxes'] = [
+                    {'id': 'b1', 'frames': 90, 'seed': 1, 'prompt': 'Opening'},
+                    copy.deepcopy(bad_box),
+                ]
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(
+                        self.target, copy.deepcopy(self.rev),
+                        [TimelineOperation(op='set_loop', loop=True)],
+                    )
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_set_loop_tracks_mode_uses_highest_priority_latest_end_and_cleans_on_trim(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'Video 1'},
+                {'id': 'v2', 'type': 'video', 'name': 'Video 2'},
+            ],
+            'boxes': [
+                # v2 has higher priority than v1 and ends at 146, even though b_low is last in list!
+                {'id': 'a1', 'track': 'v1', 'start': 0, 'frames': 73, 'cut': True, 'prompt': 'A1'},
+                {'id': 'top_end', 'track': 'v2', 'start': 73, 'frames': 73, 'cut': True, 'prompt': 'Top end'},
+                {'id': 'low_end', 'track': 'v1', 'start': 73, 'frames': 73, 'cut': False, 'prompt': 'Low end'},
+            ],
+        }
+        # Reject enabling loop on lower-priority track clip when v2 also ends at max_end.
+        with self.assertRaises(StudioError) as err:
+            self.tools.h3_timeline_edit(
+                self.target, copy.deepcopy(self.rev),
+                [TimelineOperation(op='set_loop', box_id='low_end', loop=True)],
+            )
+        self.assertEqual(err.exception.code, 'invalid_arguments')
+
+        # Default set_loop targets top_end (highest-priority clip ending at max_end = 146).
+        res = self.tools.h3_timeline_edit(
+            self.target, copy.deepcopy(self.rev),
+            [TimelineOperation(op='set_loop', loop=True)],
+        )
+        saved = json.loads(res['document_json'])
+        by_id = {b['id']: b for b in saved['timeline']['boxes']}
+        self.assertTrue(by_id['top_end']['loop_to_start'])
+        self.assertEqual(res['applied_operations'], ['set_loop:top_end=on'])
+
+        # Trimming top_end shorter than low_end makes low_end the unique max_end clip -> strips loop_to_start from top_end.
+        res2 = self.tools.h3_timeline_edit(
+            self.target, copy.deepcopy(self.rev),
+            [TimelineOperation(op='trim_box', box_id='top_end', trim_out=50)],
+        )
+        saved2 = json.loads(res2['document_json'])
+        by_id2 = {b['id']: b for b in saved2['timeline']['boxes']}
+        self.assertNotIn('loop_to_start', by_id2['top_end'])
+
+    def test_freeze_frame_in_tracks_mode_cleans_loop_flag_when_max_end_changes(self):
+        # Setting a longer freeze on another track extends max_end past the looped clip -> strips loop_to_start.
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'Video 1'},
+                {'id': 'v2', 'type': 'video', 'name': 'Video 2'},
+            ],
+            'boxes': [
+                {'id': 'a1', 'track': 'v1', 'start': 0, 'frames': 73, 'cut': True, 'prompt': 'A1'},
+                {'id': 'loop_end', 'track': 'v2', 'start': 73, 'frames': 73, 'cut': True, 'loop_to_start': True, 'prompt': 'End'},
+                {'id': 'other', 'track': 'v1', 'start': 73, 'frames': 48, 'cut': True, 'prompt': 'Other'},
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target, copy.deepcopy(self.rev),
+            [TimelineOperation(op='freeze_frame', box_id='other', freeze={'source_take': 't1', 'source_frame': 0, 'frames': 120})],
+        )
+        saved = json.loads(res['document_json'])
+        by_id = {b['id']: b for b in saved['timeline']['boxes']}
+        self.assertNotIn('loop_to_start', by_id['loop_end'])
+
+        # Clearing a short freeze on another track lets its full frames extend past the looped clip -> strips loop_to_start.
+        self.doc['timeline']['boxes'] = [
+            {'id': 'a1', 'track': 'v1', 'start': 0, 'frames': 73, 'cut': True, 'prompt': 'A1'},
+            {'id': 'loop_end', 'track': 'v2', 'start': 73, 'frames': 73, 'cut': True, 'loop_to_start': True, 'prompt': 'End'},
+            {
+                'id': 'other', 'track': 'v1', 'start': 73, 'frames': 120, 'cut': True, 'prompt': 'Other',
+                'freeze': {'source_take': 't1', 'source_frame': 0, 'frames': 24},
+            },
+        ]
+        res2 = self.tools.h3_timeline_edit(
+            self.target, copy.deepcopy(self.rev),
+            [TimelineOperation(op='freeze_frame', box_id='other', freeze=None)],
+        )
+        saved2 = json.loads(res2['document_json'])
+        by_id2 = {b['id']: b for b in saved2['timeline']['boxes']}
+        self.assertNotIn('freeze', by_id2['other'])
+        self.assertNotIn('loop_to_start', by_id2['loop_end'])

@@ -11,6 +11,7 @@ Every clip after the first says how it meets the clip before it.
 | **New scene** | Tick **New scene**. | A cut to a new place, time or look. Visual memory keeps its history while the new prompt defines the new setting. |
 | **Transition** | Available through the [Story bible](../story/cast.md)'s **Join** selector (Continue, Transition, Cut, New scene, with an optional note). | A scene-driven transition generated *inside* H3 that grows out of the scene. It writes the same flags, so rendering is unchanged. |
 | **Bridge** | **Insert bridge** on a clip that cuts. | Generated frames on the join, which add time. Regenerating a reviewed region within the video's length instead is [unavailable for now](#replacement-bridges). See below. |
+| **Loop to start** | **Loop to start** switch in **Settings** (available on the **last clip** only). | Locks the last clip's closing frame to Clip 1's opening frame (rendered frame 0, or Clip 1's First guide/slot before Clip 1 renders), suppresses late continuity-protection capstone locking so the ending pose lands smoothly, and trims the duplicate wrap frame with a 35 ms cyclic audio crossfade on full-video export. See [Seamless loop](../build/frame-guides.md#seamless-loop-loop-to-start). |
 
 Story planning chooses between seamless continuation, an in-scene transition and a hard cut according to your story, rhythm and Guide. **Existing Timeline boundaries and Cut flags remain authoritative**: Story never overrides a join you set.
 

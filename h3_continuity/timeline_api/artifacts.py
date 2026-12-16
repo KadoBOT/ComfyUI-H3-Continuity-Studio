@@ -187,8 +187,15 @@ class Artifacts:
                         for binding in asset["bindings"]))
                     rate = self.records.get_blob_record("asset",asset["asset_id"])["media"]["sample_rate"]
             fps = project.get("profile_snapshot", {}).get("output_fps", 24)
-            descriptor = {**descriptor,"audio_sample_rate": rate,
-                          "output_frames": sum(round(unit["frames"] * fps / 24) for unit in media_units(job["plan"]["units"]))}
+            unit_counts = [unit["frames"] for unit in media_units(job["plan"]["units"])]
+            parsed_tl = rules.parse(json.dumps(project["prepared"]["timeline"]))
+            if rules.is_loop_trim_active(parsed_tl) and unit_counts:
+                if unit_counts[-1] > 1:
+                    unit_counts[-1] -= 1
+                elif len(unit_counts) > 1 and unit_counts[-1] == 1:
+                    unit_counts.pop()
+            descriptor = {**descriptor, "audio_sample_rate": rate,
+                          "output_frames": sum(round(count * fps / 24) for count in unit_counts)}
             artifacts.append(self.snapshot(project,job,descriptor,expected_frames=job["plan"]["total_frames"],kind="full_video"))
             return artifacts
 

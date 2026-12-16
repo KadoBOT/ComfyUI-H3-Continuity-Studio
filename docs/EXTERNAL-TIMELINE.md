@@ -165,7 +165,7 @@ input. [Semantic text](../tests/fixtures/external_timeline/semantic-text.json) a
 show complete data-only compiler inputs.
 
 H3 owns these box keys: `id`, `frames`, `seconds`, `exact`, `prompt`, `seed`,
-`cut`, `new_scene`, `first`, `last`, `memory`, `memories`, `previews`,
+`cut`, `new_scene`, `first`, `last`, `loop_to_start`, `memory`, `memories`, `previews`,
 `plate_changes`, `plate_edits`, `cast`, `schedule`, `join`, `source`, and
 `layers` and `switch` for a clip with several videos (see
 [Videos in one clip](TIMELINE-VIDEO-LAYERS.md)).
@@ -252,6 +252,25 @@ Four optional Timeline fields, off by default. Each changes only continuing boxe
 | `continuation_guide` | `false` | No guide from the previous box's last frame at the first new frame; removes a ~3-frame hold at joins in moving shots. |
 | `audio_feather` | 0-16 | The last N carried audio ticks regenerate, rising by cosine from frozen to free. |
 | `video_slices` | e.g. `["video1"]` | Each box receives only its own Timeline window of that reference video (its start minus the carried frames, through every generated frame) and of its same-numbered soundtrack. |
+
+### Seamless loop (`loop_to_start` on the last box)
+
+Set `"loop_to_start": true` on the **last** box (default `false`, omitted when off; no `requires` token needed) to
+create an infinite looping video whose closing frame transitions smoothly back into Clip 1's opening frame:
+
+- **Last-clip-only invariant**: effective only on the last box (in linear timelines, `boxes[-1]`; in `tracks` mode,
+  the highest-priority placed clip ending at `max(end)` with no continuing follower). Disallowed on imported,
+  freeze-frame, or multi-layer stacked last boxes (all three remain allowed on Clip 1 as the loop source). Any saved
+  `box.last` slot or `previews[last]` on the looped last box is preserved non-destructively and ignored while looping.
+- **Target resolution & 1-clip loops**: on multi-clip timelines, resolves in order: (1) Clip 1's rendered visible
+  frame 0 (`<stem>_first_guide.png` / `_mem.zip` frame 0 / `<stem>_first.png` / composited stack frame 0), (2) Clip 1's
+  accepted `first` preview guide, (3) Clip 1's active `first` slot (pre-resized with `crop="disabled"` to match Frame 0
+  framing). On 1-clip timelines, requires an authored First frame (`first` slot or accepted `first` guide) and
+  `played_frames >= 2`.
+- **Staleness & wrap-frame export**: changing Clip 1's opening frame marks the looped last box `outdated` (`stale_loop`
+  seam warning) and lists it in Clip 1's regeneration dependencies. Full/draft video assembly trims 1 duplicate wrap
+  frame (`1/24` s) from the end of the final clip (preserving 48/72 fps midpoints) and applies a 35 ms raised-cosine
+  cyclic audio crossfade so playback loops seamlessly without a pause or click.
 
 ## Bridges
 

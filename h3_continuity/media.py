@@ -244,16 +244,19 @@ def carried_local_sample(prev_entry, prev_end_sample, entry, first, sample_rate)
                + round(target_start * sample_rate / AUDIO_TICKS_PER_SECOND))
 
 
-def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS):
+def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wrap=False):
     """Assemble audio for `(entry, first, count, played, waveform, sample_rate, break_seam[, continues_prev])` items.
 
     Tracks cumulative decoded sample positions and applies `carried_local_sample` across contiguous
     continuations (`break_seam=False`, `continues_prev=True`, `first == 0`, matching `played` end of previous entry).
+    When `loop_wrap=True`, cyclically crossfades the loop wrap boundary using any extra tail samples remaining
+    past the final trimmed frame (or falls back to +/-3 ms symmetric wrap de-clicking).
     """
     parts = []
     prev_entry = prev_end_sample = prev_played = None
     prev_first = prev_count = 0
     prev_break = True
+    last_wave = last_sr = last_end_sample = None
     cursor = 0
     for item in items:
         entry, first, count, played, wave, sr, break_seam = item[:7]
@@ -268,12 +271,120 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS):
             this_local = local if local is not None else sample_at_frame(context + first, sr)
             span_samples = sample_at_frame(cursor + count, sr) - sample_at_frame(cursor, sr)
             prev_end_sample = this_local + span_samples
+            last_wave, last_sr, last_end_sample = wave, sr, prev_end_sample
         else:
             prev_end_sample = None
+            last_wave, last_sr, last_end_sample = None, None, None
         cursor += count
         prev_entry, prev_first, prev_count, prev_played, prev_break = entry, first, count, played, break_seam
         parts.append((context + first + count, context + first, wave, sr, local))
-    return assemble_audio(parts, crossfade_seconds=crossfade_seconds)
+    assembled = assemble_audio(parts, crossfade_seconds=crossfade_seconds)
+    if assembled is None or not loop_wrap:
+        return assembled
+    out, out_sr = assembled
+    extra_tail = None
+    if last_wave is not None and last_sr and last_end_sample is not None:
+        lw = last_wave.float().cpu()
+        if lw.ndim == 1:
+            lw = lw.unsqueeze(0)
+        if last_end_sample < lw.shape[1]:
+            want = max(sample_at_frame(1, last_sr), round(LOOP_AUDIO_CROSSFADE_SECONDS * last_sr))
+            tail = lw[:, last_end_sample:last_end_sample + want]
+            if tail.shape[1] >= 2:
+                if last_sr != out_sr:
+                    import comfy.audio
+                    tail = comfy.audio.resample(tail, last_sr, out_sr)
+                extra_tail = tail
+    return apply_loop_audio_crossfade(out, out_sr, extra_tail=extra_tail), out_sr
+
+
+LOOP_AUDIO_CROSSFADE_SECONDS = 0.035
+
+
+def apply_loop_audio_crossfade(
+    waveform: torch.Tensor,
+    sample_rate: int,
+    extra_tail: torch.Tensor | None = None,
+    crossfade_seconds: float = LOOP_AUDIO_CROSSFADE_SECONDS,
+) -> torch.Tensor:
+    """Smooth the cyclic wrap boundary (`end -> 0`) of a looped audio track without changing duration.
+
+    Supports 1D `[S]`, 2D `[C, S]`, and 3D `[B, C, S]` waveforms (and matching `extra_tail`).
+    When `extra_tail` (samples immediately following the loop cut point, e.g. from the 1 trimmed wrap frame)
+    is supplied, overlap-adds a raised-cosine crossfade of up to `crossfade_seconds` into `out[..., :fade]` so
+    `out[..., -1] -> out[..., 0]` is sample-continuous. Otherwise applies a +/-3 ms symmetric cyclic de-click.
+    """
+    out = waveform.float().cpu().clone()
+    orig_ndim = out.ndim
+    if orig_ndim == 1:
+        out = out.unsqueeze(0).unsqueeze(0)
+    elif orig_ndim == 2:
+        out = out.unsqueeze(0)
+    elif orig_ndim != 3:
+        return out
+
+    def _restore(tensor: torch.Tensor) -> torch.Tensor:
+        if orig_ndim == 1:
+            return tensor[0, 0]
+        if orig_ndim == 2:
+            return tensor[0]
+        return tensor
+
+    batch, channels, total = out.shape[0], out.shape[1], out.shape[2]
+    sr = int(sample_rate or 0)
+    if sr <= 0 or batch <= 0 or channels <= 0 or total < 4:
+        return _restore(out)
+
+    if extra_tail is not None:
+        tail = extra_tail.float().cpu()
+        if tail.ndim == 1:
+            tail = tail.unsqueeze(0).unsqueeze(0)
+        elif tail.ndim == 2:
+            tail = tail.unsqueeze(0)
+        if tail.ndim == 3 and tail.shape[0] > 0 and tail.shape[1] > 0 and tail.shape[2] >= 2:
+            if tail.shape[0] > batch:
+                tail = tail[:batch]
+            elif tail.shape[0] < batch:
+                tail = tail.repeat(math.ceil(batch / tail.shape[0]), 1, 1)[:batch]
+            if tail.shape[1] > channels:
+                tail = tail[:, :channels]
+            elif tail.shape[1] < channels:
+                tail = tail.repeat(1, math.ceil(channels / tail.shape[1]), 1)[:, :channels]
+            fade = (
+                min(round(float(crossfade_seconds) * sr), int(tail.shape[2]), total // 4)
+                if crossfade_seconds > 0
+                else 0
+            )
+            if fade >= 2:
+                t = (torch.arange(fade, dtype=torch.float32) + 0.5) / fade
+                w_in = 0.5 * (1.0 - torch.cos(math.pi * t))
+                w_out = 1.0 - w_in
+                was_unit = (
+                    float(out[:, :, :fade].abs().max()) <= 1.0 + 1e-6
+                    and float(tail[:, :, :fade].abs().max()) <= 1.0 + 1e-6
+                )
+                out[:, :, :fade] = out[:, :, :fade] * w_in + tail[:, :, :fade] * w_out
+                if was_unit:
+                    out[:, :, :fade].clamp_(-1.0, 1.0)
+                return _restore(out)
+
+    # Fallback: +/-3 ms symmetric wrap de-click across the cyclic seam (out[..., -1] -> out[..., 0]).
+    jump = out[:, :, 0:1] - out[:, :, total - 1:total]
+    if float(jump.abs().max()) > 1e-4:
+        half = min(round(0.003 * sr), total // 2)
+        if half > 1:
+            left_was_unit = float(out[:, :, total - half:total].abs().max()) <= 1.0 + 1e-6
+            right_was_unit = float(out[:, :, :half].abs().max()) <= 1.0 + 1e-6
+            t = (torch.arange(half, dtype=torch.float32) + 0.5) / half
+            left_curve = 0.5 * (0.5 - 0.5 * torch.cos(math.pi * t))
+            right_curve = -0.5 * (0.5 + 0.5 * torch.cos(math.pi * t))
+            out[:, :, total - half:total] += jump * left_curve
+            out[:, :, :half] += jump * right_curve
+            if left_was_unit:
+                out[:, :, total - half:total].clamp_(-1.0, 1.0)
+            if right_was_unit:
+                out[:, :, :half].clamp_(-1.0, 1.0)
+    return _restore(out)
 
 
 def _taper_tail(merged, real_end, sample_rate):

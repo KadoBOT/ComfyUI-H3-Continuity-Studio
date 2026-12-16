@@ -131,19 +131,19 @@ def video_clock(parsed, ordered):
     return clock
 
 
-def _clock(parsed, joined, bridges_played, replaced):
+def _clock(parsed, joined, bridges_played, replaced, *, loop_trim=False):
     try:
-        return video_clock(parsed, continuity.ordered_parts(joined, bridges_played, replaced))
+        return video_clock(parsed, continuity.ordered_parts(joined, bridges_played, replaced, loop_trim=loop_trim))
     except (ValueError, KeyError):
         return None
 
 
-def _manifest_needs_master(folder, parsed, joined, spliced, replaced, track_mode, has_draft):
+def _manifest_needs_master(folder, parsed, joined, spliced, replaced, track_mode, has_draft, *, loop_trim=False):
     """Manifest-only check (never opens videos with PyAV) for whether a complete timeline needs a master export."""
     if has_draft or track_mode or replaced:
         return True
     try:
-        ordered = continuity.ordered_parts(joined, spliced, replaced)
+        ordered = continuity.ordered_parts(joined, spliced, replaced, loop_trim=loop_trim)
     except ValueError:
         return True
     if any(item is not None for item in continuity._video_seams(folder, ordered)):
@@ -279,6 +279,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                                               make=materialize)
         complete = bool(count) and len(done | kept) == count and not missing and next_index is None
         track_mode = parsed.tracks is not None
+        loop_trim = rules.is_loop_trim_active(parsed)
         current = complete and not waiting and not track_mode
         joined = {**view, "segments": store.placed(view, count)}
         full_video = None
@@ -319,11 +320,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         export_error = export_error or str(error)
                 can_build = bool(all_have_video and sources is not None)
                 saved_master = (store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                         key="full_video", blend_seams=True)
+                                                         key="full_video", blend_seams=True, loop_trim=loop_trim)
                                 if can_build else None)
                 saved_draft = (None if saved_master is not None else
                                (store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                         key="draft_video", blend_seams=False)
+                                                         key="draft_video", blend_seams=False, loop_trim=loop_trim)
                                 if can_build else None))
                 if do_video and saved_master is None and soundtrack is not None:
                     from .timeline_api.service import authorize_sequence
@@ -331,13 +332,14 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     try:
                         note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
                                                              managed_owner=managed_owner, replaced=replaced,
-                                                             background=background_video, kind="full", restack=restack)
+                                                             background=background_video, kind="full", restack=restack,
+                                                             loop_trim=loop_trim)
                     except (OSError, ValueError) as error:
                         note = f"Full video could not be saved: {error}"
                     if not continuity.full_video_state(folder, "full")["building"] and note != continuity.BUILDING:
                         export_error = note
                     saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                            key="full_video", blend_seams=True)
+                                                            key="full_video", blend_seams=True, loop_trim=loop_trim)
                 master_state = continuity.full_video_state(folder, "full")
                 draft_state = continuity.full_video_state(folder, "draft")
                 master_building = bool(master_state["building"])
@@ -351,16 +353,18 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 building_quality = "master" if master_building else ("draft" if draft_building and not master_ready else None)
                 if not export_error and can_build:
                     if not master_building and master_state.get("error"):
-                        fp_m = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources, blend_seams=True)
+                        fp_m = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources,
+                                                            blend_seams=True, loop_trim=loop_trim)
                         if master_state.get("fingerprint") == fp_m:
                             export_error = master_state["error"]
                     elif not draft_building and draft_state.get("error") and record is None:
-                        fp_d = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources, blend_seams=False)
+                        fp_d = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources,
+                                                            blend_seams=False, loop_trim=loop_trim)
                         if draft_state.get("fingerprint") == fp_d:
                             export_error = draft_state["error"]
                 needs_master = (can_build and not master_ready
                                 and _manifest_needs_master(folder, parsed, joined, spliced, replaced,
-                                                           False, saved_draft is not None))
+                                                           False, saved_draft is not None, loop_trim=loop_trim))
                 video_export.update({
                     "mode": "full", "can_build": can_build, "boxes": count, "total": count,
                     "ready": record is not None, "quality": quality, "master_ready": master_ready,
@@ -416,8 +420,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         "building": bool(so_far_building), "building_quality": "draft" if so_far_building else None,
                         "error": so_far_note if not so_far_building else "",
                     })
+        movie_seconds = store.sequence_seconds(joined, spliced)
+        if loop_trim and complete and movie_seconds > 1 / timing.FPS:
+            movie_seconds -= 1 / timing.FPS
         status = rules.status_payload(name, parsed, segments, next_index, thumb, full_video,
-                                      store.sequence_seconds(joined, spliced), done, kept,
+                                      movie_seconds, done, kept,
                                       missing_indices=missing)
         if building and (full_video is None or (video_export and video_export.get("building_quality") == "master")):
             status["full_video_building"] = True
@@ -426,7 +433,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         if export_error and full_video is None and partial is None:
             status["export_error"] = export_error
         if full_video is not None:
-            clock = _clock(parsed, joined, spliced, replaced)
+            clock = _clock(parsed, joined, spliced, replaced, loop_trim=loop_trim)
             if clock is not None:
                 status["full_video_clock"] = clock
         if so_far:
@@ -443,7 +450,10 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 status["partial_video"]["note"] = "Bridges and replacements are left out."
         if track_mode:
             spans = tracks.output_spans(tracks.document(parsed))
-            status['seconds'] = (spans[-1]['outputEnd'] if spans else 0) / 24
+            total_track_frames = spans[-1]['outputEnd'] if spans else 0
+            if loop_trim and total_track_frames > 1:
+                total_track_frames -= 1
+            status['seconds'] = total_track_frames / 24
             if include_cached_videos:
                 mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
                 if do_video:
@@ -606,9 +616,63 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         f"continued it; keep as Cut, insert a Bridge, or re-render from box {index + 1}."
                     ),
                 })
+        last_idx = rules.last_clip_index(parsed)
+        loop_info = _resolve_loop_source(
+            folder, name, parsed, manifest, context=context if context is not None else 39
+        ) if count else None
+        if loop_info is not None:
+            loop_box_idx = loop_info["box_index"]
+            loop_entry = placed.get(loop_box_idx + 1)
+            saved_loop = (loop_entry.get("timeline") or {}).get("loop_source") if loop_entry else None
+            loop_stale = bool(
+                loop_info["enabled"]
+                and loop_entry is not None
+                and saved_loop is not None
+                and saved_loop != loop_info["source_record"]
+            )
+            if loop_stale:
+                src_n = loop_info["source_box_index"] + 1
+                seam_warns.setdefault(loop_box_idx, []).append({
+                    "kind": "stale_loop",
+                    "source": loop_info["source_box_id"],
+                    "source_index": src_n,
+                    "reversible": True,
+                    "actions": ["rerender_clip"],
+                    "message": f"Box {src_n}'s first frame changed since this looped clip was rendered.",
+                })
+            if loop_info["enabled"] and rules.is_loop_tail_trimmed(parsed, loop_box_idx):
+                seam_warns.setdefault(loop_box_idx, []).append({
+                    "kind": "loop_tail_trimmed",
+                    "source": loop_info["source_box_id"],
+                    "source_index": loop_info["source_box_index"] + 1,
+                    "reversible": True,
+                    "message": (
+                        f"Box {loop_box_idx + 1}'s end is trimmed, cutting off its looped closing frame; "
+                        "clear trim_out or disable Loop to start."
+                    ),
+                })
+            status["loop"] = {
+                "enabled": bool(loop_info["enabled"]),
+                "box_index": int(loop_info["box_index"]),
+                "box_id": loop_info["box_id"],
+                "source_box_index": int(loop_info["source_box_index"]),
+                "source_box_id": loop_info["source_box_id"],
+                "source_kind": loop_info["source_kind"],
+                "ready": bool(loop_info["ready"]),
+                "stale": bool(loop_stale),
+                "trim_active": bool(loop_trim),
+                "reason": loop_info["reason"],
+                "preview": loop_info["preview"],
+            }
         all_seam_warns = []
         for index, (item, box) in enumerate(zip(status["boxes"], parsed.boxes)):
             entry = placed.get(index + 1)
+            if index == last_idx:
+                item["loop_to_start"] = bool(rules.is_loop_closing(parsed, index))
+            if entry:
+                first_png = entry["stem"] + "_first.png"
+                if os.path.exists(os.path.join(folder, first_png)):
+                    item["first_thumb"] = _view(name, first_png, entry.get("created", ""))
             if entry and entry.get("video"):
                 video = entry["video"]
                 vid_info = {"file": _view(name, video["file"], entry.get("created", "")),
@@ -796,10 +860,10 @@ def saved_manifest(folder, parsed, persist=False):
         return manifest
 
 
-def box_problem(parsed, index, entry, folder, entries, known, context, is_done, files=None, *, stale_cache=None):
+def box_problem(parsed, index, entry, folder, entries, known, context, is_done, files=None, *, stale_cache=None, manifest=None):
     """Why saved box `entry` isn't box `index` of `parsed` now, as (kind, sentence), or None. The kinds are
-    "length", "context", "memory", "files", "sources", "layout", "settings", "remembered" and
-    "stale_continuation", in the order they are checked. The latent is looked for in `files`, or in `folder`."""
+    "length", "context", "memory", "files", "sources", "layout", "settings", "remembered",
+    "stale_loop" and "stale_continuation", in the order they are checked. The latent is looked for in `files`, or in `folder`."""
     if _is_imported_entry(entry):
         if store.has_segment_media(files or folder, entry):
             return None
@@ -810,6 +874,21 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     except ValueError as error:
         reason = str(error).removeprefix("H3 Timeline: ")
         return "length", reason[:1].upper() + reason[1:] + ("" if reason.endswith(".") else ".")
+    last_idx = rules.last_clip_index(parsed)
+    if parsed.boxes[index].loop_to_start and index == last_idx:
+        ineligible = rules.loop_ineligible_reason(parsed, index)
+        if ineligible:
+            return "length", ineligible
+    if rules.is_loop_closing(parsed, index) and rules.first_clip_index(parsed) == index:
+        if rules.played_frames(parsed, index) < 2:
+            return "length", f"Box {index + 1} needs at least 2 frames to loop to start."
+        has_first_guide = any(
+            item.get("guide") and item["frame"] == 0
+            for item in rules.resolved_previews(parsed, index, eff_context)
+        )
+        has_first_slot = bool(parsed.boxes[index].first and parsed.boxes[index].first not in parsed.disabled_refs)
+        if not has_first_guide and not has_first_slot:
+            return "length", f"Box {index + 1} needs a First frame (image slot or accepted First guide) to loop a 1-clip timeline."
     settings = rules.box_settings(rules.is_fresh(parsed, index), slots.mode,
                                   known.get("width"), known.get("height"), context,
                                   known.get("carry_audio"), known.get("ref_image_size"),
@@ -844,6 +923,13 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     if saved != memories:
         source = next(item["index"] for old, item in zip(saved, memories) if old != item)
         return "remembered", f"Box {source}, which it remembers, was rendered again."
+    if rules.is_loop_closing(parsed, index):
+        manifest_view = manifest if manifest is not None else {"segments": list(entries.values())}
+        loop_info = _resolve_loop_source(folder, os.path.basename(folder), parsed, manifest_view, context=eff_context)
+        saved_loop = record.get("loop_source")
+        if loop_info is None or not loop_info["ready"] or saved_loop != loop_info["source_record"]:
+            src_n = (loop_info["source_box_index"] + 1) if loop_info is not None else 1
+            return "stale_loop", f"Box {src_n}'s first frame changed since this looped clip was rendered."
     stale = box_checks.stale_continuation_problem(folder, parsed, index, entry, entries, files=files)
     if stale_cache is not None and files is None:
         stale_cache[index] = stale
@@ -891,6 +977,274 @@ def _read_video_frame_at_24fps(entry_dir, entry, clip_frame, *, origin_frame=0):
     file_idx = media_mod.window_at_fps(local_frame, 1, fps)[0]
     frame_u8 = media_mod.read_frames(path, [file_idx])[file_idx]
     return torch.from_numpy(frame_u8.astype("float32") / 255.0).unsqueeze(0)
+
+
+def _read_video_frame_srgb(entry_dir, entry, clip_frame, *, origin_frame=0):
+    """Extract clip-local 24fps frame `clip_frame` from `entry` as sRGB `[1, H, W, 3]` float32 in `[0, 1]`,
+    converting HDR sources through `color.convert`."""
+    import av
+    import numpy as np
+    import torch
+    from . import color as color_mod, media as media_mod
+
+    video = (entry or {}).get("video")
+    if not isinstance(video, dict) or not video.get("file"):
+        return None
+    color_space = video.get("color_space") or "sRGB"
+    if color_space not in color_mod.HDR_SPACES:
+        return _read_video_frame_at_24fps(entry_dir, entry, clip_frame, origin_frame=origin_frame)
+    path = os.path.join(entry_dir, video["file"])
+    if not os.path.isfile(path):
+        return None
+    fps = float(video.get("fps") or timing.FPS)
+    local_frame = max(0, int(clip_frame) - int(origin_frame))
+    file_idx = media_mod.window_at_fps(local_frame, 1, fps)[0]
+    chosen = None
+    with av.open(path) as container:
+        for number, frame in enumerate(container.decode(video=0)):
+            chosen = frame
+            if number >= file_idx:
+                break
+    if chosen is None:
+        return None
+    arr = chosen.reformat(format="rgb48le", src_colorspace="bt2020").to_ndarray()
+    rgb = color_mod.convert(torch.from_numpy(arr.astype(np.float32) / 65535.0), color_space, "sRGB")
+    return rgb.clamp(0.0, 1.0).unsqueeze(0)
+
+
+def _resize_to_canvas(image, width, height, *, crop="disabled"):
+    """Resize `[1, H, W, 3]` image to `(height, width)` matching MiniMax H3's `nodes_minimax_h3._resize`
+    (`lanczos` + `crop='disabled'` for ImageToVideo `first_frame`, or `crop='center'` for AddGuide in `ref2va`)."""
+    import comfy.utils
+    img = image[:1, ..., :3].float().cpu()
+    if img.shape[1] == height and img.shape[2] == width:
+        return img
+    resized = comfy.utils.common_upscale(img.movedim(-1, 1), int(width), int(height), "lanczos", crop)
+    return resized.movedim(1, -1).contiguous()
+
+
+def _resize_stretch_to_canvas(image, width, height):
+    """Stretch `[1, H, W, 3]` image to `(height, width)` with `crop='disabled'`."""
+    return _resize_to_canvas(image, width, height, crop="disabled")
+
+
+def _resolve_loop_source(folder, name, parsed, manifest, *, context=39):
+    """Metadata-only (zero PyAV decode) descriptor of the timeline's Loop-to-start source and readiness."""
+    first_idx = rules.first_clip_index(parsed)
+    last_idx = rules.last_clip_index(parsed)
+    if first_idx is None or last_idx is None:
+        return None
+    first_box = parsed.boxes[first_idx]
+    last_box = parsed.boxes[last_idx]
+    is_single = (first_idx == last_idx)
+    ineligible = rules.loop_ineligible_reason(parsed, last_idx)
+    enabled = bool(last_box.loop_to_start) and not ineligible
+
+    source_kind = "missing"
+    source_record = None
+    preview = None
+    ready = False
+    reason = ""
+    base_dir = base_entry = None
+    trim_in = 0
+    freeze = None
+    patches_at_start = []
+    has_layers = False
+    guide_file = None
+    slot = ""
+
+    # Priority 1 (multi-clip only): active rendered/imported/pinned/frozen Clip 1 visible Frame 0.
+    if not is_single:
+        resolved = stacks._resolve_base_entry(folder, parsed, manifest, first_idx)
+        if resolved is not None:
+            cand_dir, cand_entry = resolved
+            vid = cand_entry.get("video") if isinstance(cand_entry, dict) else None
+            if isinstance(vid, dict) and vid.get("file") and os.path.isfile(os.path.join(cand_dir, vid["file"])):
+                base_dir, base_entry = cand_dir, cand_entry
+                trim_in = stacks._box_trim(parsed, first_idx)[0]
+                freeze = stacks._box_freeze(parsed, first_idx)
+                active_patches = stacks._active_patches(folder, parsed, manifest, first_idx, base_entry)
+                patches_at_start = [
+                    (p, p_dir, p_entry)
+                    for (p, p_dir, p_entry) in active_patches
+                    if p.get("kind") != "audio_patch" and p["in_frame"] <= trim_in < p["out_frame"]
+                ]
+                has_layers = bool(first_box.id in parsed.layers and parsed.layers[first_box.id])
+                layer_info = None
+                if has_layers:
+                    sw = parsed.switches.get(first_box.id)
+                    layer_entries = {
+                        item.get("layer"): item.get("created")
+                        for item in manifest.get("layers", [])
+                        if item.get("box") == first_box.id
+                    }
+                    layer_info = {"switch": sw, "created": layer_entries}
+                source_kind = "segment"
+                ready = True
+                source_record = {
+                    "kind": "segment",
+                    "box": first_box.id,
+                    "created": base_entry.get("created"),
+                    "stem": base_entry.get("stem"),
+                    "trim_in": int(trim_in),
+                    "freeze_frame": freeze.get("source_frame") if isinstance(freeze, dict) else None,
+                    "patches": [
+                        {"id": p.get("id"), "created": (pe or {}).get("created"), "in": p["in_frame"], "out": p["out_frame"]}
+                        for p, _pd, pe in patches_at_start
+                    ],
+                    "layers": layer_info,
+                }
+                if trim_in == 0 and freeze is None and not patches_at_start and not has_layers and base_dir == folder:
+                    first_png = base_entry["stem"] + "_first.png"
+                    first_guide = base_entry["stem"] + "_first_guide.png"
+                    if os.path.isfile(os.path.join(folder, first_png)):
+                        preview = _view(name, first_png, base_entry.get("created", ""))
+                    elif os.path.isfile(os.path.join(folder, first_guide)):
+                        preview = _view(name, first_guide, base_entry.get("created", ""))
+
+    # Priority 2: Clip 1 accepted `first` preview guide.
+    if source_kind == "missing":
+        eff_ctx = int(context) if context is not None else 39
+        try:
+            first_previews = rules.resolved_previews(parsed, first_idx, eff_ctx)
+        except ValueError:
+            first_previews = []
+        for item in first_previews:
+            if item.get("frame") == 0 and item.get("guide"):
+                guide_file = item["guide"]
+                source_kind = "guide"
+                ready = True
+                clean_file = {
+                    "filename": guide_file["filename"],
+                    "subfolder": guide_file.get("subfolder", ""),
+                    "type": guide_file.get("type", "output"),
+                }
+                source_record = {"kind": "guide", "box": first_box.id, "file": clean_file}
+                preview = dict(clean_file)
+                break
+
+    # Priority 3: Clip 1 active `first` image slot (not disabled, not RefMod).
+    if source_kind == "missing" and first_box.first and first_box.first not in parsed.disabled_refs:
+        cand_slot = first_box.first
+        active_refmods = {r["slot"] for r in parsed.refmods if r.get("strength", 1) > 0}
+        if cand_slot not in active_refmods:
+            slot = cand_slot
+            source_kind = "slot"
+            ready = True
+            origin = reference_replacements.origin(slot, reference_replacements.effective(parsed))
+            slot_file = origin.get("file") or next(
+                (p["file"] for p in parsed.pictures if p["slot"] == origin.get("source")), None
+            )
+            source_record = {"kind": "slot", "box": first_box.id, "slot": slot}
+            if isinstance(slot_file, dict) and slot_file.get("filename"):
+                clean_file = {
+                    "filename": slot_file["filename"],
+                    "subfolder": slot_file.get("subfolder", ""),
+                    "type": slot_file.get("type", "input"),
+                }
+                source_record["file"] = clean_file
+                preview = dict(clean_file)
+
+    if source_kind == "missing":
+        ready = False
+        if is_single:
+            reason = f"Add a First frame (image slot or accepted First guide) on Box {first_idx + 1} to loop a 1-clip timeline."
+        else:
+            reason = f"Render Box {first_idx + 1} first or set Box {first_idx + 1}'s First frame so the loop has a target frame."
+
+    if is_single and rules.played_frames(parsed, last_idx) < 2:
+        ready = False
+        reason = f"Box {last_idx + 1} needs at least 2 frames to loop to start."
+
+    if last_box.loop_to_start and ineligible:
+        ready = False
+        reason = ineligible
+
+    return {
+        "enabled": enabled,
+        "box_index": last_idx,
+        "box_id": last_box.id,
+        "source_box_index": first_idx,
+        "source_box_id": first_box.id,
+        "source_kind": source_kind,
+        "ready": ready,
+        "reason": reason,
+        "preview": preview,
+        "source_record": source_record,
+        "base_dir": base_dir,
+        "base_entry": base_entry,
+        "trim_in": trim_in,
+        "freeze": freeze,
+        "patches_at_start": patches_at_start,
+        "has_layers": has_layers,
+        "guide_file": guide_file,
+        "slot": slot,
+    }
+
+
+def _load_loop_target_image(folder, parsed, manifest, loop_info, images, loaded, width, height, vae=None, *, context=39):
+    """Load the `[1, H, W, 3]` float32 RGB image tensor for the looped last clip's closing guide.
+
+    Pre-resizes unrendered Clip 1 `first` images (`guide` / `slot`) using the same `lanczos` + crop mode
+    that MiniMax H3 applies to Clip 1's Frame 0 (`crop='center'` when Clip 1 runs in `ref2va`, else
+    `crop='disabled'` for `flf2va`/`t2va`) so Frame 0 and Frame `end` have identical framing.
+    """
+    kind = loop_info["source_kind"]
+    first_idx = loop_info["source_box_index"]
+    if kind == "segment":
+        base_dir = loop_info["base_dir"]
+        base_entry = loop_info["base_entry"]
+        trim_in = int(loop_info["trim_in"] or 0)
+        freeze = loop_info["freeze"]
+        patches_at_start = loop_info["patches_at_start"]
+        has_layers = bool(loop_info["has_layers"])
+        img = None
+        if trim_in == 0 and freeze is None and not patches_at_start and not has_layers:
+            ctx = int(base_entry.get("context_frames") or 0)
+            if ctx == 0:
+                img = store.load_first_guide_frame(base_dir, base_entry)
+            if img is None:
+                mem = store.load_memory_frames(base_dir, base_entry, [ctx])
+                if mem is not None and mem.shape[0] > 0:
+                    img = mem[:1]
+            if img is None:
+                img = store.load_first_frame(base_dir, base_entry)
+            if img is None:
+                img = _read_video_frame_srgb(base_dir, base_entry, 0)
+        elif freeze is not None and not patches_at_start and not has_layers:
+            source_frame = int(freeze.get("source_frame") or 0)
+            img = _read_video_frame_srgb(base_dir, base_entry, source_frame)
+        elif trim_in > 0 and not patches_at_start and not has_layers:
+            ctx = int(base_entry.get("context_frames") or 0)
+            mem = store.load_memory_frames(base_dir, base_entry, [ctx + trim_in])
+            if mem is not None and mem.shape[0] > 0:
+                img = mem[:1]
+            if img is None:
+                img = _read_video_frame_srgb(base_dir, base_entry, trim_in)
+        else:
+            stack_entry = stacks.ensure_clip_stack(folder, parsed, manifest, first_idx, crf=FULL_VIDEO_CRF)
+            if stack_entry is not None:
+                img = _read_video_frame_srgb(folder, stack_entry, 0)
+            if img is None:
+                img = _read_video_frame_srgb(base_dir, base_entry, trim_in)
+        if img is None:
+            raise ValueError(f"H3 Timeline: could not read box {first_idx + 1}'s opening frame for Loop to start")
+        return img[:1, ..., :3].float().cpu()
+    if kind in ("guide", "slot"):
+        first_mode = rules.box_slots(parsed, first_idx, context).mode
+        crop_mode = "center" if first_mode == "ref2va" else "disabled"
+        if kind == "guide":
+            img = shot_preview.load_image(loop_info["guide_file"])
+            return _resize_to_canvas(img, width, height, crop=crop_mode)
+        slot = loop_info["slot"]
+        img = images.get(slot)
+        if img is None:
+            loaded_slots = studio_pictures.load_slots(parsed, [slot], loaded, label=f"box {first_idx + 1} loop target")
+            img = loaded_slots.get(slot)
+        if img is None:
+            raise ValueError(f"H3 Timeline: loop target uses {slot} from box {first_idx + 1}, but {slot} is not connected")
+        return _resize_to_canvas(img, width, height, crop=crop_mode)
+    raise ValueError(f"H3 Timeline: {loop_info.get('reason') or 'Loop target frame is missing.'}")
 
 
 def _slice_audio_ticks(audio_latent, start_l, frames):
@@ -1420,13 +1774,14 @@ def _resolve_bridge_edge(
     return edge_v, edge_a, True
 
 
-def status_test(parsed, folder, entries, known, context, *, stale_cache=None):
+def status_test(parsed, folder, entries, known, context, *, stale_cache=None, manifest=None):
     """(is_done(index, entry), reasons): the status's test for a saved box, kept per index, and why each isn't done."""
     checked, reasons = {}, {}
 
     def is_done(index, entry):
         if index not in checked:
-            problem = box_problem(parsed, index, entry, folder, entries, known, context, is_done, stale_cache=stale_cache)
+            problem = box_problem(parsed, index, entry, folder, entries, known, context, is_done,
+                                  stale_cache=stale_cache, manifest=manifest)
             if problem:
                 reasons[index] = problem[1]
             checked[index] = problem is None
@@ -1473,7 +1828,8 @@ def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_
         return False
     if complete:
         joined = {**manifest, "segments": placed}
-        return store.current_full_video(folder, joined, [*spliced, *replaced], sources) is None
+        return store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                        loop_trim=rules.is_loop_trim_active(parsed)) is None
     if parsed.video_slices and manifest.get("source"):
         return True
     playable = done | kept
@@ -1531,7 +1887,7 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
                 store.align(manifest, [box.id for box in parsed.boxes])
                 entries = {entry["index"]: entry for entry in manifest["segments"]}
                 stale_cache = {}
-                is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
+                is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache, manifest=manifest)
             status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
                              managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
                              cancelled=cancelled, _lock_held=True, materialize_video=False,
@@ -1551,7 +1907,7 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
             aligned = store.align(manifest, [box.id for box in parsed.boxes])
             entries = {entry["index"]: entry for entry in manifest["segments"]}
             stale_cache = {}
-            is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
+            is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache, manifest=manifest)
         need_write = _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known,
                                               materialize_video=do_video)
         if not need_write:
@@ -1569,7 +1925,7 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
             store.write_manifest(folder, manifest)
         entries = {entry["index"]: entry for entry in manifest["segments"]}
         stale_cache = {}
-        is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
+        is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache, manifest=manifest)
         status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=materialize,
                          managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
                          cancelled=cancelled, _lock_held=True, materialize_video=do_video,
@@ -1619,7 +1975,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                 store.write_manifest(folder, manifest)
             entries = {entry["index"]: entry for entry in manifest["segments"]}
             stale_cache = {}
-            is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache)
+            is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache, manifest=manifest)
             count = len(parsed.boxes)
             placed = store.placed(manifest, count)
             done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
@@ -1673,17 +2029,18 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             elif complete and not waiting:
                 joined = {**view, "segments": store.placed(view, count)}
                 sources = audio_tracks.soundtrack_sources(soundtrack)
+                loop_trim = rules.is_loop_trim_active(parsed)
                 saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                        key="full_video", blend_seams=True)
+                                                        key="full_video", blend_seams=True, loop_trim=loop_trim)
                 if saved_master is None:
                     kind = "full" if quality == "master" else "draft"
                     saved_target = (None if kind == "full" else
                                     store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                             key="draft_video", blend_seams=False))
+                                                             key="draft_video", blend_seams=False, loop_trim=loop_trim))
                     if saved_target is None:
                         note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
                                                              managed_owner=managed_owner, replaced=replaced, background=True,
-                                                             kind=kind, restack=restack)
+                                                             kind=kind, restack=restack, loop_trim=loop_trim)
                         if not continuity.full_video_state(folder, kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
                             sync_error = note
             elif parsed.video_slices and manifest.get("source"):
@@ -1844,6 +2201,13 @@ class H3C_Timeline(io.ComfyNode):
             value += (studio_pictures.fingerprint(parsed),)
         if parsed.reference_replacements:
             value += (reference_replacements.fingerprint(parsed),)
+        if rules.is_loop_enabled(parsed):
+            fp_manifest = saved_manifest(folder, parsed)
+            loop_info = _resolve_loop_source(
+                folder, os.path.basename(folder), parsed, fp_manifest,
+                context=int(kwargs.get("context_frames", 39)),
+            )
+            value += (("loop", loop_info["source_record"] if loop_info else None),)
         return (*value, voice_clips.fingerprint(parsed)) if parsed.voice_clips else value
 
     @classmethod
@@ -2039,6 +2403,22 @@ class H3C_Timeline(io.ComfyNode):
             checked[index] = (store.has_segment_latents(folder, entry)
                               and rules.segment_matches(entry, box.layout, box.settings, hashes[index].of(box.slots))
                               and (entry.get("timeline") or {}).get("memories", []) == memories)
+            if checked[index] and rules.is_loop_closing(parsed, index):
+                loop_info = _resolve_loop_source(folder, name, parsed, manifest, context=context)
+                saved_loop = (entry.get("timeline") or {}).get("loop_source")
+                if loop_info is None or not loop_info["ready"] or saved_loop != loop_info["source_record"]:
+                    checked[index] = False
+                elif loop_info["source_kind"] == "slot":
+                    saved_lm = (entry.get("timeline") or {}).get("loop_media")
+                    try:
+                        loop_img = _load_loop_target_image(
+                            folder, parsed, manifest, loop_info, images, loaded, width, height, vae, context=context
+                        )
+                        cur_lm = MediaHashes({loop_info["slot"]: loop_img}, {}).digest(loop_info["slot"])
+                        if saved_lm != cur_lm:
+                            checked[index] = False
+                    except ValueError:
+                        checked[index] = False
             return checked[index]
 
         def references_match(index, entry):
@@ -2244,6 +2624,25 @@ class H3C_Timeline(io.ComfyNode):
                 endpoint_files["last"] = file
         if endpoint_files:
             memory_args["endpoint_images"] = {key: shot_preview.load_image(file) for key, file in endpoint_files.items()}
+        loop_source_record = None
+        loop_media_hash = None
+        if rules.is_loop_closing(parsed, next_index):
+            loop_info = _resolve_loop_source(folder, name, parsed, manifest, context=context)
+            if loop_info is None or not loop_info["ready"]:
+                raise ValueError(f"H3 Timeline: {(loop_info or {}).get('reason') or 'Loop target frame is not ready.'}")
+            loop_img = _load_loop_target_image(
+                folder, parsed, manifest, loop_info, images, loaded, width, height, vae, context=context
+            )
+            ep = dict(memory_args.get("endpoint_images") or {})
+            ep["last"] = loop_img
+            memory_args["endpoint_images"] = ep
+            loop_source_record = loop_info["source_record"]
+            if loop_info["source_kind"] == "slot":
+                loop_media_hash = MediaHashes({loop_info["slot"]: loop_img}, {}).digest(loop_info["slot"])
+            src_n = loop_info["source_box_index"] + 1
+            box.notes.append(
+                f"Loop to start: closing frame guided to box {src_n}'s opening frame ({loop_info['source_kind']})."
+            )
         pin_slot = None
         if pin_target_audio:
             box_audios = effective_audios[next_index]
@@ -2335,6 +2734,10 @@ class H3C_Timeline(io.ComfyNode):
                             "guide_chain": rules.guide_chain(parsed, next_index, context), "seed": effective_seed}
         if carried_tail_digest is not None:
             segment.timeline["carried_tail"] = carried_tail_digest
+        if loop_source_record is not None:
+            segment.timeline["loop_source"] = loop_source_record
+        if loop_media_hash is not None:
+            segment.timeline["loop_media"] = loop_media_hash
         if defer_full_video:
             segment.timeline["defer_full_video"] = True
         if box.generated > box.frames + box.carried:
@@ -3463,7 +3866,10 @@ class H3C_Timeline(io.ComfyNode):
             keys = bridges.splice(parsed, known or {}, folder=folder, manifest=manifest)
             spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
             joined = {**manifest, "segments": store.placed(manifest, count)}
-            info += f" ({store.sequence_seconds(joined, spliced):.1f} s). Nothing to generate."
+            finish_seconds = store.sequence_seconds(joined, spliced)
+            if rules.is_loop_trim_active(parsed) and finish_seconds > 1 / timing.FPS:
+                finish_seconds -= 1 / timing.FPS
+            info += f" ({finish_seconds:.1f} s). Nothing to generate."
             blocked = ExecutionBlocker(None)
             status = _status(name, folder, parsed, manifest, is_done, materialize=False, known=known,
                              managed_owner=sequence_owner(cls), _lock_held=True)
@@ -3478,6 +3884,8 @@ H3C_Timeline.PATCH_HANDLERS = {
 
 
 def attach_soundtrack(record, parsed, manifest):
+    if rules.is_loop_trim_active(parsed):
+        record["loop_trim"] = True
     try:
         soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
     except ValueError as error:

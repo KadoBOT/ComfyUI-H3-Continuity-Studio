@@ -322,6 +322,15 @@ def _fit_waveform_to_frames(waveform: torch.Tensor | None, sample_rate: int | No
     return waveform.float().contiguous(), int(sample_rate)
 
 
+def _extract_first_frame_rgb(path: str, rotation_ccw: int = 0) -> np.ndarray:
+    """Decode the first video frame as an upright RGB uint8 array."""
+    with av.open(path) as container:
+        vstream = container.streams.video[0]
+        for frame in container.decode(vstream):
+            return _rotate_array(frame.to_ndarray(format="rgb24"), rotation_ccw)
+    raise ValueError(f"Could not decode first frame from {os.path.basename(path)}")
+
+
 def _extract_last_frame_rgb(path: str, rotation_ccw: int = 0) -> np.ndarray:
     """Decode the last video frame as an upright RGB uint8 array, using a tail seek on longer videos."""
     last = None
@@ -376,6 +385,7 @@ def _normalize_to_cfr_mp4(
 
     raw_wave, raw_sr = raw_audio
     encoded_frames = 0
+    first_rgb = None
     last_rgb = None
 
     with av.open(source_path) as src_c, av.open(out_mp4_path, mode="w") as dst_c:
@@ -393,7 +403,7 @@ def _normalize_to_cfr_mp4(
             return np.ascontiguousarray(arr)
 
         def _emit(arr):
-            nonlocal encoded_frames, last_rgb
+            nonlocal encoded_frames, first_rgb, last_rgb
             if encoded_frames >= IMPORTED_MAX_FRAMES:
                 raise ValueError(f"Imported video exceeds maximum length of {IMPORTED_MAX_FRAMES} frames.")
             vf = av.VideoFrame.from_ndarray(arr, format=pix_in_fmt)
@@ -406,6 +416,8 @@ def _normalize_to_cfr_mp4(
             set_video_color_properties(vf, color_space)
             dst_c.mux(dst_v.encode(vf))
             encoded_frames += 1
+            if first_rgb is None:
+                first_rgb = arr
             last_rgb = arr
 
         origin_sec = None
@@ -476,7 +488,7 @@ def _normalize_to_cfr_mp4(
         "color_space": color_space,
         "codec": codec_name,
     }
-    return video_meta, encoded_frames, waveform, audio_sr, _to_uint8_rgb(last_rgb, hdr)
+    return video_meta, encoded_frames, waveform, audio_sr, _to_uint8_rgb(first_rgb, hdr), _to_uint8_rgb(last_rgb, hdr)
 
 
 def _next_created(manifest: dict) -> tuple[datetime.datetime, str]:
@@ -556,10 +568,11 @@ def ingest_video(
                 audio=(waveform, audio_sr) if (waveform is not None and audio_sr) else None,
                 max_frames=played_24fps * mult,
             )
+            first_rgb = _extract_first_frame_rgb(source_path, rotation_ccw=0)
             last_rgb = _extract_last_frame_rgb(source_path, rotation_ccw=0)
         else:
             normalized = True
-            video_meta, played_24fps, waveform, audio_sr, last_rgb = _normalize_to_cfr_mp4(
+            video_meta, played_24fps, waveform, audio_sr, first_rgb, last_rgb = _normalize_to_cfr_mp4(
                 source_path,
                 staged_mp4,
                 probe,
@@ -589,6 +602,7 @@ def ingest_video(
             stem_name = store.free_stem(folder, manifest, next_index)
             mp4_filename = f"{stem_name}.mp4"
             mp4_path = os.path.join(folder, mp4_filename)
+            first_thumb_path = os.path.join(folder, f"{stem_name}_first.png")
             thumb_path = os.path.join(folder, f"{stem_name}_last.png")
 
             entry = {
@@ -627,6 +641,9 @@ def ingest_video(
                 store._replace_with_retry(staged_mp4, mp4_path)
                 staged_mp4 = None
                 placed_files.append(mp4_path)
+
+                _save_png_atomic(first_thumb_path, first_rgb)
+                placed_files.append(first_thumb_path)
 
                 _save_png_atomic(thumb_path, last_rgb)
                 placed_files.append(thumb_path)

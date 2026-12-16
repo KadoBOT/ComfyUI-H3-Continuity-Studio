@@ -191,7 +191,7 @@ export class StageTransport {
     this.rangeBadgeEl = el('span', 'h3c-tr-range-badge');
     this.rangeBadgeEl.hidden = true;
     this.rangeBadgeEl.append(this.rangeTextEl, this.clearRangeButton);
-    this.loopButton = iconBtn('loop', 'Loop range', 'Loop marked range', () => {
+    this.loopButton = iconBtn('loop', 'Loop playback', 'Loop playback', () => {
       emit('h3c-toggle-loop', { loop: !this.loop });
     }, 'h3c-tr-loop');
     this.loopButton.setAttribute('aria-pressed', 'false');
@@ -331,6 +331,12 @@ export class StageTransport {
       this.rangeBadgeEl.title = rangeText;
     }
     this.loopButton.setAttribute('aria-pressed', String(this.loop));
+    const hasRange = Boolean(this.range && Number.isFinite(this.range.inFrame) && Number.isFinite(this.range.outFrame));
+    const loopLabel = hasRange ? 'Loop marked range' : 'Loop playback';
+    setIconLabel(this.loopButton, loopLabel);
+    this.loopButton.title = hasRange
+      ? (this.loop ? 'Loop marked range (on)' : 'Loop marked range')
+      : (this.loop ? 'Loop playback (on)' : 'Loop playback');
 
     this.inButton.disabled = !hasClip;
     this.outButton.disabled = !hasClip;

@@ -1,10 +1,11 @@
 import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=7acd87f3c774';
 import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import * as model from './h3c_timeline_model.mjs?v=d29fbc30c803';
+import * as model from './h3c_timeline_model.mjs?v=6e836031ad76';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=6e836031ad76';
 import {icon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
 import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=ce0e20d366f2';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=930a0baa55ec';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -137,7 +138,7 @@ export class TrackEditor {
   if(this.editor.promptDraftsReady?.()===false)return false;
   if(this.editor.readOnly.length)return false;
   const state=structuredClone(this.editor.state),id=this.editor.box()?.id,bridged=bridgeEnds(state);
-  try{const selected=operation(state);tracks.validate(state);
+  try{const selected=operation(state);tracks.validate(state);model.clearNonLastLoop(state);
    const kept=new Set(model.keptBridges(state).map(b=>b.before));
    if(bridged.some(({before,after})=>[before,after].every(x=>state.boxes.some(b=>b.id===x))&&!kept.has(after)))throw Error('That would separate a clip from its insertion bridge. Remove the bridge first.');this.editor.host.undoStep?.();this.editor.state=state;this.editor.selected=Math.max(0,state.boxes.findIndex(b=>b.id===(selected??id)));this.editor.commit();this.editor.host.undoStep?.();this.message.textContent='';return true;}
   catch(error){this.message.textContent=error.message;return false;}
@@ -455,9 +456,19 @@ export class TrackEditor {
   const item=el('div','h3ct-track-clip');item.tabIndex=0;item.setAttribute('role','button');item.setAttribute('aria-label',`Clip ${index+1}`);
   const isImported=model.isImported(state,index);
   const isMissing=status?.status==='missing';
+  const isLoopClosing=model.isLoopClosing(state,index,ctx?.trackIndex);
+  const loopInfo=isLoopClosing?resolveLoopTargetInfo(state,{
+    status:this.editor.status,
+    images:ctx?.connected?.images??this.editor.host?.connected?.().images??[],
+    context,
+    trackIndex:ctx?.trackIndex??null,
+    boxIndex:index,
+  }):null;
   item.dataset.boxId=box.id;item.dataset.rendered=isRendered?'1':'0';item.dataset.index=String(index);
+  item.dataset.loop=!isLoopClosing?'':loopInfo?.stale?'stale':(loopInfo&&!loopInfo.ready)?'warn':'on';
   if(status)item.classList.add(status.status);
   item.classList.toggle('imported',isImported);
+  item.classList.toggle('loop-closing',isLoopClosing);
   item.classList.toggle('selected',index===this.editor.selected||inSelection);
   item.classList.toggle('multi-selected',(this.editor.selectedIds?.size??0)>1&&inSelection);
   item.classList.toggle('trimmed-left',isTrimmedLeft);
@@ -469,6 +480,7 @@ export class TrackEditor {
   item.style.left=`${100*start/this.span}%`;item.style.width=`${100*visible/this.span}%`;
   item.title=[`Clip ${index+1}: ${model.lengthLabel(state,index,context)}`,
    isImported?`Imported${box.import_name?` · ${box.import_name}`:''}${status?.video?.width&&status?.video?.height?` · ${status.video.width}×${status.video.height}`:''}`:info.mode,
+   isLoopClosing?`Loop to start: ${loopInfo?.stale?`outdated (Clip ${loopInfo.clipNumber} changed)`:loopInfo?.ready?loopInfo.sourceLabel:(loopInfo?.reason||'needs Clip 1 opening frame')}`:'',
    status?.status==='outdated'?`Outdated take, still playing: ${status.reason??'the box changed since it was rendered'} Regenerate it to update it.`:status?.reason,
    box.prompt.trim().slice(0,160),...info.problems,...seamWarnings.map(w=>w.message),
    checkIssue?'Continuity check found issues (open Takes → Continuity check).':'',...info.warnings].filter(Boolean).join('\n');
@@ -478,6 +490,17 @@ export class TrackEditor {
   const label=el('span','h3ct-boxlabel',`${cutMark?'✂ ':''}#${index+1} · ${model.seconds(visible)} s${mark}${warn}`);
   if(isMissing)label.append(el('span','h3ct-missing-badge','Missing video'));
   else if(isImported)label.append(el('span','h3ct-imported-badge','Imported'));
+  if(isLoopClosing){
+   const badgeState=loopInfo?.stale?' stale':(loopInfo&&!loopInfo.ready)?' warn':'';
+   const badgeText=loopInfo?.stale?'⟳ Loop':(loopInfo&&!loopInfo.ready)?'⚠ Loop':'↻ Loop';
+   const badge=el('span',`h3ct-loop-badge${badgeState}`,badgeText);
+   badge.title=loopInfo?.stale
+    ? `Loop to start: Clip ${loopInfo.clipNumber} changed — re-render Clip ${index+1}`
+    : (loopInfo&&!loopInfo.ready)
+     ? `Loop to start: ${loopInfo.reason||`needs Clip ${loopInfo.clipNumber} opening frame`}`
+     : `Loop to start: closes seamlessly into ${loopInfo?.sourceLabel??'Clip 1 frame 0'}`;
+   label.append(badge);
+  }
   item.append(label);
   if(box.layers?.length||box.patches?.length)this.editor.drawStack?.(item,label,index);
   item.addEventListener('click',event=>{event.stopPropagation();const idx=Number(item.dataset.index);this.selectedTrack=this.editor.state.boxes[idx]?.track??this.selectedTrack;this.editor.selectClip(idx,event);});

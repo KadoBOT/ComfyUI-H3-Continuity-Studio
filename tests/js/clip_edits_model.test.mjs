@@ -983,3 +983,56 @@ test('carryConflict, dialogue/speaks, audio windows, and shotTiming honor visibl
   const shots = promptShots.shotTiming(dlgState, 0, 39);
   assert.equal(shots.duration, 2);
 });
+
+test('loop_to_start invariant across splitClipAt, branchFromFrame, insertFreezeFrame, and promotePatchToClip', () => {
+  // 1. Rendered splitClipAt on looped last clip transfers loop_to_start to the right half.
+  const rendered = model.parseState(makeDoc([
+    { id: 'a', frames: 90, exact: true, cut: true, prompt: 'Open.', seed: 1 },
+    { id: 'b', frames: 124, exact: true, cut: true, prompt: 'Close.', seed: 2, loop_to_start: true },
+  ]));
+  model.splitClipAt(rendered, 1, 60, 'TAKE_B1');
+  assert.equal(rendered.boxes.length, 3);
+  assert.equal(rendered.boxes[1].loop_to_start, undefined, 'left half loses loop_to_start');
+  assert.equal(rendered.boxes[2].loop_to_start, true, 'right half becomes new last clip and keeps loop_to_start');
+
+  // 2. Unrendered splitClipAt on looped last clip also transfers loop_to_start to right half.
+  const unrendered = model.parseState(makeDoc([
+    { id: 'a', frames: 90, exact: true, cut: true, prompt: 'Open.', seed: 1 },
+    { id: 'b', frames: 100, exact: true, cut: true, prompt: 'Close.', seed: 2, loop_to_start: true },
+  ]));
+  model.splitClipAt(unrendered, 1, 40);
+  assert.equal(unrendered.boxes[1].loop_to_start, undefined);
+  assert.equal(unrendered.boxes[2].loop_to_start, true);
+
+  // 3. branchFromFrame clears loop_to_start from the non-last branched clip.
+  const branched = model.parseState(makeDoc([
+    { id: 'a', frames: 124, exact: true, cut: true, prompt: 'Open.', seed: 1, loop_to_start: true },
+  ]));
+  model.branchFromFrame(branched, 0, 60, 39);
+  assert.equal(branched.boxes.length, 2);
+  assert.equal(branched.boxes[0].loop_to_start, undefined);
+  assert.equal(branched.boxes[1].loop_to_start, undefined);
+
+  // 4. insertFreezeFrame clears loop_to_start when freeze is placed at the end (becomes new last clip, disallowed).
+  const frozen = model.parseState(makeDoc([
+    { id: 'a', frames: 100, exact: true, cut: true, prompt: 'Open.', seed: 1, loop_to_start: true },
+  ]));
+  model.insertFreezeFrame(frozen, 0, 100, 'TAKE_A1', 24);
+  assert.equal(frozen.boxes.length, 2);
+  assert.equal(frozen.boxes[0].loop_to_start, undefined);
+  assert.equal(frozen.boxes[1].loop_to_start, undefined);
+
+  // 5. promotePatchToClip transfers loop_to_start to the trailing half when splitting looped last clip.
+  const promoted = model.parseState(makeDoc([
+    { id: 'a', frames: 90, exact: true, cut: true, prompt: 'Open.', seed: 1 },
+    {
+      id: 'b', frames: 124, exact: true, cut: true, prompt: 'Close.', seed: 2, loop_to_start: true,
+      patches: [{ id: 'p1', kind: 'ai_chunk', in_frame: 30, out_frame: 80, source_take: 'PATCH_T1' }],
+    },
+  ]));
+  model.promotePatchToClip(promoted, 1, 'p1', 'BASE_T1', 'PATCH_T1');
+  assert.equal(promoted.boxes.length, 4);
+  assert.equal(promoted.boxes[1].loop_to_start, undefined);
+  assert.equal(promoted.boxes[2].loop_to_start, undefined);
+  assert.equal(promoted.boxes[3].loop_to_start, true, 'trailing clip inherits loop_to_start');
+});

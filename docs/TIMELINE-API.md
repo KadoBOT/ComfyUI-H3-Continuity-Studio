@@ -95,6 +95,16 @@ At most nine reference pictures and three reference audios apply to a box. A sho
 fresh box can remain editable while its continuation is blocked by `carry_conflict`.
 The example's 90/68/90 boxes plus a 29-frame bridge splice to exactly 277 frames.
 
+Setting `"loop_to_start": true` on the **last** box (boolean, omitted when `false`)
+turns the last box's closing frame into Clip 1's opening frame for seamless infinite
+loops. It is valid only on the final box (disallowed on imported, freeze-frame, or
+multi-layer stacked last boxes; 1-clip loops require an authored First frame on Clip 1
+and `played_frames >= 2`). Planning adds Clip 1 as a dependency of the looped last
+box, subtracts 1 timeline frame (`1/24` s) from `total_frames` / `output_frames`
+(`- round(1 * fps / 24)`) on full-video assembly when the closing frame is untrimmed
+to eliminate duplicate-frame wrap stutter, and applies a 35 ms raised-cosine cyclic
+audio crossfade at the wrap boundary.
+
 Placed original audio uses native `start` (movie seconds), `source_start` (original
 recording seconds), `duration`, `source_duration`, file, slot and optional
 `in_full_video:true`. Keep the original song source offset: a 12.5-second source

@@ -165,7 +165,77 @@ def _continuing_follower(timeline, index):
 
 
 def _is_last_frame_disabled(timeline, index):
-    return _continuing_follower(timeline, index) is not None
+    return _continuing_follower(timeline, index) is not None or _is_loop_closing(timeline, index)
+
+
+def _track_priority(timeline):
+    tracks = timeline.get('tracks') or []
+    return {t['id']: i for i, t in enumerate(tracks) if isinstance(t, dict) and isinstance(t.get('id'), str)}
+
+
+def _first_clip_index(timeline):
+    boxes = timeline.get('boxes') or []
+    if not boxes:
+        return None
+    if not _tracks_enabled(timeline):
+        return 0
+    priority = _track_priority(timeline)
+    spans = []
+    for i, box in enumerate(boxes):
+        if not isinstance(box, dict):
+            continue
+        start = box.get('start') if type(box.get('start')) is int else 0
+        end = start + _box_visible_frames(box)
+        spans.append((i, start, end, priority.get(box.get('track'), -1)))
+    if not spans:
+        return None
+    covering_zero = [s for s in spans if s[1] <= 0 < s[2]]
+    if covering_zero:
+        return max(covering_zero, key=lambda s: (s[3], s[0]))[0]
+    min_start = min(s[1] for s in spans)
+    earliest = [s for s in spans if s[1] == min_start]
+    return max(earliest, key=lambda s: (s[3], s[0]))[0]
+
+
+def _last_clip_index(timeline):
+    boxes = timeline.get('boxes') or []
+    if not boxes:
+        return None
+    if not _tracks_enabled(timeline):
+        return len(boxes) - 1
+    priority = _track_priority(timeline)
+    spans = []
+    for i, box in enumerate(boxes):
+        if not isinstance(box, dict):
+            continue
+        start = box.get('start') if type(box.get('start')) is int else 0
+        end = start + _box_visible_frames(box)
+        spans.append((i, start, end, priority.get(box.get('track'), -1)))
+    if not spans:
+        return None
+    max_end = max(s[2] for s in spans)
+    at_end = [s for s in spans if s[2] == max_end and _continuing_follower(timeline, s[0]) is None]
+    if not at_end:
+        return None
+    return max(at_end, key=lambda s: (s[3], s[0]))[0]
+
+
+def _is_loop_disallowed_box(box):
+    if not isinstance(box, dict):
+        return True
+    return bool(box.get('imported') is True or box.get('freeze') or box.get('layers'))
+
+
+def _is_loop_closing(timeline, index):
+    boxes = timeline.get('boxes') or []
+    if not 0 <= index < len(boxes):
+        return False
+    box = boxes[index]
+    if not isinstance(box, dict) or box.get('loop_to_start') is not True:
+        return False
+    if _is_loop_disallowed_box(box):
+        return False
+    return index == _last_clip_index(timeline)
 
 
 def _shot_frames(prompt, carried, last):
@@ -640,6 +710,7 @@ class NativeJobs:
 
         planned = []
         skipped = []
+        first_idx = _first_clip_index(timeline)
         for idx, box in enumerate(boxes):
             box_id = box['id']
             if box_filter is not None and box_id not in box_filter:
@@ -647,6 +718,7 @@ class NativeJobs:
             imported = box.get('imported') is True
             follower = _continuing_follower(timeline, idx)
             last_disabled = follower is not None
+            loop_closing = _is_loop_closing(timeline, idx)
             continuing = not _is_fresh(timeline, idx)
             prev_idx = _previous_index(timeline, idx, adjacent=True) if continuing else None
             prev_rendered = prev_idx is not None and _has_rendered_status(native_status, boxes[prev_idx]['id'])
@@ -669,6 +741,10 @@ class NativeJobs:
 
                 if frame_target['kind'] == 'last' and last_disabled:
                     skip('disabled_continuous_last', successor_box=boxes[follower]['id'], successor_clip=follower + 1)
+                    continue
+                if frame_target['kind'] == 'last' and loop_closing:
+                    src_idx = first_idx if first_idx is not None else 0
+                    skip('disabled_loop_last', loop_source_box=boxes[src_idx]['id'], loop_source_clip=src_idx + 1)
                     continue
                 if imported:
                     skip('imported_clip')

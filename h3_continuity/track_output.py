@@ -30,7 +30,7 @@ def _trim_offset(parsed, entries, box_id):
     return 0
 
 
-def edit_list(parsed, manifest, available=None):
+def edit_list(parsed, manifest, available=None, *, loop_trim=False):
     data = tracks.document(parsed)
     placements = tracks.placements(data)
     entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
@@ -77,6 +77,14 @@ def edit_list(parsed, manifest, available=None):
                     sound = switch['sound'] if switch['sound'] != 'screen' else (b['id'] if frame >= switch['at'] else a['id'])
                     break
             append(frame, frame+1, span['outputStart']+frame-span['start'], sources, sound)
+    if loop_trim and result:
+        last = result[-1]
+        span_len = last['outputEnd'] - last['outputStart']
+        if span_len > 1:
+            last['end'] -= 1
+            last['outputEnd'] -= 1
+        elif len(result) > 1 and span_len == 1:
+            result.pop()
     return result
 
 
@@ -118,6 +126,8 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master'):
                                      source_take=parsed.source_take, freeze=parsed.freeze, patches=parsed.patches)
     if quality != 'master':
         payload['quality'] = quality
+    if mode == 'full' and rules.is_loop_trim_active(parsed):
+        payload['loop_trim'] = True
     return rules._digest(payload)
 
 
@@ -175,7 +185,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
     if mode=='partial' and source:
         entries['source']=dict(stem=name+'_source',frames=source['frames'],context_frames=0,
                                video=dict(file=source['file'],fps=24),audio_sample_rate=None)
-    spans, rows = edit_list(parsed, view), []
+    loop_trim = (mode == 'full' and rules.is_loop_trim_active(parsed))
+    spans, rows = edit_list(parsed, view, loop_trim=loop_trim), []
     note = ''
     for row in spans:
         missing = _missing(folder, parsed, row, entries)
@@ -237,14 +248,14 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
         played = store.played_frames(entry) if entry is not None and not break_seam else None
         sound_items.append((None if is_source else entry, first, count, played, wave, rate, break_seam, continues_prev))
         prev_sound_id = None if break_seam else row['sound']
-    sound = media.assemble_entry_audio(sound_items)
+    sound = media.assemble_entry_audio(sound_items, loop_wrap=loop_trim)
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
     if soundtrack:
         coverage = [dict(frames=row['outputEnd']-row['outputStart'], coverage=[] if row['bridgeId'] else
                          [dict(box=s['id'], first=s['first'] + (int((entries.get(s['id']) or {}).get('trim_in') or 0)
                                                                 if 'stack' in (entries.get(s['id']) or {}) else 0),
                                frames=row['outputEnd']-row['outputStart']) for s in row['sources'][:1]]) for row in rows]
-        sound = audio_tracks.soundtrack_audio(soundtrack, coverage)
+        sound = audio_tracks.soundtrack_audio(soundtrack, coverage, loop_wrap=loop_trim)
     filename = f'tracks@{key}.mp4'
     path = os.path.join(folder, filename)
     temporary = path+f'.{threading.get_ident()}.tmp.mp4'

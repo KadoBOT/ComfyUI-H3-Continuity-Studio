@@ -1,33 +1,33 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {TrackEditor} from './h3c_track_editor.mjs?v=f3c5ab4cbeb9';
+import {TrackEditor} from './h3c_track_editor.mjs?v=653b80d96482';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=46f3c3538a2b';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=5cb19e5ff579';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=3a1739edcf8b';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=fbdd3c0d95a0';
-import * as model from './h3c_timeline_model.mjs?v=d29fbc30c803';
-import * as videoLayers from './h3c_layers.mjs?v=d29fbc30c803';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=ae1e5aa0e078';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides } from './h3c_shot_preview.mjs?v=d29fbc30c803';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=8b718f23c971';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=d1ec6f242a12';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=96b52141b856';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=0552469adb92';
+import * as model from './h3c_timeline_model.mjs?v=6e836031ad76';
+import * as videoLayers from './h3c_layers.mjs?v=6e836031ad76';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=3fc321c824a6';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=6e836031ad76';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=1f14e23fd945';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=5314daee17bc';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=2161e4dc95fe';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=55015a3ca0fa';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=f46686ec4ec0';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=0656605427f7';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
-import { CastPage } from './h3c_cast.mjs?v=6ca03735ae46';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=b731324ef46b';
+import { CastPage } from './h3c_cast.mjs?v=27997afbb482';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=f47e783e4df7';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=86cebd3e38c2';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=f2c41b0b6c3c';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=935048d2f330';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=c9a57bd1dd3e';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
-import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=cfa5dd63f796';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=3491d7f9e2d2';
+import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=5bc792894362';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=6d8813598bcc';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=ce0e20d366f2';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=930a0baa55ec';
 
 export { MAX_TAKES };
 
@@ -203,6 +203,10 @@ const CSS = `
 .h3ct-still.accepted { border-color: #66bc90; }
 .h3ct-still.continuous-linked, .h3ct-target.continuous-linked { border-style: dashed; opacity: 0.78; }
 .h3ct-still.continuous-linked .h3ct-still-caption small, .h3ct-target.continuous-linked .h3ct-still-caption small { color: #8ab4f8; }
+.h3ct-still.loop-linked, .h3ct-target.loop-linked { border-style: dashed; border-color: #5292b8; }
+.h3ct-still.loop-linked .h3ct-still-caption small, .h3ct-target.loop-linked .h3ct-still-caption small { color: #8fd3f4; }
+.h3ct-still.loop-warning, .h3ct-target.loop-warning { border-color: #d9a04a; }
+.h3ct-still.loop-warning .h3ct-still-caption small, .h3ct-target.loop-warning .h3ct-still-caption small { color: #f0c47a; }
 .h3ct-last-disabled-field { opacity: 0.72; }
 .h3ct-still.selected { outline: 2px solid #7aa2f7; outline-offset: -2px; }
 .h3ct-still:hover, .h3ct-still:focus-visible { z-index: 2; }
@@ -273,6 +277,26 @@ const CSS = `
   background: #22384c; border: 1px solid #4d7ea8; color: #cfe8ff; font-size: 10px; font-weight: 600; line-height: 14px; }
 .h3ct-missing-badge { display: inline-flex; align-items: center; margin-left: 5px; padding: 0 5px; border-radius: 999px;
   background: #4b3117; border: 1px solid #d9a04a; color: #f9dfb4; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-loop-badge { display: inline-flex; align-items: center; margin-left: 5px; padding: 0 5px; border-radius: 999px;
+  background: #1b3648; border: 1px solid #5292b8; color: #cdeeff; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-loop-badge.warn, .h3ct-loop-badge.stale { background: #4a3216; border-color: #d9a04a; color: #f6e3bf; }
+.h3ct-loop-body { display: flex; flex-direction: column; gap: 8px; }
+.h3ct-loop-card { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px; align-items: center; padding: 6px;
+  border: 1px solid #343a46; border-radius: 6px; background: #14171d; }
+.h3ct-loop-card.warn, .h3ct-loop-card.stale { border-color: #8a6d3b; background: #241e16; }
+.h3ct-loop-thumb { display: block; width: 88px; height: 50px; padding: 0; border: 1px solid #3c4658; border-radius: 4px;
+  overflow: hidden; background: #101218; cursor: pointer; line-height: 0; }
+.h3ct-loop-thumb:hover { border-color: #7aa2f7; }
+.h3ct-loop-thumb:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ct-loop-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.h3ct-loop-thumb-empty { display: grid; place-items: center; width: 88px; height: 50px; border: 1px dashed #3a414d;
+  border-radius: 4px; background: #101218; color: #7a8394; }
+.h3ct-loop-thumb-empty svg { width: 18px; height: 18px; }
+.h3ct-loop-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.h3ct-loop-status { font-size: 12px; font-weight: 600; color: #dfe3ea; overflow-wrap: anywhere; }
+.h3ct-loop-status.ready { color: #7cd4a7; }
+.h3ct-loop-status.warn, .h3ct-loop-status.stale, .h3ct-loop-text-stale { color: #f0c47a; }
+.h3ct-loop-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .h3ct-tile-relink { position: relative; z-index: 3; margin: 2px 0 0 6px; padding: 1px 6px !important; min-height: 18px !important;
   font-size: 10px !important; line-height: 14px; }
 .h3ct-clip-import-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; margin-bottom: 6px;
@@ -998,9 +1022,9 @@ export class TimelineEditor {
     this.lastField = group('Last frame', this.lastPicker, this.lastNote, this.lastUploadButton);
     imageDrop(this.firstField, file => this.dropGuide(file, 'first'));
     imageDrop(this.lastField, file => {
-      if (!this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected)) {
-        const after = model.continuingFollower(this.state, this.selected);
-        this.frameImages.note(`Clip ${this.selected + 1}'s Last frame is disabled because Clip ${after + 1} continues it. Edit Clip ${after + 1} · First instead.`);
+      const blocked = !this.pickedLayer() ? this.disabledLastMessage(this.selected) : '';
+      if (blocked) {
+        this.frameImages.note(blocked);
         return;
       }
       this.dropGuide(file, 'last');
@@ -1105,6 +1129,10 @@ export class TimelineEditor {
     this.tabPanels.references.append(this.referenceOverviewEl, this.chipsEl,
       button('Accepted appearance plates', 'Open Shots to inspect accepted plates', () => this.setTab('still')));
     this.tabPanels.prompt.append(this.promptReferencesDetails, this.effectivePromptEl);
+    this.loopBody = el('div', 'h3ct-loop-body');
+    this.loopSection = section('Loop to start', (on) => this.setLoopToStart(on), this.loopBody);
+    this.loopSection.root.classList.add('h3ct-loop-section');
+    this.loopSection.titleEl.title = 'Turn the last clip’s final frame into Clip 1’s opening frame for a seamless infinite loop.';
     this.refmodHint = el('p', 'h3ct-hint',
       'First/Last become start and end frames; mentioned images become cached RefMods; audio stays. Experimental — needs FLF2VA weights and FLF2VA-compatible LoRAs.');
     this.refmodProblemEl = el('p', 'h3ct-hint problem h3ct-refmod-problem');
@@ -1113,7 +1141,7 @@ export class TimelineEditor {
     this.refmodSection.titleEl.title = this.refmodFramesField.title;
     this.refmodSection.root.append(this.refmodProblemEl);
     this.tabPanels.box.append(this.modeEl, this.videoSettings, this.frameSettings.root, this.uploadNote,
-      this.refmodSection.root, this.joinSettings.root, this.lengthSettings.root, this.seedSettings.root, this.bridgeDetails.root);
+      this.loopSection.root, this.refmodSection.root, this.joinSettings.root, this.lengthSettings.root, this.seedSettings.root, this.bridgeDetails.root);
     this.memoryEl = el('div');
     this.memoryDetails = section('Visual memory', (on) => {
       this.video().memory = on ? (this.state.bible ? 'cast' : 'scene') : 'off';
@@ -1403,14 +1431,46 @@ export class TimelineEditor {
       stillPrompts: this.frameImages.preparation.root, stillBatch: this.stillBatch.root, stillInstructions:this.frameImages.preparation.instructionsRoot, chainSettings: this.chain.root};
   }
 
+  disabledLastMessage(index = this.selected) {
+    const after = model.continuingFollower(this.state, index);
+    if (after !== null) {
+      return `Clip ${index + 1}'s Last frame is disabled because Clip ${after + 1} continues it. Edit Clip ${after + 1} · First instead.`;
+    }
+    if (model.isLoopClosing(this.state, index)) {
+      const firstNum = (model.firstClipIndex(this.state) ?? 0) + 1;
+      return `Clip ${index + 1}'s Last frame is linked to Clip ${firstNum}'s First frame because Loop to start is enabled. Edit Clip ${firstNum} · First or turn off Loop to start.`;
+    }
+    return '';
+  }
+
+  openStillTarget(boxId, target = {kind: 'first'}) {
+    if (this.promptDraftsReady?.() === false) return;
+    const index = this.state.boxes.findIndex((b) => b.id === boxId);
+    if (index < 0) return;
+    this.selected = index;
+    this.selectionAnchor = index;
+    this.selectedIds = new Set([boxId]);
+    this.selectedShot = target?.shot ?? 1;
+    this.picked = null;
+    if (this.tabButtons) this.setTab('still', {activate: false});
+    this.frameImages?.open(boxId, target, {active: this.tabButtons ? true : (this.frameImages.isTabActive?.() ?? true)});
+    this.renderTrack?.();
+    try { this._skipFrameImagesOpen = true; this.renderPanel?.(); } finally { this._skipFrameImagesOpen = false; }
+    if (this.summaryEl) this.renderHead?.();
+    if (this.trackEl) {
+      this.trackEl.dispatchEvent(new CustomEvent('h3c-show-page', {bubbles: true, detail: {page: 'box'}}));
+      this.inspect({kind: 'clip', box: boxId});
+    }
+  }
+
   // Upload… beside a frame picker: the new picture becomes the `end` frame of the box chosen when it was pressed.
   uploadFrame(end) {
     const box = this.box();
     if (!box) return;
-    if (end === 'last' && !this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected)) {
-      const after = model.continuingFollower(this.state, this.selected);
+    const blocked = end === 'last' && !this.pickedLayer() ? this.disabledLastMessage(this.selected) : '';
+    if (blocked) {
       this.frameImages.open(box.id, {kind: 'last'}, {active: this.activeTab === 'still'});
-      this.frameImages.note(`Clip ${this.selected + 1}'s Last frame is disabled because Clip ${after + 1} continues it. Edit Clip ${after + 1} · First instead.`);
+      this.frameImages.note(blocked);
       return;
     }
     this.frameImages.open(box.id, {kind:end}, {active: this.activeTab === 'still'});
@@ -1422,10 +1482,10 @@ export class TimelineEditor {
     const box = this.box();
     if (!box) return;
     target = typeof target === 'string' ? {kind: target} : target;
-    if (target?.kind === 'last' && !this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected)) {
-      const after = model.continuingFollower(this.state, this.selected);
+    const blocked = target?.kind === 'last' && !this.pickedLayer() ? this.disabledLastMessage(this.selected) : '';
+    if (blocked) {
       this.frameImages.open(box.id, target, {active: this.activeTab === 'still'});
-      this.frameImages.note(`Clip ${this.selected + 1}'s Last frame is disabled because Clip ${after + 1} continues it. Edit Clip ${after + 1} · First instead.`);
+      this.frameImages.note(blocked);
       return;
     }
     this.frameImages.open(box.id, target, {active: this.activeTab === 'still'});
@@ -2724,9 +2784,14 @@ export class TimelineEditor {
       const seen = new Set();
       const accept = (idx, w) => {
         if (idx < 0 || idx >= this.state.boxes.length) return;
-        if (!w.actions?.length && w.kind !== 'tail_changed' && w.kind !== 'stale_continuation') return;
-        // Hide immediately once the user explicitly flips the clip to a Cut / Bridge, without waiting for status.
-        if (model.isFresh(this.state, idx)) return;
+        const isLoopWarning = w.kind === 'stale_loop' || w.kind === 'loop_tail_trimmed';
+        if (!isLoopWarning && !w.actions?.length && w.kind !== 'tail_changed' && w.kind !== 'stale_continuation') return;
+        if (isLoopWarning) {
+          if (!model.isLoopClosing(this.state, idx)) return;
+        } else {
+          // Hide immediately once the user explicitly flips the clip to a Cut / Bridge, without waiting for status.
+          if (model.isFresh(this.state, idx)) return;
+        }
         const key = `${idx}:${w.kind}:${w.message}`;
         if (seen.has(key)) return;
         seen.add(key);
@@ -2754,15 +2819,39 @@ export class TimelineEditor {
       const row = el('div', 'h3ct-seam-banner-row');
       row.dataset.box = this.state.boxes[idx]?.id ?? '';
       const text = el('span', 'h3ct-seam-banner-text',
-        `⚠ ${warning.message || `Clip ${clipNum} continuation seam changed.`}`);
+        `⚠ ${warning.message || (warning.kind === 'stale_loop'
+          ? `Clip ${clipNum} loop closing frame is outdated.`
+          : warning.kind === 'loop_tail_trimmed'
+            ? `Clip ${clipNum} has a right trim, pausing the 1-frame loop seam trim.`
+            : `Clip ${clipNum} continuation seam changed.`)}`);
       const actions = el('span', 'h3ct-seam-banner-actions');
-      const keepBtn = button('Keep as Cut', `Flip clip ${clipNum} to a Cut (undoable)`, () => this.keepSeamAsCut(idx));
-      keepBtn.disabled = locked;
-      const bridgeBtn = button('Insert Bridge', `Convert seam before clip ${clipNum} to a Cut and draft an insertion Bridge`, () => this.insertBridgeAtSeam(idx));
-      bridgeBtn.disabled = locked;
-      const rerenderBtn = button(`Re-render from clip ${clipNum}`, `Re-render clip ${clipNum} carrying from the updated preceding tail`, () => this.rerenderFromClip(idx), 'h3ct-primary');
-      rerenderBtn.disabled = locked || this.queuing || this.host.hasVideo?.() === false;
-      actions.append(keepBtn, bridgeBtn, rerenderBtn);
+      if (warning.kind === 'stale_loop') {
+        const offBtn = button('Turn off Loop to start', `Turn off Loop to start on clip ${clipNum} (undoable)`, () => this.setLoopToStart(false, idx));
+        offBtn.disabled = locked;
+        const rerenderBtn = button(`Re-render clip ${clipNum}`, `Re-render clip ${clipNum} to match the updated opening frame`, () => this.rerenderFromClip(idx), 'h3ct-primary');
+        rerenderBtn.disabled = locked || this.queuing || this.host.hasVideo?.() === false;
+        actions.append(offBtn, rerenderBtn);
+      } else if (warning.kind === 'loop_tail_trimmed') {
+        const clearTrimBtn = button('Clear tail trim', `Restore full ending of clip ${clipNum} so the seamless loop trim is active`, () => {
+          if (this.readOnly.length) return;
+          this.host.undoStep?.();
+          model.trimClip(this.state, idx, { trim_out: null });
+          this.commit();
+          this.host.undoStep?.();
+        }, 'h3ct-primary');
+        clearTrimBtn.disabled = locked;
+        const offBtn = button('Turn off Loop to start', `Turn off Loop to start on clip ${clipNum} (undoable)`, () => this.setLoopToStart(false, idx));
+        offBtn.disabled = locked;
+        actions.append(clearTrimBtn, offBtn);
+      } else {
+        const keepBtn = button('Keep as Cut', `Flip clip ${clipNum} to a Cut (undoable)`, () => this.keepSeamAsCut(idx));
+        keepBtn.disabled = locked;
+        const bridgeBtn = button('Insert Bridge', `Convert seam before clip ${clipNum} to a Cut and draft an insertion Bridge`, () => this.insertBridgeAtSeam(idx));
+        bridgeBtn.disabled = locked;
+        const rerenderBtn = button(`Re-render from clip ${clipNum}`, `Re-render clip ${clipNum} carrying from the updated preceding tail`, () => this.rerenderFromClip(idx), 'h3ct-primary');
+        rerenderBtn.disabled = locked || this.queuing || this.host.hasVideo?.() === false;
+        actions.append(keepBtn, bridgeBtn, rerenderBtn);
+      }
       row.append(text, actions);
       return row;
     });
@@ -3602,6 +3691,7 @@ export class TimelineEditor {
       summary += ` · ${inserted} ${inserted === 1 ? 'bridge' : 'bridges'}, +${model.seconds(model.insertedFrames(this.state))} s`;
     }
     if (replaced) summary += ` · ${replaced} ${replaced === 1 ? 'replacement' : 'replacements'}`;
+    if (model.isLoopEnabled(this.state)) summary += ' · ↻ Loop';
     if (ok && !this.stale) summary += ` · ${this.status.message}`;
     const seamCount = ok && !this.stale ? (this.status.seam_warnings?.length ?? 0) : 0;
     if (seamCount) summary += ` · ${seamCount} seam ${seamCount === 1 ? 'warning' : 'warnings'}`;
@@ -3760,14 +3850,24 @@ export class TimelineEditor {
       const item = el('div', 'h3ct-box');
       const isImported = model.isImported(this.state, index);
       const isMissing = status?.status === 'missing';
+      const isLoopClosing = model.isLoopClosing(this.state, index, trackIndex);
+      const loopInfo = isLoopClosing ? resolveLoopTargetInfo(this.state, {
+        status: this.status,
+        images: connectedObj.images,
+        context,
+        trackIndex,
+        boxIndex: index,
+      }) : null;
       item.tabIndex = 0;
       item.setAttribute('role', 'button');
       item.setAttribute('aria-label', `Clip ${index + 1}`);
       item.dataset.rendered = isRendered ? '1' : '0';
       item.dataset.imported = isImported ? '1' : '0';
       item.dataset.status = status?.status ?? '';
+      item.dataset.loop = !isLoopClosing ? '' : loopInfo?.stale ? 'stale' : (loopInfo && !loopInfo.ready) ? 'warn' : 'on';
       if (status) item.classList.add(status.status);
       item.classList.toggle('imported', isImported);
+      item.classList.toggle('loop-closing', isLoopClosing);
       const inSelection = this.selectedIds.has(box.id);
       item.classList.toggle('selected', index === this.selected || inSelection);
       item.classList.toggle('multi-selected', this.selectedIds.size > 1 && inSelection);
@@ -3795,6 +3895,17 @@ export class TimelineEditor {
       } else if (isImported) {
         label.append(el('span', 'h3ct-imported-badge', 'Imported'));
       }
+      if (isLoopClosing) {
+        const badgeState = loopInfo?.stale ? ' stale' : (loopInfo && !loopInfo.ready) ? ' warn' : '';
+        const badgeText = loopInfo?.stale ? '⟳ Loop' : (loopInfo && !loopInfo.ready) ? '⚠ Loop' : '↻ Loop';
+        const badge = el('span', `h3ct-loop-badge${badgeState}`, badgeText);
+        badge.title = loopInfo?.stale
+          ? `Loop to start: Clip ${loopInfo.clipNumber} changed — re-render Clip ${index + 1}`
+          : (loopInfo && !loopInfo.ready)
+            ? `Loop to start: ${loopInfo.reason || `needs Clip ${loopInfo.clipNumber} opening frame`}`
+            : `Loop to start: closes seamlessly into ${loopInfo?.sourceLabel ?? 'Clip 1 frame 0'}`;
+        label.append(badge);
+      }
       item.append(label);
       if (isMissing && !this.readOnly.length && typeof this.host.importVideo === 'function') {
         const relink = button('Relink video', 'Upload a replacement video for this missing imported clip', () => {
@@ -3808,6 +3919,7 @@ export class TimelineEditor {
       if (box.layers?.length || box.patches?.length) this.drawStack(item, label, index);
       item.title = [`Clip ${index + 1}: ${model.lengthLabel(this.state, index, context)}`,
         isImported ? `Imported${box.import_name ? ` · ${box.import_name}` : ''}${status?.video?.width && status?.video?.height ? ` · ${status.video.width}×${status.video.height}` : ''}` : info.mode,
+        isLoopClosing ? `Loop to start: ${loopInfo?.stale ? `outdated (Clip ${loopInfo.clipNumber} changed)` : loopInfo?.ready ? loopInfo.sourceLabel : (loopInfo?.reason || 'needs Clip 1 opening frame')}` : '',
         status?.status === 'outdated' ? `Outdated take, still playing: ${status.reason ?? 'the box changed since it was rendered'} Regenerate it to update it.` : status?.reason,
         box.prompt.trim().slice(0, 160), ...info.problems, ...seamWarnings.map((w) => w.message),
         checkIssue ? 'Continuity check found issues (open Takes → Continuity check).' : '',
@@ -3978,6 +4090,7 @@ export class TimelineEditor {
       node.dataset?.rendered ?? '',
       node.dataset?.imported ?? '',
       node.dataset?.status ?? '',
+      node.dataset?.loop ?? '',
       node.dataset?.seamLeft ?? '',
       node.dataset?.seamRight ?? '',
       node.dataset?.dropSlot ?? '',
@@ -4449,6 +4562,7 @@ export class TimelineEditor {
       if (!globalThis.confirm?.(question)) return;
       this.state.boxes[index + 1].cut = true;
     }
+    delete this.state.boxes[index].loop_to_start;
     this.picked = videoLayers.addVideo(this.state, index);
     this.commit();
   }
@@ -4488,6 +4602,154 @@ export class TimelineEditor {
       if (!lastDisabled) video.last = '';
     }
     this.commit();
+  }
+
+  setLoopToStart(on, index = this.selected) {
+    if (this.readOnly.length) return false;
+    const next = !!on;
+    let targetIndex = index;
+    let box = this.state.boxes[targetIndex];
+    if (!next && !box?.loop_to_start) {
+      const last = model.lastClipIndex(this.state);
+      if (last !== null && this.state.boxes[last]?.loop_to_start) {
+        targetIndex = last;
+        box = this.state.boxes[last];
+      }
+    }
+    if (!box) return false;
+    if (next) {
+      if (!model.isLastClip(this.state, targetIndex)) return false;
+      if (model.loopDisallowedReason(this.state, targetIndex)) return false;
+      if (box.loop_to_start === true) return false;
+      this.host.undoStep?.();
+      box.loop_to_start = true;
+      model.clearNonLastLoop(this.state);
+      this.commit();
+      this.host.undoStep?.();
+    } else {
+      if (!box.loop_to_start) return false;
+      this.host.undoStep?.();
+      delete box.loop_to_start;
+      this.commit();
+      this.host.undoStep?.();
+    }
+    const targetNode = this.trackEl ?? this.root;
+    targetNode?.dispatchEvent(new CustomEvent('h3c-loop-mode-changed', {
+      bubbles: true,
+      detail: { enabled: model.isLoopEnabled(this.state), boxId: box.id },
+    }));
+    return true;
+  }
+
+  renderLoopSection(cache = null) {
+    if (!this.loopSection) return;
+    const box = this.box();
+    const layer = this.pickedLayer();
+    const renderIndex = cache?.renderIndex ?? null;
+    const trackIndex = renderIndex?.trackIndex ?? null;
+    const show = Boolean(box && !layer && model.isLastClip(this.state, this.selected, trackIndex));
+    this.loopSection.hidden = !show;
+    if (!show) {
+      if (this.loopBody.firstChild) this.loopBody.replaceChildren();
+      return;
+    }
+    const images = cache?.connected?.images ?? this.host.connected?.().images ?? [];
+    const info = resolveLoopTargetInfo(this.state, {
+      status: this.status,
+      images,
+      context: this.host.context(),
+      trackIndex,
+      boxIndex: this.selected,
+    });
+    const locked = this.readOnly.length > 0;
+    const on = box.loop_to_start === true;
+    const disallowed = info?.disallowed || '';
+    const disabled = locked || (!on && Boolean(disallowed));
+    const title = disallowed
+      || (on
+        ? 'Turn off Loop to start (your saved Last frame is restored).'
+        : `Link Clip ${this.selected + 1}’s final frame to Clip ${info?.clipNumber ?? 1}’s opening frame for a seamless loop.`);
+    this.loopSection.set(on, {
+      disabled,
+      state: info?.headerState ?? (on ? 'On' : 'Off'),
+      title,
+    });
+    this.loopBody.replaceChildren();
+    if (disallowed) {
+      this.loopBody.append(el('p', 'h3ct-hint problem', disallowed));
+      if (on && !locked) {
+        this.loopBody.append(button('Turn off Loop to start', 'Clear Loop to start on this clip', () => this.setLoopToStart(false)));
+      }
+      return;
+    }
+    if (!on) {
+      this.loopBody.append(el('p', 'h3ct-hint',
+        `Turns Clip ${this.selected + 1}’s final frame into Clip ${info.clipNumber}’s opening frame and trims the duplicate closing frame on full-video export for a seamless loop.`));
+      if (info.singleClip) {
+        this.loopBody.append(el('p', 'h3ct-hint', 'Single-clip loop requires an authored First frame and at least 2 frames.'));
+      }
+      return;
+    }
+    const card = el('div', `h3ct-loop-card${info.stale ? ' stale' : (!info.ready || info.tailTrimmed) ? ' warn' : ''}`);
+    const thumbUrl = info.previewUrl || (info.file ? this.host.viewUrl(info.file) : '');
+    if (thumbUrl) {
+      const thumbBtn = el('button', 'h3ct-loop-thumb');
+      thumbBtn.type = 'button';
+      thumbBtn.setAttribute('aria-label', `Preview Clip ${info.clipNumber} First frame`);
+      thumbBtn.title = `Preview ${info.sourceLabel}`;
+      const img = el('img');
+      img.src = thumbUrl;
+      img.alt = `Clip ${info.clipNumber} · First frame`;
+      img.draggable = false;
+      thumbBtn.append(img);
+      thumbBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        this.frameImages.previewImage(info.file, `Clip ${info.clipNumber} · First frame`, thumbBtn, info.previewUrl);
+      });
+      card.append(thumbBtn);
+    } else {
+      const empty = el('div', 'h3ct-loop-thumb-empty');
+      empty.append(icon('loop'));
+      card.append(empty);
+    }
+    const meta = el('div', 'h3ct-loop-meta');
+    const statusCls = info.stale ? 'stale' : !info.ready ? 'warn' : 'ready';
+    const statusHeadline = info.stale
+      ? `Clip ${info.clipNumber} opening frame changed`
+      : !info.ready
+        ? `Needs Clip ${info.clipNumber} opening frame`
+        : info.sourceLabel;
+    meta.append(el('span', `h3ct-loop-status ${statusCls}`, statusHeadline));
+    const subtext = info.stale
+      ? `Re-render Clip ${this.selected + 1} so its closing motion matches Clip ${info.clipNumber}’s updated frame 0.`
+      : !info.ready
+        ? (info.reason || `Render Clip ${info.clipNumber} or set its First frame.`)
+        : info.singleClip
+          ? `Single-clip loop: closes back into Clip ${info.clipNumber}’s authored First frame. Duplicate closing frame is trimmed on full-video export.`
+          : `Clip ${this.selected + 1} closes into Clip ${info.clipNumber}’s opening frame. Duplicate closing frame is trimmed on full-video export.`;
+    meta.append(el('span', 'h3ct-hint', subtext));
+    card.append(meta);
+    this.loopBody.append(card);
+    if (info.tailTrimmed) {
+      this.loopBody.append(el('p', 'h3ct-hint problem',
+        `Right trim is active on Clip ${this.selected + 1}, so the 1-frame loop seam trim is paused until the tail trim is cleared.`));
+    }
+    if (info.hasPreservedLast) {
+      this.loopBody.append(el('p', 'h3ct-hint',
+        `Your saved Last frame for Clip ${this.selected + 1} is preserved and will reactivate if Loop to start is turned off.`));
+    }
+    const actions = el('div', 'h3ct-row h3ct-loop-actions');
+    actions.append(button(`Edit Clip ${info.clipNumber} · First frame →`, `Open Clip ${info.clipNumber} First frame in Shots`, () => {
+      this.openStillTarget(info.firstBoxId, {kind: 'first'});
+    }));
+    if (info.stale) {
+      const regen = button(`Regenerate clip ${this.selected + 1}`, `Re-render clip ${this.selected + 1} with the updated opening frame`, () => {
+        this.rerenderFromClip(this.selected);
+      }, 'h3ct-primary');
+      regen.disabled = locked || this.queuing || this.host.hasVideo?.() === false;
+      actions.append(regen);
+    }
+    this.loopBody.append(actions);
   }
 
   setFlfRefmods(on) {
@@ -4642,7 +4904,9 @@ export class TimelineEditor {
       this.commit();
     });
     const continuousNext = !layer ? model.continuingFollower(this.state, this.selected, trackIndex) : null;
-    const lastDisabled = continuousNext !== null;
+    const loopClosing = !layer && continuousNext === null && model.isLoopClosing(this.state, this.selected, trackIndex);
+    const loopFirstNum = loopClosing ? (model.firstClipIndex(this.state, trackIndex) ?? 0) + 1 : null;
+    const lastDisabled = continuousNext !== null || loopClosing;
     fillPicturePicker(this.lastPicker, {value: video.last, refs: frames, label: 'Last frame'}, (value) => {
       if (!this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected)) return;
       this.video().last = value;
@@ -4663,7 +4927,8 @@ export class TimelineEditor {
       state: [
         !this.firstField.hidden && video.first && `@${video.first}`,
         !lastDisabled && video.last && `@${video.last}`,
-        lastDisabled && `→ Clip ${continuousNext + 1} First`,
+        continuousNext !== null && `→ Clip ${continuousNext + 1} First`,
+        loopClosing && `↻ Clip ${loopFirstNum} First`,
       ].filter(Boolean).join(' · ')});
     this.cutField.hidden = true;
     this.cutInput.checked = !!box.cut;
@@ -5212,6 +5477,35 @@ export class TimelineEditor {
         );
         return;
       }
+      if (model.isLoopClosing(this.state, index, trackIndex)) {
+        const loopInfo = resolveLoopTargetInfo(this.state, {
+          status: this.status,
+          images: cache?.connected?.images ?? this.host.connected?.().images ?? [],
+          context: this.host.context(),
+          trackIndex,
+          boxIndex: index,
+        });
+        const url = loopInfo?.previewUrl || (loopInfo?.file ? this.host.viewUrl(loopInfo.file) : '');
+        const savedSlot = this.state.boxes[index]?.last || '';
+        const key = `loop:${loopInfo?.clipNumber ?? 1}:${loopInfo?.sourceKind ?? ''}:${loopInfo?.stale ? 1 : 0}:${savedSlot}:${url}`;
+        if (note._endpointKey === key) {
+          note.hidden = false;
+          return;
+        }
+        note._endpointKey = key;
+        note.replaceChildren();
+        note.hidden = false;
+        if (url) {
+          const img = el('img'); img.src = url; img.alt = ''; img.draggable = false;
+          img.style.cssText = 'height:32px;width:auto;vertical-align:middle;margin-right:6px;border-radius:3px';
+          note.append(img);
+        }
+        note.append(
+          `Loop to start: uses ${loopInfo?.sourceLabel ?? 'Clip 1 · First frame'}.`
+          + (savedSlot ? ` Saved @${savedSlot} is preserved if Loop to start is turned off.` : ''),
+        );
+        return;
+      }
     }
     const guide=this.runsFlf(index, cache?.connectedSets ?? null, renderIndex)?endpointGuide(this.state,index,this.host.context(),kind,trackIndex)?.guide:null;
     const url = guide ? this.host.viewUrl(guide) : '';
@@ -5249,12 +5543,40 @@ export class TimelineEditor {
         caption.append(el('b', null, label), el('small', null, `→ Clip ${continuousNext + 1} First`));
         mark.append(caption);
         mark.classList.add('continuous-linked');
+        mark.classList.remove('loop-linked', 'loop-warning');
         mark.classList.toggle('accepted', !!delegated?.guide);
         mark.title += ` · disabled (continuous): uses Clip ${continuousNext + 1} First`;
         return;
       }
+      if (model.isLoopClosing(this.state, index, trackIndex)) {
+        const loopInfo = resolveLoopTargetInfo(this.state, {
+          status: this.status,
+          images: images ?? this.host.connected?.().images ?? [],
+          context: this.host.context(),
+          trackIndex,
+          boxIndex: index,
+        });
+        const url = loopInfo?.previewUrl || (loopInfo?.file ? this.host.viewUrl(loopInfo.file) : null);
+        if (url) {
+          const img = el('img'); img.dataset.src = url; img.alt = ''; img.draggable = false; mark.append(img);
+        } else mark.append(el('span', 'h3ct-still-empty', '↻'));
+        const caption = el('span', 'h3ct-still-caption');
+        const sub = loopInfo?.stale
+          ? '⟳ Clip changed'
+          : (loopInfo && !loopInfo.ready)
+            ? `⚠ Needs Clip ${loopInfo.clipNumber}`
+            : `↻ Clip ${loopInfo?.clipNumber ?? 1} First`;
+        caption.append(el('b', null, label), el('small', null, sub));
+        mark.append(caption);
+        mark.classList.remove('continuous-linked');
+        mark.classList.add('loop-linked');
+        mark.classList.toggle('loop-warning', Boolean(loopInfo?.stale || (loopInfo && !loopInfo.ready)));
+        mark.classList.toggle('accepted', Boolean(loopInfo?.ready && !loopInfo?.stale));
+        mark.title += ` · Loop to start: uses ${loopInfo?.sourceLabel ?? 'Clip 1 · First frame'}`;
+        return;
+      }
     }
-    mark.classList.remove('continuous-linked');
+    mark.classList.remove('continuous-linked', 'loop-linked', 'loop-warning');
     const saved=box.previews?.find(p=>p.target
       ? (p.target.kind==='shot'&&p.target.shot===1?target.kind==='first':p.target.kind===target.kind&&p.target.shot===target.shot)
       : (p.shot===1?target.kind==='first':target.kind==='shot'&&p.shot===target.shot));
@@ -5638,6 +5960,11 @@ export class TimelineEditor {
     const carry = !info.fresh ? ` · ${this.host.context()} carried frames` : '';
     setText(this.modeEl, `${layer ? `Video ${label} runs` : 'Runs'} as ${mode}${carry}${tags ? `: ${tags}` : ''}${guides}${problems}${reason ? ` · Renders again: ${reason}` : ''}`);
     this.modeEl.classList.toggle('problem', info.problems.length > 0);
+    this.renderLoopSection(cache);
+    if (!layer && model.isLoopClosing(this.state, this.selected, trackIndex)) {
+      this.fillEndpointNote(this.lastNote, this.selected, 'last', cache);
+      if (this.frameImages?.isLoopLinkedLast?.()) this.frameImages.render();
+    }
     if (this.refmodFramesInput) this.refmodFramesInput.checked = !!box.flf_refmods;
     if (this.refmodSection) {
       this.refmodSection.hidden = !!layer;

@@ -6,16 +6,16 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=d29fbc30c803';
+import { isLoopEnabled, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6e836031ad76';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 
-import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=cfa5dd63f796';
+import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5bc792894362';
 import {historyShortcut} from './h3c_history.mjs?v=fb76ed21f9c4';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=59bd204b9854';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=c3b5c467a196';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=ce0e20d366f2';
+import {StageTransport} from './h3c_transport.mjs?v=c44da67058c1';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=c43bd2faaefc';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=930a0baa55ec';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -496,10 +496,18 @@ export class Studio {
       else if (kind === 'out') editor.setRangeOut(frame);
       else if (kind === 'clear') editor.clearRange();
       this.syncRangeLoopPlayback();
+      this.syncVideoLoop();
       this.syncTransport();
     });
     root.addEventListener('h3c-range-changed', () => {
       this.syncRangeLoopPlayback();
+      this.syncVideoLoop();
+      this.syncTransport();
+    });
+    root.addEventListener('h3c-loop-mode-changed', () => {
+      this._loopPlaybackOverride = null;
+      this.syncLoopDefault();
+      this.syncVideoLoop();
       this.syncTransport();
     });
     root.addEventListener('h3c-toggle-loop', (event) => this.toggleLoop(event.detail?.loop));
@@ -2812,15 +2820,62 @@ export class Studio {
     }
   }
 
+  syncLoopDefault() {
+    const editor = this.host?.editor;
+    if (!editor) return;
+    const projectLoop = isLoopEnabled(editor.state);
+    if (this._lastLoopHost !== this.host || this._lastProjectLoopEnabled !== projectLoop) {
+      this._lastLoopHost = this.host;
+      this._lastProjectLoopEnabled = projectLoop;
+      this._loopPlaybackOverride = null;
+    }
+  }
+
+  isAutoLoopView(view = this.view) {
+    const editor = this.host?.editor;
+    if (!editor || !isLoopEnabled(editor.state)) return false;
+    if (view === 'full') return true;
+    return view === 'take' && editor.state.boxes.length === 1 && !editor.pickedLayer?.();
+  }
+
+  effectiveLoopPlayback(view = null) {
+    const editor = this.host?.editor;
+    if (!editor) return false;
+    this.syncLoopDefault();
+    if (editor.activeRange?.()) return Boolean(editor.loopRange);
+    if (this._loopPlaybackOverride !== null && this._loopPlaybackOverride !== undefined) {
+      return Boolean(this._loopPlaybackOverride);
+    }
+    if (editor.loopRange) return true;
+    const resolvedView = view ?? this.activeVideo()?.dataset?.view ?? this.view ?? 'take';
+    return this.isAutoLoopView(resolvedView);
+  }
+
+  syncVideoLoop(video = this.activeVideo()) {
+    if (!video) return;
+    if (this._clearRegionPlayback) {
+      video.loop = false;
+      return;
+    }
+    const view = video.dataset?.view || this.view || 'take';
+    video.loop = this.effectiveLoopPlayback(view);
+  }
+
   toggleLoop(nextLoop) {
     const editor = this.host?.editor;
     if (!editor) return;
-    editor.loopRange = typeof nextLoop === 'boolean' ? nextLoop : !editor.loopRange;
-    if (editor.loopRange && editor.activeRange?.()) {
-      this.playActiveRangeLoop();
-    } else if (!editor.loopRange) {
-      this._clearRegionPlayback?.();
+    this.syncLoopDefault();
+    const hasRange = Boolean(editor.activeRange?.());
+    const next = typeof nextLoop === 'boolean' ? nextLoop : !this.effectiveLoopPlayback();
+    editor.loopRange = next;
+    if (hasRange) {
+      if (next) this.playActiveRangeLoop();
+      else this._clearRegionPlayback?.();
+    } else {
+      this._loopPlaybackOverride = next;
+      if (!next) this._clearRegionPlayback?.();
     }
+    this.syncVideoLoop();
     this.syncTransport?.();
   }
 
@@ -2919,7 +2974,7 @@ export class Studio {
       range: editor?.activeRange?.() ?? null,
       rangeIn: editor?.rangeIn ?? null,
       rangeOut: editor?.rangeOut ?? null,
-      loop: Boolean(editor?.loopRange),
+      loop: this.effectiveLoopPlayback(),
       hasVideo: Boolean(video) || Boolean(editor && !editor.fullLink?.hidden),
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
@@ -2998,6 +3053,7 @@ export class Studio {
         this._clearRegionPlayback = null;
         this._activeRangeLoopKey = null;
       }
+      if (this.screen.firstElementChild === video) this.syncVideoLoop(video);
     };
     const onTime = () => {
       if (video.currentTime < end) return;
@@ -3022,6 +3078,7 @@ export class Studio {
     };
     const begin = () => {
       if (cleaned) return;
+      video.loop = false;
       video.currentTime = start;
       video.addEventListener('timeupdate', onTime);
       video.addEventListener('ended', onEnded);
@@ -3136,7 +3193,11 @@ export class Studio {
     } else {
       this.endLive();
       // While the status is being fetched again after an edit, the playing video stays as it is.
-      if (editor.status == null && this.screen.querySelector('video:not(.h3cx-live)')) return;
+      if (editor.status == null && this.screen.querySelector('video:not(.h3cx-live)')) {
+        this.syncVideoLoop();
+        this.syncTransport?.();
+        return;
+      }
       const src = view === 'full' ? fullUrl : takeUrl;
       // A video so far that grows while it plays carries on from the same moment.
       const playing = this.screen.querySelector('video:not(.h3cx-live)');
@@ -3321,6 +3382,7 @@ export class Studio {
         Object.assign(current.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
         this.syncPlayhead(current);
       }
+      this.syncVideoLoop(current);
       return;
     }
     const video = el('video');
@@ -3328,6 +3390,7 @@ export class Studio {
     video.preload = 'metadata';
     video.src = src;
     Object.assign(video.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
+    this.syncVideoLoop(video);
     if (resume) [video.currentTime, video.autoplay] = [resume.time, resume.playing];
     // The playhead follows the video: on each frame while it plays, and whenever it seeks.
     const sync = () => this.syncPlayhead(video);

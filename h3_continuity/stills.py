@@ -345,14 +345,23 @@ def sources(body):
             if isinstance(target, dict) and target.get('kind') == 'last'
             else None
         )
+        loop_closing = (
+            rules.is_loop_closing(parsed, index)
+            if isinstance(target, dict) and target.get('kind') == 'last'
+            else False
+        )
+        first_idx = rules.first_clip_index(parsed) if loop_closing else None
+        delegated_to = None
+        if after_continuous is not None:
+            delegated_to = {'box': parsed.boxes[after_continuous].id, 'clip': after_continuous + 1, 'target': {'kind': 'first'}}
+        elif loop_closing and first_idx is not None:
+            delegated_to = {'box': parsed.boxes[first_idx].id, 'clip': first_idx + 1, 'target': {'kind': 'first'}}
         return {'ok': True, 'choices': choices, 'suggested': suggested,
                 'source_prompt': None,
                 'guide_source': _previous_guide(parsed, index, frame, context),
                 'disabled_by_continuous_next': after_continuous is not None,
-                'delegated_to': (
-                    {'box': parsed.boxes[after_continuous].id, 'clip': after_continuous + 1, 'target': {'kind': 'first'}}
-                    if after_continuous is not None else None
-                ),
+                'disabled_by_loop_to_start': loop_closing,
+                'delegated_to': delegated_to,
                 'continuity': still_continuity.api_summary(plan, vl_available=vl_available)}
     except (ValueError, OSError, TypeError, KeyError) as error:
         return {'ok': False, 'error': str(error), 'choices': []}
@@ -615,6 +624,13 @@ def prepare(body):
                 raise ValueError(
                     f"Clip {index + 1}'s Last frame is disabled because Clip {after + 1} continues it; "
                     f"generate Clip {after + 1}'s First frame instead."
+                )
+            if rules.is_loop_closing(parsed, index):
+                first_idx = rules.first_clip_index(parsed)
+                first_clip = (first_idx + 1) if first_idx is not None else 1
+                raise ValueError(
+                    f"Clip {index + 1}'s Last frame is disabled by Loop to start (linked to Clip {first_clip}'s First frame); "
+                    f"edit Clip {first_clip}'s First frame or disable Loop to start."
                 )
         raw_prompt, is_video_fallback = _resolve_still_prompt(body, parsed, index, target)
         if not raw_prompt.strip():
@@ -1238,7 +1254,9 @@ def resolve_continuity_context(body):
         return None, folder, '', ''
     plan = _continuity_plan(body, parsed, index, folder)
     target = body.get('target') or {'kind': 'first'}
-    if isinstance(target, dict) and target.get('kind') == 'last' and rules.continuing_follower(parsed, index) is not None:
+    if isinstance(target, dict) and target.get('kind') == 'last' and (
+        rules.continuing_follower(parsed, index) is not None or rules.is_loop_closing(parsed, index)
+    ):
         return None, folder, '', ''
     raw_prompt, is_video_fallback = _resolve_still_prompt(body, parsed, index, target)
     target_prompt = raw_prompt or ''
