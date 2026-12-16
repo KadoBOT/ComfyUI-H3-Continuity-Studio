@@ -558,7 +558,8 @@ async def story_outline(request):
                     clip_count = int(raw_cc)
                     if not 0 <= clip_count <= story_writer.MAX_PLANNED_BOXES:
                         raise ValueError(f"clip_count must be an integer between 0 and {story_writer.MAX_PLANNED_BOXES}.")
-                replace_existing = bool(body.get("replace_existing", False))
+                raw_replace = body.get("replace_existing")
+                replace_existing = None if raw_replace is None else bool(raw_replace)
                 update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))
                 context_frames = int(39 if body.get("context_frames") is None else body.get("context_frames"))
                 if context_frames < 0:
@@ -714,7 +715,8 @@ async def story_write(request):
                 clip_count = int(raw_cc)
                 if not 0 <= clip_count <= story_writer.MAX_PLANNED_BOXES:
                     raise ValueError(f"clip_count must be an integer between 0 and {story_writer.MAX_PLANNED_BOXES}.")
-            replace_existing = bool(body.get("replace_existing", False))
+            raw_replace = body.get("replace_existing")
+            replace_existing = None if raw_replace is None else bool(raw_replace)
             raw_adv = body.get("advanced")
             advanced = None if raw_adv is None else bool(raw_adv)
             update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))

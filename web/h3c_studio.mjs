@@ -65,7 +65,7 @@ const STORY_TABS = [['brief', 'Brief'], ['outline', 'Outline'], ['continuity', '
 const STORY_FORMAT_PRESETS = ['Short film', 'Commercial', 'Trailer', 'Sci-Fi loop', 'Music video', 'Anime', 'Documentary', 'Product showcase'];
 const DURATION_PRESETS = [[0, 'Auto'], [15, '15s'], [30, '30s'], [60, '60s'], [120, '120s']];
 const PACING_OPTIONS = [['auto', 'Auto'], ['fast', 'Fast (2–4s)'], ['balanced', 'Balanced (4–6s)'], ['slow', 'Slow / Cinematic (6–10s)']];
-const EXISTING_CLIP_MODES = [['auto', 'Auto (replace blank)'], ['replace', 'Replace all unrendered'], ['keep', 'Keep clip structure']];
+const EXISTING_CLIP_MODES = [['auto', 'Auto (adapt to target, keep rendered)'], ['replace', 'Replace all unrendered'], ['keep', 'Keep clip structure']];
 const PROMPT_DETAIL_OPTIONS = [['standard', 'Standard'], ['advanced', 'Advanced / Singularity']];
 const DIALOGUE_MODES = [['auto', 'Auto'], ['none', 'Silent / no dialogue'], ['minimal', 'Minimal'], ['dialogue', 'Dialogue-heavy']];
 const THINKING_EFFORTS = [['off', 'Off'], ['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'XHigh'], ['max', 'Max']];
@@ -2447,7 +2447,13 @@ export class Studio {
             onProgress,
           }),
           (res) => {
-            const count = Array.isArray(res?.expanded_box_ids) ? res.expanded_box_ids.length : (host.editor.state.boxes?.length ?? 0);
+            if (Array.isArray(res?.expanded_box_ids)) {
+              const count = res.expanded_box_ids.length;
+              return count
+                ? `Full story written (${count} ${count === 1 ? 'clip' : 'clips'}).`
+                : 'Outline updated (no unrendered clips to write).';
+            }
+            const count = host.editor.state.boxes?.length ?? 0;
             return count ? `Full story written (${count} ${count === 1 ? 'clip' : 'clips'}).` : 'Full story written.';
           },
         );
@@ -2663,6 +2669,7 @@ export class Studio {
 
     const existingModeSelect = el('select');
     existingModeSelect.setAttribute('aria-label', 'Existing clips');
+    existingModeSelect.title = 'Auto adapts unrendered clip structure to target duration/clip count while keeping rendered clips untouched; Replace all unrendered replans all unrendered clips; Keep clip structure keeps existing clip count and lengths.';
     for (const [val, lbl] of EXISTING_CLIP_MODES) {
       existingModeSelect.append(Object.assign(el('option', null, lbl), {value: val}));
     }

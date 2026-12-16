@@ -125,6 +125,40 @@ class StoryJobsTest(unittest.TestCase):
         self.assertTrue(write_posted['advanced'])
         self.assertNotIn('instruction', write_posted)
 
+    def test_story_outline_and_write_preserve_tristate_replace_existing(self):
+        for action, path in (('outline', '/h3c/story/outline'), ('write', '/h3c/story/write')):
+            self.route('POST', path, {'ok': True, 'job': f'job-{action}-tri'})
+
+            # Omitted / None (auto) must omit replace_existing from the HTTP payload
+            self.tools.h3_story_run(
+                action, self.target, self.rev, f'{action}-auto-default',
+                total_seconds=15,
+            )
+            posted_default = json.loads(next(r['body'] for r in reversed(self.host.requests) if r['path'] == path))
+            self.assertNotIn('replace_existing', posted_default)
+
+            self.tools.h3_story_run(
+                action, self.target, self.rev, f'{action}-auto-explicit-none',
+                total_seconds=15, replace_existing=None,
+            )
+            posted_none = json.loads(next(r['body'] for r in reversed(self.host.requests) if r['path'] == path))
+            self.assertNotIn('replace_existing', posted_none)
+
+            # Explicit True and False must be forwarded intact
+            self.tools.h3_story_run(
+                action, self.target, self.rev, f'{action}-replace-true',
+                total_seconds=15, replace_existing=True,
+            )
+            posted_true = json.loads(next(r['body'] for r in reversed(self.host.requests) if r['path'] == path))
+            self.assertIs(posted_true['replace_existing'], True)
+
+            self.tools.h3_story_run(
+                action, self.target, self.rev, f'{action}-keep-false',
+                total_seconds=15, replace_existing=False,
+            )
+            posted_false = json.loads(next(r['body'] for r in reversed(self.host.requests) if r['path'] == path))
+            self.assertIs(posted_false['replace_existing'], False)
+
     def test_story_ripple_allows_all_unexpanded_without_from_box_id_and_validates_args(self):
         self.route('POST', '/h3c/story/ripple', {'ok': True, 'job': 'job-unexpanded'})
         res = self.tools.h3_story_run(

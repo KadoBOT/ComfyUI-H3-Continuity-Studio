@@ -1944,13 +1944,98 @@ def _backfill_missing_beat_cast(timeline_dict: dict, cast_updates: dict, beats: 
     }
 
 
+def _truncate_text(text, limit: int = 240) -> str:
+    cleaned = _clean_single_line(text)
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _format_rendered_clip_summary(box: dict, clip_num: int) -> str:
+    dur = round(_box_visible_frames(box) / FPS, 1)
+    parts = []
+    beat = _truncate_text(box.get("beat") or "", 240)
+    ending = _truncate_text(box.get("ending_summary") or "", 240)
+    if beat:
+        parts.append(f"beat: {beat}")
+    if ending:
+        parts.append(f"ending: {ending}")
+    if not parts:
+        prompt_snip = _truncate_text(box.get("prompt") or "", 200)
+        if prompt_snip:
+            parts.append(f"prompt: {prompt_snip}")
+    detail = f" — {' | '.join(parts)}" if parts else ""
+    return f"- Clip {clip_num} ({dur:.1f}s) [RENDERED - LOCKED]{detail}"
+
+
+def _box_track_visible_frames(box: dict, *, is_fresh: bool) -> int:
+    """Visible 24fps frame count matching `timeline.visible_frames` (snapping non-exact, non-imported boxes)."""
+    freeze = box.get("freeze")
+    if isinstance(freeze, dict) and type(freeze.get("frames")) is int and freeze["frames"] > 0:
+        rendered = freeze["frames"]
+    else:
+        raw_frames = max(1, int(box.get("frames") or 107))
+        if box.get("exact") is True or box.get("imported") is True:
+            rendered = raw_frames
+        else:
+            rendered = rules.snap_frames(raw_frames, is_fresh)
+    t_in = int(box["trim_in"]) if type(box.get("trim_in")) is int and box["trim_in"] > 0 else 0
+    raw_out = box.get("trim_out")
+    t_out = min(rendered, int(raw_out)) if type(raw_out) is int else rendered
+    return max(1, t_out - t_in)
+
+
+def _can_continue_from_box(
+    prev_box: dict | None,
+    *,
+    is_first_on_track: bool = False,
+    context_frames: int = 0,
+) -> bool:
+    """Return True when a following clip can safely use `cut=False` without hitting timeline parse or carry conflicts."""
+    if not isinstance(prev_box, dict):
+        return False
+    if prev_box.get("freeze") or prev_box.get("layers"):
+        return False
+    prev_fresh = bool(prev_box.get("cut")) or is_first_on_track
+    prev_trim_in = int(prev_box["trim_in"]) if type(prev_box.get("trim_in")) is int and prev_box["trim_in"] > 0 else 0
+    if context_frames > 0 and (prev_fresh or prev_trim_in > 0):
+        if _box_track_visible_frames(prev_box, is_fresh=prev_fresh) < context_frames:
+            return False
+    if prev_box.get("exact") is True and not prev_box.get("imported"):
+        prev_frames = int(prev_box.get("frames") or 0)
+        has_trim_or_patches = (
+            (type(prev_box.get("trim_out")) is int and prev_box["trim_out"] < prev_frames)
+            or bool(prev_box.get("patches"))
+        )
+        if not has_trim_or_patches and rules.generated_frames(prev_frames, prev_fresh) != prev_frames:
+            return False
+    return True
+
+
+def _prune_stale_links(timeline_dict: dict, surviving_ids: set[str]) -> None:
+    if isinstance(timeline_dict.get("overlap_switches"), list):
+        timeline_dict["overlap_switches"] = [
+            sw
+            for sw in timeline_dict["overlap_switches"]
+            if isinstance(sw, dict)
+            and sw.get("from") in surviving_ids
+            and sw.get("to") in surviving_ids
+        ]
+    if isinstance(timeline_dict.get("bridges"), list):
+        timeline_dict["bridges"] = [
+            br
+            for br in timeline_dict["bridges"]
+            if isinstance(br, dict) and br.get("before") in surviving_ids
+        ]
+
+
 async def outline(
     timeline_dict: dict,
     *,
     total_seconds: float | None = None,
     pacing: str | None = None,
     clip_count: int | None = None,
-    replace_existing: bool = False,
+    replace_existing: bool | None = None,
     update_cast: bool = True,
     context_frames: int = 39,
     rendered_ids=(),
@@ -1988,14 +2073,95 @@ async def outline(
         rendered_set = _rendered_box_ids_from_sequence(_ctx_get(backend_ctx, "sequence"))
 
     is_starter_blank = len(boxes) == 1 and _is_blank_starter_box(boxes[0], rendered_set)
-    protected_rendered = []
-    if replace_existing and boxes:
-        protected_rendered = [copy.deepcopy(b) for b in boxes if str(b.get("id") or "") in rendered_set]
-        if protected_rendered:
+    current_s = sum(_box_visible_frames(b) for b in boxes if isinstance(b, dict)) / FPS if boxes else 0.0
+    duration_mismatch = eff_total > 0 and abs(current_s - eff_total) > 1.0
+    count_mismatch = eff_clip_count > 0 and len(boxes) != eff_clip_count
+
+    if replace_existing is True:
+        creating = True
+    elif replace_existing is False:
+        creating = len(boxes) == 0 or is_starter_blank
+        if not creating and (duration_mismatch or count_mismatch):
+            reasons = []
+            if duration_mismatch:
+                reasons.append(f"target duration ({eff_total:g}s vs current {current_s:.1f}s)")
+            if count_mismatch:
+                reasons.append(f"target clip count ({eff_clip_count} vs current {len(boxes)})")
             notes.append(
-                f"Preserved {len(protected_rendered)} already-rendered clip(s) while replacing unrendered clips."
+                f"Existing clip structure was kept (replace_existing=False), so {' and '.join(reasons)} "
+                "was not applied. Switch Existing clips to Auto or Replace unrendered to adapt clip count or duration."
             )
-    creating = len(boxes) == 0 or is_starter_blank or bool(replace_existing)
+    else:
+        creating = len(boxes) == 0 or is_starter_blank or duration_mismatch or count_mismatch
+
+    protected_rendered = []
+    if creating and boxes:
+        protected_rendered = [
+            copy.deepcopy(b)
+            for b in boxes
+            if isinstance(b, dict) and str(b.get("id") or "") in rendered_set
+        ]
+
+    used_s = sum(_box_visible_frames(b) for b in protected_rendered) / FPS if protected_rendered else 0.0
+    remaining_s = max(0.0, eff_total - used_s) if eff_total > 0 else 0.0
+    remaining_clips = max(0, eff_clip_count - len(protected_rendered)) if eff_clip_count > 0 else 0
+
+    def _outline_result(suggestions=None, cast_changes=None):
+        return {
+            "timeline": working,
+            "title": story["title"],
+            "beats": [
+                {
+                    "box_id": b["id"],
+                    "beat": b.get("beat", ""),
+                    "frames": b.get("frames"),
+                    "cut": bool(b.get("cut")),
+                    "new_scene": bool(b.get("new_scene")),
+                }
+                for b in working["boxes"]
+            ],
+            "notes": notes,
+            "suggestions": list(suggestions or ()),
+            "cast_changes": cast_changes if cast_changes is not None else _empty_cast_changes(),
+        }
+
+    if creating and protected_rendered:
+        target_duration_met = eff_total > 0 and remaining_s < (rules.MIN_FRESH_FRAMES / FPS)
+        target_count_met = eff_clip_count > 0 and remaining_clips == 0
+        if target_duration_met or target_count_met:
+            dropped_unrendered = len(boxes) - len(protected_rendered)
+            working["boxes"] = list(protected_rendered)
+            surviving_ids = {str(b.get("id") or "") for b in working["boxes"]}
+            _prune_stale_links(working, surviving_ids)
+            covered_parts = []
+            if target_duration_met:
+                covered_parts.append(f"target duration ({used_s:.1f}s vs {eff_total:g}s)")
+            if target_count_met:
+                covered_parts.append(f"target clip count ({len(protected_rendered)} vs {eff_clip_count})")
+            drop_suffix = (
+                f" Removed {dropped_unrendered} unrendered clip(s)."
+                if dropped_unrendered > 0
+                else ""
+            )
+            notes.append(
+                f"Preserved {len(protected_rendered)} already-rendered clip(s), which already cover the "
+                f"{' and '.join(covered_parts)}; no new clips were added.{drop_suffix}"
+            )
+            return _outline_result()
+
+    rendered_in_existing = [
+        i for i, b in enumerate(boxes)
+        if isinstance(b, dict) and str(b.get("id") or "") in rendered_set
+    ]
+    unrendered_indices = [
+        i for i, b in enumerate(boxes)
+        if isinstance(b, dict) and str(b.get("id") or "") not in rendered_set
+    ]
+    if not creating and boxes and not unrendered_indices:
+        notes.append(
+            f"All {len(boxes)} existing clip(s) are already rendered and locked; kept existing beats and metadata untouched."
+        )
+        return _outline_result()
 
     response_format = OUTLINE_RESPONSE_FORMAT if update_cast else OUTLINE_NO_CAST_RESPONSE_FORMAT
     template_block = story_templates.load_prompt_block(story["template"])
@@ -2063,19 +2229,56 @@ async def outline(
 
     if creating:
         plan_reqs = []
-        if eff_total > 0:
-            plan_reqs.append(f"Plan clips totaling approximately {eff_total:g} seconds.")
-        else:
-            plan_reqs.append("Choose a natural number of short playable clips (typically 3-6 seconds each).")
-        if eff_clip_count > 0:
-            plan_reqs.append(f"Return EXACTLY {eff_clip_count} beat(s) in `beats`.")
-        if eff_pacing in PACING_GUIDANCE:
-            plan_reqs.append(PACING_GUIDANCE[eff_pacing])
         if protected_rendered:
+            if eff_total > 0:
+                plan_reqs.append(
+                    f"Plan NEW clips totaling approximately {remaining_s:.1f} seconds "
+                    f"(to reach {eff_total:g}s total after {used_s:.1f}s across {len(protected_rendered)} already-rendered clip(s))."
+                )
+            else:
+                plan_reqs.append(
+                    "Choose a natural number of short playable NEW clips (typically 3-6 seconds each) to follow the already-rendered clip(s)."
+                )
+            if eff_clip_count > 0:
+                plan_reqs.append(
+                    f"Return EXACTLY {remaining_clips} new beat(s) in `beats` "
+                    f"(to reach {eff_clip_count} total clip(s) after {len(protected_rendered)} already-rendered clip(s))."
+                )
+            if eff_pacing in PACING_GUIDANCE:
+                plan_reqs.append(PACING_GUIDANCE[eff_pacing])
             plan_reqs.append(
-                f"Note: {len(protected_rendered)} already-rendered clip(s) will remain at the start; plan the new unrendered beats that follow."
+                "Already-rendered clips locked at the start (read-only continuity context — DO NOT recreate or repeat them in `beats`; "
+                "continue smoothly from the final rendered clip using `join: 'continue'` or `'cut'` as appropriate rather than restarting from scratch):"
             )
+            for idx_r, rbox in enumerate(protected_rendered, 1):
+                plan_reqs.append(_format_rendered_clip_summary(rbox, idx_r))
+        else:
+            if eff_total > 0:
+                plan_reqs.append(f"Plan clips totaling approximately {eff_total:g} seconds.")
+            else:
+                plan_reqs.append("Choose a natural number of short playable clips (typically 3-6 seconds each).")
+            if eff_clip_count > 0:
+                plan_reqs.append(f"Return EXACTLY {eff_clip_count} beat(s) in `beats`.")
+            if eff_pacing in PACING_GUIDANCE:
+                plan_reqs.append(PACING_GUIDANCE[eff_pacing])
         user_parts.append("\n".join(plan_reqs))
+    elif rendered_in_existing:
+        lines = [
+            "Existing clips in order (clips marked [RENDERED - LOCKED] are already rendered and read-only; DO NOT rewrite them):"
+        ]
+        for i, box in enumerate(boxes, 1):
+            bid = str(box.get("id") or "")
+            if bid and bid in rendered_set:
+                lines.append(_format_rendered_clip_summary(box, i))
+            else:
+                dur = round(_box_visible_frames(box) / FPS, 1)
+                kind = "new scene" if box.get("new_scene") else ("cut" if box.get("cut") else ("opening" if i == 1 else "continue"))
+                existing = f" (current beat: {box['beat']})" if box.get("beat") else ""
+                lines.append(f"- Clip {i} ({dur}s, {kind}) [UNRENDERED - NEEDS BEAT]{existing}")
+        lines.append(
+            f"Return EXACTLY {len(unrendered_indices)} beat(s) in `beats` for ONLY the [UNRENDERED - NEEDS BEAT] clip(s) in order."
+        )
+        user_parts.append("\n".join(lines))
     else:
         lines = [f"Populate one beat for each of the {len(boxes)} existing clips in order:"]
         for i, box in enumerate(boxes, 1):
@@ -2132,7 +2335,10 @@ async def outline(
             }
             notes.append("Model returned plain text instead of JSON for outline; converted lines into beats.")
 
-    max_beats = eff_clip_count if (creating and eff_clip_count > 0) else MAX_PLANNED_BOXES
+    if creating and eff_clip_count > 0:
+        max_beats = remaining_clips if protected_rendered else eff_clip_count
+    else:
+        max_beats = MAX_PLANNED_BOXES
     beats = parsed_outline["beats"][:max_beats]
     if parsed_outline["title"] and not story["title"].strip():
         story["title"] = parsed_outline["title"]
@@ -2164,26 +2370,6 @@ async def outline(
                 "place": place_ent["id"] if place_ent else None}
 
     if creating:
-        cuts = [i > 0 and item["join"] in ("cut", "new_scene") for i, item in enumerate(beats)]
-        scenes = [i > 0 and item["join"] == "new_scene" for i, item in enumerate(beats)]
-        fresh = [i == 0 or cut for i, cut in enumerate(cuts)]
-        secs = [item["seconds"] for item in beats]
-        target_for_new = eff_total
-        if protected_rendered and eff_total > 0:
-            used_s = sum(_box_visible_frames(b) for b in protected_rendered) / FPS
-            target_for_new = max(0.0, eff_total - used_s)
-        try:
-            frames = _fit_frames(secs, fresh, context_frames, target_for_new or 0)
-        except ValueError as err:
-            notes.append(f"Adjusted clip lengths individually because target total couldn't fit exactly: {err}")
-            frames = [
-                min(rules.snap_frames(round(s * FPS), is_new), rules.frame_limits(is_new, context_frames)[1])
-                for s, is_new in zip(secs, fresh)
-            ]
-        slow = _slow_note(frames, fresh, context_frames)
-        if slow:
-            notes.append(slow)
-        planned = _planned_timeline(working.get("prompt", ""), frames, cuts, scenes)
         tracks_list = working.get("tracks") if isinstance(working.get("tracks"), list) else None
         video_track_id = (
             next(
@@ -2200,6 +2386,61 @@ async def outline(
             if tracks_list is not None
             else None
         )
+        track_cursor = 0
+        prev_box = None
+        prev_is_first_on_track = False
+        if protected_rendered:
+            if video_track_id is not None:
+                same_track = sorted(
+                    (
+                        b
+                        for b in protected_rendered
+                        if b.get("track") == video_track_id and type(b.get("start")) is int
+                    ),
+                    key=lambda b: b["start"],
+                )
+                if same_track:
+                    for pos_r, rbox in enumerate(same_track):
+                        r_fresh = bool(rbox.get("cut")) or pos_r == 0
+                        end_f = rbox["start"] + _box_track_visible_frames(rbox, is_fresh=r_fresh)
+                        if end_f >= track_cursor:
+                            track_cursor = end_f
+                            prev_box = rbox
+                            prev_is_first_on_track = (pos_r == 0)
+            else:
+                prev_box = protected_rendered[-1]
+                prev_is_first_on_track = (len(protected_rendered) == 1)
+
+        if protected_rendered:
+            can_continue_first = _can_continue_from_box(
+                prev_box,
+                is_first_on_track=prev_is_first_on_track,
+                context_frames=context_frames,
+            )
+            first_is_cut = (not can_continue_first) or (beats[0]["join"] in ("cut", "new_scene"))
+            first_is_scene = first_is_cut and (beats[0]["join"] == "new_scene")
+            cuts = [first_is_cut if i == 0 else (item["join"] in ("cut", "new_scene")) for i, item in enumerate(beats)]
+            scenes = [first_is_scene if i == 0 else (item["join"] == "new_scene") for i, item in enumerate(beats)]
+            fresh = [bool(cut) for cut in cuts]
+        else:
+            cuts = [i > 0 and item["join"] in ("cut", "new_scene") for i, item in enumerate(beats)]
+            scenes = [i > 0 and item["join"] == "new_scene" for i, item in enumerate(beats)]
+            fresh = [i == 0 or cut for i, cut in enumerate(cuts)]
+
+        secs = [item["seconds"] for item in beats]
+        target_for_new = remaining_s if (protected_rendered and eff_total > 0) else eff_total
+        try:
+            frames = _fit_frames(secs, fresh, context_frames, target_for_new or 0)
+        except ValueError as err:
+            notes.append(f"Adjusted clip lengths individually because target total couldn't fit exactly: {err}")
+            frames = [
+                min(rules.snap_frames(round(s * FPS), is_new), rules.frame_limits(is_new, context_frames)[1])
+                for s, is_new in zip(secs, fresh)
+            ]
+        slow = _slow_note(frames, fresh, context_frames)
+        if slow:
+            notes.append(slow)
+        planned = _planned_timeline(working.get("prompt", ""), frames, cuts, scenes)
         used_box_ids = {str(b.get("id") or "") for b in protected_rendered}
         if tracks_list is not None:
             for t in tracks_list:
@@ -2209,18 +2450,6 @@ async def outline(
                 for lyr in b.get("layers") or ():
                     if isinstance(lyr, dict) and isinstance(lyr.get("id"), str) and lyr["id"]:
                         used_box_ids.add(lyr["id"])
-        track_cursor = (
-            max(
-                (
-                    b["start"] + _box_visible_frames(b)
-                    for b in protected_rendered
-                    if b.get("track") == video_track_id and type(b.get("start")) is int
-                ),
-                default=0,
-            )
-            if video_track_id is not None
-            else 0
-        )
         new_boxes = list(protected_rendered)
         for idx_new, (box_obj, item) in enumerate(zip(planned.boxes, beats)):
             bid = box_obj.id
@@ -2228,12 +2457,14 @@ async def outline(
                 bid = "".join(random.choice(ID_CHARACTERS) for _ in range(ID_LENGTH))
             used_box_ids.add(bid)
             sched = _schedule_for_beat(item)
+            entry_cut = bool(cuts[idx_new])
+            entry_new_scene = bool(entry_cut and scenes[idx_new])
             entry = {
                 "id": bid,
                 "frames": box_obj.frames,
                 "prompt": "",
                 "seed": box_obj.seed,
-                "cut": True if (protected_rendered and idx_new == 0) else box_obj.cut,
+                "cut": entry_cut,
                 "first": "",
                 "last": "",
                 "memory": "cast" if (has_bible_entities and sched is not None) else "scene",
@@ -2246,7 +2477,7 @@ async def outline(
                 entry["track"] = video_track_id
                 entry["start"] = track_cursor
                 track_cursor += int(box_obj.frames)
-            if box_obj.new_scene:
+            if entry_new_scene:
                 entry["new_scene"] = True
             if item["join"] == "transition":
                 entry["join"] = {"kind": "transition", "note": ""}
@@ -2255,25 +2486,42 @@ async def outline(
             new_boxes.append(entry)
         working["boxes"] = new_boxes
         surviving_ids = {str(b.get("id") or "") for b in new_boxes}
-        if isinstance(working.get("overlap_switches"), list):
-            working["overlap_switches"] = [
-                sw
-                for sw in working["overlap_switches"]
-                if isinstance(sw, dict)
-                and sw.get("from") in surviving_ids
-                and sw.get("to") in surviving_ids
-            ]
-        if isinstance(working.get("bridges"), list):
-            working["bridges"] = [
-                br
-                for br in working["bridges"]
-                if isinstance(br, dict) and br.get("before") in surviving_ids
-            ]
+        _prune_stale_links(working, surviving_ids)
+        if protected_rendered:
+            dropped_unrendered = len(boxes) - len(protected_rendered)
+            if dropped_unrendered > 0 and eff_total > 0:
+                notes.append(
+                    f"Preserved {len(protected_rendered)} already-rendered clip(s) ({used_s:.1f}s), "
+                    f"replaced {dropped_unrendered} unrendered clip(s), and planned {len(beats)} new clip(s) toward {eff_total:g}s."
+                )
+            elif eff_total > 0:
+                notes.append(
+                    f"Preserved {len(protected_rendered)} already-rendered clip(s) ({used_s:.1f}s) "
+                    f"and planned {len(beats)} new unrendered clip(s) to reach ~{eff_total:g}s."
+                )
+            elif dropped_unrendered > 0:
+                notes.append(
+                    f"Preserved {len(protected_rendered)} already-rendered clip(s) while replacing {dropped_unrendered} unrendered clip(s)."
+                )
+            else:
+                notes.append(
+                    f"Preserved {len(protected_rendered)} already-rendered clip(s) and planned {len(beats)} new unrendered clip(s)."
+                )
     else:
-        for index, box in enumerate(boxes):
-            if index >= len(beats):
-                break
-            item = beats[index]
+        if rendered_in_existing:
+            if len(beats) == len(boxes):
+                pairs = [(idx, beats[idx]) for idx in unrendered_indices]
+            else:
+                pairs = list(zip(unrendered_indices, beats))
+            notes.append(
+                f"Kept {len(rendered_in_existing)} already-rendered clip(s) untouched while updating {len(unrendered_indices)} unrendered clip(s)."
+            )
+        else:
+            pairs = [(idx, beats[idx]) for idx in range(min(len(boxes), len(beats)))]
+        for idx, item in pairs:
+            box = boxes[idx]
+            if str(box.get("id") or "") in rendered_set:
+                continue
             box["beat"] = item["beat"]
             if "prompt_origin" not in box:
                 box["prompt_origin"] = "manual" if str(box.get("prompt") or "").strip() else "ai"
@@ -2282,23 +2530,7 @@ async def outline(
                 box["schedule"] = sched
                 _promote_box_memory_to_cast(working, box)
 
-    return {
-        "timeline": working,
-        "title": story["title"],
-        "beats": [
-            {
-                "box_id": b["id"],
-                "beat": b.get("beat", ""),
-                "frames": b.get("frames"),
-                "cut": bool(b.get("cut")),
-                "new_scene": bool(b.get("new_scene")),
-            }
-            for b in working["boxes"]
-        ],
-        "notes": notes,
-        "suggestions": parsed_outline.get("suggestions") or [],
-        "cast_changes": cast_changes,
-    }
+    return _outline_result(parsed_outline.get("suggestions") or [], cast_changes)
 
 
 _SHOT_CLOCK_RE = re.compile(r"^At\s+\d+:[0-5]\d\.\d{3},\s*", re.IGNORECASE)
@@ -3604,7 +3836,7 @@ async def write_story(
     total_seconds: float | None = None,
     pacing: str | None = None,
     clip_count: int | None = None,
-    replace_existing: bool = False,
+    replace_existing: bool | None = None,
     advanced: bool | None = None,
     update_cast: bool = True,
     context_frames: int = 39,
@@ -5208,7 +5440,8 @@ class WriterJobs:
                 clip_count = int(raw_cc)
                 if not 0 <= clip_count <= MAX_PLANNED_BOXES:
                     raise ValueError(f"clip_count must be an integer between 0 and {MAX_PLANNED_BOXES}.")
-            replace_existing = bool(body.get("replace_existing", False))
+            raw_replace = body.get("replace_existing")
+            replace_existing = None if raw_replace is None else bool(raw_replace)
             update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))
             context_frames = int(39 if body.get("context_frames") is None else body.get("context_frames"))
             if context_frames < 0:
@@ -5345,7 +5578,8 @@ class WriterJobs:
                 clip_count = int(raw_cc)
                 if not 0 <= clip_count <= MAX_PLANNED_BOXES:
                     raise ValueError(f"clip_count must be an integer between 0 and {MAX_PLANNED_BOXES}.")
-            replace_existing = bool(body.get("replace_existing", False))
+            raw_replace = body.get("replace_existing")
+            replace_existing = None if raw_replace is None else bool(raw_replace)
             raw_adv = body.get("advanced")
             advanced = None if raw_adv is None else bool(raw_adv)
             update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))

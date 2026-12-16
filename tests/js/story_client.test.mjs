@@ -286,21 +286,38 @@ test('story client writeStory and generateCast hit /h3c/story/write and /h3c/sto
 
   const w = await writeStory({timeline: {boxes: []}, total_seconds: 30, pacing: 'fast', update_cast: true}, {fetchImpl});
   assert.equal(w.job_id, 'j-write');
+  assert.equal(Object.hasOwn(calls[0].body, 'replace_existing'), false, 'writeStory omits replace_existing when not provided');
   const c = await generateCast({timeline: {boxes: []}, mode: 'sync', bind_clips: true}, {fetchImpl});
   assert.equal(c.job_id, 'j-cast');
 
   const client = new StoryClient({fetchImpl});
-  const w2 = await client.writeStory({timeline: {boxes: []}, scope: 'empty_prompts'});
+  const w2 = await client.writeStory({timeline: {boxes: []}, scope: 'empty_prompts', replace_existing: false});
+  const w3 = await client.writeStory({timeline: {boxes: []}, scope: 'full', replace_existing: true});
   const c2 = await client.generateCast({timeline: {boxes: []}, instruction: 'Add Detective Nox', mode: 'generate'});
   assert.equal(w2.job_id, 'j-write');
+  assert.equal(w3.job_id, 'j-write');
   assert.equal(c2.job_id, 'j-cast');
 
   assert.deepEqual(calls.map((x) => `${x.method} ${x.url}`), [
     'POST /h3c/story/write',
     'POST /h3c/story/cast',
     'POST /h3c/story/write',
+    'POST /h3c/story/write',
     'POST /h3c/story/cast',
   ]);
+  assert.equal(calls[2].body.replace_existing, false);
+  assert.equal(calls[3].body.replace_existing, true);
+
+  // outline also preserves tri-state replace_existing without injecting a default
+  const {fetchImpl: outlineFetch, calls: outlineCalls} = mockFetch(({body}) => ({
+    data: {ok: true, job: 'j-out-tri', echo: body},
+  }));
+  await outline({timeline: {boxes: []}, total_seconds: 15}, {fetchImpl: outlineFetch});
+  await outline({timeline: {boxes: []}, total_seconds: 15, replace_existing: true}, {fetchImpl: outlineFetch});
+  await outline({timeline: {boxes: []}, total_seconds: 15, replace_existing: false}, {fetchImpl: outlineFetch});
+  assert.equal(Object.hasOwn(outlineCalls[0].body, 'replace_existing'), false, 'outline omits replace_existing when not provided');
+  assert.equal(outlineCalls[1].body.replace_existing, true);
+  assert.equal(outlineCalls[2].body.replace_existing, false);
 
   assert.equal(formatCastChanges(null), '');
   assert.equal(formatCastChanges({created: [], updated: [], removed: [], style_updated: false}), '');

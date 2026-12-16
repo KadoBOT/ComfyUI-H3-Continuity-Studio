@@ -874,6 +874,439 @@ class StoryCastAndWriteTest(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_auto_replace_existing_adapts_duration_while_protecting_rendered_clips(self):
+        async def scenario():
+            def _make_rendered_8s_tl(*, tracks_mode: bool = False):
+                rendered_box = {
+                    "id": "l6uk9w",
+                    "frames": 192,
+                    "prompt": "Original rendered 8s Character 1 prompt",
+                    "seed": 42,
+                    "cut": True,
+                    "first": "",
+                    "last": "",
+                    "memory": "cast",
+                    "beat": "Original rendered 8s orbit around the monster.",
+                    "ending_summary": "At 8.0 seconds, the monster turns toward the hex-seal hatch.",
+                    "schedule": {"entities": ["e1"], "place": "e2"},
+                    "prompt_origin": "ai",
+                }
+                if tracks_mode:
+                    rendered_box["track"] = "v1"
+                    rendered_box["start"] = 0
+                tl = {
+                    "version": 1,
+                    "prompt": "Anime sci-fi containment hall",
+                    "pictures": [],
+                    "bible": {
+                        "entities": [
+                            {"id": "e1", "kind": "character", "name": "VEX-9", "description": "Armored biomech monster.", "voice": "", "pictures": [], "looks": []},
+                            {"id": "e2", "kind": "place", "name": "Containment Hall", "description": "Flooded concrete chamber.", "voice": "", "pictures": [], "looks": []},
+                        ],
+                        "next": 3,
+                    },
+                    "story": {
+                        "title": "poc monster",
+                        "premise": "Showcasing a futuristic monster.",
+                        "rules": "Slow orbit around a monster. Heavy usage of camera cuts and macro shots.",
+                        "format": "Anime",
+                        "total_seconds": 15,
+                        "pacing": "auto",
+                        "clip_count": 0,
+                        "dialogue_mode": "none",
+                        "prompt_detail": "standard",
+                    },
+                    "boxes": [rendered_box],
+                }
+                if tracks_mode:
+                    tl["requires"] = ["timeline-tracks-1"]
+                    tl["tracks"] = [
+                        {"id": "v1", "type": "video", "name": "Video 1"},
+                        {"id": "v2", "type": "video", "name": "Video 2"},
+                    ]
+                return tl
+
+            # (a) 1 rendered 8s clip + total_seconds=15 + replace_existing=None (flat AND tracks modes)
+            for tracks_mode in (False, True):
+                tl_in = _make_rendered_8s_tl(tracks_mode=tracks_mode)
+                orig_rendered = json.loads(json.dumps(tl_in["boxes"][0]))
+                seen_outline_users = []
+                expanded_prompt_users = []
+
+                async def fake_write_llm(system, user, images, **kwargs):
+                    if kwargs.get("response_format") == story_writer.OUTLINE_RESPONSE_FORMAT:
+                        seen_outline_users.append(user)
+                        return json.dumps({
+                            "title": "poc monster",
+                            "continuity_notes": "Continuous orbit into macro claw reveal.",
+                            "style": "",
+                            "cast_updates": {"upsert": [], "remove": [], "style": ""},
+                            "suggestions": [],
+                            "beats": [
+                                {"beat": "Orbit continues as VEX-9 shifts its talons toward the hatch.", "seconds": 3.5, "join": "continue", "cast": ["VEX-9"], "place": "Containment Hall"},
+                                {"beat": "Macro cut to sparks erupting from the hex-seal lock.", "seconds": 3.5, "join": "cut", "cast": ["VEX-9"], "place": "Containment Hall"},
+                            ],
+                        })
+                    expanded_prompt_users.append(user)
+                    return json.dumps({
+                        "subject_definitions": [{"label": "<Subject 1>", "description": "VEX-9 armored biomech monster."}],
+                        "summary": {"task_types": ["reference generation"], "text": "VEX-9 continues toward the hatch."},
+                        "retention_analysis": [{"target": "<Subject 1>", "shots": [1], "scope": "", "relationship": "fully_preserved", "detail": "Consistent armor."}],
+                        "style": "Crisp anime cel shading",
+                        "shots": [{"number": 1, "start_seconds": 0, "transition": "", "description": "<Subject 1> shifts weight across the flooded hall.", "style": "", "dialogue": [], "scene_sound": "Metal groan."}],
+                        "overall_soundscape": "Low hum and dripping water.",
+                        "non_diegetic_music": "N/A",
+                        "cast_updates": {"upsert": [], "remove": [], "style": ""},
+                        "ending_summary": "VEX-9 looms right in front of the hatch.",
+                        "cast": ["VEX-9"],
+                        "place": "Containment Hall",
+                        "sound_note": "Metal groan.",
+                    })
+
+                res = await story_writer.write_story(
+                    tl_in,
+                    scope="full",
+                    replace_existing=None,
+                    rendered_ids={"l6uk9w"},
+                    backend_ctx={"generate_text": fake_write_llm},
+                )
+                out_tl = res["timeline"]
+                self.assertEqual(len(seen_outline_users), 1)
+                # Prompt asked for remaining ~7.0s (not 15s) and included rendered clip read-only context
+                self.assertIn("7.0 seconds", seen_outline_users[0])
+                self.assertIn("8.0s", seen_outline_users[0])
+                self.assertIn("Original rendered 8s orbit around the monster.", seen_outline_users[0])
+                self.assertIn("At 8.0 seconds, the monster turns toward the hex-seal hatch.", seen_outline_users[0])
+
+                # Rendered clip 0 is completely untouched
+                self.assertEqual(out_tl["boxes"][0], orig_rendered)
+                # New unrendered clips were added to reach ~15s total
+                self.assertEqual(len(out_tl["boxes"]), 3)
+                total_s = sum(story_writer._box_visible_frames(b) for b in out_tl["boxes"]) / story_writer.FPS
+                self.assertAlmostEqual(total_s, 15.0, delta=0.6)
+                # First new clip continues smoothly from rendered clip (cut=False)
+                self.assertFalse(out_tl["boxes"][1]["cut"])
+                self.assertTrue(out_tl["boxes"][2]["cut"])
+                # write_story expanded ONLY the newly created clips (never l6uk9w)
+                new_ids = [out_tl["boxes"][1]["id"], out_tl["boxes"][2]["id"]]
+                self.assertEqual(res["expanded_box_ids"], new_ids)
+                self.assertNotIn("l6uk9w", res["expanded_box_ids"])
+                self.assertTrue(all(b["prompt"].strip() for b in out_tl["boxes"][1:]))
+                self.assertTrue(any("Preserved 1 already-rendered clip(s)" in n for n in res["notes"]))
+
+                # Must pass timeline.parse() AND plan_box() cleanly in both flat and tracks modes!
+                parsed = rules.parse(json.dumps(out_tl))
+                self.assertEqual(len(parsed.boxes), 3)
+                for idx in range(len(parsed.boxes)):
+                    rules.plan_box(parsed, idx, 39, True, 768, 512, 768, [], [])
+                if tracks_mode:
+                    self.assertEqual(out_tl["boxes"][1]["track"], "v1")
+                    self.assertEqual(out_tl["boxes"][1]["start"], 192)
+                    self.assertEqual(out_tl["boxes"][2]["track"], "v1")
+                    self.assertEqual(out_tl["boxes"][2]["start"], 192 + out_tl["boxes"][1]["frames"])
+
+            # Verify clip_count remaining cap when protected_rendered is present
+            tl_cc = _make_rendered_8s_tl(tracks_mode=False)
+            tl_cc["story"]["clip_count"] = 2
+            cc_prompts = []
+
+            async def fake_many_beats(system, user, images, **kwargs):
+                cc_prompts.append(user)
+                return json.dumps({
+                    "title": "poc monster",
+                    "continuity_notes": "",
+                    "style": "",
+                    "cast_updates": {"upsert": [], "remove": [], "style": ""},
+                    "suggestions": [],
+                    "beats": [
+                        {"beat": "New beat 1", "seconds": 7.0, "join": "continue", "cast": ["VEX-9"], "place": "Containment Hall"},
+                        {"beat": "Extra beat 2 should be capped", "seconds": 4.0, "join": "cut", "cast": [], "place": ""},
+                        {"beat": "Extra beat 3 should be capped", "seconds": 4.0, "join": "cut", "cast": [], "place": ""},
+                    ],
+                })
+
+            cc_res = await story_writer.outline(
+                tl_cc,
+                replace_existing=None,
+                rendered_ids={"l6uk9w"},
+                backend_ctx={"generate_text": fake_many_beats},
+            )
+            self.assertIn("EXACTLY 1 new beat(s)", cc_prompts[0])
+            self.assertEqual(len(cc_res["timeline"]["boxes"]), 2)
+            self.assertEqual(cc_res["timeline"]["boxes"][1]["beat"], "New beat 1")
+
+            # (b) 1 unrendered non-blank 8s clip + total_seconds=15 + replace_existing=None -> replans to ~15s
+            tl_unrend = _make_rendered_8s_tl(tracks_mode=False)
+            unrend_prompts = []
+
+            async def fake_replan_15s(system, user, images, **kwargs):
+                unrend_prompts.append(user)
+                return json.dumps({
+                    "title": "poc monster",
+                    "continuity_notes": "Full 15s replan.",
+                    "style": "",
+                    "cast_updates": {"upsert": [], "remove": [], "style": ""},
+                    "suggestions": [],
+                    "beats": [
+                        {"beat": "Opening wide reveal of VEX-9.", "seconds": 5.0, "join": "new_scene", "cast": ["VEX-9"], "place": "Containment Hall"},
+                        {"beat": "Slow orbit into armored torso.", "seconds": 5.0, "join": "continue", "cast": ["VEX-9"], "place": "Containment Hall"},
+                        {"beat": "Macro cut to glowing optic sensor.", "seconds": 5.0, "join": "cut", "cast": ["VEX-9"], "place": "Containment Hall"},
+                    ],
+                })
+
+            res_b = await story_writer.outline(
+                tl_unrend,
+                replace_existing=None,
+                rendered_ids=set(),
+                backend_ctx={"generate_text": fake_replan_15s},
+            )
+            self.assertIn("15 seconds", unrend_prompts[0])
+            self.assertEqual(len(res_b["timeline"]["boxes"]), 3)
+            self.assertNotEqual(res_b["timeline"]["boxes"][0]["id"], "l6uk9w")
+            total_b_s = sum(story_writer._box_visible_frames(b) for b in res_b["timeline"]["boxes"]) / story_writer.FPS
+            self.assertAlmostEqual(total_b_s, 15.0, delta=0.6)
+
+            # (c) replace_existing=False with 1 rendered 8s clip + total_seconds=15 -> keeps 8s clip,
+            #     does NOT stomp rendered metadata, and emits an explanatory notes warning
+            tl_keep = _make_rendered_8s_tl(tracks_mode=False)
+            orig_keep_box = json.loads(json.dumps(tl_keep["boxes"][0]))
+            keep_llm_called = {"n": 0}
+
+            async def fake_should_not_run(*args, **kwargs):
+                keep_llm_called["n"] += 1
+                raise AssertionError("LLM should not be called when all existing clips are rendered and creating=False")
+
+            res_c = await story_writer.outline(
+                tl_keep,
+                replace_existing=False,
+                rendered_ids={"l6uk9w"},
+                backend_ctx={"generate_text": fake_should_not_run},
+            )
+            self.assertEqual(keep_llm_called["n"], 0)
+            self.assertEqual(len(res_c["timeline"]["boxes"]), 1)
+            self.assertEqual(res_c["timeline"]["boxes"][0], orig_keep_box)
+            joined_c = " ".join(res_c["notes"]).lower()
+            self.assertIn("replace_existing=false", joined_c)
+            self.assertIn("auto", joined_c)
+            self.assertIn("rendered", joined_c)
+
+            # Also verify creating=False on a MIXED timeline (1 rendered + 1 unrendered) never stomps the rendered clip
+            tl_mixed = _make_rendered_8s_tl(tracks_mode=False)
+            tl_mixed["boxes"].append({
+                "id": "unr2",
+                "frames": 170,
+                "prompt": "",
+                "seed": 99,
+                "cut": False,
+                "first": "",
+                "last": "",
+                "memory": "scene",
+                "beat": "",
+                "ending_summary": "",
+                "prompt_origin": "ai",
+            })
+            orig_mixed_r = json.loads(json.dumps(tl_mixed["boxes"][0]))
+            mixed_prompts = []
+
+            async def fake_mixed_outline(system, user, images, **kwargs):
+                mixed_prompts.append(user)
+                return json.dumps({
+                    "title": "poc monster",
+                    "continuity_notes": "",
+                    "style": "",
+                    "cast_updates": {"upsert": [], "remove": [], "style": ""},
+                    "suggestions": [],
+                    "beats": [
+                        {"beat": "Updated beat for unrendered clip 2.", "seconds": 7.0, "join": "continue", "cast": ["VEX-9"], "place": "Containment Hall"},
+                    ],
+                })
+
+            res_mixed = await story_writer.outline(
+                tl_mixed,
+                replace_existing=False,
+                rendered_ids={"l6uk9w"},
+                backend_ctx={"generate_text": fake_mixed_outline},
+            )
+            self.assertIn("[RENDERED - LOCKED]", mixed_prompts[0])
+            self.assertIn("[UNRENDERED - NEEDS BEAT]", mixed_prompts[0])
+            self.assertEqual(res_mixed["timeline"]["boxes"][0], orig_mixed_r)
+            self.assertEqual(res_mixed["timeline"]["boxes"][1]["beat"], "Updated beat for unrendered clip 2.")
+
+            # (d) 1 rendered 15s (or 16s / 17s / with trailing unrendered clip) + total_seconds=15 + replace_existing=None
+            #     -> never falls back to _fit_frames(..., 0), keeps rendered clip untouched, emits explanatory note
+            for frames_d, extra_unrendered, rep_flag in (
+                (362, False, None),   # 15.08s rendered alone, auto
+                (384, False, None),   # 16.00s rendered alone, auto
+                (408, False, None),   # 17.00s rendered alone, auto (creating=True -> early-exit guard!)
+                (362, True, None),    # 15.08s rendered + 4s unrendered on v2 w/ overlap_switch -> early-exit drops unrendered!
+                (362, False, True),   # 15.08s rendered alone, replace_existing=True -> early-exit guard!
+            ):
+                tl_d = _make_rendered_8s_tl(tracks_mode=extra_unrendered)
+                tl_d["boxes"][0]["frames"] = frames_d
+                if frames_d > rules.MAX_FRAMES:
+                    tl_d["boxes"][0]["imported"] = True
+                orig_d_box = json.loads(json.dumps(tl_d["boxes"][0]))
+                if extra_unrendered:
+                    tl_d["boxes"].append({
+                        "id": "u_drop",
+                        "track": "v2",
+                        "start": 20,
+                        "frames": 107,
+                        "prompt": "Unrendered B-roll to drop",
+                        "seed": 7,
+                        "cut": True,
+                        "first": "",
+                        "last": "",
+                        "beat": "Temp B-roll",
+                    })
+                    tl_d["overlap_switches"] = [
+                        {"id": "sw_drop", "from": "l6uk9w", "to": "u_drop", "at": 40, "fade": 4, "sound": "screen"}
+                    ]
+                d_llm_called = {"n": 0}
+
+                async def fake_no_llm(*args, **kwargs):
+                    d_llm_called["n"] += 1
+                    raise AssertionError("LLM must not be called when rendered clip(s) already cover target")
+
+                res_d = await story_writer.outline(
+                    tl_d,
+                    total_seconds=15,
+                    replace_existing=rep_flag,
+                    rendered_ids={"l6uk9w"},
+                    backend_ctx={"generate_text": fake_no_llm},
+                )
+                self.assertEqual(d_llm_called["n"], 0)
+                self.assertEqual(len(res_d["timeline"]["boxes"]), 1)
+                self.assertEqual(res_d["timeline"]["boxes"][0], orig_d_box)
+                self.assertTrue(len(res_d["notes"]) >= 1)
+                if extra_unrendered:
+                    self.assertEqual(res_d["timeline"]["overlap_switches"], [])
+                    rules.parse(json.dumps(res_d["timeline"]))
+
+            # Route & WriterJobs tri-state forwarding: omitted replace_existing stays None (NOT collapsed to False!)
+            sample_tl = _make_rendered_8s_tl(tracks_mode=False)
+            stub_outline_res = {
+                "timeline": sample_tl,
+                "title": "poc monster",
+                "beats": [],
+                "notes": [],
+                "suggestions": [],
+                "cast_changes": story_writer._empty_cast_changes(),
+            }
+            stub_write_res = {
+                "timeline": sample_tl,
+                "title": "poc monster",
+                "notes": [],
+                "suggestions": [],
+                "cast_changes": story_writer._empty_cast_changes(),
+                "expanded_box_ids": [],
+                "failed": [],
+            }
+
+            with mock.patch.object(story_writer, "outline", return_value=stub_outline_res) as mock_outline:
+                # Sync POST /h3c/story/outline
+                await routes.story_outline(_FakeRequest({"timeline": sample_tl, "sync": True}))
+                self.assertIsNone(mock_outline.call_args.kwargs["replace_existing"])
+                await routes.story_outline(_FakeRequest({"timeline": sample_tl, "sync": True, "replace_existing": False}))
+                self.assertIs(mock_outline.call_args.kwargs["replace_existing"], False)
+                await routes.story_outline(_FakeRequest({"timeline": sample_tl, "sync": True, "replace_existing": True}))
+                self.assertIs(mock_outline.call_args.kwargs["replace_existing"], True)
+
+                # Async POST /h3c/story/outline -> WriterJobs.start_outline
+                story_writer.WRITER_JOBS.jobs.clear()
+                resp_async_out = await routes.story_outline(_FakeRequest({"timeline": sample_tl}))
+                self.assertTrue(json.loads(resp_async_out.text)["ok"])
+                await asyncio.sleep(0.05)
+                self.assertIsNone(mock_outline.call_args.kwargs["replace_existing"])
+
+            with mock.patch.object(story_writer, "write_story", return_value=stub_write_res) as mock_write:
+                # POST /h3c/story/write
+                story_writer.WRITER_JOBS.jobs.clear()
+                resp_w_auto = await routes.story_write(_FakeRequest({"timeline": sample_tl}))
+                self.assertTrue(json.loads(resp_w_auto.text)["ok"])
+                await asyncio.sleep(0.05)
+                self.assertIsNone(mock_write.call_args.kwargs["replace_existing"])
+
+                story_writer.WRITER_JOBS.jobs.clear()
+                resp_w_false = await routes.story_write(_FakeRequest({"timeline": sample_tl, "replace_existing": False}))
+                self.assertTrue(json.loads(resp_w_false.text)["ok"])
+                await asyncio.sleep(0.05)
+                self.assertIs(mock_write.call_args.kwargs["replace_existing"], False)
+
+                # WriterJobs.start_write directly
+                story_writer.WRITER_JOBS.jobs.clear()
+                started_w = story_writer.WRITER_JOBS.start_write({"timeline": sample_tl})
+                self.assertTrue(started_w["ok"])
+                await asyncio.sleep(0.05)
+                self.assertIsNone(mock_write.call_args.kwargs["replace_existing"])
+
+            # Continuation safety guards: stacked rendered clip (layers) and short/trimmed rendered clip (< context_frames)
+            # must force cut=True on the first new clip so timeline.parse() and rules.carry_conflict() both stay clean!
+            async def fake_continue_beat(system, user, images, **kwargs):
+                return json.dumps({
+                    "title": "poc monster",
+                    "continuity_notes": "",
+                    "style": "",
+                    "cast_updates": {"upsert": [], "remove": [], "style": ""},
+                    "suggestions": [],
+                    "beats": [
+                        {"beat": "Follow-up beat requesting continue.", "seconds": 7.0, "join": "continue", "cast": ["VEX-9"], "place": "Containment Hall"},
+                    ],
+                })
+
+            # 1. Stacked rendered clip with extra video layer
+            tl_stacked = _make_rendered_8s_tl(tracks_mode=False)
+            tl_stacked["requires"] = ["video-layers-1"]
+            tl_stacked["boxes"][0]["layers"] = [
+                {"id": "lyr001", "prompt": "Alternate angle", "seed": 77, "first": "", "last": ""}
+            ]
+            tl_stacked["boxes"][0]["switch"] = {
+                "fade": 4,
+                "sound": "screen",
+                "cuts": [{"at": 96, "to": "lyr001"}],
+            }
+            res_stacked = await story_writer.outline(
+                tl_stacked,
+                total_seconds=15,
+                replace_existing=None,
+                context_frames=39,
+                rendered_ids={"l6uk9w"},
+                backend_ctx={"generate_text": fake_continue_beat},
+            )
+            self.assertTrue(res_stacked["timeline"]["boxes"][1]["cut"])
+            parsed_stacked = rules.parse(json.dumps(res_stacked["timeline"]))
+            self.assertEqual(len(parsed_stacked.boxes), 2)
+            self.assertEqual(rules.carry_conflict(parsed_stacked, 1, 39), "")
+
+            # 2. Short fresh clip (22f < 39f), short imported clip (20f < 39f), and trimmed clip (192f with trim_in=160 -> 32f < 39f)
+            for short_case in (
+                {"frames": 22},
+                {"frames": 20, "imported": True},
+                {"frames": 192, "trim_in": 160},
+            ):
+                tl_short = _make_rendered_8s_tl(tracks_mode=False)
+                if short_case.get("imported"):
+                    tl_short["requires"] = ["imported-videos-1"]
+                if short_case.get("trim_in"):
+                    tl_short["requires"] = ["clip-edits-1"]
+                tl_short["boxes"][0].update(short_case)
+                res_short = await story_writer.outline(
+                    tl_short,
+                    total_seconds=8,
+                    replace_existing=None,
+                    context_frames=39,
+                    rendered_ids={"l6uk9w"},
+                    backend_ctx={"generate_text": fake_continue_beat},
+                )
+                self.assertTrue(
+                    res_short["timeline"]["boxes"][1]["cut"],
+                    f"Expected cut=True after short rendered clip {short_case!r}",
+                )
+                parsed_short = rules.parse(json.dumps(res_short["timeline"]))
+                self.assertEqual(rules.carry_conflict(parsed_short, 1, 39), "")
+
+        asyncio.run(scenario())
+
 
 if __name__ == "__main__":
     unittest.main()

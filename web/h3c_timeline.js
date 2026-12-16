@@ -12,7 +12,7 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=b17ccd67d538';
+import { studio } from './h3c_studio.mjs?v=60c658f5ba74';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fb9464975ac1';
 import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=45628eea86fd';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=67b19e516cf1';
@@ -1488,7 +1488,7 @@ export class TimelineHost {
     };
     if (pacing !== undefined) body.pacing = pacing;
     if (clipCount !== undefined) body.clip_count = clipCount;
-    if (replaceExisting !== undefined) body.replace_existing = Boolean(replaceExisting);
+    if (replaceExisting !== undefined && replaceExisting !== null) body.replace_existing = Boolean(replaceExisting);
     return this._runStoryJob(
       this.storyClient.outline(body),
       onProgress,
@@ -1500,7 +1500,7 @@ export class TimelineHost {
     pacing,
     clipCount,
     scope = 'full',
-    replaceExisting = false,
+    replaceExisting,
     advanced = false,
     updateCast = true,
     onProgress,
@@ -1512,7 +1512,6 @@ export class TimelineHost {
       timeline,
       total_seconds: totalSeconds,
       scope,
-      replace_existing: Boolean(replaceExisting),
       update_cast: updateCast !== false,
       context_frames: this.editor.host.context(),
       snapshot,
@@ -1522,6 +1521,7 @@ export class TimelineHost {
     };
     if (pacing !== undefined) body.pacing = pacing;
     if (clipCount !== undefined) body.clip_count = clipCount;
+    if (replaceExisting !== undefined && replaceExisting !== null) body.replace_existing = Boolean(replaceExisting);
     if (advanced) body.advanced = true;
     return this._runStoryJob(
       this.storyClient.writeStory(body),

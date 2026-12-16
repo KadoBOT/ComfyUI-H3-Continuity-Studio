@@ -369,3 +369,49 @@ test('timeline host story runners forward expanded outline/write/cast/expand/rip
   assert.match(timelineSrc, /runStoryCast:\s*\(opts\)\s*=>\s*this\.runStoryCast\(opts\)/);
   assert.match(timelineSrc, /openStory:\s*\(\)\s*=>\s*this\.openStudio\('story'\)/);
 });
+
+test('runStoryWrite and runStoryOutline preserve tri-state replace_existing (auto omitted, true replace, false keep)', async () => {
+  const methods = [
+    extractTimelineHostMethod(timelineSrc, '_runStoryJob'),
+    extractTimelineHostMethod(timelineSrc, 'runStoryOutline'),
+    extractTimelineHostMethod(timelineSrc, 'runStoryWrite'),
+  ].join('\n');
+  const HostProto = new Function('parseJSON', 'stringifyJSON', `return class { ${methods} };`)(JSON.parse, JSON.stringify);
+
+  const host = new HostProto();
+  const captured = [];
+  host.projectId = 'proj_tri';
+  host.widget = {value: JSON.stringify({version: 1, boxes: [{id: 'b1', frames: 192, prompt: 'Rendered'}]})};
+  host.saved = {flush: async () => {}};
+  host.sequenceName = () => 'seq_tri';
+  host.editor = {host: {context: () => 39}, renderHead() {}, box: () => ({id: 'b1'})};
+  host.captureSnapshotForStory = async () => ({snapshot: {n1: {}}, timelineId: '7'});
+  host.replaceTimeline = () => {};
+  host.storyClient = {
+    outline: async (body) => { captured.push(['outline', body]); return {ok: true, job_id: 'j-out'}; },
+    writeStory: async (body) => { captured.push(['write', body]); return {ok: true, job_id: 'j-write'}; },
+    pollJob: async () => ({state: 'done', result: {timeline: {version: 1, boxes: []}}}),
+  };
+
+  // runStoryWrite tri-state: auto (undefined & null) -> omitted, true -> true, false -> false
+  await host.runStoryWrite({totalSeconds: 15, scope: 'full'});
+  await host.runStoryWrite({totalSeconds: 15, scope: 'full', replaceExisting: null});
+  await host.runStoryWrite({totalSeconds: 15, scope: 'full', replaceExisting: true});
+  await host.runStoryWrite({totalSeconds: 15, scope: 'full', replaceExisting: false});
+
+  assert.equal(Object.hasOwn(captured[0][1], 'replace_existing'), false, 'runStoryWrite omits replace_existing for auto (undefined)');
+  assert.equal(Object.hasOwn(captured[1][1], 'replace_existing'), false, 'runStoryWrite omits replace_existing for null');
+  assert.equal(captured[2][1].replace_existing, true, 'runStoryWrite sends replace_existing=true for replace');
+  assert.equal(captured[3][1].replace_existing, false, 'runStoryWrite sends replace_existing=false for keep');
+
+  // runStoryOutline tri-state: auto (undefined & null) -> omitted, true -> true, false -> false
+  await host.runStoryOutline({totalSeconds: 15});
+  await host.runStoryOutline({totalSeconds: 15, replaceExisting: null});
+  await host.runStoryOutline({totalSeconds: 15, replaceExisting: true});
+  await host.runStoryOutline({totalSeconds: 15, replaceExisting: false});
+
+  assert.equal(Object.hasOwn(captured[4][1], 'replace_existing'), false, 'runStoryOutline omits replace_existing for auto (undefined)');
+  assert.equal(Object.hasOwn(captured[5][1], 'replace_existing'), false, 'runStoryOutline omits replace_existing for null');
+  assert.equal(captured[6][1].replace_existing, true, 'runStoryOutline sends replace_existing=true for replace');
+  assert.equal(captured[7][1].replace_existing, false, 'runStoryOutline sends replace_existing=false for keep');
+});

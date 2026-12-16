@@ -394,7 +394,7 @@ test('Expanded Story workspace persists duration/pacing/format/audio/detail, two
   assert.equal(calls.write[0].pacing, 'fast');
   assert.equal(calls.write[0].clipCount, 6);
   assert.equal(calls.write[0].scope, 'full');
-  assert.equal(calls.write[0].replaceExisting, undefined, 'auto existing-clips mode defers blank-starter detection to backend');
+  assert.equal(calls.write[0].replaceExisting, undefined, 'auto existing-clips mode defers target adaptation & rendered protection to backend');
   assert.equal(calls.write[0].advanced, true);
   assert.equal(calls.write[0].updateCast, true);
 
@@ -409,6 +409,8 @@ test('Expanded Story workspace persists duration/pacing/format/audio/detail, two
 
   // Secondary CTAs: Generate outline & cast (with Existing clips = replace) + Expand all clips
   const existingSelect = byAria(studio.pages.story, 'Existing clips');
+  const autoOpt = findAll(existingSelect, (n) => n.tagName === 'OPTION' && n.value === 'auto')[0];
+  assert.equal(autoOpt?.textContent, 'Auto (adapt to target, keep rendered)');
   existingSelect.value = 'replace';
   buttonNamed(studio.pages.story, 'Generate outline & cast').click();
   await tick();
@@ -419,6 +421,13 @@ test('Expanded Story workspace persists duration/pacing/format/audio/detail, two
   assert.equal(calls.outline[0].clipCount, 6);
   assert.equal(calls.outline[0].replaceExisting, true);
   assert.equal(calls.outline[0].updateCast, true);
+
+  existingSelect.value = 'keep';
+  buttonNamed(studio.pages.story, 'Generate outline & cast').click();
+  await tick();
+  await tick();
+  assert.equal(calls.outline.length, 2);
+  assert.equal(calls.outline[1].replaceExisting, false);
 
   buttonNamed(studio.pages.story, 'Expand all clips').click();
   await tick();
@@ -614,4 +623,29 @@ test('Clip Inspector edits Story Beat marking downstream outdated, defaults Revi
   assert.equal(calls.editStory.length, 1);
   assert.equal(calls.editStory[0].updateCast, true);
   assert.match(editor.editMessage.textContent, /Clip revised\. \(Created 1 cast \(Raincoat\)\)/);
+});
+
+test('Write full story reports Outline updated (no unrendered clips to write). when expanded_box_ids is empty', async () => {
+  const { studio, host } = await makeHarness({
+    version: 1,
+    prompt: '',
+    story: { title: 'Locked Render', premise: 'Rendered clip already meets target.', total_seconds: 15 },
+    boxes: [{ id: 'b1', frames: 192, prompt: 'Rendered prompt', beat: 'Rendered beat', seed: 1, cut: true, first: '', last: '' }],
+  });
+  host.runStoryWrite = async () => ({
+    notes: ['Existing rendered clip already covers the timeline.'],
+    suggestions: [],
+    cast_changes: { created: [], updated: [], removed: [], style_updated: false },
+    expanded_box_ids: [],
+  });
+
+  studio.openFocus('story');
+  await tick();
+
+  buttonNamed(studio.pages.story, 'Write full story').click();
+  await tick();
+  await tick();
+
+  assert.equal(studio.storyStatusEl.textContent, 'Outline updated (no unrendered clips to write).');
+  assert.equal(studio.writerMessage.textContent, 'Outline updated (no unrendered clips to write).');
 });

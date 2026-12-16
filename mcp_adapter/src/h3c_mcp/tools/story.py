@@ -1,8 +1,8 @@
 """Story writer, AI settings, templates, Cast/Bible, chunk/bridge AI drafts, prompt field view & AI assist."""
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
-from pydantic import StrictInt
+from pydantic import Field, StrictInt
 
 from ..context import Target
 from ..transport import StudioError, parse
@@ -106,7 +106,16 @@ class StoryTools(ToolGroup):
         pacing: Literal['auto', 'fast', 'balanced', 'slow'] | None = None,
         clip_count: int | None = None,
         scope: Literal['full', 'empty_prompts', 'unrendered'] | None = None,
-        replace_existing: bool | None = None,
+        replace_existing: Annotated[
+            bool | None,
+            Field(
+                description=(
+                    'Tri-state clip-structure mode for outline/write: omitted/None (auto) adapts unrendered clip '
+                    'structure to total_seconds/clip_count while preserving rendered clips; True replaces all '
+                    'unrendered clips while preserving rendered clips; False keeps existing clip count and durations.'
+                ),
+            ),
+        ] = None,
         box_id: str | None = None,
         force: bool = False,
         instruction: str | None = None,
@@ -125,7 +134,7 @@ class StoryTools(ToolGroup):
         source: dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Start an async native Story/Cast/continuity job (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`). Poll via `h3_job_status`; save proposals explicitly."""
+        """Start an async native Story/Cast/continuity job (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`). For `outline`/`write`, `replace_existing` is tri-state: omitted/`None` (`auto`) adapts unrendered clip structure to `total_seconds`/`clip_count` while preserving rendered clips, `True` replaces unrendered clips, and `False` keeps existing clip structure. Poll via `h3_job_status`; save proposals explicitly."""
         if total_seconds is not None and (isinstance(total_seconds, bool) or total_seconds < 0):
             raise StudioError('total_seconds must be a non-negative number.', code='invalid_arguments')
         if clip_count is not None and (isinstance(clip_count, bool) or clip_count < 0):

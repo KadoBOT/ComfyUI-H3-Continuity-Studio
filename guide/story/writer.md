@@ -35,7 +35,7 @@ Set **Chunk AI media mode** (**Auto**, **Video+Audio**, **Video**, or **Keyframe
 2. Configure **Duration & Pacing**:
    - **Target duration (s)**: `0..600` (`0 = Auto`), with quick presets (**Auto**, **15s**, **30s**, **60s**, **120s**). Clip durations snap automatically to H3's frame grid.
    - **Pacing**: **Auto**, **Fast (2–4s)**, **Balanced (4–6s)**, or **Slow / Cinematic (6–10s)**, plus an optional **Target clips** count (`0 = Auto`..`100`).
-   - **Existing clips**: choose whether to replace untouched blank starter clips automatically, replace all unrendered clips, or keep your existing clip structure.
+   - **Existing clips**: choose **Auto (adapt to target, keep rendered)** (default — automatically adapts unrendered clip structure to match **Target duration** / **Target clips** or replace a blank starter clip, while keeping already-rendered clips untouched and planning remaining clips to continue from them), **Replace all unrendered** (replans all unrendered clips while preserving rendered clips), or **Keep clip structure** (keeps your existing clip count and durations, protects rendered clips, and notes if target duration/clip count was not applied).
    - **Prompt detail**: **Standard** or **Advanced / Singularity** structured cues, plus **Auto-create & update Cast** (enabled by default).
 3. Fill in the **Creative Brief**: **Title**, **Premise**, **Format / Genre** (curated presets or free text), **Visual Style** (two-way synced with **Cast → Style**), **Dialogue & Audio Direction** (**Dialogue** density, **Language**, **Audio / Music mood**), **Story Rules & Continuity**, optional saved [Template](templates.md), and optional **Idea images**.
 4. Choose either the one-click or two-stage workflow:
