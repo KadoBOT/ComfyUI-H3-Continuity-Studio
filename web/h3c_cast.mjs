@@ -60,6 +60,7 @@ const CSS = `
 .h3cc-ai-title { font-size: 12px; font-weight: 600; color: #dfe3ea; }
 .h3cc-ai-sub { font-size: 11px; color: #9ea6b4; }
 .h3cc-ai-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.h3cc-cast .h3cc-ai-controls :is(input, select) { min-height: 28px; height: 28px; padding: 3px 8px; font-size: 13px; border-radius: 5px; }
 .h3cc-ai-input { flex: 1 1 220px; min-width: 140px; }
 .h3cc-ai-mode { flex: 0 1 auto; }
 .h3cc-ai-status { margin: 0; font-size: 12px; color: #b7c6e0; }
@@ -847,7 +848,6 @@ export class CastPage {
     for (const [value, label] of CAST_AI_MODES) this.aiModeSelect.append(option(value, label));
     this.aiRunBtn = button('Generate / Update Cast', 'Run AI Cast Director to create, update, and bind Cast entities',
       () => this.runCastAi(), 'h3ct-primary h3cc-ai-run');
-    decorateIcon(this.aiRunBtn, 'wand', 'Generate / Update Cast', {text: true});
     this.aiCancelBtn = button('Cancel', 'Cancel the running AI Cast job', () => this.cancelCastAi(), 'h3cc-ai-cancel');
     this.aiCancelBtn.hidden = true;
     controls.append(this.aiInput, this.aiModeSelect, this.aiRunBtn, this.aiCancelBtn);

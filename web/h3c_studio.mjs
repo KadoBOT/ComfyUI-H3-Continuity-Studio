@@ -159,9 +159,10 @@ const CSS = `
 .h3cx-studio :is(.h3cx-subtabs,.h3ct-section-tabs) [role=tab]:focus-visible{outline:2px solid #8fbcff;outline-offset:-2px}
 .h3cx-count:empty{display:none}
 .h3cx-count{min-width:18px;padding:0 5px;border-radius:9px;background:#ffffff14;color:#c9d1dd;font-size:11px;line-height:16px;text-align:center;font-variant-numeric:tabular-nums}
-.h3cx-story{display:flex;flex-direction:column;align-items:stretch;gap:8px;margin-bottom:12px;max-width:820px}
+.h3cx-story{display:flex;flex-direction:column;align-items:stretch;gap:8px;margin-bottom:12px;max-width:820px;min-width:0}
 .h3cx-story-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .h3cx-story-progress-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px}
+.h3cx-story-progress-row>.h3cx-note:empty{display:none}
 .h3cx-story-progress-row progress{width:120px;flex:0 0 120px;accent-color:#5283d6}
 .h3cx-story-cast-summary{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:4px;border:1px solid #3f6b56;background:#1a2b23;color:#a8e5c3;font-size:12px}
 .h3cx-story-results{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid #343a46;border-radius:6px;background:#181b22;font-size:12px}
@@ -171,8 +172,12 @@ const CSS = `
 .h3cx-story-suggestions-list{color:#c9d1dd}
 .h3cx-story-pane{display:flex;flex-direction:column;gap:12px;padding-top:12px;max-width:820px}
 .h3cx-story-section{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #2c313c;border-radius:6px;background:#1a1d24}
+.h3cx-story-section :is(select,input[type="text"],input[type="password"],input[type="number"]){min-height:30px}
+.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--border-color,#333);border-radius:4px}
+.h3cx-story-section .h3cx-inputs>.h3ct-button,.h3cx-story-pane>.h3ct-button{align-self:flex-start}
 .h3cx-story-section-head{margin:0;font-size:13px;font-weight:600;color:#dfe3ea}
 .h3cx-story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;align-items:end}
+.h3cx-story-grid .h3cx-field input[type="number"]{width:100%;min-width:0}
 .h3cx-story-grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end}
 .h3cx-duration-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .h3cx-chip-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
@@ -186,8 +191,8 @@ const CSS = `
 .h3cx-beat-pill{display:inline-flex;align-items:center;padding:1px 7px;border-radius:4px;font-size:11px;font-variant-numeric:tabular-nums;border:1px solid #343a46;background:#222630;color:#c3cad4}
 .h3cx-beat-pill.is-ready{border-color:#35664e;background:#192b22;color:#8de0b2}
 .h3cx-beat-pill.is-warn{border-color:#9e7830;background:#322814;color:#f0c674}
-.h3cx-beat-actions{display:inline-flex;align-items:center;gap:4px;margin-left:auto;flex-wrap:wrap}
-.h3cx-beat-actions .h3ct-button{min-height:24px;padding:2px 7px;font-size:12px}
+.h3cx-beat-actions{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex-wrap:wrap}
+.h3cx-studio .h3ci-button.h3cx-beat-delete:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#ffb3b3;background:rgba(201,84,84,.18)}
 .h3cx-beat-card textarea{width:100%;min-height:48px;padding:6px 8px;font:13px/1.45 system-ui,sans-serif;color:inherit;background:#14161a;border:1px solid #343a46;border-radius:4px;resize:vertical}
 .h3cx-beat-cast{display:flex;flex-wrap:wrap;gap:4px}
 .h3cx-beat-cast .h3ct-button{min-height:22px;padding:1px 7px;font-size:11px}
@@ -195,7 +200,6 @@ const CSS = `
 .h3cx-starter-cta-text{flex:1 1 220px;min-width:0}
 .h3cx-starter-cta-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
-.h3cx-story-quick{border-color:#4b6ea8}
 .h3cx-story-pane .h3cs-title{font-size:15px}
 #h3cx-story-pane-outline .h3cs-heading{display:none}
 .h3cx-story-pane .h3cs-part{gap:4px}
@@ -429,7 +433,10 @@ const CSS = `
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-height:22px !important; padding:0 6px !important; }
 .h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
-.h3cx-key-meta, .h3cx-ai-options { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.h3cx-ai-check input[type="checkbox"] { margin:0; }
+.h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
+.h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
 `;
 
 function ensureStyle() {
@@ -626,7 +633,7 @@ export class Studio {
     this.progressEl.setAttribute('aria-live', 'polite');
     this.stopButton = button('Stop', 'Stop this render and clear every pending run in ComfyUI’s queue, including runs that are not H3’s',
       () => this.host?.stop(), 'h3cx-stop');
-    this.storyEl = el('div', 'h3cx-story h3cx-slot');
+    this.storyEl = el('div', 'h3cx-story');
     this.actionsSlot = el('span', 'h3cx-slot');
     this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
     this.projectButton = button('Project settings', 'Shared prompt and graph settings', () => this.openFocus('project'));
@@ -761,14 +768,8 @@ export class Studio {
     const starterText = el('span', 'h3cx-starter-cta-text',
       'Start from a premise and duration — generate timed clips, Cast, and clip prompts in one pass.');
     const starterActions = el('span', 'h3cx-starter-cta-actions');
-    const starterStoryBtn = decorateIcon(
-      button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'), 'h3ct-primary'),
-      'wand', 'Write full story with AI', {text: true},
-    );
-    const starterCastBtn = decorateIcon(
-      button('Open Cast', 'Open the Cast workspace to build characters, places, and visual style', () => this.openFocus('cast')),
-      'cast', 'Open Cast', {text: true},
-    );
+    const starterStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'), 'h3ct-primary');
+    const starterCastBtn = button('Open Cast', 'Open the Cast workspace to build characters, places, and visual style', () => this.openFocus('cast'));
     starterActions.append(starterStoryBtn, starterCastBtn);
     this.starterCta.append(starterText, starterActions);
     this.player = player;
@@ -854,10 +855,7 @@ export class Studio {
     this.emptyInspector = el('div', 'h3cx-note h3cx-empty-inspector');
     this.emptyInspector.append(
       el('span', null, 'Start with + Clip, click or drop video files onto a Timeline lane, or write a full story with AI.'),
-      decorateIcon(
-        button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'), 'h3ct-primary'),
-        'wand', 'Write full story with AI', {text: true},
-      ),
+      button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'), 'h3ct-primary'),
     );
     this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
     this.clipSizeMatchEl.hidden = true;
@@ -956,10 +954,12 @@ export class Studio {
     this.sizeMatchBanner.setAttribute('role', 'status');
     this.sizeMatchBanner.hidden = true;
     this.storyQuickButton = decorateIcon(
-      button('AI Story', 'Open the AI Story workspace to write a story from premise and duration', () => this.openFocus('story'), 'h3cx-story-quick'),
-      'wand', 'AI Story', {text: true},
+      button('', '', () => this.openFocus('story')),
+      'wand', 'Open AI Story',
     );
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), this.storyQuickButton, this.actionsSlot, zoom);
+    const toolbarActions = el('span', 'h3cx-slot');
+    toolbarActions.append(this.storyQuickButton, this.actionsSlot);
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, zoom);
     this.track.append(this.sizeMatchBanner, toolbar, this.transport.root);
     main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
@@ -2309,6 +2309,14 @@ export class Studio {
     this._renderStoryResults();
   }
 
+  _syncStoryProgressRow() {
+    if (!this.storyProgressRow) return;
+    const hasProgress = Boolean(this.storyProgressBar && !this.storyProgressBar.hidden);
+    const hasStatus = Boolean(this.storyStatusEl?.textContent?.trim());
+    const hasCast = Boolean(this.storyCastSummaryEl && !this.storyCastSummaryEl.hidden);
+    this.storyProgressRow.hidden = !hasProgress && !hasStatus && !hasCast;
+  }
+
   _renderStoryResults() {
     const last = this._lastStoryResult;
     if (this.storyCastSummaryEl) {
@@ -2316,6 +2324,7 @@ export class Studio {
       setText(this.storyCastSummaryEl, castText ? `Cast: ${castText}` : '');
       this.storyCastSummaryEl.hidden = !castText;
     }
+    this._syncStoryProgressRow();
     const renderInto = (box) => {
       if (!box) return;
       const notes = last?.notes ?? [];
@@ -2396,6 +2405,7 @@ export class Studio {
       } else {
         progressBar.hidden = true;
       }
+      this._syncStoryProgressRow();
       this._syncActivityVisibility();
     };
 
@@ -2436,101 +2446,86 @@ export class Studio {
       }
     };
 
-    const writeFullBtn = decorateIcon(
-      button('Write full story', 'Plan timed clips, create/update Cast, and write every clip prompt in one pass', () => {
-        const opts = readStoryOptions();
-        return runAction(
-          'Planning outline & cast…',
-          (onProgress) => (host.runStoryWrite ?? host.runStoryOutline).call(host, {
-            ...opts,
-            scope: 'full',
-            onProgress,
-          }),
-          (res) => {
-            if (Array.isArray(res?.expanded_box_ids)) {
-              const count = res.expanded_box_ids.length;
-              return count
-                ? `Full story written (${count} ${count === 1 ? 'clip' : 'clips'}).`
-                : 'Outline updated (no unrendered clips to write).';
-            }
-            const count = host.editor.state.boxes?.length ?? 0;
-            return count ? `Full story written (${count} ${count === 1 ? 'clip' : 'clips'}).` : 'Full story written.';
-          },
-        );
-      }, 'h3ct-primary'),
-      'wand', 'Write full story', {text: true},
-    );
+    const writeFullBtn = button('Write full story', 'Plan timed clips, create/update Cast, and write every clip prompt in one pass', () => {
+      const opts = readStoryOptions();
+      return runAction(
+        'Planning outline & cast…',
+        (onProgress) => (host.runStoryWrite ?? host.runStoryOutline).call(host, {
+          ...opts,
+          scope: 'full',
+          onProgress,
+        }),
+        (res) => {
+          if (Array.isArray(res?.expanded_box_ids)) {
+            const count = res.expanded_box_ids.length;
+            return count
+              ? `Full story written (${count} ${count === 1 ? 'clip' : 'clips'}).`
+              : 'Outline updated (no unrendered clips to write).';
+          }
+          const count = host.editor.state.boxes?.length ?? 0;
+          return count ? `Full story written (${count} ${count === 1 ? 'clip' : 'clips'}).` : 'Full story written.';
+        },
+      );
+    }, 'h3ct-primary');
 
-    const outlineBtn = decorateIcon(
-      button('Generate outline & cast', 'Plan living per-clip beats and Cast without writing clip prompts yet', () => {
-        const opts = readStoryOptions();
-        return runAction(
-          'Generating outline & cast…',
-          (onProgress) => host.runStoryOutline({
-            totalSeconds: opts.totalSeconds,
-            pacing: opts.pacing,
-            clipCount: opts.clipCount,
-            replaceExisting: opts.replaceExisting,
-            updateCast: opts.updateCast,
-            onProgress,
-          }),
-          'Outline updated.',
-        );
-      }),
-      'story', 'Generate outline & cast', {text: true},
-    );
+    const outlineBtn = button('Generate outline & cast', 'Plan living per-clip beats and Cast without writing clip prompts yet', () => {
+      const opts = readStoryOptions();
+      return runAction(
+        'Generating outline & cast…',
+        (onProgress) => host.runStoryOutline({
+          totalSeconds: opts.totalSeconds,
+          pacing: opts.pacing,
+          clipCount: opts.clipCount,
+          replaceExisting: opts.replaceExisting,
+          updateCast: opts.updateCast,
+          onProgress,
+        }),
+        'Outline updated.',
+      );
+    });
 
-    const expandAllBtn = decorateIcon(
-      button('Expand all clips', 'Write prompts for every clip whose prompt is still empty', () => {
-        const opts = readStoryOptions();
-        return runAction(
-          'Expanding clips…',
-          (onProgress) => {
-            if (typeof host.runStoryWrite === 'function') {
-              return host.runStoryWrite({
-                ...opts,
-                scope: 'empty_prompts',
-                replaceExisting: false,
-                onProgress,
-              });
-            }
-            const box = host.editor.box();
-            if (!box) throw new Error('Select a clip first.');
-            return host.runStoryExpand(box.id, {advanced: opts.advanced, updateCast: opts.updateCast, onProgress});
-          },
-          (res) => {
-            const count = Array.isArray(res?.expanded_box_ids) ? res.expanded_box_ids.length : 0;
-            return count ? `Expanded ${count} ${count === 1 ? 'clip' : 'clips'}.` : 'Clip prompts updated.';
-          },
-        );
-      }),
-      'sparkles', 'Expand all clips', {text: true},
-    );
+    const expandAllBtn = button('Expand all clips', 'Write prompts for every clip whose prompt is still empty', () => {
+      const opts = readStoryOptions();
+      return runAction(
+        'Expanding clips…',
+        (onProgress) => {
+          if (typeof host.runStoryWrite === 'function') {
+            return host.runStoryWrite({
+              ...opts,
+              scope: 'empty_prompts',
+              replaceExisting: false,
+              onProgress,
+            });
+          }
+          const box = host.editor.box();
+          if (!box) throw new Error('Select a clip first.');
+          return host.runStoryExpand(box.id, {advanced: opts.advanced, updateCast: opts.updateCast, onProgress});
+        },
+        (res) => {
+          const count = Array.isArray(res?.expanded_box_ids) ? res.expanded_box_ids.length : 0;
+          return count ? `Expanded ${count} ${count === 1 ? 'clip' : 'clips'}.` : 'Clip prompts updated.';
+        },
+      );
+    });
 
-    const rippleBtn = decorateIcon(
-      button('Update downstream', 'Rewrite eligible AI-owned unrendered clips marked Story changed', () => {
-        const boxes = host.editor.state.boxes ?? [];
-        const firstOutdatedIdx = boxes.findIndex((item) => Boolean(item?.story_outdated));
-        const anchor = firstOutdatedIdx > 0 ? boxes[firstOutdatedIdx - 1] : (host.editor.box() ?? boxes[0]);
-        if (!anchor) { setStatus('Add or generate clips first.'); return; }
-        const opts = readStoryOptions();
-        return runAction(
-          'Updating downstream clips…',
-          (onProgress) => host.runStoryRipple(anchor.id, {
-            advanced: opts.advanced,
-            updateCast: opts.updateCast,
-            onProgress,
-          }),
-          'Downstream clips updated.',
-        );
-      }),
-      'rewrite', 'Update downstream', {text: true},
-    );
+    const rippleBtn = button('Update downstream', 'Rewrite eligible AI-owned unrendered clips marked Story changed', () => {
+      const boxes = host.editor.state.boxes ?? [];
+      const firstOutdatedIdx = boxes.findIndex((item) => Boolean(item?.story_outdated));
+      const anchor = firstOutdatedIdx > 0 ? boxes[firstOutdatedIdx - 1] : (host.editor.box() ?? boxes[0]);
+      if (!anchor) { setStatus('Add or generate clips first.'); return; }
+      const opts = readStoryOptions();
+      return runAction(
+        'Updating downstream clips…',
+        (onProgress) => host.runStoryRipple(anchor.id, {
+          advanced: opts.advanced,
+          updateCast: opts.updateCast,
+          onProgress,
+        }),
+        'Downstream clips updated.',
+      );
+    });
 
-    const cancelBtn = decorateIcon(
-      button('Cancel', 'Cancel running story job', () => host.cancelStoryJob?.()),
-      'stop', 'Cancel', {text: true},
-    );
+    const cancelBtn = button('Cancel', 'Cancel running story job', () => host.cancelStoryJob?.());
     cancelBtn.hidden = true;
 
     const syncActionButtons = () => {
@@ -2546,7 +2541,8 @@ export class Studio {
 
     const actionsRow = el('div', 'h3cx-story-actions');
     actionsRow.append(writeFullBtn, outlineBtn, expandAllBtn, rippleBtn, cancelBtn);
-    const progressRow = el('div', 'h3cx-story-progress-row');
+    const progressRow = this.storyProgressRow = el('div', 'h3cx-story-progress-row');
+    progressRow.hidden = true;
     progressRow.append(progressBar, statusEl, castSummaryEl);
     this.storyEl.replaceChildren(actionsRow, progressRow, resultsEl);
 
@@ -3116,7 +3112,7 @@ export class Studio {
       statePill.dataset.role = 'state-pill';
 
       const actions = el('span', 'h3cx-beat-actions');
-      const expandOne = button('Expand', `Expand Clip ${index + 1}'s beat into a full prompt`, () => {
+      const expandOne = decorateIcon(button('', '', () => {
         const opts = this._storyAiControls?.readStoryOptions?.() ?? {advanced: false, updateCast: true};
         this._handleClipStoryAction({
           action: 'expand',
@@ -3125,17 +3121,17 @@ export class Studio {
           advanced: opts.advanced,
           updateCast: opts.updateCast,
         });
-      });
+      }), 'wand', `Expand Clip ${index + 1} beat with AI`);
       expandOne.disabled = locked || Boolean(this._storyBusy);
-      const selectOne = button('Select', `Inspect Clip ${index + 1}`, () => this.selectStoryBox(box.id));
-      const insertAfter = button('+ After', `Insert a new clip after Clip ${index + 1}`, () => this._insertOutlineClipAfter(index));
+      const selectOne = decorateIcon(button('', '', () => this.selectStoryBox(box.id)), 'promote', `Inspect Clip ${index + 1}`);
+      const insertAfter = decorateIcon(button('', '', () => this._insertOutlineClipAfter(index)), 'plus', `Insert clip after Clip ${index + 1}`);
       insertAfter.disabled = locked;
-      const deleteOne = button('Delete', `Delete Clip ${index + 1}`, () => {
+      const deleteOne = decorateIcon(button('', '', () => {
         if (locked || editor.promptDraftsReady?.() === false) return;
         editor.select(index);
         editor.remove();
         this.refreshNativeStory({checkpoints: false});
-      });
+      }, 'h3cx-beat-delete'), 'trash', `Delete Clip ${index + 1}`);
       deleteOne.disabled = locked;
       actions.append(expandOne, selectOne, insertAfter, deleteOne);
       head.append(numBtn, durPill, joinPill, statePill, actions);
@@ -3244,6 +3240,7 @@ export class Studio {
     this.storyContinuityResultsEl = null;
     this.storyCastSummaryEl = null;
     this.storyProgressBar = null;
+    this.storyProgressRow = null;
     this._storyInputs = null;
     this._storyAiControls = null;
     this._lastStoryResult = null;

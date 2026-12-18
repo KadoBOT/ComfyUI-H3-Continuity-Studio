@@ -310,10 +310,14 @@ test('TimelineFace, bottom toolbar AI Story CTA, and starter blank Viewer CTA na
   assert.equal(studio.page, 'story', 'clicking starter CTA opens Story workspace');
   assert.equal(studio.storyQuickButton.getAttribute('aria-pressed'), 'true');
 
-  // Navigate away and use the bottom timeline toolbar AI Story button
+  // Navigate away and use the bottom timeline toolbar icon-only AI Story button
   studio.openFocus('cast');
   assert.equal(studio.page, 'cast');
   assert.equal(studio.storyQuickButton.getAttribute('aria-pressed'), 'false');
+  assert.equal(studio.storyQuickButton.getAttribute('aria-label'), 'Open AI Story');
+  assert.equal(studio.storyQuickButton.title, 'Open AI Story');
+  assert.ok(studio.storyQuickButton.querySelector('.h3ci-sr'), 'bottom toolbar AI Story button uses icon-only sr caption');
+  assert.equal(studio.storyQuickButton.querySelector('.h3ci-caption'), null, 'bottom toolbar AI Story button has no visible text caption');
   studio.storyQuickButton.click();
   assert.equal(studio.page, 'story', 'bottom toolbar AI Story button opens Story workspace');
 
@@ -382,9 +386,10 @@ test('Expanded Story workspace persists duration/pacing/format/audio/detail, two
   detailSelect.dispatchEvent(new Event('change', { bubbles: true }));
   assert.equal(editor.state.story.prompt_detail, 'advanced');
 
-  // Primary CTA: Write full story (in Story top command bar)
+  // Primary CTA: Write full story (plain text button in Story top command bar, no leading icon)
   const writeBtn = buttonNamed(studio.pages.story, 'Write full story');
   assert.ok(writeBtn);
+  assert.equal(writeBtn.querySelector('.h3ci-caption'), null, 'Story command bar buttons use plain text without icon+text captions');
   writeBtn.click();
   await tick();
   await tick();
@@ -487,11 +492,18 @@ test('Living editable Outline marks downstream clips outdated on beat edit, runs
   assert.equal(calls.ripple[0].fromBoxId, 'b1');
   assert.equal(calls.ripple[0].updateCast, true);
 
-  // + After inserts a clip right after clip 1
-  const addAfterBtns = findAll(studio.pages.story, (n) => n.tagName === 'BUTTON' && n.textContent.trim() === '+ After');
+  // Outline card actions are icon-only buttons with crisp aria-label & title tooltips
+  for (const label of ['Expand Clip 1 beat with AI', 'Inspect Clip 1', 'Insert clip after Clip 1', 'Delete Clip 1']) {
+    const actionBtn = byAria(studio.pages.story, label);
+    assert.ok(actionBtn, `Outline card renders ${label} button`);
+    assert.equal(actionBtn.title, label);
+    assert.ok(actionBtn.querySelector('.h3ci-sr'), `${label} uses icon-only sr caption`);
+    assert.equal(actionBtn.querySelector('.h3ci-caption'), null, `${label} has no visible text caption`);
+  }
+  const addAfterBtns = findAll(studio.pages.story, (n) => n.tagName === 'BUTTON' && /^Insert clip after Clip \d+$/.test(n.getAttribute?.('aria-label') ?? ''));
   assert.equal(addAfterBtns.length, 3);
   addAfterBtns[0].click();
-  assert.equal(editor.state.boxes.length, 4, '+ After inserts a new clip into the timeline');
+  assert.equal(editor.state.boxes.length, 4, 'Insert clip after inserts a new clip into the timeline');
 });
 
 test('Cast AI Director runs runStoryCast with instruction & mode, and inline Cast field-assist works for style, description, voice, and look', async () => {
@@ -523,6 +535,7 @@ test('Cast AI Director runs runStoryCast with instruction & mode, and inline Cas
   const aiMode = byAria(editor.cast.root, 'Cast AI mode');
   const aiRunBtn = buttonNamed(editor.cast.root, 'Generate / Update Cast');
   assert.ok(aiInput && aiMode && aiRunBtn, 'AI Cast Director controls render on Cast page');
+  assert.equal(aiRunBtn.querySelector('.h3ci-caption'), null, 'Generate / Update Cast matches + Add entity as plain text');
 
   aiInput.value = 'Add Detective Nox in wool coat';
   aiMode.value = 'generate';
@@ -586,10 +599,15 @@ test('Clip Inspector edits Story Beat marking downstream outdated, defaults Revi
     ],
   });
 
-  // 1. Compact editable Story Beat in Clip Inspector Prompt tab
+  // 1. Compact editable Story Beat in Clip Inspector Prompt tab with icon-only Expand beat trigger
   const beatInput = byAria(editor.panelEl, 'Clip story beat');
   assert.ok(beatInput);
   assert.equal(beatInput.value, 'First beat.');
+  assert.equal(editor.beatExpandBtn.getAttribute('aria-label'), 'Expand beat with AI');
+  assert.equal(editor.beatExpandBtn.title, 'Expand beat with AI');
+  assert.ok(editor.beatExpandBtn.classList.contains('h3fa-trigger'), 'Expand beat reuses h3fa-trigger assist styling');
+  assert.ok(editor.beatExpandBtn.querySelector('.h3ci-sr'), 'Expand beat is icon-only');
+  assert.equal(editor.beatExpandBtn.querySelector('.h3ci-caption'), null, 'Expand beat has no visible text caption');
   beatInput.value = 'Revised first beat.';
   beatInput.dispatchEvent(new Event('input', { bubbles: true }));
   assert.equal(editor.state.boxes[0].beat, 'Revised first beat.');

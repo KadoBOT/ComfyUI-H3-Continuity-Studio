@@ -18,7 +18,7 @@ import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=42d82b0487ca';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=55015a3ca0fa';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=14d7b17fd88b';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
-import { CastPage } from './h3c_cast.mjs?v=8f9d2e51d49b';
+import { CastPage } from './h3c_cast.mjs?v=4c31a1be577a';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=d244b180d190';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
 import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=16162269f75f';
@@ -520,14 +520,14 @@ const CSS = `
 .h3ct-revise-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .h3ct-revise-checks { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; }
 .h3ct-revise-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #aab1bd; cursor: pointer; }
+.h3ct-revise-check input[type="checkbox"] { margin: 0; }
 .h3ct-beat-box { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid #2e3440; border-radius: 5px; background: rgba(0,0,0,.14); }
 .h3ct-beat-box[hidden] { display: none; }
 .h3ct-beat-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .h3ct-beat-head .h3ct-label { margin-right: auto; }
-.h3ct-beat-outdated { padding: 1px 6px; border-radius: 9px; font-size: 10px; font-weight: 600; background: rgba(240,180,90,.16); color: #f0c674; border: 1px solid rgba(240,180,90,.42); }
+.h3ct-beat-outdated { padding: 1px 6px; border-radius: 9px; font-size: 10px; font-weight: 600; line-height: 1.25; background: rgba(240,180,90,.16); color: #f0c674; border: 1px solid rgba(240,180,90,.42); }
 .h3ct-beat-outdated[hidden] { display: none; }
-.h3ct-beat-expand { padding: 2px 7px; font-size: 11px; }
-.h3ct-beat-input { min-height: 42px; font-size: 12px; }
+.h3ct-beat-input { min-height: 42px; }
 .h3ct-refmod { margin-top: 6px; padding: 6px; border: 1px solid #465066; border-radius: 4px; }
 .h3ct-refmod img { max-width: 120px; max-height: 90px; object-fit: contain; }
 .h3ct-refmod-controls { display: grid; grid-template-columns: minmax(140px,1fr); gap: 6px; margin: 6px 0; }
@@ -1142,7 +1142,7 @@ export class TimelineEditor {
     const beatHead = el('div', 'h3ct-beat-head');
     this.beatOutdatedBadge = el('span', 'h3ct-beat-outdated', 'Story changed');
     this.beatOutdatedBadge.hidden = true;
-    this.beatExpandBtn = button('Expand beat', 'Write or refresh this clip’s H3 prompt from its story beat', () => {
+    this.beatExpandBtn = button('', 'Expand beat with AI', () => {
       const box = this.box();
       if (!box || this.readOnly.length) return;
       this.panelEl.dispatchEvent(new CustomEvent('h3c-story-action', {
@@ -1155,8 +1155,8 @@ export class TimelineEditor {
           advanced: this.isPromptAdvanced(box),
         },
       }));
-    }, 'h3ct-beat-expand');
-    decorateIcon(this.beatExpandBtn, 'wand', 'Expand beat', {text: true});
+    }, 'h3fa-trigger h3ct-beat-expand');
+    decorateIcon(this.beatExpandBtn, 'wand', 'Expand beat with AI');
     beatHead.append(el('span', 'h3ct-label', 'Story beat'), this.beatOutdatedBadge, this.beatExpandBtn);
     this.beatInput = el('textarea', 'h3ct-text h3ct-beat-input');
     this.beatInput.rows = 2;
