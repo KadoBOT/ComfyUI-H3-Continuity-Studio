@@ -2,6 +2,26 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.8.0] - 2026-12-18
+
+> AI Cast creation and editing, expanded Classic Studio full-story authoring, auto-mode target duration adaptation with rendered-clip protection, classic Studio button-style alignment, and full MCP, coverage, docs, user-guide, and shipped-skill parity.
+
+### Added
+
+- **AI Cast authoring & expanded Studio full-story workspace (#148).** Added end-to-end story and cast generation across backend, Studio UI, MCP, and documentation:
+  - **Story & Cast backend workflows:** Added `POST /h3c/story/write` (`write_story`, supporting `full` / `empty_prompts` / `unrendered` scopes with live stage progress, non-cascade per-clip error capture, cancellation safety, tracks-mode placement, and `overlap_switches` pruning) and `POST /h3c/story/cast` (`generate_cast`, supporting `sync` / `generate` / `extract` modes with optional clip binding). Unified `_apply_cast_mutations()` (`upsert`, `remove`, `style`) across `outline()`, `expand_clip()`, `write_story()`, `generate_cast()`, and `ripple_downstream()` (`update_cast=True` by default), persisted optional `timeline.story` planning fields (`total_seconds`, `pacing`, `clip_count`, `dialogue_mode`, `dialogue_language`, `audio_mood`, `prompt_detail`), and added Cast field-assist keys (`cast_description`, `cast_voice`, `cast_style`, `cast_look`).
+  - **Classic Studio Story workspace & AI Cast Director:** Added the `AI Story` toolbar button, `"Write full story with AI"` starter CTAs on blank Viewer/Inspector states, and `Story` quick-open on `TimelineFace`. Expanded the Story workspace with a top command bar (`Write full story`, `Generate outline & cast`, `Expand all clips`, `Update downstream`, `Cancel`), live `<progress>`, `cast_changes` badge, `Notes` / `Suggested references` panel, upgraded Brief planning controls (duration presets up to 600s + clip estimate, pacing, target clips, scope, prompt detail, auto-create/update Cast toggle, two-way synced Visual Style, dialogue/audio controls, granular `Thinking effort`), and editable Outline beat cards synced live with Clip Inspector (`Story beat`, `Expand beat`, `Allow AI to create/update Cast`). Added the `AI Cast Director` bar and inline field-assist triggers in `web/h3c_cast.mjs`.
+  - **MCP parity, docs & shipped skills:** Registered `POST /h3c/story/write` and `POST /h3c/story/cast` in `h3_continuity/agent_api/coverage.json`, expanded `h3_story_run` (`write`, `cast`, updated `outline`/`expand`/`ripple` params), `h3_story_bible_update` (`links`), and `h3_story_settings_update` (`thinking`, `chunk_media_mode`), added 6 typed revision-checked `h3_timeline_edit` operations (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`, `set_story`), and synced the `author_story` prompt, `docs/MCP.md`, `guide/*`, and `skills/h3-continuity-{story,api}/SKILL.md`.
+
+### Changed
+
+- **Story & Cast UI button styling alignment (#148).** Aligned Story workspace and Cast action buttons with Classic Studio conventions (`web/h3c_studio.mjs`, `web/h3c_cast.mjs`, `web/h3c_timeline.js`, `web/h3c_timeline_editor.mjs`).
+
+### Fixed
+
+- **Auto-mode target duration adaptation & rendered-clip protection (#148).** Preserved tri-state `replace_existing` (omitted/`None` = auto, `true`, `false`) across Studio UI, timeline bridge, HTTP routes, `WriterJobs`, and MCP `h3_story_run`. In auto mode, timelines now adapt to the requested target duration and clip count (e.g. expanding shorter starter timelines to 15s+) while locking already-rendered clips, planning only remaining duration/clips with continuation context and safe cut checks (stacked layers / short context frames), and exiting cleanly when rendered clips already meet the target. Protected rendered-clip metadata during in-place updates (`replace_existing=false`) and reported empty full-story writes accurately in Studio UI.
+- **Cast binding & retention-line deduplication (#148).** Fixed `_apply_cast_bindings()` to bind `<Subject N> -> entity_id` even when `subject_definitions:` is already compiled and entities are text-only, populate `box.schedule`, promote `box.memory` to `"cast"` (preserving `"off"`/`"selected"`), and strip hallucinated `@imageN` / dangling appearance-reference clauses. Normalized bare `Subject N` references to `<Subject N>` to prevent duplicate retention lines across revisions, and surfaced unlinked `<Subject N>` lines in `story_bible.status()` when `box.cast` is `None`.
+
 ## [2.7.0] - 2026-12-16
 
 > Seamless looped video support (`loop_to_start`) on the final clip across backend generation, zero-stutter full-video & cyclic audio export, Studio UI, MCP (`h3_timeline_edit` `op: "set_loop"`), docs, user guide, and shipped skills.
