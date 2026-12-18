@@ -29,6 +29,7 @@ from . import (
     still_prompt_preparation,
     store,
     story_backend,
+    story_bible,
     story_check,
     story_templates,
     story_vram,
@@ -143,113 +144,16 @@ _MULTI_SPACE = re.compile(r"[ \t]{2,}")
 _SPACE_BEFORE_PUNCT = re.compile(r"[ \t]+([,.;:!?])")
 _DOUBLE_COMMA = re.compile(r",\s*,+")
 _VALID_JOINS = ("continue", "transition", "cut", "new_scene")
-
-OUTLINE_RESPONSE_FORMAT = {
-    "type": "json_schema",
-    "json_schema": {
-        "name": "h3_story_outline",
-        "strict": True,
-        "schema": {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string"},
-                "continuity_notes": {"type": "string"},
-                "new_cast": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "name": {"type": "string"},
-                            "kind": {"type": "string"},
-                            "description": {"type": "string"},
-                        },
-                        "required": ["name", "kind", "description"],
-                        "additionalProperties": False,
-                    },
-                },
-                "beats": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "beat": {"type": "string"},
-                            "seconds": {"type": "number"},
-                            "join": {"type": "string"},
-                            "cast": {"type": "array", "items": {"type": "string"}},
-                            "place": {"type": "string"},
-                        },
-                        "required": ["beat", "seconds", "join", "cast", "place"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            "required": ["title", "continuity_notes", "new_cast", "beats"],
-            "additionalProperties": False,
-        },
-    },
-}
-
-CLIP_RESPONSE_FORMAT = {
-    "type": "json_schema",
-    "json_schema": {
-        "name": "h3_story_clip",
-        "strict": True,
-        "schema": {
-            "type": "object",
-            "properties": {
-                "prompt": {"type": "string"},
-                "ending_summary": {"type": "string"},
-                "cast": {"type": "array", "items": {"type": "string"}},
-                "place": {"type": "string"},
-                "sound_note": {"type": "string"},
-            },
-            "required": ["prompt", "ending_summary", "cast", "place", "sound_note"],
-            "additionalProperties": False,
-        },
-    },
-}
-
-CLIP_REVISION_RESPONSE_FORMAT = {
-    "type": "json_schema",
-    "json_schema": {
-        "name": "h3_story_clip_revision",
-        "strict": True,
-        "schema": {
-            "type": "object",
-            "properties": {
-                "prompt": {"type": "string"},
-                "beat": {"type": "string"},
-                "ending_summary": {"type": "string"},
-                "cast": {"type": "array", "items": {"type": "string"}},
-                "place": {"type": "string"},
-                "sound_note": {"type": "string"},
-            },
-            "required": ["prompt", "beat", "ending_summary", "cast", "place", "sound_note"],
-            "additionalProperties": False,
-        },
-    },
-}
-
-CLIP_REVISION_PREMISE_FORMAT = {
-    "type": "json_schema",
-    "json_schema": {
-        "name": "h3_story_clip_revision_premise",
-        "strict": True,
-        "schema": {
-            "type": "object",
-            "properties": {
-                "prompt": {"type": "string"},
-                "beat": {"type": "string"},
-                "premise": {"type": "string"},
-                "ending_summary": {"type": "string"},
-                "cast": {"type": "array", "items": {"type": "string"}},
-                "place": {"type": "string"},
-                "sound_note": {"type": "string"},
-            },
-            "required": ["prompt", "beat", "premise", "ending_summary", "cast", "place", "sound_note"],
-            "additionalProperties": False,
-        },
-    },
+VALID_PACINGS = ("auto", "fast", "balanced", "slow")
+VALID_DIALOGUE_MODES = ("auto", "none", "minimal", "dialogue")
+VALID_PROMPT_DETAILS = ("standard", "advanced")
+VALID_WRITE_SCOPES = ("full", "empty_prompts", "unrendered")
+VALID_CAST_MODES = ("sync", "generate", "extract")
+MAX_CONTEXT_REF_IMAGES = 8
+PACING_GUIDANCE = {
+    "fast": "Fast pacing: keep clips brisk and kinetic (typically 2–4 seconds per clip with punchy cuts).",
+    "balanced": "Balanced pacing: steady narrative cadence (typically 4–6 seconds per clip).",
+    "slow": "Slow / cinematic pacing: lingering, atmospheric holds and deliberate movement (typically 6–10 seconds per clip).",
 }
 
 
@@ -262,11 +166,152 @@ def _strict_obj(properties: dict) -> dict:
     }
 
 
+_CAST_LOOK_SCHEMA = _strict_obj({
+    "from": {"type": "string"},
+    "description": {"type": "string"},
+    "pictures": {"type": "array", "items": {"type": "string"}},
+})
+
+_CAST_UPSERT_SCHEMA = _strict_obj({
+    "id": {"type": "string"},
+    "name": {"type": "string"},
+    "kind": {"type": "string"},
+    "description": {"type": "string"},
+    "voice": {"type": "string"},
+    "pictures": {"type": "array", "items": {"type": "string"}},
+    "looks": {"type": "array", "items": _CAST_LOOK_SCHEMA},
+})
+
+_CAST_UPDATES_SCHEMA = _strict_obj({
+    "upsert": {"type": "array", "items": _CAST_UPSERT_SCHEMA},
+    "remove": {"type": "array", "items": {"type": "string"}},
+    "style": {"type": "string"},
+})
+
+_SUGGESTION_SCHEMA = _strict_obj({
+    "what": {"type": "string"},
+    "why": {"type": "string"},
+    "description": {"type": "string"},
+    "boxes": {"type": "array", "items": {"type": "integer"}},
+})
+
+_BEAT_SCHEMA = _strict_obj({
+    "beat": {"type": "string"},
+    "seconds": {"type": "number"},
+    "join": {"type": "string"},
+    "cast": {"type": "array", "items": {"type": "string"}},
+    "place": {"type": "string"},
+})
+
+
+def _build_outline_format(name: str, *, update_cast: bool = True) -> dict:
+    props = {
+        "title": {"type": "string"},
+        "continuity_notes": {"type": "string"},
+    }
+    if update_cast:
+        props["style"] = {"type": "string"}
+        props["cast_updates"] = _CAST_UPDATES_SCHEMA
+    props["suggestions"] = {"type": "array", "items": _SUGGESTION_SCHEMA}
+    props["beats"] = {"type": "array", "items": _BEAT_SCHEMA}
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": name,
+            "strict": True,
+            "schema": _strict_obj(props),
+        },
+    }
+
+
+OUTLINE_RESPONSE_FORMAT = _build_outline_format("h3_story_outline", update_cast=True)
+OUTLINE_NO_CAST_RESPONSE_FORMAT = _build_outline_format("h3_story_outline_no_cast", update_cast=False)
+
+CAST_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "h3_story_cast",
+        "strict": True,
+        "schema": _strict_obj({
+            "cast_updates": _CAST_UPDATES_SCHEMA,
+            "clip_bindings": {
+                "type": "array",
+                "items": _strict_obj({
+                    "box_id": {"type": "string"},
+                    "cast": {"type": "array", "items": {"type": "string"}},
+                    "place": {"type": "string"},
+                    "subject_links": {
+                        "type": "array",
+                        "items": _strict_obj({
+                            "label": {"type": "string"},
+                            "entity": {"type": "string"},
+                        }),
+                    },
+                }),
+            },
+            "notes": {"type": "array", "items": {"type": "string"}},
+        }),
+    },
+}
+
+CLIP_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "h3_story_clip",
+        "strict": True,
+        "schema": _strict_obj({
+            "prompt": {"type": "string"},
+            "ending_summary": {"type": "string"},
+            "cast": {"type": "array", "items": {"type": "string"}},
+            "place": {"type": "string"},
+            "sound_note": {"type": "string"},
+            "cast_updates": _CAST_UPDATES_SCHEMA,
+        }),
+    },
+}
+
+CLIP_REVISION_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "h3_story_clip_revision",
+        "strict": True,
+        "schema": _strict_obj({
+            "prompt": {"type": "string"},
+            "beat": {"type": "string"},
+            "ending_summary": {"type": "string"},
+            "cast": {"type": "array", "items": {"type": "string"}},
+            "place": {"type": "string"},
+            "sound_note": {"type": "string"},
+            "cast_updates": _CAST_UPDATES_SCHEMA,
+        }),
+    },
+}
+
+CLIP_REVISION_PREMISE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "h3_story_clip_revision_premise",
+        "strict": True,
+        "schema": _strict_obj({
+            "prompt": {"type": "string"},
+            "beat": {"type": "string"},
+            "premise": {"type": "string"},
+            "ending_summary": {"type": "string"},
+            "cast": {"type": "array", "items": {"type": "string"}},
+            "place": {"type": "string"},
+            "sound_note": {"type": "string"},
+            "cast_updates": _CAST_UPDATES_SCHEMA,
+        }),
+    },
+}
+
+
 def _build_clip_structured_format(
     name: str,
     *,
     revision: bool = False,
     update_premise: bool = False,
+    update_cast: bool = True,
     advanced: bool = False,
 ) -> dict:
     dialogue_schema = _strict_obj({
@@ -377,6 +422,8 @@ def _build_clip_structured_format(
         props["beat"] = {"type": "string"}
     if update_premise:
         props["premise"] = {"type": "string"}
+    if update_cast:
+        props["cast_updates"] = _CAST_UPDATES_SCHEMA
     return {
         "type": "json_schema",
         "json_schema": {
@@ -398,6 +445,24 @@ CLIP_ADVANCED_REVISION_FORMAT = _build_clip_structured_format(
 )
 CLIP_ADVANCED_REVISION_PREMISE_FORMAT = _build_clip_structured_format(
     "h3_story_clip_advanced_revision_premise", revision=True, update_premise=True, advanced=True
+)
+CLIP_STRUCTURED_NO_CAST_RESPONSE_FORMAT = _build_clip_structured_format(
+    "h3_story_clip_structured_no_cast", update_cast=False
+)
+CLIP_STRUCTURED_NO_CAST_REVISION_FORMAT = _build_clip_structured_format(
+    "h3_story_clip_structured_no_cast_revision", revision=True, update_cast=False
+)
+CLIP_STRUCTURED_NO_CAST_REVISION_PREMISE_FORMAT = _build_clip_structured_format(
+    "h3_story_clip_structured_no_cast_revision_premise", revision=True, update_premise=True, update_cast=False
+)
+CLIP_ADVANCED_NO_CAST_RESPONSE_FORMAT = _build_clip_structured_format(
+    "h3_story_clip_advanced_no_cast", update_cast=False, advanced=True
+)
+CLIP_ADVANCED_NO_CAST_REVISION_FORMAT = _build_clip_structured_format(
+    "h3_story_clip_advanced_no_cast_revision", revision=True, update_cast=False, advanced=True
+)
+CLIP_ADVANCED_NO_CAST_REVISION_PREMISE_FORMAT = _build_clip_structured_format(
+    "h3_story_clip_advanced_no_cast_revision_premise", revision=True, update_premise=True, update_cast=False, advanced=True
 )
 
 STRUCTURED_PROMPT_INSTRUCTIONS = """Structured MiniMax H3 JSON output (following the official MiniMax H3 Base & Full-Reference Prompt Guides):
@@ -475,6 +540,23 @@ def _ctx_get(ctx, key, default=None):
     return getattr(ctx, key, default)
 
 
+def _clamp_story_int(value, lo: int, hi: int, default: int = 0) -> int:
+    if value is None or value == "" or isinstance(value, bool):
+        return default
+    try:
+        num = round(float(value))
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, int(num)))
+
+
+def _normalize_choice(value, allowed: tuple[str, ...], default: str) -> str:
+    if not isinstance(value, str):
+        return default
+    cleaned = value.strip().lower()
+    return cleaned if cleaned in allowed else default
+
+
 def _story_meta(timeline_dict: dict) -> dict:
     raw = timeline_dict.get("story")
     if not isinstance(raw, dict):
@@ -488,6 +570,13 @@ def _story_meta(timeline_dict: dict) -> dict:
         "template": str(raw.get("template") or ""),
         "idea_images": copy.deepcopy(idea_images) if isinstance(idea_images, list) else [],
         "continuity_notes": str(raw.get("continuity_notes") or ""),
+        "total_seconds": _clamp_story_int(raw.get("total_seconds"), 0, MAX_TOTAL_SECONDS, 0),
+        "pacing": _normalize_choice(raw.get("pacing"), VALID_PACINGS, "auto"),
+        "clip_count": _clamp_story_int(raw.get("clip_count"), 0, MAX_PLANNED_BOXES, 0),
+        "dialogue_mode": _normalize_choice(raw.get("dialogue_mode"), VALID_DIALOGUE_MODES, "auto"),
+        "dialogue_language": str(raw.get("dialogue_language") or ""),
+        "audio_mood": str(raw.get("audio_mood") or ""),
+        "prompt_detail": _normalize_choice(raw.get("prompt_detail"), VALID_PROMPT_DETAILS, "standard"),
     }
 
 
@@ -599,6 +688,88 @@ def _close_dialogue_tags(text: str) -> str:
     return text
 
 
+def _wired_images_from_snapshot(snapshot, timeline_id=None) -> set[str] | None:
+    if not isinstance(snapshot, dict):
+        return None
+    node = story_backend._find_timeline_node(snapshot, timeline_id)
+    if not isinstance(node, dict):
+        return None
+    inputs = node.get("inputs")
+    if not isinstance(inputs, dict):
+        return set()
+    wired = set()
+    for key, val in inputs.items():
+        if rules.is_picture_slot(key) and isinstance(val, (list, tuple)) and len(val) == 2:
+            wired.add(key)
+    return wired
+
+
+def _active_picture_slots(
+    timeline_dict: dict,
+    existing_pictures=None,
+    backend_ctx=None,
+) -> set[str]:
+    """Return active image slots backed by real project/connected pictures (never hallucinated image1..16)."""
+    disabled = set(timeline_dict.get("disabled_refs") or [])
+    slots: set[str] = set()
+    if existing_pictures is not None:
+        for item in existing_pictures:
+            if isinstance(item, str):
+                cleaned = item.strip().lstrip("@")
+                if rules.is_picture_slot(cleaned):
+                    slots.add(cleaned)
+            elif isinstance(item, dict):
+                cleaned = str(item.get("slot") or "").strip().lstrip("@")
+                if rules.is_picture_slot(cleaned):
+                    slots.add(cleaned)
+    for pic in timeline_dict.get("pictures") or []:
+        if isinstance(pic, dict):
+            cleaned = str(pic.get("slot") or "").strip().lstrip("@")
+            if rules.is_picture_slot(cleaned):
+                slots.add(cleaned)
+    for ref in timeline_dict.get("refmods") or []:
+        if isinstance(ref, dict):
+            cleaned = str(ref.get("slot") or "").strip().lstrip("@")
+            if rules.is_picture_slot(cleaned):
+                slots.add(cleaned)
+    for slot in (timeline_dict.get("reference_descriptions") or {}).keys():
+        if isinstance(slot, str) and rules.is_picture_slot(slot):
+            slots.add(slot)
+    for slot in (timeline_dict.get("reference_replacements") or {}).keys():
+        if isinstance(slot, str) and rules.is_picture_slot(slot):
+            slots.add(slot)
+    bible = timeline_dict.get("bible")
+    if isinstance(bible, dict):
+        for entity in bible.get("entities") or []:
+            if not isinstance(entity, dict):
+                continue
+            for p in entity.get("pictures") or []:
+                if isinstance(p, str) and rules.is_picture_slot(p):
+                    slots.add(p)
+            for look in entity.get("looks") or []:
+                if isinstance(look, dict):
+                    for p in look.get("pictures") or []:
+                        if isinstance(p, str) and rules.is_picture_slot(p):
+                            slots.add(p)
+    if backend_ctx is not None:
+        conn_images = _ctx_get(backend_ctx, "connected_images")
+        if conn_images is not None:
+            for s in conn_images:
+                cleaned = str(s or "").strip().lstrip("@")
+                if rules.is_picture_slot(cleaned):
+                    slots.add(cleaned)
+        refs = _ctx_get(backend_ctx, "references")
+        if refs is not None:
+            for s in refs:
+                cleaned = str(s or "").strip().lstrip("@")
+                if rules.is_picture_slot(cleaned):
+                    slots.add(cleaned)
+        wired = _wired_images_from_snapshot(_ctx_get(backend_ctx, "snapshot"), _ctx_get(backend_ctx, "timeline_id"))
+        if wired:
+            slots.update(wired)
+    return {s for s in slots if not rules.reference_disabled(s, disabled)}
+
+
 def _allowed_slots(timeline_dict: dict, box: dict, ctx) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     """Return (allowed_by_kind, shared_by_kind) slot sets for deterministic mention sanitization."""
     disabled = set(timeline_dict.get("disabled_refs") or [])
@@ -606,8 +777,22 @@ def _allowed_slots(timeline_dict: dict, box: dict, ctx) -> tuple[dict[str, set[s
     conn_images = _ctx_get(ctx, "connected_images")
     conn_audios = _ctx_get(ctx, "connected_audios")
     conn_videos = _ctx_get(ctx, "connected_videos")
+    explicit_refs = _ctx_get(ctx, "references")
+    wired_images = _wired_images_from_snapshot(_ctx_get(ctx, "snapshot"), _ctx_get(ctx, "timeline_id"))
 
-    images = set(conn_images) if conn_images is not None else set(rules.IMAGE_SLOTS)
+    if conn_images is not None:
+        images = set(conn_images)
+    elif explicit_refs is not None:
+        images = {str(s).strip().lstrip("@") for s in explicit_refs if isinstance(s, str) and str(s).strip().lstrip("@").startswith("image")}
+    elif wired_images is not None:
+        images = set(wired_images)
+    elif "pictures" in timeline_dict:
+        # Timeline explicitly tracks picture slots (e.g. Studio project with uploaded/disabled refs):
+        # never fall back to phantom image1..image16 slots that do not exist.
+        images = set()
+    else:
+        images = set(rules.IMAGE_SLOTS)
+
     audios = set(conn_audios) if conn_audios is not None else set(rules.AUDIO_SLOTS)
     videos = set(conn_videos) if conn_videos is not None else set(rules.VIDEO_SLOTS)
     video_audios = {slot.replace("video", "video_audio", 1) for slot in videos if slot.startswith("video")}
@@ -690,6 +875,16 @@ def _allowed_slots(timeline_dict: dict, box: dict, ctx) -> tuple[dict[str, set[s
     return {"image": images, "audio": audios, "video": videos, "video_audio": video_audios}, shared_by_kind
 
 
+_DANGLING_REF_CLAUSE_RE = re.compile(
+    r"[ \t]*;[ \t]*(?:(?:appearance|environment|style|audio|voice|motion|character|prop|scene)[ \t]+)?reference[ \t]*:[ \t]*(?=[;\n\)]|$)",
+    re.IGNORECASE,
+)
+_DANGLING_BARE_REF_RE = re.compile(
+    r"\b(?:appearance|environment|style|audio|voice)[ \t]+reference[ \t]*:[ \t]*(?=[;\n\)]|$)",
+    re.IGNORECASE,
+)
+
+
 def _sanitize_mentions(
     text: str,
     allowed: dict[str, set[str]],
@@ -731,12 +926,15 @@ def _sanitize_mentions(
 
     cleaned = rules.MENTION.sub(_replace, text)
     if stripped_unknown or trimmed_over_limit:
+        cleaned = _DANGLING_REF_CLAUSE_RE.sub("", cleaned)
+        cleaned = _DANGLING_BARE_REF_RE.sub("", cleaned)
         cleaned = _EMPTY_PARENS.sub("", cleaned)
         cleaned = _DOUBLE_COMMA.sub(",", cleaned)
         cleaned = _SPACE_BEFORE_PUNCT.sub(r"\1", cleaned)
         cleaned = _MULTI_SPACE.sub(" ", cleaned)
         cleaned = re.sub(r"\(\s*,\s*", "(", cleaned)
         cleaned = re.sub(r",\s*\)", ")", cleaned)
+        cleaned = re.sub(r"[ \t]*;[ \t]*(?=\n|$)", "", cleaned)
         cleaned = "\n".join(line.strip() for line in cleaned.splitlines()).strip()
 
     if stripped_unknown:
@@ -746,6 +944,293 @@ def _sanitize_mentions(
         tags = ", ".join(f"@{s}" for s in trimmed_over_limit)
         notes.append(f"Trimmed over-limit reference(s) {tags} to stay within H3's per-clip slot limit.")
     return _close_dialogue_tags(cleaned)
+
+
+def _empty_cast_changes() -> dict:
+    return {"created": [], "updated": [], "removed": [], "style_updated": False}
+
+
+def _merge_cast_changes(target: dict, delta: dict | None) -> dict:
+    if not isinstance(delta, dict):
+        return target
+    for key in ("created", "updated", "removed"):
+        for name in delta.get(key) or ():
+            if isinstance(name, str) and name and name not in target[key]:
+                target[key].append(name)
+    if delta.get("style_updated"):
+        target["style_updated"] = True
+    return target
+
+
+_KIND_ALIASES = {
+    "character": "character",
+    "person": "character",
+    "creature": "character",
+    "monster": "character",
+    "animal": "character",
+    "subject": "character",
+    "place": "place",
+    "location": "place",
+    "setting": "place",
+    "environment": "place",
+    "scene": "place",
+    "prop": "prop",
+    "object": "prop",
+    "item": "prop",
+    "vehicle": "prop",
+}
+
+
+def _normalize_cast_kind(raw, *, default: str | None = "character") -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return default
+    return _KIND_ALIASES.get(raw.strip().lower(), default)
+
+
+def _normalize_cast_updates(raw_updates, *, legacy_new_cast=None, top_style: str = "") -> dict:
+    upsert = []
+    remove = []
+    style = str(top_style or "").strip()
+    if isinstance(raw_updates, list):
+        upsert.extend(item for item in raw_updates if isinstance(item, dict))
+    elif isinstance(raw_updates, dict):
+        raw_up = raw_updates.get("upsert")
+        if isinstance(raw_up, list):
+            upsert.extend(item for item in raw_up if isinstance(item, dict))
+        raw_nc = raw_updates.get("new_cast")
+        if isinstance(raw_nc, list):
+            upsert.extend(item for item in raw_nc if isinstance(item, dict))
+        raw_rem = raw_updates.get("remove")
+        if isinstance(raw_rem, list):
+            remove.extend(str(r).strip() for r in raw_rem if isinstance(r, str) and r.strip())
+        raw_st = raw_updates.get("style")
+        if isinstance(raw_st, str) and raw_st.strip():
+            style = raw_st.strip()
+    if isinstance(legacy_new_cast, list):
+        upsert.extend(item for item in legacy_new_cast if isinstance(item, dict))
+    return {"upsert": upsert, "remove": remove, "style": style}
+
+
+def _clean_picture_slots(raw_pics, active_slots: set[str]) -> list[str]:
+    if not isinstance(raw_pics, list):
+        return []
+    result = []
+    seen = set()
+    for item in raw_pics:
+        if not isinstance(item, str):
+            continue
+        cleaned = item.strip().lstrip("@")
+        if rules.is_picture_slot(cleaned) and cleaned in active_slots and cleaned not in seen:
+            seen.add(cleaned)
+            result.append(cleaned)
+    return result
+
+
+def _merge_entity_looks(existing_looks: list[dict], raw_looks, active_slots: set[str]) -> tuple[list[dict], bool]:
+    if not isinstance(raw_looks, list) or not raw_looks:
+        return copy.deepcopy(existing_looks), False
+    merged = copy.deepcopy(existing_looks)
+    by_from = {str(lk.get("from") or ""): i for i, lk in enumerate(merged) if isinstance(lk, dict)}
+    changed = False
+    for item in raw_looks:
+        if not isinstance(item, dict):
+            continue
+        box_from = str(item.get("from") or "").strip()
+        desc = str(item.get("description") or "").strip()
+        if not box_from or not desc:
+            continue
+        pics = _clean_picture_slots(item.get("pictures"), active_slots)
+        if box_from in by_from:
+            cur = merged[by_from[box_from]]
+            if cur.get("description") != desc:
+                cur["description"] = desc
+                changed = True
+            if pics and cur.get("pictures") != pics:
+                cur["pictures"] = pics
+                changed = True
+        else:
+            entry = {"from": box_from, "description": desc}
+            if pics:
+                entry["pictures"] = pics
+            by_from[box_from] = len(merged)
+            merged.append(entry)
+            changed = True
+    return merged, changed
+
+
+def _apply_cast_mutations(
+    timeline_dict: dict,
+    cast_updates,
+    existing_pictures=None,
+    *,
+    backend_ctx=None,
+) -> tuple[dict | None, dict]:
+    """Apply structured AI Cast mutations (`upsert`, `remove`, `style`) onto `timeline_dict['bible']`.
+
+    Matches existing entities by `id` then case-insensitive `name`, preserves user pictures unless valid active
+    `@imageN` slots are supplied, prunes removed entities from every box's `cast`/`schedule`, and returns
+    `(bible, cast_changes)`.
+    """
+    changes = _empty_cast_changes()
+    normalized = _normalize_cast_updates(cast_updates)
+    upserts = normalized["upsert"]
+    removes = normalized["remove"]
+    style_text = normalized["style"]
+
+    if not upserts and not removes and not style_text:
+        return timeline_dict.get("bible") if isinstance(timeline_dict.get("bible"), dict) else None, changes
+
+    existing_bible = timeline_dict.get("bible")
+    had_bible = isinstance(existing_bible, dict)
+    if had_bible:
+        bible = copy.deepcopy(existing_bible)
+        if not isinstance(bible.get("entities"), list):
+            bible["entities"] = []
+    else:
+        bible = {"entities": [], "next": 1}
+
+    active_slots = _active_picture_slots(timeline_dict, existing_pictures=existing_pictures, backend_ctx=backend_ctx)
+    entities = [e for e in bible["entities"] if isinstance(e, dict) and isinstance(e.get("id"), str)]
+    bible["entities"] = entities
+
+    by_id = {e["id"]: e for e in entities}
+    by_name = {str(e.get("name") or "").strip().casefold(): e for e in entities if e.get("name")}
+    used_ids = set(by_id.keys())
+    next_num = story_bible.next_number(bible)
+
+    # 1. Removals first (so a remove + recreate with same name behaves cleanly)
+    removed_ids: set[str] = set()
+    for target in removes:
+        key = str(target or "").strip()
+        if not key:
+            continue
+        ent = by_id.get(key) or by_name.get(key.casefold())
+        if ent is None or ent["id"] in removed_ids:
+            continue
+        removed_ids.add(ent["id"])
+        ent_name = str(ent.get("name") or ent["id"])
+        if ent_name not in changes["removed"]:
+            changes["removed"].append(ent_name)
+
+    if removed_ids:
+        entities = [e for e in entities if e["id"] not in removed_ids]
+        bible["entities"] = entities
+        by_id = {e["id"]: e for e in entities}
+        by_name = {str(e.get("name") or "").strip().casefold(): e for e in entities if e.get("name")}
+        for box in timeline_dict.get("boxes") or []:
+            if not isinstance(box, dict):
+                continue
+            b_cast = box.get("cast")
+            if isinstance(b_cast, dict):
+                cleaned_cast = {lbl: eid for lbl, eid in b_cast.items() if eid not in removed_ids}
+                if cleaned_cast != b_cast:
+                    if cleaned_cast or "subject_definitions:" in str(box.get("prompt") or ""):
+                        box["cast"] = cleaned_cast
+                    else:
+                        box.pop("cast", None)
+            b_sched = box.get("schedule")
+            if isinstance(b_sched, dict):
+                old_ents = b_sched.get("entities") if isinstance(b_sched.get("entities"), list) else []
+                new_ents = [eid for eid in old_ents if eid not in removed_ids]
+                new_place = None if b_sched.get("place") in removed_ids else b_sched.get("place")
+                b_sched["entities"] = new_ents
+                b_sched["place"] = new_place
+
+    # 2. Upserts (match by id first, then case-insensitive name)
+    for item in upserts:
+        if not isinstance(item, dict):
+            continue
+        raw_id = str(item.get("id") or "").strip()
+        raw_name = str(item.get("name") or "").strip()
+        ent = None
+        if raw_id and raw_id in by_id:
+            ent = by_id[raw_id]
+        elif raw_name and raw_name.casefold() in by_name:
+            ent = by_name[raw_name.casefold()]
+
+        raw_desc = str(item.get("description") or "").strip()
+        raw_voice = str(item.get("voice") or "").strip()
+        valid_pics = _clean_picture_slots(item.get("pictures"), active_slots)
+
+        if ent is not None:
+            modified = False
+            old_name_cf = str(ent.get("name") or "").strip().casefold()
+            if raw_name and raw_name != ent.get("name"):
+                # Avoid colliding with another distinct entity's name
+                other = by_name.get(raw_name.casefold())
+                if other is None or other["id"] == ent["id"]:
+                    ent["name"] = raw_name
+                    by_name.pop(old_name_cf, None)
+                    by_name[raw_name.casefold()] = ent
+                    modified = True
+            new_kind = _normalize_cast_kind(item.get("kind"), default=None)
+            if new_kind is not None and new_kind != ent.get("kind"):
+                ent["kind"] = new_kind
+                if new_kind != "character" and "voice_clip" in ent:
+                    ent.pop("voice_clip", None)
+                modified = True
+            if raw_desc and raw_desc != ent.get("description"):
+                ent["description"] = raw_desc
+                modified = True
+            if raw_voice and raw_voice != ent.get("voice", ""):
+                ent["voice"] = raw_voice
+                modified = True
+            # Preserve existing user pictures unless AI supplies valid active picture slots
+            if valid_pics and valid_pics != ent.get("pictures"):
+                ent["pictures"] = valid_pics
+                modified = True
+            if not isinstance(ent.get("pictures"), list):
+                ent["pictures"] = []
+            if not isinstance(ent.get("looks"), list):
+                ent["looks"] = []
+            merged_looks, looks_changed = _merge_entity_looks(ent["looks"], item.get("looks"), active_slots)
+            if looks_changed:
+                ent["looks"] = merged_looks
+                modified = True
+            if modified:
+                ent_name = str(ent.get("name") or ent["id"])
+                if ent_name not in changes["created"] and ent_name not in changes["updated"]:
+                    changes["updated"].append(ent_name)
+        else:
+            if not raw_name:
+                continue
+            kind = _normalize_cast_kind(item.get("kind"), default="character") or "character"
+            while f"e{next_num}" in used_ids:
+                next_num += 1
+            eid = f"e{next_num}"
+            next_num += 1
+            used_ids.add(eid)
+            merged_looks, _ = _merge_entity_looks([], item.get("looks"), active_slots)
+            made = {
+                "id": eid,
+                "kind": kind,
+                "name": raw_name,
+                "description": raw_desc,
+                "pictures": valid_pics,
+                "looks": merged_looks,
+            }
+            if raw_voice:
+                made["voice"] = raw_voice
+            entities.append(made)
+            by_id[eid] = made
+            by_name[raw_name.casefold()] = made
+            if raw_name not in changes["created"]:
+                changes["created"].append(raw_name)
+
+    # 3. Visual style (`bible.style.look`)
+    if style_text:
+        current_style = story_bible.style(bible).strip()
+        if style_text != current_style:
+            bible["style"] = {"look": style_text}
+            changes["style_updated"] = True
+
+    bible["next"] = max(next_num, story_bible.next_number(bible))
+    any_change = bool(changes["created"] or changes["updated"] or changes["removed"] or changes["style_updated"])
+    if had_bible or any_change:
+        story_bible.entities(bible)
+        timeline_dict["bible"] = bible
+        return bible, changes
+    return None, changes
 
 
 def _cast_entities(timeline_dict: dict) -> list[dict]:
@@ -774,6 +1259,72 @@ def _entity_look_for_box(entity: dict, boxes: list[dict], box_index: int) -> tup
     return desc, pics
 
 
+def _promote_box_memory_to_cast(timeline_dict: dict, box: dict) -> None:
+    """Promote default/scene box memory to `cast` when a bible has entities and this clip binds Cast, preserving off/selected."""
+    if not _cast_entities(timeline_dict):
+        return
+    has_binding = bool(box.get("cast")) or bool(
+        isinstance(box.get("schedule"), dict)
+        and (box["schedule"].get("entities") or box["schedule"].get("place"))
+    )
+    if not has_binding:
+        return
+    if box.get("memory") in (None, "", "scene"):
+        box["memory"] = "cast"
+
+
+def _match_entity_for_subject_line(
+    label: str,
+    desc_text: str,
+    entities: list[dict],
+    used_entity_ids: set[str],
+    *,
+    preferred_order: list[dict] | None = None,
+) -> dict | None:
+    """Match a `<Subject N> is <desc_text>` line to a bible entity by name, slot, or fallback order."""
+    if not entities:
+        return None
+    lowered = desc_text.casefold()
+    # 1. Exact/substring match on entity name (longest name first to avoid partial shadowing)
+    candidates = sorted(
+        (e for e in entities if str(e.get("name") or "").strip()),
+        key=lambda e: len(str(e["name"]).strip()),
+        reverse=True,
+    )
+    for ent in candidates:
+        name = str(ent["name"]).strip()
+        if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", desc_text, re.IGNORECASE):
+            return ent
+    # 2. Match via shared picture @imageN slot mentioned in the definition line
+    line_pics = set(story_bible.pictures_of(desc_text))
+    if line_pics:
+        for ent in entities:
+            ent_pics = set(story_bible.owned(ent))
+            if line_pics & ent_pics:
+                return ent
+    # 3. Match by significant word overlap with entity name/description
+    line_words = {w for w in re.findall(r"[a-z0-9]{3,}", lowered) if w not in ("the", "and", "with", "character", "subject", "appearance", "reference", "environment")}
+    if line_words:
+        best_ent = None
+        best_score = 0
+        for ent in entities:
+            if ent["id"] in used_entity_ids:
+                continue
+            ent_text = f"{ent.get('name', '')} {ent.get('description', '')}".casefold()
+            ent_words = {w for w in re.findall(r"[a-z0-9]{3,}", ent_text) if w not in ("the", "and", "with", "character", "subject")}
+            overlap = len(line_words & ent_words)
+            if overlap >= 2 and overlap > best_score:
+                best_score = overlap
+                best_ent = ent
+        if best_ent is not None:
+            return best_ent
+    # 4. Fallback: next unbound entity in preferred_order (from parsed cast/place)
+    for ent in (preferred_order or ()):
+        if ent["id"] not in used_entity_ids:
+            return ent
+    return None
+
+
 def _apply_cast_bindings(
     timeline_dict: dict,
     box: dict,
@@ -783,8 +1334,10 @@ def _apply_cast_bindings(
     place_name: str,
     allowed: dict[str, set[str]],
     shared: dict[str, set[str]],
+    *,
+    explicit_links: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, str], dict | None]:
-    """Bind matched Cast entities to `schedule`/`cast` and inject compact `subject_definitions:` when `@image` bindings apply."""
+    """Bind matched Cast entities to `schedule`/`cast` and inject/link `subject_definitions:` cleanly."""
     entities = _cast_entities(timeline_dict)
     if not entities:
         return prompt, {}, None
@@ -821,17 +1374,58 @@ def _apply_cast_bindings(
             if pe:
                 place_entity = pe
 
-    schedule = None
-    if matched or place_entity:
-        schedule = {
+    def _build_schedule() -> dict | None:
+        if not matched and not place_entity:
+            return None
+        return {
             "entities": [e["id"] for e in matched if not place_entity or e["id"] != place_entity["id"]],
             "place": place_entity["id"] if place_entity else None,
         }
 
     if "subject_definitions:" in prompt:
         repaired = _ensure_canonical_h3_structure(prompt)
-        return repaired, dict(box.get("cast") or {}), schedule
+        found_lines = story_bible.subject_lines(repaired)
+        prior_cast = box.get("cast") if isinstance(box.get("cast"), dict) else {}
+        cast_map: dict[str, str] = {}
+        used_entity_ids: set[str] = set()
+        # 1. Honour explicit subject links first (e.g. from AI Cast Director)
+        for label in found_lines:
+            exp_eid = (explicit_links or {}).get(label)
+            if isinstance(exp_eid, str) and exp_eid in by_id:
+                cast_map[label] = exp_eid
+                used_entity_ids.add(exp_eid)
+        # 2. Match remaining <Subject N> lines from their definition text + clip cast/place (works for text-only entities too)
+        for label, (_start, _end, desc_text) in found_lines.items():
+            if label in cast_map:
+                continue
+            ent = _match_entity_for_subject_line(
+                label, desc_text, entities, used_entity_ids, preferred_order=matched
+            )
+            if ent is not None:
+                cast_map[label] = ent["id"]
+                used_entity_ids.add(ent["id"])
+        # 3. Fallback to still-valid prior box.cast link only when unmatched above
+        for label in found_lines:
+            if label in cast_map:
+                continue
+            prev_eid = prior_cast.get(label)
+            if isinstance(prev_eid, str) and prev_eid in by_id and prev_eid not in used_entity_ids:
+                cast_map[label] = prev_eid
+                used_entity_ids.add(prev_eid)
+        # Ensure all linked entities are also reflected in schedule
+        for eid in cast_map.values():
+            ent = by_id.get(eid)
+            if ent is None:
+                continue
+            if ent.get("kind") == "place":
+                if place_entity is None:
+                    place_entity = ent
+                    _add_entity(eid)
+            else:
+                _add_entity(eid)
+        return repaired, cast_map, _build_schedule()
 
+    schedule = _build_schedule()
     boxes = timeline_dict.get("boxes") or []
     used_images = set(shared.get("image") or ()) | {
         slot for kind, slot in rules.mentions(prompt) if kind == "image"
@@ -839,17 +1433,16 @@ def _apply_cast_bindings(
     subject_lines = []
     cast_map = {}
     subject_num = 1
+    uses_subject_tokens = bool(re.search(r"<Subject [1-9]\d*>", prompt))
     for entity in matched:
         desc, pics = _entity_look_for_box(entity, boxes, box_index)
         usable_pics = [p for p in pics if p in allowed.get("image", set())]
-        if not usable_pics:
-            continue
         selected_pics = []
         for p in usable_pics:
             if p in used_images or len(used_images) < rules.MAX_REF_IMAGES:
                 used_images.add(p)
                 selected_pics.append(p)
-        if not selected_pics:
+        if not selected_pics and not uses_subject_tokens:
             continue
         label = f"<Subject {subject_num}>"
         subject_num += 1
@@ -979,19 +1572,31 @@ async def _call_backend(
     return await fn(system, user, images, **kwargs)
 
 
-def _format_cast_block(timeline_dict: dict, box_index: int | None = None, *, include_refs: bool = True) -> str:
+def _format_cast_block(
+    timeline_dict: dict,
+    box_index: int | None = None,
+    *,
+    include_refs: bool = True,
+    show_empty_hint: bool = False,
+) -> str:
     entities = _cast_entities(timeline_dict)
+    style_look = story_bible.style(timeline_dict.get("bible")).strip()
+    lines = []
+    if style_look:
+        lines.append(f"Visual style (Cast/Bible): {style_look}")
     if not entities:
-        return ""
+        if show_empty_hint:
+            lines.append("Cast & Locations: (empty — create characters, places, and key props via cast_updates.upsert)")
+        return "\n".join(lines)
     boxes = timeline_dict.get("boxes") or []
-    lines = ["Cast & Locations:"]
+    lines.append("Cast & Locations:")
     for entity in entities:
         if box_index is not None:
             desc, pics = _entity_look_for_box(entity, boxes, box_index)
         else:
             desc = str(entity.get("description") or "").strip()
             pics = [p for p in (entity.get("pictures") or []) if isinstance(p, str)]
-        parts = [f"- {entity.get('name', entity['id'])} ({entity.get('kind', 'character')})"]
+        parts = [f"- [{entity['id']}] {entity.get('name', entity['id'])} ({entity.get('kind', 'character')})"]
         if include_refs and pics:
             parts.append("refs: " + ", ".join(f"@{p}" for p in pics))
         if desc:
@@ -1004,15 +1609,182 @@ def _format_cast_block(timeline_dict: dict, box_index: int | None = None, *, inc
     return "\n".join(lines)
 
 
+def _format_story_direction_block(story: dict) -> str:
+    lines = []
+    d_mode = story.get("dialogue_mode") or "auto"
+    d_lang = str(story.get("dialogue_language") or "").strip()
+    audio_mood = str(story.get("audio_mood") or "").strip()
+    if d_mode == "none":
+        lines.append("- Dialogue mode: NONE (strictly silent / zero spoken dialogue lines or <d> tags).")
+    elif d_mode == "minimal":
+        lines.append("- Dialogue mode: MINIMAL (mostly visual storytelling; use brief spoken lines only when essential).")
+    elif d_mode == "dialogue":
+        lines.append("- Dialogue mode: DIALOGUE-DRIVEN (include natural character dialogue in shots using <d> tags).")
+    if d_lang:
+        lines.append(f"- Spoken language: {d_lang} (use [{d_lang}] inside <d> tags).")
+    if audio_mood:
+        lines.append(f"- Audio & music mood: {audio_mood}")
+    if not lines:
+        return ""
+    return "Dialogue & Audio Direction:\n" + "\n".join(lines)
+
+
+def _format_audio_clips_block(timeline_dict: dict) -> str:
+    disabled = set(timeline_dict.get("disabled_refs") or [])
+    clips = timeline_dict.get("audio_clips") or []
+    lines = []
+    for clip in clips:
+        if not isinstance(clip, dict):
+            continue
+        slot = str(clip.get("slot") or "").strip()
+        if slot and rules.reference_disabled(slot, disabled):
+            continue
+        title = str(
+            clip.get("title")
+            or clip.get("description")
+            or clip.get("label")
+            or clip.get("name")
+            or (clip.get("file") or {}).get("filename")
+            or ""
+        ).strip()
+        start = clip.get("start")
+        label = f"@{slot}" if slot else (title or "Audio clip")
+        parts = [f"- {label}"]
+        if title and slot:
+            parts.append(title)
+        if isinstance(start, (int, float)):
+            parts.append(f"starts at {round(float(start) / FPS, 2)}s")
+        lines.append(" | ".join(parts))
+    if not lines:
+        return ""
+    return "Timeline audio clips:\n" + "\n".join(lines[:16])
+
+
+def _format_timed_text_block(timeline_dict: dict) -> str:
+    lines = []
+    tt = timeline_dict.get("timed_text")
+    entries = []
+    if isinstance(tt, list):
+        entries = tt
+    elif isinstance(tt, dict):
+        raw_entries = tt.get("lines") or tt.get("entries") or tt.get("segments") or tt.get("cues") or []
+        if isinstance(raw_entries, list):
+            entries = raw_entries
+    for entry in entries[:25]:
+        if not isinstance(entry, dict):
+            continue
+        txt = str(entry.get("text") or entry.get("line") or "").strip()
+        if not txt:
+            continue
+        t0 = entry.get("start") if entry.get("start") is not None else entry.get("start_s")
+        t1 = entry.get("end") if entry.get("end") is not None else entry.get("end_s")
+        if t0 is None and isinstance(entry.get("start_frame"), (int, float)):
+            t0 = round(float(entry["start_frame"]) / FPS, 2)
+        stamp = f"[{t0}–{t1}s] " if t0 is not None and t1 is not None else (f"[{t0}s] " if t0 is not None else "")
+        lines.append(f"- {stamp}{txt}")
+    for lane in timeline_dict.get("text_lanes") or []:
+        if not isinstance(lane, dict) or len(lines) >= 25:
+            continue
+        lane_name = str(lane.get("name") or lane.get("kind") or "Text").strip()
+        for item in (lane.get("items") or lane.get("cues") or [])[:15]:
+            if not isinstance(item, dict) or len(lines) >= 25:
+                continue
+            txt = str(item.get("text") or "").strip()
+            if txt:
+                lines.append(f"- ({lane_name}) {txt}")
+    if not lines:
+        return ""
+    joined = "\n".join(lines)
+    if len(joined) > 1500:
+        joined = joined[:1500].rstrip() + "..."
+    return "Timed text / lyrics cues:\n" + joined
+
+
+def _format_available_pictures_block(timeline_dict: dict, backend_ctx=None) -> str:
+    active = sorted(_active_picture_slots(timeline_dict, backend_ctx=backend_ctx))
+    if not active:
+        return "Available reference picture slots: NONE (do NOT invent @imageN slots; leave entity pictures as [])."
+    titles = {}
+    for pic in timeline_dict.get("pictures") or []:
+        if isinstance(pic, dict) and isinstance(pic.get("slot"), str):
+            titles[pic["slot"]] = str(pic.get("title") or "").strip()
+    descs = timeline_dict.get("reference_descriptions") if isinstance(timeline_dict.get("reference_descriptions"), dict) else {}
+    lines = ["Available reference picture slots (ONLY use these exact @imageN slots):"]
+    for slot in active:
+        parts = [f"- @{slot}"]
+        if titles.get(slot):
+            parts.append(titles[slot])
+        entry = descs.get(slot)
+        if isinstance(entry, dict) and entry.get("text"):
+            parts.append(str(entry["text"]).strip()[:180])
+        lines.append(" | ".join(parts))
+    return "\n".join(lines)
+
+
+def _collect_prompt_images(timeline_dict: dict, backend_ctx=None, *, extra_images=()) -> list[dict]:
+    story = _story_meta(timeline_dict)
+    images = [img for img in story["idea_images"] if isinstance(img, dict)]
+    ctx_settings = _ctx_get(backend_ctx, "settings")
+    allow_pictures = True
+    if isinstance(ctx_settings, dict) and ctx_settings.get("pictures") is False:
+        allow_pictures = False
+    if allow_pictures:
+        disabled = set(timeline_dict.get("disabled_refs") or [])
+        added = 0
+        for pic in timeline_dict.get("pictures") or []:
+            if added >= MAX_CONTEXT_REF_IMAGES:
+                break
+            if not isinstance(pic, dict):
+                continue
+            slot = str(pic.get("slot") or "").strip()
+            if not slot or rules.reference_disabled(slot, disabled):
+                continue
+            file_dict = pic.get("file")
+            if not isinstance(file_dict, dict) or not file_dict.get("filename"):
+                continue
+            title = str(pic.get("title") or "").strip()
+            label = f"@{slot} ({title})" if title else f"@{slot}"
+            images.append({"label": label, "file": copy.deepcopy(file_dict)})
+            added += 1
+    for img in extra_images or ():
+        if isinstance(img, dict):
+            images.append(img)
+    return images
+
+
 def _format_ref_descriptions(timeline_dict: dict) -> str:
+    disabled = set(timeline_dict.get("disabled_refs") or [])
     descs = timeline_dict.get("reference_descriptions")
     if not isinstance(descs, dict) or not descs:
         return ""
     lines = ["Reference descriptions:"]
     for slot, entry in sorted(descs.items()):
+        if rules.reference_disabled(str(slot), disabled):
+            continue
         if isinstance(entry, dict) and entry.get("text"):
             lines.append(f"- @{slot}: {entry['text']}")
     return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def _parse_suggestions(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    result = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        what = str(item.get("what") or item.get("name") or "").strip()
+        why = str(item.get("why") or item.get("reason") or "").strip()
+        desc = str(item.get("description") or "").strip()
+        kind = str(item.get("kind") or "").strip()
+        raw_boxes = item.get("boxes") if isinstance(item.get("boxes"), list) else []
+        boxes = [int(b) for b in raw_boxes if isinstance(b, (int, float)) and not isinstance(b, bool) and int(b) >= 1]
+        if what or desc:
+            entry = {"what": what, "why": why, "description": desc, "boxes": boxes}
+            if kind:
+                entry["kind"] = kind
+            result.append(entry)
+    return result
 
 
 def _parse_outline_reply(reply: str) -> dict | None:
@@ -1021,14 +1793,22 @@ def _parse_outline_reply(reply: str) -> dict | None:
         raw_beats = data
         title = ""
         continuity_notes = ""
-        new_cast = []
+        style_text = ""
+        cast_updates = _normalize_cast_updates(None)
+        suggestions = []
     elif isinstance(data, dict):
         raw_beats = data.get("beats") if isinstance(data.get("beats"), list) else data.get("boxes")
         if not isinstance(raw_beats, list):
             return None
         title = str(data.get("title") or "").strip()
         continuity_notes = str(data.get("continuity_notes") or data.get("sheet") or "").strip()
-        new_cast = data.get("new_cast") if isinstance(data.get("new_cast"), list) else []
+        style_text = str(data.get("style") or "").strip()
+        cast_updates = _normalize_cast_updates(
+            data.get("cast_updates"),
+            legacy_new_cast=data.get("new_cast"),
+            top_style=style_text,
+        )
+        suggestions = _parse_suggestions(data.get("suggestions"))
     else:
         return None
 
@@ -1068,7 +1848,15 @@ def _parse_outline_reply(reply: str) -> dict | None:
         })
     if not beats:
         return None
-    return {"title": title, "continuity_notes": continuity_notes, "new_cast": new_cast, "beats": beats}
+    return {
+        "title": title,
+        "continuity_notes": continuity_notes,
+        "style": style_text,
+        "cast_updates": cast_updates,
+        "new_cast": cast_updates["upsert"],
+        "suggestions": suggestions,
+        "beats": beats,
+    }
 
 
 def _prose_fallback_beats(reply: str) -> list[dict]:
@@ -1084,51 +1872,176 @@ def _prose_fallback_beats(reply: str) -> list[dict]:
 
 
 def _merge_new_cast(timeline_dict: dict, new_cast: list) -> None:
-    if not new_cast or not isinstance(new_cast, list):
-        return
-    bible = timeline_dict.get("bible")
-    if bible is None:
-        bible = {"entities": [], "next": 1}
-        timeline_dict["bible"] = bible
-    if not isinstance(bible, dict) or not isinstance(bible.get("entities"), list):
-        return
-    existing_names = {str(e.get("name") or "").strip().casefold() for e in bible["entities"] if isinstance(e, dict)}
-    used_ids = {str(e.get("id") or "") for e in bible["entities"] if isinstance(e, dict)}
-    next_num = bible.get("next") if isinstance(bible.get("next"), int) and bible["next"] > 0 else 1
-    for item in new_cast:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name") or "").strip()
-        if not name or name.casefold() in existing_names:
-            continue
-        kind = str(item.get("kind") or "character").strip().lower()
-        if kind not in ("character", "place", "prop"):
-            kind = "character"
-        while f"e{next_num}" in used_ids:
-            next_num += 1
-        eid = f"e{next_num}"
-        next_num += 1
-        used_ids.add(eid)
-        existing_names.add(name.casefold())
-        bible["entities"].append({
-            "id": eid,
-            "kind": kind,
-            "name": name,
-            "description": str(item.get("description") or "").strip(),
-            "pictures": [],
-            "looks": [],
-        })
-    bible["next"] = next_num
+    """Backwards-compatible wrapper delegating to `_apply_cast_mutations`."""
+    _apply_cast_mutations(timeline_dict, {"upsert": new_cast or [], "remove": [], "style": ""})
+
+
+def _is_blank_starter_box(box: dict, rendered_ids: set[str]) -> bool:
+    if not isinstance(box, dict):
+        return False
+    bid = str(box.get("id") or "")
+    if bid and bid in rendered_ids:
+        return False
+    if str(box.get("prompt") or "").strip():
+        return False
+    if str(box.get("beat") or "").strip():
+        return False
+    if box.get("imported") is True or box.get("freeze") or box.get("patches") or box.get("layers"):
+        return False
+    return True
+
+
+def _backfill_missing_beat_cast(timeline_dict: dict, cast_updates: dict, beats: list[dict]) -> dict:
+    """Auto-create missing place/character entities referenced by outline beats instead of silently dropping them."""
+    existing_names = {
+        str(e.get("name") or "").strip().casefold()
+        for e in _cast_entities(timeline_dict)
+        if e.get("name")
+    }
+    queued_names = {
+        str(item.get("name") or "").strip().casefold()
+        for item in (cast_updates.get("upsert") or [])
+        if isinstance(item, dict) and item.get("name")
+    }
+    removed_cf = {str(r).strip().casefold() for r in (cast_updates.get("remove") or []) if isinstance(r, str)}
+    added_upserts = list(cast_updates.get("upsert") or [])
+
+    for item in beats:
+        place_name = str(item.get("place") or "").strip()
+        if place_name:
+            pcf = place_name.casefold()
+            if pcf not in existing_names and pcf not in queued_names and pcf not in removed_cf:
+                added_upserts.append({
+                    "id": "",
+                    "name": place_name,
+                    "kind": "place",
+                    "description": "",
+                    "voice": "",
+                    "pictures": [],
+                    "looks": [],
+                })
+                queued_names.add(pcf)
+        for cname in item.get("cast") or ():
+            clean_c = str(cname or "").strip()
+            if not clean_c:
+                continue
+            ccf = clean_c.casefold()
+            if ccf not in existing_names and ccf not in queued_names and ccf not in removed_cf:
+                added_upserts.append({
+                    "id": "",
+                    "name": clean_c,
+                    "kind": "character",
+                    "description": "",
+                    "voice": "",
+                    "pictures": [],
+                    "looks": [],
+                })
+                queued_names.add(ccf)
+    return {
+        "upsert": added_upserts,
+        "remove": list(cast_updates.get("remove") or []),
+        "style": str(cast_updates.get("style") or ""),
+    }
+
+
+def _truncate_text(text, limit: int = 240) -> str:
+    cleaned = _clean_single_line(text)
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _format_rendered_clip_summary(box: dict, clip_num: int) -> str:
+    dur = round(_box_visible_frames(box) / FPS, 1)
+    parts = []
+    beat = _truncate_text(box.get("beat") or "", 240)
+    ending = _truncate_text(box.get("ending_summary") or "", 240)
+    if beat:
+        parts.append(f"beat: {beat}")
+    if ending:
+        parts.append(f"ending: {ending}")
+    if not parts:
+        prompt_snip = _truncate_text(box.get("prompt") or "", 200)
+        if prompt_snip:
+            parts.append(f"prompt: {prompt_snip}")
+    detail = f" — {' | '.join(parts)}" if parts else ""
+    return f"- Clip {clip_num} ({dur:.1f}s) [RENDERED - LOCKED]{detail}"
+
+
+def _box_track_visible_frames(box: dict, *, is_fresh: bool) -> int:
+    """Visible 24fps frame count matching `timeline.visible_frames` (snapping non-exact, non-imported boxes)."""
+    freeze = box.get("freeze")
+    if isinstance(freeze, dict) and type(freeze.get("frames")) is int and freeze["frames"] > 0:
+        rendered = freeze["frames"]
+    else:
+        raw_frames = max(1, int(box.get("frames") or 107))
+        if box.get("exact") is True or box.get("imported") is True:
+            rendered = raw_frames
+        else:
+            rendered = rules.snap_frames(raw_frames, is_fresh)
+    t_in = int(box["trim_in"]) if type(box.get("trim_in")) is int and box["trim_in"] > 0 else 0
+    raw_out = box.get("trim_out")
+    t_out = min(rendered, int(raw_out)) if type(raw_out) is int else rendered
+    return max(1, t_out - t_in)
+
+
+def _can_continue_from_box(
+    prev_box: dict | None,
+    *,
+    is_first_on_track: bool = False,
+    context_frames: int = 0,
+) -> bool:
+    """Return True when a following clip can safely use `cut=False` without hitting timeline parse or carry conflicts."""
+    if not isinstance(prev_box, dict):
+        return False
+    if prev_box.get("freeze") or prev_box.get("layers"):
+        return False
+    prev_fresh = bool(prev_box.get("cut")) or is_first_on_track
+    prev_trim_in = int(prev_box["trim_in"]) if type(prev_box.get("trim_in")) is int and prev_box["trim_in"] > 0 else 0
+    if context_frames > 0 and (prev_fresh or prev_trim_in > 0):
+        if _box_track_visible_frames(prev_box, is_fresh=prev_fresh) < context_frames:
+            return False
+    if prev_box.get("exact") is True and not prev_box.get("imported"):
+        prev_frames = int(prev_box.get("frames") or 0)
+        has_trim_or_patches = (
+            (type(prev_box.get("trim_out")) is int and prev_box["trim_out"] < prev_frames)
+            or bool(prev_box.get("patches"))
+        )
+        if not has_trim_or_patches and rules.generated_frames(prev_frames, prev_fresh) != prev_frames:
+            return False
+    return True
+
+
+def _prune_stale_links(timeline_dict: dict, surviving_ids: set[str]) -> None:
+    if isinstance(timeline_dict.get("overlap_switches"), list):
+        timeline_dict["overlap_switches"] = [
+            sw
+            for sw in timeline_dict["overlap_switches"]
+            if isinstance(sw, dict)
+            and sw.get("from") in surviving_ids
+            and sw.get("to") in surviving_ids
+        ]
+    if isinstance(timeline_dict.get("bridges"), list):
+        timeline_dict["bridges"] = [
+            br
+            for br in timeline_dict["bridges"]
+            if isinstance(br, dict) and br.get("before") in surviving_ids
+        ]
 
 
 async def outline(
     timeline_dict: dict,
     *,
-    total_seconds: float = 0,
+    total_seconds: float | None = None,
+    pacing: str | None = None,
+    clip_count: int | None = None,
+    replace_existing: bool | None = None,
+    update_cast: bool = True,
     context_frames: int = 39,
+    rendered_ids=(),
     backend_ctx=None,
 ) -> dict:
-    """Populate or create living per-clip beats on `timeline_dict` using the unified dual AI backend."""
+    """Populate or create living per-clip beats and Cast entities on `timeline_dict` using the unified dual AI backend."""
     working = copy.deepcopy(timeline_dict if isinstance(timeline_dict, dict) else {"version": 1, "prompt": "", "boxes": []})
     working.setdefault("version", 1)
     working.setdefault("prompt", "")
@@ -1137,18 +2050,147 @@ async def outline(
         raise ValueError("timeline.boxes must be a list.")
 
     story = _story_meta(working)
+    eff_total = float(story["total_seconds"]) if total_seconds is None else float(total_seconds)
+    if eff_total < 0 or eff_total > MAX_TOTAL_SECONDS:
+        raise ValueError(f"total_seconds must be between 0 and {MAX_TOTAL_SECONDS}.")
+    eff_pacing = story["pacing"] if pacing is None else _normalize_choice(pacing, VALID_PACINGS, "")
+    if pacing is not None and not eff_pacing:
+        raise ValueError(f"pacing must be one of {', '.join(VALID_PACINGS)}.")
+    if clip_count is None:
+        eff_clip_count = int(story["clip_count"])
+    else:
+        if isinstance(clip_count, bool) or not isinstance(clip_count, int) or not 0 <= clip_count <= MAX_PLANNED_BOXES:
+            raise ValueError(f"clip_count must be an integer between 0 and {MAX_PLANNED_BOXES}.")
+        eff_clip_count = clip_count
+
     notes = []
     job = _ctx_get(backend_ctx, "job")
     if job is not None:
-        job.report("Outlining story beats...")
+        job.report("Outlining story beats & cast...", stage="outline", current=0, total=1)
 
+    rendered_set = {str(rid) for rid in (rendered_ids or ())}
+    if not rendered_set:
+        rendered_set = _rendered_box_ids_from_sequence(_ctx_get(backend_ctx, "sequence"))
+
+    is_starter_blank = len(boxes) == 1 and _is_blank_starter_box(boxes[0], rendered_set)
+    current_s = sum(_box_visible_frames(b) for b in boxes if isinstance(b, dict)) / FPS if boxes else 0.0
+    duration_mismatch = eff_total > 0 and abs(current_s - eff_total) > 1.0
+    count_mismatch = eff_clip_count > 0 and len(boxes) != eff_clip_count
+
+    if replace_existing is True:
+        creating = True
+    elif replace_existing is False:
+        creating = len(boxes) == 0 or is_starter_blank
+        if not creating and (duration_mismatch or count_mismatch):
+            reasons = []
+            if duration_mismatch:
+                reasons.append(f"target duration ({eff_total:g}s vs current {current_s:.1f}s)")
+            if count_mismatch:
+                reasons.append(f"target clip count ({eff_clip_count} vs current {len(boxes)})")
+            notes.append(
+                f"Existing clip structure was kept (replace_existing=False), so {' and '.join(reasons)} "
+                "was not applied. Switch Existing clips to Auto or Replace unrendered to adapt clip count or duration."
+            )
+    else:
+        creating = len(boxes) == 0 or is_starter_blank or duration_mismatch or count_mismatch
+
+    protected_rendered = []
+    if creating and boxes:
+        protected_rendered = [
+            copy.deepcopy(b)
+            for b in boxes
+            if isinstance(b, dict) and str(b.get("id") or "") in rendered_set
+        ]
+
+    used_s = sum(_box_visible_frames(b) for b in protected_rendered) / FPS if protected_rendered else 0.0
+    remaining_s = max(0.0, eff_total - used_s) if eff_total > 0 else 0.0
+    remaining_clips = max(0, eff_clip_count - len(protected_rendered)) if eff_clip_count > 0 else 0
+
+    def _outline_result(suggestions=None, cast_changes=None):
+        return {
+            "timeline": working,
+            "title": story["title"],
+            "beats": [
+                {
+                    "box_id": b["id"],
+                    "beat": b.get("beat", ""),
+                    "frames": b.get("frames"),
+                    "cut": bool(b.get("cut")),
+                    "new_scene": bool(b.get("new_scene")),
+                }
+                for b in working["boxes"]
+            ],
+            "notes": notes,
+            "suggestions": list(suggestions or ()),
+            "cast_changes": cast_changes if cast_changes is not None else _empty_cast_changes(),
+        }
+
+    if creating and protected_rendered:
+        target_duration_met = eff_total > 0 and remaining_s < (rules.MIN_FRESH_FRAMES / FPS)
+        target_count_met = eff_clip_count > 0 and remaining_clips == 0
+        if target_duration_met or target_count_met:
+            dropped_unrendered = len(boxes) - len(protected_rendered)
+            working["boxes"] = list(protected_rendered)
+            surviving_ids = {str(b.get("id") or "") for b in working["boxes"]}
+            _prune_stale_links(working, surviving_ids)
+            covered_parts = []
+            if target_duration_met:
+                covered_parts.append(f"target duration ({used_s:.1f}s vs {eff_total:g}s)")
+            if target_count_met:
+                covered_parts.append(f"target clip count ({len(protected_rendered)} vs {eff_clip_count})")
+            drop_suffix = (
+                f" Removed {dropped_unrendered} unrendered clip(s)."
+                if dropped_unrendered > 0
+                else ""
+            )
+            notes.append(
+                f"Preserved {len(protected_rendered)} already-rendered clip(s), which already cover the "
+                f"{' and '.join(covered_parts)}; no new clips were added.{drop_suffix}"
+            )
+            return _outline_result()
+
+    rendered_in_existing = [
+        i for i, b in enumerate(boxes)
+        if isinstance(b, dict) and str(b.get("id") or "") in rendered_set
+    ]
+    unrendered_indices = [
+        i for i, b in enumerate(boxes)
+        if isinstance(b, dict) and str(b.get("id") or "") not in rendered_set
+    ]
+    if not creating and boxes and not unrendered_indices:
+        notes.append(
+            f"All {len(boxes)} existing clip(s) are already rendered and locked; kept existing beats and metadata untouched."
+        )
+        return _outline_result()
+
+    response_format = OUTLINE_RESPONSE_FORMAT if update_cast else OUTLINE_NO_CAST_RESPONSE_FORMAT
     template_block = story_templates.load_prompt_block(story["template"])
     system_parts = [
         "You outline a short film as a sequence of playable video clips (beats) for MiniMax H3.",
-        "Return a single JSON object with keys: title, continuity_notes, new_cast, beats.",
+        (
+            "Return a single JSON object with keys: title, continuity_notes, style, cast_updates, suggestions, beats."
+            if update_cast
+            else "Return a single JSON object with keys: title, continuity_notes, suggestions, beats."
+        ),
         "Each beat has: beat (1-2 concrete visual sentences), seconds (number, typically 3-8s), "
-        "join ('continue', 'cut', 'new_scene', or 'transition'), cast (list of names), place (location name).",
+        "join ('continue', 'cut', 'new_scene', or 'transition'), cast (list of exact Cast entity names appearing in that clip), "
+        "place (exact Cast location entity name).",
+        "Use `suggestions` to list optional missing reference images that would improve visual consistency "
+        "(each with what, why, description, boxes: 1-based clip numbers), or [] if none are needed.",
     ]
+    if update_cast:
+        system_parts.append(
+            "Cast & Style authoring (CRITICAL — populate `cast_updates`):\n"
+            "- Put EVERY recurring character, creature, place/location, and key prop in `cast_updates.upsert` with "
+            "`id` (existing id like `e1` when updating, or `\"\"` when creating), `name`, `kind` (`\"character\"`, `\"place\"`, or `\"prop\"`), "
+            "a concrete persistent visual `description`, `voice` (for speaking characters, else `\"\"`), `pictures` "
+            "(ONLY exact enabled `@imageN` slot names like `\"image17\"` from Available reference picture slots — NEVER invent `@image1`/`@image2`; use `[]` if none match), "
+            "and `looks` (`[]` unless a mid-story look change starts at a known clip id).\n"
+            "- Set `style` / `cast_updates.style` to a concise clean full-frame visual style sentence (no unsolicited vignette, film grain, or letterboxing) if the project has no visual style yet or needs one updated; otherwise `\"\"`.\n"
+            "- Use `cast_updates.remove` only to remove obsolete Cast entities by id or name; otherwise `[]`."
+        )
+    if eff_pacing in PACING_GUIDANCE:
+        system_parts.append(PACING_GUIDANCE[eff_pacing])
     if story["format"].strip():
         system_parts.append(f"Creative format / style guidance: {story['format'].strip()}")
     if story["rules"].strip():
@@ -1168,19 +2210,75 @@ async def outline(
         user_parts.append(f"Continuity notes: {story['continuity_notes'].strip()}")
     if working.get("prompt"):
         user_parts.append(f"Shared style/direction: {working['prompt']}")
-    cast_block = _format_cast_block(working)
+    direction_block = _format_story_direction_block(story)
+    if direction_block:
+        user_parts.append(direction_block)
+    cast_block = _format_cast_block(working, show_empty_hint=update_cast)
     if cast_block:
         user_parts.append(cast_block)
+    user_parts.append(_format_available_pictures_block(working, backend_ctx))
     ref_block = _format_ref_descriptions(working)
     if ref_block:
         user_parts.append(ref_block)
+    audio_block = _format_audio_clips_block(working)
+    if audio_block:
+        user_parts.append(audio_block)
+    tt_block = _format_timed_text_block(working)
+    if tt_block:
+        user_parts.append(tt_block)
 
-    creating = len(boxes) == 0
     if creating:
-        if total_seconds and total_seconds > 0:
-            user_parts.append(f"Plan clips totaling approximately {total_seconds:g} seconds.")
+        plan_reqs = []
+        if protected_rendered:
+            if eff_total > 0:
+                plan_reqs.append(
+                    f"Plan NEW clips totaling approximately {remaining_s:.1f} seconds "
+                    f"(to reach {eff_total:g}s total after {used_s:.1f}s across {len(protected_rendered)} already-rendered clip(s))."
+                )
+            else:
+                plan_reqs.append(
+                    "Choose a natural number of short playable NEW clips (typically 3-6 seconds each) to follow the already-rendered clip(s)."
+                )
+            if eff_clip_count > 0:
+                plan_reqs.append(
+                    f"Return EXACTLY {remaining_clips} new beat(s) in `beats` "
+                    f"(to reach {eff_clip_count} total clip(s) after {len(protected_rendered)} already-rendered clip(s))."
+                )
+            if eff_pacing in PACING_GUIDANCE:
+                plan_reqs.append(PACING_GUIDANCE[eff_pacing])
+            plan_reqs.append(
+                "Already-rendered clips locked at the start (read-only continuity context — DO NOT recreate or repeat them in `beats`; "
+                "continue smoothly from the final rendered clip using `join: 'continue'` or `'cut'` as appropriate rather than restarting from scratch):"
+            )
+            for idx_r, rbox in enumerate(protected_rendered, 1):
+                plan_reqs.append(_format_rendered_clip_summary(rbox, idx_r))
         else:
-            user_parts.append("Choose a natural number of short playable clips (typically 3-6 seconds each).")
+            if eff_total > 0:
+                plan_reqs.append(f"Plan clips totaling approximately {eff_total:g} seconds.")
+            else:
+                plan_reqs.append("Choose a natural number of short playable clips (typically 3-6 seconds each).")
+            if eff_clip_count > 0:
+                plan_reqs.append(f"Return EXACTLY {eff_clip_count} beat(s) in `beats`.")
+            if eff_pacing in PACING_GUIDANCE:
+                plan_reqs.append(PACING_GUIDANCE[eff_pacing])
+        user_parts.append("\n".join(plan_reqs))
+    elif rendered_in_existing:
+        lines = [
+            "Existing clips in order (clips marked [RENDERED - LOCKED] are already rendered and read-only; DO NOT rewrite them):"
+        ]
+        for i, box in enumerate(boxes, 1):
+            bid = str(box.get("id") or "")
+            if bid and bid in rendered_set:
+                lines.append(_format_rendered_clip_summary(box, i))
+            else:
+                dur = round(_box_visible_frames(box) / FPS, 1)
+                kind = "new scene" if box.get("new_scene") else ("cut" if box.get("cut") else ("opening" if i == 1 else "continue"))
+                existing = f" (current beat: {box['beat']})" if box.get("beat") else ""
+                lines.append(f"- Clip {i} ({dur}s, {kind}) [UNRENDERED - NEEDS BEAT]{existing}")
+        lines.append(
+            f"Return EXACTLY {len(unrendered_indices)} beat(s) in `beats` for ONLY the [UNRENDERED - NEEDS BEAT] clip(s) in order."
+        )
+        user_parts.append("\n".join(lines))
     else:
         lines = [f"Populate one beat for each of the {len(boxes)} existing clips in order:"]
         for i, box in enumerate(boxes, 1):
@@ -1191,30 +2289,33 @@ async def outline(
         user_parts.append("\n".join(lines))
 
     user = "\n\n".join(user_parts) or "Outline a short 3-clip visual scene."
-    images = [img for img in story["idea_images"] if isinstance(img, dict)]
+    images = _collect_prompt_images(working, backend_ctx)
 
     first_reply = await _call_backend(
         system,
         user,
         images,
         ctx=backend_ctx,
-        response_format=OUTLINE_RESPONSE_FORMAT,
+        response_format=response_format,
         min_max_length=OUTLINE_MIN_MAX_LENGTH,
         seed_offset=0,
     )
     parsed_outline = _parse_outline_reply(first_reply)
     if parsed_outline is None:
-        retry_user = (
-            user
-            + "\n\nPlease reply with ONLY a valid JSON object matching "
-            '{"title": "...", "continuity_notes": "...", "new_cast": [], "beats": [{"beat": "...", "seconds": 5, "join": "continue", "cast": [], "place": "..."}]}.'
+        retry_example = (
+            '{"title": "...", "continuity_notes": "...", "style": "...", '
+            '"cast_updates": {"upsert": [{"id": "", "name": "...", "kind": "character", "description": "...", "voice": "", "pictures": [], "looks": []}], "remove": [], "style": ""}, '
+            '"suggestions": [], "beats": [{"beat": "...", "seconds": 5, "join": "continue", "cast": ["..."], "place": "..."}]}'
+            if update_cast
+            else '{"title": "...", "continuity_notes": "...", "suggestions": [], "beats": [{"beat": "...", "seconds": 5, "join": "continue", "cast": [], "place": "..."}]}'
         )
+        retry_user = user + f"\n\nPlease reply with ONLY a valid JSON object matching {retry_example}."
         retry_reply = await _call_backend(
             system,
             retry_user,
             images,
             ctx=backend_ctx,
-            response_format=OUTLINE_RESPONSE_FORMAT,
+            response_format=response_format,
             min_max_length=OUTLINE_MIN_MAX_LENGTH,
             seed_offset=1,
         )
@@ -1223,19 +2324,36 @@ async def outline(
             fallback_beats = _prose_fallback_beats(retry_reply) or _prose_fallback_beats(first_reply)
             if not fallback_beats:
                 raise ValueError("The model returned an empty outline reply.")
-            parsed_outline = {"title": "", "continuity_notes": "", "new_cast": [], "beats": fallback_beats}
+            parsed_outline = {
+                "title": "",
+                "continuity_notes": "",
+                "style": "",
+                "cast_updates": _normalize_cast_updates(None),
+                "new_cast": [],
+                "suggestions": [],
+                "beats": fallback_beats,
+            }
             notes.append("Model returned plain text instead of JSON for outline; converted lines into beats.")
 
-    beats = parsed_outline["beats"][:MAX_PLANNED_BOXES]
+    if creating and eff_clip_count > 0:
+        max_beats = remaining_clips if protected_rendered else eff_clip_count
+    else:
+        max_beats = MAX_PLANNED_BOXES
+    beats = parsed_outline["beats"][:max_beats]
     if parsed_outline["title"] and not story["title"].strip():
         story["title"] = parsed_outline["title"]
     if parsed_outline["continuity_notes"]:
         story["continuity_notes"] = parsed_outline["continuity_notes"]
     working["story"] = story
-    _merge_new_cast(working, parsed_outline["new_cast"])
+
+    cast_changes = _empty_cast_changes()
+    if update_cast:
+        enriched_updates = _backfill_missing_beat_cast(working, parsed_outline["cast_updates"], beats)
+        _, cast_changes = _apply_cast_mutations(working, enriched_updates, backend_ctx=backend_ctx)
 
     entities = _cast_entities(working)
     by_name = {str(e.get("name") or "").strip().casefold(): e for e in entities if e.get("name")}
+    has_bible_entities = bool(entities)
 
     def _schedule_for_beat(item):
         ent_ids = []
@@ -1252,12 +2370,67 @@ async def outline(
                 "place": place_ent["id"] if place_ent else None}
 
     if creating:
-        cuts = [i > 0 and item["join"] in ("cut", "new_scene") for i, item in enumerate(beats)]
-        scenes = [i > 0 and item["join"] == "new_scene" for i, item in enumerate(beats)]
-        fresh = [i == 0 or cut for i, cut in enumerate(cuts)]
+        tracks_list = working.get("tracks") if isinstance(working.get("tracks"), list) else None
+        video_track_id = (
+            next(
+                (
+                    t["id"]
+                    for t in tracks_list
+                    if isinstance(t, dict)
+                    and t.get("type") == "video"
+                    and isinstance(t.get("id"), str)
+                    and t["id"]
+                ),
+                None,
+            )
+            if tracks_list is not None
+            else None
+        )
+        track_cursor = 0
+        prev_box = None
+        prev_is_first_on_track = False
+        if protected_rendered:
+            if video_track_id is not None:
+                same_track = sorted(
+                    (
+                        b
+                        for b in protected_rendered
+                        if b.get("track") == video_track_id and type(b.get("start")) is int
+                    ),
+                    key=lambda b: b["start"],
+                )
+                if same_track:
+                    for pos_r, rbox in enumerate(same_track):
+                        r_fresh = bool(rbox.get("cut")) or pos_r == 0
+                        end_f = rbox["start"] + _box_track_visible_frames(rbox, is_fresh=r_fresh)
+                        if end_f >= track_cursor:
+                            track_cursor = end_f
+                            prev_box = rbox
+                            prev_is_first_on_track = (pos_r == 0)
+            else:
+                prev_box = protected_rendered[-1]
+                prev_is_first_on_track = (len(protected_rendered) == 1)
+
+        if protected_rendered:
+            can_continue_first = _can_continue_from_box(
+                prev_box,
+                is_first_on_track=prev_is_first_on_track,
+                context_frames=context_frames,
+            )
+            first_is_cut = (not can_continue_first) or (beats[0]["join"] in ("cut", "new_scene"))
+            first_is_scene = first_is_cut and (beats[0]["join"] == "new_scene")
+            cuts = [first_is_cut if i == 0 else (item["join"] in ("cut", "new_scene")) for i, item in enumerate(beats)]
+            scenes = [first_is_scene if i == 0 else (item["join"] == "new_scene") for i, item in enumerate(beats)]
+            fresh = [bool(cut) for cut in cuts]
+        else:
+            cuts = [i > 0 and item["join"] in ("cut", "new_scene") for i, item in enumerate(beats)]
+            scenes = [i > 0 and item["join"] == "new_scene" for i, item in enumerate(beats)]
+            fresh = [i == 0 or cut for i, cut in enumerate(cuts)]
+
         secs = [item["seconds"] for item in beats]
+        target_for_new = remaining_s if (protected_rendered and eff_total > 0) else eff_total
         try:
-            frames = _fit_frames(secs, fresh, context_frames, total_seconds or 0)
+            frames = _fit_frames(secs, fresh, context_frames, target_for_new or 0)
         except ValueError as err:
             notes.append(f"Adjusted clip lengths individually because target total couldn't fit exactly: {err}")
             frames = [
@@ -1268,58 +2441,96 @@ async def outline(
         if slow:
             notes.append(slow)
         planned = _planned_timeline(working.get("prompt", ""), frames, cuts, scenes)
-        new_boxes = []
-        for box_obj, item in zip(planned.boxes, beats):
+        used_box_ids = {str(b.get("id") or "") for b in protected_rendered}
+        if tracks_list is not None:
+            for t in tracks_list:
+                if isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"]:
+                    used_box_ids.add(t["id"])
+            for b in protected_rendered:
+                for lyr in b.get("layers") or ():
+                    if isinstance(lyr, dict) and isinstance(lyr.get("id"), str) and lyr["id"]:
+                        used_box_ids.add(lyr["id"])
+        new_boxes = list(protected_rendered)
+        for idx_new, (box_obj, item) in enumerate(zip(planned.boxes, beats)):
+            bid = box_obj.id
+            while not bid or bid in used_box_ids:
+                bid = "".join(random.choice(ID_CHARACTERS) for _ in range(ID_LENGTH))
+            used_box_ids.add(bid)
+            sched = _schedule_for_beat(item)
+            entry_cut = bool(cuts[idx_new])
+            entry_new_scene = bool(entry_cut and scenes[idx_new])
             entry = {
-                "id": box_obj.id,
+                "id": bid,
                 "frames": box_obj.frames,
                 "prompt": "",
                 "seed": box_obj.seed,
-                "cut": box_obj.cut,
+                "cut": entry_cut,
                 "first": "",
                 "last": "",
-                "memory": "scene",
+                "memory": "cast" if (has_bible_entities and sched is not None) else "scene",
                 "beat": item["beat"],
                 "ending_summary": "",
                 "story_outdated": False,
                 "prompt_origin": "ai",
             }
-            if box_obj.new_scene:
+            if video_track_id is not None:
+                entry["track"] = video_track_id
+                entry["start"] = track_cursor
+                track_cursor += int(box_obj.frames)
+            if entry_new_scene:
                 entry["new_scene"] = True
             if item["join"] == "transition":
                 entry["join"] = {"kind": "transition", "note": ""}
-            sched = _schedule_for_beat(item)
             if sched is not None:
                 entry["schedule"] = sched
             new_boxes.append(entry)
         working["boxes"] = new_boxes
+        surviving_ids = {str(b.get("id") or "") for b in new_boxes}
+        _prune_stale_links(working, surviving_ids)
+        if protected_rendered:
+            dropped_unrendered = len(boxes) - len(protected_rendered)
+            if dropped_unrendered > 0 and eff_total > 0:
+                notes.append(
+                    f"Preserved {len(protected_rendered)} already-rendered clip(s) ({used_s:.1f}s), "
+                    f"replaced {dropped_unrendered} unrendered clip(s), and planned {len(beats)} new clip(s) toward {eff_total:g}s."
+                )
+            elif eff_total > 0:
+                notes.append(
+                    f"Preserved {len(protected_rendered)} already-rendered clip(s) ({used_s:.1f}s) "
+                    f"and planned {len(beats)} new unrendered clip(s) to reach ~{eff_total:g}s."
+                )
+            elif dropped_unrendered > 0:
+                notes.append(
+                    f"Preserved {len(protected_rendered)} already-rendered clip(s) while replacing {dropped_unrendered} unrendered clip(s)."
+                )
+            else:
+                notes.append(
+                    f"Preserved {len(protected_rendered)} already-rendered clip(s) and planned {len(beats)} new unrendered clip(s)."
+                )
     else:
-        for index, box in enumerate(boxes):
-            if index >= len(beats):
-                break
-            item = beats[index]
+        if rendered_in_existing:
+            if len(beats) == len(boxes):
+                pairs = [(idx, beats[idx]) for idx in unrendered_indices]
+            else:
+                pairs = list(zip(unrendered_indices, beats))
+            notes.append(
+                f"Kept {len(rendered_in_existing)} already-rendered clip(s) untouched while updating {len(unrendered_indices)} unrendered clip(s)."
+            )
+        else:
+            pairs = [(idx, beats[idx]) for idx in range(min(len(boxes), len(beats)))]
+        for idx, item in pairs:
+            box = boxes[idx]
+            if str(box.get("id") or "") in rendered_set:
+                continue
             box["beat"] = item["beat"]
             if "prompt_origin" not in box:
                 box["prompt_origin"] = "manual" if str(box.get("prompt") or "").strip() else "ai"
             sched = _schedule_for_beat(item)
-            if sched is not None and not box.get("schedule"):
+            if sched is not None and (not box.get("schedule") or update_cast):
                 box["schedule"] = sched
+                _promote_box_memory_to_cast(working, box)
 
-    return {
-        "timeline": working,
-        "title": story["title"],
-        "beats": [
-            {
-                "box_id": b["id"],
-                "beat": b.get("beat", ""),
-                "frames": b.get("frames"),
-                "cut": bool(b.get("cut")),
-                "new_scene": bool(b.get("new_scene")),
-            }
-            for b in working["boxes"]
-        ],
-        "notes": notes,
-    }
+    return _outline_result(parsed_outline.get("suggestions") or [], cast_changes)
 
 
 _SHOT_CLOCK_RE = re.compile(r"^At\s+\d+:[0-5]\d\.\d{3},\s*", re.IGNORECASE)
@@ -1345,10 +2556,50 @@ _DEF_LABEL_RE = re.compile(
     r"^[ \t]*(<(?:Subject|Picture|Video|Audio)\s+[1-9]\d*>|@(?:image|video_audio|video|audio)[1-9]\d*)\s+is\b",
     re.M,
 )
+_BARE_TARGET_TOKEN_RE = re.compile(r"^(Subject|Picture|Video|Audio)\s+([1-9]\d*)$", re.IGNORECASE)
 _RETENTION_TARGET_RE = re.compile(
-    r"^[ \t]*(<(?:Subject|Picture|Video|Audio)\s+[1-9]\d*>|@(?:image|video_audio|video|audio)[1-9]\d*)\b",
-    re.M,
+    r"^[ \t]*(?:<(Subject|Picture|Video|Audio)\s+([1-9]\d*)>|(Subject|Picture|Video|Audio)\s+([1-9]\d*)\b|(@(?:image|video_audio|video|audio)[1-9]\d*)\b)",
+    re.M | re.IGNORECASE,
 )
+_SYNTH_RETENTION_BOILERPLATE_RE = re.compile(
+    r"(?::\s*(?:fully_preserved\s*-\s*(?:Retains the defined appearance and traits of <Subject [1-9]\d*>\.|Preserves the defined visual reference\.)|"
+    r"reference\s*-\s*Guides the target audio according to its defined role\.)|"
+    r"\bmaintains consistent appearance and identity across shots?\b[^\n]*)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _normalize_retention_target(raw: str) -> str:
+    cleaned = _clean_single_line(raw)
+    if not cleaned:
+        return ""
+    m = _BARE_TARGET_TOKEN_RE.fullmatch(cleaned)
+    if m:
+        return f"<{m.group(1).capitalize()} {int(m.group(2))}>"
+    m_bracket = re.fullmatch(r"<(Subject|Picture|Video|Audio)\s+([1-9]\d*)>", cleaned, re.IGNORECASE)
+    if m_bracket:
+        return f"<{m_bracket.group(1).capitalize()} {int(m_bracket.group(2))}>"
+    return cleaned
+
+
+def _normalize_retention_line(line: str) -> tuple[str | None, str]:
+    """Normalize a retention line so bare `Subject 1` matches `<Subject 1>`, returning `(canonical_target, line)`."""
+    stripped = line.strip()
+    if not stripped:
+        return None, ""
+    m = _RETENTION_TARGET_RE.match(stripped)
+    if not m:
+        return None, stripped
+    if m.group(1) and m.group(2):
+        canon = f"<{m.group(1).capitalize()} {int(m.group(2))}>"
+        norm_line = canon + stripped[m.end():]
+        return canon, norm_line
+    if m.group(3) and m.group(4):
+        canon = f"<{m.group(3).capitalize()} {int(m.group(4))}>"
+        norm_line = canon + stripped[m.end():]
+        return canon, norm_line
+    canon = m.group(5).lower()
+    return canon, canon + stripped[m.end():]
 
 
 def _repair_subject_definition_line(line: str) -> str:
@@ -1395,11 +2646,31 @@ def _synthesize_full_ref_summary(
 
 
 def _synthesize_retention_lines(def_lines: list[str], existing_ret_lines: list[str], visual_body: str) -> list[str]:
-    covered = set()
+    normalized_entries: list[tuple[str | None, str, bool]] = []
+    rich_targets: set[str] = set()
     for ln in existing_ret_lines:
-        m = _RETENTION_TARGET_RE.match(ln)
-        if m:
-            covered.add(m.group(1))
+        canon, norm_line = _normalize_retention_line(ln)
+        if not norm_line:
+            continue
+        is_boilerplate = bool(_SYNTH_RETENTION_BOILERPLATE_RE.search(norm_line))
+        if canon and not is_boilerplate:
+            rich_targets.add(canon)
+        normalized_entries.append((canon, norm_line, is_boilerplate))
+
+    result: list[str] = []
+    covered: set[str] = set()
+    seen_lines: set[str] = set()
+    for canon, norm_line, is_boilerplate in normalized_entries:
+        if is_boilerplate and canon and (canon in rich_targets or canon in covered):
+            continue
+        dedup_key = norm_line.casefold()
+        if dedup_key in seen_lines:
+            continue
+        seen_lines.add(dedup_key)
+        if canon:
+            covered.add(canon)
+        result.append(norm_line)
+
     shot_nums = [int(m.group(1)) for m in re.finditer(r"\[Shot ([1-9]\d*)\]", prompt_fields.without_dialogue(visual_body))]
     all_shots = sorted(set(shot_nums)) or [1]
     shot_chunks = {}
@@ -1409,13 +2680,12 @@ def _synthesize_retention_lines(def_lines: list[str], existing_ret_lines: list[s
         end = markers[i + 1].start() if i + 1 < len(markers) else len(visual_body)
         shot_chunks[num] = visual_body[m.start():end]
 
-    result = list(existing_ret_lines)
     for ln in def_lines:
         m = _DEF_LABEL_RE.match(ln)
         if not m:
             continue
-        target = m.group(1)
-        if target in covered:
+        target = _normalize_retention_target(m.group(1))
+        if not target or target in covered:
             continue
         covered.add(target)
         mentioned_shots = [n for n, chunk in shot_chunks.items() if target in chunk] or all_shots
@@ -1570,7 +2840,7 @@ def compile_structured_clip_prompt(data: dict, *, duration_s: float | None = Non
         for item in raw_ret:
             if not isinstance(item, dict):
                 continue
-            target = _clean_single_line(item.get("target") or "")
+            target = _normalize_retention_target(item.get("target") or "")
             rel = _clean_single_line(item.get("relationship") or "")
             if not target or not rel:
                 continue
@@ -1929,6 +3199,10 @@ def _parse_clip_reply(reply: str, *, duration_s: float | None = None) -> dict | 
     sound = data.get("sound_note") or data.get("overall_soundscape")
     beat = data.get("beat")
     premise = data.get("premise")
+    cast_updates = _normalize_cast_updates(
+        data.get("cast_updates"),
+        legacy_new_cast=data.get("new_cast"),
+    )
     return {
         "prompt": prompt,
         "structured": structured,
@@ -1938,10 +3212,17 @@ def _parse_clip_reply(reply: str, *, duration_s: float | None = None) -> dict | 
         "cast": [str(c).strip() for c in cast if str(c).strip()] if isinstance(cast, list) else [],
         "place": place.strip() if isinstance(place, str) else "",
         "sound_note": sound.strip() if isinstance(sound, str) else "",
+        "cast_updates": cast_updates,
     }
 
 
-def _clip_json_example(*, advanced: bool, revision: bool, update_premise: bool) -> str:
+def _clip_json_example(
+    *,
+    advanced: bool,
+    revision: bool,
+    update_premise: bool,
+    update_cast: bool = True,
+) -> str:
     shot_obj = {
         "number": 1,
         "start_seconds": 0,
@@ -2010,6 +3291,8 @@ def _clip_json_example(*, advanced: bool, revision: bool, update_premise: bool) 
         obj["beat"] = "..."
     if update_premise:
         obj["premise"] = "..."
+    if update_cast:
+        obj["cast_updates"] = {"upsert": [], "remove": [], "style": ""}
     obj.update({"ending_summary": "...", "cast": ["..."], "place": "...", "sound_note": "..."})
     return json.dumps(obj, ensure_ascii=False)
 
@@ -2047,6 +3330,7 @@ async def expand_clip(
     force: bool = False,
     instruction: str = "",
     update_premise: bool = False,
+    update_cast: bool = True,
     advanced: bool = False,
 ) -> dict:
     """Expand or revise a single clip into a complete, renderable MiniMax H3 prompt using live preceding track clips."""
@@ -2074,6 +3358,7 @@ async def expand_clip(
             "cast": [],
             "place": "",
             "sound_note": "",
+            "cast_changes": _empty_cast_changes(),
             "used_prose_fallback": False,
             "skipped": True,
             "reason": "manual",
@@ -2081,8 +3366,8 @@ async def expand_clip(
         }
 
     job = _ctx_get(backend_ctx, "job")
-    if job is not None:
-        job.report(f"Revising clip {idx + 1}..." if clean_instruction else f"Writing clip {idx + 1}...")
+    if job is not None and not getattr(job, "stage", ""):
+        job.report(f"Revising clip {idx + 1}..." if clean_instruction else f"Writing clip {idx + 1}...", stage="expand", current=1, total=1)
 
     story = _story_meta(working)
     parsed = _parse_timeline_safe(working)
@@ -2098,23 +3383,40 @@ async def expand_clip(
 
     template_block = story_templates.load_prompt_block(story["template"])
     if advanced:
-        if update_premise:
-            response_format = CLIP_ADVANCED_REVISION_PREMISE_FORMAT
-        elif clean_instruction:
-            response_format = CLIP_ADVANCED_REVISION_FORMAT
+        if update_cast:
+            if update_premise:
+                response_format = CLIP_ADVANCED_REVISION_PREMISE_FORMAT
+            elif clean_instruction:
+                response_format = CLIP_ADVANCED_REVISION_FORMAT
+            else:
+                response_format = CLIP_ADVANCED_RESPONSE_FORMAT
         else:
-            response_format = CLIP_ADVANCED_RESPONSE_FORMAT
+            if update_premise:
+                response_format = CLIP_ADVANCED_NO_CAST_REVISION_PREMISE_FORMAT
+            elif clean_instruction:
+                response_format = CLIP_ADVANCED_NO_CAST_REVISION_FORMAT
+            else:
+                response_format = CLIP_ADVANCED_NO_CAST_RESPONSE_FORMAT
     else:
-        if update_premise:
-            response_format = CLIP_STRUCTURED_REVISION_PREMISE_FORMAT
-        elif clean_instruction:
-            response_format = CLIP_STRUCTURED_REVISION_FORMAT
+        if update_cast:
+            if update_premise:
+                response_format = CLIP_STRUCTURED_REVISION_PREMISE_FORMAT
+            elif clean_instruction:
+                response_format = CLIP_STRUCTURED_REVISION_FORMAT
+            else:
+                response_format = CLIP_STRUCTURED_RESPONSE_FORMAT
         else:
-            response_format = CLIP_STRUCTURED_RESPONSE_FORMAT
+            if update_premise:
+                response_format = CLIP_STRUCTURED_NO_CAST_REVISION_PREMISE_FORMAT
+            elif clean_instruction:
+                response_format = CLIP_STRUCTURED_NO_CAST_REVISION_FORMAT
+            else:
+                response_format = CLIP_STRUCTURED_NO_CAST_RESPONSE_FORMAT
     json_example = _clip_json_example(
         advanced=advanced,
         revision=bool(clean_instruction or update_premise),
         update_premise=update_premise,
+        update_cast=update_cast,
     )
 
     system_parts = [
@@ -2125,10 +3427,22 @@ async def expand_clip(
         SELF_CONTAINED,
         f"Reply with a single valid JSON object matching this structure (NEVER return a flat 'prompt' string): {json_example}.",
         "Always return the COMPLETE ready-to-render clip in structured JSON (never a partial diff or snippet). "
-        "Use exact @imageN/@audioN/@videoN mentions only for provided slots, and put spoken lines in each shot's "
-        "'dialogue' array (or wrap inline dialogue in <d>[Language] spoken words</d>).",
+        "Use exact @imageN/@audioN/@videoN mentions ONLY for provided available slots — NEVER invent `@image1` or `@image2` "
+        "when no picture slot exists. Put spoken lines in each shot's 'dialogue' array (or wrap inline dialogue in <d>[Language] spoken words</d>).",
         STRUCTURED_PROMPT_INSTRUCTIONS,
     ]
+    if update_cast:
+        system_parts.append(
+            "Cast & Visual Style permissions (`cast_updates`):\n"
+            "- You HAVE full write access to the project's Cast registry (`timeline.bible`) via `cast_updates`.\n"
+            "- Whenever the user asks to create, name, rename, update, or remove characters/places/props — OR whenever a "
+            "new recurring character, creature, location, or key prop appears in this clip and is not yet in Cast — populate "
+            "`cast_updates.upsert` with `{id (existing eN or \"\"), name, kind (\"character\"|\"place\"|\"prop\"), description, "
+            "voice, pictures (ONLY valid enabled slot names like \"image17\" from Available reference picture slots, else []), looks: []}`.\n"
+            "- Populate `cast_updates.remove` with entity ids or names only when removing obsolete Cast entities; otherwise `[]`.\n"
+            "- Populate `cast_updates.style` to set/update the shared project visual style (`bible.style.look`) when requested or establishing style; otherwise `\"\"`.\n"
+            "- List exact Cast entity names present in this clip in `cast` and the location name in `place` so the Studio binds `box.cast` and `box.schedule` cleanly."
+        )
     if advanced:
         system_parts.append(ADVANCED_PROMPT_INSTRUCTIONS)
     if clean_instruction:
@@ -2160,13 +3474,23 @@ async def expand_clip(
         user_parts.append(f"Continuity notes: {story['continuity_notes'].strip()}")
     if working.get("prompt"):
         user_parts.append(f"Shared style/direction: {working['prompt']}")
+    direction_block = _format_story_direction_block(story)
+    if direction_block:
+        user_parts.append(direction_block)
 
-    cast_block = _format_cast_block(working, box_index=idx)
+    cast_block = _format_cast_block(working, box_index=idx, show_empty_hint=update_cast)
     if cast_block:
         user_parts.append(cast_block)
+    user_parts.append(_format_available_pictures_block(working, backend_ctx))
     ref_block = _format_ref_descriptions(working)
     if ref_block:
         user_parts.append(ref_block)
+    audio_block = _format_audio_clips_block(working)
+    if audio_block:
+        user_parts.append(audio_block)
+    tt_block = _format_timed_text_block(working)
+    if tt_block:
+        user_parts.append(tt_block)
 
     if prev_indices:
         prev_lines = ["Live preceding clips (most recent last):"]
@@ -2215,17 +3539,18 @@ async def expand_clip(
         )
         if update_premise:
             clip_lines.append("Update the 'premise' field so the Story Premise matches this revised direction.")
+    has_existing_entities = bool(_cast_entities(working))
     expects_full_ref = (
         "subject_definitions:" in current_prompt
-        or bool(cast_block)
+        or has_existing_entities
         or bool(box.get("first") or box.get("last"))
         or bool(rules.mentions(current_prompt))
     )
     if expects_full_ref:
         clip_lines.append(
             "Full-Reference mode: this clip uses subjects/references — populate subject_definitions, summary "
-            "(task_types + text), retention_analysis (one entry per defined subject/reference), style, shots, "
-            "overall_soundscape, and non_diegetic_music ('N/A' if none)."
+            "(task_types + text), retention_analysis (one entry per defined subject/reference using exact `<Subject N>` targets), "
+            "style, shots, overall_soundscape, and non_diegetic_music ('N/A' if none)."
         )
     if advanced:
         clip_lines.append(
@@ -2268,11 +3593,12 @@ async def expand_clip(
         "(final subject positions, completed poses/expressions, updated prop states, final camera framing, and physical consequences)."
     )
 
-    images = [img for img in story["idea_images"] if isinstance(img, dict)]
+    extra_imgs = []
     if immediate_prev_idx is not None:
         prev_frame = _previous_rendered_frame(str(boxes[immediate_prev_idx].get("id") or ""), backend_ctx)
         if prev_frame is not None:
-            images.append(prev_frame)
+            extra_imgs.append(prev_frame)
+    images = _collect_prompt_images(working, backend_ctx, extra_images=extra_imgs)
 
     min_max_length = ADVANCED_CLIP_MIN_MAX_LENGTH if advanced else STRUCTURED_CLIP_MIN_MAX_LENGTH
     user = "\n\n".join(user_parts)
@@ -2325,7 +3651,16 @@ async def expand_clip(
                 "cast": [],
                 "place": "",
                 "sound_note": "",
+                "cast_updates": _normalize_cast_updates(None),
             }
+
+    cast_changes = _empty_cast_changes()
+    if update_cast:
+        _, cast_changes = _apply_cast_mutations(
+            working,
+            parsed_clip.get("cast_updates"),
+            backend_ctx=backend_ctx,
+        )
 
     allowed, shared = _allowed_slots(working, box, backend_ctx)
     sound_note = _sanitize_mentions(parsed_clip["sound_note"], allowed, shared, notes=[]) if parsed_clip["sound_note"] else ""
@@ -2366,6 +3701,7 @@ async def expand_clip(
         box.pop("cast", None)
     if schedule is not None:
         box["schedule"] = schedule
+    _promote_box_memory_to_cast(working, box)
 
     return {
         "timeline": working,
@@ -2377,6 +3713,7 @@ async def expand_clip(
         "cast": parsed_clip["cast"],
         "place": parsed_clip["place"],
         "sound_note": sound_note,
+        "cast_changes": cast_changes,
         "used_prose_fallback": used_prose_fallback,
         "skipped": False,
         "notes": notes,
@@ -2385,35 +3722,61 @@ async def expand_clip(
 
 async def ripple_downstream(
     timeline_dict: dict,
-    from_box_id: str,
+    from_box_id: str | None = None,
     *,
     rendered_ids=(),
     include_protected: bool = False,
     all_later: bool = False,
+    advanced: bool | None = None,
+    update_cast: bool = True,
+    all_unexpanded: bool = False,
     backend_ctx=None,
 ) -> dict:
-    """Rewrite eligible downstream `story_outdated` clips without cascade-blocking on single failures."""
+    """Rewrite eligible downstream `story_outdated` (or unexpanded) clips without cascade-blocking on single failures."""
     working = copy.deepcopy(timeline_dict if isinstance(timeline_dict, dict) else {"version": 1, "prompt": "", "boxes": []})
     boxes = working.get("boxes")
     if not isinstance(boxes, list):
         raise ValueError("timeline.boxes must be a list.")
-    if _box_index_by_id(working, from_box_id) is None:
-        raise ValueError(f"Clip {from_box_id!r} was not found in the timeline.")
 
+    clean_from = str(from_box_id or "").strip()
+    if clean_from:
+        if _box_index_by_id(working, clean_from) is None:
+            raise ValueError(f"Clip {clean_from!r} was not found in the timeline.")
+    elif not all_unexpanded:
+        raise ValueError("from_box_id is required unless all_unexpanded is true.")
+
+    story = _story_meta(working)
+    eff_advanced = (story["prompt_detail"] == "advanced") if advanced is None else bool(advanced)
     rendered_set = {str(rid) for rid in (rendered_ids or ())}
-    downstream = _downstream_indices(working, from_box_id, all_later=all_later)
-    target_indices = [idx for idx in downstream if bool(boxes[idx].get("story_outdated"))]
+
+    if all_unexpanded:
+        if clean_from:
+            start_idx = _box_index_by_id(working, clean_from)
+            candidate_indices = ([start_idx] if start_idx is not None else []) + _downstream_indices(
+                working, clean_from, all_later=True
+            )
+        else:
+            candidate_indices = list(range(len(boxes)))
+        target_indices = [
+            idx for idx in candidate_indices
+            if isinstance(boxes[idx], dict)
+            and (not str(boxes[idx].get("prompt") or "").strip() or bool(boxes[idx].get("story_outdated")))
+        ]
+    else:
+        downstream = _downstream_indices(working, clean_from, all_later=all_later)
+        target_indices = [idx for idx in downstream if bool(boxes[idx].get("story_outdated"))]
 
     updated = []
     skipped = []
     failed = []
     notes = []
+    cast_changes = _empty_cast_changes()
     job = _ctx_get(backend_ctx, "job")
 
     for step, idx in enumerate(target_indices, 1):
         box = working["boxes"][idx]
         bid = str(box.get("id") or f"box{idx + 1}")
-        is_manual = box.get("prompt_origin") == "manual"
+        is_manual = box.get("prompt_origin") == "manual" and bool(str(box.get("prompt") or "").strip())
         is_rendered = bid in rendered_set
 
         if not include_protected and (is_manual or is_rendered):
@@ -2427,12 +3790,25 @@ async def ripple_downstream(
             continue
 
         if job is not None:
-            job.report(f"Updating downstream clip {idx + 1} ({step} of {len(target_indices)})...")
+            job.report(
+                f"Updating downstream clip {idx + 1} ({step} of {len(target_indices)})...",
+                stage="ripple",
+                current=step,
+                total=len(target_indices),
+            )
 
         try:
-            res = await expand_clip(working, bid, backend_ctx=backend_ctx, force=True)
+            res = await expand_clip(
+                working,
+                bid,
+                backend_ctx=backend_ctx,
+                force=True,
+                update_cast=update_cast,
+                advanced=eff_advanced,
+            )
             working = res["timeline"]
             updated.append(bid)
+            _merge_cast_changes(cast_changes, res.get("cast_changes"))
             notes.extend(res.get("notes") or [])
         except asyncio.CancelledError:
             raise
@@ -2445,9 +3821,417 @@ async def ripple_downstream(
     return {
         "timeline": working,
         "updated": updated,
+        "expanded_box_ids": list(updated),
         "skipped": skipped,
         "failed": failed,
         "notes": notes,
+        "cast_changes": cast_changes,
+    }
+
+
+async def write_story(
+    timeline_dict: dict,
+    *,
+    scope: str = "full",
+    total_seconds: float | None = None,
+    pacing: str | None = None,
+    clip_count: int | None = None,
+    replace_existing: bool | None = None,
+    advanced: bool | None = None,
+    update_cast: bool = True,
+    context_frames: int = 39,
+    rendered_ids=(),
+    backend_ctx=None,
+) -> dict:
+    """One-click full story authoring: plan timed clips + Cast, then expand every target clip sequentially."""
+    clean_scope = str(scope or "full").strip().lower()
+    if clean_scope not in VALID_WRITE_SCOPES:
+        raise ValueError(f"scope must be one of {', '.join(VALID_WRITE_SCOPES)}.")
+
+    working = copy.deepcopy(timeline_dict if isinstance(timeline_dict, dict) else {"version": 1, "prompt": "", "boxes": []})
+    story = _story_meta(working)
+    eff_advanced = (story["prompt_detail"] == "advanced") if advanced is None else bool(advanced)
+    rendered_set = {str(rid) for rid in (rendered_ids or ())}
+    if not rendered_set:
+        rendered_set = _rendered_box_ids_from_sequence(_ctx_get(backend_ctx, "sequence"))
+
+    notes: list[str] = []
+    suggestions: list[dict] = []
+    cast_changes = _empty_cast_changes()
+    expanded_box_ids: list[str] = []
+    failed: list[dict] = []
+    job = _ctx_get(backend_ctx, "job")
+
+    if clean_scope == "full":
+        if job is not None:
+            job.report("Planning outline & cast...", stage="outline", current=0, total=1)
+        out_res = await outline(
+            working,
+            total_seconds=total_seconds,
+            pacing=pacing,
+            clip_count=clip_count,
+            replace_existing=replace_existing,
+            update_cast=update_cast,
+            context_frames=context_frames,
+            rendered_ids=rendered_set,
+            backend_ctx=backend_ctx,
+        )
+        working = out_res["timeline"]
+        notes.extend(out_res.get("notes") or [])
+        suggestions.extend(out_res.get("suggestions") or [])
+        _merge_cast_changes(cast_changes, out_res.get("cast_changes"))
+
+    boxes = working.get("boxes") or []
+    target_indices: list[int] = []
+    for idx, box in enumerate(boxes):
+        if not isinstance(box, dict):
+            continue
+        bid = str(box.get("id") or "")
+        is_rendered = bool(bid and bid in rendered_set)
+        has_prompt = bool(str(box.get("prompt") or "").strip())
+        is_manual = has_prompt and box.get("prompt_origin") == "manual"
+        if clean_scope == "empty_prompts":
+            if not has_prompt:
+                target_indices.append(idx)
+        elif clean_scope == "unrendered":
+            if not is_rendered:
+                target_indices.append(idx)
+        else:  # "full"
+            if not is_rendered and (not has_prompt or not is_manual):
+                target_indices.append(idx)
+
+    total_targets = len(target_indices)
+    for step, idx in enumerate(target_indices, 1):
+        box = working["boxes"][idx]
+        bid = str(box.get("id") or f"box{idx + 1}")
+        if job is not None:
+            job.report(
+                f"Writing clip {step} of {total_targets}...",
+                stage="expand",
+                current=step,
+                total=total_targets,
+            )
+        try:
+            res = await expand_clip(
+                working,
+                bid,
+                backend_ctx=backend_ctx,
+                force=True,
+                update_cast=update_cast,
+                advanced=eff_advanced,
+            )
+            working = res["timeline"]
+            expanded_box_ids.append(bid)
+            _merge_cast_changes(cast_changes, res.get("cast_changes"))
+            notes.extend(res.get("notes") or [])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            failed.append({"box_id": bid, "error": str(exc)})
+            notes.append(f"Clip {idx + 1} ({bid}): failed to write ({exc}); continued with remaining clips.")
+
+    return {
+        "timeline": working,
+        "title": str((working.get("story") or {}).get("title") or ""),
+        "notes": notes,
+        "suggestions": suggestions,
+        "cast_changes": cast_changes,
+        "expanded_box_ids": expanded_box_ids,
+        "failed": failed,
+    }
+
+
+def _parse_cast_reply(reply: str) -> dict | None:
+    data = _extract_json(reply)
+    if not isinstance(data, dict):
+        return None
+    if not any(k in data for k in ("cast_updates", "new_cast", "upsert", "entities", "clip_bindings")):
+        return None
+    raw_updates = data.get("cast_updates")
+    if raw_updates is None and any(k in data for k in ("upsert", "remove", "style", "entities")):
+        raw_updates = {
+            "upsert": data.get("upsert") or data.get("entities") or [],
+            "remove": data.get("remove") or [],
+            "style": data.get("style") or "",
+        }
+    cast_updates = _normalize_cast_updates(
+        raw_updates,
+        legacy_new_cast=data.get("new_cast"),
+        top_style=str(data.get("style") or ""),
+    )
+    raw_bindings = data.get("clip_bindings") if isinstance(data.get("clip_bindings"), list) else []
+    bindings = []
+    for item in raw_bindings:
+        if not isinstance(item, dict):
+            continue
+        bid = str(item.get("box_id") or item.get("id") or "").strip()
+        if not bid:
+            continue
+        cast_list = [str(c).strip() for c in (item.get("cast") or []) if str(c).strip()]
+        place = str(item.get("place") or "").strip()
+        subject_links = []
+        for lk in item.get("subject_links") or []:
+            if isinstance(lk, dict):
+                lbl = str(lk.get("label") or "").strip()
+                ent = str(lk.get("entity") or "").strip()
+                if lbl and ent:
+                    subject_links.append({"label": lbl, "entity": ent})
+        bindings.append({
+            "box_id": bid,
+            "cast": cast_list,
+            "place": place,
+            "subject_links": subject_links,
+        })
+    raw_notes = data.get("notes") if isinstance(data.get("notes"), list) else []
+    notes = [str(n).strip() for n in raw_notes if isinstance(n, str) and str(n).strip()]
+    return {
+        "cast_updates": cast_updates,
+        "clip_bindings": bindings,
+        "notes": notes,
+    }
+
+
+async def generate_cast(
+    timeline_dict: dict,
+    *,
+    instruction: str = "",
+    mode: str = "sync",
+    bind_clips: bool = True,
+    backend_ctx=None,
+) -> dict:
+    """Create/update Cast entities (`timeline.bible`) & visual style with AI, and bind clips cleanly."""
+    clean_mode = str(mode or "sync").strip().lower()
+    if clean_mode not in VALID_CAST_MODES:
+        raise ValueError(f"mode must be one of {', '.join(VALID_CAST_MODES)}.")
+
+    working = copy.deepcopy(timeline_dict if isinstance(timeline_dict, dict) else {"version": 1, "prompt": "", "boxes": []})
+    working.setdefault("version", 1)
+    working.setdefault("prompt", "")
+    boxes = working.setdefault("boxes", [])
+    if not isinstance(boxes, list):
+        raise ValueError("timeline.boxes must be a list.")
+
+    story = _story_meta(working)
+    clean_instruction = str(instruction or "").strip()
+    notes: list[str] = []
+    job = _ctx_get(backend_ctx, "job")
+    if job is not None:
+        job.report("Generating & syncing Cast with AI...", stage="cast", current=0, total=1)
+
+    mode_rules = {
+        "sync": (
+            "Mode: SYNC. Reconcile the Cast registry and visual style with the Story Brief, existing clips, "
+            "existing Cast entries, and any user instruction. Create missing characters, places, and key props, "
+            "update descriptions/voices/looks where improved, and remove entries only if explicitly requested."
+        ),
+        "generate": (
+            "Mode: GENERATE. Create or expand a cohesive Cast (characters, places, key props) and shared visual style "
+            "primarily from the Story Brief (premise, rules, format, idea images) and user instruction."
+        ),
+        "extract": (
+            "Mode: EXTRACT. Extract characters, places, and key props directly from the existing clips' prompts, "
+            "`subject_definitions:`, and beats (plus any user instruction) without inventing unrelated cast."
+        ),
+    }
+
+    template_block = story_templates.load_prompt_block(story["template"])
+    system_parts = [
+        "You are MiniMax H3 Continuity Studio's AI Cast Director. You create, update, and organize the project's "
+        "Cast registry (`timeline.bible.entities` + `bible.style.look`) and map Cast entities to timeline clips.",
+        mode_rules[clean_mode],
+        "Return a single valid JSON object with keys: `cast_updates` (`{upsert, remove, style}`), `clip_bindings`, and `notes`.",
+        "Cast entity rules:\n"
+        "- Each `cast_updates.upsert` item has: `id` (existing `eN` id when updating, or `\"\"` when creating), "
+        "`name` (clear memorable name — replace generic placeholders like 'Character 1' when appropriate), "
+        "`kind` (`\"character\"`, `\"place\"`, or `\"prop\"`), `description` (concrete time-invariant visual traits, "
+        "silhouette, materials, wardrobe, or architecture; no clip-specific action), `voice` (vocal quality for speaking "
+        "characters, else `\"\"`), `pictures` (ONLY exact enabled slot names like `\"image17\"` from Available reference "
+        "picture slots — NEVER invent `@image1`/`@image2`; use `[]` when no matching image slot exists), and `looks` "
+        "(`[]` unless a mid-story look change starts at a known clip id).\n"
+        "- Set `cast_updates.style` to a clean full-frame shared visual style sentence (no unsolicited vignette, film grain, or letterboxing) if appropriate, else `\"\"`.\n"
+        "- For each clip in `clip_bindings`, provide `{box_id, cast: [entity names], place: location_name_or_empty, "
+        "subject_links: [{label: \"<Subject 1>\", entity: \"Entity Name\"}]}` linking every `<Subject N>` in that clip's `subject_definitions:` to its Cast entity name.",
+    ]
+    if story["format"].strip():
+        system_parts.append(f"Creative format / style guidance: {story['format'].strip()}")
+    if story["rules"].strip():
+        system_parts.append("Story Direction / Rules:\n" + story["rules"].strip())
+    if template_block:
+        system_parts.append(template_block)
+    system = "\n\n".join(system_parts)
+
+    user_parts = []
+    if story["title"].strip():
+        user_parts.append(f"Title: {story['title'].strip()}")
+    if story["format"].strip():
+        user_parts.append(f"Story format: {story['format'].strip()}")
+    if story["premise"].strip():
+        user_parts.append(f"Premise: {story['premise'].strip()}")
+    if story["continuity_notes"].strip():
+        user_parts.append(f"Continuity notes: {story['continuity_notes'].strip()}")
+    if working.get("prompt"):
+        user_parts.append(f"Shared style/direction: {working['prompt']}")
+    direction_block = _format_story_direction_block(story)
+    if direction_block:
+        user_parts.append(direction_block)
+    cast_block = _format_cast_block(working, show_empty_hint=True)
+    if cast_block:
+        user_parts.append(cast_block)
+    user_parts.append(_format_available_pictures_block(working, backend_ctx))
+    ref_block = _format_ref_descriptions(working)
+    if ref_block:
+        user_parts.append(ref_block)
+
+    if boxes:
+        clip_lines = ["Timeline clips:"]
+        for i, box in enumerate(boxes, 1):
+            if not isinstance(box, dict):
+                continue
+            bid = str(box.get("id") or f"box{i}")
+            beat = str(box.get("beat") or "").strip()
+            prompt_str = str(box.get("prompt") or "").strip()
+            subs = story_bible.subject_lines(prompt_str)
+            parts = [f"- Clip {i} (box_id={bid})"]
+            if beat:
+                parts.append(f"beat: {beat}")
+            if subs:
+                sub_summary = "; ".join(f"{lbl}: {desc[:180]}" for lbl, (_, _, desc) in subs.items())
+                parts.append(f"subject_definitions: {sub_summary}")
+            elif prompt_str:
+                parts.append(f"prompt: {prompt_str[:400]}")
+            clip_lines.append(" | ".join(parts))
+        user_parts.append("\n".join(clip_lines))
+
+    if clean_instruction:
+        user_parts.append(f"User Cast direction: {clean_instruction}")
+    else:
+        user_parts.append("Create or update all needed Cast entities (characters, places, props), visual style, and clip bindings.")
+
+    user = "\n\n".join(user_parts)
+    images = _collect_prompt_images(working, backend_ctx)
+
+    first_reply = await _call_backend(
+        system,
+        user,
+        images,
+        ctx=backend_ctx,
+        response_format=CAST_RESPONSE_FORMAT,
+        min_max_length=OUTLINE_MIN_MAX_LENGTH,
+        seed_offset=0,
+    )
+    parsed_cast = _parse_cast_reply(first_reply)
+    if parsed_cast is None:
+        retry_example = (
+            '{"cast_updates": {"upsert": [{"id": "", "name": "...", "kind": "character", "description": "...", '
+            '"voice": "", "pictures": [], "looks": []}], "remove": [], "style": ""}, '
+            '"clip_bindings": [{"box_id": "...", "cast": ["..."], "place": "", "subject_links": []}], "notes": []}'
+        )
+        retry_reply = await _call_backend(
+            system,
+            user + f"\n\nPlease reply with ONLY a valid JSON object matching: {retry_example}.",
+            images,
+            ctx=backend_ctx,
+            response_format=CAST_RESPONSE_FORMAT,
+            min_max_length=OUTLINE_MIN_MAX_LENGTH,
+            seed_offset=1,
+        )
+        parsed_cast = _parse_cast_reply(retry_reply)
+        if parsed_cast is None:
+            raise ValueError("The model returned an unusable Cast reply. Try again.")
+
+    _, cast_changes = _apply_cast_mutations(working, parsed_cast["cast_updates"], backend_ctx=backend_ctx)
+    notes.extend(parsed_cast.get("notes") or [])
+
+    bound_box_ids: list[str] = []
+    if bind_clips and boxes:
+        entities = _cast_entities(working)
+        by_id = {e["id"]: e for e in entities}
+        by_name = {str(e.get("name") or "").strip().casefold(): e for e in entities if e.get("name")}
+        bindings_by_id = {b["box_id"]: b for b in (parsed_cast.get("clip_bindings") or [])}
+
+        for idx, box in enumerate(boxes):
+            if not isinstance(box, dict):
+                continue
+            bid = str(box.get("id") or f"box{idx + 1}")
+            before_box = copy.deepcopy(box)
+
+            prompt_str = str(box.get("prompt") or "")
+            if prompt_str:
+                allowed, shared = _allowed_slots(working, box, backend_ctx)
+                sanitized = _sanitize_mentions(prompt_str, allowed, shared, notes=notes)
+                if "subject_definitions:" in sanitized:
+                    sanitized = _ensure_canonical_h3_structure(
+                        sanitized,
+                        beat=str(box.get("beat") or ""),
+                        has_keyframe_anchor=bool(box.get("first") or box.get("last")),
+                    )
+                box["prompt"] = sanitized
+                prompt_str = sanitized
+
+            if not entities:
+                continue
+
+            binding = bindings_by_id.get(bid)
+            explicit_cast = list(binding["cast"]) if binding else []
+            explicit_place = binding["place"] if binding else ""
+            explicit_links = binding["subject_links"] if binding else []
+
+            # Resolve explicit subject_links first if the clip has subject_definitions:
+            found_lines = story_bible.subject_lines(prompt_str)
+            resolved_explicit_links: dict[str, str] = {}
+            for lk in explicit_links:
+                lbl = _normalize_retention_target(lk["label"])
+                if lbl not in found_lines:
+                    continue
+                target_key = lk["entity"]
+                ent = by_id.get(target_key) or by_name.get(target_key.casefold())
+                if ent is not None:
+                    resolved_explicit_links[lbl] = ent["id"]
+
+            allowed, shared = _allowed_slots(working, box, backend_ctx)
+
+            # Infer entity mentions in prompt/beat if LLM didn't return an explicit clip_binding entry
+            if not explicit_cast and not explicit_place and not found_lines:
+                haystack = f"{box.get('beat') or ''}\n{prompt_str}"
+                for ent in entities:
+                    ename = str(ent.get("name") or "").strip()
+                    if ename and re.search(rf"(?<!\w){re.escape(ename)}(?!\w)", haystack, re.IGNORECASE):
+                        if ent.get("kind") == "place" and not explicit_place:
+                            explicit_place = ename
+                        else:
+                            explicit_cast.append(ename)
+
+            if found_lines or explicit_cast or explicit_place:
+                final_prompt, resolved_cast, resolved_sched = _apply_cast_bindings(
+                    working,
+                    box,
+                    idx,
+                    prompt_str,
+                    explicit_cast,
+                    explicit_place,
+                    allowed,
+                    shared,
+                    explicit_links=resolved_explicit_links,
+                )
+                if found_lines:
+                    box["prompt"] = final_prompt
+                if resolved_cast:
+                    box["cast"] = resolved_cast
+                if resolved_sched is not None:
+                    box["schedule"] = resolved_sched
+                _promote_box_memory_to_cast(working, box)
+
+            if box != before_box and bid not in bound_box_ids:
+                bound_box_ids.append(bid)
+
+    if job is not None:
+        job.report("Cast updated.", stage="cast", current=1, total=1)
+
+    return {
+        "timeline": working,
+        "notes": notes,
+        "cast_changes": cast_changes,
+        "bound_box_ids": bound_box_ids,
     }
 
 
@@ -3477,7 +5261,7 @@ def _resolve_snapshot_from_body(body: dict) -> dict | None:
 
 
 class WriterJob:
-    """One background Story job (`outline`, `expand`, `ripple`, or `still_prompts`)."""
+    """One background Story job (`outline`, `expand`, `ripple`, `write`, `cast`, or `still_prompts`)."""
 
     def __init__(self, kind: str, project_id: str = "", request_id: str | None = None, client: str = ""):
         self.id = secrets.token_urlsafe(12)
@@ -3487,6 +5271,10 @@ class WriterJob:
         self.client = str(client or "")
         self.state = "running"
         self.progress = f"Starting {kind}..."
+        self.stage = ""
+        self.current = 0
+        self.total = 0
+        self.message = self.progress
         self.notes = []
         self.result = None
         self.error = None
@@ -3496,8 +5284,23 @@ class WriterJob:
         self.comfy = None
         self.still_plan = None
 
-    def report(self, message: str):
-        self.progress = str(message)
+    def report(
+        self,
+        message: str,
+        *,
+        stage: str | None = None,
+        current: int | None = None,
+        total: int | None = None,
+    ):
+        text = str(message)
+        self.progress = text
+        self.message = text
+        if stage is not None:
+            self.stage = str(stage)
+        if current is not None:
+            self.current = int(current)
+        if total is not None:
+            self.total = int(total)
 
     def view(self) -> dict:
         payload = {
@@ -3505,6 +5308,10 @@ class WriterJob:
             "kind": self.kind,
             "state": self.state,
             "progress": self.progress,
+            "stage": self.stage,
+            "current": self.current,
+            "total": self.total,
+            "message": self.message,
             "notes": list(self.notes),
         }
         if self.project_id:
@@ -3521,7 +5328,7 @@ class WriterJob:
 
 
 class WriterJobs:
-    """Manages active & recent Story jobs (`outline`, `expand`, `ripple`, `check`, `still_prompts`)."""
+    """Manages active & recent Story jobs (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`)."""
 
     def __init__(self, keep: int = KEEP_SECONDS, comfy=None):
         self.keep = keep
@@ -3572,25 +5379,40 @@ class WriterJobs:
                 job.result = result
                 partial = bool(isinstance(result, dict) and result.get("failed"))
                 job.state = "partial" if partial else "done"
-                job.progress = "Done with warnings." if partial else "Done."
+                done_msg = "Done with warnings." if partial else "Done."
+                job.progress = done_msg
+                job.message = done_msg
             except asyncio.CancelledError:
                 job.state = "cancelled"
                 job.progress = "Cancelled."
+                job.message = "Cancelled."
             except ValueError as err:
                 job.state = "failed"
                 job.error = str(err)
                 job.progress = "Failed."
+                job.message = "Failed."
             except Exception:
                 logging.error("H3 Story writer (%s) failed.\n%s", kind, traceback.format_exc())
                 job.state = "failed"
                 job.error = "Story writer failed unexpectedly; check the ComfyUI console for details."
                 job.progress = "Failed."
+                job.message = "Failed."
             finally:
                 job.ended = time.monotonic()
                 self.updated(job)
 
         job.task = asyncio.get_running_loop().create_task(_runner())
-        return {"ok": True, "job": job.id, "kind": kind}
+
+        def _on_done(task):
+            if task.cancelled() and job.state == "running":
+                job.state = "cancelled"
+                job.progress = "Cancelled."
+                job.message = "Cancelled."
+                job.ended = time.monotonic()
+                self.updated(job)
+
+        job.task.add_done_callback(_on_done)
+        return {"ok": True, "job": job.id, "job_id": job.id, "kind": kind, "status": "running"}
 
     def start_outline(self, body: dict) -> dict:
         self.forget()
@@ -3601,12 +5423,32 @@ class WriterJobs:
             if not isinstance(body, dict):
                 raise ValueError("The outline request must be a JSON object.")
             tl, sequence = _resolve_timeline_from_body(body)
-            total_seconds = float(0 if body.get("total_seconds") is None else body.get("total_seconds"))
+            raw_total = body.get("total_seconds")
+            total_seconds = None if raw_total is None else float(raw_total)
+            if total_seconds is not None and (total_seconds < 0 or total_seconds > MAX_TOTAL_SECONDS):
+                raise ValueError(f"total_seconds must be between 0 and {MAX_TOTAL_SECONDS}.")
+            raw_pacing = body.get("pacing")
+            pacing = None if raw_pacing is None or raw_pacing == "" else str(raw_pacing).strip().lower()
+            if pacing is not None and pacing not in VALID_PACINGS:
+                raise ValueError(f"pacing must be one of {', '.join(VALID_PACINGS)}.")
+            raw_cc = body.get("clip_count")
+            if raw_cc is None or raw_cc == "":
+                clip_count = None
+            elif isinstance(raw_cc, bool):
+                raise ValueError(f"clip_count must be an integer between 0 and {MAX_PLANNED_BOXES}.")
+            else:
+                clip_count = int(raw_cc)
+                if not 0 <= clip_count <= MAX_PLANNED_BOXES:
+                    raise ValueError(f"clip_count must be an integer between 0 and {MAX_PLANNED_BOXES}.")
+            raw_replace = body.get("replace_existing")
+            replace_existing = None if raw_replace is None else bool(raw_replace)
+            update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))
             context_frames = int(39 if body.get("context_frames") is None else body.get("context_frames"))
-            if total_seconds < 0:
-                raise ValueError("total_seconds must be non-negative.")
             if context_frames < 0:
                 raise ValueError("context_frames must be non-negative.")
+            raw_rendered = body.get("rendered_ids")
+            rendered_ids = set(str(r) for r in raw_rendered) if isinstance(raw_rendered, (list, tuple, set)) else set()
+            rendered_ids |= _rendered_box_ids_from_sequence(sequence)
         except (ValueError, TypeError) as err:
             return {"ok": False, "error": str(err)}
         project_id = str(body.get("project_id") or "").strip()
@@ -3616,7 +5458,12 @@ class WriterJobs:
             lambda job: outline(
                 tl,
                 total_seconds=total_seconds,
+                pacing=pacing,
+                clip_count=clip_count,
+                replace_existing=replace_existing,
+                update_cast=update_cast,
                 context_frames=context_frames,
+                rendered_ids=rendered_ids,
                 backend_ctx=self._build_ctx(body, job, sequence),
             ),
             request_id=body.get("request_id"),
@@ -3638,6 +5485,7 @@ class WriterJobs:
             force = bool(body.get("force", False))
             instruction = str(body.get("instruction") or "").strip()
             update_premise = bool(body.get("update_premise", False))
+            update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))
             advanced = bool(body.get("advanced", False))
         except (ValueError, TypeError) as err:
             return {"ok": False, "error": str(err)}
@@ -3652,6 +5500,7 @@ class WriterJobs:
                 force=force,
                 instruction=instruction,
                 update_premise=update_premise,
+                update_cast=update_cast,
                 advanced=advanced,
             ),
             request_id=body.get("request_id"),
@@ -3667,11 +5516,15 @@ class WriterJobs:
             if not isinstance(body, dict):
                 raise ValueError("The ripple request must be a JSON object.")
             tl, sequence = _resolve_timeline_from_body(body)
-            from_box_id = str(body.get("from_box_id") or "").strip()
-            if not from_box_id:
+            all_unexpanded = bool(body.get("all_unexpanded", False))
+            from_box_id = str(body.get("from_box_id") or "").strip() or None
+            if not from_box_id and not all_unexpanded:
                 raise ValueError("from_box_id is required.")
             include_protected = bool(body.get("include_protected", False))
             all_later = bool(body.get("all_later", False))
+            raw_adv = body.get("advanced")
+            advanced = None if raw_adv is None else bool(raw_adv)
+            update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))
             raw_rendered = body.get("rendered_ids")
             rendered_ids = set(str(r) for r in raw_rendered) if isinstance(raw_rendered, (list, tuple, set)) else set()
             rendered_ids |= _rendered_box_ids_from_sequence(sequence)
@@ -3687,6 +5540,103 @@ class WriterJobs:
                 rendered_ids=rendered_ids,
                 include_protected=include_protected,
                 all_later=all_later,
+                advanced=advanced,
+                update_cast=update_cast,
+                all_unexpanded=all_unexpanded,
+                backend_ctx=self._build_ctx(body, job, sequence),
+            ),
+            request_id=body.get("request_id"),
+            client=str(body.get("client") or ""),
+        )
+
+    def start_write(self, body: dict) -> dict:
+        self.forget()
+        refused = self.busy()
+        if refused is not None:
+            return refused
+        try:
+            if not isinstance(body, dict):
+                raise ValueError("The write story request must be a JSON object.")
+            tl, sequence = _resolve_timeline_from_body(body)
+            scope = str(body.get("scope") or "full").strip().lower()
+            if scope not in VALID_WRITE_SCOPES:
+                raise ValueError(f"scope must be one of {', '.join(VALID_WRITE_SCOPES)}.")
+            raw_total = body.get("total_seconds")
+            total_seconds = None if raw_total is None else float(raw_total)
+            if total_seconds is not None and (total_seconds < 0 or total_seconds > MAX_TOTAL_SECONDS):
+                raise ValueError(f"total_seconds must be between 0 and {MAX_TOTAL_SECONDS}.")
+            raw_pacing = body.get("pacing")
+            pacing = None if raw_pacing is None or raw_pacing == "" else str(raw_pacing).strip().lower()
+            if pacing is not None and pacing not in VALID_PACINGS:
+                raise ValueError(f"pacing must be one of {', '.join(VALID_PACINGS)}.")
+            raw_cc = body.get("clip_count")
+            if raw_cc is None or raw_cc == "":
+                clip_count = None
+            elif isinstance(raw_cc, bool):
+                raise ValueError(f"clip_count must be an integer between 0 and {MAX_PLANNED_BOXES}.")
+            else:
+                clip_count = int(raw_cc)
+                if not 0 <= clip_count <= MAX_PLANNED_BOXES:
+                    raise ValueError(f"clip_count must be an integer between 0 and {MAX_PLANNED_BOXES}.")
+            raw_replace = body.get("replace_existing")
+            replace_existing = None if raw_replace is None else bool(raw_replace)
+            raw_adv = body.get("advanced")
+            advanced = None if raw_adv is None else bool(raw_adv)
+            update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))
+            context_frames = int(39 if body.get("context_frames") is None else body.get("context_frames"))
+            if context_frames < 0:
+                raise ValueError("context_frames must be non-negative.")
+            raw_rendered = body.get("rendered_ids")
+            rendered_ids = set(str(r) for r in raw_rendered) if isinstance(raw_rendered, (list, tuple, set)) else set()
+            rendered_ids |= _rendered_box_ids_from_sequence(sequence)
+        except (ValueError, TypeError) as err:
+            return {"ok": False, "error": str(err)}
+        project_id = str(body.get("project_id") or "").strip()
+        return self._launch(
+            "write",
+            project_id,
+            lambda job: write_story(
+                tl,
+                scope=scope,
+                total_seconds=total_seconds,
+                pacing=pacing,
+                clip_count=clip_count,
+                replace_existing=replace_existing,
+                advanced=advanced,
+                update_cast=update_cast,
+                context_frames=context_frames,
+                rendered_ids=rendered_ids,
+                backend_ctx=self._build_ctx(body, job, sequence),
+            ),
+            request_id=body.get("request_id"),
+            client=str(body.get("client") or ""),
+        )
+
+    def start_cast(self, body: dict) -> dict:
+        self.forget()
+        refused = self.busy()
+        if refused is not None:
+            return refused
+        try:
+            if not isinstance(body, dict):
+                raise ValueError("The cast request must be a JSON object.")
+            tl, sequence = _resolve_timeline_from_body(body)
+            instruction = str(body.get("instruction") or "").strip()
+            mode = str(body.get("mode") or "sync").strip().lower()
+            if mode not in VALID_CAST_MODES:
+                raise ValueError(f"mode must be one of {', '.join(VALID_CAST_MODES)}.")
+            bind_clips = bool(True if body.get("bind_clips") is None else body.get("bind_clips"))
+        except (ValueError, TypeError) as err:
+            return {"ok": False, "error": str(err)}
+        project_id = str(body.get("project_id") or "").strip()
+        return self._launch(
+            "cast",
+            project_id,
+            lambda job: generate_cast(
+                tl,
+                instruction=instruction,
+                mode=mode,
+                bind_clips=bind_clips,
                 backend_ctx=self._build_ctx(body, job, sequence),
             ),
             request_id=body.get("request_id"),

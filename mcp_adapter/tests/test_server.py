@@ -63,6 +63,12 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
             got = await client.get_prompt('render_and_review', {'project_id': 'p1', 'timeline_node': '2'})
             self.assertTrue(got.messages)
             self.assertIn('h3_plan_video', got.messages[0].content.text)
+            story_prompt = await client.get_prompt('author_story', {'premise': 'Neon chase', 'target_seconds': '45'})
+            self.assertTrue(story_prompt.messages)
+            story_text = story_prompt.messages[0].content.text
+            self.assertIn('action="write"', story_text)
+            self.assertIn('action="cast"', story_text)
+            self.assertIn('upsert_cast_entity', story_text)
 
     async def test_tool_annotations_distinguish_read_only_write_and_destructive(self):
         async with Client(self.server()) as client:

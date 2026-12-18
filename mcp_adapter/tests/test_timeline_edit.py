@@ -320,3 +320,179 @@ class TimelineEditTest(unittest.TestCase):
         by_id2 = {b['id']: b for b in saved2['timeline']['boxes']}
         self.assertNotIn('freeze', by_id2['other'])
         self.assertNotIn('loop_to_start', by_id2['loop_end'])
+
+    def test_cast_and_story_operations_full_lifecycle_and_seed_preservation(self):
+        # Add a second clip with explicit memory='off' so we verify memory promotion rules too.
+        self.doc['timeline']['boxes'].append({'id': 'b2', 'frames': 68, 'seed': 42, 'prompt': 'Hall', 'memory': 'off'})
+        self.doc['timeline']['boxes'][0]['memory'] = 'scene'
+
+        ops = [
+            TimelineOperation(
+                op='set_story',
+                story_patch={
+                    'title': 'POC Monster',
+                    'premise': 'A loopable video showcasing a futuristic biomech monster.',
+                    'rules': 'Slow macro orbit.',
+                    'format': 'Sci-Fi Loop',
+                    'total_seconds': 24,
+                    'pacing': 'slow',
+                    'clip_count': 3,
+                    'dialogue_mode': 'none',
+                    'dialogue_language': 'en',
+                    'audio_mood': 'sub-bass drone',
+                    'prompt_detail': 'advanced',
+                    'continuity_notes': 'Keep floor reflections consistent.',
+                    'idea_images': [{'filename': 'mood.png'}],
+                },
+            ),
+            TimelineOperation(op='set_bible_style', style_look='Clean clinical sci-fi cinematography, crisp shallow focus'),
+            TimelineOperation(
+                op='upsert_cast_entity',
+                name='Biomech Monster',
+                kind='character',
+                description='Sleek obsidian biomechanical creature with glowing amber vents',
+                voice='Low metallic sub-harmonic growl',
+                pictures=['image1'],
+                looks=[{'from': 'b2', 'description': 'Vents flared bright white during surge'}],
+            ),
+            TimelineOperation(
+                op='upsert_cast_entity',
+                name='Flooded Containment Hall',
+                kind='place',
+                description='Circular dark steel chamber with shallow mirrored water',
+            ),
+            TimelineOperation(
+                op='upsert_cast_entity',
+                name='Energy Core',
+                kind='prop',
+                description='Floating translucent power cell',
+            ),
+            TimelineOperation(op='set_box_cast', box_id='b1', cast={'<Subject 1>': 'e1', '<Subject 2>': 'e2'}),
+            TimelineOperation(op='set_box_schedule', box_id='b1', schedule={'entities': ['e1', 'e3', 'e1'], 'place': 'e2'}),
+            # b2 has explicit memory='off' -> must NOT be overridden to 'cast'.
+            TimelineOperation(op='set_box_cast', box_id='b2', cast={'<Subject 1>': 'e1'}),
+        ]
+        res = self.tools.h3_timeline_edit(self.target, {'project': 1, 'snapshot': 1}, ops)
+        self.assertEqual(res['revision']['project'], 2)
+        self.assertEqual(res['applied_operations'], [
+            'set_story',
+            'set_bible_style',
+            'upsert_cast_entity:e1',
+            'upsert_cast_entity:e2',
+            'upsert_cast_entity:e3',
+            'set_box_cast:b1',
+            'set_box_schedule:b1',
+            'set_box_cast:b2',
+        ])
+
+        saved = json.loads(res['document_json'])
+        tl = saved['timeline']
+        self.assertEqual(tl['boxes'][0]['seed'], 18446744073709551615)
+        self.assertEqual(tl['story']['title'], 'POC Monster')
+        self.assertEqual(tl['story']['total_seconds'], 24)
+        self.assertEqual(tl['story']['pacing'], 'slow')
+        self.assertEqual(tl['story']['clip_count'], 3)
+        self.assertEqual(tl['story']['dialogue_mode'], 'none')
+        self.assertEqual(tl['story']['prompt_detail'], 'advanced')
+        self.assertEqual(tl['bible']['next'], 4)
+        self.assertEqual(tl['bible']['style'], {'look': 'Clean clinical sci-fi cinematography, crisp shallow focus'})
+        by_eid = {e['id']: e for e in tl['bible']['entities']}
+        self.assertEqual(by_eid['e1']['name'], 'Biomech Monster')
+        self.assertEqual(by_eid['e1']['pictures'], ['image1'])
+        self.assertEqual(by_eid['e1']['looks'][0]['from'], 'b2')
+        self.assertEqual(by_eid['e2']['kind'], 'place')
+        self.assertEqual(by_eid['e2']['pictures'], [])
+        self.assertEqual(by_eid['e3']['kind'], 'prop')
+
+        boxes = {b['id']: b for b in tl['boxes']}
+        self.assertEqual(boxes['b1']['cast'], {'<Subject 1>': 'e1', '<Subject 2>': 'e2'})
+        self.assertEqual(boxes['b1']['schedule'], {'entities': ['e1', 'e3'], 'place': 'e2'})
+        self.assertEqual(boxes['b1']['memory'], 'cast')
+        self.assertEqual(boxes['b2']['memory'], 'off')
+
+        # Update existing entity by case-insensitive name (preserves pictures, looks, voice, pins) and merge cast + patch story.
+        self.doc['timeline']['bible']['entities'][0]['pins'] = [{'box': 'b1', 'frame': 12}]
+        self.doc['timeline']['bible']['entities'][0]['voice_clip'] = 'audio4'
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [
+                TimelineOperation(
+                    op='upsert_cast_entity',
+                    name='biomech monster',
+                    description='Updated biomech description',
+                ),
+                TimelineOperation(op='set_box_cast', box_id='b1', cast={'<Subject 3>': 'e3'}, merge=True),
+                TimelineOperation(op='set_story', story_patch={'pacing': 'balanced'}),
+            ],
+        )
+        saved2 = json.loads(res2['document_json'])
+        e1_updated = next(e for e in saved2['timeline']['bible']['entities'] if e['id'] == 'e1')
+        self.assertEqual(e1_updated['description'], 'Updated biomech description')
+        self.assertEqual(e1_updated['pictures'], ['image1'])
+        self.assertEqual(e1_updated['voice'], 'Low metallic sub-harmonic growl')
+        self.assertEqual(e1_updated['voice_clip'], 'audio4')
+        self.assertEqual(e1_updated['looks'][0]['from'], 'b2')
+        self.assertEqual(e1_updated['pins'], [{'box': 'b1', 'frame': 12}])
+        self.assertEqual(saved2['timeline']['boxes'][0]['cast'], {
+            '<Subject 1>': 'e1', '<Subject 2>': 'e2', '<Subject 3>': 'e3',
+        })
+        self.assertEqual(saved2['timeline']['story']['pacing'], 'balanced')
+        self.assertEqual(saved2['timeline']['story']['total_seconds'], 24)
+
+        # Changing a character entity's kind away from 'character' drops its voice_clip (matching story_bible.py).
+        res_kind = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='upsert_cast_entity', entity_id='e1', kind='prop')],
+        )
+        saved_kind = json.loads(res_kind['document_json'])
+        e1_prop = next(e for e in saved_kind['timeline']['bible']['entities'] if e['id'] == 'e1')
+        self.assertEqual(e1_prop['kind'], 'prop')
+        self.assertNotIn('voice_clip', e1_prop)
+
+        # Remove Cast entities (one by entity_id, one by case-insensitive name) -> cleans box.cast & box.schedule.
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 4, 'snapshot': 1},
+            [
+                TimelineOperation(op='remove_cast_entity', entity_id='e2'),
+                TimelineOperation(op='remove_cast_entity', name='ENERGY CORE'),
+                TimelineOperation(op='set_box_schedule', box_id='b2', schedule=None),
+            ],
+        )
+        saved3 = json.loads(res3['document_json'])
+        self.assertEqual([e['id'] for e in saved3['timeline']['bible']['entities']], ['e1'])
+        b1_after = saved3['timeline']['boxes'][0]
+        self.assertEqual(b1_after['cast'], {'<Subject 1>': 'e1'})
+        self.assertEqual(b1_after['schedule'], {'entities': ['e1'], 'place': None})
+
+    def test_cast_and_story_operation_validation_errors(self):
+        # Populate one valid entity e1 first for reference tests.
+        self.doc['timeline']['bible'] = {
+            'entities': [{'id': 'e1', 'kind': 'character', 'name': 'Mara', 'pictures': [], 'description': '', 'looks': []}],
+            'next': 2,
+        }
+        bad_ops = [
+            TimelineOperation(op='upsert_cast_entity'),
+            TimelineOperation(op='upsert_cast_entity', entity_id='bad_id', name='X'),
+            TimelineOperation(op='upsert_cast_entity', name='X', pictures=['not_an_image']),
+            TimelineOperation(op='upsert_cast_entity', name='X', looks=[{'from': 'b1', 'description': 'a'}, {'from': 'b1', 'description': 'b'}]),
+            TimelineOperation(op='remove_cast_entity', entity_id='e99'),
+            TimelineOperation(op='set_bible_style'),
+            TimelineOperation(op='set_box_cast', box_id='b1', cast={'<Subject 1>': 'e99'}),
+            TimelineOperation(op='set_box_schedule', box_id='b1', schedule={'entities': ['e99'], 'place': None}),
+            TimelineOperation(op='set_box_schedule', box_id='b1', schedule={'entity': ['e1']}),
+            TimelineOperation(op='set_story', story_patch={'unknown_key': 1}),
+            TimelineOperation(op='set_story', story_patch={'total_seconds': 999}),
+            TimelineOperation(op='set_story', story_patch={'pacing': 'warp_speed'}),
+            TimelineOperation(op='set_story', story_patch={'clip_count': 101}),
+            TimelineOperation(op='set_story', story_patch={'dialogue_mode': 'opera'}),
+            TimelineOperation(op='set_story', story_patch={'prompt_detail': 'ultra'}),
+            TimelineOperation(op='set_story', story_patch={'idea_images': ['not-a-dict.png']}),
+        ]
+        for bad_op in bad_ops:
+            with self.subTest(op=bad_op.op, bad_op=bad_op.model_dump(exclude_none=True)):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(self.target, copy.deepcopy(self.rev), [bad_op])
+                self.assertEqual(err.exception.code, 'invalid_arguments')

@@ -20,7 +20,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Job handle (`JobHandle`)**: `{"kind":"managed"|"video"|"story"|"still"|"reference","id":"...","target":...,"request_key":...}`.
 - **Exact documents & `uint64` seeds**: `h3_get_project` returns `document_json` (a JSON **string**), `revision`, and for native targets a lightweight `checkpoints` summary list. Managed revisions are `{"project":N}`; native revisions are `{"project":N,"snapshot":M}`. Pass revisions unchanged. Parse/edit/stringify `document_json` with arbitrary-precision integers (seeds can reach `18446744073709551615`) and preserve unknown creative/consumer fields. For structured NLE or settings mutations without manual full-document editing, use `h3_timeline_edit`.
 - **Direct structured outputs**: All metadata, list, plan, status, take, job, and inspection tools return direct structured JSON objects (no opaque `arguments_json` or `data_json` wrappers). `document_json` and `workflow_json` remain JSON strings specifically for lossless `uint64` and opaque-field round-trips.
-- **Native document shape**: `{title,sequence,timeline,settings,story_settings,extra_widgets,...}`. Story premise, rules, template, per-clip `beat`, `ending_summary`, `story_outdated`, `prompt_origin`, and Cast entities live directly on `timeline` (`timeline.story`, `timeline.boxes[]`, `timeline.bible`). `settings` includes `width`, `height`, `context_frames`, `carry_audio`, `ref_image_size`, `audio_context_frames`, and `pin_target_audio`. Other captured workflow widget inputs live in `extra_widgets` (`node_id/type/widget_name`).
+- **Native document shape**: `{title,sequence,timeline,settings,story_settings,extra_widgets,...}`. Story brief (`title`, `premise`, `rules`, `format`, `template`, `total_seconds`, `pacing`, `clip_count`, `dialogue_mode`, `dialogue_language`, `audio_mood`, `prompt_detail`, `continuity_notes`, `idea_images`), per-clip `beat`, `ending_summary`, `story_outdated`, `prompt_origin`, `cast`, `schedule`, and Cast entities/style live directly on `timeline` (`timeline.story`, `timeline.boxes[]`, `timeline.bible`). `settings` includes `width`, `height`, `context_frames`, `carry_audio`, `ref_image_size`, `audio_context_frames`, and `pin_target_audio`. Other captured workflow widget inputs live in `extra_widgets` (`node_id/type/widget_name`).
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
@@ -166,7 +166,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `WRITE`
 - **Parameters**: `target`, `expected_revision`, `operations` (non-empty list of typed `TimelineOperation` objects)
 - **Routes**: `POST /h3c/agent/projects/read`, `POST /h3c/agent/projects/save`, `GET /h3c/api/v1/projects/{project_id}`, `PUT /h3c/api/v1/projects/{project_id}`
-- **Behavior**: Revision-checked, `uint64`-seed-safe NLE and settings editor that preserves unknown metadata and automatically manages required `timeline.requires` feature flags (`clip-edits-1`, `video-layers-1`, `scene-map-1`). Supported `operations[].op` values:
+- **Behavior**: Revision-checked, `uint64`-seed-safe NLE, Cast/Bible, Story, and settings editor that preserves unknown metadata and automatically manages required `timeline.requires` feature flags (`clip-edits-1`, `video-layers-1`, `scene-map-1`). Supported `operations[].op` values:
   - `set_settings` (`settings`, including `pin_target_audio` and chain settings)
   - `set_loop` (`loop` boolean, optional `box_id` or `box_index` defaulting to the last clip — sets/clears `loop_to_start` on the last clip only, rejecting non-last, imported, freeze-frame, or multi-layer last clips, and omitting `loop_to_start` when `false`)
   - `upsert_box` (`box_id`, `box` including optional last-clip `loop_to_start`, `seed?`, `index?`), `delete_box` (`box_id`) — automatically strips `loop_to_start` from any box that ceases to be the last clip
@@ -178,6 +178,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
   - `upsert_layer` (`box_id`, `layer_id`, `layer`, `switch?`), `remove_layer` (`box_id`, `layer_id`)
   - `upsert_audio_clip` (`audio_clip` — uploaded clips with `file` auto-allocate `@audio4+` when `slot` is omitted and reject new uploads on wired `@audio1..3`), `remove_audio_clip` (`audio_clip_id?` or `audio_slot?`)
   - `set_scene_map` (`box_id`, `scene_map`)
+  - `upsert_cast_entity` (`entity_id?`, `name?`, `kind?`: `character` | `place` | `prop`, `description?`, `voice?`, `pictures?`, `looks?`) — creates or updates an entity in `timeline.bible.entities`, auto-allocating `e{next}` and incrementing `bible.next` on insert while preserving unspecified fields on update
+  - `remove_cast_entity` (`entity_id?` or `name?`) — removes an entity from `timeline.bible.entities` and cleans stale references from every box's `cast` and `schedule`
+  - `set_bible_style` (`style_look`) — sets canonical visual style at `timeline.bible.style.look`
+  - `set_box_cast` (`box_id`, `cast` mapping subject labels to bible entity IDs, `merge` default `false`, `promote_memory` default `true` auto-promoting `"scene"`/unset `memory` to `"cast"` when non-empty)
+  - `set_box_schedule` (`box_id`, `schedule`: `{entities: [entity_ids], place?: entity_id | null}` or `null` to clear, `promote_memory` default `true`)
+  - `set_story` (`story_patch` merging validated fields into `timeline.story`: `title`, `premise`, `rules`, `format`, `template`, `total_seconds` `0..600`, `pacing`: `auto` | `fast` | `balanced` | `slow`, `clip_count` `0..100`, `dialogue_mode`: `auto` | `none` | `minimal` | `dialogue`, `dialogue_language`, `audio_mood`, `prompt_detail`: `standard` | `advanced`, `continuity_notes`, `idea_images`)
 
 #### `h3_plan_video`
 - **Safety**: `RO`, `IDEM`
@@ -283,15 +289,21 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_story_settings_update`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `base_url?`, `model?`, `pictures?`, `thinking?`, `preferred_backend?` (`auto` | `comfy_node` | `http`), `chunk_media_mode?` (`auto` | `direct` | `frames` | `text_only`), `target?`
+- **Parameters**: `base_url?`, `model?`, `pictures?`, `thinking?` (`off` | `on` | `minimal` | `low` | `medium` | `high` | `xhigh` | `max`, or boolean), `preferred_backend?` (`auto` | `comfy_node` | `http`), `chunk_media_mode?` (`auto` | `video_audio` | `video` | `keyframes`), `target?`
 - **Routes**: `POST /h3c/story/settings`
-- **Behavior**: Updates unified AI writer backend settings (rejects unknown keys; API secrets stay server-side via Studio UI).
+- **Behavior**: Updates unified AI writer backend settings including granular reasoning `thinking` effort and multimodal `chunk_media_mode` routing (rejects unknown keys; API secrets stay server-side via Studio UI).
 
 #### `h3_story_run`
 - **Safety**: `WRITE`, `IDEM`, `OPEN`
-- **Parameters**: `action` (`outline` | `expand` | `ripple` | `check` | `still_prompts`), `target` (native), `expected_revision`, `request_key`, `total_seconds?`, `context_frames?`, `box_id?`, `force` (default `false`), `from_box_id?`, `include_protected` (default `false`), `all_later` (default `false`), `rendered_ids?`, `boxes?`, `instructions?`, `source?`, `options?`
-- **Routes**: `POST /h3c/story/outline`, `POST /h3c/story/expand`, `POST /h3c/story/ripple`, `POST /h3c/story/check`, `POST /h3c/still-prompts/prepare`
-- **Behavior**: Starts an async native Story/continuity/still-prompt job (`check` and `still_prompts` require an executable workflow snapshot). Poll with `h3_job_status`; results remain proposals until explicitly saved with `h3_save_project` or `h3_timeline_edit`.
+- **Parameters**: `action` (`outline` | `expand` | `ripple` | `write` | `cast` | `check` | `still_prompts`), `target` (native), `expected_revision`, `request_key`, `total_seconds?`, `context_frames?`, `pacing?` (`auto` | `fast` | `balanced` | `slow`), `clip_count?`, `scope?` (`full` | `empty_prompts` | `unrendered`), `replace_existing?`, `box_id?`, `force` (default `false`), `instruction?`, `update_premise?`, `update_cast?`, `advanced?`, `mode?` (`sync` | `generate` | `extract`), `bind_clips?`, `from_box_id?`, `all_unexpanded?`, `include_protected` (default `false`), `all_later` (default `false`), `rendered_ids?`, `boxes?`, `instructions?`, `source?`, `options?`
+- **Routes**: `POST /h3c/story/outline`, `POST /h3c/story/expand`, `POST /h3c/story/ripple`, `POST /h3c/story/write`, `POST /h3c/story/cast`, `POST /h3c/story/check`, `POST /h3c/still-prompts/prepare`
+- **Behavior**: Starts an async native Story/Cast/continuity/still-prompt job:
+  - `write`: one-shot full-story writer (`scope`: `full` | `empty_prompts` | `unrendered`, `total_seconds`, `pacing`, `clip_count`, `replace_existing`, `advanced`, `update_cast`) planning timed clips, creating/updating Cast, and expanding clip prompts sequentially with live progress (`{timeline, notes, suggestions, cast_changes, expanded_box_ids}`).
+  - `cast`: AI Cast Director (`mode`: `sync` | `generate` | `extract`, `instruction`, `bind_clips`) creating/updating `timeline.bible` entities & style and binding `box.cast`/`box.schedule` (`{timeline, notes, cast_changes, bound_box_ids}`).
+  - `outline`, `expand`, `ripple`: stage-by-stage outline planning (`total_seconds`, `pacing`, `clip_count`, `replace_existing`, `update_cast`), single-clip prompt expansion/revision (`box_id`, `instruction`, `update_premise`, `update_cast`, `advanced`), and downstream ripple (`from_box_id` or `all_unexpanded=true`, `update_cast`, `advanced`).
+  - `replace_existing` (tri-state on `outline` and `write`): omit / `null` (`auto`) to adapt unrendered clip structure to `total_seconds`/`clip_count` (or replace an empty/blank starter timeline) while keeping already-rendered clips untouched and planning only the remaining duration/clips to continue from them; `true` to replace all unrendered clips while preserving rendered clips; `false` to keep existing clip count and durations unchanged (protecting rendered clips and reporting a note if `total_seconds`/`clip_count` was not applied).
+  - `check` and `still_prompts` require an executable workflow snapshot.
+  - Poll all jobs with `h3_job_status`; results remain proposals until explicitly saved with `h3_save_project` or `h3_timeline_edit`.
 
 #### `h3_story_draft`
 - **Safety**: `WRITE`, `OPEN`
@@ -303,13 +315,13 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `target` (native), `expected_revision`
 - **Routes**: `POST /h3c/timeline/bible`
-- **Behavior**: Inspects the Cast Entity Registry (`timeline.bible`) status and linked boxes for a saved native timeline.
+- **Behavior**: Inspects the Cast Entity Registry (`timeline.bible`) status, active looks (`in_force`), pins, voice clips, and linked/unlinked `<Subject N>` lines across boxes for a saved native timeline.
 
 #### `h3_story_bible_update`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `action` (`apply` | `assign`), `target` (native), `expected_revision`, `bible?`, `box?`, `entity?`
+- **Parameters**: `action` (`apply` | `assign`), `target` (native), `expected_revision`, `bible?`, `links?` (`{box_id: {label: entity_id | null | "new"}}`), `box?`, `entity?`
 - **Routes**: `POST /h3c/timeline/bible`
-- **Behavior**: Transforms Cast Entity Registry data (`apply` updated bible across linked boxes, or `assign` one Cast entity to a box as the next `<Subject N>`). Returns transformed Timeline data for explicit save.
+- **Behavior**: Validates and computes Cast Entity Registry deltas without mutating saved state directly: `apply` validates `bible` plus optional explicit `links` and returns `{ok, bible, casts}` without rewriting clip prompts; `assign` inserts one Cast entity into one clip as the next `<Subject N>` and returns `{ok, prompts, casts, schedules, subject, changed}`. Splice returned deltas into `document_json` and save via `h3_save_project`, or use `h3_timeline_edit` (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`) for direct revision-checked persisted Cast edits.
 
 #### `h3_prompt_fields`
 - **Safety**: `RO`, `IDEM`
@@ -321,7 +333,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `WRITE`, `OPEN`
 - **Parameters**: `kind` (`field` | `block`), `mode` (`generate` | `enhance`), `style` (`short` | `detailed` | `elaborate`, default `short`), `field_key?`, `current_value` (default `""`), `block_key?`, `scope?` (`shot` | `tab`), `shot_number?`, `current_fields?`, `feedback` (default `""`), `context?`, `target?`, `expected_revision?`, `box_id?`
 - **Routes**: `POST /h3c/prompt/field-assist`, `POST /h3c/prompt/block-assist`
-- **Behavior**: AI-generates or enhances a single H3 prompt field (`field`, 44-field catalog) or an entire structured block (`block`, up to 80 fields) using `short`, `detailed`, or `elaborate` writing styles.
+- **Behavior**: AI-generates or enhances a single prompt or Cast field (`field`, including Cast keys `cast_description`, `cast_voice`, `cast_style`, `cast_look`) or an entire structured block (`block`, up to 80 fields) using `short`, `detailed`, or `elaborate` writing styles.
 
 ### Stills, references, descriptions & scene maps tools
 
@@ -441,7 +453,7 @@ The server registers three workflow prompts discoverable via `prompts/list` and 
 
 | Prompt | Arguments | Purpose |
 | --- | --- | --- |
-| `author_story` | `premise`, `target_seconds=30`, `project_id=""` | Guides reading H3 authoring skills, checking writer settings/templates, generating living beats (`h3_story_run`), editing clips (`h3_timeline_edit`), and validating prompts (`h3_prompt_fields`). |
+| `author_story` | `premise`, `target_seconds=30`, `project_id=""` | Guides reading H3 authoring skills, setting Story brief & Cast (`h3_timeline_edit`), running full story/Cast/outline/expand jobs (`h3_story_run` `write`/`cast`/`outline`/`expand`/`ripple`), syncing Cast links (`h3_story_bible_update`), and validating prompts (`h3_prompt_fields`). |
 | `render_and_review` | `project_id`, `timeline_node="1"`, `selection_kind="all"` | Guides checking `execution_ready`, running `h3_plan_video`, submitting with `h3_render_video`, polling `h3_job_status(wait_seconds=30)`, and inspecting frames with `h3_extract_frame` + `h3_view_image` + `h3_timeline_build_video`. |
 | `continuity_audit` | `project_id`, `timeline_node="1"` | Guides auditing takes (`h3_timeline_status`), Cast/bible readiness (`h3_story_bible_status`, `h3_references_catalog`), prompt lints (`h3_prompt_fields`), visual QC (`h3_story_run` `check`), and frame inspection (`h3_view_image`). |
 

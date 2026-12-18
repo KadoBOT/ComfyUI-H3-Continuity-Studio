@@ -5,6 +5,9 @@ import {
   outline,
   expandClip,
   rippleDownstream,
+  writeStory,
+  generateCast,
+  formatCastChanges,
   chunkEdit,
   draftBridge,
   assistPromptField,
@@ -18,6 +21,9 @@ import {
   parseState,
   serialize,
   markDownstreamOutdated,
+  defaultStoryMeta,
+  parseStoryMeta,
+  isStarterBlankTimeline,
 } from '../../web/h3c_timeline_model.mjs';
 
 function mockFetch(handler) {
@@ -265,4 +271,125 @@ test('story client assistPromptField hits /h3c/prompt/field-assist and forwards 
     () => new StoryClient({fetchImpl: busyFetch}).assistPromptField(payload),
     /Another AI prompt request is already running\./,
   );
+});
+
+test('story client writeStory and generateCast hit /h3c/story/write and /h3c/story/cast, and formatCastChanges formats summaries', async () => {
+  const {fetchImpl, calls} = mockFetch(({url, method, body}) => {
+    if (method === 'POST' && url === '/h3c/story/write') {
+      return {data: {ok: true, job_id: 'j-write', status: 'running', echo: body}};
+    }
+    if (method === 'POST' && url === '/h3c/story/cast') {
+      return {data: {ok: true, job_id: 'j-cast', status: 'running', echo: body}};
+    }
+    return {status: 404, data: {error: 'unexpected route ' + url}};
+  });
+
+  const w = await writeStory({timeline: {boxes: []}, total_seconds: 30, pacing: 'fast', update_cast: true}, {fetchImpl});
+  assert.equal(w.job_id, 'j-write');
+  assert.equal(Object.hasOwn(calls[0].body, 'replace_existing'), false, 'writeStory omits replace_existing when not provided');
+  const c = await generateCast({timeline: {boxes: []}, mode: 'sync', bind_clips: true}, {fetchImpl});
+  assert.equal(c.job_id, 'j-cast');
+
+  const client = new StoryClient({fetchImpl});
+  const w2 = await client.writeStory({timeline: {boxes: []}, scope: 'empty_prompts', replace_existing: false});
+  const w3 = await client.writeStory({timeline: {boxes: []}, scope: 'full', replace_existing: true});
+  const c2 = await client.generateCast({timeline: {boxes: []}, instruction: 'Add Detective Nox', mode: 'generate'});
+  assert.equal(w2.job_id, 'j-write');
+  assert.equal(w3.job_id, 'j-write');
+  assert.equal(c2.job_id, 'j-cast');
+
+  assert.deepEqual(calls.map((x) => `${x.method} ${x.url}`), [
+    'POST /h3c/story/write',
+    'POST /h3c/story/cast',
+    'POST /h3c/story/write',
+    'POST /h3c/story/write',
+    'POST /h3c/story/cast',
+  ]);
+  assert.equal(calls[2].body.replace_existing, false);
+  assert.equal(calls[3].body.replace_existing, true);
+
+  // outline also preserves tri-state replace_existing without injecting a default
+  const {fetchImpl: outlineFetch, calls: outlineCalls} = mockFetch(({body}) => ({
+    data: {ok: true, job: 'j-out-tri', echo: body},
+  }));
+  await outline({timeline: {boxes: []}, total_seconds: 15}, {fetchImpl: outlineFetch});
+  await outline({timeline: {boxes: []}, total_seconds: 15, replace_existing: true}, {fetchImpl: outlineFetch});
+  await outline({timeline: {boxes: []}, total_seconds: 15, replace_existing: false}, {fetchImpl: outlineFetch});
+  assert.equal(Object.hasOwn(outlineCalls[0].body, 'replace_existing'), false, 'outline omits replace_existing when not provided');
+  assert.equal(outlineCalls[1].body.replace_existing, true);
+  assert.equal(outlineCalls[2].body.replace_existing, false);
+
+  assert.equal(formatCastChanges(null), '');
+  assert.equal(formatCastChanges({created: [], updated: [], removed: [], style_updated: false}), '');
+  assert.equal(
+    formatCastChanges({created: ['Mara', 'Harbor'], updated: ['Lantern'], removed: ['Extra'], style_updated: true}),
+    'Created 2 cast (Mara, Harbor), updated 1 (Lantern), removed 1 (Extra), style updated',
+  );
+});
+
+test('timeline model parses, clamps, defaults, and round-trips expanded story fields and detects starter blank timelines', () => {
+  const defaults = defaultStoryMeta();
+  assert.equal(defaults.total_seconds, 0);
+  assert.equal(defaults.pacing, 'auto');
+  assert.equal(defaults.clip_count, 0);
+  assert.equal(defaults.dialogue_mode, 'auto');
+  assert.equal(defaults.dialogue_language, '');
+  assert.equal(defaults.audio_mood, '');
+  assert.equal(defaults.prompt_detail, 'standard');
+
+  const clamped = parseStoryMeta({
+    title: 'Neon Rain',
+    premise: 'A courier races dawn.',
+    total_seconds: 9999,
+    pacing: 'invalid_val',
+    clip_count: 500,
+    dialogue_mode: 'dialogue',
+    dialogue_language: 'Spanish',
+    audio_mood: 'Synth noir rain',
+    prompt_detail: 'advanced',
+  });
+  assert.equal(clamped.total_seconds, 600);
+  assert.equal(clamped.pacing, 'auto');
+  assert.equal(clamped.clip_count, 100);
+  assert.equal(clamped.dialogue_mode, 'dialogue');
+  assert.equal(clamped.dialogue_language, 'Spanish');
+  assert.equal(clamped.audio_mood, 'Synth noir rain');
+  assert.equal(clamped.prompt_detail, 'advanced');
+
+  // Round-trip via parseState / serialize preserves non-default story fields and omits defaults
+  const state = parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    story: {
+      title: 'Neon Rain',
+      premise: 'A courier races dawn.',
+      total_seconds: 45,
+      pacing: 'balanced',
+      clip_count: 8,
+      dialogue_mode: 'minimal',
+      dialogue_language: 'English',
+      audio_mood: 'Rain & pulse',
+      prompt_detail: 'advanced',
+    },
+    boxes: [{id: 'b1', frames: 96, prompt: '', beat: '', seed: 1}],
+  }));
+  const roundTripped = parseState(serialize(state));
+  assert.equal(roundTripped.story.total_seconds, 45);
+  assert.equal(roundTripped.story.pacing, 'balanced');
+  assert.equal(roundTripped.story.clip_count, 8);
+  assert.equal(roundTripped.story.dialogue_mode, 'minimal');
+  assert.equal(roundTripped.story.dialogue_language, 'English');
+  assert.equal(roundTripped.story.audio_mood, 'Rain & pulse');
+  assert.equal(roundTripped.story.prompt_detail, 'advanced');
+
+  // Starter blank detection
+  assert.equal(isStarterBlankTimeline({boxes: []}), true);
+  assert.equal(isStarterBlankTimeline({boxes: [{id: 'b1', prompt: '', beat: ''}]}), true);
+  assert.equal(isStarterBlankTimeline({boxes: [{id: 'b1', prompt: 'A quiet harbor.', beat: ''}]}), false);
+  assert.equal(isStarterBlankTimeline({boxes: [{id: 'b1', prompt: '', beat: 'Opening wide shot'}]}), false);
+  assert.equal(
+    isStarterBlankTimeline({boxes: [{id: 'b1', prompt: '', beat: ''}]}, () => ({status: 'done'})),
+    false,
+  );
+  assert.equal(isStarterBlankTimeline({boxes: [{id: 'b1', prompt: ''}, {id: 'b2', prompt: ''}]}), false);
 });

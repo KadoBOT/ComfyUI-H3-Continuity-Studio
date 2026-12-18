@@ -6,16 +6,18 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { isLoopEnabled, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6e836031ad76';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=faca18d5529a';
+import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=67b19e516cf1';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 
-import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5bc792894362';
+import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=29ffd0127b4b';
 import {historyShortcut} from './h3c_history.mjs?v=fb76ed21f9c4';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=c44da67058c1';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=c43bd2faaefc';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=930a0baa55ec';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=27581ead9271';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=179efe0ab9af';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -60,6 +62,45 @@ const boxStart = (state, index) => {
   return tracks.startFrame(state, box.id, (item, i) => visibleFrames(state, i));
 };
 const STORY_TABS = [['brief', 'Brief'], ['outline', 'Outline'], ['continuity', 'Continuity'], ['saved', 'Checkpoints']];
+const STORY_FORMAT_PRESETS = ['Short film', 'Commercial', 'Trailer', 'Sci-Fi loop', 'Music video', 'Anime', 'Documentary', 'Product showcase'];
+const DURATION_PRESETS = [[0, 'Auto'], [15, '15s'], [30, '30s'], [60, '60s'], [120, '120s']];
+const PACING_OPTIONS = [['auto', 'Auto'], ['fast', 'Fast (2–4s)'], ['balanced', 'Balanced (4–6s)'], ['slow', 'Slow / Cinematic (6–10s)']];
+const EXISTING_CLIP_MODES = [['auto', 'Auto (adapt to target, keep rendered)'], ['replace', 'Replace all unrendered'], ['keep', 'Keep clip structure']];
+const PROMPT_DETAIL_OPTIONS = [['standard', 'Standard'], ['advanced', 'Advanced / Singularity']];
+const DIALOGUE_MODES = [['auto', 'Auto'], ['none', 'Silent / no dialogue'], ['minimal', 'Minimal'], ['dialogue', 'Dialogue-heavy']];
+const THINKING_EFFORTS = [['off', 'Off'], ['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'XHigh'], ['max', 'Max']];
+const JOIN_BADGE_LABELS = {continue: 'Continue', transition: 'Transition', cut: 'Cut', new_scene: 'New scene'};
+
+function normalizeThinkingEffort(value) {
+  if (value === true) return 'medium';
+  if (value === false || value == null) return 'off';
+  const cleaned = String(value).trim().toLowerCase();
+  if (!cleaned || cleaned === 'none' || cleaned === 'false' || cleaned === 'off') return 'off';
+  if (cleaned === 'on' || cleaned === 'true') return 'medium';
+  return THINKING_EFFORTS.some(([id]) => id === cleaned) ? cleaned : 'off';
+}
+
+function estimateStoryHint(totalSeconds, pacing, clipCount) {
+  const sec = Number(totalSeconds) || 0;
+  const count = Number(clipCount) || 0;
+  const pacingRanges = {fast: [2, 4, 3], balanced: [4, 6, 5], slow: [6, 10, 8], auto: [3, 6, 4.5]};
+  const [lo, hi, avg] = pacingRanges[pacing] ?? pacingRanges.auto;
+  if (count > 0 && sec > 0) {
+    const per = Math.max(1, sec / count).toFixed(1);
+    return `Target ${sec}s across ${count} ${count === 1 ? 'clip' : 'clips'} (~${per}s avg, grid-snapped).`;
+  }
+  if (count > 0) {
+    return `Target ${count} ${count === 1 ? 'clip' : 'clips'} (~${Math.round(count * lo)}–${Math.round(count * hi)}s total).`;
+  }
+  if (sec > 0) {
+    const est = Math.max(1, Math.round(sec / avg));
+    const pacingLabel = pacing === 'auto' ? `${lo}–${hi}s clips` : `${pacing} pacing (${lo}–${hi}s/clip)`;
+    return `Target ${sec}s · ~${est} ${est === 1 ? 'clip' : 'clips'} at ${pacingLabel}.`;
+  }
+  return pacing === 'auto'
+    ? 'Auto duration (up to 60s) · model picks natural clip count & lengths.'
+    : `Auto duration (up to 60s) · ${pacing} pacing (${lo}–${hi}s/clip).`;
+}
 const STYLE_ID = 'h3cx-style';
 const LAYOUT_KEY = 'h3cx-layout';
 const TRACK_MIN = 250;
@@ -118,9 +159,47 @@ const CSS = `
 .h3cx-studio :is(.h3cx-subtabs,.h3ct-section-tabs) [role=tab]:focus-visible{outline:2px solid #8fbcff;outline-offset:-2px}
 .h3cx-count:empty{display:none}
 .h3cx-count{min-width:18px;padding:0 5px;border-radius:9px;background:#ffffff14;color:#c9d1dd;font-size:11px;line-height:16px;text-align:center;font-variant-numeric:tabular-nums}
-.h3cx-story{flex-wrap:wrap;margin-bottom:12px}
-.h3cx-story .h3cs-actions{gap:6px}
-.h3cx-story-pane{display:flex;flex-direction:column;gap:10px;padding-top:12px;max-width:760px}
+.h3cx-story{display:flex;flex-direction:column;align-items:stretch;gap:8px;margin-bottom:12px;max-width:820px;min-width:0}
+.h3cx-story-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.h3cx-story-progress-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px}
+.h3cx-story-progress-row>.h3cx-note:empty{display:none}
+.h3cx-story-progress-row progress{width:120px;flex:0 0 120px;accent-color:#5283d6}
+.h3cx-story-cast-summary{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:4px;border:1px solid #3f6b56;background:#1a2b23;color:#a8e5c3;font-size:12px}
+.h3cx-story-results{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid #343a46;border-radius:6px;background:#181b22;font-size:12px}
+.h3cx-story-results-title{font-weight:600;color:#c9d1dd;font-size:12px}
+.h3cx-story-notes-list,.h3cx-story-suggestions-list{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:3px}
+.h3cx-story-notes-list{color:#e6c07b}
+.h3cx-story-suggestions-list{color:#c9d1dd}
+.h3cx-story-pane{display:flex;flex-direction:column;gap:12px;padding-top:12px;max-width:820px}
+.h3cx-story-section{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #2c313c;border-radius:6px;background:#1a1d24}
+.h3cx-story-section :is(select,input[type="text"],input[type="password"],input[type="number"]){min-height:30px}
+.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--border-color,#333);border-radius:4px}
+.h3cx-story-section .h3cx-inputs>.h3ct-button,.h3cx-story-pane>.h3ct-button{align-self:flex-start}
+.h3cx-story-section-head{margin:0;font-size:13px;font-weight:600;color:#dfe3ea}
+.h3cx-story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;align-items:end}
+.h3cx-story-grid .h3cx-field input[type="number"]{width:100%;min-width:0}
+.h3cx-story-grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end}
+.h3cx-duration-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.h3cx-chip-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+.h3cx-studio .h3cx-preset-pill{min-height:24px;padding:2px 8px;font-size:12px;border-radius:4px}
+.h3cx-story-estimate{font-size:12px;color:#8fa0b8;font-variant-numeric:tabular-nums}
+.h3cx-beat-list{display:flex;flex-direction:column;gap:8px}
+.h3cx-beat-card{display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid #2c313c;border-radius:6px;background:#1a1d24}
+.h3cx-beat-card.is-outdated{border-color:#8a6d33}
+.h3cx-beat-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.h3cx-beat-num{font-weight:600;font-variant-numeric:tabular-nums;padding:2px 8px;min-height:24px;font-size:12px}
+.h3cx-beat-pill{display:inline-flex;align-items:center;padding:1px 7px;border-radius:4px;font-size:11px;font-variant-numeric:tabular-nums;border:1px solid #343a46;background:#222630;color:#c3cad4}
+.h3cx-beat-pill.is-ready{border-color:#35664e;background:#192b22;color:#8de0b2}
+.h3cx-beat-pill.is-warn{border-color:#9e7830;background:#322814;color:#f0c674}
+.h3cx-beat-actions{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex-wrap:wrap}
+.h3cx-studio .h3ci-button.h3cx-beat-delete:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#ffb3b3;background:rgba(201,84,84,.18)}
+.h3cx-beat-card textarea{width:100%;min-height:48px;padding:6px 8px;font:13px/1.45 system-ui,sans-serif;color:inherit;background:#14161a;border:1px solid #343a46;border-radius:4px;resize:vertical}
+.h3cx-beat-cast{display:flex;flex-wrap:wrap;gap:4px}
+.h3cx-beat-cast .h3ct-button{min-height:22px;padding:1px 7px;font-size:11px}
+.h3cx-starter-cta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border:1px solid #354764;border-radius:6px;background:#1a2230;color:#d6e5ff;font-size:13px}
+.h3cx-starter-cta-text{flex:1 1 220px;min-width:0}
+.h3cx-starter-cta-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
 .h3cx-story-pane .h3cs-title{font-size:15px}
 #h3cx-story-pane-outline .h3cs-heading{display:none}
 .h3cx-story-pane .h3cs-part{gap:4px}
@@ -354,7 +433,10 @@ const CSS = `
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-height:22px !important; padding:0 6px !important; }
 .h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
-.h3cx-key-meta, .h3cx-ai-options { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.h3cx-ai-check input[type="checkbox"] { margin:0; }
+.h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
+.h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
 `;
 
 function ensureStyle() {
@@ -551,7 +633,7 @@ export class Studio {
     this.progressEl.setAttribute('aria-live', 'polite');
     this.stopButton = button('Stop', 'Stop this render and clear every pending run in ComfyUI’s queue, including runs that are not H3’s',
       () => this.host?.stop(), 'h3cx-stop');
-    this.storyEl = el('div', 'h3cx-story h3cx-slot');
+    this.storyEl = el('div', 'h3cx-story');
     this.actionsSlot = el('span', 'h3cx-slot');
     this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
     this.projectButton = button('Project settings', 'Shared prompt and graph settings', () => this.openFocus('project'));
@@ -681,8 +763,17 @@ export class Studio {
     player.setAttribute('aria-label', 'Viewer');
     player.id = 'h3cx-page-viewer'; player.setAttribute('role', 'tabpanel');
     player.setAttribute('aria-labelledby', 'h3cx-tab-viewer');
+    this.starterCta = el('div', 'h3cx-starter-cta');
+    this.starterCta.hidden = true;
+    const starterText = el('span', 'h3cx-starter-cta-text',
+      'Start from a premise and duration — generate timed clips, Cast, and clip prompts in one pass.');
+    const starterActions = el('span', 'h3cx-starter-cta-actions');
+    const starterStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'), 'h3ct-primary');
+    const starterCastBtn = button('Open Cast', 'Open the Cast workspace to build characters, places, and visual style', () => this.openFocus('cast'));
+    starterActions.append(starterStoryBtn, starterCastBtn);
+    this.starterCta.append(starterText, starterActions);
     this.player = player;
-    player.append(views, this.exportStatus, stage, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, this.exportStatus, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
@@ -761,8 +852,11 @@ export class Studio {
       editor?.focusClipPrompt();
     });
     this.clipPromptButton.setAttribute('aria-label', 'Inspect selected clip prompt');
-    this.emptyInspector = el('p', 'h3cx-note h3cx-empty-inspector',
-      'Start with + Clip, or click or drop video files onto a Timeline lane.');
+    this.emptyInspector = el('div', 'h3cx-note h3cx-empty-inspector');
+    this.emptyInspector.append(
+      el('span', null, 'Start with + Clip, click or drop video files onto a Timeline lane, or write a full story with AI.'),
+      button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'), 'h3ct-primary'),
+    );
     this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
     this.clipSizeMatchEl.hidden = true;
     this.pages.box.append(this.clipSizeMatchEl);
@@ -859,7 +953,13 @@ export class Studio {
     this.sizeMatchBanner = el('div', 'h3cx-size-match-banner');
     this.sizeMatchBanner.setAttribute('role', 'status');
     this.sizeMatchBanner.hidden = true;
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), this.actionsSlot, zoom);
+    this.storyQuickButton = decorateIcon(
+      button('', '', () => this.openFocus('story')),
+      'wand', 'Open AI Story',
+    );
+    const toolbarActions = el('span', 'h3cx-slot');
+    toolbarActions.append(this.storyQuickButton, this.actionsSlot);
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, zoom);
     this.track.append(this.sizeMatchBanner, toolbar, this.transport.root);
     main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
@@ -1306,51 +1406,82 @@ export class Studio {
     const onStop = () => host.cancelStoryJob?.();
     try {
       if (action === 'expand' || action === 'rewrite') {
+        const updateCast = detail.updateCast !== false;
+        const advanced = Boolean(detail.advanced);
         this.showActivity({text: `${action === 'rewrite' ? 'Rewriting' : 'Expanding'} clip ${num}…`, onStop});
-        await host.runStoryExpand?.(boxId, {
+        const res = await host.runStoryExpand?.(boxId, {
           force: action === 'rewrite',
-          advanced: Boolean(detail.advanced),
-          onProgress: (v) => this.showActivity({text: v?.progress || `Working on clip ${num}…`, onStop}),
+          updateCast,
+          advanced,
+          onProgress: (v) => this.showActivity({text: v?.progress || v?.message || `Working on clip ${num}…`, onStop}),
         });
-        this.showActivity({text: `Clip ${num} updated.`});
+        const castNote = formatCastChanges(res?.cast_changes);
+        this.showActivity({text: castNote ? `Clip ${num} updated. ${castNote}.` : `Clip ${num} updated.`});
+        this._applyStoryResultSummary?.(res);
       } else if (action === 'revise') {
         const instruction = String(detail.instruction ?? '').trim();
         const updatePremise = Boolean(detail.updatePremise);
+        const updateCast = detail.updateCast !== false;
         const advanced = Boolean(detail.advanced);
         if (!instruction) return;
         this.showActivity({text: `Revising clip ${num} with AI…`, onStop});
-        await host.runStoryExpand?.(boxId, {
+        const res = await host.runStoryExpand?.(boxId, {
           force: true,
           instruction,
           updatePremise,
+          updateCast,
           advanced,
-          onProgress: (v) => this.showActivity({text: v?.progress || `Revising clip ${num}…`, onStop}),
+          onProgress: (v) => this.showActivity({text: v?.progress || v?.message || `Revising clip ${num}…`, onStop}),
         });
         detail.onDone?.();
-        this.showActivity({text: updatePremise ? `Clip ${num} and story premise updated.` : `Clip ${num} revised.`});
+        const castNote = formatCastChanges(res?.cast_changes);
+        const baseMsg = updatePremise ? `Clip ${num} and story premise updated.` : `Clip ${num} revised.`;
+        this.showActivity({text: castNote ? `${baseMsg} ${castNote}.` : baseMsg});
+        this._applyStoryResultSummary?.(res);
       } else if (action === 'ripple') {
         const includeProtected = Boolean(detail.includeProtected);
+        const updateCast = detail.updateCast !== false;
+        const advanced = Boolean(detail.advanced);
         this.showActivity({
           text: includeProtected ? 'Updating downstream clips (including protected)…' : 'Updating downstream clips…',
           onStop,
         });
         const result = await host.runStoryRipple?.(boxId, {
           includeProtected,
-          onProgress: (v) => this.showActivity({text: v?.progress || 'Updating downstream clips…', onStop}),
+          updateCast,
+          advanced,
+          onProgress: (v) => this.showActivity({text: v?.progress || v?.message || 'Updating downstream clips…', onStop}),
         });
         const skipped = Array.isArray(result?.skipped)
           ? result.skipped.length
           : Number(result?.skipped_protected ?? 0);
-        const msg = skipped > 0 && !includeProtected
+        const castNote = formatCastChanges(result?.cast_changes);
+        const baseMsg = skipped > 0 && !includeProtected
           ? `Downstream updated (${skipped} protected clip${skipped === 1 ? '' : 's'} skipped).`
           : 'Downstream clips updated.';
         this.showActivity({
-          text: msg,
+          text: castNote ? `${baseMsg} ${castNote}.` : baseMsg,
           ...(skipped > 0 && !includeProtected ? {
             actionLabel: 'Include protected',
-            onAction: () => this._handleClipStoryAction({action: 'ripple', boxId, index, includeProtected: true}),
+            onAction: () => this._handleClipStoryAction({action: 'ripple', boxId, index, includeProtected: true, updateCast, advanced}),
           } : {}),
         });
+        this._applyStoryResultSummary?.(result);
+      } else if (action === 'cast') {
+        const instruction = String(detail.instruction ?? '').trim();
+        const mode = detail.mode || 'sync';
+        const bindClips = detail.bindClips !== false;
+        this.showActivity({text: 'Generating / updating Cast with AI…', onStop});
+        const res = await host.runStoryCast?.({
+          instruction,
+          mode,
+          bindClips,
+          onProgress: (v) => this.showActivity({text: v?.progress || v?.message || 'Updating Cast…', onStop}),
+        });
+        const castNote = formatCastChanges(res?.cast_changes);
+        this.showActivity({text: castNote ? `Cast updated: ${castNote}.` : 'Cast synchronized.'});
+        this._applyStoryResultSummary?.(res);
+        detail.onDone?.(res);
       }
       this.refreshNativeStory({checkpoints: false});
       this.refresh();
@@ -1836,6 +1967,7 @@ export class Studio {
       control.setAttribute('aria-pressed', String(selected)); control.setAttribute('aria-selected', String(selected));
       control.tabIndex = selected ? 0 : -1;
     }
+    if (this.storyQuickButton) this.storyQuickButton.setAttribute('aria-pressed', String(this.focusPage === 'story'));
     for (const name of FOCUS) this.pages[name].hidden = name !== this.focusPage;
     const target = this.inspectorTarget.kind;
     this.pages.box.hidden = target !== 'clip';
@@ -2065,7 +2197,6 @@ export class Studio {
     this.place(regions.download, this.fullLinks);
     this.place(regions.panel, this.pages.box);
     this.place(regions.cast, this.pages.cast);
-    this.place(regions.feedback, this.storyPanes.brief);
     this.place(regions.references, this.pages.timeline);
     this.place(regions.pictures, this.pages.pictures);
     this.place(regions.refmods, this.pages.refmods);
@@ -2130,12 +2261,12 @@ export class Studio {
     this.host.editor.renderTrack();
   }
 
-  // Studio-native Story (Phase A bridge powered by host.storyClient & host.projectStore)
+  // Studio-native Story workspace powered by host.storyClient & host.projectStore
 
   _updateStoryField(key, value, {typing = false} = {}) {
     const editor = this.host?.editor;
     if (!editor || editor.readOnly?.length) return;
-    editor.state.story ??= {title: '', premise: '', rules: '', template: '', idea_images: [], continuity_notes: ''};
+    editor.state.story = parseStoryMeta(editor.state.story ?? defaultStoryMeta());
     if (editor.state.story[key] === value && !typing) {
       if (editor.typingTimer != null) editor.commit(false);
       return;
@@ -2144,6 +2275,90 @@ export class Studio {
     if (key === 'title') this.refreshProjectTrigger();
     if (typing) editor.typed?.();
     else editor.commit(false);
+  }
+
+  _updateBibleStyle(value, {typing = false} = {}) {
+    const editor = this.host?.editor;
+    if (!editor || editor.readOnly?.length) return;
+    const look = String(value ?? '').trim();
+    const cur = String(editor.state.bible?.style?.look ?? '').trim();
+    if (cur === look && !typing) {
+      if (editor.typingTimer != null) editor.commit(false);
+      return;
+    }
+    if (look) {
+      editor.state.bible ??= {entities: [], next: 1};
+      editor.state.bible.style = {look};
+    } else if (editor.state.bible) {
+      delete editor.state.bible.style;
+    }
+    if (typing) editor.typed?.();
+    else {
+      editor.commit(false);
+      editor.cast?.changed?.();
+    }
+  }
+
+  _applyStoryResultSummary(res) {
+    if (!res || typeof res !== 'object') return;
+    this._lastStoryResult = {
+      cast_changes: res.cast_changes ?? null,
+      notes: Array.isArray(res.notes) ? res.notes.filter(Boolean) : [],
+      suggestions: Array.isArray(res.suggestions) ? res.suggestions.filter(Boolean) : [],
+    };
+    this._renderStoryResults();
+  }
+
+  _syncStoryProgressRow() {
+    if (!this.storyProgressRow) return;
+    const hasProgress = Boolean(this.storyProgressBar && !this.storyProgressBar.hidden);
+    const hasStatus = Boolean(this.storyStatusEl?.textContent?.trim());
+    const hasCast = Boolean(this.storyCastSummaryEl && !this.storyCastSummaryEl.hidden);
+    this.storyProgressRow.hidden = !hasProgress && !hasStatus && !hasCast;
+  }
+
+  _renderStoryResults() {
+    const last = this._lastStoryResult;
+    if (this.storyCastSummaryEl) {
+      const castText = formatCastChanges(last?.cast_changes);
+      setText(this.storyCastSummaryEl, castText ? `Cast: ${castText}` : '');
+      this.storyCastSummaryEl.hidden = !castText;
+    }
+    this._syncStoryProgressRow();
+    const renderInto = (box) => {
+      if (!box) return;
+      const notes = last?.notes ?? [];
+      const suggestions = last?.suggestions ?? [];
+      box.replaceChildren();
+      if (!notes.length && !suggestions.length) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
+      if (notes.length) {
+        box.append(el('div', 'h3cx-story-results-title', 'Notes'));
+        const list = el('ul', 'h3cx-story-notes-list');
+        for (const item of notes) list.append(el('li', null, String(item)));
+        box.append(list);
+      }
+      if (suggestions.length) {
+        box.append(el('div', 'h3cx-story-results-title', 'Suggested references'));
+        const list = el('ul', 'h3cx-story-suggestions-list');
+        for (const item of suggestions) {
+          if (typeof item === 'string') {
+            list.append(el('li', null, item));
+            continue;
+          }
+          const what = String(item?.what || item?.name || 'Reference').trim();
+          const detail = [item?.description, item?.why, item?.message].filter(Boolean).join(' — ');
+          const clipNums = Array.isArray(item?.boxes) && item.boxes.length ? ` (clips ${item.boxes.join(', ')})` : '';
+          list.append(el('li', null, `${detail ? `${what}: ${detail}` : what}${clipNums}`));
+        }
+        box.append(list);
+      }
+    };
+    renderInto(this.storyResultsEl);
+    renderInto(this.storyContinuityResultsEl);
   }
 
   _hostFromUrl(url) {
@@ -2163,79 +2378,455 @@ export class Studio {
     this.returnStory();
     this.story = host;
     if (!host) return;
+    this._lastStoryResult = null;
+    this._storyBusy = false;
 
     const statusEl = this.storyStatusEl = el('p', 'h3cx-note');
     statusEl.setAttribute('aria-live', 'polite');
-    const setStatus = (msg) => { setText(statusEl, msg || ''); setText(this.writerMessage, msg || ''); this._syncActivityVisibility(); };
+    const progressBar = this.storyProgressBar = el('progress');
+    progressBar.setAttribute('aria-label', 'Story generation progress');
+    progressBar.hidden = true;
+    const castSummaryEl = this.storyCastSummaryEl = el('span', 'h3cx-story-cast-summary');
+    castSummaryEl.hidden = true;
+    const resultsEl = this.storyResultsEl = el('div', 'h3cx-story-results');
+    resultsEl.hidden = true;
 
-    const outlineBtn = button('Generate outline', 'Outline living per-clip beats from premise and rules', async () => {
-      setStatus('Generating story outline…');
+    const setStatus = (msg, {running = false, current = null, total = null} = {}) => {
+      setText(statusEl, msg || '');
+      setText(this.writerMessage, msg || '');
+      if (running) {
+        progressBar.hidden = false;
+        if (Number.isFinite(current) && Number.isFinite(total) && total > 0) {
+          progressBar.max = total;
+          progressBar.value = Math.min(total, Math.max(0, current));
+        } else {
+          progressBar.removeAttribute('value');
+        }
+      } else {
+        progressBar.hidden = true;
+      }
+      this._syncStoryProgressRow();
+      this._syncActivityVisibility();
+    };
+
+    const readStoryOptions = () => {
+      const s = parseStoryMeta(host.editor.state.story ?? defaultStoryMeta());
+      const replaceMode = existingModeSelect.value;
+      return {
+        totalSeconds: s.total_seconds,
+        pacing: s.pacing,
+        clipCount: s.clip_count,
+        replaceExisting: replaceMode === 'replace' ? true : replaceMode === 'keep' ? false : undefined,
+        advanced: s.prompt_detail === 'advanced',
+        updateCast: !!autoCastInput.checked,
+      };
+    };
+
+    const runAction = async (busyMsg, runner, doneMsg) => {
+      if (this._storyBusy) return;
+      this._storyBusy = true;
+      syncActionButtons();
+      setStatus(busyMsg, {running: true});
       try {
-        await host.runStoryOutline({ onProgress: (v) => setStatus(v?.progress || 'Generating story outline…') });
-        setStatus('Outline updated.');
+        const res = await runner((v) => {
+          const text = v?.progress || v?.message || busyMsg;
+          setStatus(text, {running: true, current: v?.current ?? null, total: v?.total ?? null});
+        });
+        this._applyStoryResultSummary(res);
+        const castNote = formatCastChanges(res?.cast_changes);
+        const base = typeof doneMsg === 'function' ? doneMsg(res) : doneMsg;
+        setStatus(castNote ? `${base} ${castNote}.` : base, {running: false});
         this.refreshNativeStory();
-      } catch (err) { setStatus(err.message); }
+        this.refresh();
+      } catch (err) {
+        setStatus(err?.message ?? String(err), {running: false});
+      } finally {
+        this._storyBusy = false;
+        syncActionButtons();
+      }
+    };
+
+    const writeFullBtn = button('Write full story', 'Plan timed clips, create/update Cast, and write every clip prompt in one pass', () => {
+      const opts = readStoryOptions();
+      return runAction(
+        'Planning outline & cast…',
+        (onProgress) => (host.runStoryWrite ?? host.runStoryOutline).call(host, {
+          ...opts,
+          scope: 'full',
+          onProgress,
+        }),
+        (res) => {
+          if (Array.isArray(res?.expanded_box_ids)) {
+            const count = res.expanded_box_ids.length;
+            return count
+              ? `Full story written (${count} ${count === 1 ? 'clip' : 'clips'}).`
+              : 'Outline updated (no unrendered clips to write).';
+          }
+          const count = host.editor.state.boxes?.length ?? 0;
+          return count ? `Full story written (${count} ${count === 1 ? 'clip' : 'clips'}).` : 'Full story written.';
+        },
+      );
     }, 'h3ct-primary');
-    const expandBtn = button('Expand selected clip', 'Write the selected clip prompt from its beat and live context', async () => {
-      const box = host.editor.box();
-      if (!box) { setStatus('Select a clip first.'); return; }
-      setStatus(`Expanding clip ${host.editor.selected + 1}…`);
-      try {
-        await host.runStoryExpand(box.id, { onProgress: (v) => setStatus(v?.progress || 'Expanding clip…') });
-        setStatus(`Clip ${host.editor.selected + 1} expanded.`);
-        this.refreshNativeStory();
-      } catch (err) { setStatus(err.message); }
+
+    const outlineBtn = button('Generate outline & cast', 'Plan living per-clip beats and Cast without writing clip prompts yet', () => {
+      const opts = readStoryOptions();
+      return runAction(
+        'Generating outline & cast…',
+        (onProgress) => host.runStoryOutline({
+          totalSeconds: opts.totalSeconds,
+          pacing: opts.pacing,
+          clipCount: opts.clipCount,
+          replaceExisting: opts.replaceExisting,
+          updateCast: opts.updateCast,
+          onProgress,
+        }),
+        'Outline updated.',
+      );
     });
-    const rippleBtn = button('Update downstream', 'Rewrite eligible AI-owned unrendered clips after the selected clip', async () => {
-      const box = host.editor.box();
-      if (!box) { setStatus('Select a clip first.'); return; }
-      setStatus('Updating downstream clips…');
-      try {
-        await host.runStoryRipple(box.id, { onProgress: (v) => setStatus(v?.progress || 'Updating downstream clips…') });
-        setStatus('Downstream clips updated.');
-        this.refreshNativeStory();
-      } catch (err) { setStatus(err.message); }
+
+    const expandAllBtn = button('Expand all clips', 'Write prompts for every clip whose prompt is still empty', () => {
+      const opts = readStoryOptions();
+      return runAction(
+        'Expanding clips…',
+        (onProgress) => {
+          if (typeof host.runStoryWrite === 'function') {
+            return host.runStoryWrite({
+              ...opts,
+              scope: 'empty_prompts',
+              replaceExisting: false,
+              onProgress,
+            });
+          }
+          const box = host.editor.box();
+          if (!box) throw new Error('Select a clip first.');
+          return host.runStoryExpand(box.id, {advanced: opts.advanced, updateCast: opts.updateCast, onProgress});
+        },
+        (res) => {
+          const count = Array.isArray(res?.expanded_box_ids) ? res.expanded_box_ids.length : 0;
+          return count ? `Expanded ${count} ${count === 1 ? 'clip' : 'clips'}.` : 'Clip prompts updated.';
+        },
+      );
     });
-    const cancelBtn = button('Cancel', 'Cancel running story job', () => host.cancelStoryJob());
-    this.storyEl.replaceChildren(outlineBtn, expandBtn, rippleBtn, cancelBtn, statusEl);
+
+    const rippleBtn = button('Update downstream', 'Rewrite eligible AI-owned unrendered clips marked Story changed', () => {
+      const boxes = host.editor.state.boxes ?? [];
+      const firstOutdatedIdx = boxes.findIndex((item) => Boolean(item?.story_outdated));
+      const anchor = firstOutdatedIdx > 0 ? boxes[firstOutdatedIdx - 1] : (host.editor.box() ?? boxes[0]);
+      if (!anchor) { setStatus('Add or generate clips first.'); return; }
+      const opts = readStoryOptions();
+      return runAction(
+        'Updating downstream clips…',
+        (onProgress) => host.runStoryRipple(anchor.id, {
+          advanced: opts.advanced,
+          updateCast: opts.updateCast,
+          onProgress,
+        }),
+        'Downstream clips updated.',
+      );
+    });
+
+    const cancelBtn = button('Cancel', 'Cancel running story job', () => host.cancelStoryJob?.());
+    cancelBtn.hidden = true;
+
+    const syncActionButtons = () => {
+      const locked = Boolean(host.editor.readOnly?.length);
+      const busy = Boolean(this._storyBusy);
+      writeFullBtn.disabled = locked || busy;
+      outlineBtn.disabled = locked || busy;
+      expandAllBtn.disabled = locked || busy;
+      rippleBtn.disabled = locked || busy;
+      cancelBtn.hidden = !busy;
+      cancelBtn.disabled = !busy;
+    };
+
+    const actionsRow = el('div', 'h3cx-story-actions');
+    actionsRow.append(writeFullBtn, outlineBtn, expandAllBtn, rippleBtn, cancelBtn);
+    const progressRow = this.storyProgressRow = el('div', 'h3cx-story-progress-row');
+    progressRow.hidden = true;
+    progressRow.append(progressBar, statusEl, castSummaryEl);
+    this.storyEl.replaceChildren(actionsRow, progressRow, resultsEl);
 
     const form = el('div', 'h3cx-inputs');
-    const story = host.editor.state.story ?? {};
-    const addField = (label, node) => {
+    const story = parseStoryMeta(host.editor.state.story ?? defaultStoryMeta());
+    const makeField = (label, node) => {
       const wrap = el('label', 'h3cx-field');
       wrap.append(el('span', 'h3cx-label', label), node);
-      form.append(wrap);
-      return node;
+      return wrap;
     };
-    const titleInput = Object.assign(el('input'), {type: 'text', value: story.title ?? ''});
+    const makeSection = (heading, ...children) => {
+      const sec = el('section', 'h3cx-story-section');
+      sec.append(el('h3', 'h3cx-story-section-head', heading), ...children);
+      return sec;
+    };
+
+    // Section 1: Premise, Format & Visual Style
+    const titleInput = Object.assign(el('input'), {type: 'text', value: story.title, placeholder: 'Untitled story'});
+    titleInput.setAttribute('aria-label', 'Story title');
     titleInput.addEventListener('input', () => this._updateStoryField('title', titleInput.value, {typing: true}));
     titleInput.addEventListener('change', () => this._updateStoryField('title', titleInput.value));
-    addField('Title', titleInput);
 
     const premiseInput = el('textarea');
-    premiseInput.rows = 3;
-    premiseInput.value = story.premise ?? '';
+    premiseInput.rows = 4;
+    premiseInput.placeholder = 'Describe the story, characters, setting, conflict, and visual arc…';
+    premiseInput.setAttribute('aria-label', 'Story premise');
+    premiseInput.value = story.premise;
     premiseInput.addEventListener('input', () => this._updateStoryField('premise', premiseInput.value, {typing: true}));
     premiseInput.addEventListener('change', () => this._updateStoryField('premise', premiseInput.value));
-    addField('Premise', premiseInput);
+
+    const formatInput = Object.assign(el('input'), {
+      type: 'text',
+      value: story.format,
+      placeholder: 'e.g. Short film, Sci-Fi loop, Commercial, Trailer…',
+    });
+    formatInput.setAttribute('aria-label', 'Story format');
+    const formatChips = el('div', 'h3cx-chip-row');
+    const formatChipButtons = STORY_FORMAT_PRESETS.map((preset) => {
+      const pill = button(preset, `Use “${preset}” format`, () => {
+        formatInput.value = preset;
+        this._updateStoryField('format', preset);
+        syncFormatPills();
+      }, 'h3cx-preset-pill');
+      formatChips.append(pill);
+      return [preset, pill];
+    });
+    const syncFormatPills = () => {
+      const cur = formatInput.value.trim().toLowerCase();
+      for (const [preset, pill] of formatChipButtons) {
+        pill.setAttribute('aria-pressed', String(cur === preset.toLowerCase()));
+      }
+    };
+    formatInput.addEventListener('input', () => {
+      this._updateStoryField('format', formatInput.value, {typing: true});
+      syncFormatPills();
+    });
+    formatInput.addEventListener('change', () => {
+      this._updateStoryField('format', formatInput.value);
+      syncFormatPills();
+    });
+    syncFormatPills();
+    const formatWrap = el('div', 'h3cx-field');
+    formatWrap.append(el('span', 'h3cx-label', 'Format / genre'), formatInput, formatChips);
+
+    const visualStyleInput = el('textarea');
+    visualStyleInput.rows = 2;
+    visualStyleInput.placeholder = 'Shared look synced with Cast (medium, light, palette — avoid unsolicited film grain/vignette)';
+    visualStyleInput.setAttribute('aria-label', 'Visual style');
+    visualStyleInput.value = host.editor.state.bible?.style?.look ?? '';
+    visualStyleInput.addEventListener('input', () => this._updateBibleStyle(visualStyleInput.value, {typing: true}));
+    visualStyleInput.addEventListener('change', () => this._updateBibleStyle(visualStyleInput.value));
+
+    const premiseSection = makeSection(
+      'Premise & creative direction',
+      makeField('Title', titleInput),
+      makeField('Premise', premiseInput),
+      formatWrap,
+      makeField('Visual style (synced with Cast)', visualStyleInput),
+    );
+
+    // Section 2: Duration, Pacing & Detail
+    const durationInput = Object.assign(el('input'), {
+      type: 'number',
+      min: '0',
+      max: '600',
+      step: '5',
+      value: String(story.total_seconds ?? 0),
+    });
+    durationInput.setAttribute('aria-label', 'Target duration (s)');
+    durationInput.title = 'Target total duration in seconds (0 = Auto up to 60s, max 600s)';
+
+    const durationPills = el('div', 'h3cx-chip-row');
+    const durationButtons = DURATION_PRESETS.map(([sec, lbl]) => {
+      const pill = button(lbl, sec ? `Set target duration to ${sec} seconds` : 'Let AI choose duration automatically', () => {
+        durationInput.value = String(sec);
+        this._updateStoryField('total_seconds', sec);
+        syncDurationUI();
+      }, 'h3cx-preset-pill');
+      durationPills.append(pill);
+      return [sec, pill];
+    });
+    const durationEstimateEl = el('p', 'h3cx-note h3cx-story-estimate', '');
+
+    const pacingSelect = el('select');
+    pacingSelect.setAttribute('aria-label', 'Pacing');
+    for (const [val, lbl] of PACING_OPTIONS) {
+      pacingSelect.append(Object.assign(el('option', null, lbl), {value: val}));
+    }
+    pacingSelect.value = story.pacing;
+
+    const clipCountInput = Object.assign(el('input'), {
+      type: 'number',
+      min: '0',
+      max: '100',
+      step: '1',
+      value: String(story.clip_count ?? 0),
+    });
+    clipCountInput.setAttribute('aria-label', 'Target clips');
+    clipCountInput.title = 'Optional exact number of clips to plan (0 = Auto)';
+
+    const existingModeSelect = el('select');
+    existingModeSelect.setAttribute('aria-label', 'Existing clips');
+    existingModeSelect.title = 'Auto adapts unrendered clip structure to target duration/clip count while keeping rendered clips untouched; Replace all unrendered replans all unrendered clips; Keep clip structure keeps existing clip count and lengths.';
+    for (const [val, lbl] of EXISTING_CLIP_MODES) {
+      existingModeSelect.append(Object.assign(el('option', null, lbl), {value: val}));
+    }
+    existingModeSelect.value = 'auto';
+
+    const promptDetailSelect = el('select');
+    promptDetailSelect.setAttribute('aria-label', 'Prompt detail');
+    for (const [val, lbl] of PROMPT_DETAIL_OPTIONS) {
+      promptDetailSelect.append(Object.assign(el('option', null, lbl), {value: val}));
+    }
+    promptDetailSelect.value = story.prompt_detail;
+
+    const autoCastInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
+    autoCastInput.setAttribute('aria-label', 'Auto-create and update Cast');
+    const autoCastRow = el('label', 'h3cx-ai-check');
+    autoCastRow.append(autoCastInput, el('span', null, 'Auto-create & update Cast'));
+
+    const syncDurationUI = () => {
+      const sec = Math.min(600, Math.max(0, Math.round(Number(durationInput.value) || 0)));
+      const clips = Math.min(100, Math.max(0, Math.round(Number(clipCountInput.value) || 0)));
+      for (const [presetSec, pill] of durationButtons) {
+        pill.setAttribute('aria-pressed', String(sec === presetSec));
+      }
+      setText(durationEstimateEl, estimateStoryHint(sec, pacingSelect.value, clips));
+    };
+
+    durationInput.addEventListener('input', () => {
+      const sec = Math.min(600, Math.max(0, Math.round(Number(durationInput.value) || 0)));
+      this._updateStoryField('total_seconds', sec, {typing: true});
+      syncDurationUI();
+    });
+    durationInput.addEventListener('change', () => {
+      const sec = Math.min(600, Math.max(0, Math.round(Number(durationInput.value) || 0)));
+      durationInput.value = String(sec);
+      this._updateStoryField('total_seconds', sec);
+      syncDurationUI();
+    });
+    pacingSelect.addEventListener('change', () => {
+      this._updateStoryField('pacing', pacingSelect.value);
+      syncDurationUI();
+    });
+    clipCountInput.addEventListener('input', () => {
+      const clips = Math.min(100, Math.max(0, Math.round(Number(clipCountInput.value) || 0)));
+      this._updateStoryField('clip_count', clips, {typing: true});
+      syncDurationUI();
+    });
+    clipCountInput.addEventListener('change', () => {
+      const clips = Math.min(100, Math.max(0, Math.round(Number(clipCountInput.value) || 0)));
+      clipCountInput.value = String(clips);
+      this._updateStoryField('clip_count', clips);
+      syncDurationUI();
+    });
+    promptDetailSelect.addEventListener('change', () => {
+      this._updateStoryField('prompt_detail', promptDetailSelect.value);
+    });
+    syncDurationUI();
+
+    const durationWrap = el('div', 'h3cx-field');
+    const durationRow = el('div', 'h3cx-duration-row');
+    durationRow.append(durationInput, durationPills);
+    durationWrap.append(el('span', 'h3cx-label', 'Target duration (s)'), durationRow, durationEstimateEl);
+
+    const pacingGrid = el('div', 'h3cx-story-grid');
+    pacingGrid.append(
+      makeField('Pacing', pacingSelect),
+      makeField('Target clips (0 = Auto)', clipCountInput),
+      makeField('Existing clips', existingModeSelect),
+      makeField('Prompt detail', promptDetailSelect),
+    );
+    const pacingSection = makeSection('Duration, pacing & detail', durationWrap, pacingGrid, autoCastRow);
+
+    // Section 3: Dialogue, Audio, Rules, Template & Idea Images
+    const dialogueModeSelect = el('select');
+    dialogueModeSelect.setAttribute('aria-label', 'Dialogue mode');
+    for (const [val, lbl] of DIALOGUE_MODES) {
+      dialogueModeSelect.append(Object.assign(el('option', null, lbl), {value: val}));
+    }
+    dialogueModeSelect.value = story.dialogue_mode;
+    dialogueModeSelect.addEventListener('change', () => this._updateStoryField('dialogue_mode', dialogueModeSelect.value));
+
+    const dialogueLangInput = Object.assign(el('input'), {
+      type: 'text',
+      value: story.dialogue_language,
+      placeholder: 'e.g. English',
+    });
+    dialogueLangInput.setAttribute('aria-label', 'Dialogue language');
+    dialogueLangInput.addEventListener('input', () => this._updateStoryField('dialogue_language', dialogueLangInput.value, {typing: true}));
+    dialogueLangInput.addEventListener('change', () => this._updateStoryField('dialogue_language', dialogueLangInput.value));
+
+    const audioMoodInput = Object.assign(el('input'), {
+      type: 'text',
+      value: story.audio_mood,
+      placeholder: 'e.g. rain ambience, tense low synth',
+    });
+    audioMoodInput.setAttribute('aria-label', 'Audio and music mood');
+    audioMoodInput.addEventListener('input', () => this._updateStoryField('audio_mood', audioMoodInput.value, {typing: true}));
+    audioMoodInput.addEventListener('change', () => this._updateStoryField('audio_mood', audioMoodInput.value));
+
+    const audioGrid = el('div', 'h3cx-story-grid-3');
+    audioGrid.append(
+      makeField('Dialogue', dialogueModeSelect),
+      makeField('Language', dialogueLangInput),
+      makeField('Audio / music mood', audioMoodInput),
+    );
 
     const rulesInput = el('textarea');
     rulesInput.rows = 2;
-    rulesInput.value = story.rules ?? '';
+    rulesInput.placeholder = 'Optional camera rules, tone constraints, or continuity guidelines…';
+    rulesInput.setAttribute('aria-label', 'Story rules');
+    rulesInput.value = story.rules;
     rulesInput.addEventListener('input', () => this._updateStoryField('rules', rulesInput.value, {typing: true}));
     rulesInput.addEventListener('change', () => this._updateStoryField('rules', rulesInput.value));
-    addField('Story rules', rulesInput);
 
     const templateField = el('div', 'h3cx-field');
     const templateEl = templateRow({
       label: 'Saved template',
-      value: story.template ?? '',
-      load: () => host.storyClient.getTemplates(),
+      value: story.template,
+      load: () => host.storyClient?.getTemplates?.() ?? Promise.resolve({folder: '', templates: [], examples: []}),
     }, (val) => this._updateStoryField('template', val));
     templateField.append(el('span', 'h3cx-label', 'Template'), templateEl);
-    form.append(templateField);
 
-    const aiBox = el('details');
+    const ideaListeners = [];
+    const ideaInputModel = {
+      value: JSON.stringify(story.idea_images ?? []),
+      read: () => JSON.stringify(host.editor.state.story?.idea_images ?? []),
+      viewUrl: (file) => host.viewUrl?.(file) ?? host.editor?.host?.viewUrl?.(file) ?? '',
+      busy: () => Boolean(this._storyBusy || host.editor.readOnly?.length),
+      upload: async (files) => {
+        const uploader = host.uploadPicture
+          ? (file) => host.uploadPicture(file)
+          : host.editor?.host?.uploadPicture
+            ? (file) => host.editor.host.uploadPicture(file)
+            : null;
+        if (!uploader) throw new Error('Image upload is unavailable in this host.');
+        const uploaded = [];
+        for (const file of files) {
+          const item = await uploader(file);
+          if (item?.file) uploaded.push({label: file.name || item.file.filename, file: item.file});
+        }
+        return uploaded;
+      },
+      onChange: (fn) => ideaListeners.push(fn),
+    };
+    const ideaField = el('div', 'h3cx-field');
+    const ideaRow = ideaImagesRow(ideaInputModel, (rawJson) => {
+      try {
+        const parsed = JSON.parse(rawJson || '[]');
+        if (Array.isArray(parsed)) this._updateStoryField('idea_images', parsed);
+      } catch { /* ignore invalid JSON */ }
+    });
+    ideaField.append(el('span', 'h3cx-label', 'Idea / mood images'), ideaRow);
+
+    const directionSection = makeSection(
+      'Dialogue, audio, rules & inspiration',
+      audioGrid,
+      makeField('Story rules', rulesInput),
+      templateField,
+      ideaField,
+    );
+
+    const aiBox = el('details', 'h3cx-story-section');
     aiBox.append(el('summary', null, 'AI Backend & Settings'));
     const aiBody = el('div', 'h3cx-inputs');
     const backendNote = el('p', 'h3cx-note', 'Loading AI settings…');
@@ -2282,13 +2873,19 @@ export class Studio {
     keyMeta.append(keyStatus, forgetKeyBtn);
 
     const picturesInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
-    const thinkingInput = Object.assign(el('input'), {type: 'checkbox', checked: false});
     const picCheck = el('label', 'h3cx-ai-check');
     picCheck.append(picturesInput, el('span', null, 'Send pictures'));
-    const thinkCheck = el('label', 'h3cx-ai-check');
-    thinkCheck.append(thinkingInput, el('span', null, 'Thinking'));
+
+    const thinkingSelect = el('select');
+    thinkingSelect.setAttribute('aria-label', 'Thinking effort');
+    for (const [val, lbl] of THINKING_EFFORTS) {
+      thinkingSelect.append(Object.assign(el('option', null, lbl), {value: val}));
+    }
+    thinkingSelect.value = 'off';
+    const thinkingField = makeField('Thinking effort', thinkingSelect);
+
     const aiOptions = el('div', 'h3cx-ai-options');
-    aiOptions.append(picCheck, thinkCheck);
+    aiOptions.append(picCheck, thinkingField);
 
     const chunkMediaModeSelect = el('select');
     chunkMediaModeSelect.setAttribute('aria-label', 'Chunk media mode');
@@ -2309,10 +2906,7 @@ export class Studio {
       if (document.activeElement !== modelInput) modelInput.value = s.model || '';
       const pictures = s.pictures ?? s.send_pictures;
       picturesInput.checked = pictures !== false;
-      const thinking = s.thinking;
-      thinkingInput.checked = thinking === true || (
-        typeof thinking === 'string' && !['', 'off', 'none', 'false'].includes(thinking.trim().toLowerCase())
-      );
+      if (document.activeElement !== thinkingSelect) thinkingSelect.value = normalizeThinkingEffort(s.thinking);
       const savedMode = CHUNK_MEDIA_MODES.some(([id]) => id === s.chunk_media_mode) ? s.chunk_media_mode : 'auto';
       if (document.activeElement !== chunkMediaModeSelect) chunkMediaModeSelect.value = savedMode;
       const route = res.chunk_media_route ?? res.media_route ?? null;
@@ -2346,7 +2940,7 @@ export class Studio {
           base_url: urlInput.value.trim(),
           model: modelInput.value.trim(),
           pictures: !!picturesInput.checked,
-          thinking: thinkingInput.checked ? 'on' : 'off',
+          thinking: thinkingSelect.value,
           chunk_media_mode: chunkMediaModeSelect.value,
         });
         if (keyInput.value.trim() && urlInput.value.trim()) {
@@ -2369,8 +2963,10 @@ export class Studio {
     });
     aiBody.append(backendNote, backendSelect, urlInput, modelInput, keyInput, keyMeta, aiOptions, chunkMediaField, chunkMediaRouteCaption, saveAiBtn);
     aiBox.append(aiBody);
-    form.append(aiBox);
+
+    form.append(premiseSection, pacingSection, directionSection, aiBox);
     this.storyPage.replaceChildren(form);
+
     const reloadAiSettings = () => {
       host.storyClient?.loadSettings?.({
         project_id: host.projectStore?.projectId || undefined,
@@ -2378,55 +2974,258 @@ export class Studio {
       }).then((res) => applyAiResponse(res))
         .catch(() => { backendNote.textContent = 'Configure an API URL & model, or wire a Generate Text node to H3C_Timeline.text_generator.'; });
     };
-    this._storyAiControls = {backendSelect, urlInput, modelInput, keyInput, picturesInput, thinkingInput, chunkMediaModeSelect, chunkMediaRouteCaption, forgetKeyBtn, keyStatus, backendNote, templateEl, reload: reloadAiSettings};
+    this._storyAiControls = {
+      backendSelect, urlInput, modelInput, keyInput, picturesInput, thinkingSelect,
+      chunkMediaModeSelect, chunkMediaRouteCaption, forgetKeyBtn, keyStatus, backendNote,
+      templateEl, visualStyleInput, existingModeSelect, autoCastInput,
+      syncDurationUI, syncFormatPills, syncActionButtons,
+      refreshIdeaImages: () => ideaListeners.forEach((fn) => fn()),
+      readStoryOptions,
+      runAction,
+      reload: reloadAiSettings,
+    };
     reloadAiSettings();
 
-    this.storyOutlineList = el('div');
+    this.storyOutlineList = el('div', 'h3cx-beat-list');
     this.storyPanes.outline.replaceChildren(this.outlineEmpty, this.storyOutlineList);
 
     const notesInput = el('textarea');
     notesInput.rows = 4;
-    notesInput.value = story.continuity_notes ?? '';
+    notesInput.placeholder = 'Continuity notes carried across clips…';
+    notesInput.setAttribute('aria-label', 'Continuity notes');
+    notesInput.value = story.continuity_notes;
     notesInput.addEventListener('input', () => this._updateStoryField('continuity_notes', notesInput.value, {typing: true}));
     notesInput.addEventListener('change', () => this._updateStoryField('continuity_notes', notesInput.value));
     const checkBtn = button('Check rendered clips', 'Run continuity check on rendered clips', async () => {
-      setStatus('Checking rendered clips…');
+      setStatus('Checking rendered clips…', {running: true});
       try {
-        await host.runCheck(null, (v) => setStatus(v?.progress || 'Checking clips…'));
-        setStatus('Continuity check finished.');
-      } catch (err) { setStatus(err.message); }
+        await host.runCheck(null, (v) => setStatus(v?.progress || 'Checking clips…', {running: true}));
+        setStatus('Continuity check finished.', {running: false});
+      } catch (err) { setStatus(err.message, {running: false}); }
     });
-    this.storyPanes.continuity.replaceChildren(el('p', 'h3cx-note', 'Continuity notes'), notesInput, checkBtn);
-    this._storyInputs = { title: titleInput, premise: premiseInput, rules: rulesInput, continuity_notes: notesInput };
+    this.storyContinuityResultsEl = el('div', 'h3cx-story-results');
+    this.storyContinuityResultsEl.hidden = true;
+    this.storyPanes.continuity.replaceChildren(
+      makeField('Continuity notes', notesInput),
+      checkBtn,
+      this.storyContinuityResultsEl,
+    );
+
+    this._storyInputs = {
+      title: titleInput,
+      premise: premiseInput,
+      format: formatInput,
+      rules: rulesInput,
+      total_seconds: durationInput,
+      pacing: pacingSelect,
+      clip_count: clipCountInput,
+      dialogue_mode: dialogueModeSelect,
+      dialogue_language: dialogueLangInput,
+      audio_mood: audioMoodInput,
+      prompt_detail: promptDetailSelect,
+      continuity_notes: notesInput,
+    };
 
     this.storySavedList = el('div');
     this.storyPanes.saved.replaceChildren(this.storySavedList);
+    syncActionButtons();
     this.refreshProjectActions();
     this.refreshNativeStory({ checkpoints: false });
+  }
+
+  _insertOutlineClipAfter(index) {
+    const editor = this.host?.editor;
+    if (!editor || editor.readOnly?.length || editor.promptDraftsReady?.() === false) return;
+    const state = editor.state;
+    const context = editor.host?.context?.() ?? 39;
+    if (tracks.enabled(state) && editor.trackEditor) {
+      editor.trackEditor.mutate((st) => {
+        const refBox = st.boxes[index];
+        const trackId = refBox?.track ?? st.tracks?.find((t) => t.type === 'video')?.id ?? tracks.addTrack(st, 'video');
+        const start = refBox ? (refBox.start ?? 0) + refBox.frames : tracks.durationFrames(st);
+        const continues = !!refBox && !refBox.layers?.length;
+        const frames = defaultFrames(!continues, context);
+        const nextBox = {
+          id: newId(st),
+          track: trackId,
+          start,
+          frames,
+          cut: !continues,
+          memory: st.bible ? 'cast' : 'scene',
+          prompt: '',
+          seed: newSeed(),
+          first: '',
+          last: '',
+        };
+        for (const other of st.boxes) {
+          if (other.track === trackId && other.start >= start) other.start += frames;
+        }
+        st.boxes.splice(index + 1, 0, nextBox);
+        return nextBox.id;
+      });
+    } else {
+      const addedIdx = addBox(state, context);
+      const [added] = state.boxes.splice(addedIdx, 1);
+      state.boxes.splice(index + 1, 0, added);
+      editor.select(index + 1);
+      editor.commit(true);
+    }
+    this.refreshNativeStory({checkpoints: false});
+  }
+
+  _renderOutlineCards() {
+    const host = this.host;
+    const editor = host?.editor;
+    if (!editor || !this.storyOutlineList) return 0;
+    const boxes = editor.state.boxes ?? [];
+    const locked = Boolean(editor.readOnly?.length);
+    const entities = Array.isArray(editor.state.bible?.entities) ? editor.state.bible.entities : [];
+    const entityById = new Map(entities.map((e) => [e.id, e]));
+    let count = 0;
+    for (const box of boxes) if ((box.beat || '').trim()) count += 1;
+
+    // Avoid tearing down the outline while the user is actively typing inside a beat textarea.
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && active.tagName === 'TEXTAREA' && this.storyOutlineList.contains(active)) {
+      this._syncOutlineBadgesInPlace(boxes);
+      return count;
+    }
+
+    this.storyOutlineList.replaceChildren();
+    boxes.forEach((box, index) => {
+      const card = el('article', `h3cx-beat-card${box.story_outdated ? ' is-outdated' : ''}`);
+      card.dataset.boxId = box.id;
+
+      const head = el('div', 'h3cx-beat-head');
+      const numBtn = button(`Clip ${index + 1}`, `Select Clip ${index + 1} in the Inspector`, () => this.selectStoryBox(box.id), 'h3cx-beat-num');
+      const frames = visibleFrames(editor.state, index);
+      const secText = `${(frames / FPS).toFixed(1)}s · ${frames}f`;
+      const durPill = el('span', 'h3cx-beat-pill', secText);
+      const jKind = index === 0 ? 'Opening' : (JOIN_BADGE_LABELS[joinKind(box)] ?? 'Continue');
+      const joinPill = el('span', 'h3cx-beat-pill', jKind);
+      const hasPrompt = Boolean((box.prompt || '').trim());
+      const statePill = el(
+        'span',
+        `h3cx-beat-pill ${box.story_outdated ? 'is-warn' : hasPrompt ? 'is-ready' : ''}`.trim(),
+        box.story_outdated ? 'Story changed' : hasPrompt ? 'Prompt ready' : 'Beat only',
+      );
+      statePill.dataset.role = 'state-pill';
+
+      const actions = el('span', 'h3cx-beat-actions');
+      const expandOne = decorateIcon(button('', '', () => {
+        const opts = this._storyAiControls?.readStoryOptions?.() ?? {advanced: false, updateCast: true};
+        this._handleClipStoryAction({
+          action: 'expand',
+          boxId: box.id,
+          index,
+          advanced: opts.advanced,
+          updateCast: opts.updateCast,
+        });
+      }), 'wand', `Expand Clip ${index + 1} beat with AI`);
+      expandOne.disabled = locked || Boolean(this._storyBusy);
+      const selectOne = decorateIcon(button('', '', () => this.selectStoryBox(box.id)), 'promote', `Inspect Clip ${index + 1}`);
+      const insertAfter = decorateIcon(button('', '', () => this._insertOutlineClipAfter(index)), 'plus', `Insert clip after Clip ${index + 1}`);
+      insertAfter.disabled = locked;
+      const deleteOne = decorateIcon(button('', '', () => {
+        if (locked || editor.promptDraftsReady?.() === false) return;
+        editor.select(index);
+        editor.remove();
+        this.refreshNativeStory({checkpoints: false});
+      }, 'h3cx-beat-delete'), 'trash', `Delete Clip ${index + 1}`);
+      deleteOne.disabled = locked;
+      actions.append(expandOne, selectOne, insertAfter, deleteOne);
+      head.append(numBtn, durPill, joinPill, statePill, actions);
+
+      const boxId = box.id;
+      const beatInput = el('textarea');
+      beatInput.rows = 2;
+      beatInput.disabled = locked;
+      beatInput.placeholder = `What happens in Clip ${index + 1}…`;
+      beatInput.setAttribute('aria-label', `Clip ${index + 1} beat`);
+      beatInput.value = box.beat ?? '';
+      beatInput.addEventListener('input', () => {
+        const liveBox = editor.state.boxes.find((b) => b.id === boxId);
+        if (!liveBox || (liveBox.beat ?? '') === beatInput.value) return;
+        liveBox.beat = beatInput.value;
+        markDownstreamOutdated(editor.state, boxId);
+        this._syncOutlineBadgesInPlace(editor.state.boxes);
+        editor.syncStoryBeat?.();
+        editor.typed?.();
+      });
+      beatInput.addEventListener('change', () => {
+        const liveBox = editor.state.boxes.find((b) => b.id === boxId);
+        if (!liveBox) return;
+        const changed = (liveBox.beat ?? '') !== beatInput.value;
+        if (changed) {
+          liveBox.beat = beatInput.value;
+          markDownstreamOutdated(editor.state, boxId);
+        }
+        if (changed || editor.typingTimer != null) {
+          editor.commit(false);
+          this._syncOutlineBadgesInPlace(editor.state.boxes);
+          editor.syncStoryBeat?.();
+          this.syncStoryTabs();
+        }
+      });
+
+      card.append(head, beatInput);
+
+      const boundIds = new Set([
+        ...(Array.isArray(box.schedule?.entities) ? box.schedule.entities : []),
+        ...(box.schedule?.place ? [box.schedule.place] : []),
+        ...Object.values(box.cast ?? {}),
+      ]);
+      const boundEntities = [...boundIds].map((id) => entityById.get(id)).filter(Boolean);
+      if (boundEntities.length) {
+        const castRow = el('div', 'h3cx-beat-cast');
+        for (const entity of boundEntities) {
+          castRow.append(button(entity.name, `Open ${entity.name} on the Cast page`, () => editor.cast?.open?.(entity.id)));
+        }
+        card.append(castRow);
+      }
+
+      this.storyOutlineList.append(card);
+    });
+    return count;
+  }
+
+  _syncOutlineBadgesInPlace(boxes) {
+    if (!this.storyOutlineList) return;
+    const byId = new Map((boxes ?? []).map((b) => [b.id, b]));
+    for (const card of this.storyOutlineList.children) {
+      const box = byId.get(card.dataset?.boxId);
+      if (!box) continue;
+      card.classList?.toggle?.('is-outdated', Boolean(box.story_outdated));
+      const pill = card.querySelector?.('[data-role="state-pill"]');
+      if (pill) {
+        const hasPrompt = Boolean((box.prompt || '').trim());
+        pill.className = `h3cx-beat-pill ${box.story_outdated ? 'is-warn' : hasPrompt ? 'is-ready' : ''}`.trim();
+        setText(pill, box.story_outdated ? 'Story changed' : hasPrompt ? 'Prompt ready' : 'Beat only');
+      }
+    }
   }
 
   refreshNativeStory({ checkpoints = true } = {}) {
     const host = this.host;
     if (!host || !this.storyOutlineList) return;
-    const story = host.editor.state.story ?? {};
+    const story = parseStoryMeta(host.editor.state.story ?? defaultStoryMeta());
     for (const [key, input] of Object.entries(this._storyInputs ?? {})) {
-      if (input && document.activeElement !== input) input.value = story[key] ?? '';
+      if (!input || document.activeElement === input) continue;
+      const val = story[key];
+      input.value = val == null ? '' : String(val);
+    }
+    const styleInput = this._storyAiControls?.visualStyleInput;
+    if (styleInput && document.activeElement !== styleInput) {
+      styleInput.value = host.editor.state.bible?.style?.look ?? '';
     }
     this._storyAiControls?.templateEl?.setValue?.(story.template ?? '');
+    this._storyAiControls?.syncDurationUI?.();
+    this._storyAiControls?.syncFormatPills?.();
+    this._storyAiControls?.syncActionButtons?.();
+    this._storyAiControls?.refreshIdeaImages?.();
+    this._renderStoryResults();
+    const count = this._renderOutlineCards();
     const boxes = host.editor.state.boxes ?? [];
-    this.storyOutlineList.replaceChildren();
-    let count = 0;
-    boxes.forEach((box, index) => {
-      const text = (box.beat || '').trim();
-      if (text) count++;
-      const row = el('button', 'h3ct-button');
-      row.type = 'button';
-      row.style.cssText = 'justify-content:flex-start;text-align:left;width:100%;margin-bottom:4px';
-      const badge = box.story_outdated ? ' [Story changed]' : '';
-      row.textContent = `${index + 1}. ${text || '(no beat yet)'}${badge}`;
-      row.onclick = () => this.selectStoryBox(box.id);
-      this.storyOutlineList.append(row);
-    });
     this.outlineEmpty.hidden = boxes.length > 0;
     this.syncStoryTabs(count);
     if (checkpoints) this.refreshCheckpoints();
@@ -2437,7 +3236,15 @@ export class Studio {
     this.storyPage.replaceChildren();
     this.storyOutlineList = null;
     this.storySavedList = null;
+    this.storyResultsEl = null;
+    this.storyContinuityResultsEl = null;
+    this.storyCastSummaryEl = null;
+    this.storyProgressBar = null;
+    this.storyProgressRow = null;
     this._storyInputs = null;
+    this._storyAiControls = null;
+    this._lastStoryResult = null;
+    this._storyBusy = false;
     this.story = undefined;
     this.syncStoryTabs();
   }
@@ -3236,6 +4043,11 @@ export class Studio {
         : isDraftFull ? draftBadge() : '');
     }
     this.badge.hidden = !this.badge.textContent;
+    if (this.starterCta) {
+      const showStarter = !watch?.running && !takeUrl && !fullUrl
+        && isStarterBlankTimeline(editor?.state, (item) => editor?.statusOf?.(item));
+      this.starterCta.hidden = !showStarter;
+    }
     this.syncTransport?.();
   }
 

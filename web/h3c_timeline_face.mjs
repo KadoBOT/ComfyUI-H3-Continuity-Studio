@@ -1,5 +1,5 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
-import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=6e836031ad76';
+import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=67b19e516cf1';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 export const FACE_HEIGHT = 120;
 const STYLE_ID = 'h3ct-face-style';
@@ -40,7 +40,7 @@ function button(text, title, onClick, className = '') {
 }
 
 export class TimelineFace {
-  constructor({open, renderNext, renderAll, editor}) {
+  constructor({open, openStory, renderNext, renderAll, editor}) {
     if (!document.getElementById(STYLE_ID)) {
       const style = el('style');
       style.id = STYLE_ID;
@@ -60,7 +60,12 @@ export class TimelineFace {
     this.generateButton = button('Generate clip', 'Generate the selected clip using its seed mode',
       (event) => editor.queueBox(1, {rebuild: !!(event?.ctrlKey || event?.metaKey)}));
     const actions = el('div', 'h3ct-face-actions');
-    actions.append(button('Open Studio', 'Edit this Timeline in a full-window Studio', open), this.nextButton, this.allButton, this.generateButton);
+    actions.append(button('Open Studio', 'Edit this Timeline in a full-window Studio', open));
+    if (typeof openStory === 'function') {
+      this.storyButton = button('Story', 'Open Studio directly on the AI Story workspace', openStory);
+      actions.append(this.storyButton);
+    }
+    actions.append(this.nextButton, this.allButton, this.generateButton);
     this.root.append(this.summaryEl, this.progressEl, actions);
     this.editor = editor;
   }

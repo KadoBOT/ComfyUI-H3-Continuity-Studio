@@ -1,4 +1,4 @@
-// Studio-native H3 Story Writer client for /h3c/story/{outline,expand,ripple,chunk-edit,bridge-draft,job,cancel,templates,settings}.
+// Studio-native H3 Story Writer client for /h3c/story/{outline,expand,ripple,write,cast,chunk-edit,bridge-draft,job,cancel,templates,settings}.
 // Vanilla ES Module (zero deps), supporting injectable fetchImpl and AbortSignal.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 
@@ -69,17 +69,54 @@ async function request(path, {
   return data;
 }
 
+// Payload supports {timeline, total_seconds, pacing, clip_count, replace_existing, update_cast, context_frames, snapshot, timeline_id, sequence, project_id}.
 export async function outline(payload = {}, opts = {}) {
   return request('/outline', {...opts, method: 'POST', body: payload, checkOkField: true});
 }
 
-// Payload supports {timeline, box_id, force, instruction, update_premise, advanced, context_frames, snapshot, timeline_id, sequence}.
+// Payload supports {timeline, box_id, force, instruction, update_premise, update_cast, advanced, context_frames, snapshot, timeline_id, sequence, project_id}.
 export async function expandClip(payload = {}, opts = {}) {
   return request('/expand', {...opts, method: 'POST', body: payload, checkOkField: true});
 }
 
+// Payload supports {timeline, from_box_id, include_protected, all_later, advanced, update_cast, all_unexpanded, context_frames, snapshot, timeline_id, sequence, project_id}.
 export async function rippleDownstream(payload = {}, opts = {}) {
   return request('/ripple', {...opts, method: 'POST', body: payload, checkOkField: true});
+}
+
+// Payload supports {timeline, total_seconds, pacing, clip_count, scope, replace_existing, advanced, update_cast, context_frames, snapshot, timeline_id, sequence, project_id}.
+export async function writeStory(payload = {}, opts = {}) {
+  return request('/write', {...opts, method: 'POST', body: payload, checkOkField: true});
+}
+
+// Payload supports {timeline, instruction, mode, bind_clips, snapshot, timeline_id, sequence, project_id}.
+export async function generateCast(payload = {}, opts = {}) {
+  return request('/cast', {...opts, method: 'POST', body: payload, checkOkField: true});
+}
+
+export function formatCastChanges(castChanges) {
+  if (!castChanges || typeof castChanges !== 'object') return '';
+  const created = Array.isArray(castChanges.created) ? castChanges.created.filter(Boolean) : [];
+  const updated = Array.isArray(castChanges.updated) ? castChanges.updated.filter(Boolean) : [];
+  const removed = Array.isArray(castChanges.removed) ? castChanges.removed.filter(Boolean) : [];
+  const styleUpdated = Boolean(castChanges.style_updated);
+  const parts = [];
+  if (created.length) {
+    const names = created.length <= 3 ? ` (${created.join(', ')})` : '';
+    parts.push(`Created ${created.length} cast${names}`);
+  }
+  if (updated.length) {
+    const names = updated.length <= 3 ? ` (${updated.join(', ')})` : '';
+    parts.push(`updated ${updated.length}${names}`);
+  }
+  if (removed.length) {
+    const names = removed.length <= 3 ? ` (${removed.join(', ')})` : '';
+    parts.push(`removed ${removed.length}${names}`);
+  }
+  if (styleUpdated) parts.push('style updated');
+  if (!parts.length) return '';
+  const line = parts.join(', ');
+  return line[0].toUpperCase() + line.slice(1);
 }
 
 // Payload supports {timeline, sequence, box_id, patch_id, patch_kind, instruction, history, snapshot, timeline_id, chunk_media_mode}.
@@ -163,6 +200,14 @@ export class StoryClient {
 
   rippleDownstream(payload, opts = {}) {
     return rippleDownstream(payload, {...this._opts, ...opts});
+  }
+
+  writeStory(payload, opts = {}) {
+    return writeStory(payload, {...this._opts, ...opts});
+  }
+
+  generateCast(payload, opts = {}) {
+    return generateCast(payload, {...this._opts, ...opts});
   }
 
   chunkEdit(payload, opts = {}) {

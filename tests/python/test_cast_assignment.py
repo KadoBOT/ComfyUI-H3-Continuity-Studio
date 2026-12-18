@@ -202,3 +202,20 @@ class CastPureRegistryTest(unittest.TestCase):
         self.assertEqual(result['voice_clips'], {'e1': 'audio4'})
         self.assertEqual(len(result['subjects']), 1)
         self.assertNotEqual(result['subjects'][0]['state'], 'differs')
+
+    def test_status_surfaces_unlinked_subjects_when_box_cast_is_none(self):
+        doc = cast_timeline()
+        doc['boxes'][0]['prompt'] = (
+            'subject_definitions:\n'
+            '<Subject 1> is Elena in a rain-soaked coat.\n'
+            '<Subject 2> is an unknown creature in the mist.\n\n'
+            'detailed_description:\n'
+            '[Shot 1] <Subject 1> confronts <Subject 2>.'
+        )
+        doc['boxes'][0].pop('cast', None)
+
+        result = story_bible.handle({'action': 'status', 'timeline': doc})
+        self.assertTrue(result['ok'], result)
+        labels = {(s['box'], s['label']): s['state'] for s in result['subjects']}
+        self.assertEqual(labels[('a', '<Subject 1>')], 'unlinked')
+        self.assertEqual(labels[('a', '<Subject 2>')], 'unlinked')

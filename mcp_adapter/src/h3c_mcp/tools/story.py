@@ -1,8 +1,8 @@
 """Story writer, AI settings, templates, Cast/Bible, chunk/bridge AI drafts, prompt field view & AI assist."""
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
-from pydantic import StrictInt
+from pydantic import Field, StrictInt
 
 from ..context import Target
 from ..transport import StudioError, parse
@@ -53,12 +53,12 @@ class StoryTools(ToolGroup):
         base_url: str | None = None,
         model: str | None = None,
         pictures: bool | None = None,
-        thinking: bool | None = None,
+        thinking: Literal['off', 'on', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] | bool | None = None,
         preferred_backend: Literal['auto', 'comfy_node', 'http'] | None = None,
-        chunk_media_mode: Literal['auto', 'direct', 'frames', 'text_only'] | None = None,
+        chunk_media_mode: Literal['auto', 'video_audio', 'video', 'keyframes'] | None = None,
         target: Target | None = None,
     ) -> dict[str, Any]:
-        """Update unified AI writer backend settings (base_url, model, pictures, thinking, preferred_backend, chunk_media_mode)."""
+        """Update unified AI writer backend settings (base_url, model, pictures, thinking effort, preferred_backend, chunk_media_mode)."""
         payload: dict[str, Any] = {}
         if base_url is not None:
             payload['base_url'] = base_url
@@ -89,21 +89,43 @@ class StoryTools(ToolGroup):
             'POST /h3c/story/outline',
             'POST /h3c/story/expand',
             'POST /h3c/story/ripple',
+            'POST /h3c/story/write',
+            'POST /h3c/story/cast',
             'POST /h3c/story/check',
             'POST /h3c/still-prompts/prepare',
         ),
     )
     def h3_story_run(
         self,
-        action: Literal['outline', 'expand', 'ripple', 'check', 'still_prompts'],
+        action: Literal['outline', 'expand', 'ripple', 'write', 'cast', 'check', 'still_prompts'],
         target: Target,
         expected_revision: dict[str, StrictInt],
         request_key: str,
         total_seconds: int | float | None = None,
         context_frames: int | None = None,
+        pacing: Literal['auto', 'fast', 'balanced', 'slow'] | None = None,
+        clip_count: int | None = None,
+        scope: Literal['full', 'empty_prompts', 'unrendered'] | None = None,
+        replace_existing: Annotated[
+            bool | None,
+            Field(
+                description=(
+                    'Tri-state clip-structure mode for outline/write: omitted/None (auto) adapts unrendered clip '
+                    'structure to total_seconds/clip_count while preserving rendered clips; True replaces all '
+                    'unrendered clips while preserving rendered clips; False keeps existing clip count and durations.'
+                ),
+            ),
+        ] = None,
         box_id: str | None = None,
         force: bool = False,
+        instruction: str | None = None,
+        update_premise: bool | None = None,
+        update_cast: bool | None = None,
+        advanced: bool | None = None,
+        mode: Literal['sync', 'generate', 'extract'] | None = None,
+        bind_clips: bool | None = None,
         from_box_id: str | None = None,
+        all_unexpanded: bool | None = None,
         include_protected: bool = False,
         all_later: bool = False,
         rendered_ids: list[str] | None = None,
@@ -112,29 +134,71 @@ class StoryTools(ToolGroup):
         source: dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Start an async native Story/continuity job (outline, expand, ripple, check, still_prompts). Poll via h3_job_status; save proposals explicitly."""
+        """Start an async native Story/Cast/continuity job (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`). For `outline`/`write`, `replace_existing` is tri-state: omitted/`None` (`auto`) adapts unrendered clip structure to `total_seconds`/`clip_count` while preserving rendered clips, `True` replaces unrendered clips, and `False` keeps existing clip structure. Poll via `h3_job_status`; save proposals explicitly."""
+        if total_seconds is not None and (isinstance(total_seconds, bool) or total_seconds < 0):
+            raise StudioError('total_seconds must be a non-negative number.', code='invalid_arguments')
+        if clip_count is not None and (isinstance(clip_count, bool) or clip_count < 0):
+            raise StudioError('clip_count must be a non-negative integer.', code='invalid_arguments')
         args: dict[str, Any] = dict(options or {})
         if action == 'outline':
-            if total_seconds is not None:
-                args['total_seconds'] = total_seconds
-            if context_frames is not None:
-                args['context_frames'] = context_frames
+            optional = dict(
+                total_seconds=total_seconds,
+                context_frames=context_frames,
+                pacing=pacing,
+                clip_count=clip_count,
+                replace_existing=replace_existing,
+                update_cast=update_cast,
+            )
+            args.update({k: v for k, v in optional.items() if v is not None})
         elif action == 'expand':
             if not box_id:
                 raise StudioError('expand requires box_id.', code='invalid_arguments')
             args['box_id'] = box_id
             if force:
                 args['force'] = True
+            optional = dict(
+                instruction=instruction,
+                update_premise=update_premise,
+                update_cast=update_cast,
+                advanced=advanced,
+            )
+            args.update({k: v for k, v in optional.items() if v is not None})
         elif action == 'ripple':
-            if not from_box_id:
-                raise StudioError('ripple requires from_box_id.', code='invalid_arguments')
-            args['from_box_id'] = from_box_id
+            if not from_box_id and not all_unexpanded:
+                raise StudioError('ripple requires from_box_id unless all_unexpanded=True.', code='invalid_arguments')
+            if from_box_id:
+                args['from_box_id'] = from_box_id
             if include_protected:
                 args['include_protected'] = True
             if all_later:
                 args['all_later'] = True
             if rendered_ids is not None:
                 args['rendered_ids'] = rendered_ids
+            optional = dict(
+                advanced=advanced,
+                update_cast=update_cast,
+                all_unexpanded=all_unexpanded,
+            )
+            args.update({k: v for k, v in optional.items() if v is not None})
+        elif action == 'write':
+            optional = dict(
+                total_seconds=total_seconds,
+                context_frames=context_frames,
+                pacing=pacing,
+                clip_count=clip_count,
+                scope=scope,
+                replace_existing=replace_existing,
+                advanced=advanced,
+                update_cast=update_cast,
+            )
+            args.update({k: v for k, v in optional.items() if v is not None})
+        elif action == 'cast':
+            optional = dict(
+                instruction=instruction,
+                mode=mode,
+                bind_clips=bind_clips,
+            )
+            args.update({k: v for k, v in optional.items() if v is not None})
         elif action == 'check':
             if boxes is not None:
                 args['boxes'] = boxes
@@ -244,15 +308,18 @@ class StoryTools(ToolGroup):
         target: Target,
         expected_revision: dict[str, StrictInt],
         bible: dict[str, Any] | None = None,
+        links: dict[str, dict[str, str | None]] | None = None,
         box: str | None = None,
         entity: str | None = None,
     ) -> dict[str, Any]:
-        """Transform Cast Entity Registry data (`apply` updated bible or `assign` one Cast entity to a box). Returns proposed timeline; save explicitly."""
+        """Validate/apply Cast registry updates (`apply` returns delta `{ok, bible, casts}` with optional `links`: `{box_id: {label: entity_id | None | "new"}}`) or insert one Cast `<Subject N>` into a clip (`assign` returns delta `{ok, prompts, casts, schedules, subject, changed}`). Neither persists automatically; splice deltas via `h3_save_project`, or use `h3_timeline_edit` (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`) for direct persisted Cast edits."""
         args: dict[str, Any] = {'action': action}
         if action == 'apply':
             if not isinstance(bible, dict):
                 raise StudioError('bible apply requires a bible object.', code='invalid_arguments')
             args['bible'] = bible
+            if links is not None:
+                args['links'] = links
         else:
             if not box or not entity:
                 raise StudioError('bible assign requires box and entity.', code='invalid_arguments')

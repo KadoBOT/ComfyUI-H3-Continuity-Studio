@@ -480,6 +480,12 @@
         "h3_cancel_job"
       ]
     },
+    "POST /h3c/story/cast": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_run"
+      ]
+    },
     "POST /h3c/story/check": {
       "status": "mcp_covered",
       "tools": [
@@ -519,6 +525,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_story_settings_update"
+      ]
+    },
+    "POST /h3c/story/write": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_story_run"
       ]
     },
     "POST /h3c/timeline/bible": {
@@ -916,6 +928,7 @@
         "h3_story_draft",
         "h3_story_bible_status",
         "h3_story_bible_update",
+        "h3_timeline_edit",
         "h3_prompt_fields",
         "h3_prompt_assist"
       ],

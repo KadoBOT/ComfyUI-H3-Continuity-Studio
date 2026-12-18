@@ -1,9 +1,9 @@
 # The H3 Story writer
 
-Open the **Story** tab in Studio's centre workspace (`Brief | Outline | Continuity | Checkpoints`) while the Timeline dock and transport bar stay accessible below. Write a premise and generate **living per-clip beats** — then expand individual clips into structured MiniMax-H3 prompts, draft surgical chunk edits (**AI Assist**), or write transition prompts (**AI Draft Bridge**) using either a standalone native ComfyUI **Generate Text** node or an OpenAI-compatible HTTP endpoint.
+Open the **Story** tab in Studio's centre workspace (`Brief | Outline | Continuity | Checkpoints`) — or click **AI Story** / **Write full story with AI** from the Studio toolbar or empty-project starter view — while the Timeline dock and transport bar stay accessible below. Author a rich creative brief with a **target duration**, **pacing**, **visual style**, and **audio direction**, then either **Write Full Story** in one click (planning timed clips, creating/updating Cast, and writing every clip prompt) or work stage-by-stage with editable **Outline** beats, single-clip expansion, surgical chunk edits (**AI Assist**), and transition prompts (**AI Draft Bridge**) using either a standalone native ComfyUI **Generate Text** node or an OpenAI-compatible HTTP endpoint.
 
 !!! info "No separate Story node required"
-    Story authoring now lives directly inside Studio (`timeline.story` and per-clip `beat`), persisted in local SQLite (`user/__system/h3c_projects/studio.sqlite3`) with lightweight checkpoints, the Projects Library Manager (`Ctrl/Cmd+K`), and live external update sync. Existing workflows that still contain a legacy `H3C_Story` node load cleanly as a deprecated migration shim, move their settings into Studio automatically once, and can be removed after saving.
+    Story authoring now lives directly inside Studio (`timeline.story`, `timeline.bible`, and per-clip `beat`), persisted in local SQLite (`user/__system/h3c_projects/studio.sqlite3`) with lightweight checkpoints, the Projects Library Manager (`Ctrl/Cmd+K`), and live external update sync. Existing workflows that still contain a legacy `H3C_Story` node load cleanly as a deprecated migration shim, move their settings into Studio automatically once, and can be removed after saving.
 
 ## Choose an AI source
 
@@ -12,7 +12,7 @@ Inside **Story → Brief → AI Backend & Settings**, pick **Auto** (prefers a w
 | Source | How it works |
 | --- | --- |
 | **ComfyUI Generate Text node** *(default when wired)* | Connect ComfyUI's native **Generate Text** (`TextGenerateV2`, legacy `TextGenerate`, or any `STRING`-output LLM node) directly to `H3C_Timeline.text_generator` — zero `H3C_Story` node needed. See the ready-to-run workflow `examples/h3c_timeline_generate_text_editing.json`. |
-| **OpenAI-compatible API endpoint** | Calls any OpenAI-compatible `/v1` endpoint (such as LM Studio, Ollama, or a cloud provider) with your configured **API URL**, **Model**, **Send pictures**, and **Thinking** options. **API keys** are stored per host on the ComfyUI server, never inside workflows. |
+| **OpenAI-compatible API endpoint** | Calls any OpenAI-compatible `/v1` endpoint (such as LM Studio, Ollama, or a cloud provider) with your configured **API URL**, **Model**, **Send pictures**, and **Thinking** effort (**Off**, **Minimal**, **Low**, **Medium**, **High**, **XHigh**, **Max**) options. **API keys** are stored per host on the ComfyUI server, never inside workflows. |
 
 !!! warning "MiniMax H3's CLIP cannot generate text"
     MiniMax H3's CLIP is truncated at layer 50 and has no language-model head, so it cannot generate text. When using **ComfyUI Generate Text node**, load a separate generative CLIP (such as **Qwen 3.5**, **Gemma 4**, or **Qwen3-VL**) into `CLIPLoader` and connect it to **Generate Text**, then wire **Generate Text** to `H3C_Timeline.text_generator`. Because `text_generator` is lazy, video renders never trigger text generation.
@@ -27,25 +27,34 @@ When you use **AI Assist** on a marked `[In, Out]` chunk or **AI Draft Bridge** 
 
 Set **Chunk AI media mode** (**Auto**, **Video+Audio**, **Video**, or **Keyframes**) in **AI Backend & Settings** (or override per patch in the Patch Inspector's **Vision input** selector). See [Standalone `Generate Text` and multimodal AI Assist](../build/video-editing.md#standalone-generate-text-and-multimodal-ai-assist) and [Unblocked Insertion Bridges and AI Draft Bridge](../build/video-editing.md#unblocked-insertion-bridges-and-ai-draft-bridge).
 
-## Plan an outline and expand clips
+## Write a full story or plan an outline
 
 [![The Story page](../assets/screens/story-page.png)](../assets/screens/story-page.png)
 
-1. Open the **Story** tab in the centre workspace.
-2. Fill in **Title**, **Premise**, optional **Story rules**, optional saved [Template](templates.md), and optional **Idea images**.
-3. Click **Generate outline** to populate living per-clip beats (`boxes[].beat`).
-4. Review or edit beats in **Story → Outline** or directly on each clip, then click **Expand** to compile a beat into a structured MiniMax-H3 prompt using live preceding clips and Cast entries.
+1. Open the **Story** tab in the centre workspace (or click **AI Story** in the Studio toolbar, or **Write full story with AI** in an empty/starter project).
+2. Configure **Duration & Pacing**:
+   - **Target duration (s)**: `0..600` (`0 = Auto`), with quick presets (**Auto**, **15s**, **30s**, **60s**, **120s**). Clip durations snap automatically to H3's frame grid.
+   - **Pacing**: **Auto**, **Fast (2–4s)**, **Balanced (4–6s)**, or **Slow / Cinematic (6–10s)**, plus an optional **Target clips** count (`0 = Auto`..`100`).
+   - **Existing clips**: choose **Auto (adapt to target, keep rendered)** (default — automatically adapts unrendered clip structure to match **Target duration** / **Target clips** or replace a blank starter clip, while keeping already-rendered clips untouched and planning remaining clips to continue from them), **Replace all unrendered** (replans all unrendered clips while preserving rendered clips), or **Keep clip structure** (keeps your existing clip count and durations, protects rendered clips, and notes if target duration/clip count was not applied).
+   - **Prompt detail**: **Standard** or **Advanced / Singularity** structured cues, plus **Auto-create & update Cast** (enabled by default).
+3. Fill in the **Creative Brief**: **Title**, **Premise**, **Format / Genre** (curated presets or free text), **Visual Style** (two-way synced with **Cast → Style**), **Dialogue & Audio Direction** (**Dialogue** density, **Language**, **Audio / Music mood**), **Story Rules & Continuity**, optional saved [Template](templates.md), and optional **Idea images**.
+4. Choose either the one-click or two-stage workflow:
+   - Click **Write Full Story** to plan timed clips, create/update Cast entities & bindings, and sequentially expand every clip prompt in one pass with live progress (`Planning outline & cast…` → `Writing clip k of N…`).
+   - Or click **Generate Outline & Cast** first, review/edit beats in **Story → Outline**, and then click **Expand All Clips** (or **Expand** on individual clips).
 
 | Action | Does |
 | --- | --- |
-| **Generate outline** | Plans or updates living per-clip beats (`boxes[].beat`) from your premise, rules, template, and idea images. |
-| **Expand** | Expands one clip's beat into a structured H3 prompt (`prompt_origin: "ai"`) and records its `ending_summary` for downstream continuity. |
-| **Update downstream** | Non-destructive downstream ripple: rewrites eligible AI-owned unrendered clips marked **Story changed** after the selected clip, while protecting manually edited and already-rendered clips by default. |
+| **Write Full Story** | One-shot timed story generation (`/h3c/story/write`): plans grid-snapped clips, creates/updates Cast entries & clip bindings, and writes every target clip prompt with live progress, Cast change summary, and Notes/Suggestions. |
+| **Generate Outline & Cast** | Stage 1 only (`/h3c/story/outline`): plans or updates living per-clip beats (`boxes[].beat`), joins, schedules, and Cast entities from your brief, duration/pacing, rules, template, and idea images. |
+| **Expand All Clips** | Expands all unexpanded/blank-prompt clips in sequence while keeping already-written prompts intact. |
+| **Expand / Revise clip with AI** | Expands one clip's beat or applies a revision instruction (`/h3c/story/expand`) into a structured H3 prompt (`prompt_origin: "ai"`), updating Cast entities/bindings when allowed (`Allow AI to create/update Cast`, on by default) and recording `ending_summary`. |
+| **Update Downstream** | Non-destructive downstream ripple (`/h3c/story/ripple`): rewrites eligible AI-owned unrendered clips marked **Story changed** (or unexpanded beats), while protecting manually edited and already-rendered clips by default. |
+| **AI Cast Director** *(Cast tab)* | Generates, extracts, or syncs Cast entities, visual style, and clip bindings (`/h3c/story/cast`) from your premise, rules, clips, or a custom instruction. See [Cast and the Story bible](cast.md). |
 | **AI Assist** *(Patch Inspector)* | Multi-turn surgical chunk prompt drafting (`/h3c/story/chunk-edit`) with chunk video/audio/keyframe context; never auto-renders GPU. |
 | **AI Draft Bridge** *(Bridge panel)* | Drafts a transition prompt (`/h3c/story/bridge-draft`) from both adjacent clips' edge frames and prompts; never auto-renders GPU. |
 | **Check rendered clips** | Runs the [continuity check](../continuity/check.md) across rendered clips. |
 
-Progress and **Cancel** appear both in the Story toolbar and in the Studio's conditional Activity strip; cancelling keeps clips already finished.
+Progress, **Cancel**, a **Cast changes** summary, and returned **Notes & Suggestions** (such as duration-fit warnings or missing reference image suggestions) appear right in the Story toolbar and the Studio's Activity strip; cancelling keeps clips already finished.
 
 ### Checkpoints and autosave
 
@@ -53,22 +62,22 @@ Studio saves changes automatically via debounced autosave to `user/__system/h3c_
 
 ### Idea images
 
-**Add idea image** accepts mood and concept pictures beside your premise. Descriptions accompany the brief in outlining and expansion; explicit text and Story rules always take priority. Only images a clip prompt actually mentions (`@imageN`) count toward H3's nine-image limit; the rest remain creative context.
+**Add idea image** accepts mood and concept pictures beside your premise (`story.idea_images`). Descriptions accompany the brief in outlining, full-story writing, and expansion; explicit text and Story rules always take priority. Only images a clip prompt actually mentions (`@imageN`) count toward H3's nine-image limit; the rest remain creative context.
 
 ### Reference pictures
 
-With **Send pictures** enabled, the writer describes connected or uploaded pictures that have no cached description yet and sees them while planning. Descriptions are cached against the image file and reused until it changes.
+With **Send pictures** enabled, the writer describes connected or uploaded pictures that have no cached description yet and sees them while planning and expanding. Descriptions are cached against the image file and reused until it changes.
 
 ## Editing a written story
 
 Because beats live directly on every clip (`boxes[].beat`), revising a story is direct and non-destructive:
 
-1. Edit any clip's **Beat** in **Story → Outline** or directly on the clip.
+1. Edit any clip's **Beat** in **Story → Outline** (where each clip card shows duration, join, bound Cast chips, prompt status badge, and **Expand / Select / Insert after / Delete** controls) or in the compact **Story Beat** strip on the Clip Inspector's **Prompt** tab.
 2. Downstream clips automatically receive an amber **Story changed** badge (`story_outdated: true`) on both the Timeline and Outline — nothing is overwritten behind your back.
-3. Click **Expand** on the edited clip, then click **Update downstream** when you want AI to ripple the change forward.
+3. Click **Expand** (or **Revise clip with AI** with an instruction) on the edited clip, then click **Update Downstream** when you want AI to ripple the change forward.
 
 - Hand-edited prompts (`prompt_origin: "manual"`) and clips that already have saved renders are protected during downstream ripple unless explicitly rewritten.
-- Structured replies are validated before publishing; invalid replies never clobber a working prompt.
+- Structured replies are validated before publishing; invalid replies never clobber a working prompt, and non-existent `@imageN` references are never bound to Cast entries.
 - Every Story edit lands as a normal Studio [Undo / Redo](../getting-started/studio-tour.md#undo-redo-and-history) step.
 
 ## Writing guidance built in

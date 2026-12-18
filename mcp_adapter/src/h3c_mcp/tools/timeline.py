@@ -44,6 +44,12 @@ class TimelineOperation(BaseModel):
         'upsert_audio_clip',
         'remove_audio_clip',
         'set_scene_map',
+        'upsert_cast_entity',
+        'remove_cast_entity',
+        'set_bible_style',
+        'set_box_cast',
+        'set_box_schedule',
+        'set_story',
     ]
     # Common targeting fields
     box_id: str | None = None
@@ -81,10 +87,48 @@ class TimelineOperation(BaseModel):
     audio_slot: str | None = None
     # scene map
     scene_map: dict[str, Any] | None = None
+    # cast / bible
+    entity_id: str | None = None
+    name: str | None = None
+    kind: Literal['character', 'place', 'prop'] | None = None
+    description: str | None = None
+    voice: str | None = None
+    pictures: list[str] | None = None
+    looks: list[dict[str, Any]] | None = None
+    style_look: str | None = None
+    cast: dict[str, str] | None = None
+    merge: bool = False
+    promote_memory: bool = True
+    schedule: dict[str, Any] | None = None
+    # story
+    story_patch: dict[str, Any] | None = None
 
 
 _AUDIO_MENTION_RE = re.compile(r'(?<![\w@])@(audio\d+)(?!\w)', re.IGNORECASE)
 _WIRED_AUDIO_SLOTS = frozenset({'audio1', 'audio2', 'audio3'})
+_ENTITY_ID_RE = re.compile(r'^e[1-9]\d*$')
+_PICTURE_SLOT_RE = re.compile(r'^image[1-9]\d*$')
+_STORY_PATCH_STR_FIELDS = frozenset({
+    'title',
+    'premise',
+    'rules',
+    'format',
+    'template',
+    'dialogue_language',
+    'audio_mood',
+    'continuity_notes',
+})
+_STORY_PACING = frozenset({'auto', 'fast', 'balanced', 'slow'})
+_STORY_DIALOGUE_MODES = frozenset({'auto', 'none', 'minimal', 'dialogue'})
+_STORY_PROMPT_DETAILS = frozenset({'standard', 'advanced'})
+_STORY_PATCH_FIELDS = _STORY_PATCH_STR_FIELDS | frozenset({
+    'total_seconds',
+    'pacing',
+    'clip_count',
+    'dialogue_mode',
+    'prompt_detail',
+    'idea_images',
+})
 
 
 def _free_audio_slot(tl: dict[str, Any]) -> str:
@@ -187,6 +231,110 @@ def _cleanup_loop_flags(tl: dict[str, Any]) -> None:
             continue
         if idx != last_idx or box.get('loop_to_start') is not True or _is_loop_disallowed_box(box):
             box.pop('loop_to_start', None)
+
+
+def _ensure_bible(tl: dict[str, Any]) -> dict[str, Any]:
+    bible = tl.get('bible')
+    if not isinstance(bible, dict):
+        bible = {'entities': [], 'next': 1}
+        tl['bible'] = bible
+    entities = bible.get('entities')
+    if not isinstance(entities, list):
+        entities = []
+        bible['entities'] = entities
+    highest = max(
+        (int(item['id'][1:]) for item in entities if isinstance(item, dict) and isinstance(item.get('id'), str) and _ENTITY_ID_RE.fullmatch(item['id'])),
+        default=0,
+    )
+    raw_next = bible.get('next')
+    current_next = raw_next if type(raw_next) is int and raw_next >= 1 else 1
+    bible['next'] = max(current_next, highest + 1)
+    return bible
+
+
+def _known_entity_ids(tl: dict[str, Any]) -> set[str]:
+    bible = tl.get('bible')
+    if not isinstance(bible, dict):
+        return set()
+    return {
+        item['id']
+        for item in (bible.get('entities') or [])
+        if isinstance(item, dict) and isinstance(item.get('id'), str) and _ENTITY_ID_RE.fullmatch(item['id'])
+    }
+
+
+def _validate_picture_slots(pictures: list[str], label: str) -> list[str]:
+    if not isinstance(pictures, list) or any(not isinstance(slot, str) or not _PICTURE_SLOT_RE.fullmatch(slot) for slot in pictures):
+        raise StudioError(f'{label} must be a list of image slots like image1.', code='invalid_arguments')
+    return list(dict.fromkeys(pictures))
+
+
+def _validate_looks(looks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not isinstance(looks, list):
+        raise StudioError('looks must be a list of {from, description, pictures?} objects.', code='invalid_arguments')
+    seen_from: set[str] = set()
+    cleaned: list[dict[str, Any]] = []
+    for raw in looks:
+        if not isinstance(raw, dict):
+            raise StudioError('Each look must be a JSON object.', code='invalid_arguments')
+        from_box = raw.get('from')
+        desc = raw.get('description')
+        if not isinstance(from_box, str) or not from_box.strip():
+            raise StudioError('Each look requires a non-empty string "from" box id.', code='invalid_arguments')
+        if not isinstance(desc, str):
+            raise StudioError('Each look requires a string "description".', code='invalid_arguments')
+        if from_box in seen_from:
+            raise StudioError(f'Duplicate look starting at box {from_box!r}.', code='invalid_arguments')
+        seen_from.add(from_box)
+        entry = copy.deepcopy(raw)
+        if 'pictures' in entry and entry['pictures'] is not None:
+            entry['pictures'] = _validate_picture_slots(entry['pictures'], 'look pictures')
+        cleaned.append(entry)
+    return cleaned
+
+
+def _promote_cast_memory(box: dict[str, Any]) -> None:
+    if box.get('memory') in (None, '', 'scene'):
+        box['memory'] = 'cast'
+
+
+def _validate_story_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(patch, dict) or not patch:
+        raise StudioError('set_story requires a non-empty story_patch object.', code='invalid_arguments')
+    unknown = sorted(set(patch.keys()) - _STORY_PATCH_FIELDS)
+    if unknown:
+        raise StudioError(f"Unknown timeline.story field(s): {', '.join(unknown)}.", code='invalid_arguments')
+    cleaned: dict[str, Any] = {}
+    for key, value in patch.items():
+        if key in _STORY_PATCH_STR_FIELDS:
+            if not isinstance(value, str):
+                raise StudioError(f'story.{key} must be a string.', code='invalid_arguments')
+            cleaned[key] = value
+        elif key == 'total_seconds':
+            if type(value) is not int or not 0 <= value <= 600:
+                raise StudioError('story.total_seconds must be an integer between 0 and 600.', code='invalid_arguments')
+            cleaned[key] = value
+        elif key == 'pacing':
+            if not isinstance(value, str) or value not in _STORY_PACING:
+                raise StudioError('story.pacing must be one of auto, fast, balanced, slow.', code='invalid_arguments')
+            cleaned[key] = value
+        elif key == 'clip_count':
+            if type(value) is not int or not 0 <= value <= 100:
+                raise StudioError('story.clip_count must be an integer between 0 and 100.', code='invalid_arguments')
+            cleaned[key] = value
+        elif key == 'dialogue_mode':
+            if not isinstance(value, str) or value not in _STORY_DIALOGUE_MODES:
+                raise StudioError('story.dialogue_mode must be one of auto, none, minimal, dialogue.', code='invalid_arguments')
+            cleaned[key] = value
+        elif key == 'prompt_detail':
+            if not isinstance(value, str) or value not in _STORY_PROMPT_DETAILS:
+                raise StudioError('story.prompt_detail must be standard or advanced.', code='invalid_arguments')
+            cleaned[key] = value
+        elif key == 'idea_images':
+            if not isinstance(value, list) or any(not isinstance(entry, dict) for entry in value):
+                raise StudioError('story.idea_images must be a list of JSON objects.', code='invalid_arguments')
+            cleaned[key] = copy.deepcopy(value)
+    return cleaned
 
 
 def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
@@ -525,6 +673,188 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 _ensure_requires(tl, 'scene-map-1')
             applied.append(f'set_scene_map:{item.box_id}')
 
+        elif op == 'upsert_cast_entity':
+            if not item.entity_id and not (isinstance(item.name, str) and item.name.strip()):
+                raise StudioError('upsert_cast_entity requires entity_id or a non-empty name.', code='invalid_arguments')
+            if item.entity_id is not None and not _ENTITY_ID_RE.fullmatch(item.entity_id):
+                raise StudioError(f'Invalid entity_id {item.entity_id!r}; expected format like e1.', code='invalid_arguments')
+            if item.name is not None and not item.name.strip():
+                raise StudioError('Cast entity name must be non-empty.', code='invalid_arguments')
+            validated_pictures = _validate_picture_slots(item.pictures, 'entity pictures') if item.pictures is not None else None
+            validated_looks = _validate_looks(item.looks) if item.looks is not None else None
+
+            bible = _ensure_bible(tl)
+            entities = bible['entities']
+            existing = None
+            if item.entity_id:
+                existing = next((e for e in entities if isinstance(e, dict) and e.get('id') == item.entity_id), None)
+            elif item.name:
+                target_name = item.name.strip().lower()
+                existing = next(
+                    (e for e in entities if isinstance(e, dict) and isinstance(e.get('name'), str) and e['name'].strip().lower() == target_name),
+                    None,
+                )
+
+            if existing is not None:
+                if item.name is not None:
+                    existing['name'] = item.name.strip()
+                if item.kind is not None:
+                    existing['kind'] = item.kind
+                    if item.kind != 'character':
+                        existing.pop('voice_clip', None)
+                if item.description is not None:
+                    existing['description'] = item.description
+                if item.voice is not None:
+                    existing['voice'] = item.voice
+                if validated_pictures is not None:
+                    existing['pictures'] = validated_pictures
+                if validated_looks is not None:
+                    existing['looks'] = validated_looks
+                existing.setdefault('pictures', [])
+                existing.setdefault('looks', [])
+                existing.setdefault('description', '')
+                eid = existing['id']
+            else:
+                if not item.name or not item.name.strip():
+                    raise StudioError('upsert_cast_entity requires a non-empty name when creating a new entity.', code='invalid_arguments')
+                if item.entity_id:
+                    eid = item.entity_id
+                    bible['next'] = max(bible['next'], int(eid[1:]) + 1)
+                else:
+                    eid = f"e{bible['next']}"
+                    bible['next'] = bible['next'] + 1
+                new_entity: dict[str, Any] = {
+                    'id': eid,
+                    'kind': item.kind or 'character',
+                    'name': item.name.strip(),
+                    'pictures': validated_pictures if validated_pictures is not None else [],
+                    'description': item.description if item.description is not None else '',
+                    'looks': validated_looks if validated_looks is not None else [],
+                }
+                if item.voice is not None:
+                    new_entity['voice'] = item.voice
+                entities.append(new_entity)
+            applied.append(f'upsert_cast_entity:{eid}')
+
+        elif op == 'remove_cast_entity':
+            if not item.entity_id and not (isinstance(item.name, str) and item.name.strip()):
+                raise StudioError('remove_cast_entity requires entity_id or name.', code='invalid_arguments')
+            bible = tl.get('bible')
+            entities = bible.get('entities') if isinstance(bible, dict) and isinstance(bible.get('entities'), list) else []
+            match_idx = None
+            if item.entity_id:
+                match_idx = next((i for i, e in enumerate(entities) if isinstance(e, dict) and e.get('id') == item.entity_id), None)
+            elif item.name:
+                target_name = item.name.strip().lower()
+                match_idx = next(
+                    (i for i, e in enumerate(entities) if isinstance(e, dict) and isinstance(e.get('name'), str) and e['name'].strip().lower() == target_name),
+                    None,
+                )
+            if match_idx is None:
+                raise StudioError(f'Cast entity {item.entity_id or item.name!r} not found.', code='invalid_arguments')
+            removed = entities.pop(match_idx)
+            removed_id = removed.get('id')
+            if isinstance(removed_id, str):
+                for box in tl['boxes']:
+                    if not isinstance(box, dict):
+                        continue
+                    box_cast = box.get('cast')
+                    if isinstance(box_cast, dict):
+                        cleaned_cast = {label: target for label, target in box_cast.items() if target != removed_id}
+                        if cleaned_cast != box_cast:
+                            box['cast'] = cleaned_cast
+                    box_sched = box.get('schedule')
+                    if isinstance(box_sched, dict):
+                        if isinstance(box_sched.get('entities'), list):
+                            box_sched['entities'] = [eid for eid in box_sched['entities'] if eid != removed_id]
+                        if box_sched.get('place') == removed_id:
+                            box_sched['place'] = None
+            applied.append(f'remove_cast_entity:{removed_id or item.name}')
+
+        elif op == 'set_bible_style':
+            if not isinstance(item.style_look, str):
+                raise StudioError('set_bible_style requires style_look string.', code='invalid_arguments')
+            bible = _ensure_bible(tl)
+            bible['style'] = {'look': item.style_look}
+            applied.append('set_bible_style')
+
+        elif op == 'set_box_cast':
+            if not item.box_id or not isinstance(item.cast, dict):
+                raise StudioError('set_box_cast requires box_id and a cast mapping.', code='invalid_arguments')
+            _, box = _find_box(tl, item.box_id)
+            known_ids = _known_entity_ids(tl)
+            validated_cast: dict[str, str] = {}
+            for label, target_id in item.cast.items():
+                if not isinstance(label, str) or not label.strip():
+                    raise StudioError('Cast subject labels must be non-empty strings.', code='invalid_arguments')
+                if not isinstance(target_id, str) or not _ENTITY_ID_RE.fullmatch(target_id):
+                    raise StudioError(f'Invalid cast target entity id {target_id!r}; expected format like e1.', code='invalid_arguments')
+                if target_id not in known_ids:
+                    raise StudioError(
+                        f'Cast entity {target_id!r} not found in timeline.bible; create it with upsert_cast_entity first.',
+                        code='invalid_arguments',
+                    )
+                validated_cast[label] = target_id
+            if item.merge:
+                merged = dict(box.get('cast') or {})
+                merged.update(validated_cast)
+                box['cast'] = merged
+            else:
+                box['cast'] = validated_cast
+            if box['cast'] and item.promote_memory:
+                _promote_cast_memory(box)
+            applied.append(f'set_box_cast:{item.box_id}')
+
+        elif op == 'set_box_schedule':
+            if not item.box_id:
+                raise StudioError('set_box_schedule requires box_id.', code='invalid_arguments')
+            _, box = _find_box(tl, item.box_id)
+            if item.schedule is None:
+                box.pop('schedule', None)
+            else:
+                if not isinstance(item.schedule, dict):
+                    raise StudioError('schedule must be a JSON object with entities and optional place.', code='invalid_arguments')
+                unknown = sorted(set(item.schedule.keys()) - {'entities', 'place'})
+                if unknown:
+                    raise StudioError(f"Unknown schedule field(s): {', '.join(unknown)}.", code='invalid_arguments')
+                raw_entities = item.schedule.get('entities', [])
+                if not isinstance(raw_entities, list):
+                    raise StudioError('schedule.entities must be a list of entity ids.', code='invalid_arguments')
+                known_ids = _known_entity_ids(tl)
+                deduped_entities: list[str] = []
+                for eid in raw_entities:
+                    if not isinstance(eid, str) or not _ENTITY_ID_RE.fullmatch(eid):
+                        raise StudioError(f'Invalid schedule entity id {eid!r}; expected format like e1.', code='invalid_arguments')
+                    if eid not in known_ids:
+                        raise StudioError(
+                            f'Schedule entity {eid!r} not found in timeline.bible; create it with upsert_cast_entity first.',
+                            code='invalid_arguments',
+                        )
+                    if eid not in deduped_entities:
+                        deduped_entities.append(eid)
+                raw_place = item.schedule.get('place')
+                if raw_place is not None:
+                    if not isinstance(raw_place, str) or not _ENTITY_ID_RE.fullmatch(raw_place):
+                        raise StudioError(f'Invalid schedule place id {raw_place!r}; expected format like e1.', code='invalid_arguments')
+                    if raw_place not in known_ids:
+                        raise StudioError(
+                            f'Schedule place {raw_place!r} not found in timeline.bible; create it with upsert_cast_entity first.',
+                            code='invalid_arguments',
+                        )
+                box['schedule'] = {'entities': deduped_entities, 'place': raw_place}
+                if (deduped_entities or raw_place) and item.promote_memory:
+                    _promote_cast_memory(box)
+            applied.append(f'set_box_schedule:{item.box_id}')
+
+        elif op == 'set_story':
+            validated_story = _validate_story_patch(item.story_patch)
+            story = tl.get('story')
+            if not isinstance(story, dict):
+                story = {}
+                tl['story'] = story
+            story.update(validated_story)
+            applied.append('set_story')
+
     return applied
 
 
@@ -599,7 +929,7 @@ class TimelineTools(ToolGroup):
         expected_revision: dict[str, StrictInt],
         operations: list[TimelineOperation],
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE & settings editor: boxes, seamless loop, trims, splits, freezes, patches, markers, layers, audio, scene maps."""
+        """Revision-checked, uint64-safe NLE, Cast/Bible & Story editor: boxes, seamless loop, trims, splits, freezes, patches, markers, layers, audio, scene maps, Cast entities/style/links/schedules, and timeline.story."""
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
             expected_num = managed_revision(expected_revision)

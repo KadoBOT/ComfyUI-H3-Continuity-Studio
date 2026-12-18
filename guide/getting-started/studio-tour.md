@@ -13,6 +13,7 @@ Press **Open Studio** on the Timeline node. The Studio fills the window in a cla
 | *Project name, story switcher and status* | The sequence name, quick switcher for saved projects in `h3c_projects/`, clip count, length, render state, and active seam warning count. |
 | **Saved · Checkpoints ▾** | Shows debounced autosave status and opens the lightweight JSON [Checkpoints](../output/full-video-and-projects.md#checkpoints-and-autosave) controls. |
 | **Undo / Redo / History** | Step backward or forward through Timeline edits, or jump directly to any retained session state. |
+| **AI Story / Write Story** | Quick-jump button in the Studio toolbar (and starter CTA in empty or single-blank-clip projects) that opens the **Story** tab to generate a full timed story and Cast with AI. |
 | **New project / Project settings / Download** | Start a fresh project, open Project Settings (shared prompt, [long continuing chain settings](../continuity/long-chains.md#in-the-studio), project export/import/duplicate, checkpoints, and still prompt conversion instructions), or download the full video. |
 
 Conditional banners appear directly beneath the header only when active: a **Read-only** notice for Timelines requiring a newer version, a non-blocking **Saved draft differs from workflow** conflict banner (`Keep saved draft` / `Load from workflow`), a live **external update sync** notice, reversible **seam warnings** when a clip edit affects a following continuation, and an **Activity** strip while rendering or running Story tasks.
@@ -31,8 +32,8 @@ Four top tabs switch the centre workspace while the Timeline dock and its transp
 | View | Use it to |
 | --- | --- |
 | **Viewer** | Watch the **Full video** (or **Video so far**), the selected **Clip take**, or **Compare with active take**, plus **Open in new tab**, **Download**, and **Pin moment for…**. |
-| **Story** | Author the living [Story brief, outline, continuity notes, and checkpoints](../story/writer.md) (`Brief | Outline | Continuity | Checkpoints`) and configure the AI backend (**ComfyUI Generate Text node** vs **OpenAI-compatible API endpoint**) and **Chunk AI media mode**. |
-| **Cast** | Build and edit the [Cast Entity Registry](../story/cast.md): characters, places, props, looks, voice clips, and reference image preparation. |
+| **Story** | Write a full timed story with AI (**Write Full Story**) or work stage-by-stage with duration/pacing controls, creative brief, synced visual style, idea images, editable [Outline beats, continuity notes, and checkpoints](../story/writer.md) (`Brief | Outline | Continuity | Checkpoints`), and configure the AI backend (**ComfyUI Generate Text node** vs **OpenAI-compatible API endpoint**), **Thinking** effort, and **Chunk AI media mode**. |
+| **Cast** | Generate, extract, or sync Cast entries with the **AI Cast Director** and edit the [Cast Entity Registry](../story/cast.md): characters, places, props, visual style, looks, voice clips, AI field assist, and reference image preparation. |
 | **References** | Manage Timeline **Pictures** and **RefMods** in a wider view. |
 
 ## Right: Contextual Inspector
@@ -46,7 +47,7 @@ When inspecting a **Clip**, four tabs organize its controls:
 
 | Tab | Contents |
 | --- | --- |
-| **Prompt** | Sections or raw-text [clip prompt](../build/prompts.md), Story beat / AI actions, shared reference chips, and **Takes (1–6)** + **Render clip N** in the clip header (plus **Play join** on continuing/cut joins). |
+| **Prompt** | Compact editable **Story Beat**, Sections or raw-text [clip prompt](../build/prompts.md), **Revise clip with AI** (with **Allow AI to create/update Cast**), shared reference chips, and **Takes (1–6)** + **Render clip N** in the clip header (plus **Play join** on continuing/cut joins). |
 | **Shots** | First, Last, and timed-shot [frame guides](../build/frame-guides.md), plus **Scene maps** ([Scene maps](../build/scene-maps.md)) and shot splitting. |
 | **Takes** | Saved [takes](../continuity/takes.md) with ratings, tags, **Add to Comp** (`kind: "take"`), take switching, delete protection, and the [continuity check](../continuity/check.md). |
 | **Settings** | Length, **Exact length**, Seed, Join with previous clip, **Bridge** controls (**Insert bridge** + **AI Draft Bridge**), [Visual memory](../continuity/visual-memory.md), **+ Video** layers, and FLF2VA + cached RefMods. |
@@ -76,4 +77,4 @@ Press **Undo** to reverse the last Timeline edit, or **Redo** to restore it. Out
 
 The latest **100 edits** are kept for each Timeline during the current session. Closing and reopening Studio keeps them; loading a different project, reloading the workflow or refreshing the page starts a new history. On a phone, the controls are under **More**.
 
-History restores Timeline content (clips, beats, prompts, guides, Cast, pictures, references, audio and text) and the Timeline's size/context settings through normal debounced autosave. Story drawer updates applied to the Timeline are included. History does not cancel jobs, erase rendered files or recover permanently deleted files; live job receipts continue following the server.
+History restores Timeline content (clips, beats, prompts, guides, Cast, pictures, references, audio and text) and the Timeline's size/context settings through normal debounced autosave. Story and Cast updates applied to the Timeline are included. History does not cancel jobs, erase rendered files or recover permanently deleted files; live job receipts continue following the server.

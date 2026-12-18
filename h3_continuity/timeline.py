@@ -670,6 +670,40 @@ def _image_slot(value, what):
     return f"image{int(match.group(1))}"
 
 
+STORY_PACINGS = ("auto", "fast", "balanced", "slow")
+STORY_DIALOGUE_MODES = ("auto", "none", "minimal", "dialogue")
+STORY_PROMPT_DETAILS = ("standard", "advanced")
+
+
+def _story_int_range(raw, what, lo, hi):
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise _error(f"{what} must be a whole number from {lo} to {hi}")
+    if isinstance(raw, float):
+        if not math.isfinite(raw):
+            raise _error(f"{what} must be a whole number from {lo} to {hi}")
+        value = round(raw)
+    else:
+        value = raw
+    if not lo <= value <= hi:
+        raise _error(f"{what} must be between {lo} and {hi}")
+    return int(value)
+
+
+def _story_choice(raw, what, allowed, default):
+    if raw is None or raw == "":
+        return default
+    if not isinstance(raw, str):
+        raise _error(f"{what} must be one of {', '.join(allowed)}")
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return default
+    if cleaned not in allowed:
+        raise _error(f"{what} must be one of {', '.join(allowed)}")
+    return cleaned
+
+
 def _story_data(raw):
     if raw is None:
         return None
@@ -686,6 +720,13 @@ def _story_data(raw):
         "template": _text(raw.get("template"), "story template"),
         "idea_images": deepcopy(idea_images),
         "continuity_notes": _text(raw.get("continuity_notes"), "story continuity_notes"),
+        "total_seconds": _story_int_range(raw.get("total_seconds"), "story total_seconds", 0, 600),
+        "pacing": _story_choice(raw.get("pacing"), "story pacing", STORY_PACINGS, "auto"),
+        "clip_count": _story_int_range(raw.get("clip_count"), "story clip_count", 0, 100),
+        "dialogue_mode": _story_choice(raw.get("dialogue_mode"), "story dialogue_mode", STORY_DIALOGUE_MODES, "auto"),
+        "dialogue_language": _text(raw.get("dialogue_language"), "story dialogue_language"),
+        "audio_mood": _text(raw.get("audio_mood"), "story audio_mood"),
+        "prompt_detail": _story_choice(raw.get("prompt_detail"), "story prompt_detail", STORY_PROMPT_DETAILS, "standard"),
     }
 
 
