@@ -9,6 +9,8 @@ Choose each box's join and visual memory for what that shot needs. A long film m
 
 ## The joins
 
+The Studio has two views of the same Timeline. **Canvas** labels the `continue` join **Extend**; **Classic** labels it **Continue**. Cut and New scene read the same in both, and the box fields below are identical. Transition joins and bridges show on Canvas's board but are changed in Classic.
+
 | Join | Box / Timeline fields | What H3 gets |
 | --- | --- | --- |
 | Continue | `cut: false, new_scene: false` | Last `context_frames` frozen video latents + 40 Hz tick-aligned `carry_audio`. `continuation_guide: true` (default) adds previous last image at frame 0 to prevent opening-frame contrast flash; `"auto"` skips moving `ref2va` exits (`>= 3.5`); `false` disables it. `<name>_overlap.mp4` crossfades seams and keeps interpolated midpoints. |

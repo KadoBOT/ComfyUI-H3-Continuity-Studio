@@ -1,6 +1,8 @@
-# The Studio tour
+# The Classic Studio tour
 
-Press **Open Studio** on the Timeline node. The Studio fills the window in a classic 3-column layout (References on the left, Viewer / Story / Cast / References in the centre, Contextual Inspector on the right) above a full-width Timeline dock. The close icon at the top left returns to the graph, and **Esc** leaves open popovers, fields, or focus views before closing the Studio.
+The Classic Studio is the full editor: every Timeline, Story, Cast and editing tool. [Canvas](canvas.md) is the simpler board a new film opens in. Both show the same film, and the **Canvas | Classic** switch beside the project name moves between them with the selected clip, unsaved typing and Undo carried over. Where Canvas says **Extend** and **Generate**, Classic says **Continue** and **Render**.
+
+Press **Open Studio** on the Timeline node and, if Canvas opens, switch to **Classic**. The Studio fills the window in a classic 3-column layout (References on the left, Viewer / Story / Cast / References in the centre, Contextual Inspector on the right) above a full-width Timeline dock. The close icon at the top left returns to the graph, and **Esc** leaves open popovers, fields, or focus views before closing the Studio.
 
 [![The Studio](../assets/screens/studio-overview.png)](../assets/screens/studio-overview.png)
 
@@ -10,6 +12,7 @@ Press **Open Studio** on the Timeline node. The Studio fills the window in a cla
 | --- | --- |
 | **✕** | Close the Studio. |
 | **References / Inspector toggles** | Show or hide the left References sidebar and right Contextual Inspector. |
+| **Canvas \| Classic** | Switch to [Canvas](canvas.md) and back. The choice is remembered in this browser. |
 | *Project name, story switcher and status* | The sequence name, quick switcher for saved projects in `h3c_projects/`, clip count, length, render state, and active seam warning count. |
 | **Saved · Checkpoints ▾** | Shows debounced autosave status and opens the lightweight JSON [Checkpoints](../output/full-video-and-projects.md#checkpoints-and-autosave) controls. |
 | **Undo / Redo / History** | Step backward or forward through Timeline edits, or jump directly to any retained session state. |
