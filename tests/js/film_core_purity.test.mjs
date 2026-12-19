@@ -5,8 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const web = fileURLToPath(new URL('../../web/', import.meta.url));
-// Task 2 changes this to ['h3c_film_core.mjs'].
-const ROOTS = ['h3c_timeline_model.mjs', 'h3c_take_rules.mjs'];
+const ROOTS = ['h3c_film_core.mjs'];
 // `window` alone is allowed: the model names an audio window that way.
 const FORBIDDEN = [/\bdocument\b/, /\bHTMLElement\b/, /\bcreateElement(NS)?\b/, /\bquerySelector(All)?\b/,
   /\baddEventListener\b/, /\blocalStorage\b/, /(?<![.\w])(?:confirm|alert)\s*\(/,

@@ -29,6 +29,7 @@ import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e9c9312ca3e6';
+import { FilmCore, CORE_FIELDS } from './h3c_film_core.mjs?v=b0c510a2401d';
 
 export { MAX_TAKES };
 
@@ -629,33 +630,22 @@ function injectStyle() {
 export class TimelineEditor {
   // host: read() -> JSON text, write(text), context() -> carried frames, connected() -> {images, audios}
   // lists of {name, title, file, preview}, queue(count, box?, bridge?), viewUrl(file) -> URL, changed() after every edit.
-  constructor(host) {
+  // core: the film core to draw; without one the editor makes its own on host.
+  constructor(host, core = null) {
     injectStyle();
-    this.host = host;
+    this.attachCore(core ?? new FilmCore(host));
     this.card = new MentionCard();
-    this.state = model.parseState(host.read());
     this.replacements = new ReferenceReplacements(this);
-    this.selected = 0;
-    this.selectionAnchor = 0;
-    this.selectedIds = new Set(this.state.boxes[0] ? [this.state.boxes[0].id] : []);
     this.rangeIn = null;
     this.rangeOut = null;
     this.loopRange = false;
-    this.selectedShot = 1;
-    this.picked = null;
     this.instanceId = Math.random().toString(36).slice(2, 8);
-    this.status = null;
-    this.statusById = new Map();
-    this.bridgeById = new Map();
     this.pendingGpuFlattens = new Map();
-    this.stale = true;
-    this.queuing = false;
     this.importingVideos = false;
     this.importNote = '';
     this.importError = '';
     this.lastImportMismatch = null;
     this._importPending = null;
-    this.followNote = '';
     this.span = null;
     this.draft = null;
     this.sectionMarks = [];
@@ -1299,19 +1289,33 @@ export class TimelineEditor {
     this.inspect({kind: 'clip', box: this.box()?.id ?? null});
   }
 
+  // The film core this editor draws. An editor made without its constructor (a test's stub) gets one on first use.
+  get core() {
+    return this._core ?? this.attachCore(new FilmCore(null, {parse: false}));
+  }
+
+  attachCore(core) {
+    this._core = core;
+    core.subscribe(event => this.onCore(event));
+    core.addGuard(() => this.promptDraftsReady?.() !== false);
+    core.ask = message => !!globalThis.confirm?.(message);
+    return core;
+  }
+
+  // What the editor redraws when the core reports a change.
+  onCore(event) {}
+
   box() {
-    return this.state.boxes[this.selected];
+    return this.core.box();
   }
 
   // The video of the selected clip the panel edits: the clip itself, or one of its other videos.
   video() {
-    const box = this.box();
-    return box?.layers?.find((layer) => layer.id === this.picked) ?? box;
+    return this.core.video();
   }
 
   pickedLayer() {
-    const video = this.video();
-    return video && video !== this.box() ? video : null;
+    return this.core.pickedLayer();
   }
 
   pickedLabel() {
@@ -6102,4 +6106,10 @@ export class TimelineEditor {
         title: ref.title ? `${ref.title}: insert at the cursor` : 'Insert at the cursor'}));
     }
   }
+}
+
+// The film's state lives in the core: every core field reads and writes through it, on every editor.
+for (const key of CORE_FIELDS) {
+  Object.defineProperty(TimelineEditor.prototype, key, {configurable: true,
+    get() { return this.core[key]; }, set(value) { this.core[key] = value; }});
 }
