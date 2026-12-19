@@ -13,7 +13,7 @@ import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
 import { studio } from './h3c_studio.mjs?v=33a521ef4732';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=db9848cbfc9f';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=cd0d23c419af';
 import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=d22ab96d5afc';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=993d753c0d6c';
@@ -292,6 +292,7 @@ export class TimelineHost {
       if (response.status === 404) throw new Error('Restart ComfyUI, then refresh this page.');
       return response.json();
     }, {listKey: (body) => stringifyJSON([this.requestBody(), body])});
+    // The editor makes the film core on these services; the node's face and the Studio's editor both draw that core.
     const editor = new TimelineEditor({
       read: () => this.widget.value,
       write: (text, typing = false) => {
@@ -379,6 +380,7 @@ export class TimelineHost {
       createNewProject: (title) => this.createNewProject(title),
     });
     this.editor = editor;
+    this.core = editor.core;
     this.stillClient=new StillClient({context:()=>stringifyJSON([this.node.graph?.id,findWidget(this.node,'name')?.value,this.project?.project?.sequence,!!this.removed]),capture:request=>this.prepareStill(request),read:()=>this.readState(),
       write:(state,options)=>this.writeStillState(state,options),request:(url,body)=>this.stillRequest(url,body),
       owner:()=>this.projectStore?.clientId??''});
@@ -430,11 +432,11 @@ export class TimelineHost {
     });
     if (editor.state.refmods?.length) loadRefmods();
     const face = this.face = new TimelineFace({
-      editor,
+      core: this.core,
       open: () => this.openStudio(),
       openStory: () => this.openStudio('story'),
-      renderNext: () => editor.queueNext(),
-      renderAll: () => editor.queue(),
+      renderNext: () => this.core.queueNext(),
+      renderAll: () => this.core.queue(),
     });
     this.saved = this.mountProjectPersistence(face.root);
     this.configureProject();
@@ -1863,12 +1865,12 @@ export class TimelineHost {
     }
     syncImageOutputs(this.node, this.editor?.state, this.editor ? this.widget.value : undefined);
     if (!this.face) return;
-    const editor = this.editor;
+    const core = this.core;
     this.face.update({
-      summary: editor.summaryEl.textContent,
+      summary: core.summary(),
       progress: this.progress(),
-      allLabel: editor.renderButton.textContent,
-      canRender: !editor.renderButton.disabled,
+      allLabel: core.renderAllLabel(),
+      canRender: core.canRenderRemaining(),
     });
     const shown = studio();
     if (shown.host === this) shown.refresh();
