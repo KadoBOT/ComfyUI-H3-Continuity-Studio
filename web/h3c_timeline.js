@@ -14,10 +14,10 @@ import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } f
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
 import { studio } from './h3c_studio.mjs?v=33a521ef4732';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=cd0d23c419af';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=d22ab96d5afc';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=01fa0de8a0a4';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=993d753c0d6c';
-import { pictureRefs } from './h3c_pictures.mjs?v=cd6eec3cdb90';
+import { pictureRefs } from './h3c_pictures.mjs?v=21d18d7bb585';
 import { voiceRefs } from './h3c_voices.mjs?v=47840cdc8720';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
 import {StillBatchClient} from './h3c_still_batch.mjs?v=6cc927f9e9f1';
