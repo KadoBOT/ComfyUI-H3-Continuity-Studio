@@ -2,6 +2,11 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **Film core.** The Timeline's state, saving, selection, clip operations and generating moved from the Studio editor into `web/h3c_film_core.mjs`, which has no interface code. The Studio and the node face now sit on it. No visible change; groundwork for the Canvas interface.
+
 ## [2.9.0] - 2026-12-19
 
 > Take details (size, length, model and LoRAs) in the Takes list and `h3_takes_list`, the ComfyUI workflow embedded in every take's MP4, a viewer that follows the clip's new take, take questions shown where they were pressed, and finished renders that save on Windows while the earlier take's files are open.

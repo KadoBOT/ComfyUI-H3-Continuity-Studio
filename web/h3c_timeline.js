@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=f2eff89b4743';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=da25228e3f0a';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
@@ -12,18 +12,18 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=dd4f96619fca';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fb9464975ac1';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=85953089acb1';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=67b19e516cf1';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=534258171d83';
-import { pictureRefs } from './h3c_pictures.mjs?v=d244b180d190';
-import { voiceRefs } from './h3c_voices.mjs?v=6e2bb38b17ad';
+import { studio } from './h3c_studio.mjs?v=33a521ef4732';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=cd0d23c419af';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=d22ab96d5afc';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c5490aeac5c2';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=993d753c0d6c';
+import { pictureRefs } from './h3c_pictures.mjs?v=cd6eec3cdb90';
+import { voiceRefs } from './h3c_voices.mjs?v=47840cdc8720';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=b19b4c1a549b';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=2c11a833f4b5';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=001385a4bad4';
-import { TakesClient } from './h3c_takes.mjs?v=71df7e4baf57';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=6cc927f9e9f1';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=4e48f543a6c2';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=ec640870b924';
+import { TakesClient } from './h3c_takes.mjs?v=ef0225486f39';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=fb76ed21f9c4';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -292,6 +292,7 @@ export class TimelineHost {
       if (response.status === 404) throw new Error('Restart ComfyUI, then refresh this page.');
       return response.json();
     }, {listKey: (body) => stringifyJSON([this.requestBody(), body])});
+    // The editor makes the film core on these services; the node's face and the Studio's editor both draw that core.
     const editor = new TimelineEditor({
       read: () => this.widget.value,
       write: (text, typing = false) => {
@@ -379,6 +380,7 @@ export class TimelineHost {
       createNewProject: (title) => this.createNewProject(title),
     });
     this.editor = editor;
+    this.core = editor.core;
     this.stillClient=new StillClient({context:()=>stringifyJSON([this.node.graph?.id,findWidget(this.node,'name')?.value,this.project?.project?.sequence,!!this.removed]),capture:request=>this.prepareStill(request),read:()=>this.readState(),
       write:(state,options)=>this.writeStillState(state,options),request:(url,body)=>this.stillRequest(url,body),
       owner:()=>this.projectStore?.clientId??''});
@@ -430,11 +432,11 @@ export class TimelineHost {
     });
     if (editor.state.refmods?.length) loadRefmods();
     const face = this.face = new TimelineFace({
-      editor,
+      core: this.core,
       open: () => this.openStudio(),
       openStory: () => this.openStudio('story'),
-      renderNext: () => editor.queueNext(),
-      renderAll: () => editor.queue(),
+      renderNext: () => this.core.queueNext(),
+      renderAll: () => this.core.queue(),
     });
     this.saved = this.mountProjectPersistence(face.root);
     this.configureProject();
@@ -1863,12 +1865,12 @@ export class TimelineHost {
     }
     syncImageOutputs(this.node, this.editor?.state, this.editor ? this.widget.value : undefined);
     if (!this.face) return;
-    const editor = this.editor;
+    const core = this.core;
     this.face.update({
-      summary: editor.summaryEl.textContent,
+      summary: core.summary(),
       progress: this.progress(),
-      allLabel: editor.renderButton.textContent,
-      canRender: !editor.renderButton.disabled,
+      allLabel: core.renderAllLabel(),
+      canRender: core.canRenderRemaining(),
     });
     const shown = studio();
     if (shown.host === this) shown.refresh();
