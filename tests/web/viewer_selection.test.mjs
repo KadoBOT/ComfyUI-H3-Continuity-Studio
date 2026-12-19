@@ -84,6 +84,110 @@ test('an unassociated render cannot take over the selected clip viewer', () => {
   assert.equal(studio.screen.firstElementChild.src, '/view/b.mp4');
 });
 
+// A player on clip "a" with `first` in use; render(file) puts another take in use, as a finished run's status does.
+function takesPlayer() {
+  const studio = player(), editor = studio.host.editor;
+  const file = (filename, v) => ({filename, subfolder: 'h3_sequences/s', type: 'output', v});
+  let inUse = file('first.mp4', '2026-12-19T10:00:00');
+  editor.statusOf = (box) => box.id === 'a' && inUse ? {status: 'done', video: {file: inUse}} : null;
+  editor.takes = {list: null};
+  const older = {box: 'a', bridge: false, label: 'Box 1 · take rendered 12-19 09:00 · seed 7',
+    video: {filename: 'older.mp4', subfolder: 'h3_sequences/s/takes/seg_0001_20261219-100000', type: 'output'}};
+  const shown = () => studio.screen.firstElementChild.src;
+  return {studio, editor, older, shown, render: (filename) => { inUse = filename ? file(filename, '2026-12-19T11:00:00') : null; }};
+}
+
+test('a take played from the list gives way to the take a new render puts in use', () => {
+  const {studio, older, shown, render} = takesPlayer();
+  studio.refreshPlayer(idleWatch());
+  assert.equal(shown(), '/view/first.mp4');
+
+  studio.chosen = older;
+  studio.view = 'chosen';
+  studio.refreshPlayer(idleWatch());
+  studio.refreshPlayer(idleWatch());
+  assert.equal(shown(), '/view/older.mp4', 'the played take stays while the take in use is the same');
+
+  render('second.mp4');
+  studio.refreshPlayer(idleWatch());
+  assert.equal(shown(), '/view/second.mp4');
+  assert.equal(studio.view, 'take');
+  assert.equal(studio.chosen, null);
+  assert.equal(studio.switchButton.hidden, true);
+});
+
+test('a played take stays while the status is fetched again and while the clip has no take in use', () => {
+  const {studio, editor, older, shown, render} = takesPlayer();
+  studio.refreshPlayer(idleWatch());
+  studio.chosen = older;
+  studio.view = 'chosen';
+  studio.refreshPlayer(idleWatch());
+
+  editor.status = null;
+  render('second.mp4');
+  studio.refreshPlayer(idleWatch());
+  assert.equal(shown(), '/view/older.mp4');
+  assert.equal(studio.view, 'chosen');
+
+  // The clip cleared for a new take has no take in use to follow; the played take stays.
+  editor.status = {ok: true};
+  render(null);
+  studio.refreshPlayer(idleWatch());
+  assert.equal(shown(), '/view/older.mp4');
+  render('third.mp4');
+  studio.refreshPlayer(idleWatch());
+  assert.equal(shown(), '/view/third.mp4');
+});
+
+test('the full video keeps playing when a clip renders with the Studio open', () => {
+  const {studio, editor, shown, render} = takesPlayer();
+  editor.fullLink.hidden = false;
+  editor.fullLink.setAttribute('href', '/view/full.mp4');
+  studio.view = 'full';
+  studio.refreshPlayer(idleWatch());
+  render('second.mp4');
+  studio.refreshPlayer(idleWatch());
+  assert.equal(studio.view, 'full');
+  assert.equal(shown(), '/view/full.mp4');
+});
+
+for (const view of ['chosen', 'full']) {
+  test(`a clip rendered from the node while the Studio was closed opens on its new take, not on the ${view === 'full' ? 'full video' : 'take played before'}`, () => {
+    const {studio, editor, older, shown, render} = takesPlayer();
+    editor.fullLink.hidden = false;
+    editor.fullLink.setAttribute('href', '/view/full.mp4');
+    editor.select = (index) => { editor.selected = index; };
+    editor.setTab = () => {};
+    for (const name of ['setLibrary', 'backToViewer', 'setReferencesVisible', 'setInspectorVisible', 'setMobilePage']) {
+      studio[name] = () => {};
+    }
+    studio.inspectorVisible = true;
+    studio.refresh = () => studio.refreshPlayer(idleWatch());
+    if (view === 'chosen') studio.chosen = older;
+    studio.view = view;
+    studio.refresh();
+    const before = view === 'full' ? '/view/full.mp4' : '/view/older.mp4';
+    assert.equal(shown(), before);
+    studio.screen.firstElementChild.currentTime = 3;
+
+    // Reopening with nothing rendered meanwhile shows what was playing, at the same moment.
+    const snapshot = studio.snapshot();
+    studio.setScreen();
+    studio.restoreSnapshot(snapshot, {refreshCast: false});
+    assert.equal(studio.view, view);
+    assert.equal(shown(), before);
+    assert.equal(studio.screen.firstElementChild.currentTime, 3);
+
+    const closed = studio.snapshot();
+    studio.setScreen();
+    render('second.mp4');
+    studio.restoreSnapshot(closed, {refreshCast: false});
+    assert.equal(studio.view, 'take');
+    assert.equal(shown(), '/view/second.mp4');
+    assert.equal(studio.screen.firstElementChild.currentTime, undefined, 'the new take plays from its start');
+  });
+}
+
 test('preview build is visible while watching a clip and clears when the preview is ready', () => {
   const studio = player(), editor = studio.host.editor;
   editor.selected = 1;

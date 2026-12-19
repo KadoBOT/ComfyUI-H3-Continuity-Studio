@@ -10,6 +10,8 @@ Select a clip and open the **Takes** tab. A bridge before the clip has its own l
 
 The first line is the take in use, such as *In use: rendered 11-02 06:59 · seed 73555*. Then come the other takes, newest first, each with when it was rendered, its seed, whether it can be used, and **Play**, **Use** and **Delete**.
 
+Under the take in use and under each take, a line says how it was made, for example *1280×720 · 97 frames at 24 fps · Model: h3_video · LoRAs: detail (0.8), style (1)*. The size, length and frame rate are those of the take's video. The model and the LoRAs are the ones its run loaded on the way to **H3 Save Segment**: a bypassed LoRA, one at strength 0, and the model **H3 Continuation Model** did not use for this clip are left out. Hover the line for the files' full names. Takes rendered before this was recorded show only the video's size and length.
+
 A take **can be used** when it fits the clip as it is now and both clips beside it, so that using it never makes a neighbour render again. Otherwise its row says why, from the first rule it fails:
 
 | Line | Means |
@@ -44,6 +46,8 @@ Using a take can put other renders out of date, so **Use** lists them first and 
 
 **Play** on a row shows that take in the Studio's player. **Switch** flips to the take in use at the same moment, playing or paused as it was, and back again, so two takes can be compared shot by shot.
 
+When the clip gets a new take, the player goes back to the take in use, so a finished render is what you see: this holds while the Studio is open and when you render from the Timeline node (**Generate clip N**) and open the Studio afterwards.
+
 Click **Add to Comp** on any saved clip take to overlay that take over the marked `[In, Out]` range (or the full clip) as a non-destructive `kind: "take"` patch lane—with zero GPU render and zero file duplication. Comped take lanes appear in the collapsible **Edits on Clip N** tray with an eye bypass toggle and remain active across base-take switches. See [Comping takes, the edit tray, and Baking / Flattening](../build/video-editing.md#comping-takes-the-edit-tray-and-baking-flattening).
 
 Rendered surgical patches (`Visual AI`, `Audio` AI regeneration, and `Fix frame`) keep their own take history in the Patch Inspector's **Takes** tab, where you can play, switch, rate, and prune patch takes independently of the host clip.
@@ -60,7 +64,7 @@ To generate a new ending, hold **Ctrl** (Mac: **Cmd**) and click **Render clip N
 
 ## Delete takes
 
-Each delete counts first and asks, for example "Delete 12 takes (1.4 GB)? This can't be undone."
+Each delete counts first and asks, for example "Delete 12 takes (1.4 GB)? This can't be undone." The question shows right under what you pressed: under the take's row, under the take in use, or under the section's buttons.
 
 - **Delete** on a row deletes that take.
 - **Delete other takes** deletes every saved take of this clip, bridge, or patch and keeps the take in use.
@@ -81,3 +85,5 @@ Whenever the Timeline names a seed that a saved take fits, that take is put back
 ## Files
 
 Takes live in `output/h3_sequences/<name>/takes/`, one folder each, named for the files' stem and when they moved there, for example `seg_0003_20261006-135000`, `bridge@<id>_20261006-135000`, or `patch@<id>_20261130-120000`. The manifest lists them under `takes`.
+
+The MP4 of every take rendered from a workflow carries that workflow, as ComfyUI's own **Save Video** files do: drop the file on the ComfyUI canvas to load the workflow, with the Timeline as it was for that render. Starting ComfyUI with `--disable-metadata` leaves it out. The full video is joined from the clips and carries no workflow.

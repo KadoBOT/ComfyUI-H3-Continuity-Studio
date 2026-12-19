@@ -16,7 +16,7 @@ import {historyShortcut} from './h3c_history.mjs?v=fb76ed21f9c4';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=c44da67058c1';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=27581ead9271';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=d7dd886497ab';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=179efe0ab9af';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
@@ -485,6 +485,9 @@ export class Studio {
     this.bridgeBox = null;
     // The take Play chose on the Box page, {box, bridge, video, label}; Switch flips between it and the take in use.
     this.chosen = null;
+    // The take in use of the selected clip when the player last looked, {box, key}: see followNewTake.
+    this.inUseSeen = null;
+    this.reopened = false;
     // The replacement candidate a bridge panel played, {box, file, label}; it plays while its box is selected.
     this.candidate = null;
     this.resumeAt = null;
@@ -1366,7 +1369,7 @@ export class Studio {
     this.hideSyncNotice();
     this.hideActivity();
     this.setScreen();
-    this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = null;
+    this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
     this.pinNote.textContent = '';
     this.pinNoteBox = null;
@@ -1661,8 +1664,9 @@ export class Studio {
       this.focusPage = null;
       this.mobilePage = 'viewer';
       this.inspectorTarget = {kind:'clip', box:host.editor.box()?.id ?? null};
-      this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.pendingRegion = null;
+      this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.pendingRegion = this.inUseSeen = null;
       this.pendingFullPlay = false;
+      this.reopened = false;
       this.moving = false;
       this.pinMenu.hidden = true;
       this.pinNote.textContent = '';
@@ -1699,6 +1703,7 @@ export class Studio {
       chosen:this.chosen ? {...this.chosen, video:{...this.chosen.video}} : null,
       candidate:this.candidate ? {...this.candidate, file:{...this.candidate.file}} : null,
       bridgeBox:this.bridgeBox, resumeAt:video ? video.currentTime : this.resumeAt?.time ?? null,
+      inUseSeen:this.inUseSeen ? {...this.inUseSeen} : null,
     };
   }
 
@@ -1748,6 +1753,9 @@ export class Studio {
       : box?.id === snapshot.selectedBoxId && !!editor.statusOf(box)?.video);
     this.resumeAt = mediaValid && Number.isFinite(snapshot.resumeAt) && snapshot.resumeAt >= 0
       ? {time:snapshot.resumeAt,playing:false} : null;
+    // A clip rendered from the node while the Studio was closed opens on its new take: see followNewTake.
+    this.inUseSeen = snapshot.inUseSeen?.box === box?.id ? snapshot.inUseSeen : null;
+    this.reopened = true;
     if (refreshCast) editor.cast?.refresh({link});
     this.refresh();
   }
@@ -3897,9 +3905,31 @@ export class Studio {
     else video.addEventListener('loadedmetadata', begin, {once: true});
   }
 
+  // The selected clip has another take in use than when the player last looked: it rendered, or an Undo put a take
+  // back. The player then shows that take. A take chosen with Play gives way to it, since the take in use has no Play
+  // of its own, and so does the full video when the clip rendered while the Studio was closed.
+  followNewTake(box) {
+    const editor = this.host.editor;
+    if (!box || editor.status == null) return;
+    const video = editor.statusOf(box)?.video;
+    const file = video?.file ?? (video?.filename ? video : null);
+    const key = file ? `${file.download_url ?? file.filename ?? ''}\n${file.v ?? ''}` : '';
+    const seen = this.inUseSeen, reopened = this.reopened;
+    this.inUseSeen = {box: box.id, key};
+    this.reopened = false;
+    if (seen?.box !== box.id || !file || seen.key === key) return;
+    const chosen = this.chosen?.box === box.id && !this.chosen.bridge && !this.chosen.patch;
+    if (chosen) this.chosen = null;
+    if ((chosen && this.view === 'chosen') || (reopened && this.view === 'full')) {
+      this.view = 'take';
+      this.resumeAt = null;
+    }
+  }
+
   refreshPlayer(watch) {
     const {editor} = this.host;
     const box = editor.box();
+    this.followNewTake(box);
     if (this.candidate && (this.candidate.box !== box?.id || !this.candidateAvailable(this.candidate))) {
       this.candidate = null;
       if (this.view === 'candidate') this.view = 'take';

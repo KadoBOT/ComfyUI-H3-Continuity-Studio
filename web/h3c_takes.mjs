@@ -21,7 +21,9 @@ const CSS = `
 .h3ctk-row { padding-top: 4px; border-top: 1px solid #343a46; }
 .h3ctk-why { margin-right: auto; color: #aab1bd; }
 .h3ctk-why.problem, .h3ctk-note.problem { color: #ff8a80; }
+.h3ctk-details { flex: 1 0 100%; color: #aab1bd; overflow-wrap: anywhere; }
 .h3ctk-confirm { padding: 4px 6px; border: 1px solid #c49a3a; border-radius: 4px; }
+.h3ctk-rows .h3ctk-confirm { margin: 4px 0; }
 .h3ctk-ask { flex: 1 1 260px; overflow-wrap: anywhere; }
 .h3ct-number.h3ctk-count, .h3ct-select.h3ctk-count { width: 52px; min-width: 44px; }
 .h3ctk-takes { display: inline-flex; align-items: center; gap: 4px; }
@@ -82,6 +84,35 @@ export function fromText(carriedFrom, number, inUse) {
 export function marksText(rating = 0, tag = '') {
   const stars = rating ? '★'.repeat(rating) + '☆'.repeat(5 - rating) : '';
   return [stars, tag ? (stars ? tag : `tag: ${tag}`) : ''].filter(Boolean).join(' · ');
+}
+
+const shortName = (name) => String(name).split(/[\\/]/).pop().replace(/\.(safetensors|sft|ckpt|pt|pth|bin|gguf)$/i, '');
+const rounded = (value) => Number(Number(value).toFixed(3));
+
+// "1280×720 · 97 frames at 24 fps · Model: h3_video · LoRAs: detail (0.8), style" for a take's `generation`: what its
+// video is, then what its run loaded. Takes saved before runs were recorded say only what their video is; '' when
+// the list has neither.
+export function generationText(generation) {
+  if (!generation) return '';
+  const {width, height, frames, fps, models, loras} = generation;
+  const parts = [];
+  if (width && height) parts.push(`${width}×${height}`);
+  if (frames) parts.push(`${frames} frames${fps ? ` at ${rounded(fps)} fps` : ''}`);
+  if (models?.length) parts.push(`Model: ${models.map(shortName).join(', ')}`);
+  if (loras) {
+    parts.push(loras.length ? `LoRAs: ${loras.map(({name, strength}) =>
+      `${shortName(name)}${strength != null ? ` (${rounded(strength)})` : ''}`).join(', ')}` : 'No LoRAs');
+  }
+  return parts.join(' · ');
+}
+
+// The line of a take's `generation`, with the files' full names as its tip, or null when there is nothing to say.
+function generationLine(generation) {
+  const text = generationText(generation);
+  if (!text) return null;
+  const line = el('span', 'h3ctk-details', text);
+  line.title = [...(generation.models ?? []), ...(generation.loras ?? []).map((lora) => lora.name)].join('\n');
+  return line;
 }
 
 const counted = ({count, bytes}) => `${count} ${count === 1 ? 'take' : 'takes'} (${size(bytes)})`;
@@ -197,8 +228,9 @@ class Section {
     this.titleEl = el('span', 'h3ctk-title');
     const head = el('div', 'h3ctk-head');
     head.append(this.titleEl);
+    this.headEl = head;
     this.inUseEl = el('p', 'h3ctk-in-use');
-    this.rowsEl = el('div');
+    this.rowsEl = el('div', 'h3ctk-rows');
     this.otherButton = button('Delete other takes', '', () => panel.remove(this, {scope: 'other'}));
     this.actions = el('div', 'h3ctk-head');
     this.actions.append(this.otherButton);
@@ -249,13 +281,26 @@ class Section {
           inUseNodes.push(newTake, removeCurrent);
         }
       }
+      const details = generationLine(inUse.generation);
+      if (details) inUseNodes.push(details);
     }
     this.inUseEl.hidden = !inUse;
     const rows = (part.takes ?? []).map((take) => this.row(take, off, part.before));
     // The rows' listeners hold the list's takes; while it is the same list, equal markup keeps them.
     if (part !== this.drawnPart || !drawsSame(this.inUseEl, inUseNodes)) this.inUseEl.replaceChildren(...inUseNodes);
-    if (part !== this.drawnPart || !drawsSame(this.rowsEl, rows)) this.rowsEl.replaceChildren(...rows);
+    let shown = [...this.rowsEl.children].filter((node) => node !== this.confirmEl);
+    if (part !== this.drawnPart || rows.length !== shown.length
+      || !rows.every((row, index) => row.isEqualNode(shown[index]))) {
+      this.rowsEl.replaceChildren(...rows);
+      shown = rows;
+    }
     this.drawnPart = part;
+    // The question shows where it was asked, since a long list puts the section's end out of view: under the row of
+    // its take, under the take in use, or under the section's own buttons.
+    const asked = this.confirm?.take == null ? -1 : (part.takes ?? []).findIndex((take) => take.folder === this.confirm.take);
+    const above = asked >= 0 ? shown[asked] : this.confirm?.inUse && inUse ? this.inUseEl : this.actions;
+    const beside = [...above.parentNode.children];
+    if (beside[beside.indexOf(above) + 1] !== this.confirmEl) above.after(this.confirmEl);
     this.actions.hidden = !!part.error || this.panel.editor.host.projectAttached === true;
     this.otherButton.disabled = !!off;
     this.otherButton.title = off || `Delete every saved take of this ${this.patch ? 'patch' : this.bridge ? 'bridge' : 'box'}, keeping the take in use`;
@@ -266,6 +311,8 @@ class Section {
     this.confirmEl.hidden = !this.confirm;
     setText(this.askEl, this.confirm?.text);
     setText(this.yesButton, this.confirm?.label);
+    if (this.confirm && this.confirm !== this.shownConfirm) this.confirmEl.scrollIntoView?.({block: 'nearest'});
+    this.shownConfirm = this.confirm;
     const note = part.error ? {text: part.error, problem: true} : this.note;
     setText(this.noteEl, note?.text);
     this.noteEl.classList.toggle('problem', !!note?.problem);
@@ -307,6 +354,8 @@ class Section {
     }
     if (panel.editor.host.projectAttached !== true) row.append(this.marks(take));
     row.append(why, play, ...(addToComp ? [addToComp] : []), use, remove);
+    const details = generationLine(take.generation);
+    if (details) row.append(details);
     return row;
   }
 
@@ -579,7 +628,7 @@ export class TakesPanel {
     if (this.waiting(section)) return;
     const warnings = (section.bridge || section.patch) ? [] : this.list.found.box.warnings ?? [];
     if (!warnings.length) return this.use(section, take);
-    section.confirm = {text: warnings.join(' '), label: 'Use this take', go: () => this.use(section, take)};
+    section.confirm = {text: warnings.join(' '), label: 'Use this take', take: take.folder, go: () => this.use(section, take)};
     this.show();
   }
 
@@ -729,8 +778,8 @@ export class TakesPanel {
     const askText = request.scope === 'current'
       ? `Delete current take (${size(found.bytes)})? This can’t be undone.`
       : `Delete ${counted(found)}? This can’t be undone.${keptNote}`;
-    section.confirm = {text: askText, label: 'Delete',
-      go: () => this.removeNow(section, boxId, body, patchId)};
+    section.confirm = {text: askText, label: 'Delete', take: request.scope === 'take' ? request.take : null,
+      inUse: request.scope === 'current', go: () => this.removeNow(section, boxId, body, patchId)};
     if (section.patch) this.showPatch();
     else this.show();
   }

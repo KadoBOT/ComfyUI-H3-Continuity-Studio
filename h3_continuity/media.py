@@ -1,6 +1,7 @@
 """Segment videos and full-movie assembly with PyAV."""
 
 import datetime
+import json
 import math
 import os
 import tempfile
@@ -170,15 +171,21 @@ def _mux_audio(container, stream, waveform, sample_rate):
     container.mux(stream.encode(None))
 
 
-def write_segment_video(path, images, fps, crf, audio=None, color_space="sRGB", size=None, codec="H.264"):
+def write_segment_video(path, images, fps, crf, audio=None, color_space="sRGB", size=None, codec="H.264",
+                        metadata=None):
     """Encode `images` ([N, H, W, C], 0-1) with optional `audio` = (waveform [C, S], sample_rate) in `codec`
     (a CODECS name). Returns the encoded (width, height); odd sizes are padded by one edge pixel, unless
-    `size` = (width, height) scales every frame to it."""
+    `size` = (width, height) scales every frame to it. `metadata` ({tag: text or a JSON value}) is written as the
+    file's tags the way ComfyUI's Save Video writes them, so ComfyUI loads a `workflow` tag from the dropped file."""
     height, width = images.shape[1], images.shape[2]
     pad_h, pad_w = (0, 0) if size else (height % 2, width % 2)
     out_width, out_height = size or (width + pad_w, height + pad_h)
     hdr = color_space in ("HDR", "HDR PQ")
-    with av.open(path, mode="w") as container:
+    # Without this flag the MP4 muxer keeps only the tags it knows, such as title.
+    options = {"movflags": "use_metadata_tags"} if metadata else None
+    with av.open(path, mode="w", options=options) as container:
+        for key, value in (metadata or {}).items():
+            container.metadata[key] = value if isinstance(value, str) else json.dumps(value)
         video_stream = _add_video_stream(container, fps, out_width, out_height, crf, color_space, codec)
         audio_stream = _add_audio_stream(container, *audio) if audio is not None else None
         for image in images:

@@ -13,6 +13,15 @@ tab when the box has a take in use or saved takes, and a bridge before the box h
 1234". Then come the other takes, newest first, each with when it was rendered, its seed, whether it can be used, and
 **Play**, **Use** and **Delete**.
 
+Under the take in use and under each take, a line says how it was made, such as "1280×720 · 97 frames at 24 fps ·
+Model: h3_video · LoRAs: detail (0.8), style (1)". The size, length and frame rate are those of the take's video. The
+model and the LoRAs are read from the prompt ComfyUI ran, following the links back from H3 Save Segment: every
+`unet_name` and `ckpt_name`, and every LoRA a loader names (`lora_name`, the numbered `lora_name_2` of a stacking
+loader, or a row of a loader that lists them), each with its model strength. A LoRA switched off or at strength 0 is
+left out, a bypassed loader isn't in the prompt at all, and H3 Continuation Model is followed only through the model
+it passed on for this box. The line's tip has the files' full names. A take saved before runs were recorded has only
+its video's size and length.
+
 A take can be used when it fits the box as it is now and both boxes beside it, so that using it never makes a
 neighbour render again. Otherwise its row says why, from the first rule it fails:
 
@@ -80,6 +89,12 @@ seed 999". **Switch** flips to the take in use at the same moment, playing or pa
 takes can be compared shot by shot. Selecting another box plays that box's own take. **Pin for…** shows only on the
 take in use (**Box take**).
 
+The take in use has no Play of its own: the player's **Clip N · active take** button shows it. When the selected box
+gets another take in use, because it rendered or an Undo put a take back, the player leaves the played take and shows
+the take in use. The Studio also remembers what it played when it closes; if the box rendered from the node meanwhile
+(**Generate clip N**), it opens on the new take rather than on the take played before or on the full video. While the
+Studio is open, a full video that is playing keeps playing.
+
 ## Making several takes
 
 The number beside **Render box N · new seed** sets how many takes to render, from 1 to 10. With 3, the button reads
@@ -89,7 +104,9 @@ use when they finish, the others are listed under Takes, and the number goes bac
 
 ## Deleting takes
 
-Each delete counts first and asks, with the count and size: "Delete 12 takes (1.4 GB)? This can't be undone."
+Each delete counts first and asks, with the count and size: "Delete 12 takes (1.4 GB)? This can't be undone." The
+question shows under what was pressed, so a long list never puts it out of view: under the take's row, under the take
+in use, or under the section's buttons. The warnings of **Use** show under the take's row the same way.
 
 - **Delete** on a row deletes that take.
 - **Delete other takes** deletes every saved take of this box, or of this bridge, and keeps the take in use.
@@ -132,3 +149,12 @@ knows what each take is.
 
 The saved records of boxes and bridges have a `seed` key. An older H3 install ignores it, and its Studio doesn't list
 takes.
+
+A record saved by a run also has a `generation` key, `{"models": [name], "loras": [{"name", "strength"}]}`, which the
+list sends with the video's `width`, `height`, `frames` and `fps` as each take's `generation`. A LoRA whose strength
+comes from another node has no `strength`.
+
+The MP4 of a take carries the run's `workflow` and `prompt` as file tags, written the way ComfyUI's Save Video writes
+them, so dropping the file on the ComfyUI canvas loads the workflow. Other keys of the run's extra data are not
+written, and nothing is when ComfyUI runs with `--disable-metadata`. The overlap video and the joined videos (full,
+so far, partial) carry no tags.

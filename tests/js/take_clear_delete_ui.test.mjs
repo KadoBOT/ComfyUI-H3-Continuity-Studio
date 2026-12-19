@@ -58,6 +58,15 @@ function installMiniDom() {
       this._textContent = '';
       this.append(...nodes);
     }
+    after(...nodes) {
+      for (const n of nodes) {
+        const from = n.parentNode?.children;
+        if (from?.includes(n)) from.splice(from.indexOf(n), 1);
+        n.parentNode = this.parentNode;
+      }
+      const siblings = this.parentNode.children;
+      siblings.splice(siblings.indexOf(this) + 1, 0, ...nodes);
+    }
     addEventListener(type, fn) {
       const list = this._listeners.get(type) ?? [];
       list.push(fn);
@@ -243,6 +252,9 @@ test('clicking Delete on In use runs dry-run confirm then deletes current take a
   assert.deepEqual(calls[0], ['delete', {scope: 'current', box: 'b1', apply: false}]);
   assert.equal(panel.boxSection.confirmEl.hidden, false);
   assert.match(panel.boxSection.askEl.textContent, /Delete current take.*2 KB.*can’t be undone/);
+  // The question is right under the take in use, above the list of takes.
+  const shown = panel.boxSection.root.children;
+  assert.equal(shown[shown.indexOf(panel.boxSection.inUseEl) + 1], panel.boxSection.confirmEl);
 
   panel.boxSection.yesButton.click();
   await new Promise((r) => setTimeout(r, 10));

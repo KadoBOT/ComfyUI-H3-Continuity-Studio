@@ -17,7 +17,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import audio_tracks, bridges, latents, media, store, timing
+from . import audio_tracks, bridges, latents, media, run_record, store, timing
 
 CATEGORY = "H3 Continuity"
 SequenceType = io.Custom("H3C_SEQUENCE")
@@ -484,7 +484,7 @@ class H3C_SaveSegment(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="H3C_SaveSegment",
-            hidden=[io.Hidden.extra_pnginfo],
+            hidden=[io.Hidden.extra_pnginfo, io.Hidden.prompt, io.Hidden.unique_id],
             display_name="H3 Save Segment",
             category=CATEGORY,
             description="Saves this run as the next segment of the sequence: the latent for the next run and the "
@@ -635,7 +635,8 @@ class H3C_SaveSegment(io.ComfyNode):
                 entry["played"] = played
             try:
                 if images is not None:
-                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                                 run_record.of(cls, segment))
                 if guide_frames is not None:
                     store.save_guide_frame(folder, entry, guide_frame(guide_frames, entry))
                     if entry["context_frames"] == 0 and guide_frames.shape[0] > 0:
@@ -733,7 +734,8 @@ class H3C_SaveSegment(io.ComfyNode):
             if segment.carried_audio_start:
                 entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
             if images is not None:
-                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                             run_record.of(cls, segment))
                 from . import color
                 if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
                         and images.shape[1] == height and images.shape[2] == width
@@ -787,7 +789,8 @@ class H3C_SaveSegment(io.ComfyNode):
             if "played" in record:
                 entry["played"] = record["played"]
             if images is not None:
-                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                             run_record.of(cls, segment))
                 from . import color
                 if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
                         and images.shape[1] == height and images.shape[2] == width
@@ -948,7 +951,8 @@ class H3C_SaveSegment(io.ComfyNode):
                 if base_played is not None and is_full_window and int(base_played) > 0:
                     entry["played"] = int(base_played)
                 if images is not None:
-                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                                 run_record.of(cls, segment))
                 store.save_segment(folder, entry, save_video, save_audio, waveform)
 
             manifest.setdefault("patches", []).append(entry)
@@ -1387,7 +1391,8 @@ class H3C_SaveSegment(io.ComfyNode):
                     entry["played"] = int(record["played"])
 
                 if images is not None:
-                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                                 run_record.of(cls, segment))
                 elif staged_mp4 is not None:
                     dst_file = new_stem + ".mp4"
                     dst_mp4 = os.path.join(folder, dst_file)
@@ -1456,7 +1461,8 @@ class H3C_SaveSegment(io.ComfyNode):
             if segment.carried_audio_start:
                 entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
             if images is not None:
-                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec)
+                _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                             run_record.of(cls, segment))
                 from . import color
                 if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
                         and images.shape[1] == height and images.shape[2] == width
@@ -1494,9 +1500,11 @@ def guide_frame(frames, entry):
     return frames[entry["context_frames"] + played - 1 if played is not None else entry["frames"] - 1]
 
 
-def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space="sRGB", codec="H.264"):
+def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space="sRGB", codec="H.264",
+                 run=None):
     """Writes the video of the entry's new frames, without the carried ones, its last frame, and (for continuing
-    segments) the trailing decoded overlap frames right before `trim` for seamless full-video blending."""
+    segments) the trailing decoded overlap frames right before `trim` for seamless full-video blending. `run`
+    (a `run_record.Run`) puts the run's workflow in the video and its models and LoRAs in the entry."""
     context, frames, played = entry["context_frames"], entry["frames"], entry.get("played")
     trim = timing.frames_at_fps(context, fps)
     if images.shape[0] <= trim:
@@ -1525,7 +1533,9 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
         segment_audio = (waveform[:, timing.sample_at_frame(context, sample_rate):end_sample], sample_rate)
     file = entry["stem"] + ".mp4"
     encoded = media.write_segment_video(os.path.join(folder, file), new_images, fps, crf, segment_audio,
-                                        color_space=color_space, codec=codec)
+                                        color_space=color_space, codec=codec, metadata=run and run.metadata)
+    if run is not None and run.generation is not None:
+        entry["generation"] = run.generation
     overlap_record = None
     if context > 0 and trim > 0:
         overlap_count = min(trim, max(4, round(float(fps) / 24.0) * 4))
