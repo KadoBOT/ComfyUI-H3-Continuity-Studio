@@ -465,6 +465,7 @@ export class Studio {
     ensureStyle();
     this.host = null;
     // cover(covered), when set, hears when the Studio comes to fill the page and when it leaves it.
+    this.kind = 'classic';
     this.cover = null;
     this.page = 'box';
     this.libraryPage = 'references';
@@ -4074,5 +4075,10 @@ let instance = null;
 
 export function studio() {
   instance ??= new Studio();
+  return instance;
+}
+
+// The Studio if one was built, without building it: what the host asks before telling a view what changed.
+export function studioIfBuilt() {
   return instance;
 }
