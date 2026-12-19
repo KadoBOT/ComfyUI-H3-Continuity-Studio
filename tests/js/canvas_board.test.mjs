@@ -128,6 +128,27 @@ test('a picture that belongs to a character and plugs into nothing is not a card
   assert.equal(drawn.cards.some(item => item.key === 'picture:image2'), false);
 });
 
+// The Cast writes a character's picture into the prompt of every clip the character is in ("appearance reference:
+// @image2"). That mention is the character, not a second thing plugged in.
+test('a character picture named in a clip the character is in is the character, not a second card', () => {
+  const state = castFilm();
+  state.boxes[0].prompt = '<Subject 1> is Mara; appearance reference: @image2. She waits. @image1';
+  state.boxes[1].prompt = '<Subject 1> is Mara; appearance reference: @image2. She turns.';
+  const drawn = board(state, {connected: WIRED});
+  assert.equal(drawn.cards.some(item => item.key === 'picture:image2'), false);
+  assert.deepEqual(drawn.cards.find(item => item.key === 'entity:e1').clips, ['a', 'b']);
+  assert.deepEqual(drawn.rows[0].chips.map(chip => chip.key), ['entity:e1', 'entity:e2', 'picture:image1']);
+});
+
+test('a character picture used in a clip the character is not in, or as a first frame, is still a picture card', () => {
+  const state = castFilm();
+  state.boxes[2].prompt = 'Later. A portrait on the wall, @image2.';
+  state.boxes[1].first = 'image2';
+  const drawn = board(state, {connected: WIRED});
+  assert.deepEqual(drawn.cards.find(item => item.key === 'picture:image2').links.map(link => [link.box, link.role]),
+    [['b', 'first'], ['c', 'picture']]);
+});
+
 test('plugged cards sit above the line without overlapping, and the rest below it', () => {
   const state = castFilm();
   state.bible.entities.push({id: 'e3', kind: 'prop', name: 'Lamp', pictures: [], description: '', looks: []});

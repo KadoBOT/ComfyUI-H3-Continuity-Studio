@@ -3,10 +3,10 @@
 // tool rail, the board, the side panel and the film bar; the host talks to it by the same names it uses for the
 // Classic Studio. Nothing here knows the Classic Studio's code.
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import { boardOf } from './h3c_canvas_board.mjs?v=7d20578d94f2';
-import { exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=a99beaa69cec';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=4bf9754e1655';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=08b1cc798016';
+import { boardOf } from './h3c_canvas_board.mjs?v=8fd4a6ea0985';
+import { exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=c3a39313e387';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=18bdd0565c10';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=9da236cc0091';
 import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=ad15fd6cc2ac';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';

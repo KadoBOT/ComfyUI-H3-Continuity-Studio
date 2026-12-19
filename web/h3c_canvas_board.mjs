@@ -44,6 +44,12 @@ export function clipState(box, status, {generating = false} = {}) {
   return String(box.prompt ?? '').trim() ? 'ready' : 'empty';
 }
 
+// The file a clip's player plays, from its status entry: the joined stack of a clip with several videos, else its
+// take. The status wraps a take as {file, frames, fps}; older hosts sent the file itself. Null when nothing is made.
+export function takeFile(status) {
+  return status?.stack?.file ?? status?.video?.file ?? (status?.video?.filename ? status.video : null);
+}
+
 // What Classic made of clip `index` that the board has no way to draw: one tag naming each, or none.
 export function clipTags(state, index) {
   const box = state.boxes[index];
@@ -80,15 +86,16 @@ function joinOf(state, index, bridged, readOnly) {
 
 // The pictures a character, place or prop holds, which show on its card and not as cards of their own.
 function entityPictures(bible) {
-  const names = new Set();
+  const owners = new Map();
+  const own = (name, id) => owners.set(name, [...(owners.get(name) ?? []), id]);
   for (const entity of Array.isArray(bible?.entities) ? bible.entities : []) {
     if (!entity || typeof entity !== 'object') continue;
-    for (const name of Array.isArray(entity.pictures) ? entity.pictures : []) names.add(name);
+    for (const name of Array.isArray(entity.pictures) ? entity.pictures : []) own(name, entity.id);
     for (const look of Array.isArray(entity.looks) ? entity.looks : []) {
-      for (const name of Array.isArray(look?.pictures) ? look.pictures : []) names.add(name);
+      for (const name of Array.isArray(look?.pictures) ? look.pictures : []) own(name, entity.id);
     }
   }
-  return names;
+  return owners;
 }
 
 // Every card that can plug into a clip, with the clips it is plugged into as [{box, role}].
@@ -106,10 +113,14 @@ function pluggable(state, connected) {
       title: entity.name || 'Unnamed', subtitle: KIND_WORDS[entity.kind] ?? 'Character',
       preview: byName.get(entity.pictures?.[0])?.preview ?? null, removable: false, problem: '', links});
   }
+  // The Cast names a character's picture in the prompt of every clip the character is in. There the mention is the
+  // character's own wire; it is a picture plugged in only where none of its owners is in the clip.
   const owned = entityPictures(bible);
+  const inClip = (index, id) => schedules[index]?.entities.includes(id) || schedules[index]?.place === id;
   for (const ref of images) {
+    const owners = owned.get(ref.name) ?? [];
     const links = boxes.flatMap((box, index) => [
-      ...(mentioned[index].has(ref.name) ? [{box: box.id, index, role: 'picture'}] : []),
+      ...(mentioned[index].has(ref.name) && !owners.some((id) => inClip(index, id)) ? [{box: box.id, index, role: 'picture'}] : []),
       ...(box.first === ref.name ? [{box: box.id, index, role: 'first'}] : []),
       ...(box.last === ref.name ? [{box: box.id, index, role: 'last'}] : [])]);
     if (!links.length && owned.has(ref.name)) continue;

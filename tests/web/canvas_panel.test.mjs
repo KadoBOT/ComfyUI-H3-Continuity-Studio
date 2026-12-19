@@ -232,3 +232,17 @@ test('a character on a clip with a schedule is unplugged by saving the schedule 
   byText(view.panel.plugs, 'Unplug')[0].click();
   assert.deepEqual(cast.calls, [['a', {entities: [], place: null}]]);
 });
+
+test('the player plays the file of the take in use, and the joined stack of a clip with several videos', async () => {
+  const {view, core} = canvasOn(three(), {services: {takes: async () => ({ok: true, busy: false, box: {in_use: null, takes: []}})}});
+  core.setStatus(statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4']]));
+  view.refresh();
+  await tick();
+  assert.equal(view.panel.video.src, '/view?filename=a.mp4');
+  assert.equal(view.panel.video.hidden, false);
+  const made = statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4']]);
+  made.boxes[0].stack = {file: {filename: 'a-stack.mp4', type: 'output', subfolder: ''}};
+  core.setStatus(made);
+  view.refresh();
+  assert.equal(view.panel.video.src, '/view?filename=a-stack.mp4');
+});

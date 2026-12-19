@@ -3,10 +3,10 @@
 // sound: its few fields and the clips it is plugged into. Every change goes through the film core, or through the
 // Cast functions Classic's Cast page calls.
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS } from './h3c_canvas_board.mjs?v=7d20578d94f2';
+import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=8fd4a6ea0985';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { button, el } from './h3c_canvas_view.mjs?v=4bf9754e1655';
+import { button, el } from './h3c_canvas_view.mjs?v=18bdd0565c10';
 
 const ROLE_WORDS = {picture: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};
@@ -452,7 +452,7 @@ export class CanvasPanel {
     this.loadTakes(box.id, signature);
     const takes = this.takeList(), inUse = takes.find((take) => take.inUse) ?? null;
     const viewing = this.viewing && takes.find((take) => take.folder === this.viewing) || null;
-    const file = viewing?.video ?? item?.video ?? null;
+    const file = viewing?.video ?? takeFile(item);
     const url = file ? this.core.host.viewUrl(file) : '';
     if ((this.video.dataset.src ?? '') !== url) {
       this.video.dataset.src = url;

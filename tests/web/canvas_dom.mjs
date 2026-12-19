@@ -80,6 +80,6 @@ export const menuItems = (view) => findAll(view.view.menu.root, (node) => node.t
 export function statusOf(core, made) {
   return {ok: true, boxes: core.state.boxes.map((box, index) => {
     const [status, video] = made[index] ?? ['pending'];
-    return {id: box.id, status, ...(video ? {video: {filename: video, type: 'output', subfolder: ''}} : {})};
+    return {id: box.id, status, ...(video ? {video: {file: {filename: video, type: 'output', subfolder: ''}, frames: box.frames, fps: 24}} : {})};
   })};
 }
