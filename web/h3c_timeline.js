@@ -1,4 +1,4 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=c8ecf583320b';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=5e3915d97860';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
@@ -12,20 +12,22 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=33a521ef4732';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=cd0d23c419af';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=d22ab96d5afc';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c5490aeac5c2';
+import { studio, studioIfBuilt } from './h3c_studio.mjs?v=457b6ac253b9';
+import { interfaceFor, rememberInterface, rememberedInterface, shownShell } from './h3c_shells.mjs?v=3ab651786ab5';
+import { canvas, canvasIfBuilt } from './h3c_canvas.mjs?v=7515951283bd';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=b037071c71bd';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=c49abd244fd6';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, isStarterBlankTimeline, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=993d753c0d6c';
-import { pictureRefs } from './h3c_pictures.mjs?v=cd6eec3cdb90';
+import { pictureRefs } from './h3c_pictures.mjs?v=c33912e599b2';
 import { voiceRefs } from './h3c_voices.mjs?v=47840cdc8720';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=6cc927f9e9f1';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=4e48f543a6c2';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=ec640870b924';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=289cdcbc486f';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=d9ee835980bc';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=7f99cfb06e5e';
 import { TakesClient } from './h3c_takes.mjs?v=ef0225486f39';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=fb76ed21f9c4';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=5fb5b1c1368e';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
@@ -107,6 +109,17 @@ let stillPromptInstructionsPromise = null;
 // The Studio fills the page, so the graph canvas under it stops drawing while it is open: ComfyUI redraws the whole
 // workflow after each edit, behind the Studio, before the edit can show.
 let pausedBefore = null;
+// The full-window view on screen, which hears what changes while it shows. Nothing is built to answer this.
+const shell = () => shownShell({canvas: canvasIfBuilt(), classic: studioIfBuilt()});
+// Where the interface used last is remembered; a browser that refuses storage remembers nothing.
+function interfaceStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function coverCanvas(covered) {
   const canvas = app.canvas;
   if (canvas) {
@@ -267,7 +280,7 @@ export class TimelineHost {
       read: () => this.historyState(),
       identity: () => `${this.sequenceName()}/${this.node.properties?.h3c_project?.id ?? this.node.properties?.h3c_project_id ?? ''}`,
       apply: value => this.restoreHistory(value),
-      notify: () => { const shown = studio(); if (shown.host === this) shown.refreshHistory(); },
+      notify: () => { const shown = shell(); if (shown.host === this) shown.refreshHistory(); },
       group: () => {
         const field = document.activeElement;
         return field?.matches('textarea, input[type="text"], input:not([type]), [contenteditable="true"]') ? field : null;
@@ -476,7 +489,7 @@ export class TimelineHost {
     this.hook('onConnectionsChange', () => {
       this.controlsRead = null;
       this.connectedCache = null;
-      const shown = studio();
+      const shown = shell();
       if (shown.host === this) shown.patchInspector?.invalidateStillProbe?.({rerender: false});
       editor.render();
       this.editor.markStale();
@@ -510,7 +523,7 @@ export class TimelineHost {
       this.storyAbort?.abort();
       this.checkAbort?.abort();
       this.projectStore.dispose();
-      if (studio().host === this) this.handOver();
+      if (shell().host === this) this.handOver();
       this.saved.destroy();
       this.observer?.disconnect();
       editor.destroy();
@@ -570,7 +583,7 @@ export class TimelineHost {
   onAutosaveChanged(enabled) {
     this._autosaveOverride = Boolean(enabled);
     this.saved?.onAutosaveChanged?.(this._autosaveOverride);
-    const shown = studio();
+    const shown = shell();
     if (shown.host === this) shown.syncSaveStatus?.();
   }
 
@@ -630,7 +643,7 @@ export class TimelineHost {
     container.append(bar);
     const updateLabel = (status) => {
       setText(label, status);
-      const shown = studio();
+      const shown = shell();
       if (shown.host === this) shown.syncSaveStatus?.(status);
     };
 
@@ -677,14 +690,14 @@ export class TimelineHost {
     );
 
     const showStudioSyncNotice = (detail) => {
-      const shown = studio();
+      const shown = shell();
       if (shown.host === this && !shown.root.hidden && detail) {
         shown.showSyncNotice?.(detail, {onDismiss: () => syncNotifier.dismiss()});
       }
     };
 
     const hideStudioSyncNotice = () => {
-      const shown = studio();
+      const shown = shell();
       if (shown.host === this) shown.hideSyncNotice?.();
     };
 
@@ -732,7 +745,7 @@ export class TimelineHost {
       dirty = false;
       choices.hidden = true;
       this.applyLoadedProject(accepted, {preserveSelection: true, resetHistory: true});
-      const shown = studio();
+      const shown = shell();
       if (shown.host === this) shown.hideConflictBanner();
       setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
     };
@@ -744,7 +757,7 @@ export class TimelineHost {
       this.editor?.flushTyping?.();
       mismatchProject = null;
       choices.hidden = true;
-      const shown = studio();
+      const shown = shell();
       if (shown.host === this) shown.hideConflictBanner();
       this.projectStore.saveNow({ ...this.projectPayload(), force: true }).then((res) => {
         if (typeof res?.revision === 'number') {
@@ -757,7 +770,7 @@ export class TimelineHost {
     choices.append(keepBtn, loadBtn);
 
     const notifyStudioConflict = () => {
-      const shown = studio();
+      const shown = shell();
       if (shown.host === this && !shown.root.hidden && mismatchProject) {
         const copy = conflictCopy();
         shown.showConflictBanner({
@@ -870,7 +883,7 @@ export class TimelineHost {
           if (mismatchProject) {
             mismatchProject = null;
             choices.hidden = true;
-            const shown = studio();
+            const shown = shell();
             if (shown.host === this) shown.hideConflictBanner();
             setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
           }
@@ -909,7 +922,7 @@ export class TimelineHost {
     };
 
     const isStudioOpenForHost = () => {
-      const shown = studio();
+      const shown = shell();
       return shown.host === this && !shown.root.hidden;
     };
 
@@ -1050,7 +1063,7 @@ export class TimelineHost {
         mismatchProject = null;
         dirty = false;
         choices.hidden = true;
-        const shown = studio();
+        const shown = shell();
         if (shown.host === this) shown.hideConflictBanner();
       },
       clearConflict: () => {
@@ -1058,7 +1071,7 @@ export class TimelineHost {
         dirty = false;
         choices.hidden = true;
         setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
-        const shown = studio();
+        const shown = shell();
         if (shown.host === this) shown.hideConflictBanner();
       },
       sync: () => {
@@ -1157,7 +1170,7 @@ export class TimelineHost {
       stringifyJSON,
       parseJSON,
       onSwitched: () => {
-        const shown = studio();
+        const shown = shell();
         if (shown.host === this) shown.onProjectSwitched?.();
       },
     };
@@ -1239,7 +1252,7 @@ export class TimelineHost {
     }
     this.schedule(0);
     this.node.setDirtyCanvas?.(true, true);
-    const shown = studio();
+    const shown = shell();
     if (shown.host === this) {
       if (preserveSelection && typeof shown.onExternalProjectSynced === 'function') {
         shown.onExternalProjectSynced(note, checkpoints);
@@ -1402,10 +1415,10 @@ export class TimelineHost {
       this.editor.markStale();
       this.schedule(0);
       this.showProgress();
-      const shown = studio();
+      const shown = shell();
       shown.close();
       shown.remembered = null;
-      this.openStudio('box', {link: false});
+      this.openStudio('box', {link: false, interface: shown.kind});
       this.node.setDirtyCanvas?.(true, true);
       recordStep();
       if (cleanTitle) {
@@ -1731,7 +1744,7 @@ export class TimelineHost {
       if (typeof onProgress === 'function') {
         onProgress(view);
       } else {
-        const shown = studio();
+        const shown = shell();
         if (shown.host === this && !shown.root.hidden) {
           shown.showActivity({text: view?.progress || 'Checking clip continuity…', onStop});
         }
@@ -1765,7 +1778,7 @@ export class TimelineHost {
       return view.result;
     } finally {
       if (typeof onProgress !== 'function') {
-        const shown = studio();
+        const shown = shell();
         if (shown.host === this && !shown.root.hidden) shown.hideActivity();
       }
       this.checkJob = null;
@@ -1793,12 +1806,41 @@ export class TimelineHost {
     return viewUrl(file);
   }
 
+  // The Canvas | Classic switch: closes the view on screen and opens the other on this film, with the same clip
+  // selected. page: a Classic page to open on. Typing still on its way is saved first; nothing else is written.
+  switchInterface(which, {page} = {}) {
+    const shown = shell();
+    if (shown.host !== this || shown.root.hidden || (shown.kind === which && page == null)) return;
+    this.core.flushTyping();
+    const box = this.core.box()?.id ?? null, index = this.core.selected;
+    shown.close();
+    for (const view of [studioIfBuilt(), canvasIfBuilt()]) {
+      const snapshot = view?.remembered?.host === this ? view.remembered.snapshot : null;
+      if (!snapshot) continue;
+      if (snapshot.selectedBoxId !== box && 'inspectorTarget' in snapshot) snapshot.inspectorTarget = {kind: 'clip', box};
+      Object.assign(snapshot, {selectedBoxId: box, selectedIndex: index});
+      if ('card' in snapshot) snapshot.card = null;
+    }
+    // Canvas edits through the film core; the editor's other parts are drawn again before Classic shows them.
+    if (which === 'classic') this.editor.render?.();
+    this.openStudio(page, {interface: which, link: false});
+  }
+
+  // The one way into a full-window view of this film. It opens the interface this browser used last: Canvas or
+  // the Classic Studio. A `page` is a Classic page, so it opens Classic there; options.interface names one outright.
+  // With nothing remembered, a blank film opens in Canvas and a film with content in Classic.
   openStudio(page, options) {
     this.migrateLegacyStoryOnce();
     this.controlsRead = null;
-    const shown = studio();
+    const storage = interfaceStorage();
+    const which = interfaceFor({page, asked: options?.interface, remembered: rememberedInterface(storage),
+      blank: isStarterBlankTimeline(this.editor.state, (box) => this.editor.statusOf(box))});
+    const other = which === 'canvas' ? studioIfBuilt() : canvasIfBuilt();
+    if (other && !other.root.hidden) other.close();
+    const shown = which === 'canvas' ? canvas() : studio();
     shown.cover ??= coverCanvas;
-    shown.open(this, page, options);
+    if (page == null || options?.interface === which) rememberInterface(storage, which);
+    shown.open(this, which === 'canvas' ? undefined : page, options);
     this.saved?.syncConflictBanner?.();
     this.saved?.syncNoticeBanner?.();
     this.saved?.syncPolling?.();
@@ -1807,7 +1849,7 @@ export class TimelineHost {
       if (!this.editor.status?.ok || this.editor.stale) {
         if (!this._isStatusInFlightForCurrent() && !this.timer) this.schedule(0);
       } else {
-        const current = studio();
+        const current = shell();
         if (current.host === this && !current.root.hidden) current.refresh();
       }
     };
@@ -1872,7 +1914,7 @@ export class TimelineHost {
       allLabel: core.renderAllLabel(),
       canRender: core.canRenderRemaining(),
     });
-    const shown = studio();
+    const shown = shell();
     if (shown.host === this) shown.refresh();
   }
 
@@ -1890,7 +1932,7 @@ export class TimelineHost {
   // if it appears within a second, keeping the page, the selected box and its tab. It doesn't link boxes without a
   // cast, or Undo could never get past a link.
   handOver() {
-    const shown = studio();
+    const shown = shell();
     const snapshot = shown.snapshot();
     const id = this.node.id;
     shown.close();
@@ -1900,7 +1942,7 @@ export class TimelineHost {
       if (!shown.root.hidden || shown.openRevision !== revision || Date.now() - started >= 1000) return;
       const next = (app.rootGraph ?? app.graph)?.getNodeById?.(id)?.h3cTimeline;
       if (next && next !== this && !next.removed) {
-        next.openStudio('box', {link:false});
+        next.openStudio('box', {link:false, interface: shown.kind});
         shown.restoreSnapshot(snapshot, {link:false});
       } else if (Date.now() - started < 1000) setTimeout(look, 50);
     };
@@ -2324,7 +2366,7 @@ export class TimelineHost {
     const recipe=captureRecipe(snapshot,id);if(!recipe)throw Error("Connect an image workflow to the Timeline's still_image input first.");
     const root=app.rootGraph??app.graph,rootId=recipe.output[0].split(':')[0];
     const node=root.getNodeById(rootId);if(!node)throw Error('The connected generator is missing.');
-    studio().close();if(app.canvas.graph!==root)app.canvas.setGraph(root);
+    shell().close();if(app.canvas.graph!==root)app.canvas.setGraph(root);
     app.canvas.deselectAllNodes();app.canvas.selectNode(node);app.canvas.centerOnNode(node);
   }
 
@@ -2927,7 +2969,7 @@ export class TimelineHost {
     const metadata = node.properties?.h3c_project;
     if (metadata?.mode !== 'attached' && !this.project) return;
     if (metadata?.mode === 'attached' && this.project?.metadata === metadata) return;
-    const shown = studio(), page = shown.page, reopen = shown.host === this && !shown.root.hidden;
+    const shown = shell(), page = shown.page, reopen = shown.host === this && !shown.root.hidden;
     if (reopen) shown.close();
     if (metadata?.mode !== 'attached') {
       this.saved.destroy(); this.project = null; this.editor.host.projectAttached = false;
@@ -2936,7 +2978,7 @@ export class TimelineHost {
         node.properties.h3c_project = {mode: 'fork'}; forkProject(node);
       }
       this.saved = this.mountProjectPersistence(this.face.root);
-      if (reopen) this.openStudio(page, {link: false});
+      if (reopen) this.openStudio(page, {link: false, interface: shown.kind});
       return;
     }
     this.saved?.destroy(); this.project?.destroy();
@@ -2952,7 +2994,7 @@ export class TimelineHost {
       updateManagedStatus(error.message, hasConflict);
     });
     const notifyManagedConflict = () => {
-      const shown = studio();
+      const shown = shell();
       if (shown.host !== this || shown.root.hidden) return;
       if (hasConflict) {
         shown.showConflictBanner({
@@ -2971,7 +3013,7 @@ export class TimelineHost {
       conflictMsg = hasConflict ? (message || 'Attached project changed on the server.') : '';
       setText(label, message);
       choices.hidden = !hasConflict;
-      const shown = studio();
+      const shown = shell();
       if (shown.host === this) {
         shown.syncSaveStatus?.(message);
         if (!shown.root.hidden) notifyManagedConflict();
@@ -3052,7 +3094,7 @@ export class TimelineHost {
         timer = setTimeout(later, AUTOSAVE_IDLE_MS);
       },
       destroy: () => {clearTimeout(timer); document.removeEventListener('focusout', leave, true); project.destroy(); bar.remove();}};
-    if (reopen) this.openStudio(page, {link: false});
+    if (reopen) this.openStudio(page, {link: false, interface: shown.kind});
   }
 
   async uploadProjectAsset(file, kind, expectedHash) {

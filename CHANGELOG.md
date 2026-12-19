@@ -4,6 +4,11 @@ All notable changes to H3 Continuity Studio are recorded here. Versions follow [
 
 ## [Unreleased]
 
+### Added
+- **Canvas, a second view of the film beside the Classic Studio.** **Open Studio** now opens a new film in Canvas: the clips are cards in a line, the label between two cards says how one follows the other (**Extend**, **Cut**, **New scene**; Extend is Classic's Continue), and characters, places, pictures and sounds are cards wired to the clips that use them. One button at the top right names the next step (write, describe, generate, update, add what happens next). The side panel holds a clip's text, length, seed, join, what is plugged in, start and end pictures, remembering, takes (**Keep**, **Try again**, **Use take N**) and Classic's Sections form; a character or place card edits its name, description and picture. The film bar plays the film and **Export video** builds and downloads it. Below 900 px the board is a list. Keyboard: arrows select, Alt+arrows move, Enter opens, Delete deletes, Esc steps out.
+- **Canvas | Classic switch.** Both top bars carry it. Switching saves typing first and keeps the selected clip and the Undo history. A film with clips opens in the view this browser used last (Classic until one is chosen), so existing work looks as it did. Canvas writes the same Timeline JSON through the same film core and adds no HTTP route, node or MCP tool. Clips with trims, patches, several videos, scene maps or imports show an **Edited in Classic** tag and are kept as they are; films with extra video lanes, Transition joins, bridges, timeline sound, the Story writer and the edit History open in Classic from Canvas.
+- **`FilmCore.useTake`, clip-addressed operations and the shared shell chrome.** `web/h3c_film_core.mjs` gained `useTake` and by-clip operations (`addClip`, `moveTo`, `setJoinOf`, `plug`, `unplug`, `setGuide`, `setMemoryOf`, `generate`), and the project name, notices and interface switch moved to `web/h3c_shell_chrome.mjs` for both views. New guide page **Canvas**; the Studio tour is now **The Classic Studio tour**.
+
 ### Changed
 - **Film core.** The Timeline's state, saving, selection, clip operations and generating moved from the Studio editor into `web/h3c_film_core.mjs`, which has no interface code. The Studio and the node face now sit on it. No visible change; groundwork for the Canvas interface.
 

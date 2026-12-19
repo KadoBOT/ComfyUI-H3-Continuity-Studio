@@ -5,7 +5,7 @@
 // the Timeline's status.
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import {decorateIcon} from './h3c_icons.mjs?v=2123dfc8c97d';
+import {decorateIcon} from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `

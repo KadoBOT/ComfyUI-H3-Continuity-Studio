@@ -2,7 +2,7 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 // Shared 24-unit stroke icons for Studio actions and navigation.
 const paths={
  video:'M3 5h18v14H3z M3 9h18 M7 5v4 M17 5v4', audio:'M9 18V5l11-2v13 M9 9l11-2 M5 16a3 3 0 1 0 0 6 3 3 0 0 0 0-6 M17 14a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
- text:'M4 5h16 M12 5v15 M8 20h8',plus:'M12 5v14 M5 12h14',trash:'M4 7h16 M9 7V4h6v3 M6 7l1 14h10l1-14 M10 10v8 M14 10v8',
+ text:'M4 5h16 M12 5v15 M8 20h8',plus:'M12 5v14 M5 12h14',minus:'M5 12h14',trash:'M4 7h16 M9 7V4h6v3 M6 7l1 14h10l1-14 M10 10v8 M14 10v8',
  expand:'M6 9l6 6 6-6',collapse:'M6 15l6-6 6 6',left:'M15 5l-7 7 7 7',right:'M9 5l7 7-7 7',
  duplicate:'M8 8h12v13H8z M16 8V3H3v13h5',undo:'M8 4L3 9l5 5 M3 9h11a7 7 0 0 1 0 14',redo:'M16 4l5 5-5 5 M21 9H10a7 7 0 0 0 0 14',
  history:'M3 12a9 9 0 1 0 3-6 M3 3v6h6 M12 7v5l3 2',new:'M4 3h11l5 5v13H4z M15 3v6h5 M8 15h8 M12 11v8',

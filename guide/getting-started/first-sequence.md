@@ -64,15 +64,30 @@ The node's own widgets control the whole sequence:
 
 The status line (for example *6 clips · 30.8 s · 1 bridge, +1.9 s · All 6 boxes are rendered.*) and the **Open Studio**, **Render next**, **Render N remaining** and **Generate clip N** buttons sit underneath.
 
-## 4. Draw the first two clips
+## 4. Write the first two clips
 
-1. Press **Open Studio** on the Timeline node.
-2. Press **+ Clip** in the Timeline toolbar at the bottom (or drag after the last clip to draw one). Write a prompt in the **Prompt** tab on the right.
-3. Add a second clip. In its **Settings** tab, leave the join on **Continue** so it carries the first clip's last frames, or tick **Cut** for a new camera angle. See [Joins and bridges](../continuity/joins-and-bridges.md).
+Press **Open Studio** on the Timeline node. A new film opens in [Canvas](canvas.md).
 
-Everything you do in the Studio is saved in the Timeline node, so it saves with the workflow.
+=== "Canvas"
+
+    1. Press **Write the first clip** and describe the first moment under **What happens**.
+    2. Press **Add what happens next** (or the **+** at the end of the line) and choose **Extend** so the new clip carries the first clip's last frames, or **Cut** for a new camera angle. Describe it.
+
+=== "Classic"
+
+    1. Switch to **Classic** in the top bar.
+    2. Press **+ Clip** in the Timeline toolbar at the bottom (or drag after the last clip to draw one). Write a prompt in the **Prompt** tab on the right.
+    3. Add a second clip. In its **Settings** tab, leave the join on **Continue** so it carries the first clip's last frames, or tick **Cut** for a new camera angle.
+
+Canvas's **Extend** and Classic's **Continue** are the same join. See [Joins and bridges](../continuity/joins-and-bridges.md).
+
+Everything you do in either view is saved in the Timeline node, so it saves with the workflow.
 
 ## 5. Render
+
+In Canvas, the button at the top right reads **Generate clip 1**, then **Generate clip 2**: press it for each clip, and **Keep** the take or **Try again**.
+
+In Classic and on the node:
 
 - **Render next** renders the next clip that needs it.
 - **Render N remaining** renders every clip that has no take yet, in order. A clip you changed after it rendered keeps its take and shows as outdated; regenerate it to update it.
@@ -82,7 +97,7 @@ You can also queue the workflow with ComfyUI's own **Run** button; every queued 
 
 ## 6. Inspect the join
 
-Open the **Viewer** and play **Clip 2 · active take**, then **Full video** once both clips are done. If the join is not what you wanted, change the prompt, the seed or the [join type](../continuity/joins-and-bridges.md), and render that clip again. The earlier render is kept as a [take](../continuity/takes.md), so you lose nothing.
+In Canvas, select clip 2 to play its take, then press **Play the film** in the bar along the bottom. In Classic, open the **Viewer** and play **Clip 2 · active take**, then **Full video** once both clips are done. If the join is not what you wanted, change the prompt, the seed or the [join type](../continuity/joins-and-bridges.md), and render that clip again. The earlier render is kept as a [take](../continuity/takes.md), so you lose nothing.
 
 !!! tip "Start small"
     Short clips and enough GPU memory for your chosen model make the first loop fast. Generation quality and continuity vary with the model, inputs and settings, so inspect each join.
