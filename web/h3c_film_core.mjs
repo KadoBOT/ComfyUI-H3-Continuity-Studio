@@ -6,6 +6,13 @@ import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=c5490aeac5c2';
 
+import {followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
+
+// A clip Render skips: it has a saved take, current or outdated.
+export function hasTake(status) {
+  return status?.status === 'done' || status?.status === 'outdated';
+}
+
 // How long typing pauses before views redraw the whole film; drawing a long Timeline on every key lags the keyboard.
 export const TYPING_PAUSE = 200;
 
@@ -212,5 +219,143 @@ export class FilmCore {
       this.selected = 0;
       this.selectedIds.clear();
     }
+  }
+
+  // Selection. Views hear {kind: 'selection', picked}: picked when only the video within the selected clip changed.
+
+  select(index) {
+    if (index !== this.selected && !this.ready()) return;
+    if (this.selected !== index) {
+      this.selectedShot = 1;
+      this.picked = null;
+    }
+    this.selected = index;
+    this.selectionAnchor = index;
+    const box = this.state.boxes[index];
+    this.selectedIds = box ? new Set([box.id]) : new Set();
+    this.seedError = '';
+    this.emit({kind: 'selection', picked: false});
+  }
+
+  selectClip(index, { shiftKey = false, ctrlKey = false, metaKey = false } = {}) {
+    const box = this.state.boxes[index];
+    if (!box) return;
+    if (!shiftKey && !ctrlKey && !metaKey) return this.select(index);
+    if (index !== this.selected && !this.ready()) return;
+    this.syncSelectedIds();
+    if (shiftKey) {
+      const anchor = Math.max(0, Math.min(this.selectionAnchor ?? this.selected, this.state.boxes.length - 1));
+      let ordered;
+      if (tracks.enabled(this.state) && this.state.boxes[anchor]?.track === box.track) {
+        ordered = tracks.trackIndices(this.state, index);
+      } else {
+        ordered = this.state.boxes.map((_, i) => i);
+      }
+      const posA = ordered.indexOf(anchor);
+      const posB = ordered.indexOf(index);
+      const lo = Math.min(posA, posB);
+      const hi = Math.max(posA, posB);
+      const next = new Set(ctrlKey || metaKey ? this.selectedIds : []);
+      if (lo >= 0 && hi >= 0) {
+        for (let p = lo; p <= hi; p += 1) next.add(this.state.boxes[ordered[p]].id);
+      } else {
+        next.add(box.id);
+      }
+      this.selectedIds = next;
+      this.selected = index;
+      this.selectedShot = 1;
+      this.picked = null;
+    } else {
+      if (this.selectedIds.has(box.id)) {
+        if (this.selectedIds.size > 1) {
+          this.selectedIds.delete(box.id);
+          if (this.selected === index) {
+            const fallback = this.state.boxes.findIndex((b) => this.selectedIds.has(b.id));
+            if (fallback >= 0) this.selected = fallback;
+          }
+        }
+      } else {
+        this.selectedIds.add(box.id);
+        this.selected = index;
+        this.selectionAnchor = index;
+        this.selectedShot = 1;
+        this.picked = null;
+      }
+    }
+    this.seedError = '';
+    this.emit({kind: 'selection', picked: false});
+  }
+
+  setSelectedIds(ids, primaryIndex = null) {
+    const valid = new Set(this.state.boxes.map((b) => b.id));
+    const filtered = [...ids].filter((id) => valid.has(id));
+    if (!filtered.length) return;
+    this.selectedIds = new Set(filtered);
+    const nextPrimary = primaryIndex != null && primaryIndex >= 0 && primaryIndex < this.state.boxes.length
+      ? primaryIndex
+      : this.state.boxes.findIndex((b) => this.selectedIds.has(b.id));
+    if (nextPrimary >= 0) {
+      if (this.selected !== nextPrimary) {
+        this.selectedShot = 1;
+        this.picked = null;
+      }
+      this.selected = nextPrimary;
+      this.selectionAnchor = nextPrimary;
+    }
+    this.seedError = '';
+    this.emit({kind: 'selection', picked: false});
+  }
+
+  // Picks which video of the selected clip a view edits: the clip's own (its id) or one of its other videos.
+  pick(id) {
+    if (!this.ready()) return;
+    this.picked = id === this.box()?.id ? null : id;
+    this.emit({kind: 'selection', picked: true});
+  }
+
+  // Render status. Views hear {kind: 'status', stale}: stale when the status no longer matches the film.
+
+  setStatus(status) {
+    // A status request that fails or times out never hides saved takes: the clips the last good status showed are
+    // still on disk, so they stay, with a note that status is unavailable.
+    if (status && !status.ok && this.lastGoodStatus) {
+      status = {...this.lastGoodStatus, unavailable: status.error};
+    } else if (status?.ok) this.lastGoodStatus = status;
+    this.status = status;
+    this.statusById = new Map((status?.ok ? status.boxes : []).map((box) => [box.id, box]));
+    this.bridgeById = new Map((status?.ok ? status.bridges ?? [] : []).map((item) => [item.box, item]));
+    if (status?.followed?.length) this.followNote = followNote(this.state, status.followed);
+    this.stale = false;
+    this.emit({kind: 'status', stale: false});
+  }
+
+  // The status no longer matches the Timeline. It stays, marked stale, until the next one arrives: dropping it
+  // would draw every clip without its take and then again with it.
+  markStale() {
+    if (this.stale) return;
+    this.stale = true;
+    this.emit({kind: 'status', stale: true});
+  }
+
+  statusOf(box) {
+    return this.statusById.get(box.id);
+  }
+
+  bridgeStatusOf(id) {
+    return this.bridgeById.get(id);
+  }
+
+  // The status of video `id` of `box`: the box's own, or one of its videos'.
+  videoStatusOf(box, id) {
+    const status = this.statusOf(box);
+    return id === box.id ? status : status?.videos?.find((video) => video.id === id) ?? null;
+  }
+
+  isClipRendered(index) {
+    const box = this.state?.boxes?.[index];
+    if (!box) return false;
+    const status = this.statusOf(box);
+    if (status?.status === 'missing') return false;
+    return hasTake(status) || Boolean(box.source_take) || Boolean(box.freeze);
   }
 }

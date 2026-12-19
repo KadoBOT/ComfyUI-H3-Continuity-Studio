@@ -11,7 +11,7 @@ import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=4b70f7be
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import * as videoLayers from './h3c_layers.mjs?v=c5490aeac5c2';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=29fd35611c4e';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=c5490aeac5c2';
+import { shotFrames, frameTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=c5490aeac5c2';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=4e48f543a6c2';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=6cc927f9e9f1';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=e32c4448e46b';
@@ -25,11 +25,11 @@ import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=1c8fab876efd';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=ce77b2518ead';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=19e2dd158f01';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=ef0225486f39';
+import { MAX_TAKES, TakesPanel, renderLabel } from './h3c_takes.mjs?v=ef0225486f39';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e9c9312ca3e6';
-import { FilmCore, CORE_FIELDS, TYPING_PAUSE } from './h3c_film_core.mjs?v=b7039c1c7472';
+import { FilmCore, CORE_FIELDS, TYPING_PAUSE, hasTake } from './h3c_film_core.mjs?v=7a29c7e59e88';
 
 export { MAX_TAKES, TYPING_PAUSE };
 
@@ -571,11 +571,6 @@ function group(label, ...controls) {
   const node = el('div', 'h3ct-field h3ct-wide');
   node.append(el('span', 'h3ct-label', label), ...controls);
   return node;
-}
-
-// A box Render skips: it has a saved take, current or outdated.
-function hasTake(status) {
-  return status?.status === 'done' || status?.status === 'outdated';
 }
 
 // Whether Render next / Render remaining should auto-queue `box`: imported clips and missing imported media are skipped.
@@ -1312,6 +1307,25 @@ export class TimelineEditor {
       if (event.renderPanel) this.renderPanel();
       else { this.syncStoryBeat(); this.renderReferenceOverview(); this.renderPanelInfo(); }
     } else if (event.kind === 'settled') this.cast.changed();
+    else if (event.kind === 'selection') {
+      this.renderTrack();
+      this.renderPanel();
+      if (!event.picked) {
+        this.renderHead();
+        this.cast.render();
+      }
+      this.inspectClip();
+    } else if (event.kind === 'status') {
+      if (!event.stale) {
+        if (this.reconcileFlattens()) {
+          this.host.refresh?.();
+          return;
+        }
+        this.renderTrack();
+      }
+      this.renderHead();
+      this.renderPanelInfo();
+    }
   }
 
   box() {
@@ -1333,11 +1347,7 @@ export class TimelineEditor {
   }
 
   pick(id) {
-    if(this.promptDraftsReady?.()===false)return;
-    this.picked = id === this.box()?.id ? null : id;
-    this.renderTrack();
-    this.renderPanel();
-    this.inspectClip();
+    this.core.pick(id);
   }
 
   // Clip `index` as describeBox sees it, with the problems of its other videos named by their labels.
@@ -1395,8 +1405,7 @@ export class TimelineEditor {
 
   // The status of video `id` of `box`: the box's own, or one of its videos'.
   videoStatusOf(box, id) {
-    const status = this.statusOf(box);
-    return id === box.id ? status : status?.videos?.find((video) => video.id === id) ?? null;
+    return this.core.videoStatusOf(box, id);
   }
 
   destroy() {
@@ -1442,11 +1451,11 @@ export class TimelineEditor {
   }
 
   statusOf(box) {
-    return this.statusById.get(box.id);
+    return this.core.statusOf(box);
   }
 
   bridgeStatusOf(id) {
-    return this.bridgeById.get(id);
+    return this.core.bridgeStatusOf(id);
   }
 
   defaultSpan() {
@@ -1593,16 +1602,13 @@ export class TimelineEditor {
   }
 
   setStatus(status) {
-    // A status request that fails or times out never hides saved takes: the clips the last good status showed are
-    // still on disk, so they stay, with a note that status is unavailable.
-    if (status && !status.ok && this.lastGoodStatus) {
-      status = {...this.lastGoodStatus, unavailable: status.error};
-    } else if (status?.ok) this.lastGoodStatus = status;
-    this.status = status;
-    this.statusById = new Map((status?.ok ? status.boxes : []).map((box) => [box.id, box]));
-    this.bridgeById = new Map((status?.ok ? status.bridges ?? [] : []).map((item) => [item.box, item]));
-    if (status?.followed?.length) this.followNote = followNote(this.state, status.followed);
-    this.stale = false;
+    this.core.setStatus(status);
+  }
+
+  // A GPU flatten this editor queued is done once the status shows its new file: the clip's edits are cleared then.
+  // Whether any clip was reconciled.
+  reconcileFlattens() {
+    const status = this.status;
     let flattenedReconciled = false;
     if (status?.ok && this.pendingGpuFlattens?.size) {
       for (const [boxId, pending] of [...this.pendingGpuFlattens]) {
@@ -1626,22 +1632,12 @@ export class TimelineEditor {
         }
       }
     }
-    if (flattenedReconciled) {
-      this.host.refresh?.();
-      return;
-    }
-    this.renderTrack();
-    this.renderHead();
-    this.renderPanelInfo();
+    return flattenedReconciled;
   }
 
-  // The status no longer matches the Timeline. It stays drawn, marked stale, until the next one arrives: dropping it
-  // would draw every clip without its take and then again with it.
+  // The status no longer matches the Timeline. It stays drawn, marked stale, until the next one arrives.
   markStale() {
-    if (this.stale) return;
-    this.stale = true;
-    this.renderHead();
-    this.renderPanelInfo();
+    this.core.markStale();
   }
 
   // Edits
@@ -1688,11 +1684,7 @@ export class TimelineEditor {
   }
 
   isClipRendered(index) {
-    const box = this.state?.boxes?.[index];
-    if (!box) return false;
-    const status = this.statusOf(box);
-    if (status?.status === 'missing') return false;
-    return hasTake(status) || Boolean(box.source_take) || Boolean(box.freeze);
+    return this.core.isClipRendered(index);
   }
 
   chooseImportVideos({ trackId = null, relinkIndex = null } = {}) {
@@ -1814,95 +1806,15 @@ export class TimelineEditor {
   }
 
   select(index) {
-    if(index!==this.selected&&this.promptDraftsReady?.()===false)return;
-    if (this.selected !== index) {
-      this.selectedShot = 1;
-      this.picked = null;
-    }
-    this.selected = index;
-    this.selectionAnchor = index;
-    const box = this.state.boxes[index];
-    this.selectedIds = box ? new Set([box.id]) : new Set();
-    this.renderTrack();
-    this.renderPanel();
-    this.renderHead();
-    this.cast.render();
-    this.inspectClip();
+    this.core.select(index);
   }
 
-  selectClip(index, { shiftKey = false, ctrlKey = false, metaKey = false } = {}) {
-    const box = this.state.boxes[index];
-    if (!box) return;
-    if (!shiftKey && !ctrlKey && !metaKey) return this.select(index);
-    if (index !== this.selected && this.promptDraftsReady?.() === false) return;
-    this.syncSelectedIds();
-    if (shiftKey) {
-      const anchor = Math.max(0, Math.min(this.selectionAnchor ?? this.selected, this.state.boxes.length - 1));
-      let ordered;
-      if (tracks.enabled(this.state) && this.state.boxes[anchor]?.track === box.track) {
-        ordered = tracks.trackIndices(this.state, index);
-      } else {
-        ordered = this.state.boxes.map((_, i) => i);
-      }
-      const posA = ordered.indexOf(anchor);
-      const posB = ordered.indexOf(index);
-      const lo = Math.min(posA, posB);
-      const hi = Math.max(posA, posB);
-      const next = new Set(ctrlKey || metaKey ? this.selectedIds : []);
-      if (lo >= 0 && hi >= 0) {
-        for (let p = lo; p <= hi; p += 1) next.add(this.state.boxes[ordered[p]].id);
-      } else {
-        next.add(box.id);
-      }
-      this.selectedIds = next;
-      this.selected = index;
-      this.selectedShot = 1;
-      this.picked = null;
-    } else {
-      if (this.selectedIds.has(box.id)) {
-        if (this.selectedIds.size > 1) {
-          this.selectedIds.delete(box.id);
-          if (this.selected === index) {
-            const fallback = this.state.boxes.findIndex((b) => this.selectedIds.has(b.id));
-            if (fallback >= 0) this.selected = fallback;
-          }
-        }
-      } else {
-        this.selectedIds.add(box.id);
-        this.selected = index;
-        this.selectionAnchor = index;
-        this.selectedShot = 1;
-        this.picked = null;
-      }
-    }
-    this.renderTrack();
-    this.renderPanel();
-    this.renderHead();
-    this.cast.render();
-    this.inspectClip();
+  selectClip(index, mods = {}) {
+    this.core.selectClip(index, mods);
   }
 
   setSelectedIds(ids, primaryIndex = null) {
-    const valid = new Set(this.state.boxes.map((b) => b.id));
-    const filtered = [...ids].filter((id) => valid.has(id));
-    if (!filtered.length) return;
-    this.selectedIds = new Set(filtered);
-    const nextPrimary = primaryIndex != null && primaryIndex >= 0 && primaryIndex < this.state.boxes.length
-      ? primaryIndex
-      : this.state.boxes.findIndex((b) => this.selectedIds.has(b.id));
-    if (nextPrimary >= 0) {
-      if (this.selected !== nextPrimary) {
-        this.selectedShot = 1;
-        this.picked = null;
-      }
-      this.selected = nextPrimary;
-      this.selectionAnchor = nextPrimary;
-    }
-    this.renderTrack();
-    this.renderPanel();
-    this.renderHead();
-    this.cast.render();
-    this.inspectClip();
+    this.core.setSelectedIds(ids, primaryIndex);
   }
 
   addBox() {
