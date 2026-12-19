@@ -810,4 +810,102 @@ export class FilmCore {
       this.emit({kind: 'busy', what: 'submit', on: false});
     }
   }
+
+  // Answers. What a view shows about the film and the selected clip, so no view has to read another view's controls.
+
+  connectedSets(connected = typeof this.host.connected === 'function' ? this.host.connected() : {images: [], audios: []}) {
+    return {
+      images: new Set(connected.images.filter(ref=>!ref.problem).map((ref) => ref.name)),
+      audios: new Set(connected.audios.filter(ref=>!ref.problem).map((ref) => ref.name)),
+      videos: new Set((connected.videos ?? []).filter(ref=>!ref.problem).map(ref => ref.name)),
+      video_audios: new Set((connected.video_audios ?? []).filter(ref=>!ref.problem).map(ref => ref.name)),
+      problems:new Map(Object.values(connected).flat().filter(ref=>ref.problem).map(ref=>[ref.name,ref.problem])),
+      conflicts: new Map([...connected.images, ...connected.audios].filter(ref => ref.conflict)
+        .map(ref => [ref.name, typeof ref.conflict === 'string' ? ref.conflict : ''])),
+    };
+  }
+
+  // The picked video as describeBox sees it: what it renders as and what stops Generate.
+  pickedInfo(connected = this.connectedSets(), context = this.host.context?.() ?? 39, renderIndex = null) {
+    const layer = this.pickedLayer();
+    if (!layer) return model.describeBox(this.state, this.selected, connected, context, renderIndex);
+    const info = model.describeBox(videoLayers.layerView(this.state, this.selected, layer.id), this.selected, connected,
+      context);
+    if (!videoLayers.switchFits(this.state, this.selected)) info.problems.push(videoLayers.SWAPS_DONT_FIT);
+    info.warnings = model.swapWarnings(this.state, this.selected, renderIndex);
+    return info;
+  }
+
+  // Whether the picked video of the selected clip can be generated now, or null with no clip. `why` names the
+  // first thing in the way: 'read_only', 'no_video_output', 'busy', 'bad_seed', 'too_long' (an imported clip
+  // longer than H3 renders), 'problems' (listed in `problems`), or '' when nothing is. `following` is the clip
+  // that continues this one, and `keptEnding` whether its take keeps this clip's ending as it is.
+  // cache: {connectedSets, renderIndex} when the caller already has them.
+  generateCheck(cache = null) {
+    const box = this.box();
+    if (!box) return null;
+    const context = this.host.context();
+    const renderIndex = cache?.renderIndex ?? model.buildAudioIndex(this.state);
+    const trackIndex = renderIndex.trackIndex;
+    const layer = this.pickedLayer();
+    const info = this.pickedInfo(cache?.connectedSets ?? this.connectedSets(), context, renderIndex);
+    const status = this.stale || layer ? null : this.statusOf(box);
+    const spoken = status?.dialogue_problem;
+    const problems = [...info.problems, ...(spoken ? [`${spoken.charAt(0).toUpperCase()}${spoken.slice(1)}.`] : [])];
+    const visibleLen = model.visibleFrames(this.state, this.selected);
+    const h3Max = model.limits(model.isFresh(this.state, this.selected, trackIndex), context, model.maxFrames(this.state)).max;
+    const tooLong = !layer && model.isImported(this.state, this.selected) && visibleLen > h3Max;
+    const following = layer ? null : tracks.followingIndex(this.state, this.selected, trackIndex);
+    const keptEnding = following != null && !model.isFresh(this.state, following, trackIndex)
+      && hasTake(this.statusOf(this.state.boxes[following]));
+    const why = this.readOnly.length > 0 ? 'read_only'
+      : this.host.hasVideo?.() === false ? 'no_video_output'
+        : this.queuing || this.queueBatch ? 'busy'
+          : this.seedError ? 'bad_seed'
+            : tooLong ? 'too_long'
+              : problems.length ? 'problems' : '';
+    return {ok: why === '', why, problems, info, tooLong, visibleLen, h3Max, following, keptEnding};
+  }
+
+  // The most frames clip `index` can be set to play. trackIndex: the film's lane index when the caller has one.
+  frameLimit(index = this.selected, trackIndex = null) {
+    return model.isImported(this.state, index)
+      ? model.IMPORTED_MAX_FRAMES
+      : model.limits(model.isFresh(this.state, index, trackIndex), this.host.context(), model.maxFrames(this.state)).max;
+  }
+
+  // The film in one line: its clips and length, its bridges, and what the last status said.
+  summary() {
+    const count = this.state.boxes.length;
+    const ok = this.status?.ok === true;
+    const bridges = model.keptBridges(this.state);
+    const onScreen = model.seconds(model.totalFrames(this.state));
+    let summary = `${count} ${count === 1 ? 'clip' : 'clips'} · ` + (videoLayers.hasLayers(this.state)
+      ? `on screen ${onScreen} s · renders ${model.seconds(videoLayers.renderFrames(this.state))} s` : `${onScreen} s`);
+    const replaced = bridges.filter(model.isReplacement).length, inserted = bridges.length - replaced;
+    if (inserted) {
+      summary += ` · ${inserted} ${inserted === 1 ? 'bridge' : 'bridges'}, +${model.seconds(model.insertedFrames(this.state))} s`;
+    }
+    if (replaced) summary += ` · ${replaced} ${replaced === 1 ? 'replacement' : 'replacements'}`;
+    if (model.isLoopEnabled(this.state)) summary += ' · ↻ Loop';
+    if (ok && !this.stale) summary += ` · ${this.status.message}`;
+    const seamCount = ok && !this.stale ? (this.status.seam_warnings?.length ?? 0) : 0;
+    if (seamCount) summary += ` · ${seamCount} seam ${seamCount === 1 ? 'warning' : 'warnings'}`;
+    if (ok && !this.stale && this.status.full_video_building) summary += ' · Building the full video in the background…';
+    else if (ok && !this.stale && this.status.partial_video_building) summary += ' · Building the partial video…';
+    else if (ok && !this.stale && this.status.preview_video_building) summary += ' · Building the video so far…';
+    else if (ok && !this.stale && this.status.preview_error && !this.status.preview_video) summary += ` · ${this.status.preview_error}`;
+    return summary;
+  }
+
+  // What the button that renders everything left says. remaining: the count when the caller already has it.
+  renderAllLabel(remaining = this.remaining()) {
+    return this.state.boxes.length && !remaining ? 'All rendered' : `Render ${remaining} remaining`;
+  }
+
+  // Whether Render next and Render remaining can queue now.
+  canRenderRemaining(remaining = this.remaining()) {
+    return !(this.host.hasVideo?.()===false || !remaining || this.queuing || this.host.feeding?.()
+      || this.seedError || this.readOnly.length > 0);
+  }
 }

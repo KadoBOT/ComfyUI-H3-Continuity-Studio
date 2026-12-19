@@ -29,7 +29,7 @@ import { MAX_TAKES, TakesPanel, renderLabel } from './h3c_takes.mjs?v=ef0225486f
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e9c9312ca3e6';
-import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, allocateBatchSeeds, hasTake } from './h3c_film_core.mjs?v=9716de2d875e';
+import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, allocateBatchSeeds, hasTake } from './h3c_film_core.mjs?v=ff485234d9d4';
 
 export { MAX_TAKES, TYPING_PAUSE, allocateBatchSeeds };
 
@@ -1316,7 +1316,6 @@ export class TimelineEditor {
     return info;
   }
 
-  // The picked video as describeBox sees it: what it renders as and what stops Generate.
   // Region (~3.5 s) around the start of clip `index` on the active or buildable movie clock, or null.
   joinPreviewRegion(index = this.selected) {
     const box = this.state.boxes[index];
@@ -1347,14 +1346,9 @@ export class TimelineEditor {
     return {start: Math.max(0, Number((at - 1.75).toFixed(3))), end: Number((at + 1.75).toFixed(3))};
   }
 
-  pickedInfo(connected = this.connectedSets(), context = this.host.context?.() ?? 39, renderIndex = null) {
-    const layer = this.pickedLayer();
-    if (!layer) return model.describeBox(this.state, this.selected, connected, context, renderIndex);
-    const info = model.describeBox(videoLayers.layerView(this.state, this.selected, layer.id), this.selected, connected,
-      context);
-    if (!videoLayers.switchFits(this.state, this.selected)) info.problems.push(videoLayers.SWAPS_DONT_FIT);
-    info.warnings = model.swapWarnings(this.state, this.selected, renderIndex);
-    return info;
+  // The picked video as describeBox sees it: what it renders as and what stops Generate.
+  pickedInfo(connected, context, renderIndex) {
+    return this.core.pickedInfo(connected, context, renderIndex);
   }
 
   // The status of video `id` of `box`: the box's own, or one of its videos'.
@@ -1374,16 +1368,8 @@ export class TimelineEditor {
     this.cast.destroy();
   }
 
-  connectedSets(connected = typeof this.host.connected === 'function' ? this.host.connected() : {images: [], audios: []}) {
-    return {
-      images: new Set(connected.images.filter(ref=>!ref.problem).map((ref) => ref.name)),
-      audios: new Set(connected.audios.filter(ref=>!ref.problem).map((ref) => ref.name)),
-      videos: new Set((connected.videos ?? []).filter(ref=>!ref.problem).map(ref => ref.name)),
-      video_audios: new Set((connected.video_audios ?? []).filter(ref=>!ref.problem).map(ref => ref.name)),
-      problems:new Map(Object.values(connected).flat().filter(ref=>ref.problem).map(ref=>[ref.name,ref.problem])),
-      conflicts: new Map([...connected.images, ...connected.audios].filter(ref => ref.conflict)
-        .map(ref => [ref.name, typeof ref.conflict === 'string' ? ref.conflict : ''])),
-    };
+  connectedSets(connected) {
+    return this.core.connectedSets(connected);
   }
 
   mentionHooks() {
@@ -3301,31 +3287,12 @@ export class TimelineEditor {
     this.stillBatch?.render?.();
     this.feedbackEl.hidden = !(this.host.hasTextGenerator?.() || this.host.story?.()) || !this.state.boxes.some(box => box.prompt.trim());
     this.feedbackButton.disabled = !!this.host.story?.()?.job || !!this.host.storyBusy?.() || !this.box();
-    const count = this.state.boxes.length;
     const ok = this.status?.ok === true;
     const remaining = this.remaining();
-    const bridges = model.keptBridges(this.state);
-    const what = bridges.length ? 'clip or bridge' : 'clip';
-    const onScreen = model.seconds(model.totalFrames(this.state));
-    let summary = `${count} ${count === 1 ? 'clip' : 'clips'} · ` + (videoLayers.hasLayers(this.state)
-      ? `on screen ${onScreen} s · renders ${model.seconds(videoLayers.renderFrames(this.state))} s` : `${onScreen} s`);
-    const replaced = bridges.filter(model.isReplacement).length, inserted = bridges.length - replaced;
-    if (inserted) {
-      summary += ` · ${inserted} ${inserted === 1 ? 'bridge' : 'bridges'}, +${model.seconds(model.insertedFrames(this.state))} s`;
-    }
-    if (replaced) summary += ` · ${replaced} ${replaced === 1 ? 'replacement' : 'replacements'}`;
-    if (model.isLoopEnabled(this.state)) summary += ' · ↻ Loop';
-    if (ok && !this.stale) summary += ` · ${this.status.message}`;
-    const seamCount = ok && !this.stale ? (this.status.seam_warnings?.length ?? 0) : 0;
-    if (seamCount) summary += ` · ${seamCount} seam ${seamCount === 1 ? 'warning' : 'warnings'}`;
-    if (ok && !this.stale && this.status.full_video_building) summary += ' · Building the full video in the background…';
-    else if (ok && !this.stale && this.status.partial_video_building) summary += ' · Building the partial video…';
-    else if (ok && !this.stale && this.status.preview_video_building) summary += ' · Building the video so far…';
-    else if (ok && !this.stale && this.status.preview_error && !this.status.preview_video) summary += ` · ${this.status.preview_error}`;
-    setText(this.summaryEl, summary);
-    setIconLabel(this.renderButton,count&&!remaining?'All rendered':`Render ${remaining} remaining`);
-    this.renderButton.disabled = this.host.hasVideo?.()===false || !remaining || this.queuing || this.host.feeding?.()
-      || !this.seedInput.validity.valid || this.readOnly.length > 0;
+    const what = model.keptBridges(this.state).length ? 'clip or bridge' : 'clip';
+    setText(this.summaryEl, this.core.summary());
+    setIconLabel(this.renderButton, this.core.renderAllLabel(remaining));
+    this.renderButton.disabled = !this.core.canRenderRemaining(remaining);
     this.addButton.disabled = this.readOnly.length > 0;
     const importDisabled = this.readOnly.length > 0 || this.importingVideos || typeof this.host.importVideo !== 'function';
     this.laneEl?.querySelectorAll?.('.h3ct-video-drop-slot').forEach((slot) => { slot.disabled = importDisabled; });
@@ -4568,9 +4535,7 @@ export class TimelineEditor {
           : isTrimmedLen
             ? `${visibleLen} frames (trimmed from ${renderedLen})`
             : box.exact ? `${box.frames} frames` : `${model.seconds(box.frames)} s on H3’s frame grid`});
-    this.framesInput.max = String(isImportedBox
-      ? model.IMPORTED_MAX_FRAMES
-      : model.limits(model.isFresh(this.state, this.selected, trackIndex), this.host.context(), model.maxFrames(this.state)).max);
+    this.framesInput.max = String(this.core.frameLimit(this.selected, trackIndex));
     this.framesInput.readOnly = isImportedBox;
     this.framesInput.disabled = locked || isImportedBox;
     this.framesInput.title = isImportedBox
@@ -5506,7 +5471,9 @@ export class TimelineEditor {
     setText(this.titleEl, `Clip ${this.selected + 1} · ${model.lengthLabel(this.state, this.selected, context)}`);
     this.clipActions.setAttribute('aria-label',`Clip ${this.selected+1} actions`);
     const layer = this.pickedLayer(), label = this.pickedLabel();
-    const info = this.pickedInfo(connectedSets, context, renderIndex);
+    // What stops Generate, and the facts the panel words it with, come from the core.
+    const check = this.core.generateCheck({connectedSets, renderIndex});
+    const {info, problems: blocking, visibleLen, h3Max, tooLong: tooLongForH3, following, keptEnding} = check;
     const joinRegion = this.clipActions.closest?.('.h3cx-studio, .h3cs') ? this.joinPreviewRegion() : null;
     this.playJoinButton.hidden = !joinRegion;
     if (joinRegion) {
@@ -5542,8 +5509,6 @@ export class TimelineEditor {
         this.importMetaEl.replaceChildren();
       }
     }
-    const spoken = statusForInfo?.dialogue_problem;
-    const blocking = [...info.problems, ...(spoken ? [`${spoken.charAt(0).toUpperCase()}${spoken.slice(1)}.`] : [])];
     const seamMsgs = (statusForInfo?.seam_warnings ?? []).map((w) => w.message);
     const hints = [...new Set([...blocking, ...seamMsgs, ...info.warnings])];
     setText(this.promptProblemEl, hints.join(' '));
@@ -5552,9 +5517,6 @@ export class TimelineEditor {
     this.dialogueField.hidden = !this.state.dialogue?.cues?.length;
     this.dialogueSelect.value = this.video().dialogue === 'manual' ? 'manual' : 'cues';
     setIconLabel(this.boxRenderButton,this.generateLabel());
-    const visibleLen = model.visibleFrames(this.state, this.selected);
-    const h3Max = model.limits(model.isFresh(this.state, this.selected, trackIndex), context, model.maxFrames(this.state)).max;
-    const tooLongForH3 = isImported && visibleLen > h3Max;
     // The continuity check's Retake shows this too, without the Generate button's modifier hint.
     this.generateTitle = layer ? `Render only video ${label} of this clip, keeping the clip’s other videos`
       : tooLongForH3
@@ -5562,9 +5524,6 @@ export class TimelineEditor {
         : isImported
           ? 'Generates a new H3 clip and archives the imported video in Takes'
           : 'Render only this clip using its seed mode, keeping its saved prompt and neighboring videos';
-    const following = layer ? null : tracks.followingIndex(this.state, this.selected, trackIndex);
-    const keptEnding = following != null && !model.isFresh(this.state, following, trackIndex)
-      && hasTake(this.statusOf(this.state.boxes[following]));
     this.boxRenderButton.title = (!tooLongForH3 && keptEnding) ? `${this.generateTitle}. Clip ${following + 1} continues from this clip, so `
       + 'the ending stays. Ctrl+click (⌘+click on Mac) to make a new ending.' : this.generateTitle;
     setText(this.layerShotsNote, layer ? `Shot images for video ${label} come in a later version; its First and Last `
@@ -5573,8 +5532,7 @@ export class TimelineEditor {
       + 'in the takes folder.' : '');
     this.layerShotsNote.hidden = this.layerTakesNote.hidden = !layer;
     this.clipShotsEl.hidden = this.clipTakesEl.hidden = !!layer;
-    this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || this.queueBatch || blocking.length > 0
-      || tooLongForH3 || !this.seedInput.validity.valid || this.readOnly.length > 0;
+    this.boxRenderButton.disabled = !check.ok;
     if (this.boxRebuildButton) {
       this.boxRebuildButton.hidden = !keptEnding || !!layer;
       this.boxRebuildButton.disabled = this.boxRenderButton.disabled;
