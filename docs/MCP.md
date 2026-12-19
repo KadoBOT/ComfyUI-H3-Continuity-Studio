@@ -247,7 +247,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `target`, `box?`, `patch?`, `expected_revision?`
 - **Routes**: `GET /h3c/api/v1/projects/{project_id}/takes`, `POST /h3c/timeline/takes`
-- **Behavior**: Lists saved takes, compatibility reasons, and active take metadata for a box, bridge, or patch.
+- **Behavior**: Lists saved takes, compatibility reasons, and active take metadata for a box, bridge, or patch. On native targets each take and the take in use carry `generation`: the video's `width`, `height`, `frames` and `fps`, plus the `models` and active `loras` (`name`, `strength`) its run loaded when they were recorded. The key is absent when nothing is known.
 
 #### `h3_takes_use`
 - **Safety**: `WRITE`, `IDEM`

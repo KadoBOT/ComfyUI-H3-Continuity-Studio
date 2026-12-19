@@ -537,11 +537,22 @@ def _marked(created, found):
     return {"rating": record.get("rating", 0), "tag": record.get("tag", "")}
 
 
+def _generation(entry):
+    """{"generation": what made a take}, for its row: the size and length of its video, then the models and LoRAs its
+    run loaded. Takes saved before those were recorded have only the video's; {} when there is nothing to say."""
+    video, run = entry.get("video"), entry.get("generation")
+    found = {key: video[key] for key in ("width", "height", "frames", "fps")
+             if isinstance(video, dict) and video.get(key)}
+    if isinstance(run, dict):
+        found.update({key: run[key] for key in ("models", "loras") if isinstance(run.get(key), list)})
+    return {"generation": found} if found else {}
+
+
 def _in_use(entry, found):
     if entry is None:
         return None
     item = {"created": entry.get("created"), "seed": (entry.get("timeline") or {}).get("seed"),
-            "carried_from": entry.get("carried_from"), **_marked(entry.get("created"), found)}
+            "carried_from": entry.get("carried_from"), **_marked(entry.get("created"), found), **_generation(entry)}
     if entry.get("imported"):
         item["imported"] = True
         item["source_name"] = entry.get("source_name") or ""
@@ -553,6 +564,7 @@ def _listed(sequence, take, why, found):
     created, video = entry.get("created"), entry.get("video")
     item = {"folder": take["folder"], "created": created, "seed": _seed(take), "usable": not why, "why": why,
             "bytes": take["bytes"], "carried_from": entry.get("carried_from"), **_marked(created, found),
+            **_generation(entry),
             "video": None if not video else {"filename": video["file"], "type": "output", "v": created,
                                              "subfolder": f"h3_sequences/{sequence.name}/{take['folder']}"}}
     if entry.get("imported"):

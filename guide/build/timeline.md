@@ -110,7 +110,7 @@ Saved takes stay with their clip, not its position: inserting, removing or movin
 
 If a status check fails or times out, the Studio keeps showing the clips it last knew about, with a note, instead of showing them as unrendered.
 
-Renders are written to `output/h3_sequences/<name>/`: one MP4, one latent file (`.safetensors`) and a last-frame PNG per clip, a manifest, the full video, and a `takes/` folder for earlier renders. Keep the folder together; the latents are what let a later clip continue exactly.
+Renders are written to `output/h3_sequences/<name>/`: one MP4, one latent file (`.safetensors`) and a last-frame PNG per clip, a manifest, the full video, and a `takes/` folder for earlier renders. Keep the folder together; the latents are what let a later clip continue exactly. Each clip's MP4 carries the workflow that rendered it: drop it on the ComfyUI canvas to load that workflow ([Takes](../continuity/takes.md#files)).
 
 ## Status you can read
 
