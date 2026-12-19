@@ -2,6 +2,21 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.9.0] - 2026-12-19
+
+> Take details (size, length, model and LoRAs) in the Takes list and `h3_takes_list`, the ComfyUI workflow embedded in every take's MP4, a viewer that follows the clip's new take, take questions shown where they were pressed, and finished renders that save on Windows while the earlier take's files are open.
+
+### Added
+
+- **Take details in the Takes list & `h3_takes_list` (#152, #150).** The take in use and each saved take show how they were made, such as `1280×720 · 97 frames at 24 fps · Model: h3_video · LoRAs: detail (0.8)`, with the full file names as the tip. Size, length and frame rate come from the take's video record, so older takes show them too. `H3C_SaveSegment` reads the models and active LoRAs from the prompt ComfyUI ran (new `h3_continuity/run_record.py`), following the links back from the node: `unet_name` / `ckpt_name`, `lora_name`, numbered stack inputs and row-style loaders, skipping LoRAs that are off or at strength 0 and following `H3C_ContinuationModel` only through the model it passed on. They are saved in the take's record as `generation`, and `POST /h3c/timeline/takes` and MCP `h3_takes_list` return `generation` (`width`, `height`, `frames`, `fps`, `models`, `loras`) per take. Synced `docs/MCP.md`, `docs/TIMELINE-TAKES.md`, the user guide and `skills/h3-continuity-api/SKILL.md`.
+- **ComfyUI workflow embedded in take videos (#152, #150).** `H3C_SaveSegment` writes the run's `workflow` and `prompt` into the MP4 of every take it saves (clips, bridges, other videos, patches, flattens and replacements), with the same tags and muxer flag as ComfyUI's Save Video, so a take dropped on the canvas loads its workflow. `--disable-metadata` is honoured; the full, so-far, partial and overlap videos carry no workflow.
+
+### Fixed
+
+- **Windows file lock during Save Segment lost a finished render (#151, #149).** An earlier take that another program had open (the Studio player, Explorer's preview, a media player) could not be archived, so `H3C_SaveSegment` raised `PermissionError: [WinError 32]` before saving the new render. A Timeline clip's new take is now written under a free stem before the earlier take moves to `takes/`, and a failed save removes only its own files. `store.move_take` is lock-tolerant and all-or-nothing across every archive path (clips, bridges, other videos, patches, H3 Sequence, regeneration recovery): a file that cannot be renamed is copied, an original that is still open is recorded in `held.json` and removed on a later manifest write, and a take is never split between two folders.
+- **New take not shown in the viewer after Generate clip N (#152, #150).** The Studio reopened on the take or full video it last played, and the take in use has no Play in the Takes list, so a take rendered from the node looked missing. The player now follows the selected clip's take in use (`Studio.followNewTake`): a take played from the Takes list gives way to the new take, and a Studio reopened after a render from the node opens on it, while a full video playing in an open Studio keeps playing.
+- **Take questions hidden below a long Takes list (#152, #150).** The delete question and the warnings of **Use** now show directly under the take's row, the take in use, or the section's buttons, whichever was pressed, and scroll into view without redrawing the rows.
+
 ## [2.8.0] - 2026-12-18
 
 > AI Cast creation and editing, expanded Classic Studio full-story authoring, auto-mode target duration adaptation with rendered-clip protection, classic Studio button-style alignment, and full MCP, coverage, docs, user-guide, and shipped-skill parity.
