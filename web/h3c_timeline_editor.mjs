@@ -29,7 +29,7 @@ import { MAX_TAKES, TakesPanel, renderLabel } from './h3c_takes.mjs?v=ef0225486f
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e9c9312ca3e6';
-import { FilmCore, CORE_FIELDS, TYPING_PAUSE, hasTake } from './h3c_film_core.mjs?v=7a29c7e59e88';
+import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, hasTake } from './h3c_film_core.mjs?v=0629cb51a2a8';
 
 export { MAX_TAKES, TYPING_PAUSE };
 
@@ -851,9 +851,8 @@ export class TimelineEditor {
     this.promptEl.setAttribute('aria-label', 'Clip prompt (raw text)');
     this.promptEl.placeholder = 'What happens in this clip. Mention references as @image1 or @audio1.';
     this.promptEl.addEventListener('input', () => {
-      this.video().prompt = this.promptEl.value;
       this.sectionsButton.disabled = false;
-      this.typed();
+      this.core.setPrompt(this.promptEl.value);
     });
     this.promptEl.addEventListener('focus', () => { this.activePromptEl = this.promptEl; });
     const promptTabs = el('div', 'h3ct-prompt-tabs');
@@ -913,13 +912,11 @@ export class TimelineEditor {
       this.setFlfRefmods(this.refmodFramesInput.checked);
     });
     this.refmodFramesField = field('FLF2VA + cached RefMods', this.refmodFramesInput);
-    this.refmodFramesField.title = 'Experimental. Fresh clips use native First/Last endpoints. Continuous clips keep the full carried video/audio overlap without creating a still. Additional image references use cached RefMods, and audio references are passed on as audio references. Use FLF2VA video model weights and FLF2VA-compatible LoRAs. Stills also reuse compressed image references and accepted guides, with less reference detail. Raw video references retain REF2VA.';
+    this.refmodFramesField.title = FLF_REFMODS_HELP;
     this.exactInput = el('input');
     this.exactInput.type = 'checkbox';
     this.exactInput.addEventListener('change', () => {
-      if (model.isImported(this.state, this.selected)) return;
-      model.setExact(this.state, this.selected, this.exactInput.checked, this.host.context());
-      this.commit();
+      this.core.setExact(this.exactInput.checked);
     });
     this.framesInput = el('input', 'h3ct-number');
     this.framesInput.type = 'number';
@@ -928,8 +925,7 @@ export class TimelineEditor {
     this.framesInput.dataset.h3cUndoWhenCommitted = '1';
     this.framesInput.addEventListener('change', () => {
       if (model.isImported(this.state, this.selected)) return;
-      model.setFrames(this.state, this.selected, this.framesInput.value, this.host.context());
-      this.commit();
+      this.core.setFrames(this.framesInput.value);
       this.framesInput.dataset.h3cCommittedValue = this.framesInput.value;
     });
     this.seedInput = el('input', 'h3ct-number');
@@ -937,30 +933,18 @@ export class TimelineEditor {
     this.seedInput.inputMode = 'numeric';
     this.seedInput.setAttribute('aria-label', 'Clip seed');
     this.seedInput.placeholder = 'auto';
+    // Text that is not a seed comes back as the core's 'seed' event, which marks the field.
     this.seedInput.addEventListener('change', () => {
-      const parsed = model.parseState(`{"boxes":[{"seed":${JSON.stringify(this.seedInput.value)}}]}`).boxes[0].seed;
-      if (this.seedInput.value && parsed === undefined) {
-        this.seedInput.setCustomValidity('Use an unsigned 64-bit integer.');
-        this.renderPanelInfo();
-        this.renderHead();
-        if (this.seedInput.isConnected) this.seedInput.reportValidity();
-        return;
-      }
-      this.seedInput.setCustomValidity('');
-      this.video().seed = parsed;
-      this.commit();
+      this.core.setSeed(this.seedInput.value);
     });
     this.seedMode = el('select', 'h3ct-select');
     this.seedMode.setAttribute('aria-label', 'Clip seed mode');
     this.seedMode.append(option('fixed', 'Fixed'), option('randomize', 'Randomize'));
     this.seedMode.addEventListener('change', () => {
-      if (this.seedMode.value === 'randomize') this.box().seed_mode = 'randomize';
-      else delete this.box().seed_mode;
-      this.commit();
+      this.core.setSeedMode(this.seedMode.value);
     });
     const roll = this.rollSeedButton = decorateIcon(button('', '', () => {
-      this.video().seed = model.newSeed();
-      this.commit();
+      this.core.newSeed();
     }), 'shuffle', 'Choose a new seed for the next render');
     const upload = (end) => button('Upload…', `Upload a picture into the Timeline and make it this clip’s ${end} frame`,
       () => this.uploadFrame(end));
@@ -984,8 +968,7 @@ export class TimelineEditor {
     this.joinNote.placeholder = 'Note (optional)';
     this.joinNote.setAttribute('aria-label', 'Join note');
     const join = () => {
-      model.setJoin(this.state, this.selected, this.joinSelect.value, this.joinNote.value, this.host.context());
-      this.commit();
+      this.core.setJoin(this.joinSelect.value, this.joinNote.value);
     };
     this.joinSelect.addEventListener('change', join);
     this.joinNote.addEventListener('change', join);
@@ -1325,6 +1308,11 @@ export class TimelineEditor {
       }
       this.renderHead();
       this.renderPanelInfo();
+    } else if (event.kind === 'seed') {
+      this.seedInput.setCustomValidity(this.core.seedError);
+      this.renderPanelInfo();
+      this.renderHead();
+      if (this.seedInput.isConnected) this.seedInput.reportValidity();
     }
   }
 
@@ -1820,57 +1808,21 @@ export class TimelineEditor {
   addBox() {
     if(this.promptDraftsReady?.()===false)return;
     if(tracks.enabled(this.state))return this.trackEditor.addClip();
-    this.selected = model.addBox(this.state, this.host.context());
-    this.selectionAnchor = this.selected;
-    this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
-    this.commit();
+    this.core.addBox();
     this.inspectClip();
   }
 
-  // Moves the selected clip (or multi-selected group). A Continue clip that lands after a clip with several videos must become a Cut, so that
-  // is asked first.
+  // Moves the selected clip (or multi-selected group). A film with lanes moves its clips in the lane editor.
   move(delta) {
     if(this.promptDraftsReady?.()===false)return;
     if(tracks.enabled(this.state))return this.trackEditor.move(delta);
-    this.syncSelectedIds();
-    const context = this.host.context();
-    const indices = this.state.boxes.map((b, i) => (this.selectedIds.has(b.id) ? i : -1)).filter((i) => i >= 0);
-    if (indices.length > 1) {
-      const step = delta < 0 ? -1 : 1;
-      if ((step < 0 && indices[0] === 0) || (step > 0 && indices.at(-1) >= this.state.boxes.length - 1)) return;
-      const trial = model.parseState(model.serialize(this.state));
-      const order = step < 0 ? indices : [...indices].reverse();
-      for (const idx of order) model.moveBox(trial, idx, step, context);
-      const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
-      if (stacked >= 0 && !globalThis.confirm?.(videoLayers.continueAfterStack(trial, stacked))) return;
-      this.host.undoStep?.();
-      for (const idx of order) model.moveBox(this.state, idx, step, context);
-      if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
-      this.selected = Math.max(0, Math.min(this.state.boxes.length - 1, this.selected + step));
-      this.selectionAnchor = this.selected;
-      this.commit();
-      this.host.undoStep?.();
-      this.inspectClip();
-      return;
-    }
-    const trial = model.parseState(model.serialize(this.state));
-    model.moveBox(trial, this.selected, delta, context);
-    const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
-    if (stacked >= 0 && !globalThis.confirm?.(videoLayers.continueAfterStack(trial, stacked))) return;
-    this.selected = model.moveBox(this.state, this.selected, delta, context);
-    this.selectionAnchor = this.selected;
-    if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
-    this.commit();
-    this.inspectClip();
+    if (this.core.move(delta)) this.inspectClip();
   }
 
   duplicate() {
     if(this.promptDraftsReady?.()===false)return;
     if(tracks.enabled(this.state))return this.trackEditor.duplicate();
-    this.selected = model.duplicateBox(this.state, this.selected, this.host.context());
-    this.selectionAnchor = this.selected;
-    this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
-    this.commit();
+    this.core.duplicate();
     this.inspectClip();
   }
 
@@ -1878,36 +1830,13 @@ export class TimelineEditor {
     return this.deleteSelected({ lift: false });
   }
 
+  // Deletes the selected clips. The core asks and removes; a film with lanes has its lane editor remove them.
   deleteSelected({ lift = false } = {}) {
-    if (this.promptDraftsReady?.() === false) return false;
-    if (this.readOnly.length) return false;
-    this.syncSelectedIds();
-    const targetIds = this.selectedIds.size
-      ? [...this.selectedIds]
-      : (this.box() ? [this.box().id] : []);
-    if (!targetIds.length) return false;
-    const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
-    if (!targets.length) return false;
-    const multiVideo = targets.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
-    if (multiVideo.length) {
-      const msg = targets.length === 1
-        ? `Delete clip ${targets[0] + 1} and its ${1 + this.state.boxes[targets[0]].layers.length} videos?`
-        : `Delete ${targets.length} selected clips (including ${multiVideo.length} with multiple videos)?`;
-      if (!globalThis.confirm?.(msg)) return false;
+    if (tracks.enabled(this.state)) {
+      const targets = this.core.deleteTargets();
+      return targets ? this.trackEditor.deleteSelected({ lift, ids: targets.ids }) : false;
     }
-    if (tracks.enabled(this.state)) return this.trackEditor.deleteSelected({ lift, ids: targetIds });
-    this.picked = null;
-    this.host.undoStep?.();
-    const descending = [...targets].sort((a, b) => b - a);
-    let nextSel = Math.min(...targets);
-    for (const idx of descending) {
-      nextSel = Math.max(0, model.removeBox(this.state, idx, this.host.context()));
-    }
-    this.selected = Math.max(0, Math.min(nextSel, this.state.boxes.length - 1));
-    this.selectionAnchor = this.selected;
-    this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
-    this.commit();
-    this.host.undoStep?.();
+    if (!this.core.deleteSelected()) return false;
     this.inspectClip();
     return true;
   }
@@ -4673,19 +4602,7 @@ export class TimelineEditor {
   }
 
   setFlfRefmods(on) {
-    const box = this.box();
-    if (!box || this.readOnly.length) return;
-    const next = !!on;
-    if (!!box.flf_refmods === next) return;
-    this.host.undoStep?.();
-    if (next) {
-      box.flf_refmods = true;
-      adoptEndpointGuides(this.state, this.selected, this.host.context());
-    } else {
-      delete box.flf_refmods;
-    }
-    this.commit();
-    this.host.undoStep?.();
+    this.core.setFlfRefmods(on);
   }
 
   // On inserts time when it can, else a replacement around the cut; off takes the bridge out.
@@ -4888,6 +4805,7 @@ export class TimelineEditor {
     this.framesInput.value = String(visibleLen);
     this.framesInput.dataset.h3cCommittedValue = this.framesInput.value;
     this.seedInput.setCustomValidity('');
+    this.core.clearSeedError();
     this.seedInput.value = video.seed ?? '';
     this.seedMode.value = box.seed_mode ?? 'fixed';
     const randomSeed = box.seed_mode === 'randomize';

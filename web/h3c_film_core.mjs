@@ -3,6 +3,7 @@
 // host: read() -> JSON text, write(text, typing), context() -> carried frames, connected() -> {images, audios},
 // queue(count, box?, bridge?), changed() after every edit.
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
+import * as videoLayers from './h3c_layers.mjs?v=c5490aeac5c2';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=c5490aeac5c2';
 
@@ -12,6 +13,9 @@ import {followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
 export function hasTake(status) {
   return status?.status === 'done' || status?.status === 'outdated';
 }
+
+// What the "FLF2VA + cached RefMods" switch of a clip does, for the tip of whichever control sets it.
+export const FLF_REFMODS_HELP = 'Experimental. Fresh clips use native First/Last endpoints. Continuous clips keep the full carried video/audio overlap without creating a still. Additional image references use cached RefMods, and audio references are passed on as audio references. Use FLF2VA video model weights and FLF2VA-compatible LoRAs. Stills also reuse compressed image references and accepted guides, with less reference detail. Raw video references retain REF2VA.';
 
 // How long typing pauses before views redraw the whole film; drawing a long Timeline on every key lags the keyboard.
 export const TYPING_PAUSE = 200;
@@ -180,9 +184,10 @@ export class FilmCore {
   // A key typed into a text field: the Timeline text follows every key, and the rest of commit(), with the edit's
   // place in the undo history, waits for a pause.
   typed() {
-    if (!this.writeState(true)) return;
+    if (!this.writeState(true)) return false;
     clearTimeout(this.typingTimer);
     this.typingTimer = setTimeout(() => this.commit(false), TYPING_PAUSE);
+    return true;
   }
 
   // Undo and Redo first take typing that hasn't paused yet, or they would step past it.
@@ -357,5 +362,191 @@ export class FilmCore {
     const status = this.statusOf(box);
     if (status?.status === 'missing') return false;
     return hasTake(status) || Boolean(box.source_take) || Boolean(box.freeze);
+  }
+
+  // Clip operations. Each edits the film and commits. A film with lanes places its clips by time, which its own
+  // editor does: adding, duplicating, moving and deleting leave such a film alone.
+
+  // The new clip's index, or null when none was added.
+  addBox() {
+    if (!this.ready() || tracks.enabled(this.state)) return null;
+    this.selected = model.addBox(this.state, this.host.context());
+    this.selectionAnchor = this.selected;
+    this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
+    return this.commit() ? this.selected : null;
+  }
+
+  // The copy's index, or null when none was made.
+  duplicate() {
+    if (!this.ready() || tracks.enabled(this.state)) return null;
+    this.selected = model.duplicateBox(this.state, this.selected, this.host.context());
+    this.selectionAnchor = this.selected;
+    this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
+    return this.commit() ? this.selected : null;
+  }
+
+  // Moves the selected clip (or multi-selected group). A Continue clip that lands after a clip with several videos must become a Cut, so that
+  // is asked first. Whether the film changed.
+  move(delta) {
+    if (!this.ready() || tracks.enabled(this.state)) return false;
+    this.syncSelectedIds();
+    const context = this.host.context();
+    const indices = this.state.boxes.map((b, i) => (this.selectedIds.has(b.id) ? i : -1)).filter((i) => i >= 0);
+    if (indices.length > 1) {
+      const step = delta < 0 ? -1 : 1;
+      if ((step < 0 && indices[0] === 0) || (step > 0 && indices.at(-1) >= this.state.boxes.length - 1)) return false;
+      const trial = model.parseState(model.serialize(this.state));
+      const order = step < 0 ? indices : [...indices].reverse();
+      for (const idx of order) model.moveBox(trial, idx, step, context);
+      const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
+      if (stacked >= 0 && !this.ask(videoLayers.continueAfterStack(trial, stacked))) return false;
+      this.host.undoStep?.();
+      for (const idx of order) model.moveBox(this.state, idx, step, context);
+      if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
+      this.selected = Math.max(0, Math.min(this.state.boxes.length - 1, this.selected + step));
+      this.selectionAnchor = this.selected;
+      const written = this.commit();
+      this.host.undoStep?.();
+      return written;
+    }
+    const trial = model.parseState(model.serialize(this.state));
+    model.moveBox(trial, this.selected, delta, context);
+    const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
+    if (stacked >= 0 && !this.ask(videoLayers.continueAfterStack(trial, stacked))) return false;
+    this.selected = model.moveBox(this.state, this.selected, delta, context);
+    this.selectionAnchor = this.selected;
+    if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
+    return this.commit();
+  }
+
+  // The clips Delete would remove, as {ids, indexes}, after asking about any with several videos; null when
+  // there is nothing to delete or the answer was no.
+  deleteTargets() {
+    if (!this.ready()) return null;
+    if (this.readOnly.length) return null;
+    this.syncSelectedIds();
+    const ids = this.selectedIds.size
+      ? [...this.selectedIds]
+      : (this.box() ? [this.box().id] : []);
+    if (!ids.length) return null;
+    const indexes = ids.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
+    if (!indexes.length) return null;
+    const multiVideo = indexes.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
+    if (multiVideo.length) {
+      const msg = indexes.length === 1
+        ? `Delete clip ${indexes[0] + 1} and its ${1 + this.state.boxes[indexes[0]].layers.length} videos?`
+        : `Delete ${indexes.length} selected clips (including ${multiVideo.length} with multiple videos)?`;
+      if (!this.ask(msg)) return null;
+    }
+    return {ids, indexes};
+  }
+
+  // Whether the selected clips were removed.
+  deleteSelected() {
+    if (tracks.enabled(this.state)) return false;
+    const targets = this.deleteTargets();
+    if (!targets) return false;
+    this.picked = null;
+    this.host.undoStep?.();
+    const descending = [...targets.indexes].sort((a, b) => b - a);
+    let nextSel = Math.min(...targets.indexes);
+    for (const idx of descending) {
+      nextSel = Math.max(0, model.removeBox(this.state, idx, this.host.context()));
+    }
+    this.selected = Math.max(0, Math.min(nextSel, this.state.boxes.length - 1));
+    this.selectionAnchor = this.selected;
+    this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
+    this.commit();
+    this.host.undoStep?.();
+    return true;
+  }
+
+  // The selected clip's settings. Each answers whether the film was written.
+
+  // How the selected clip joins the one before; without a note, the join keeps the one it has.
+  setJoin(kind, note) {
+    const box = this.box();
+    if (!box) return false;
+    model.setJoin(this.state, this.selected, kind, note ?? box.join?.note ?? '', this.host.context());
+    return this.commit();
+  }
+
+  // An imported clip keeps the length of its file.
+  setFrames(frames) {
+    if (!this.box() || model.isImported(this.state, this.selected)) return false;
+    model.setFrames(this.state, this.selected, frames, this.host.context());
+    return this.commit();
+  }
+
+  setExact(exact) {
+    if (!this.box() || model.isImported(this.state, this.selected)) return false;
+    model.setExact(this.state, this.selected, exact, this.host.context());
+    return this.commit();
+  }
+
+  // '' lets the render choose. Text that is not a seed is refused: seedError says why and views hear {kind: 'seed'}.
+  setSeed(text) {
+    const video = this.video();
+    if (!video) return false;
+    const parsed = model.parseState(`{"boxes":[{"seed":${JSON.stringify(text)}}]}`).boxes[0].seed;
+    if (text && parsed === undefined) {
+      this.seedError = 'Use an unsigned 64-bit integer.';
+      this.emit({kind: 'seed'});
+      return false;
+    }
+    this.seedError = '';
+    video.seed = parsed;
+    return this.commit();
+  }
+
+  // For a view that has just redrawn its seed field from the film.
+  clearSeedError() {
+    this.seedError = '';
+  }
+
+  setSeedMode(mode) {
+    const box = this.box();
+    if (!box) return false;
+    if (mode === 'randomize') box.seed_mode = 'randomize';
+    else delete box.seed_mode;
+    return this.commit();
+  }
+
+  newSeed() {
+    const video = this.video();
+    if (!video) return false;
+    video.seed = model.newSeed();
+    return this.commit();
+  }
+
+  setPrompt(text) {
+    const video = this.video();
+    if (!video) return false;
+    video.prompt = text;
+    return this.typed();
+  }
+
+  setMemory(mode) {
+    const box = this.box();
+    if (!box) return false;
+    box.memory = mode;
+    return this.commit();
+  }
+
+  setFlfRefmods(on) {
+    const box = this.box();
+    if (!box || this.readOnly.length) return false;
+    const next = !!on;
+    if (!!box.flf_refmods === next) return false;
+    this.host.undoStep?.();
+    if (next) {
+      box.flf_refmods = true;
+      adoptEndpointGuides(this.state, this.selected, this.host.context());
+    } else {
+      delete box.flf_refmods;
+    }
+    const written = this.commit();
+    this.host.undoStep?.();
+    return written;
   }
 }
