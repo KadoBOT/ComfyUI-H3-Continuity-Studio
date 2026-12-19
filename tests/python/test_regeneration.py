@@ -13,6 +13,7 @@ import torch
 
 from h3_continuity import regeneration, store, timeline as rules, timing
 from .helpers import box, document
+from .test_save_file_lock import Simulated
 
 
 KNOWN = dict(width=64, height=64, context_frames=39, carry_audio=True, ref_image_size="match",
@@ -204,20 +205,38 @@ class RegenerationTest(unittest.TestCase):
     def test_partial_archive_failure_restores_previous_moves(self):
         recovery = self.recovery()
         entry = self.replacement()
-        original = store._move
+        original = store._replace_with_retry
         calls = []
 
-        def fail_second(source, target, moves):
+        def fail_second(source, target):
             calls.append(source)
             if len(calls) == 2:
                 raise OSError("move failed")
-            return original(source, target, moves)
+            return original(source, target)
 
-        with mock.patch.object(store, "_move", fail_second):
-            with self.assertRaisesRegex(OSError, "move failed"):
+        with mock.patch.object(store, "_replace_with_retry", fail_second), \
+                mock.patch.object(shutil, "copy2", side_effect=OSError("copy failed")):
+            with self.assertRaisesRegex(OSError, "copy failed"):
                 regeneration.commit(self.folder, entry, recovery, datetime.datetime.now())
         for item in self.manifest["segments"]:
             self.assertTrue(store.has_segment_latents(self.folder, item))
+        self.assertEqual(os.listdir(os.path.join(self.folder, "takes")), [])
+
+    def test_an_old_take_in_use_is_copied_and_the_recovery_completes(self):
+        recovery = self.recovery()
+        entry = self.replacement()
+        busy = os.path.join(self.folder, "seg_0002.safetensors")
+        with Simulated().in_use(busy), mock.patch("time.sleep"):
+            saved = regeneration.commit(self.folder, entry, recovery, datetime.datetime.now())
+        self.assertEqual([store.box_of(item) for item in saved["segments"]], ["a", "independent"])
+        self.assertEqual(len(saved["takes"]), 5)
+        for take in saved["takes"]:
+            path = os.path.join(self.folder, take["folder"])
+            self.assertTrue(any(file.endswith(".safetensors") for file in os.listdir(path)))
+        self.assertTrue(os.path.isfile(busy))
+        store.write_manifest(self.folder, saved)
+        self.assertFalse(os.path.exists(busy))
+        self.assertFalse(os.path.exists(os.path.join(self.folder, store.HELD)))
 
     def test_commit_rejects_changed_state_before_archiving(self):
         recovery = self.recovery()

@@ -72,6 +72,8 @@ A deleted take is gone for good. Deletes never touch the take in use or anything
 
 While a run of this sequence is running or waiting in ComfyUI's queue, **Use** and the deletes are off ("Wait until this sequence's runs finish."), and nothing is put back. **Play** still works. Right after an edit they are also off until the Studio has read the new status.
 
+Playing a take while its clip renders again never costs the new render. On Windows a video that is playing can't be moved, so the new take is saved first and the earlier take is then copied to `takes/`; its original file is removed by a later save, once it is closed. If another program won't let the earlier take be copied either, the new take is still saved and the earlier one moves to `takes/` after that program closes it.
+
 ## Undo, Redo and older workflows
 
 Whenever the Timeline names a seed that a saved take fits, that take is put back. So **Ctrl+Z** after a **Use** or a render brings the earlier take back with its seed, **Ctrl+Y** brings the newer one back, and opening an older copy of the workflow does the same. Keep **one Timeline per sequence open**: two tabs or two nodes on the same sequence with different seeds each put back their own take, so the take in use can flip back and forth.

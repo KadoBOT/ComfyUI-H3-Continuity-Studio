@@ -605,9 +605,11 @@ class H3C_SaveSegment(io.ComfyNode):
                 archived = []
                 stem = store.free_stem(folder, manifest, sequence.index)
             elif segment.box_order is not None:
-                # A Timeline box replaces only its own earlier take; every other box keeps its saved segment.
+                # A Timeline box replaces only its own earlier take; every other box keeps its saved segment. This
+                # take is written first, under file names nothing uses, and the earlier one moves to takes/ after:
+                # a program that has the earlier take open must never cost this run.
                 store.align(manifest, segment.box_order)
-                archived = store.archive_box(folder, manifest, (segment.timeline or {}).get("box"), now)
+                archived = []
                 stem = store.free_stem(folder, manifest, sequence.index)
             else:
                 archived = store.archive_from(folder, manifest, sequence.index, now, only=segment.preserve_following)
@@ -657,12 +659,22 @@ class H3C_SaveSegment(io.ComfyNode):
                     manifest = regeneration.commit(folder, entry, segment.regeneration, now)
                     archived = [sequence.index, *(item["number"] for item in approved["affected"])]
             except Exception:
-                if segment.regeneration:
+                if segment.regeneration or segment.box_order is not None:
                     # This stem was free before the save; only this failed attempt's files can use it.
                     for file in store._stem_files(folder, stem):
-                        os.remove(os.path.join(folder, file))
+                        try:
+                            os.remove(os.path.join(folder, file))
+                        except OSError:
+                            pass  # the save's own error is the one to report
                 raise
             if not segment.regeneration:
+                if segment.box_order is not None:
+                    waiting = []
+                    archived = store.archive_box(folder, manifest, (segment.timeline or {}).get("box"), now,
+                                                 waiting=waiting)
+                    if waiting:
+                        notes.append("Its earlier take is open in another program; it moves to takes/ once that "
+                                     "program closes it.")
                 for key in ("full_video", "draft_video", "preview_video", "partial_video"):
                     manifest.pop(key, None)
                 manifest["segments"].append(entry)

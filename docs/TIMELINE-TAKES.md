@@ -106,6 +106,22 @@ this sequence's runs finish." as their tip, and nothing is put back. A run count
 node has this sequence's name, or a linked name that could be it. Play still works. Right after an edit they are off
 too, with "Wait for the Timeline's status to catch up with the last edit.", until the Studio has read the new status.
 
+Playing a take while its box renders again never costs the new render. Windows renames no file that a program has
+open, and a take that is playing is open. So H3 Save Segment writes the new take first, under file names nothing
+uses (`seg_0003-2` beside `seg_0003`), and only then moves the earlier take to `takes/`:
+
+- A file that is open is copied to `takes/` instead of moved. The original stays in the sequence folder until it is
+  closed; the next time the manifest is written after that (a save, a Use, a finished full video), it is removed.
+- When a program lets a file be neither moved nor copied, the earlier take's files all stay where they are, H3 Save
+  Segment's `info` says "Its earlier take is open in another program; it moves to takes/ once that program closes
+  it.", and the same later write of the manifest moves the whole take. A take is never split between two folders.
+
+Bridges, other videos and patches keep their file names from take to take: their earlier take moves first, with an
+open file copied the same way.
+
+What waits for a program to close a file is listed in the sequence folder's `held.json`, and the file is removed
+when nothing is left. Deleting `held.json` only leaves those files where they are.
+
 ## Files
 
 Takes live in the sequence folder, `output/h3_sequences/<name>/takes/`, one folder each, named for the files' stem and
