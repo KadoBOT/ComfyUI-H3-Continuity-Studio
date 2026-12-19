@@ -9,6 +9,8 @@ import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=c5490ae
 
 import {MAX_TAKES, followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
 import {addPictures, removePicture, usedBy} from './h3c_picture_slots.mjs?v=68637279cb58';
+import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=e9c9312ca3e6';
 
 // A clip Render skips: it has a saved take, current or outdated.
 export function hasTake(status) {
@@ -714,6 +716,39 @@ export class FilmCore {
     if (!this.focus(index) || this.isBusy()) return null;
     if (again && this.box().seed_mode !== 'randomize' && !this.newSeed()) return null;
     return this.queueBox(1);
+  }
+
+  // Puts a saved take of clip `index` in use: {folder, created, seed}. The posted film gives the take its seed; the
+  // film here takes the seed once the take is in place. The server's answer, or {ok: false, error}.
+  async useTake(index, take) {
+    const box = this.state.boxes[index];
+    if (!box || !take?.folder || !this.ready() || this.readOnly.length) return {ok: false, error: 'This take cannot be used here.'};
+    const id = box.id, timeline = parseJSON(model.serialize(this.state));
+    const posted = timeline.boxes.find((item) => item.id === id);
+    if (!posted) return {ok: false, error: 'This clip is no longer in the film.'};
+    const settle = (target) => {
+      if (take.seed !== undefined) target.seed = take.seed;
+      delete target.source_take;
+      delete target.source_box;
+      delete target.freeze;
+    };
+    settle(posted);
+    this.host.undoStep?.();
+    let found;
+    try {
+      found = await this.host.takes('use', {box: id, bridge: false, take: take.folder, created: take.created, timeline: stringifyJSON(timeline)});
+    } catch (error) {
+      found = {ok: false, error: `Takes unavailable: ${error?.message ?? error}`};
+    }
+    if (!found?.ok) return found ?? {ok: false, error: 'Takes unavailable.'};
+    const live = this.state.boxes.find((item) => item.id === id);
+    if (live) {
+      settle(live);
+      if (found.box_patch) applyTakeBoxPatch(live, found.box_patch, this.state);
+    }
+    this.commit();
+    this.host.undoStep?.();
+    return found;
   }
 
   // Whether a take is being queued right now.

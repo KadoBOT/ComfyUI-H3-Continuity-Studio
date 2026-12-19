@@ -12,11 +12,12 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio, studioIfBuilt } from './h3c_studio.mjs?v=7df2cae271f1';
-import { shownShell } from './h3c_shells.mjs?v=3ab651786ab5';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=1643939aaa36';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=8b8e3d44130a';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c5490aeac5c2';
+import { studio, studioIfBuilt } from './h3c_studio.mjs?v=0d5330661123';
+import { interfaceFor, rememberInterface, rememberedInterface, shownShell } from './h3c_shells.mjs?v=3ab651786ab5';
+import { canvas, canvasIfBuilt } from './h3c_canvas.mjs?v=48b923068cc2';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=b037071c71bd';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=0972cde6e9ec';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, isStarterBlankTimeline, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=993d753c0d6c';
 import { pictureRefs } from './h3c_pictures.mjs?v=21d18d7bb585';
 import { voiceRefs } from './h3c_voices.mjs?v=47840cdc8720';
@@ -109,7 +110,15 @@ let stillPromptInstructionsPromise = null;
 // workflow after each edit, behind the Studio, before the edit can show.
 let pausedBefore = null;
 // The full-window view on screen, which hears what changes while it shows. Nothing is built to answer this.
-const shell = () => shownShell({classic: studioIfBuilt()});
+const shell = () => shownShell({canvas: canvasIfBuilt(), classic: studioIfBuilt()});
+// Where the interface used last is remembered; a browser that refuses storage remembers nothing.
+function interfaceStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
 
 function coverCanvas(covered) {
   const canvas = app.canvas;
@@ -1797,12 +1806,41 @@ export class TimelineHost {
     return viewUrl(file);
   }
 
+  // The Canvas | Classic switch: closes the view on screen and opens the other on this film, with the same clip
+  // selected. page: a Classic page to open on. Typing still on its way is saved first; nothing else is written.
+  switchInterface(which, {page} = {}) {
+    const shown = shell();
+    if (shown.host !== this || shown.root.hidden || (shown.kind === which && page == null)) return;
+    this.core.flushTyping();
+    const box = this.core.box()?.id ?? null, index = this.core.selected;
+    shown.close();
+    for (const view of [studioIfBuilt(), canvasIfBuilt()]) {
+      const snapshot = view?.remembered?.host === this ? view.remembered.snapshot : null;
+      if (!snapshot) continue;
+      if (snapshot.selectedBoxId !== box && 'inspectorTarget' in snapshot) snapshot.inspectorTarget = {kind: 'clip', box};
+      Object.assign(snapshot, {selectedBoxId: box, selectedIndex: index});
+      if ('card' in snapshot) snapshot.card = null;
+    }
+    // Canvas edits through the film core; the editor's other parts are drawn again before Classic shows them.
+    if (which === 'classic') this.editor.render?.();
+    this.openStudio(page, {interface: which, link: false});
+  }
+
+  // The one way into a full-window view of this film. It opens the interface this browser used last: Canvas or
+  // the Classic Studio. A `page` is a Classic page, so it opens Classic there; options.interface names one outright.
+  // With nothing remembered, a blank film opens in Canvas and a film with content in Classic.
   openStudio(page, options) {
     this.migrateLegacyStoryOnce();
     this.controlsRead = null;
-    const shown = studio();
+    const storage = interfaceStorage();
+    const which = interfaceFor({page, asked: options?.interface, remembered: rememberedInterface(storage),
+      blank: isStarterBlankTimeline(this.editor.state, (box) => this.editor.statusOf(box))});
+    const other = which === 'canvas' ? studioIfBuilt() : canvasIfBuilt();
+    if (other && !other.root.hidden) other.close();
+    const shown = which === 'canvas' ? canvas() : studio();
     shown.cover ??= coverCanvas;
-    shown.open(this, page, options);
+    if (page == null || options?.interface === which) rememberInterface(storage, which);
+    shown.open(this, which === 'canvas' ? undefined : page, options);
     this.saved?.syncConflictBanner?.();
     this.saved?.syncNoticeBanner?.();
     this.saved?.syncPolling?.();

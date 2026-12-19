@@ -1,5 +1,5 @@
 // The chrome every full-window view of a film needs, written once: the conflict banner, the sync notice, the
-// project library, the New project dialog and the film's name. The Classic Studio and Canvas each mount these.
+// project library, the New project dialog, the film's name and the Canvas | Classic switch. The Classic Studio and Canvas each mount these.
 import {LibraryManager} from './h3c_library_manager.mjs?v=5824af5a8d3c';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
@@ -22,6 +22,12 @@ const CSS = `
 .h3cx-new-project .h3cx-note { margin:0; }
 .h3cx-new-project .h3cx-field input[type="text"] { padding:4px 6px; font:inherit; color:inherit;
   background:var(--comfy-input-bg, #14161a); border:1px solid var(--border-color, #333); border-radius:4px; }
+.h3cs-switch { display:inline-flex; flex:none; padding:2px; background:#15171c; border:1px solid #343a46; border-radius:8px; }
+.h3cs-switch button { min-height:24px; padding:0 10px; background:transparent; border:0; border-radius:6px; color:#aab1bd; font:inherit; font-size:12px; cursor:pointer; }
+.h3cs-switch button[aria-pressed="true"] { background:#2e343f; color:#eef1f5; box-shadow:0 1px 2px #0006; cursor:default; }
+.h3cs-switch button:hover:not([aria-pressed="true"]) { color:#eef1f5; }
+.h3cs-switch button:focus-visible { outline:2px solid #9dbef1; outline-offset:1px; }
+@media (max-width:899px) { .h3cs-switch button { min-height:36px; padding:0 12px; } }
 @media (max-width:600px), (max-width:1100px) and (max-height:500px) {
  .h3cx-new-project { max-height:calc(100dvh - 24px); padding:16px; }
  .h3cx-new-project button, .h3cx-new-project input { min-height:44px; font-size:16px; max-width:100%; }
@@ -51,6 +57,26 @@ function button(text, title, onClick, className = '') {
     onClick();
   });
   return node;
+}
+
+// The Canvas | Classic switch both top bars carry. current: the interface this bar belongs to. choose(which) is
+// called for the other one.
+export function interfaceSwitch(current, choose) {
+  ensureStyle();
+  const group = el('div', 'h3cs-switch');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', 'Interface');
+  for (const [which, label, title] of [
+    ['canvas', 'Canvas', 'The film as a board of cards: the simple way to make a film'],
+    ['classic', 'Classic', 'The full Studio: timeline, takes, layers, sound and every setting']]) {
+    const node = el('button', '', label);
+    node.type = 'button';
+    node.title = title;
+    node.setAttribute('aria-pressed', String(which === current));
+    node.addEventListener('click', () => { if (which !== current) choose(which); });
+    group.append(node);
+  }
+  return group;
 }
 
 // The conflict banner (the saved draft differs from the workflow) and the sync notice (the project changed

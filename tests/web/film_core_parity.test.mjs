@@ -58,3 +58,21 @@ for (const {name, text, has} of FILMS) {
     assert.deepEqual(classic.host.writes, bare.host.writes);
   });
 }
+
+test('a take put in use: Classic\'s Use and the core post the same request and save the same film', async () => {
+  globalThis.CustomEvent ??= class { constructor(type, init = {}) { Object.assign(this, {type, ...init}); } };
+  const text = film([clip('a'), clip('b', {seed: 5, source_take: 'old', source_box: 'a'})]);
+  const take = {folder: 't3', created: '2026-01-01T00:00:00', seed: 99, usable: true};
+  const answer = (posted) => ({takes: async (action, body) => { posted.push([action, body]); return {ok: true}; }});
+  const viaClassic = [], viaCore = [];
+  const classic = editorOn(text, answer(viaClassic)), bare = coreOn(text, answer(viaCore));
+  classic.editor.select(1);
+  classic.editor.takes.list = {box: 'b', found: {ok: true, box: {in_use: null, takes: [take]}}};
+  await classic.editor.takes.use(classic.editor.takes.boxSection, take);
+  await bare.core.useTake(1, take);
+  assert.deepEqual(viaClassic.filter(([action]) => action === 'use'), viaCore);
+  assert.equal(viaCore.length, 1);
+  assert.equal(classic.host.text, bare.host.text);
+  assert.equal(JSON.parse(bare.host.text).boxes[1].seed, 99);
+  assert.equal('source_take' in JSON.parse(bare.host.text).boxes[1], false);
+});

@@ -180,3 +180,29 @@ test('a view with unfinished work keeps the board from changing another clip', (
   assert.equal(host.writes.length, 0);
   assert.equal(core.focus(0), true, 'the clip already selected');
 });
+
+test('useTake posts the film with the take\'s seed, then saves that seed once the take is in place', async () => {
+  const posted = [];
+  const takes = async (action, body) => { posted.push([action, body]); return {ok: true}; };
+  const {core, host} = coreOn(film([clip('a'), clip('b', {seed: 5})]), {takes});
+  const found = await core.useTake(1, {folder: 't3', created: '2026-01-01', seed: 99});
+  assert.equal(found.ok, true);
+  const [[action, body]] = posted;
+  assert.equal(action, 'use');
+  assert.deepEqual([body.box, body.bridge, body.take, body.created], ['b', false, 't3', '2026-01-01']);
+  assert.equal(JSON.parse(body.timeline).boxes[1].seed, 99);
+  assert.equal(JSON.parse(host.text).boxes[1].seed, 99);
+  assert.equal(host.writes.length, 1);
+});
+
+test('useTake writes nothing when the server refuses, the film is read-only, or the take has no folder', async () => {
+  const refused = coreOn(film([clip('a')]), {takes: async () => ({ok: false, error: 'No such take.'})});
+  assert.deepEqual(await refused.core.useTake(0, {folder: 't1', seed: 3}), {ok: false, error: 'No such take.'});
+  assert.deepEqual(refused.host.writes, []);
+  const thrown = coreOn(film([clip('a')]), {takes: async () => { throw new Error('offline'); }});
+  assert.equal((await thrown.core.useTake(0, {folder: 't1'})).error, 'Takes unavailable: offline');
+  const locked = coreOn(film([clip('a')], {requires: ['from-the-future']}), {takes: async () => ({ok: true})});
+  assert.equal((await locked.core.useTake(0, {folder: 't1'})).ok, false);
+  assert.equal((await refused.core.useTake(0, {folder: null})).ok, false);
+  assert.deepEqual(locked.host.writes, []);
+});

@@ -1,5 +1,5 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {ShellNotices, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName} from './h3c_shell_chrome.mjs?v=1d7325210b5a';
+import {ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName} from './h3c_shell_chrome.mjs?v=8b33626a5938';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -646,7 +646,8 @@ export class Studio {
     for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.libraryToggle,'refs','Show references'],[this.inspectorToggle,'settings','Show inspector']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.downloadVideo);
-    bar.append(close, this.libraryToggle, this.inspectorToggle, this.nameEl, this.summarySlot, this.savedSlot,
+    this.interfaceSwitch = interfaceSwitch('classic', (which) => this.host?.switchInterface?.(which));
+    bar.append(close, this.libraryToggle, this.inspectorToggle, this.nameEl, this.interfaceSwitch, this.summarySlot, this.savedSlot,
       el('span', 'h3cx-grow'), this.projectActions);
     this.bar = bar;
     this.buildHistory();

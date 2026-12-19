@@ -1,0 +1,757 @@
+// Canvas: the film as a board. A full-window view of the same film the Classic Studio edits, on the same film
+// core, so either can be open on a film and a switch between them loses nothing. This shell is the top bar, the
+// tool rail, the board, the side panel and the film bar; the host talks to it by the same names it uses for the
+// Classic Studio. Nothing here knows the Classic Studio's code.
+import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
+import { boardOf } from './h3c_canvas_board.mjs?v=15569afca4a7';
+import { exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=deccfd278c46';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=d66b2ea8a58d';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=dc746704d62f';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=06d2a9f1219c';
+import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=8b33626a5938';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=2123dfc8c97d';
+import { historyShortcut } from './h3c_history.mjs?v=fb76ed21f9c4';
+
+const POSITIONS_KEY = 'h3c.canvas.cards';
+const EDITABLE = ['INPUT', 'TEXTAREA', 'SELECT'];
+
+function storage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export class Canvas {
+  constructor() {
+    ensureCanvasStyle();
+    this.kind = 'canvas';
+    this.host = null;
+    this.page = null;
+    this.remembered = null;
+    this.openRevision = 0;
+    this.cover = null;
+    this.card = null;
+    this.started = false;
+    this.panelOpen = false;
+    this.awaiting = null;
+    this.wantDownload = false;
+    this.wantPlay = false;
+    this.activity = null;
+    this.unsubscribe = null;
+    this.frame = null;
+    this.savedHome = null;
+    this.build();
+  }
+
+  get core() { return this.host?.core ?? null; }
+
+  // Building
+
+  build() {
+    const root = this.root = el('div', 'h3cv');
+    root.tabIndex = -1;
+    root.hidden = true;
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-label', 'H3 Canvas');
+    root.addEventListener('keydown', (event) => this.key(event));
+    // A control its own click removes leaves the focus on the page, where neither Canvas nor ComfyUI hears keys.
+    document.addEventListener?.('keydown', (event) => {
+      if (root.hidden || this.libraryManager?.isOpen || (event.target !== document.body && event.target !== document.documentElement)) return;
+      root.focus({preventScroll: true});
+      this.key(event);
+    }, true);
+    root.addEventListener('pointerdown', (event) => {
+      event.stopPropagation?.();
+      if (this.view.menu.isOpen && !this.view.menu.root.contains(event.target)) this.view.menu.close({focus: false});
+    });
+
+    this.view = new BoardView({
+      onSelect: (index) => this.selectClip(index),
+      onOpen: (index) => this.selectClip(index, {open: true}),
+      onAct: (index, kind) => (kind === 'describe' ? this.describe(index) : this.generate(index)),
+      onJoin: (index, kind) => this.change(() => this.core.setJoinOf(index, kind)),
+      onAdd: (kind) => this.addClip(kind),
+      onMove: (index, target) => this.change(() => this.core.moveTo(index, target)),
+      onDelete: (index) => this.change(() => this.core.deleteClip(index)),
+      onCard: (key, options) => this.selectCard(key, options),
+      onPlug: (index, card) => this.panel.plug(index, card),
+      onCardMove: (key, at) => this.placeCard(key, at),
+      onTidy: () => this.tidy(),
+      onBackground: () => this.selectCard(null),
+      onOpenClassic: (index) => this.openClassic(index == null ? null : 'box', index),
+      onWriteFirst: () => this.writeFirst(),
+      onWriteFilm: () => this.openClassic('story', null),
+    });
+    this.panel = new CanvasPanel({
+      onBack: () => this.closePanel(),
+      onOpenClassic: (page, index) => this.openClassic(page, index),
+      onGenerate: (index, options) => this.generate(index, options),
+      onClip: (index) => this.selectClip(index),
+      onCard: (key) => this.selectCard(key),
+      onMenu: (anchor, spec) => this.view.menu.open(anchor, spec),
+      onChanged: () => this.refresh(),
+    });
+
+    this.notices = new ShellNotices();
+    this.conflictBanner = this.notices.conflictBanner;
+    this.syncNoticeBanner = this.notices.syncNoticeBanner;
+    this.readOnlyNotice = el('div', 'h3cv-notice');
+    this.readOnlyNotice.hidden = true;
+    this.activityNotice = el('div', 'h3cv-notice h3cv-activity');
+    this.activityNotice.hidden = true;
+    this.activityNotice.setAttribute('role', 'status');
+    this.activityText = el('span');
+    this.activityStop = button('Stop', 'h3cv-btn', () => this.activity?.onStop?.());
+    this.activityAction = button('', 'h3cv-btn', () => this.activity?.onAction?.());
+    this.activityNotice.append(this.activityText, this.activityStop, this.activityAction);
+
+    const main = el('div', 'h3cv-main');
+    main.append(this.buildRail(), this.view.root, this.panel.root);
+    root.append(this.buildBar(), this.conflictBanner, this.syncNoticeBanner, this.readOnlyNotice, this.activityNotice, main,
+      this.buildFilmBar(), this.view.menu.root, this.buildFilmPlayer());
+
+    this.phone = globalThis.matchMedia?.(PHONE_QUERY) ?? null;
+    this.phone?.addEventListener?.('change', () => this.refresh());
+  }
+
+  buildBar() {
+    const bar = el('header', 'h3cv-bar');
+    const leave = button('Leave', 'h3cv-btn h3cv-quiet', () => this.close());
+    decorateIcon(leave, 'left', 'Leave', {text: true});
+    leave.title = 'Back to the ComfyUI workflow (Esc)';
+
+    this.nameEl = el('button', 'h3cv-btn h3cv-quiet h3cv-name');
+    this.nameEl.type = 'button';
+    this.nameLabel = el('span');
+    this.nameChevron = el('span');
+    this.nameChevron.append(icon('chevron'));
+    this.nameEl.append(this.nameLabel, this.nameChevron);
+    this.nameEl.addEventListener('click', () => {
+      if (!this.nameEl.disabled) this.openLibrary();
+    });
+
+    this.switchEl = interfaceSwitch('canvas', (which) => this.host?.switchInterface?.(which));
+    this.counts = el('span', 'h3cv-counts');
+    this.savedSlot = el('span', 'h3cv-saved');
+    this.progress = el('span', 'h3cv-progress');
+    this.progress.setAttribute('aria-live', 'polite');
+    const grow = el('span', 'h3cv-grow');
+    this.stopButton = button('Stop', 'h3cv-btn h3cv-danger', () => this.host?.stop?.(),
+      'Stop generating and clear every pending run in ComfyUI’s queue, including runs that are not this film’s');
+    this.undoButton = button('', 'h3cv-btn h3cv-quiet h3cv-history', () => this.host?.undo());
+    decorateIcon(this.undoButton, 'undo', 'Undo');
+    this.undoButton.title = 'Undo the last change to the film (Ctrl/Cmd+Z outside text fields)';
+    this.redoButton = button('', 'h3cv-btn h3cv-quiet h3cv-history', () => this.host?.redo());
+    decorateIcon(this.redoButton, 'redo', 'Redo');
+    this.redoButton.title = 'Redo the change you undid (Ctrl/Cmd+Shift+Z or Ctrl+Y outside text fields)';
+    this.exportButton = button('Export video', 'h3cv-btn h3cv-export', () => this.exportVideo());
+    this.nextButton = button('', 'h3cv-btn h3cv-primary h3cv-next', () => this.next());
+    bar.append(leave, this.nameEl, this.switchEl, this.counts, this.savedSlot, grow, this.progress, this.stopButton,
+      this.undoButton, this.redoButton, this.exportButton, this.nextButton);
+    return bar;
+  }
+
+  buildRail() {
+    const rail = el('nav', 'h3cv-rail');
+    rail.setAttribute('aria-label', 'Add to the film');
+    const tool = (name, label, title, action) => {
+      const node = button('', '', action, title);
+      node.append(icon(name), el('span', '', label));
+      node.setAttribute('aria-label', title);
+      return node;
+    };
+    this.clipTool = tool('video', 'Clip', 'Add a clip after the last one', () => this.view.openAdd(this.clipTool));
+    this.clipTool.setAttribute('aria-haspopup', 'menu');
+    this.characterTool = tool('face', 'Character', 'Add a character to plug into clips', () => this.addCharacter());
+    this.pictureTool = tool('image', 'Picture', 'Add a picture from your computer', () => this.pictureInput.click());
+    this.pictureInput = el('input');
+    this.pictureInput.type = 'file';
+    this.pictureInput.accept = 'image/*';
+    this.pictureInput.multiple = true;
+    this.pictureInput.hidden = true;
+    this.pictureInput.addEventListener('change', () => {
+      const files = [...(this.pictureInput.files ?? [])];
+      this.pictureInput.value = '';
+      this.addPictures(files);
+    });
+    rail.append(this.clipTool, this.characterTool, this.pictureTool, this.pictureInput);
+    return rail;
+  }
+
+  buildFilmBar() {
+    const bar = this.filmBar = el('footer', 'h3cv-film');
+    this.playButton = button('', 'h3cv-btn', () => this.playFilm());
+    decorateIcon(this.playButton, 'play', 'Play the film', {text: true});
+    this.segments = el('div', 'h3cv-segments');
+    this.segments.setAttribute('role', 'group');
+    this.segments.setAttribute('aria-label', 'The clips of the film, in order');
+    this.total = el('span', 'h3cv-total');
+    this.soundtrack = button('Soundtrack', 'h3cv-tag', () => this.openClassic('timeline', null),
+      'This film has music, sound or timed words placed in time. They are shown and changed in Classic.');
+    this.musicButton = button('Add music', 'h3cv-btn h3cv-quiet', () => this.openClassic('timeline', null),
+      'Music and sound are placed in time on Classic’s timeline. Opens Classic there.');
+    decorateIcon(this.musicButton, 'sound', 'Add music', {text: true});
+    this.musicButton.title = 'Music and sound are placed in time on Classic’s timeline. Opens Classic there.';
+    bar.append(this.playButton, this.segments, this.total, this.soundtrack, this.musicButton);
+    return bar;
+  }
+
+  buildFilmPlayer() {
+    const dialog = this.filmPlayer = el('dialog', 'h3cv-film-player');
+    dialog.setAttribute('aria-label', 'The film');
+    this.filmVideo = el('video');
+    this.filmVideo.controls = true;
+    this.filmVideo.playsInline = true;
+    this.filmNote = el('p', 'h3cv-help');
+    const close = button('Close', 'h3cv-btn', () => dialog.close?.());
+    const foot = el('div', 'h3cv-row');
+    foot.append(this.filmNote, close);
+    dialog.append(this.filmVideo, foot);
+    dialog.addEventListener('close', () => {
+      this.filmVideo.pause?.();
+      this.filmVideo.removeAttribute('src');
+      this.filmVideo.load?.();
+    });
+    return dialog;
+  }
+
+  // What the host calls
+
+  open(host) {
+    this.openRevision += 1;
+    if (this.host && this.host !== host) this.close();
+    if (this.root.hidden) {
+      this.scrollBefore = [document.documentElement, document.body].filter(Boolean).map((node) => ({node, overflow: node.style.overflow}));
+      for (const {node} of this.scrollBefore) node.style.overflow = 'hidden';
+      this.before = document.activeElement;
+      if (!this.root.isConnected) document.body?.append(this.root);
+      this.root.hidden = false;
+      this.cover?.(true);
+    }
+    if (this.host !== host) {
+      const remembered = this.remembered?.host === host ? this.remembered.snapshot : null;
+      this.host = host;
+      this.card = null;
+      this.started = false;
+      this.panelOpen = false;
+      this.awaiting = null;
+      this.wantDownload = this.wantPlay = false;
+      this.hideConflictBanner();
+      this.hideSyncNotice();
+      this.hideActivity();
+      this.panel.attach(host);
+      this.view.reset();
+      this.unsubscribe = host.core?.subscribe?.(() => this.schedule()) ?? null;
+      const bar = host.savedBar;
+      if (bar) {
+        this.savedHome = {node: bar, parent: bar.parentNode, next: bar.nextSibling};
+        this.savedSlot.append(bar);
+      }
+      if (remembered) this.restoreSnapshot(remembered);
+    }
+    this.refreshProjectTrigger();
+    this.refresh();
+    this.root.focus?.();
+  }
+
+  close() {
+    if (this.root.hidden) return;
+    const host = this.host;
+    this.libraryManager?.close();
+    this.view.menu.close({focus: false});
+    this.filmPlayer.close?.();
+    host?.core?.flushTyping?.();
+    host?.history?.endGroup?.();
+    this.hideConflictBanner();
+    this.hideSyncNotice();
+    this.hideActivity();
+    this.remembered = {host, snapshot: this.snapshot()};
+    this.panel.attach(null);
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    if (this.savedHome) {
+      const {node, parent, next} = this.savedHome;
+      if (parent) parent.insertBefore(node, next?.parentNode === parent ? next : null);
+      else node.remove();
+      this.savedHome = null;
+    }
+    this.host = null;
+    this.root.hidden = true;
+    host?.saved?.syncPolling?.();
+    this.cover?.(false);
+    for (const {node, overflow} of this.scrollBefore ?? []) node.style.overflow = overflow;
+    this.scrollBefore = null;
+    const before = this.before;
+    this.before = null;
+    if (before?.isConnected && before !== document.body) before.focus?.();
+  }
+
+  snapshot() {
+    const core = this.core;
+    return {selectedBoxId: core?.box()?.id ?? null, selectedIndex: core?.selected ?? 0, card: this.card,
+      started: this.started, view: {...this.view.view}, homed: this.view.homed};
+  }
+
+  restoreSnapshot(snapshot) {
+    const core = this.core;
+    if (!core || !snapshot) return;
+    const byId = core.state.boxes.findIndex((box) => box.id === snapshot.selectedBoxId);
+    const index = byId >= 0 ? byId : Math.min(snapshot.selectedIndex ?? 0, core.state.boxes.length - 1);
+    if (index >= 0 && index !== core.selected) core.focus(index);
+    this.card = snapshot.card ?? null;
+    this.started = !!snapshot.started;
+    if (snapshot.homed && snapshot.view) {
+      this.view.view = {...snapshot.view};
+      this.view.homed = true;
+    }
+    this.refresh();
+  }
+
+  refreshHistory() {
+    const history = this.host?.history;
+    this.undoButton.disabled = !history?.canUndo;
+    this.redoButton.disabled = !history?.canRedo;
+  }
+
+  syncSaveStatus() {}
+
+  showConflictBanner(options) { this.notices.showConflict(options); }
+  hideConflictBanner() { this.notices.hideConflict(); }
+  showSyncNotice(detail, options) { this.notices.showSync(detail, options); }
+  hideSyncNotice() { this.notices.hideSync(); }
+
+  showActivity({text = '', onStop = null, actionLabel = '', onAction = null} = {}) {
+    this.activity = {onStop, onAction};
+    this.activityText.textContent = text;
+    this.activityStop.hidden = typeof onStop !== 'function';
+    this.activityAction.textContent = actionLabel;
+    this.activityAction.hidden = !actionLabel || typeof onAction !== 'function';
+    this.activityNotice.hidden = false;
+  }
+
+  hideActivity() {
+    this.activity = null;
+    this.activityNotice.hidden = true;
+  }
+
+  onProjectSwitched() {
+    if (!this.host) return;
+    this.hideConflictBanner();
+    this.hideSyncNotice();
+    this.hideActivity();
+    this.card = null;
+    this.started = false;
+    this.panelOpen = false;
+    this.awaiting = null;
+    this.remembered = null;
+    this.panel.show(null);
+    this.view.reset();
+    this.refreshProjectTrigger();
+    this.refresh();
+  }
+
+  onExternalProjectSynced() {
+    if (!this.host || this.root.hidden) return;
+    this.hideConflictBanner();
+    this.refreshProjectTrigger();
+    this.refresh();
+  }
+
+  // Shared chrome
+
+  refreshProjectTrigger() {
+    syncProjectName(this.host, {button: this.nameEl, label: this.nameLabel, chevron: this.nameChevron});
+  }
+
+  openLibrary() { return openProjectLibrary(this); }
+  openNewProject() { openNewProjectDialog(this); }
+  showProjectError(error) { showProjectErrorDialog(this, error); }
+
+  // Drawing
+
+  // Core events arrive in bursts (a commit is several); one redraw follows them.
+  schedule() {
+    if (this.frame != null || this.root.hidden) return;
+    const run = () => {
+      this.frame = null;
+      this.refresh();
+    };
+    this.frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
+  }
+
+  positionsKey() {
+    const host = this.host;
+    const id = (typeof host?.projectId === 'function' ? host.projectId() : host?.projectId) || host?.sequenceName?.() || 'film';
+    return `${POSITIONS_KEY}:${id}`;
+  }
+
+  positions() {
+    try {
+      const saved = JSON.parse(storage()?.getItem(this.positionsKey()) ?? 'null');
+      return saved && typeof saved === 'object' ? saved : null;
+    } catch {
+      return null;
+    }
+  }
+
+  placeCard(key, at) {
+    const next = {...(this.positions() ?? {}), [key]: {x: Math.round(at.x), y: Math.round(at.y)}};
+    try {
+      storage()?.setItem(this.positionsKey(), JSON.stringify(next));
+    } catch {
+      // A browser that refuses storage keeps the automatic places.
+    }
+    this.refresh();
+  }
+
+  tidy() {
+    try {
+      storage()?.removeItem(this.positionsKey());
+    } catch {
+      // Nothing was saved.
+    }
+    this.refresh();
+  }
+
+  isPhone() {
+    return !!this.phone?.matches;
+  }
+
+  busy() {
+    const watch = this.host?.watch?.() ?? null;
+    if (watch?.running) return {number: this.host.runningBox?.() ?? null};
+    return this.core?.isBusy() ? {number: null} : null;
+  }
+
+  refresh() {
+    const host = this.host, core = this.core;
+    if (this.root.hidden || !host || !core) return;
+    this.refreshHistory();
+    const state = core.state, statusOf = (box) => core.statusOf(box), readOnly = core.readOnly.length > 0;
+    const busy = this.busy(), positions = this.positions();
+    const board = this.board = boardOf({state, statusOf, connected: host.connected?.() ?? null, positions,
+      generating: busy?.number ?? null, viewUrl: (file) => host.viewUrl(file), readOnly});
+    const blank = !board.notice && !this.started && (state.boxes.length === 0 || model.isStarterBlankTimeline(state, statusOf));
+    if (this.card && !board.cards.some((card) => card.key === this.card)) this.card = null;
+    const selected = core.box()?.id ?? null, phone = this.isPhone();
+    this.view.draw(board, {selected, card: this.card, readOnly, phone, blank, busy: !!busy,
+      placed: !!positions && Object.keys(positions).length > 0});
+
+    this.watchForTake(board);
+    const showPanel = !board.notice && !blank;
+    this.panel.root.hidden = !showPanel;
+    this.panel.root.classList.toggle('h3cv-panel-open', showPanel && this.panelOpen);
+    this.panel.show(!showPanel ? null : this.card ? {kind: 'card', key: this.card} : {kind: 'clip'});
+    this.panel.refresh(board, {busy: !!busy});
+
+    // Top bar
+    const done = board.clips.filter((clip) => clip.state === 'done').length, count = board.clips.length;
+    this.counts.textContent = board.notice ? '' : `${count} ${count === 1 ? 'clip' : 'clips'} · ${done} generated · ${board.total.seconds} s`;
+    const text = host.progress?.() ?? '', error = core.status?.ok === false ? core.status.error ?? '' : '';
+    this.progress.textContent = text || error;
+    this.progress.title = text || error;
+    this.progress.classList.toggle('h3cv-bad', !text && !!error);
+    const watch = host.watch?.() ?? null, attached = !!host.project || core.host.projectAttached === true;
+    this.stopButton.hidden = attached || !(watch?.running && !watch.turn);
+    const step = this.step = nextStep({state, statusOf, busy, readOnly});
+    this.nextButton.textContent = step.label;
+    this.nextButton.disabled = step.disabled;
+    const out = this.out = exportStep(core.status, {attached});
+    this.exportButton.textContent = out.label;
+    this.exportButton.title = out.title;
+    this.exportButton.disabled = out.disabled || readOnly;
+    if (this.wantDownload && out.kind === 'download') {
+      this.wantDownload = false;
+      this.download(out.file);
+    } else if (this.wantDownload && out.kind === 'none') this.wantDownload = false;
+    this.readOnlyNotice.hidden = !readOnly;
+    if (readOnly) this.readOnlyNotice.textContent = model.readOnlyNote(core.readOnly);
+    for (const tool of [this.clipTool, this.characterTool, this.pictureTool]) tool.disabled = readOnly || !!board.notice;
+
+    // Film bar
+    this.filmBar.hidden = !!board.notice || blank;
+    const play = this.play = filmPlay(core.status);
+    decorateIcon(this.playButton, 'play', play.label, {text: true});
+    this.playButton.title = play.title;
+    this.playButton.disabled = !play.file && !(play.canBuild && !attached);
+    if (this.wantPlay && play.file) {
+      this.wantPlay = false;
+      this.showFilm(play);
+    }
+    const signature = JSON.stringify([board.segments, selected, this.card]);
+    if (this.segments.dataset.signature !== signature) {
+      this.segments.dataset.signature = signature;
+      this.segments.replaceChildren(...board.segments.map((segment) => {
+        const node = button(String(segment.number), `h3cv-segment h3cv-segment-${segment.state}`,
+          () => this.selectClip(segment.number - 1), `Clip ${segment.number}, ${model.seconds(segment.frames)} s`);
+        node.style.flexGrow = String(Math.max(1, segment.frames));
+        node.setAttribute('aria-label', `Clip ${segment.number}`);
+        if (segment.id === selected && !this.card) node.setAttribute('aria-current', 'true');
+        return node;
+      }));
+    }
+    this.total.textContent = `${board.total.seconds} s`;
+    this.soundtrack.hidden = !board.soundtrack;
+    this.musicButton.hidden = board.soundtrack;
+  }
+
+  // A take that lands for the clip this view asked for is shown with Keep and Try again.
+  watchForTake(board) {
+    const wait = this.awaiting;
+    if (!wait) return;
+    const box = this.core.state.boxes.find((item) => item.id === wait.box);
+    if (!box) {
+      this.awaiting = null;
+      return;
+    }
+    const video = JSON.stringify(this.core.statusOf(box)?.video ?? null);
+    if (video === wait.video || board.clips.find((clip) => clip.id === wait.box)?.state === 'generating') return;
+    this.awaiting = null;
+    if (video !== 'null') this.panel.landed(wait.box);
+  }
+
+  // Doing
+
+  // Runs an edit the board asked for, then redraws: a refused edit leaves the board as the film has it.
+  change(edit) {
+    if (!this.core) return null;
+    const done = edit();
+    this.refresh();
+    return done;
+  }
+
+  selectClip(index, {open = false, focus = false} = {}) {
+    const core = this.core;
+    if (!core || !core.state.boxes[index]) return false;
+    core.flushTyping();
+    const done = core.focus(index);
+    if (done) {
+      this.card = null;
+      if (open) this.panelOpen = true;
+    }
+    this.refresh();
+    if (done) this.view.focusClip(index);
+    if (done && (open || focus)) this.panel.focusPrompt();
+    return done;
+  }
+
+  selectCard(key, {open = false} = {}) {
+    this.core?.flushTyping();
+    this.card = key;
+    if (key && (open || this.isPhone())) this.panelOpen = true;
+    this.refresh();
+  }
+
+  closePanel() {
+    this.core?.flushTyping();
+    this.panelOpen = false;
+    this.card = null;
+    this.refresh();
+    this.root.focus?.();
+  }
+
+  writeFirst() {
+    const core = this.core;
+    if (!core || core.readOnly.length) return;
+    this.started = true;
+    if (!core.state.boxes.length && core.addClip('continue') == null) {
+      this.started = false;
+      return this.refresh();
+    }
+    this.selectClip(core.state.boxes.length ? core.selected ?? 0 : 0, {open: true});
+  }
+
+  describe(index) {
+    this.started = true;
+    this.selectClip(index, {open: true});
+  }
+
+  addClip(kind) {
+    const core = this.core;
+    if (!core) return;
+    core.flushTyping();
+    const made = core.addClip(kind);
+    this.started = true;
+    if (made == null) return this.refresh();
+    this.selectClip(made, {open: true});
+  }
+
+  async generate(index, {again = false} = {}) {
+    const core = this.core;
+    if (!core || this.busy()) return null;
+    core.flushTyping();
+    if (!core.focus(index)) return this.refresh();
+    const box = core.box();
+    this.card = null;
+    this.started = true;
+    const before = JSON.stringify(core.statusOf(box)?.video ?? null);
+    const running = core.generate(index, {again});
+    this.refresh();
+    const outcome = await running;
+    if (outcome?.queued > 0) this.awaiting = {box: box.id, video: before};
+    if (this.host) this.refresh();
+    return outcome;
+  }
+
+  next() {
+    const step = this.step;
+    if (!step || step.disabled) return;
+    if (step.kind === 'write_first') this.writeFirst();
+    else if (step.kind === 'describe') this.describe(step.index);
+    else if (step.kind === 'generate' || step.kind === 'update') this.generate(step.index);
+    else if (step.kind === 'add') this.view.openAdd(this.nextButton);
+    else if (step.kind === 'classic') this.openClassic(null, null);
+  }
+
+  // Opens the Classic Studio on this film: on `page` when it names one, on clip `index` when that is given.
+  openClassic(page, index) {
+    const host = this.host, core = this.core;
+    if (!host) return;
+    core?.flushTyping();
+    if (Number.isInteger(index)) core?.focus(index);
+    host.switchInterface?.('classic', {page: page ?? undefined});
+  }
+
+  async addCharacter() {
+    const cast = this.host?.editor?.cast, core = this.core;
+    if (!cast || !core || core.readOnly.length) return;
+    core.flushTyping();
+    const before = new Set((core.state.bible?.entities ?? []).map((entity) => entity.id));
+    const done = await cast.addEntity('character');
+    if (!this.host) return;
+    const made = done && (core.state.bible?.entities ?? []).find((entity) => !before.has(entity.id));
+    this.started = true;
+    if (made) this.selectCard(`entity:${made.id}`, {open: true});
+    else {
+      this.panel.note = cast.note ?? 'The character could not be added.';
+      this.refresh();
+    }
+  }
+
+  async addPictures(files) {
+    const core = this.core;
+    if (!files.length || !core || core.readOnly.length) return;
+    const uploads = [];
+    try {
+      for (const file of files) uploads.push(await core.host.uploadPicture(file));
+    } catch (error) {
+      this.showActivity({text: `The picture could not be added: ${error?.message ?? error}`, actionLabel: 'Dismiss', onAction: () => this.hideActivity()});
+      return;
+    }
+    if (!this.host) return;
+    const [slot] = core.addPictures(uploads);
+    this.started = true;
+    if (slot) this.selectCard(`picture:${slot}`, {open: true});
+    else this.refresh();
+  }
+
+  exportVideo() {
+    const out = this.out;
+    if (!out || out.disabled) return;
+    if (out.kind === 'download') return this.download(out.file);
+    if (out.kind === 'build') {
+      this.wantDownload = true;
+      Promise.resolve(this.host.buildVideo?.('master')).then((status) => {
+        if (status?.ok === false) this.wantDownload = false;
+        if (this.host) this.refresh();
+      });
+      this.exportButton.textContent = 'Exporting…';
+      this.exportButton.disabled = true;
+    }
+  }
+
+  download(file) {
+    const link = el('a');
+    link.href = this.host.viewUrl(file);
+    link.download = file.filename ?? 'film.mp4';
+    link.hidden = true;
+    this.root.append(link);
+    link.click();
+    link.remove();
+  }
+
+  playFilm() {
+    const play = this.play;
+    if (!play) return;
+    if (play.file) return this.showFilm(play);
+    if (!play.canBuild) return;
+    this.wantPlay = true;
+    Promise.resolve(this.host.buildVideo?.('draft')).then((status) => {
+      if (status?.ok === false) this.wantPlay = false;
+      if (this.host) this.refresh();
+    });
+    decorateIcon(this.playButton, 'play', 'Putting the film together…', {text: true});
+    this.playButton.disabled = true;
+  }
+
+  showFilm(play) {
+    this.filmVideo.src = this.host.viewUrl(play.file);
+    this.filmNote.textContent = play.title;
+    if (!this.filmPlayer.open) this.filmPlayer.showModal?.();
+    this.filmVideo.play?.()?.catch?.(() => {});
+  }
+
+  key(event) {
+    if (this.libraryManager?.isOpen) {
+      event.stopPropagation();
+      return;
+    }
+    if (this.newProjectDialog?.open || this.projectErrorDialog?.open || this.filmPlayer.open) {
+      event.stopPropagation();
+      if (event.key === 'Escape' && this.newProjectDialog?.open) {
+        event.preventDefault();
+        this.newProjectDialog.close();
+      }
+      return;
+    }
+    const active = document.activeElement;
+    const editable = [event.target, active].some((node) => EDITABLE.includes(node?.tagName) || node?.isContentEditable === true);
+    const lower = String(event.key ?? '').toLowerCase();
+    const attached = !!this.host?.project || this.core?.host.projectAttached === true;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k' && !editable && !attached) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openLibrary();
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (this.view.menu.isOpen) this.view.menu.close();
+      else if (editable) {
+        active?.blur?.();
+        this.root.focus?.();
+      } else if (this.isPhone() && this.panelOpen) this.closePanel();
+      else if (this.card) this.selectCard(null);
+      else this.close();
+      return;
+    }
+    const action = historyShortcut(event);
+    if (action) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.host?.[action]();
+      return;
+    }
+    // Ctrl/Cmd+Z in a text field undoes typing there and never reaches ComfyUI's own undo.
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && (lower === 'z' || lower === 'y')) {
+      event.stopPropagation();
+      return;
+    }
+    if (!event.ctrlKey && !event.metaKey && !event.altKey) event.stopPropagation();
+  }
+}
+
+let shared = null;
+
+export function canvas() {
+  shared ??= new Canvas();
+  return shared;
+}
+
+export function canvasIfBuilt() {
+  return shared;
+}
