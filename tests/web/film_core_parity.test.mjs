@@ -6,12 +6,12 @@ import {coreOn, film, clip} from '../js/film_core_helpers.mjs';
 import {FILMS} from './film_fixtures.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 
-const three = () => film([clip('a'), clip('b', {cut: true}), clip('c', {cut: true})]);
+const three = () => film([clip('a'), clip('b', {cut: true, memory: 'scene'}), clip('c', {cut: true})]);
 const set = (field, key, value) => { field[key] = value; field.fire('change'); };
 // A new clip gets a random id and a random seed, so both are left out where `random` is set.
 const shape = (text, random) => !random ? text
   : JSON.stringify(JSON.parse(text), (key, value) => key === 'seed' || key === 'id' ? undefined : value);
-// [name, through Classic's control, through the core, whether the operation makes a new clip]
+// [name, through Classic's control, through the core, whether the operation makes a new clip, Classic's writes]
 const OPS = [
   ['join', e => { e.select(1); set(e.joinSelect, 'value', 'new_scene'); }, c => { c.select(1); c.setJoin('new_scene'); }],
   ['frames', e => set(e.framesInput, 'value', '120'), c => c.setFrames('120')],
@@ -22,16 +22,27 @@ const OPS = [
   ['move', e => e.rightButton.click(), c => c.move(1)],
   ['duplicate', e => e.duplicateButton.click(), c => c.duplicate(), true],
   ['delete', e => { e.select(1); e.deleteButton.click(); }, c => { c.select(1); c.deleteSelected(); }],
+  // What a board asks for by clip. Classic reaches the same film through the selected clip, in more steps for some.
+  ['board join', e => { e.select(1); set(e.joinSelect, 'value', 'continue'); }, c => c.setJoinOf(1, 'continue')],
+  ['board add with a join', e => { e.addButton.click(); set(e.joinSelect, 'value', 'new_scene'); }, c => c.addClip('new_scene'), true, 2],
+  ['board move', e => { e.rightButton.click(); e.rightButton.click(); }, c => c.moveTo(0, 2), false, 2],
+  ['board duplicate', e => { e.select(1); e.duplicateButton.click(); }, c => c.duplicateClip(1), true],
+  ['board delete', e => { e.select(2); e.deleteButton.click(); }, c => c.deleteClip(2)],
+  // The statements Classic's First picker, Last picker and Visual memory switch run.
+  ['board first frame', e => { e.video().first = 'image2'; e.commit(); }, c => c.setGuide(0, 'first', 'image2')],
+  ['board last frame', e => { e.video().last = 'image2'; e.commit(); }, c => c.setGuide(0, 'last', 'image2')],
+  ['board remembering off', e => { e.select(1); e.video().memory = 'off'; e.commit(); }, c => c.setMemoryOf(1, 'off')],
+  ['board plug', e => { e.video().prompt = 'Clip a. @image4'; e.commit(); }, c => c.plug(0, 'image4')],
 ];
 
-for (const [name, viaClassic, viaCore, random = false] of OPS) {
+for (const [name, viaClassic, viaCore, random = false, classicWrites = 1] of OPS) {
   test(`${name}: Classic's control and the core save the same film`, () => {
     const classic = editorOn(three()), bare = coreOn(three()), untouched = coreOn(three());
     viaClassic(classic.editor);
     viaCore(bare.core);
     untouched.core.commit();
     assert.equal(shape(classic.host.text, random), shape(bare.host.text, random));
-    assert.equal(classic.host.writes.length, 1);
+    assert.equal(classic.host.writes.length, classicWrites);
     assert.equal(bare.host.writes.length, 1);
     assert.notEqual(shape(bare.host.text, random), shape(untouched.host.text, random), 'the operation changed the film');
   });

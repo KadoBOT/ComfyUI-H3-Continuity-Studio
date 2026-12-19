@@ -1,0 +1,182 @@
+// The operations a board asks of the film core by clip, with no page present.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as model from '../../web/h3c_timeline_model.mjs';
+import {film, clip, coreOn} from './film_core_helpers.mjs';
+
+const three = () => film([clip('a'), clip('b'), clip('c', {cut: true})]);
+const saved = host => JSON.parse(host.text);
+const joins = host => saved(host).boxes.map(box => model.joinKind(box));
+
+test('a board adds a clip with its join as one edit', () => {
+  const {core, host} = coreOn(three());
+  assert.equal(core.addClip('new_scene'), 3);
+  assert.equal(host.writes.length, 1);
+  assert.deepEqual(joins(host), ['continue', 'continue', 'cut', 'new_scene']);
+  assert.equal(core.selected, 3);
+  assert.deepEqual([...core.selectedIds], [core.box().id]);
+  assert.equal(core.addClip('continue'), 4);
+  assert.equal(joins(host)[4], 'continue');
+  assert.equal(core.addClip('transition'), null);
+  assert.equal(host.writes.length, 2);
+});
+
+test('the first clip of an empty film takes no join', () => {
+  const {core, host} = coreOn(film([]));
+  assert.equal(core.addClip('cut'), 0);
+  assert.equal(saved(host).boxes.length, 1);
+  assert.equal(model.isFresh(core.state, 0), true);
+});
+
+test('a clip moves to a place along the line in one edit', () => {
+  const {core, host} = coreOn(three());
+  assert.equal(core.moveTo(0, 2), true);
+  assert.deepEqual(saved(host).boxes.map(box => box.id), ['b', 'c', 'a']);
+  assert.equal(core.selected, 2);
+  assert.equal(host.writes.length, 1);
+  assert.equal(core.moveTo(2, 2), false);
+  assert.equal(core.moveTo(0, 9), false);
+  assert.equal(host.writes.length, 1);
+});
+
+test('delete and duplicate act on the clip named, not the one selected', () => {
+  const {core, host} = coreOn(three());
+  core.select(2);
+  assert.equal(core.duplicateClip(0), 1);
+  assert.equal(saved(host).boxes.length, 4);
+  assert.equal(saved(host).boxes[1].prompt, 'Clip a.');
+  assert.equal(core.deleteClip(1), true);
+  assert.deepEqual(saved(host).boxes.map(box => box.id), ['a', 'b', 'c']);
+  assert.equal(core.deleteClip(7), false);
+});
+
+test('a join is set by clip, and the joins the board cannot make are refused', () => {
+  const {core, host} = coreOn(three());
+  assert.equal(core.setJoinOf(1, 'cut'), true);
+  assert.deepEqual(joins(host), ['continue', 'cut', 'cut']);
+  assert.equal(core.setJoinOf(1, 'cut'), false);
+  assert.equal(core.setJoinOf(0, 'cut'), false);
+  assert.equal(core.setJoinOf(2, 'transition'), false);
+  assert.equal(host.writes.length, 1);
+});
+
+test('a Transition and a bridged join are left alone', () => {
+  const transition = coreOn(film([clip('a'), clip('b', {join: {kind: 'transition', note: ''}})]));
+  assert.equal(transition.core.setJoinOf(1, 'cut'), false);
+  assert.equal(transition.host.writes.length, 0);
+  const bridged = coreOn(film([clip('a'), clip('b', {cut: true})], {bridges: [{before: 'b', frames: 29, seed: 7, prompt: 'Bridge.'}]}));
+  assert.equal(bridged.core.setJoinOf(1, 'continue'), false);
+  assert.equal(bridged.host.writes.length, 0);
+});
+
+test('plugging in writes the mention once', () => {
+  const {core, host} = coreOn(three());
+  assert.equal(core.plug(1, 'image3'), true);
+  assert.equal(saved(host).boxes[1].prompt, 'Clip b. @image3');
+  assert.equal(core.plug(1, 'image3'), false);
+  assert.equal(core.plug(1, 'nonsense'), false);
+  assert.equal(host.writes.length, 1);
+  const empty = coreOn(film([clip('a', {prompt: ''})]));
+  empty.core.plug(0, 'audio1');
+  assert.equal(saved(empty.host).boxes[0].prompt, '@audio1');
+});
+
+test('unplugging removes the mention and leaves the rest of the prompt', () => {
+  const prompt = text => {
+    const {core, host} = coreOn(film([clip('a', {prompt: text})]));
+    assert.equal(core.unplug(0, 'image3'), true);
+    return saved(host).boxes[0].prompt;
+  };
+  assert.equal(prompt('She waits @image3.'), 'She waits.');
+  assert.equal(prompt('She waits. @image3'), 'She waits.');
+  assert.equal(prompt('@image3 She waits  here.'), 'She waits  here.');
+  assert.equal(prompt('Like @image3 and @image4, twice @image3'), 'Like and @image4, twice');
+  const {core, host} = coreOn(three());
+  assert.equal(core.unplug(0, 'image3'), false);
+  assert.equal(host.writes.length, 0);
+});
+
+test('a first or last frame is set where the clip has one to set', () => {
+  const {core, host} = coreOn(three());
+  assert.equal(core.setGuide(0, 'first', 'image2'), true);
+  assert.equal(saved(host).boxes[0].first, 'image2');
+  assert.equal(core.setGuide(0, 'first', 'image2'), false);
+  assert.equal(core.setGuide(1, 'first', 'image2'), false, 'clip 2 continues clip 1');
+  assert.equal(core.setGuide(0, 'last', 'image2'), false, 'clip 2 continues clip 1');
+  assert.equal(core.setGuide(1, 'last', 'image5'), true, 'clip 3 cuts');
+  assert.equal(saved(host).boxes[1].last, 'image5');
+  assert.equal(core.setGuide(0, 'first', ''), true);
+  assert.equal(saved(host).boxes[0].first ?? '', '');
+  assert.equal(core.setGuide(0, 'middle', 'image2'), false);
+});
+
+test('remembering is switched off and to Same scene by clip', () => {
+  const {core, host} = coreOn(film([clip('a'), clip('b', {cut: true, memory: 'scene'})]));
+  assert.equal(core.setMemoryOf(1, 'off'), true);
+  assert.equal(saved(host).boxes[1].memory, 'off');
+  assert.equal(core.setMemoryOf(1, 'off'), false);
+  assert.equal(core.setMemoryOf(1, 'scene'), true);
+  assert.equal(saved(host).boxes[1].memory, 'scene');
+  assert.equal(core.setMemoryOf(1, 'cast'), false);
+});
+
+test('pictures are added as one edit and removed only when nothing uses them', () => {
+  const steps = [];
+  const {core, host} = coreOn(three(), {undoStep: () => steps.push(1)});
+  assert.deepEqual(core.addPictures([{file: {filename: 'one.png'}}, {file: {filename: 'two.png'}}]), ['image17', 'image18']);
+  assert.equal(host.writes.length, 1);
+  assert.equal(steps.length, 1);
+  assert.deepEqual(saved(host).pictures.map(item => item.slot), ['image17', 'image18']);
+  core.plug(0, 'image17');
+  assert.equal(core.removePicture('image17'), false);
+  assert.equal(core.removePicture('image18'), true);
+  assert.deepEqual(saved(host).pictures.map(item => item.slot), ['image17']);
+  assert.equal(core.removePicture('image99'), false);
+  assert.deepEqual(core.addPictures([]), []);
+});
+
+test('generating queues one take of the clip named', async () => {
+  const {core, host} = coreOn(three());
+  core.setStatus({ok: true, boxes: [], message: ''});
+  const outcome = await core.generate(1);
+  assert.equal(outcome.queued, 1);
+  assert.equal(host.queued.length, 1);
+  assert.equal(host.queued[0][1], 2);
+  assert.equal(core.selected, 1);
+});
+
+test('trying again rolls the seed first, unless the clip already picks a new one each time', async () => {
+  const {core, host} = coreOn(three());
+  core.setStatus({ok: true, boxes: [], message: ''});
+  await core.generate(0, {again: true});
+  assert.notEqual(saved(host).boxes[0].seed, 1);
+  assert.equal(host.queued.length, 1);
+  const random = coreOn(film([clip('a', {seed_mode: 'randomize'})]));
+  random.core.setStatus({ok: true, boxes: [], message: ''});
+  await random.core.generate(0, {again: true});
+  assert.equal(random.host.queued.length, 1);
+});
+
+test('a film from a newer Studio refuses every board operation', async () => {
+  const text = film([clip('a'), clip('b')], {requires: ['from-the-future-9']});
+  const {core, host} = coreOn(text);
+  assert.equal(core.addClip('cut'), null);
+  assert.equal(core.setJoinOf(1, 'cut'), false);
+  assert.equal(core.plug(0, 'image1'), false);
+  assert.equal(core.setGuide(0, 'first', 'image1'), false);
+  assert.equal(core.setMemoryOf(1, 'off'), false);
+  assert.deepEqual(core.addPictures([{file: {filename: 'x.png'}}]), []);
+  assert.equal(core.deleteClip(0), false);
+  assert.equal(host.writes.length, 0);
+  assert.equal(host.text, text);
+});
+
+test('a view with unfinished work keeps the board from changing another clip', () => {
+  const {core, host} = coreOn(three());
+  core.addGuard(() => false);
+  assert.equal(core.focus(2), false);
+  assert.equal(core.setJoinOf(2, 'continue'), false);
+  assert.equal(core.plug(2, 'image1'), false);
+  assert.equal(host.writes.length, 0);
+  assert.equal(core.focus(0), true, 'the clip already selected');
+});
