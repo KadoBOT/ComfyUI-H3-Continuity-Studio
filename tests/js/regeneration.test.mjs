@@ -69,7 +69,8 @@ test('an incompatible batch requires one recovery take before further takes',asy
 function editor(preflight) {
   const queued=[], state={boxes:[{id:'a',seed:123,seed_mode:'randomize'}]};
   const value=Object.assign(Object.create(TimelineEditor.prototype),{state,selected:0,host:{preflight,
-    queue:async(...args)=>queued.push(args)},renderHead(){},renderPanelInfo(){},commit(){},setStatus(status){this.status=status;}});
+    queue:async(...args)=>queued.push(args)},renderHead(){},renderPanelInfo(){}});
+  Object.assign(value.core,{commit(){},setStatus(status){this.status=status;}});
   return {value,queued};
 }
 

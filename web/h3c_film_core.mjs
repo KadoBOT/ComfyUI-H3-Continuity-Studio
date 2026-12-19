@@ -7,11 +7,53 @@ import * as videoLayers from './h3c_layers.mjs?v=c5490aeac5c2';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=c5490aeac5c2';
 
-import {followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
+import {MAX_TAKES, followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
 
 // A clip Render skips: it has a saved take, current or outdated.
 export function hasTake(status) {
   return status?.status === 'done' || status?.status === 'outdated';
+}
+
+// Pre-allocates `count` (clamped 1..MAX_TAKES) strictly unique seeds for a batch run.
+// Run 0 honors `savedSeed` when `seedMode !== 'randomize'` without mutating caller state; runs 1..count-1 always get distinct random seeds.
+export function allocateBatchSeeds(count, savedSeed, seedMode = 'fixed', nextSeed = model.newSeed) {
+  const total = Number.isFinite(Number(count))
+    ? Math.min(MAX_TAKES, Math.max(1, Math.round(Number(count))))
+    : 1;
+  const hasSaved = Number.isSafeInteger(savedSeed) && savedSeed >= 0;
+  const randomize = seedMode === 'randomize';
+  const used = new Set();
+  const seeds = [];
+  const rollUnique = (avoid = null) => {
+    let candidate;
+    do {
+      candidate = nextSeed();
+    } while (used.has(candidate) || (avoid !== null && candidate === avoid));
+    used.add(candidate);
+    return candidate;
+  };
+  if (!randomize && hasSaved) {
+    used.add(savedSeed);
+    seeds.push(savedSeed);
+  } else {
+    seeds.push(rollUnique(hasSaved ? savedSeed : null));
+  }
+  for (let run = 1; run < total; run += 1) {
+    seeds.push(rollUnique(randomize && hasSaved ? savedSeed : null));
+  }
+  return seeds;
+}
+
+// Whether Render next / Render remaining should auto-queue `box`: imported clips and missing imported media are skipped.
+export function needsAutoRender(box, status) {
+  if (box?.imported === true) return false;
+  if (status?.status === 'missing') return false;
+  return !hasTake(status);
+}
+
+// The other videos of `box` without a take, by the status item of its clip (all of them before a status).
+export function videosToRender(box, status) {
+  return (box.layers ?? []).filter((layer) => !hasTake(status?.videos?.find((video) => video.id === layer.id)));
 }
 
 // What the "FLF2VA + cached RefMods" switch of a clip does, for the tip of whichever control sets it.
@@ -548,5 +590,224 @@ export class FilmCore {
     const written = this.commit();
     this.host.undoStep?.();
     return written;
+  }
+
+  // Generating. Views hear {kind: 'busy', what: 'batch' | 'submit', on} as queueing starts and ends.
+
+  // The runs Render all queues: every box that isn't done and every other video of a clip without a take, then every
+  // bridge that isn't done and has no problem, and a candidate for every replacement whose confirmed region has none
+  // yet.
+  remaining() {
+    const nativeCount = this.state.boxes.filter((box) => box.imported !== true).length;
+    const bridges = model.keptBridges(this.state);
+    const indexOf = (bridge) => this.state.boxes.findIndex((box) => box.id === bridge.before);
+    if (this.stale || !this.status?.ok) {
+      return nativeCount + videoLayers.layerIds(this.state).length + bridges.filter((bridge) => (!model.isReplacement(bridge) || bridge.review)
+        && !model.bridgeProblem(this.state, indexOf(bridge))).length;
+    }
+    const queued = (bridge) => {
+      const status = this.bridgeStatusOf(bridge.before)?.status;
+      return model.isReplacement(bridge) ? ['pending', 'next'].includes(status) : !['done', 'problem'].includes(status);
+    };
+    const videos = this.state.boxes.reduce((sum, box) => sum + videosToRender(box, this.statusOf(box)).length, 0);
+    return this.state.boxes.filter((box) => needsAutoRender(box, this.statusOf(box))).length + videos + bridges.filter(queued).length;
+  }
+
+  // The clip the next run renders: the other videos of the clips before the next box without a take come first.
+  nextBox() {
+    if (!this.state.boxes.length) return null;
+    const boxes = this.state.boxes;
+    if (this.stale || !this.status?.ok) {
+      const idx = boxes.findIndex((box) => box.imported !== true);
+      return idx < 0 ? null : idx + 1;
+    }
+    const index = boxes.findIndex((box) => needsAutoRender(box, this.statusOf(box)));
+    const layer = boxes.slice(0, index < 0 ? boxes.length : index)
+      .findIndex((box) => videosToRender(box, this.statusOf(box)).length);
+    if (layer >= 0) return layer + 1;
+    return index < 0 ? null : index + 1;
+  }
+
+  async queue() {
+    if (!this.ready()) return;
+    if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
+    const remaining = this.remaining();
+    if (remaining > 0) await this.submit(remaining);
+  }
+
+  async queueNext() {
+    if (!this.ready()) return;
+    if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
+    if (this.remaining() > 0) await this.submit(1);
+  }
+
+  // Unified 1..6 multi-take batching for box, layer, and patch targets:
+  // 1) Pre-allocates distinct seeds (preserving fixed seed on run 0 without mutating it; commits once before loop),
+  // 2) Unifies box / layer / patch targets cleanly,
+  // 3) Passes rebuild continuity approval.receipt ONLY on run === 0,
+  // 4) Sets deferFullVideo = (run < count - 1) so full_video rebuilds once after the final take.
+  async queueBatchTarget({ count = 1, boxIndex = this.selected, layerId = null, patchId = null, rebuild = false } = {}) {
+    const clamped = Number.isFinite(Number(count))
+      ? Math.min(MAX_TAKES, Math.max(1, Math.round(Number(count))))
+      : 1;
+    const outcome = { requested: clamped, queued: 0, remaining: clamped, retryable: false, seeds: [] };
+    if (!this.ready()) return outcome;
+    const box = this.state?.boxes?.[boxIndex];
+    if (!box || (typeof this.host.hasVideo === 'function' && !this.host.hasVideo())
+        || this.readOnly?.length || this.queuing || this.queueBatch
+        || this.seedError !== '') {
+      return outcome;
+    }
+    const id = box.id;
+    let layerObj = null;
+    let patchObj = null;
+    if (layerId != null) {
+      layerObj = (box.layers ?? []).find((item) => item.id === layerId) ?? null;
+      if (!layerObj) return outcome;
+    } else if (patchId != null) {
+      patchObj = (box.patches ?? []).find((item) => item.id === patchId) ?? null;
+      if (!patchObj) return outcome;
+    }
+    const startedSelected = this.selected;
+    const isBoxTarget = layerId == null && patchId == null;
+    const same = () => {
+      const currentBox = this.state.boxes[boxIndex];
+      if (!currentBox || currentBox.id !== id) return false;
+      if (layerId != null) return (currentBox.layers ?? []).some((item) => item.id === layerId);
+      if (patchId != null) return (currentBox.patches ?? []).some((item) => item.id === patchId);
+      return boxIndex !== startedSelected
+        || (this.box?.()?.id === id && (this.pickedLayer?.()?.id ?? null) === null);
+    };
+    this.queueBatch = true;
+    this.emit({kind: 'busy', what: 'batch', on: true});
+    const editBackup = (isBoxTarget && model.hasRenderableClipEdits(this.state, boxIndex))
+      ? structuredClone(box)
+      : null;
+    const restoreEditBackup = () => {
+      if (!editBackup) return;
+      const cur = this.state.boxes[boxIndex];
+      if (cur && cur.id === id) {
+        this.state.boxes[boxIndex] = editBackup;
+        this.commit();
+      }
+    };
+    try {
+      if (editBackup) {
+        this.host.undoStep?.();
+        model.commitClipEditsForRender(this.state, boxIndex, this.host.context());
+        this.commit();
+      }
+      // Only whole-clip box renders can replace a continuation; layers always pass rebuild=false, and patches skip box preflight.
+      const approval = patchId == null
+        ? await this.host.preflight?.(boxIndex + 1, (rebuild && isBoxTarget) ? 1 : clamped, Boolean(rebuild && isBoxTarget))
+        : null;
+      if (approval?.cancelled) {
+        restoreEditBackup();
+        return outcome;
+      }
+      if (!same()) {
+        restoreEditBackup();
+        this.setStatus({ ok: false, error: `Queued 0 of ${clamped} takes. The selected clip changed; ${clamped} takes were not queued.` });
+        return outcome;
+      }
+      const seedTarget = patchObj ?? layerObj ?? box;
+      const savedSeed = seedTarget.seed ?? (patchObj ? box.seed : undefined);
+      const seedMode = seedTarget.seed_mode ?? box.seed_mode ?? 'fixed';
+      const seeds = allocateBatchSeeds(clamped, savedSeed, seedMode);
+      outcome.seeds = seeds;
+      // Commit ONCE before the loop; never overwrite a fixed saved seed.
+      if (seedMode === 'randomize' || (savedSeed == null && !patchObj)) {
+        seedTarget.seed = seeds[0];
+        this.commit();
+      }
+      for (let run = 0; run < clamped; run += 1) {
+        if (!same()) {
+          this.setStatus({ ok: false, error: `Queued ${outcome.queued} of ${clamped} takes. The selected clip changed; ${outcome.remaining} takes were not queued.` });
+          return outcome;
+        }
+        const singleDirect = clamped === 1 && patchId == null;
+        const runReceipt = run === 0
+          ? (isBoxTarget ? (approval?.receipt ?? (singleDirect ? undefined : null)) : (singleDirect ? approval?.receipt : null))
+          : null;
+        const deferFullVideo = run < clamped - 1;
+        const options = singleDirect ? null : { seedOverride: seeds[run], deferFullVideo };
+        if (!await this.submit(1, isBoxTarget ? boxIndex + 1 : null, null, runReceipt, layerId, patchId, options)) {
+          outcome.retryable = same();
+          const detail = this.status?.error ?? 'Could not queue this take.';
+          if (outcome.queued > 0) {
+            this.setStatus({
+              ok: false,
+              error: `Queued ${outcome.queued} of ${clamped} takes. ${outcome.retryable
+                ? `${outcome.remaining} takes remain; Generate retries the remaining takes.`
+                : `The selected clip changed; ${outcome.remaining} takes were not queued.`} ${detail}`,
+            });
+          }
+          return outcome;
+        }
+        outcome.queued += 1;
+        outcome.remaining -= 1;
+      }
+      return outcome;
+    } catch (error) {
+      if (outcome.queued === 0) restoreEditBackup();
+      this.setStatus({ ok: false, error: error?.message ?? String(error) });
+      return outcome;
+    } finally {
+      this.queueBatch = false;
+      this.emit({kind: 'busy', what: 'batch', on: false});
+    }
+  }
+
+  // Queues takes using the selected clip's seed mode; stop if its identity or position changes.
+  async queueBox(count = 1, { rebuild = false } = {}) {
+    const layerId = this.pickedLayer?.()?.id ?? null;
+    return this.queueBatchTarget({ count, boxIndex: this.selected, layerId, patchId: null, rebuild });
+  }
+
+  // Whether the run was queued: false while another is being queued, or when queueing failed.
+  // `layer` / `patch` target one of a clip's other videos or patches; `options` carries `{ seedOverride, deferFullVideo }`.
+  async submit(count, box, bridge, receipt, layer = null, patch = null, options = null) {
+    if (!this.ready()) return false;
+    if (this.readOnly?.length || this.queuing || (bridge == null && this.seedError !== '')) return false;
+    this.queuing = true;
+    this.emit({kind: 'busy', what: 'submit', on: true});
+    try {
+      const hasPreallocated = options != null && options.seedOverride != null;
+      if (!hasPreallocated && !this.queueBatch) {
+        const targets = bridge != null || layer != null || patch != null || options?.flatten != null ? [] : box != null ? [this.state.boxes[box - 1]]
+          : this.state.boxes.filter(item => needsAutoRender(item, this.statusOf(item))).slice(0, count);
+        let changed = false;
+        const context = this.host.context?.() ?? 39;
+        for (const target of targets) {
+          if (!target) continue;
+          const idx = this.state.boxes.indexOf(target);
+          if (idx >= 0 && model.hasRenderableClipEdits(this.state, idx)) {
+            this.host.undoStep?.();
+            model.commitClipEditsForRender(this.state, idx, context);
+            changed = true;
+          }
+          if (target.seed_mode !== 'randomize' && target.seed != null) continue;
+          const previous = target.seed;
+          do { target.seed = model.newSeed(); } while (target.seed === previous);
+          changed = true;
+        }
+        if (changed) this.commit();
+      }
+      const extra = options != null
+        ? [layer, patch, options]
+        : patch != null
+          ? [layer, patch]
+          : layer != null
+            ? [layer]
+            : [];
+      await this.host.queue(count, box, bridge, receipt, ...extra);
+      return true;
+    } catch (error) {
+      this.setStatus({ ok: false, error: `Could not queue: ${error?.message ?? error}` });
+      return false;
+    } finally {
+      this.queuing = false;
+      this.emit({kind: 'busy', what: 'submit', on: false});
+    }
   }
 }

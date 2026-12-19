@@ -548,8 +548,8 @@ test('Task 7: queueBatchTarget passes receipt ONLY on run 0, sets deferFullVideo
   // 4) boxRenderButton click uses countInput value (e.g. 3) and resets countInput back to '1'; randomize mode commits once
   calls.length = 0;
   let commitCount = 0;
-  const origCommit = editor.commit.bind(editor);
-  editor.commit = (...args) => { commitCount += 1; return origCommit(...args); };
+  const origCommit = editor.core.commit.bind(editor.core);
+  editor.core.commit = (...args) => { commitCount += 1; return origCommit(...args); };
   editor.state.boxes[0].seed = 777;
   editor.state.boxes[0].seed_mode = 'randomize';
   editor.countInput.value = '3';
