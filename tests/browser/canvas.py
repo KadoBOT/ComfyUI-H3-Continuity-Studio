@@ -349,6 +349,20 @@ with sync_playwright() as p:
     check('Redo is offered in Canvas', page.locator('.h3cv-history').nth(1).is_enabled())
     check('the choice is remembered', page.evaluate("localStorage.getItem('h3c.interface')") == 'canvas')
 
+    # Switching while a clip generates: allowed, and the take lands in whichever view is on screen
+    page.locator('.h3cv-clip').nth(3).get_by_role('button', name='Generate').click()
+    settle(page)
+    check('clip 4 is generating', page.evaluate("host.runningBox()") == 4 and page.locator('.h3cv-next').inner_text().startswith('Generating clip 4'))
+    page.locator('.h3cv-bar .h3cs-switch button', has_text='Classic').click()
+    settle(page, 200)
+    check('switching mid-generation opens Classic', page.evaluate("shell().kind === 'classic' && host.runningBox() === 4"))
+    page.wait_for_function("host.runningBox() == null")
+    settle(page, 200)
+    page.locator('.h3cx-bar .h3cs-switch button', has_text='Canvas').click()
+    settle(page, 400)
+    check('back in Canvas clip 4 is done', 'Done' in page.locator('.h3cv-clip').nth(3).inner_text())
+    check('no Keep question for a take that landed elsewhere', page.locator('.h3cv-decide:visible').count() == 0)
+
     # Keyboard: arrows between clips, the card has a focus ring, Escape leaves
     page.locator('.h3cv-clip').nth(0).focus()
     page.keyboard.press('ArrowRight')
