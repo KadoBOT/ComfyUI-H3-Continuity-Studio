@@ -29,9 +29,9 @@ import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e9c9312ca3e6';
-import { FilmCore, CORE_FIELDS } from './h3c_film_core.mjs?v=b0c510a2401d';
+import { FilmCore, CORE_FIELDS, TYPING_PAUSE } from './h3c_film_core.mjs?v=b7039c1c7472';
 
-export { MAX_TAKES };
+export { MAX_TAKES, TYPING_PAUSE };
 
 // Pre-allocates `count` (clamped 1..MAX_TAKES) strictly unique seeds for a batch run.
 // Run 0 honors `savedSeed` when `seedMode !== 'randomize'` without mutating caller state; runs 1..count-1 always get distinct random seeds.
@@ -91,8 +91,6 @@ const PANEL_HEIGHT = 470;
 const JOIN_LABELS = {continue: 'Continue', transition: 'Transition', cut: 'Cut', new_scene: 'New scene'};
 // Untargeted guides need unique shot numbers; numbers from here on are free frame guides, never prompt shots.
 const FREE_GUIDE = 1000;
-// How long typing pauses before the whole Timeline redraws; drawing a long Timeline on every key lags the keyboard.
-export const TYPING_PAUSE = 200;
 const CSS = `
 .h3ct-root { display: flex; flex-direction: column; gap: 6px; width: 100%; height: ${PANEL_HEIGHT}px; overflow-y: auto; box-sizing: border-box; padding: 4px 2px;
   color: var(--input-text, #ddd); font: 14px/1.45 system-ui, sans-serif; }
@@ -1303,7 +1301,18 @@ export class TimelineEditor {
   }
 
   // What the editor redraws when the core reports a change.
-  onCore(event) {}
+  onCore(event) {
+    if (event.kind === 'loading') {
+      if(this.promptForm?.hasDrafts())this.promptForm.discardDrafts('Unsaved fields were discarded because the project or history changed.');
+      this.replacements.close();
+    } else if (event.kind === 'film') {
+      if (event.reload) return this.render();
+      this.renderTrack();
+      this.renderHead();
+      if (event.renderPanel) this.renderPanel();
+      else { this.syncStoryBeat(); this.renderReferenceOverview(); this.renderPanelInfo(); }
+    } else if (event.kind === 'settled') this.cast.changed();
+  }
 
   box() {
     return this.core.box();
@@ -1558,58 +1567,29 @@ export class TimelineEditor {
 
   // Host calls
 
+  // The core loads, writes and commits the film; onCore() redraws what each of these changed.
   load() {
-    this.editRevision=(this.editRevision??0)+1;
-    if(this.promptForm?.hasDrafts())this.promptForm.discardDrafts('Unsaved fields were discarded because the project or history changed.');
-    this.replacements.close();
-    this.state = model.parseState(this.host.read());
-    syncTargets(this.state,this.host.context());
-    // Endpoints adopted and Cast ids made e1-style are written back at once, before any status is read from the text.
-    if (!this.readOnly.length && [this.adoptEndpoints(), model.renumberEntities(this.state)].some(Boolean)) this.save(model.serialize(this.state));
-    this.selected = Math.min(this.selected, Math.max(0, this.state.boxes.length - 1));
-    this.syncSelectedIds();
-    this.stale = true;
-    this.render();
-    this.cast.changed();
-    this.host.loaded?.();
+    this.core.load();
   }
 
   startIfEmpty() {
     if (this.state.boxes.length || this.readOnly.length) return;
     if(tracks.enabled(this.state)){this.trackEditor.addClip();return;}
-    model.addBox(this.state, this.host.context());
-    this.save(model.serialize(this.state));
-    this.render();
+    this.core.startIfEmpty();
   }
 
   contextChanged() {
-    if (this.readOnly.length) return this.render();
-    const before = model.serialize(this.state);
-    model.normalize(this.state, this.host.context());
-    syncTargets(this.state,this.host.context());
-    const after = model.serialize(this.state);
-    if (after !== before) this.save(after);
-    this.render();
+    this.core.contextChanged();
   }
 
   // The features of a newer Studio this Timeline needs; with any, it is read-only.
   get readOnly() {
-    return model.unknownFeatures(this.state);
+    return this.core.readOnly;
   }
 
-  // Every write of the Timeline text. One from a newer Studio is never written, since parseState drops what this
-  // editor doesn't know: the edit is undone from the node's text instead. Whether the text was written.
+  // Every write of the Timeline text; one from a newer Studio is never written. Whether the text was written.
   save(text, typing = false) {
-    if (!this.readOnly.length) {
-      this.editRevision=(this.editRevision??0)+1;
-      this.host.write(text, typing);
-      return true;
-    }
-    this.state = model.parseState(this.host.read());
-    syncTargets(this.state, this.host.context());
-    this.selected = Math.min(this.selected, Math.max(0, this.state.boxes.length - 1));
-    this.render();
-    return false;
+    return this.core.save(text, typing);
   }
 
   setStatus(status) {
@@ -1666,27 +1646,12 @@ export class TimelineEditor {
 
   // Edits
 
-  // Converted clips keep one image per endpoint: free guides on their first/last frame become First/Last stills.
   adoptEndpoints() {
-    let changed = false;
-    this.state.boxes.forEach((box, index) => {
-      if (box.flf_refmods && adoptEndpointGuides(this.state, index, this.host.context())) changed = true;
-    });
-    return changed;
+    return this.core.adoptEndpoints();
   }
 
   commit(renderPanel = true) {
-    clearTimeout(this.typingTimer);
-    this.typingTimer = null;
-    if (!this.writeState()) return;
-    this.stale = true;
-    this.followNote = '';
-    this.renderTrack();
-    this.renderHead();
-    if (renderPanel) this.renderPanel();
-    else { this.syncStoryBeat(); this.renderReferenceOverview(); this.renderPanelInfo(); }
-    this.host.changed();
-    this.cast.changed();
+    return this.core.commit(renderPanel);
   }
 
   applyPrompt(source,next,{structural=false}={}) {
@@ -1698,17 +1663,14 @@ export class TimelineEditor {
     return true;
   }
 
-  // A key typed into a text field: the Timeline text follows every key, and the rest of commit(), with the edit's
-  // place in the undo history, waits for a pause.
+  // A key typed into a text field: the film is written on every key, and the commit waits for a pause.
   typed() {
-    if (!this.writeState(true)) return;
-    clearTimeout(this.typingTimer);
-    this.typingTimer = setTimeout(() => this.commit(false), TYPING_PAUSE);
+    this.core.typed();
   }
 
   // Undo and Redo first take typing that hasn't paused yet, or they would step past it.
   flushTyping() {
-    if (this.typingTimer != null) this.commit(false);
+    this.core.flushTyping();
   }
 
   get hasPendingTyping() {
@@ -1718,17 +1680,11 @@ export class TimelineEditor {
   }
 
   cancelPendingTyping() {
-    if (this.typingTimer != null) {
-      clearTimeout(this.typingTimer);
-      this.typingTimer = null;
-    }
+    this.core.cancelPendingTyping();
   }
 
   writeState(typing = false) {
-    this.adoptEndpoints();
-    model.normalize(this.state, this.host.context());
-    syncTargets(this.state,this.host.context());
-    return this.save(model.serialize(this.state), typing);
+    return this.core.writeState(typing);
   }
 
   isClipRendered(index) {
@@ -1854,19 +1810,7 @@ export class TimelineEditor {
   }
 
   syncSelectedIds() {
-    this.selectedIds ??= new Set();
-    const valid = new Set(this.state.boxes.map((box) => box.id));
-    for (const id of [...this.selectedIds]) {
-      if (!valid.has(id)) this.selectedIds.delete(id);
-    }
-    if (this.state.boxes.length) {
-      this.selected = Math.max(0, Math.min(this.selected, this.state.boxes.length - 1));
-      const cur = this.state.boxes[this.selected];
-      if (cur && !this.selectedIds.size) this.selectedIds.add(cur.id);
-    } else {
-      this.selected = 0;
-      this.selectedIds.clear();
-    }
+    this.core.syncSelectedIds();
   }
 
   select(index) {
