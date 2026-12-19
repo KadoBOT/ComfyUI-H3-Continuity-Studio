@@ -1,5 +1,5 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {LibraryManager} from './h3c_library_manager.mjs?v=5824af5a8d3c';
+import {ShellNotices, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName} from './h3c_shell_chrome.mjs?v=1d7325210b5a';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=c253500f4908';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -242,10 +242,6 @@ const CSS = `
   overflow: hidden; background: #15171c; color: var(--input-text, #ddd); font: 14px/1.45 system-ui, sans-serif; }
 .h3cx-studio * { box-sizing: border-box; }
 .h3cx-studio[hidden], .h3cx-studio [hidden] { display: none !important; }
-.h3cx-new-project { max-width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow:auto; padding:20px; background:#1d2027; color:var(--input-text, #ddd); font:14px/1.45 system-ui,sans-serif; border:1px solid #535b6c; }
-.h3cx-new-project::backdrop { background:#0009; }
-.h3cx-new-project button { margin-right:8px; margin-top:8px; }
-.h3cx-new-project .h3cx-field { margin:10px 0 6px; }
 .h3cx-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px;
   background: #1d2027; border-bottom: 1px solid #2c313c; }
 .h3cx-name { font-weight: 600; white-space: nowrap; }
@@ -417,8 +413,6 @@ const CSS = `
  .h3cx-studio input, .h3cx-studio select, .h3cx-studio textarea { font-size:16px; min-width:0; max-width:100%; }
  .h3cx-studio .h3ct-field { flex-wrap:wrap; }
  .h3cx-studio textarea { scroll-margin:12px; }
- .h3cx-new-project { max-height:calc(100dvh - 24px); padding:16px; }
- .h3cx-new-project button, .h3cx-new-project input { min-height:44px; font-size:16px; max-width:100%; }
  .h3cx-mobile-nav { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); flex:0 0 auto; gap:2px; padding:6px 4px calc(6px + env(safe-area-inset-bottom)); background:#1d2027; border-top:1px solid #343a46; }
  .h3cx-mobile-nav button { padding:10px 2px; font-size:12px; border-color:transparent; background:transparent; }
  .h3cx-mobile-nav button[aria-pressed="true"] { background:#293e60; border-color:#729cdd; }
@@ -426,12 +420,7 @@ const CSS = `
  .h3cx-mobile-more > button { text-align:left; }
  .h3cx-mobile-more .h3cx-project-actions { display:flex; flex-direction:column; }
 }
-.h3cx-conflict-banner, .h3cx-sync-notice { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
-  padding:6px 12px; font-size:12px; border-bottom:1px solid #2c313c; }
-.h3cx-conflict-banner { background:#3b2629; color:#ffd7d2; border-bottom-color:#6b3940; }
-.h3cx-sync-notice { background:#1d2b3c; color:#d6e5ff; border-bottom-color:#35527a; }
-.h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
-.h3cx-sync-notice-dismiss { margin-left:auto; min-height:22px !important; padding:0 6px !important; }
+.h3cx-studio > .h3cx-conflict-banner, .h3cx-studio > .h3cx-sync-notice { flex:0 0 auto; }
 .h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
 .h3cx-ai-check input[type="checkbox"] { margin:0; }
 .h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
@@ -503,8 +492,6 @@ export class Studio {
     this.mobileLayout = this.mobileMedia.matches;
     this.narrowMedia = matchMedia('(max-width:899px)');
     this.mobilePage = 'viewer';
-    this._conflictCallbacks = null;
-    this._syncNoticeOnDismiss = null;
     this._activityOverride = null;
     this._stillBatchActivity = false;
     this._userToggledBackend = null;
@@ -662,34 +649,9 @@ export class Studio {
       el('span', 'h3cx-grow'), this.projectActions);
     this.bar = bar;
     this.buildHistory();
-    this.conflictBanner = el('div', 'h3cx-conflict-banner');
-    this.conflictBanner.setAttribute('role', 'alert');
-    this.conflictBanner.hidden = true;
-    this.conflictText = el('span', null, '');
-    this.keepSavedBtn = button('Keep saved draft', 'Keep the draft stored on disk', () => {
-      const cb = this._conflictCallbacks?.onKeepSaved;
-      this.hideConflictBanner();
-      cb?.();
-    }, 'h3ct-primary');
-    this.loadWorkflowBtn = button('Load from workflow', 'Use the timeline embedded in this workflow', () => {
-      const cb = this._conflictCallbacks?.onLoadWorkflow;
-      this.hideConflictBanner();
-      cb?.();
-    });
-    this.conflictBanner.append(this.conflictText, this.keepSavedBtn, this.loadWorkflowBtn);
-
-    this.syncNoticeBanner = el('div', 'h3cx-sync-notice');
-    this.syncNoticeBanner.setAttribute('role', 'status');
-    this.syncNoticeBanner.setAttribute('aria-live', 'polite');
-    this.syncNoticeBanner.hidden = true;
-    this.syncNoticeText = el('span', 'h3cx-sync-notice-text', '');
-    this.syncNoticeDismissBtn = button('×', 'Dismiss update notice', () => {
-      const cb = this._syncNoticeOnDismiss;
-      this.hideSyncNotice();
-      cb?.();
-    }, 'h3cx-sync-notice-dismiss');
-    this.syncNoticeDismissBtn.setAttribute('aria-label', 'Dismiss update notice');
-    this.syncNoticeBanner.append(this.syncNoticeText, this.syncNoticeDismissBtn);
+    this.notices = new ShellNotices();
+    this.conflictBanner = this.notices.conflictBanner;
+    this.syncNoticeBanner = this.notices.syncNoticeBanner;
 
     const activity = el('div', 'h3cx-activity');
     this.writerCancel = el('span', 'h3cx-slot');
@@ -1095,98 +1057,23 @@ export class Studio {
   }
 
   openNewProject() {
-    if (!this.host || this.newProjectDialog?.open) return;
-    const host = this.host;
-    const dialog = this.newProjectDialog = el('dialog', 'h3cx-new-project');
-    dialog.setAttribute('aria-labelledby', 'h3cx-new-project-title');
-    const titleField = el('label', 'h3cx-field');
-    const titleInput = Object.assign(el('input'), {type: 'text', placeholder: 'Optional project title'});
-    titleInput.setAttribute('aria-label', 'Project title (optional)');
-    titleField.append(el('span', 'h3cx-label', 'Title (optional)'), titleInput);
-    dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project'), {id:'h3cx-new-project-title'}),
-      el('p', null, "Start a new blank project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
-      el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'),
-      titleField);
-    const message = el('p', 'h3cx-note');
-    message.setAttribute('aria-live', 'polite');
-    const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
-    const submit = async () => {
-      if (create.disabled) return;
-      create.disabled = true;
-      try {
-        await host.newProject({title: titleInput.value.trim()});
-        dialog.close();
-      } catch (error) {
-        dialog.close();
-        dialog.remove();
-        this.newProjectDialog = null;
-        this.showProjectError(error);
-      }
-    };
-    const create = button('Create project', 'Reset this Timeline inside the current workflow', submit, 'h3ct-primary');
-    const reason = host.newProjectBusy?.();
-    message.textContent = reason ?? '';
-    create.disabled = !!reason;
-    titleInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        submit();
-      }
-    });
-    dialog.append(message, cancel, create);
-    dialog.addEventListener('close', () => { dialog.remove(); this.newProjectDialog = null; });
-    this.root.append(dialog);
-    dialog.showModal();
-    titleInput.focus?.();
+    openNewProjectDialog(this);
   }
 
-  showConflictBanner({
-    onKeepSaved,
-    onLoadWorkflow,
-    message = 'Saved draft differs from workflow.',
-    keepLabel = 'Keep saved draft',
-    loadLabel = 'Load from workflow',
-  } = {}) {
-    this.hideSyncNotice();
-    this._conflictCallbacks = {onKeepSaved, onLoadWorkflow};
-    setText(this.conflictText, message);
-    setText(this.keepSavedBtn, keepLabel);
-    setText(this.loadWorkflowBtn, loadLabel);
-    this.conflictBanner.hidden = false;
+  showConflictBanner(options) {
+    this.notices.showConflict(options);
   }
 
   hideConflictBanner() {
-    this._conflictCallbacks = null;
-    if (this.conflictBanner) this.conflictBanner.hidden = true;
+    this.notices?.hideConflict();
   }
 
-  showSyncNotice(detail, {onDismiss = null} = {}) {
-    let text = '';
-    if (typeof detail === 'string') {
-      text = detail.trim();
-    } else if (detail && typeof detail === 'object') {
-      const title = String(detail.title || '').trim();
-      const parts = [];
-      if (title) parts.push(`“${title}”`);
-      if (Number.isFinite(detail.clipCount)) {
-        parts.push(`${detail.clipCount} ${detail.clipCount === 1 ? 'clip' : 'clips'}`);
-      }
-      const suffix = parts.length ? ` (${parts.join(' · ')})` : '';
-      text = `Updated externally${suffix} — synced.`;
-    }
-    if (!text) {
-      this.hideSyncNotice();
-      return;
-    }
-    setText(this.syncNoticeText, text);
-    this._syncNoticeOnDismiss = onDismiss;
-    this.syncNoticeBanner.hidden = false;
+  showSyncNotice(detail, options) {
+    this.notices.showSync(detail, options);
   }
 
   hideSyncNotice() {
-    this._syncNoticeOnDismiss = null;
-    if (this.syncNoticeText) setText(this.syncNoticeText, '');
-    if (this.syncNoticeBanner) this.syncNoticeBanner.hidden = true;
+    this.notices?.hideSync();
   }
 
   showActivity({text = '', onStop = null, actionLabel = '', onAction = null} = {}) {
@@ -1249,117 +1136,11 @@ export class Studio {
   }
 
   refreshProjectTrigger() {
-    const host = this.host;
-    if (!host || !this.nameEl) return;
-    const attached = Boolean(host.project || host.editor?.host?.projectAttached === true);
-    setText(this.nameLabel ?? this.nameEl, host.title());
-    this.nameEl.disabled = attached;
-    this.nameEl.classList.toggle('h3cx-name-plain', attached);
-    if (this.nameChevron) this.nameChevron.hidden = attached;
-    if (attached) {
-      this.nameEl.removeAttribute('aria-haspopup');
-      this.nameEl.title = host.sequenceName?.() ?? '';
-    } else {
-      this.nameEl.setAttribute('aria-haspopup', 'dialog');
-      this.nameEl.title = 'Open project library (Ctrl/Cmd+K)';
-    }
+    syncProjectName(this.host, {button: this.nameEl, label: this.nameLabel ?? this.nameEl, chevron: this.nameChevron});
   }
 
   openLibrary() {
-    if (!this.host || this.host.project || this.host.editor?.host?.projectAttached === true) return;
-    if (!this.libraryManager) {
-      this.libraryManager = new LibraryManager({
-        mount: this.root,
-        request: (path, body) => this.host?.libraryRequest?.(path, body),
-        currentId: () => {
-          const host = this.host;
-          if (!host) return null;
-          const pid = typeof host.projectId === 'function' ? host.projectId() : host.projectId;
-          return pid || host.projectStore?.projectId || host.existingProjectId?.() || null;
-        },
-        canOpen: () => true,
-        supportsDeleteMediaOption: () => true,
-        openProject: async (proj) => { await this.host?.switchProject?.(proj.id); },
-        createProject: async () => { this.libraryManager?.close(); this.openNewProject(); },
-        onCurrentRemoved: async (ids, action) => { await this.host?.handleCurrentProjectRemoved?.(ids, action); },
-        clientId: () => this.host?.projectStore?.clientId ?? null,
-        onCurrentRenamed: async (title, updatedProject) => {
-          const host = this.host;
-          if (!host || host.removed || host.project) return;
-          const store = host.projectStore;
-          const cleanTitle = String(updatedProject?.display_title || updatedProject?.title || title || '').trim();
-          if (cleanTitle) {
-            try {
-              host.editor?.flushTyping?.();
-              const raw = host.widget?.value ?? host.editor?.host?.read?.() ?? '{}';
-              const doc = parseJSON(raw || '{}');
-              if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
-                doc.story = {...(doc.story && typeof doc.story === 'object' ? doc.story : {}), title: cleanTitle};
-                if (typeof host.writeTimeline === 'function') {
-                  host.writeTimeline(stringifyJSON(doc), false, true);
-                } else if (host.widget) {
-                  host.widget.value = stringifyJSON(doc);
-                }
-                host.editor?.load?.();
-                host.node?.setDirtyCanvas?.(true, true);
-              }
-            } catch {
-              // ignore unparseable timeline JSON
-            }
-          }
-          if (store) {
-            let nextRev = typeof updatedProject?.revision === 'number' ? updatedProject.revision : null;
-            let nextDiskSig = typeof updatedProject?.disk_sig === 'string' && updatedProject.disk_sig ? updatedProject.disk_sig : null;
-            if ((nextRev == null || !nextDiskSig) && store.projectId && typeof store.pollMeta === 'function') {
-              try {
-                const meta = await store.pollMeta(store.projectId);
-                if (typeof meta?.revision === 'number') nextRev = meta.revision;
-                if (typeof meta?.disk_sig === 'string' && meta.disk_sig) nextDiskSig = meta.disk_sig;
-              } catch {
-                // fall back to local revision increment below
-              }
-            }
-            if (nextRev == null && typeof store.revision === 'number') {
-              nextRev = store.revision + 1;
-            }
-            if (nextRev != null) {
-              store.revision = nextRev;
-              if (host.node) {
-                host.node.properties ??= {};
-                host.node.properties.h3c_project_revision = nextRev;
-              }
-            }
-            if (nextDiskSig) store.diskSig = nextDiskSig;
-            if (store.lastLoaded && typeof store.lastLoaded === 'object') {
-              const nextTimeline = store.lastLoaded.timeline && typeof store.lastLoaded.timeline === 'object'
-                ? {
-                    ...store.lastLoaded.timeline,
-                    story: {
-                      ...(store.lastLoaded.timeline.story && typeof store.lastLoaded.timeline.story === 'object'
-                        ? store.lastLoaded.timeline.story : {}),
-                      ...(cleanTitle ? {title: cleanTitle} : {}),
-                    },
-                  }
-                : store.lastLoaded.timeline;
-              store.lastLoaded = {
-                ...store.lastLoaded,
-                ...(cleanTitle ? {title: cleanTitle} : {}),
-                ...(nextRev != null ? {revision: nextRev} : {}),
-                ...(nextDiskSig ? {disk_sig: nextDiskSig} : {}),
-                timeline: nextTimeline,
-              };
-            }
-          }
-          this.refreshProjectTrigger();
-          this.refresh?.();
-        },
-        onMutated: () => {
-          this.refreshProjectTrigger();
-          this.refresh?.();
-        },
-      });
-    }
-    return this.libraryManager.open();
+    return openProjectLibrary(this);
   }
 
   onProjectSwitched() {
@@ -1626,20 +1407,7 @@ export class Studio {
   }
 
   showProjectError(error) {
-    const dialog = this.projectErrorDialog = el('dialog', 'h3cx-new-project');
-    dialog.setAttribute('aria-labelledby', 'h3cx-project-error-title');
-    const message = el('p', null, error?.message ?? String(error));
-    message.setAttribute('role', 'alert');
-    dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project failed'), {id:'h3cx-project-error-title'}), message);
-    dialog.append(button('Back to graph', 'Dismiss the error and return to ComfyUI’s workflow tabs', () => { this.close(); dialog.close(); }));
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      this.projectErrorDialog = null;
-      (this.root.hidden ? document.querySelector('canvas') : this.root)?.focus();
-    });
-    document.body.append(dialog);
-    dialog.showModal();
-    dialog.querySelector('button').focus();
+    showProjectErrorDialog(this, error);
   }
 
   // With `link: false` the Cast page leaves boxes without a cast unlinked, as when the Studio follows an Undo.
