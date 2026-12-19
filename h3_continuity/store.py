@@ -1,5 +1,6 @@
 """Sequence folders: manifest, segment files and archived takes."""
 
+import datetime
 import hashlib
 import io
 import json
@@ -19,6 +20,8 @@ from safetensors.torch import save_file
 from .timing import seconds
 
 MANIFEST = "manifest.json"
+# What a file in use put off in a sequence folder: see `release_held`.
+HELD = "held.json"
 OVERLAP_SUFFIX = "_overlap.mp4"
 MEMORY_FRAMES_SUFFIX = "_mem.zip"
 _NAME = re.compile(r"[A-Za-z0-9_\-. ]{1,64}")
@@ -62,6 +65,16 @@ def write_manifest(folder, manifest):
         else:
             manifest.pop("vacated", None)
     os.makedirs(folder, exist_ok=True)
+    _dump_manifest(folder, manifest)
+    # Only files the manifest on disk no longer names are released.
+    try:
+        if release_held(folder, manifest):
+            _dump_manifest(folder, manifest)
+    except OSError:
+        pass  # what could not be released stays listed for the next write
+
+
+def _dump_manifest(folder, manifest):
     path = os.path.join(folder, MANIFEST)
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
@@ -327,18 +340,25 @@ def free_stem(folder, manifest, index):
     return candidate
 
 
-def archive_box(folder, manifest, box_id, now):
-    """Move the saved segments of box `box_id` (only those) into takes/; returns their indices."""
-    kept, moved = [], []
-    for entry in manifest["segments"]:
-        if box_id is None or box_of(entry) != box_id:
-            kept.append(entry)
-            continue
-        relative = move_take(folder, entry["stem"], now)
-        manifest.setdefault("takes", []).append(
-            {"index": entry["index"], "archived": now.isoformat(timespec="seconds"), "folder": relative})
-        moved.append(entry["index"])
-    manifest["segments"] = kept
+def archive_box(folder, manifest, box_id, now, *, waiting=None):
+    """Move the saved segments of box `box_id` (only those) into takes/; returns their indices. With a `waiting`
+    list, a segment whose files another program keeps from being moved or copied leaves the manifest all the same
+    and its index joins the list: `release_held` moves it to takes/ once its files are free, so the take that
+    replaces it never waits for that program."""
+    moved = []
+    for entry in [item for item in manifest["segments"] if box_id is not None and box_of(item) == box_id]:
+        try:
+            relative = move_take(folder, entry["stem"], now)
+        except OSError:
+            if waiting is None:
+                raise
+            _hold(folder, takes=[{"stem": entry["stem"], "index": entry["index"]}])
+            waiting.append(entry["index"])
+        else:
+            manifest.setdefault("takes", []).append(
+                {"index": entry["index"], "archived": now.isoformat(timespec="seconds"), "folder": relative})
+            moved.append(entry["index"])
+        manifest["segments"] = [item for item in manifest["segments"] if item is not entry]
     return moved
 
 
@@ -374,11 +394,125 @@ def _take_folder(folder, stem, now):
 
 
 def move_take(folder, stem, now):
-    """Moves the files named `stem.*` and `stem_*` into a new folder under takes/; returns that folder."""
+    """Moves the files named `stem.*` and `stem_*` into a new folder under takes/; returns that folder. A file
+    another program has open is copied there and removed once it is free (see `move_files`). When a file can be
+    neither moved nor copied, the files already moved go back and the error is raised, so a take is never split
+    between two folders."""
     relative = _take_folder(folder, stem, now)
-    for name in _stem_files(folder, stem):
-        shutil.move(os.path.join(folder, name), os.path.join(folder, relative, name))
+    moves = []
+    try:
+        _hold(folder, files=move_files(folder, stem, relative, moves))
+    except OSError:
+        undo_moves(folder, moves, None)
+        shutil.rmtree(os.path.join(folder, relative), ignore_errors=True)
+        raise
     return relative
+
+
+def move_files(folder, stem, relative, moves):
+    """Moves the files of `stem` into takes/ folder `relative`, adding each as (from, to) to `moves`. Windows
+    renames no file another program has open, such as a take playing in the Studio viewer: that file is copied, and
+    the names of the originals that stay behind are returned for `hold_files`."""
+    left = []
+    for name in _stem_files(folder, stem):
+        source, target = os.path.join(folder, name), os.path.join(folder, relative, name)
+        try:
+            _replace_with_retry(source, target)
+        except OSError:
+            shutil.copy2(source, target)
+            try:
+                os.remove(source)
+            except OSError:
+                left.append(name)
+                continue
+        moves.append((source, target))
+    return left
+
+
+def hold_files(folder, names):
+    """Lists files `move_files` left behind in `folder`, for `release_held` to remove once they are free."""
+    _hold(folder, files=names)
+
+
+def _held(folder):
+    """{"files": names to remove, "takes": {"stem", "index"} of takes to move}: what `release_held` has left to do."""
+    try:
+        with open(os.path.join(folder, HELD), encoding="utf-8") as f:
+            found = json.load(f)
+    except (OSError, ValueError):
+        found = None
+    found = found if isinstance(found, dict) else {}
+
+    def named(name):  # a file or stem of this folder, never a path out of it
+        return isinstance(name, str) and name not in ("", ".", "..") and os.path.basename(name) == name
+
+    return {"files": [name for name in found.get("files") or [] if named(name)],
+            "takes": [take for take in found.get("takes") or [] if isinstance(take, dict) and named(take.get("stem"))]}
+
+
+def _hold(folder, files=(), takes=()):
+    if not files and not takes:
+        return
+    held = _held(folder)
+    held["files"] += [name for name in files if name not in held["files"]]
+    held["takes"] += [take for take in takes if take["stem"] not in {item["stem"] for item in held["takes"]}]
+    _write_held(folder, held)
+
+
+def _write_held(folder, held):
+    path = os.path.join(folder, HELD)
+    if not held["files"] and not held["takes"]:
+        if os.path.exists(path):
+            os.remove(path)
+        return
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"version": 1, **held}, f, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def _stems(found):
+    """Every file stem named anywhere in a manifest."""
+    if isinstance(found, dict):
+        if isinstance(found.get("stem"), str):
+            yield found["stem"]
+        found = list(found.values())
+    if isinstance(found, list):
+        for value in found:
+            yield from _stems(value)
+
+
+def release_held(folder, manifest):
+    """Finishes what a file in use put off, as far as the files are free now: moves the takes `archive_box` left
+    waiting to takes/, and removes the originals `move_files` copied. Files of a stem `manifest` names are in use
+    again and are left alone. Returns whether it listed a moved take in `manifest`."""
+    if not os.path.exists(os.path.join(folder, HELD)):
+        return False
+    stems = set(_stems(manifest))
+    waiting, listed = [], False
+    for take in _held(folder)["takes"]:
+        if take["stem"] in stems or not _stem_files(folder, take["stem"]):
+            continue
+        now = datetime.datetime.now()
+        try:
+            relative = move_take(folder, take["stem"], now)
+        except OSError:
+            waiting.append(take)
+            continue
+        manifest.setdefault("takes", []).append(
+            {"index": take.get("index"), "archived": now.isoformat(timespec="seconds"), "folder": relative})
+        listed = True
+    left = []
+    for name in _held(folder)["files"]:  # read again: a take moved above may have left files of its own
+        if any(name.startswith((stem + ".", stem + "_")) for stem in stems):
+            continue
+        try:
+            os.remove(os.path.join(folder, name))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            left.append(name)
+    _write_held(folder, {"files": left, "takes": waiting})
+    return listed
 
 
 def put_back_take(folder, stem, relative, now):

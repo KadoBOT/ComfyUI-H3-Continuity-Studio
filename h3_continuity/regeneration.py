@@ -5,6 +5,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import shutil
 
 from safetensors import SafetensorError
 
@@ -230,7 +231,7 @@ def _commit(folder, entry, recovery, now):
     store.align(manifest, [box.id for box in parsed.boxes])
     ids = {recovery["box"], *(item["id"] for item in result["affected"])}
     bridge_ids = {item["id"] for item in result["bridges"]}
-    moves, folders = [], []
+    moves, folders, left = [], [], []
     try:
         for key in ("segments", "bridges"):
             removed = []
@@ -238,8 +239,7 @@ def _commit(folder, entry, recovery, now):
                 if (store.box_of(old) in ids if key == "segments" else old["box"] in bridge_ids):
                     relative = store._take_folder(folder, old["stem"], now)
                     folders.append(relative)
-                    for file in store._stem_files(folder, old["stem"]):
-                        store._move(os.path.join(folder, file), os.path.join(folder, relative, file), moves)
+                    left += store.move_files(folder, old["stem"], relative, moves)
                     manifest.setdefault("takes", []).append({
                         "index" if key == "segments" else "bridge": old["index"] if key == "segments" else old["box"],
                         "archived": now.isoformat(timespec="seconds"), "folder": relative})
@@ -253,8 +253,11 @@ def _commit(folder, entry, recovery, now):
     except Exception:
         store.undo_moves(folder, moves, None)
         for relative in reversed(folders):
-            path = os.path.join(folder, relative)
-            if not os.listdir(path):
-                os.rmdir(path)
+            # What is left in a folder is the copy of a file that was in use; its original never moved.
+            shutil.rmtree(os.path.join(folder, relative), ignore_errors=True)
         raise
+    try:
+        store.hold_files(folder, left)
+    except OSError:
+        pass  # unlisted, the originals just stay beside the new take
     return manifest
