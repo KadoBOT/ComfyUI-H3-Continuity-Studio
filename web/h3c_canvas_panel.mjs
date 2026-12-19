@@ -3,10 +3,10 @@
 // sound: its few fields and the clips it is plugged into. Every change goes through the film core, or through the
 // Cast functions Classic's Cast page calls.
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS } from './h3c_canvas_board.mjs?v=15569afca4a7';
+import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS } from './h3c_canvas_board.mjs?v=7d20578d94f2';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
-import { decorateIcon } from './h3c_icons.mjs?v=2123dfc8c97d';
-import { button, el } from './h3c_canvas_view.mjs?v=d66b2ea8a58d';
+import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
+import { button, el } from './h3c_canvas_view.mjs?v=4bf9754e1655';
 
 const ROLE_WORDS = {picture: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};
@@ -486,7 +486,9 @@ export class CanvasPanel {
     }
 
     if (this.decide && this.decide.box !== box.id) this.decide = null;
-    const asking = viewing ? 'use' : this.decide?.box === box.id && inUse ? 'keep' : '';
+    // The question does not wait for the takes list: without it the take is kept by what it is, not by number.
+    const asking = viewing ? 'use' : this.decide?.box === box.id && item?.video ? 'keep' : '';
+    const ready = inUse ? `take ${inUse.number}` : 'this take';
     this.decideBox.hidden = !asking;
     const decideSignature = JSON.stringify([asking, viewing?.folder ?? null, inUse?.number ?? null, viewing?.usable ?? null, locked, busy]);
     if (this.decideBox.dataset.signature !== decideSignature) {
@@ -508,11 +510,11 @@ export class CanvasPanel {
           this.on.onGenerate?.(index, {again: true});
         }, 'Make another take with a new seed. This one is kept in the takes list.');
         again.disabled = locked || busy;
-        row.append(button(`Keep take ${inUse.number}`, 'h3cv-btn h3cv-primary', () => {
+        row.append(button(`Keep ${ready}`, 'h3cv-btn h3cv-primary', () => {
           this.decide = null;
           this.refresh();
         }), again);
-        this.decideBox.replaceChildren(el('strong', '', `Take ${inUse.number} is ready`),
+        this.decideBox.replaceChildren(el('strong', '', inUse ? `Take ${inUse.number} is ready` : 'The take is ready'),
           el('span', '', 'Watch it above. Keep it, or try again for a different result.'), row);
       } else this.decideBox.replaceChildren();
     }

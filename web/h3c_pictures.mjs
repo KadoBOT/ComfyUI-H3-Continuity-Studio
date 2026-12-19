@@ -4,7 +4,7 @@
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import { referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
 import { freeSlots, highestSlot, pictureRefs, usedBy, addPictures, removePicture } from './h3c_picture_slots.mjs?v=68637279cb58';
-import { decorateIcon } from './h3c_icons.mjs?v=2123dfc8c97d';
+import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const STYLE_ID = 'h3cq-style';
 const CSS = '.h3ct-text.h3cq-title { flex: 1 1 160px; width: auto; min-width: 120px; }';

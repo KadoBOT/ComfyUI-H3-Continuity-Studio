@@ -1,6 +1,6 @@
 // The chrome every full-window view of a film needs, written once: the conflict banner, the sync notice, the
 // project library, the New project dialog, the film's name and the Canvas | Classic switch. The Classic Studio and Canvas each mount these.
-import {LibraryManager} from './h3c_library_manager.mjs?v=5824af5a8d3c';
+import {LibraryManager} from './h3c_library_manager.mjs?v=e1529ce3e672';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 

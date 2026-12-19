@@ -22,7 +22,9 @@ const PAD = 32;
 const LINE_Y = CARD.h + 72;
 const SHELF_Y = LINE_Y + CLIP.h + 84;
 const END_CAP = 44;
-const JOIN_Y = LINE_Y + 86;
+// How far below a clip card's top the line of joins runs: through the middle of its picture.
+export const JOIN_RISE = 88;
+const JOIN_Y = LINE_Y + JOIN_RISE;
 
 const STATE_LABELS = {empty: 'Not written yet', ready: 'Not generated yet', generating: 'Generating…', done: 'Done',
   outdated: 'Out of date'};

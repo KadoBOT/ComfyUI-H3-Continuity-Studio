@@ -1,8 +1,8 @@
 // Canvas's board: the film as clip cards on a line, the joins between them, the cards plugged into them and the
 // wires, on a surface that pans and zooms. On a phone the same film is a list. The view draws what boardOf() made
 // and reports what the user did; it changes nothing itself.
-import { BOARD_JOINS, CLIP, JOIN_HELP, JOIN_WORDS } from './h3c_canvas_board.mjs?v=15569afca4a7';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=2123dfc8c97d';
+import { BOARD_JOINS, CLIP, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=7d20578d94f2';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const ZOOM = {min: 0.25, max: 1.5, step: 1.2};
@@ -138,8 +138,8 @@ export class BoardView {
     this.zoomBar.setAttribute('role', 'group');
     this.zoomBar.setAttribute('aria-label', 'Zoom');
     const out = button('', '', () => this.zoomBy(1 / ZOOM.step)), into = button('', '', () => this.zoomBy(ZOOM.step));
-    decorateIcon(out, 'collapse', 'Zoom out');
-    decorateIcon(into, 'expand', 'Zoom in');
+    decorateIcon(out, 'minus', 'Zoom out');
+    decorateIcon(into, 'plus', 'Zoom in');
     this.zoomBar.append(out, this.zoomLabel, into,
       button('Fit', '', () => this.fit({glide: true}), 'Show the whole film'), this.tidyButton);
     this.hint = el('p', 'h3cv-hint', 'Drag the background to move around. Ctrl + scroll zooms. Drag a card onto a clip to plug it in.');
@@ -226,7 +226,7 @@ export class BoardView {
     this.endButton.setAttribute('aria-haspopup', 'menu');
     this.endButton.disabled = !!options.readOnly;
     this.endButton.style.left = px(board.end.x);
-    this.endButton.style.top = px(board.end.y + board.end.h / 2 - 22);
+    this.endButton.style.top = px(board.end.y + JOIN_RISE - 22);
     this.layer.replaceChildren(
       ...board.clips.map((clip) => this.clip(clip, options)),
       ...board.joins.map((join) => this.join(join)),
@@ -264,7 +264,7 @@ export class BoardView {
       const to = board.clips[join.index], from = board.clips[join.index - 1];
       return path(`M ${from.x + from.w} ${join.y} L ${to.x} ${join.y}`, `h3cv-wire-${join.kind}`);
     });
-    const end = board.clips.length ? [path(`M ${board.end.x - 36} ${board.joins[0]?.y ?? board.end.y + 86} L ${board.end.x} ${board.end.y + board.end.h / 2}`,
+    const end = board.clips.length ? [path(`M ${board.end.x - 36} ${board.end.y + JOIN_RISE} L ${board.end.x} ${board.end.y + JOIN_RISE}`,
       'h3cv-wire-transition')] : [];
     const plugs = board.wires.map((wire) => {
       const bend = Math.max(24, Math.abs(wire.y2 - wire.y1) / 2) * (wire.y2 > wire.y1 ? 1 : -1);
