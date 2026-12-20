@@ -1,7 +1,7 @@
 // Canvas's film settings: the few things that hold for the whole film. Its size, how much each clip carries over
 // from the clip before, and what is said before every clip. The first three are kept on the node; the last is in
 // the film and goes through the film core.
-import { button, el } from './h3c_canvas_view.mjs?v=956ab383db28';
+import { button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
 
 const CARRY_WORDS = {22: 'The last 0.9 s of the clip before', 39: 'The last 1.6 s of the clip before',
   90: 'The last 3.75 s of the clip before', 141: 'The last 5.9 s of the clip before'};

@@ -3,11 +3,11 @@
 // tool rail, the board, the side panel and the film bar; the host talks to it by the same names it uses for the
 // Classic Studio. Nothing here knows the Classic Studio's code.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=2e098fa065dd';
-import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=c944fcd1a9fb';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=956ab383db28';
-import { FilmSettings } from './h3c_canvas_settings.mjs?v=93b6694a0f1e';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=1fc7eaae627c';
+import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=aa3e38380e00';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=a9ba63d06369';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=5027ba91e2be';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=464e19bc37a5';
 import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=636de5e90c3e';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
@@ -39,6 +39,8 @@ export class Canvas {
     this.awaiting = null;
     this.wantDownload = false;
     this.wantPlay = false;
+    this.wantJoin = null;
+    this.stopRegion = null;
     this.activity = null;
     this.unsubscribe = null;
     this.frame = null;
@@ -75,6 +77,7 @@ export class Canvas {
       onAct: (index, kind) => (kind === 'describe' ? this.describe(index) : this.generate(index)),
       onJoin: (index, kind) => this.change(() => this.core.setJoinOf(index, kind)),
       onBridge: (index, what) => this.bridge(index, what),
+      onPlayJoin: (index) => this.playFilm(index),
       onAdd: (kind) => this.addClip(kind),
       onMove: (index, target) => this.change(() => this.core.moveTo(index, target)),
       onDelete: (index) => this.change(() => this.core.deleteClip(index)),
@@ -231,6 +234,7 @@ export class Canvas {
     foot.append(this.filmNote, close);
     dialog.append(this.filmVideo, foot);
     dialog.addEventListener('close', () => {
+      this.stopRegion?.();
       this.filmVideo.pause?.();
       this.filmVideo.removeAttribute('src');
       this.filmVideo.load?.();
@@ -259,6 +263,7 @@ export class Canvas {
       this.panelOpen = false;
       this.awaiting = null;
       this.wantDownload = this.wantPlay = false;
+      this.wantJoin = null;
       this.hideConflictBanner();
       this.hideSyncNotice();
       this.hideActivity();
@@ -456,7 +461,8 @@ export class Canvas {
     const board = this.board = boardOf({state, statusOf, connected: host.connected?.() ?? null, positions,
       generating: busy?.number ?? null, viewUrl: (file) => host.viewUrl(file), readOnly,
       bridgeOf: (id) => (core.stale ? undefined : core.bridgeStatusOf(id)),
-      bridgeBlock: (index) => bridgeBlockText(core.bridgeCheck(index))});
+      bridgeBlock: (index) => bridgeBlockText(core.bridgeCheck(index)),
+      playBlock: (index) => this.joinPlayBlock(index)});
     const blank = !board.notice && !this.started && (state.boxes.length === 0 || model.isStarterBlankTimeline(state, statusOf));
     const bridged = this.card?.startsWith('bridge:') ? this.card.slice(7) : null;
     if (this.card && !(bridged ? board.joins.some((join) => join.bridge?.key === this.card) : board.cards.some((card) => card.key === this.card))) this.card = null;
@@ -506,8 +512,10 @@ export class Canvas {
     this.playButton.title = play.title;
     this.playButton.disabled = !play.file && !(play.canBuild && !attached);
     if (this.wantPlay && play.file) {
+      const join = this.wantJoin;
       this.wantPlay = false;
-      this.showFilm(play);
+      this.wantJoin = null;
+      this.showFilm(play, join);
     }
     const signature = JSON.stringify([board.segments, selected, this.card]);
     if (this.segments.dataset.signature !== signature) {
@@ -741,12 +749,15 @@ export class Canvas {
     link.remove();
   }
 
-  playFilm() {
+  // Plays the film, or with `join` the few seconds around the join into that clip. A film that is not put together yet
+  // is asked for first and plays when it arrives.
+  playFilm(join = null) {
     const play = this.play;
     if (!play) return;
-    if (play.file) return this.showFilm(play);
+    if (play.file) return this.showFilm(play, join);
     if (!play.canBuild) return;
     this.wantPlay = true;
+    this.wantJoin = join;
     Promise.resolve(this.host.buildVideo?.('draft')).then((status) => {
       if (status?.ok === false) this.wantPlay = false;
       if (this.host) this.refresh();
@@ -755,11 +766,46 @@ export class Canvas {
     this.playButton.disabled = true;
   }
 
-  showFilm(play) {
+  // Why the join into clip `index` cannot play yet, or '' when it can.
+  joinPlayBlock(index) {
+    const play = filmPlay(this.core.status);
+    const attached = !!this.host?.project || this.core.host.projectAttached === true;
+    const can = play.file || (play.canBuild && !attached);
+    if (can && this.core.joinRegion(index)) return '';
+    return `Generate clip ${index} and clip ${index + 1} first. Then the join can play.`;
+  }
+
+  showFilm(play, join = null) {
+    const region = join == null ? null : this.core.joinRegion(join);
+    this.stopRegion?.();
     this.filmVideo.src = this.host.viewUrl(play.file);
-    this.filmNote.textContent = play.title;
+    this.filmNote.textContent = region ? `The end of clip ${join} into clip ${join + 1}.` : play.title;
     if (!this.filmPlayer.open) this.filmPlayer.showModal?.();
-    this.filmVideo.play?.()?.catch?.(() => {});
+    if (region) this.playRegion(region);
+    else this.filmVideo.play?.()?.catch?.(() => {});
+  }
+
+  // Plays the film from `start` and pauses it at `end`; after that the player is the viewer's again.
+  playRegion({start, end}) {
+    const video = this.filmVideo;
+    const begin = () => {
+      video.removeEventListener('loadedmetadata', begin);
+      video.currentTime = start;
+      video.play?.()?.catch?.(() => {});
+    };
+    const onTime = () => {
+      if (video.currentTime < end) return;
+      video.pause?.();
+      stop();
+    };
+    const stop = () => {
+      video.removeEventListener('timeupdate', onTime);
+      video.removeEventListener('loadedmetadata', begin);
+      if (this.stopRegion === stop) this.stopRegion = null;
+    };
+    this.stopRegion = stop;
+    video.addEventListener('timeupdate', onTime);
+    video.addEventListener('loadedmetadata', begin);
   }
 
   key(event) {

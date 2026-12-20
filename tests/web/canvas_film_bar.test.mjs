@@ -112,3 +112,60 @@ test('progress shows beside Stop while a clip generates, and Stop asks the host'
   view.stopButton.click();
   assert.deepEqual(host.calls, [['stop']]);
 });
+
+const joinMenu = (view, at) => {
+  byClass(view.root, 'h3cv-join')[at].click();
+  return menuItems(view).find((item) => /Play this join/.test(item.textContent));
+};
+
+test('a join plays from its menu: the end of one clip into the next, then it stops', () => {
+  const {view, core, host} = canvasOn(three());
+  const blocked = joinMenu(view, 0);
+  assert.equal(blocked.disabled, true);
+  assert.match(blocked.textContent, /Generate clip 1 and clip 2 first/);
+  view.view.menu.close();
+  core.setStatus({...statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4'], ['done', 'c.mp4']]), full_video: file('film.mp4')});
+  view.refresh();
+  const play = joinMenu(view, 1);
+  assert.equal(play.disabled, false);
+  play.click();
+  assert.equal(view.filmPlayer.open, true);
+  assert.equal(view.filmVideo.src, '/view?filename=film.mp4');
+  assert.equal(view.filmNote.textContent, 'The end of clip 2 into clip 3.');
+  view.filmVideo.fire('loadedmetadata');
+  assert.equal(view.filmVideo.currentTime, 6.25);
+  let paused = 0;
+  view.filmVideo.pause = () => { paused += 1; };
+  view.filmVideo.currentTime = 8;
+  view.filmVideo.fire('timeupdate');
+  assert.equal(paused, 0);
+  view.filmVideo.currentTime = 9.8;
+  view.filmVideo.fire('timeupdate');
+  assert.equal(paused, 1);
+  view.filmVideo.currentTime = 11;
+  view.filmVideo.fire('timeupdate');
+  assert.equal(paused, 1, 'after the join has played, the player is the viewer\'s');
+  assert.deepEqual(host.calls, []);
+});
+
+test('a join with no film yet asks for a quick preview, then plays the join', async () => {
+  const {view, core, host} = canvasOn(three());
+  const made = statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4']]);
+  core.setStatus({...made, video_export: {mode: 'so_far', can_build: true, boxes: 2, total: 3, ready: false}});
+  view.refresh();
+  assert.equal(joinMenu(view, 1).disabled, true, 'clip 3 has no take');
+  view.view.menu.close();
+  joinMenu(view, 0).click();
+  await tick();
+  assert.deepEqual(host.calls, [['build', 'draft']]);
+  assert.equal(view.filmPlayer.open, false);
+  core.setStatus({...made, preview_video: {file: file('sofar.mp4'), boxes: 2, total: 3}, video_export: {mode: 'so_far', can_build: true, boxes: 2, total: 3, ready: true}});
+  view.refresh();
+  assert.equal(view.filmPlayer.open, true);
+  assert.equal(view.filmNote.textContent, 'The end of clip 1 into clip 2.');
+  view.filmVideo.fire('loadedmetadata');
+  assert.equal(view.filmVideo.currentTime, 2.25);
+  view.filmPlayer.close();
+  view.playButton.click();
+  assert.match(view.filmNote.textContent, /first 2 of 3 clips/);
+});

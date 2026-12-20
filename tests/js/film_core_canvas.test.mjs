@@ -398,3 +398,15 @@ test('a board sets when a clip switches to its other video, the fade and whose s
   assert.equal(core.setSwapOf(1, 4, 30), false);
   assert.equal(core.setSwapOf(0, 0, 30), false);
 });
+
+test('joinRegion is the three and a half seconds around a join, once a video can cover it', () => {
+  const {core} = coreOn(film([clip('a', {frames: 48}), clip('b', {frames: 48}), clip('c', {frames: 48})]));
+  assert.equal(core.joinRegion(1), null);
+  core.setStatus({ok: true, full_video: null, boxes: [{status: 'done'}, {status: 'done'}, {status: 'pending'}],
+    video_export: {mode: 'so_far', can_build: true, boxes: 2, total: 3, ready: false, building: false}});
+  assert.equal(core.joinRegion(0), null);
+  assert.deepEqual(core.joinRegion(1), {start: 0.25, end: 3.75});
+  assert.equal(core.joinRegion(2), null);
+  core.setStatus({ok: true, full_video: {filename: 'film.mp4'}, boxes: [{status: 'done'}, {status: 'done'}, {status: 'done'}]});
+  assert.deepEqual(core.joinRegion(2), {start: 2.25, end: 5.75});
+});

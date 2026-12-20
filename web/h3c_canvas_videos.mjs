@@ -3,7 +3,7 @@
 // change goes through the film core.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
 import { MAX_FADE, SWAPS_DONT_FIT, switchFits } from './h3c_layers.mjs?v=1d09bac72502';
-import { button, el } from './h3c_canvas_view.mjs?v=956ab383db28';
+import { button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
 
 const STATE_WORDS = {done: 'Done', outdated: 'Out of date', ready: 'Not generated yet'};
 const FADES = [[0, 'A hard cut'], [6, 'A quick fade'], [MAX_FADE, 'A soft fade']];

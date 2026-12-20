@@ -2,7 +2,7 @@
 // length, what happens in it, and the way to generate it on its own. Every change goes through the film core. A
 // bridge that replaces footage around the cut needs frame-accurate review, so it is shown here and edited in Classic.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { button, el } from './h3c_canvas_view.mjs?v=956ab383db28';
+import { button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
 
 export class BridgePart {
   // on: onGenerate(index, {again}), onRemove(index), onChanged().

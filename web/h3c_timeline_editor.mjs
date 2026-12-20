@@ -24,12 +24,12 @@ import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
 import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=51bb13c20d18';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=6c0717e38295';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
-import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=5dd5b46ba089';
+import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=7a61ac46352f';
 import { MAX_TAKES, TakesPanel, renderLabel } from './h3c_takes.mjs?v=a42298305db3';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=779e45b3fe1b';
-import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, MAX_MOMENTS, allocateBatchSeeds, hasTake } from './h3c_film_core.mjs?v=bdddf04e8c53';
+import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, MAX_MOMENTS, allocateBatchSeeds, hasTake } from './h3c_film_core.mjs?v=e5b41890dfbd';
 
 export { MAX_TAKES, TYPING_PAUSE, allocateBatchSeeds };
 
@@ -1314,32 +1314,8 @@ export class TimelineEditor {
 
   // Region (~3.5 s) around the start of clip `index` on the active or buildable movie clock, or null.
   joinPreviewRegion(index = this.selected) {
-    const box = this.state.boxes[index];
-    if (!box || this.pickedLayer()) return null;
-    if (tracks.enabled(this.state) ? tracks.previousIndex(this.state, index, false) === null : index <= 0) return null;
-    if (this.status?.ok !== true || this.queuing) return null;
-    const shown = exportedVideo(this.status);
-    const ve = this.status.video_export;
-    if (!shown?.file && !ve?.can_build) return null;
-    const seamFrame = tracks.startFrame(this.state, box.id);
-    if (!(seamFrame > 0)) return null;
-    let at;
-    if (shown?.file && this.videoClock?.length) {
-      const covered = this.videoClock.reduce((most, [, count, start, moves]) => Math.max(most, moves ? start + count : start), 0);
-      if (seamFrame >= covered) return null;
-      at = videoSeconds(this.videoClock, seamFrame);
-    } else if (shown?.file) {
-      const limit = shown.preview?.frames ?? model.totalFrames(this.state);
-      if (seamFrame >= limit) return null;
-      at = seamFrame / model.FPS;
-    } else {
-      if (ve.mode === 'so_far' && !(index < ve.boxes)) return null;
-      if (ve.mode === 'partial' && (this.status.boxes?.[index]?.status !== 'done' && this.status.boxes?.[index - 1]?.status !== 'done')) return null;
-      if (seamFrame >= model.totalFrames(this.state)) return null;
-      at = seamFrame / model.FPS;
-    }
-    if (at == null) return null;
-    return {start: Math.max(0, Number((at - 1.75).toFixed(3))), end: Number((at + 1.75).toFixed(3))};
+    if (this.pickedLayer() || this.queuing) return null;
+    return this.core.joinRegion(index);
   }
 
   // The picked video as describeBox sees it: what it renders as and what stops Generate.

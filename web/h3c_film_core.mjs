@@ -10,6 +10,7 @@ import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=1d09bac
 import {MAX_TAKES, followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
 import {addPictures, removePicture, usedBy} from './h3c_picture_slots.mjs?v=43efd8b6bc1b';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {joinRegion} from './h3c_partial_video.mjs?v=7a61ac46352f';
 import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=779e45b3fe1b';
 
 // A clip Render skips: it has a saved take, current or outdated.
@@ -662,6 +663,11 @@ export class FilmCore {
   }
 
   // Bridges: a short generated shot that adds time between two clips at a cut.
+
+  // The few seconds of the film around the join into clip `index`, or null while no video covers it.
+  joinRegion(index) {
+    return joinRegion(this.state, this.status, index);
+  }
 
   // What stands in the way of a bridge that adds time into clip `index`, as model.bridgeCheck says it.
   bridgeCheck(index) {

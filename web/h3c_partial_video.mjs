@@ -1,5 +1,5 @@
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import { isLoopTrimActive } from './h3c_timeline_model.mjs?v=1d09bac72502';
+import { isLoopTrimActive, totalFrames, FPS } from './h3c_timeline_model.mjs?v=1d09bac72502';
 // The video the Studio plays and downloads as the full video: the assembled full video; or, while a Timeline that
 // splits a video across clips still has clips to render, the partial video (rendered clips, the source for the rest);
 // or else the video so far (the clips rendered from the first one on, with the soundtrack), so timing can be checked
@@ -10,6 +10,34 @@ export function exportedVideo(status) {
   if (status?.preview_video?.file) return {file: status.preview_video.file, partial: null, preview: status.preview_video,
     clock: status.preview_video.clock ?? null};
   return null;
+}
+
+// About 3.5 s of the movie around the start of clip `index`, on the video that exists or the one that can be built;
+// null while no video covers that join.
+export function joinRegion(state, status, index) {
+  const box = state?.boxes?.[index];
+  if (!box || status?.ok !== true) return null;
+  if (tracks.enabled(state) ? tracks.previousIndex(state, index, false) === null : index <= 0) return null;
+  const shown = exportedVideo(status), info = status.video_export;
+  if (!shown?.file && !info?.can_build) return null;
+  const seam = tracks.startFrame(state, box.id);
+  if (!(seam > 0)) return null;
+  let at;
+  if (shown?.file && shown.clock?.length) {
+    const covered = shown.clock.reduce((most, [, count, start, moves]) => Math.max(most, moves ? start + count : start), 0);
+    if (seam >= covered) return null;
+    at = videoSeconds(shown.clock, seam);
+  } else if (shown?.file) {
+    if (seam >= (shown.preview?.frames ?? totalFrames(state))) return null;
+    at = seam / FPS;
+  } else {
+    if (info.mode === 'so_far' && !(index < info.boxes)) return null;
+    if (info.mode === 'partial' && status.boxes?.[index]?.status !== 'done' && status.boxes?.[index - 1]?.status !== 'done') return null;
+    if (seam >= totalFrames(state)) return null;
+    at = seam / FPS;
+  }
+  if (at == null) return null;
+  return {start: Math.max(0, Number((at - 1.75).toFixed(3))), end: Number((at + 1.75).toFixed(3))};
 }
 
 const summary = (partial) => `${partial.rendered} of ${partial.boxes} clips repainted, the rest from the source`;

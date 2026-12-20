@@ -120,7 +120,7 @@ export function hasSoundtrack(state) {
     || (state.dialogue?.cues?.length ?? 0) > 0;
 }
 
-function joinOf(state, index, {readOnly, bridgeOf, bridgeBlock}) {
+function joinOf(state, index, {readOnly, bridgeOf, bridgeBlock, playBlock}) {
   if (index === 0) return null;
   const box = state.boxes[index], kind = model.joinKind(box), kept = model.bridgeOf(state, index);
   const item = kept ? bridgeOf(box.id) : null;
@@ -130,6 +130,7 @@ function joinOf(state, index, {readOnly, bridgeOf, bridgeBlock}) {
     : ['continue', 'cut', 'new_scene', ...(state.bible || kind === 'transition' ? ['transition'] : [])];
   return {id: box.id, index, kind, bridge, choices, label: `${JOIN_WORDS[kind] ?? kind}${bridge ? ' + bridge' : ''}`,
     help: JOIN_HELP[kind] ?? '', editable: choices.length > 0,
+    playBlock: playBlock(index),
     bridgeBlock: bridge || readOnly ? '' : box.cut ? bridgeBlock(index) : bridgeBlockText({why: 'join'})};
 }
 
@@ -222,7 +223,7 @@ function place(found, clipX, positions) {
 // state: the film. statusOf(box): its status item, or nothing. connected: the host's connected(). positions: where
 // the user dragged cards, by card key. generating: the number of the clip being generated. viewUrl(file): its address.
 export function boardOf({state, statusOf = () => null, connected = null, positions = null, generating = null,
-  viewUrl = () => '', readOnly = false, bridgeOf = () => null, bridgeBlock = () => ''} = {}) {
+  viewUrl = () => '', readOnly = false, bridgeOf = () => null, bridgeBlock = () => '', playBlock = () => ''} = {}) {
   const boxes = state?.boxes ?? [];
   const total = {frames: boxes.length ? model.totalFrames(state) : 0};
   total.seconds = model.seconds(total.frames);
@@ -243,7 +244,7 @@ export function boardOf({state, statusOf = () => null, connected = null, positio
       prompt: preview(cardText(state, box)), reason: made === 'outdated' ? String(status?.reason ?? '') : '', frames, seconds: model.seconds(frames), start, state: made,
       stateLabel: box.imported === true && made === 'done' ? 'Imported video' : STATE_LABELS[made],
       thumb: status?.thumb ? viewUrl(status.thumb) : null, tags: clipTags(state, index),
-      join: joinOf(state, index, {readOnly, bridgeOf, bridgeBlock})};
+      join: joinOf(state, index, {readOnly, bridgeOf, bridgeBlock, playBlock})};
     start += frames;
     return clip;
   });
