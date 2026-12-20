@@ -83,7 +83,6 @@ export function clipTags(state, index) {
   const box = state.boxes[index];
   if (!box) return [];
   const what = [];
-  if (box.layers?.length) what.push('several videos');
   if (box.patches?.length) what.push('a fix to part of it');
   if ((Number.isInteger(box.trim_in) && box.trim_in > 0) || box.trim_out != null) what.push('a trim');
   if (typeof box.source_take === 'string' && box.source_take.trim()) what.push('a split');
@@ -91,7 +90,9 @@ export function clipTags(state, index) {
   if (box.scene_map?.on) what.push('a scene map');
   if (box.imported === true) what.push('an imported video');
   if (box.flf_refmods) what.push('converted first and last frames');
-  return what.length ? [{text: 'Edited in Classic', what: what.join(', ')}] : [];
+  const videos = 1 + (box.layers?.length ?? 0);
+  return [...(what.length ? [{text: 'Edited in Classic', what: what.join(', ')}] : []),
+    ...(videos > 1 ? [{text: `${videos} videos`, what: 'switches between several videos of the same moment', classic: false}] : [])];
 }
 
 // What a clip's card says happens in it: the story beat; else, for a prompt written in sections, its summary with

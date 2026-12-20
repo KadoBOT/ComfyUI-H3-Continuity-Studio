@@ -3,12 +3,12 @@
 // tool rail, the board, the side panel and the film bar; the host talks to it by the same names it uses for the
 // Classic Studio. Nothing here knows the Classic Studio's code.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=72fc75d8b111';
-import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=76fdf1bcb2f5';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=1734f66f37ba';
-import { FilmSettings } from './h3c_canvas_settings.mjs?v=9c9fa1873044';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=c53eec20e8a3';
-import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=8dad346463e5';
+import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=2e098fa065dd';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=c944fcd1a9fb';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=956ab383db28';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=93b6694a0f1e';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=1fc7eaae627c';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=636de5e90c3e';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';
@@ -607,19 +607,19 @@ export class Canvas {
     this.selectClip(made, {open: true});
   }
 
-  async generate(index, {again = false, count = 1} = {}) {
+  async generate(index, {again = false, count = 1, video = null} = {}) {
     const core = this.core;
     if (!core || this.busy()) return null;
     core.flushTyping();
-    if (!core.focus(index)) return this.refresh();
+    if (!(video ? core.pickVideo(index, video) : core.focus(index))) return this.refresh();
     const box = core.box();
     this.card = null;
     this.started = true;
     const before = JSON.stringify(core.statusOf(box)?.video ?? null);
-    const running = core.generate(index, {again, count});
+    const running = core.generate(index, {again, count, video});
     this.refresh();
     const outcome = await running;
-    if (outcome?.queued > 0) this.awaiting = {box: box.id, video: before};
+    if (outcome?.queued > 0 && !video) this.awaiting = {box: box.id, video: before};
     if (this.host) this.refresh();
     return outcome;
   }

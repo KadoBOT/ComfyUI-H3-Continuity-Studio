@@ -831,10 +831,90 @@ export class FilmCore {
   }
 
   // Queues one take of clip `index`. again: with a new seed, so the take differs from the last one.
-  async generate(index, {again = false, count = 1} = {}) {
-    if (!this.focus(index) || this.isBusy()) return null;
+  // video: the id of one of the clip's other videos, to generate that one.
+  async generate(index, {again = false, count = 1, video = null} = {}) {
+    if (this.isBusy() || !(video ? this.pickVideo(index, video) : this.focus(index))) return null;
     if (again && this.box().seed_mode !== 'randomize' && !this.newSeed()) return null;
     return this.queueBox(count);
+  }
+
+  // Videos in one clip: up to videoLayers.MAX_VIDEOS that share the clip's time, and the switch between them.
+
+  // The videos of clip `index`, the main one first: {id, label, main, state: 'done' | 'outdated' | 'ready'}.
+  videosOf(index) {
+    const box = this.state.boxes[index];
+    if (!box) return [];
+    return videoLayers.videosOf(this.state, index).map((video) => {
+      const status = this.stale ? null : this.videoStatusOf(box, video.id)?.status;
+      return {...video, state: status === 'done' || status === 'outdated' ? status : 'ready'};
+    });
+  }
+
+  // Why clip `index` can't take another video, or ''.
+  addVideoBlock(index) {
+    const box = this.state.boxes[index];
+    if (!box) return 'Select a clip first.';
+    if ((box.layers?.length ?? 0) >= videoLayers.MAX_VIDEOS - 1) return `A clip holds at most ${videoLayers.MAX_VIDEOS} videos.`;
+    const trial = model.parseState(model.serialize(this.state));
+    videoLayers.addVideo(trial, index);
+    return videoLayers.clampSwitch(trial, index) ? '' : 'This clip is too short for another swap with this fade.';
+  }
+
+  // Adds a video to clip `index` and picks it. A clip that continues it must become a Cut first, so that is asked.
+  // The new video's id, or null.
+  addVideoOf(index) {
+    if (this.readOnly.length || this.addVideoBlock(index)) return null;
+    if (this.selected !== index && !this.focus(index)) return null;
+    const question = videoLayers.continueAfterStack(this.state, index, true);
+    if (question) {
+      if (!this.ask(question)) return null;
+      this.state.boxes[index + 1].cut = true;
+    }
+    delete this.state.boxes[index].loop_to_start;
+    this.picked = videoLayers.addVideo(this.state, index);
+    return this.commit() ? this.picked : null;
+  }
+
+  removeVideoOf(index, id) {
+    const box = this.state.boxes[index];
+    if (this.readOnly.length || !box?.layers?.some((layer) => layer.id === id)) return false;
+    videoLayers.removeVideo(this.state, index, id);
+    if (this.picked === id) this.picked = null;
+    return this.commit();
+  }
+
+  // Picks which video of clip `index` a view edits: one of its other videos by id, or null for the main one.
+  pickVideo(index, id) {
+    const box = this.state.boxes[index];
+    if (!box || (id != null && id !== box.id && !box.layers?.some((layer) => layer.id === id))) return false;
+    if (this.selected !== index || this.selectedIds.size !== 1) this.select(index);
+    if (this.selected !== index) return false;
+    this.pick(id ?? box.id);
+    return true;
+  }
+
+  // The frame where swap `cut` of clip `index` brings the next video on screen.
+  setSwapOf(index, cut, at) {
+    const box = this.state.boxes[index];
+    if (this.readOnly.length || !box?.switch?.cuts?.[cut]) return false;
+    videoLayers.setSwap(this.state, index, cut, at);
+    return this.commit();
+  }
+
+  // Frames of fade, centred on each swap; 0 is a hard cut.
+  setFadeOf(index, fade) {
+    if (this.readOnly.length || !this.state.boxes[index]?.switch) return false;
+    videoLayers.setFade(this.state, index, fade);
+    return this.commit();
+  }
+
+  // Whose sound plays: 'screen' for the video on screen, or one video's id for the whole clip.
+  setSoundOf(index, sound) {
+    const box = this.state.boxes[index];
+    if (this.readOnly.length || !box?.switch) return false;
+    if (sound !== 'screen' && sound !== box.id && !box.layers?.some((layer) => layer.id === sound)) return false;
+    videoLayers.setSound(this.state, index, sound);
+    return this.commit();
   }
 
   // Deletes the files of one saved take by its folder. Without `apply` nothing is removed: the answer says what

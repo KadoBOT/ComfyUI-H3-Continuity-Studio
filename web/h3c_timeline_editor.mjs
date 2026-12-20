@@ -29,7 +29,7 @@ import { MAX_TAKES, TakesPanel, renderLabel } from './h3c_takes.mjs?v=a42298305d
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=779e45b3fe1b';
-import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, MAX_MOMENTS, allocateBatchSeeds, hasTake } from './h3c_film_core.mjs?v=805b7954e9bc';
+import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, MAX_MOMENTS, allocateBatchSeeds, hasTake } from './h3c_film_core.mjs?v=bdddf04e8c53';
 
 export { MAX_TAKES, TYPING_PAUSE, allocateBatchSeeds };
 
@@ -4129,26 +4129,12 @@ export class TimelineEditor {
 
   // Why clip `index` can't take another video, or ''.
   addVideoBlocked(index) {
-    const box = this.state.boxes[index];
-    if (!box) return 'Select a clip first.';
-    if ((box.layers?.length ?? 0) >= videoLayers.MAX_VIDEOS - 1) return `A clip holds at most ${videoLayers.MAX_VIDEOS} videos.`;
-    const trial = model.parseState(model.serialize(this.state));
-    videoLayers.addVideo(trial, index);
-    return videoLayers.clampSwitch(trial, index) ? '' : 'This clip is too short for another swap with this fade.';
+    return this.core.addVideoBlock(index);
   }
 
   // Adds a video to the selected clip. A Continue clip after it must become a Cut first, so that is asked.
   addVideo() {
-    const index = this.selected;
-    if (this.addVideoBlocked(index) || this.readOnly.length) return;
-    const question = videoLayers.continueAfterStack(this.state, index, true);
-    if (question) {
-      if (!globalThis.confirm?.(question)) return;
-      this.state.boxes[index + 1].cut = true;
-    }
-    delete this.state.boxes[index].loop_to_start;
-    this.picked = videoLayers.addVideo(this.state, index);
-    this.commit();
+    this.core.addVideoOf(this.selected);
   }
 
   // Off keeps only the main video; the removed videos' prompts come back with Undo.
@@ -4611,11 +4597,8 @@ export class TimelineEditor {
         el('span', 'h3ct-hint', `First ${item.first ? `@${item.first}` : '—'}`),
         el('span', 'h3ct-hint', `seed ${item.seed ?? 'auto'}`),
         el('span', 'h3ct-hint', this.stale ? '' : {done: '✓ rendered', outdated: '⟳ outdated'}[state] ?? 'not rendered'));
-      if (!video.main) row.append(button(`Remove ${video.label}`, 'Remove this video and its swap', () => {
-        videoLayers.removeVideo(this.state, index, video.id);
-        if (this.picked === video.id) this.picked = null;
-        this.commit();
-      }));
+      if (!video.main) row.append(button(`Remove ${video.label}`, 'Remove this video and its swap',
+        () => this.core.removeVideoOf(index, video.id)));
       return row;
     });
     const blocked = this.addVideoBlocked(index);
@@ -4643,7 +4626,7 @@ export class TimelineEditor {
       const input = el('input', 'h3ct-number');
       Object.assign(input, {type: 'number', step: '1', min: String(min), max: String(max), value: String(value)});
       input.setAttribute('aria-label', aria);
-      input.addEventListener('change', () => { onChange(input.value); this.commit(); });
+      input.addEventListener('change', () => onChange(input.value));
       return input;
     };
     const played = model.playedFrames(box.frames, box.exact, model.isFresh(this.state, index));
@@ -4652,19 +4635,19 @@ export class TimelineEditor {
       const from = label(screen);
       screen = cut.to;
       return field(`${from} → ${label(cut.to)} at frame`, number(`Swap ${order + 1} frame`, cut.at, 1, played - 1,
-        (value) => videoLayers.setSwap(this.state, index, order, value)),
+        (value) => this.core.setSwapOf(index, order, value)),
       el('span', 'h3ct-hint', `${model.seconds(cut.at)} s · or drag its handle on the Timeline`));
     });
     const sound = el('select', 'h3ct-select');
     sound.setAttribute('aria-label', 'Sound');
     sound.append(option('screen', 'The video on screen'), ...videos.map((video) => option(video.id, video.label)));
     sound.value = sw.sound ?? 'screen';
-    sound.addEventListener('change', () => { videoLayers.setSound(this.state, index, sound.value); this.commit(); });
+    sound.addEventListener('change', () => this.core.setSoundOf(index, sound.value));
     const problems = [...videoLayers.switchFits(this.state, index) ? [] : [videoLayers.SWAPS_DONT_FIT],
       ...model.swapWarnings(this.state, index)];
     this.switchBody.replaceChildren(...swaps,
       field('Fade', number('Fade frames', sw.fade, 0, videoLayers.MAX_FADE,
-        (value) => videoLayers.setFade(this.state, index, value)),
+        (value) => this.core.setFadeOf(index, value)),
       el('span', 'h3ct-hint', `${model.seconds(sw.fade)} s, centred on the swap; 0 is a hard cut`)),
       field('Sound', sound),
       ...problems.map((problem) => el('p', 'h3ct-hint problem h3ct-switch-warning', problem)));

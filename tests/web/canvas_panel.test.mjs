@@ -344,3 +344,79 @@ test('Try again can make up to six takes at once', async () => {
   byClass(view.root, 'h3cv-clip')[1].click();
   assert.equal(count.value, '1');
 });
+
+const withVideos = (core, rows) => core.setStatus({ok: true, boxes: core.state.boxes.map((box) => {
+  const made = rows[box.id];
+  return made ? {id: box.id, status: 'done', video: {file: {filename: made.main}, frames: box.frames, fps: 24},
+    ...(made.stack ? {stack: {file: {filename: made.stack}}} : {}),
+    videos: (box.layers ?? []).map((layer) => (made[layer.id] ? {id: layer.id, status: 'done', video: {file: {filename: made[layer.id]}}} : {id: layer.id, status: 'pending'}))}
+    : {id: box.id, status: 'pending'};
+})});
+
+test('+ Video makes another video of the clip; picking it edits and generates that video', async () => {
+  const {view, core, filmHost, writes} = canvasOn(three());
+  byClass(view.root, 'h3cv-clip')[1].click();
+  const part = view.panel.videos;
+  assert.equal(part.list.hidden, true);
+  assert.equal(part.switchBox.hidden, true);
+  part.add.click();
+  const [layer] = saved(writes).boxes[1].layers;
+  assert.equal(layer.prompt, 'Clip b.');
+  assert.deepEqual(byClass(part.list, 'h3cv-video-pick').map((node) => [node.textContent, node.getAttribute('aria-pressed')]),
+    [['Main video', 'false'], ['Video 2b', 'true']]);
+  assert.equal(view.panel.title.textContent, 'Clip 2 · video 2b');
+  assert.equal(view.panel.generate.textContent, 'Generate video 2b');
+  assert.equal(view.panel.takesStrip.hidden, true);
+  assert.equal(view.panel.joinField.hidden, true);
+  view.panel.prompt.value = 'A close-up of her hands.';
+  view.panel.prompt.fire('input');
+  core.flushTyping();
+  assert.equal(saved(writes).boxes[1].layers[0].prompt, 'A close-up of her hands.');
+  assert.equal(saved(writes).boxes[1].prompt, 'Clip b.');
+  view.panel.generate.click();
+  await tick();
+  await tick();
+  assert.equal(filmHost.queued.at(-1)[4], layer.id);
+  withVideos(core, {b: {main: 'b.mp4', stack: 'b-stack.mp4', [layer.id]: 'b2.mp4'}});
+  view.refresh();
+  assert.equal(view.panel.video.src, '/view?filename=b2.mp4');
+  assert.equal(view.panel.generate.textContent, 'Try again');
+  byClass(part.list, 'h3cv-video-pick')[0].click();
+  assert.equal(view.panel.title.textContent, 'Clip 2');
+  assert.equal(view.panel.video.src, '/view?filename=b-stack.mp4');
+  assert.equal(view.panel.joinField.hidden, false);
+});
+
+test('the switch between the videos of a clip: when, how soft, and whose sound', () => {
+  const {view, core, writes} = canvasOn(three());
+  byClass(view.root, 'h3cv-clip')[1].click();
+  const part = view.panel.videos;
+  part.add.click();
+  const id = saved(writes).boxes[1].layers[0].id;
+  assert.equal(part.switchBox.hidden, false);
+  const [swap] = byClass(part.swaps, 'h3cv-input');
+  swap.value = '1.25';
+  swap.fire('change');
+  assert.equal(saved(writes).boxes[1].switch.cuts[0].at, 30);
+  assert.deepEqual([...part.fade.children].map((item) => item.value), ['0', '6', '12']);
+  part.fade.value = '12';
+  part.fade.fire('change');
+  assert.equal(saved(writes).boxes[1].switch.fade, 12);
+  assert.deepEqual([...part.sound.children].map((item) => item.textContent), ['The video on screen', 'Main video', 'Video 2b']);
+  part.sound.value = id;
+  part.sound.fire('change');
+  assert.equal(saved(writes).boxes[1].switch.sound, id);
+  byText(part.list, 'Remove')[0].click();
+  assert.equal(saved(writes).boxes[1].layers, undefined);
+  assert.equal(part.switchBox.hidden, true);
+  assert.equal(core.pickedLayer(), null);
+});
+
+test('a clip that already holds four videos says why it takes no more', () => {
+  const {view, core} = canvasOn(three());
+  byClass(view.root, 'h3cv-clip')[1].click();
+  for (let made = 0; made < 3; made += 1) view.panel.videos.add.click();
+  assert.equal(core.state.boxes[1].layers.length, 3);
+  assert.equal(view.panel.videos.add.disabled, true);
+  assert.match(view.panel.videos.note.textContent, /at most 4 videos/);
+});

@@ -2,7 +2,7 @@
 // the page.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import { clipState } from './h3c_canvas_board.mjs?v=72fc75d8b111';
+import { clipState } from './h3c_canvas_board.mjs?v=2e098fa065dd';
 import { exportedVideo, videoExport } from './h3c_partial_video.mjs?v=5dd5b46ba089';
 
 // The next useful step, first match wins: write the first clip, describe a clip with no prompt, generate a clip

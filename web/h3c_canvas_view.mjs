@@ -1,7 +1,7 @@
 // Canvas's board: the film as clip cards on a line, the joins between them, the cards plugged into them and the
 // wires, on a surface that pans and zooms. On a phone the same film is a list. The view draws what boardOf() made
 // and reports what the user did; it changes nothing itself.
-import { BOARD_JOINS, CLIP, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=72fc75d8b111';
+import { BOARD_JOINS, CLIP, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=2e098fa065dd';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -306,6 +306,9 @@ export class BoardView {
   tag(clip) {
     const [tag] = clip.tags;
     if (!tag) return null;
+    if (tag.classic === false) {
+      return button(tag.text, 'h3cv-tag h3cv-tag-plain', () => this.on.onOpen?.(clip.index), `This clip ${tag.what}. Open it to see and change them.`);
+    }
     return button(tag.text, 'h3cv-tag', () => this.on.onOpenClassic?.(clip.index),
       `This clip has ${tag.what}, which Canvas does not show. Open it in Classic to change that.`);
   }

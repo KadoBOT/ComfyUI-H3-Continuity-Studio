@@ -3,13 +3,14 @@
 // sound: its few fields and the clips it is plugged into. Every change goes through the film core, or through the
 // Cast functions Classic's Cast page calls.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=72fc75d8b111';
+import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=2e098fa065dd';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
 import { MAX_TAKES } from './h3c_take_rules.mjs?v=395cc85b2f3d';
-import { MAX_MOMENTS } from './h3c_film_core.mjs?v=805b7954e9bc';
-import { BridgePart } from './h3c_canvas_bridge.mjs?v=819904ae9a4b';
+import { MAX_MOMENTS } from './h3c_film_core.mjs?v=bdddf04e8c53';
+import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=f39c47a09529';
+import { BridgePart } from './h3c_canvas_bridge.mjs?v=1f4e92918ec2';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { button, el } from './h3c_canvas_view.mjs?v=1734f66f37ba';
+import { button, el } from './h3c_canvas_view.mjs?v=956ab383db28';
 
 const ROLE_WORDS = {picture: 'Reference', video: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};
@@ -221,7 +222,7 @@ export class CanvasPanel {
     this.plugButton = button('Plug in…', 'h3cv-btn', () => this.openPlugMenu());
     this.plugButton.setAttribute('aria-haspopup', 'menu');
     this.plugNone = el('p', 'h3cv-help', 'Nothing is plugged into this clip. A character or a picture keeps a face, an outfit or a place the same.');
-    const plugged = el('div', 'h3cv-field');
+    const plugged = this.pluggedField = el('div', 'h3cv-field');
     plugged.append(el('span', 'h3cv-label', 'Plugged in'), this.plugNone, this.plugs, this.plugButton);
 
     this.first = el('select');
@@ -230,7 +231,7 @@ export class CanvasPanel {
     this.last.addEventListener('change', () => this.edit((core) => core.setGuide(core.selected, 'last', this.last.value)));
     this.firstNote = el('p', 'h3cv-help');
     this.lastNote = el('p', 'h3cv-help');
-    const frames = el('div', 'h3cv-pair');
+    const frames = this.framesField = el('div', 'h3cv-pair');
     const firstField = field('Starts on picture', this.first), lastField = field('Ends on picture', this.last);
     firstField.append(this.firstNote);
     lastField.append(this.lastNote);
@@ -264,13 +265,14 @@ export class CanvasPanel {
       this.core?.deleteClip(this.core.selected);
       this.on.onChanged?.();
     });
-    const foot = el('div', 'h3cv-panel-foot');
+    const foot = this.clipFoot = el('div', 'h3cv-panel-foot');
     foot.append(this.duplicate, this.remove);
+    this.videos = new VideosPart({onChanged: () => this.on.onChanged?.()});
 
     this.clipNote = el('p', 'h3cv-help h3cv-bad');
     this.clipNote.setAttribute('role', 'status');
     body.append(this.player, this.decideBox, this.takesStrip, make, this.promptField, pair, this.lengthNote, this.seedNote,
-      this.joinField, plugged, frames, memory, this.fix, this.clipNote, foot);
+      this.joinField, plugged, frames, memory, this.videos.root, this.fix, this.clipNote, foot);
     return body;
   }
 
@@ -510,7 +512,10 @@ export class CanvasPanel {
 
   runGenerate() {
     const clip = this.currentClip();
-    if (clip) this.on.onGenerate?.(clip.index, {again: clip.state === 'done', count: Number(this.takeCount.value) || 1});
+    if (!clip) return;
+    const layer = this.core.pickedLayer();
+    const made = layer ? this.core.videosOf(clip.index).find((video) => video.id === layer.id)?.state : clip.state;
+    this.on.onGenerate?.(clip.index, {again: made === 'done', count: Number(this.takeCount.value) || 1, video: layer?.id ?? null});
   }
 
   // Deleting a saved take: the server counts what would go, the panel asks, then the files are removed.
@@ -636,15 +641,20 @@ export class CanvasPanel {
   drawClip(clip, {busy = false} = {}) {
     const core = this.core, state = core.state, index = clip.index, box = state.boxes[index];
     const locked = core.readOnly.length > 0, imported = model.isImported(state, index);
-    this.title.textContent = `Clip ${clip.number}`;
+    // One of the clip's other videos, when that is the one picked: its own take, words, seed and memory.
+    const layer = core.pickedLayer(), video = layer ?? box;
+    const shown = layer ? core.videosOf(index).find((one) => one.id === layer.id) : null;
+    this.title.textContent = layer ? `Clip ${clip.number} · ${videoName(shown).toLowerCase()}` : `Clip ${clip.number}`;
+    const made = !layer ? clip.state : clip.state === 'generating' ? 'generating' : !String(layer.prompt ?? '').trim() ? 'empty' : shown.state;
+    const what = layer ? videoName(shown).toLowerCase() : `clip ${clip.number}`;
 
     // Player and takes
     const item = core.statusOf(box) ?? null;
     const signature = JSON.stringify([item?.video ?? null, item?.status ?? null]);
     this.loadTakes(box.id, signature);
-    const takes = this.takeList(), inUse = takes.find((take) => take.inUse) ?? null;
+    const takes = layer ? [] : this.takeList(), inUse = takes.find((take) => take.inUse) ?? null;
     const viewing = this.viewing && takes.find((take) => take.folder === this.viewing) || null;
-    const file = viewing?.video ?? takeFile(item);
+    const file = layer ? core.videoStatusOf(box, layer.id)?.video?.file ?? null : viewing?.video ?? takeFile(item);
     const url = file ? this.core.host.viewUrl(file) : '';
     if ((this.video.dataset.src ?? '') !== url) {
       this.video.dataset.src = url;
@@ -656,8 +666,8 @@ export class CanvasPanel {
     }
     this.video.hidden = !url;
     this.playerNote.hidden = !!url;
-    this.playerNote.textContent = clip.state === 'generating' ? 'Generating this clip…'
-      : clip.state === 'empty' ? 'Write what happens, then generate the clip to see it here.' : 'Generate this clip to see it here.';
+    this.playerNote.textContent = made === 'generating' ? 'Generating this clip…'
+      : made === 'empty' ? 'Write what happens, then generate it to see it here.' : `Generate ${layer ? 'this video' : 'this clip'} to see it here.`;
 
     const strip = takes.length > 1 ? takes : [];
     const stripSignature = JSON.stringify([strip.map((take) => [take.number, take.folder, take.inUse, take.usable]), this.viewing]);
@@ -680,7 +690,7 @@ export class CanvasPanel {
     if (this.decide && this.decide.box !== box.id) this.decide = null;
     // The question does not wait for the takes list: without it the take is kept by what it is, not by number.
     if (this.deleting && this.deleting.folder !== viewing?.folder) this.deleting = null;
-    const asking = this.deleting ? 'delete' : viewing ? 'use' : this.decide?.box === box.id && item?.video ? 'keep' : '';
+    const asking = layer ? '' : this.deleting ? 'delete' : viewing ? 'use' : this.decide?.box === box.id && item?.video ? 'keep' : '';
     const ready = inUse ? `take ${inUse.number}` : 'this take';
     this.decideBox.hidden = !asking;
     const decideSignature = JSON.stringify([asking, this.deleting?.text ?? null, viewing?.folder ?? null, inUse?.number ?? null, viewing?.usable ?? null, locked, busy]);
@@ -729,17 +739,17 @@ export class CanvasPanel {
       this.takeCount.value = '1';
     }
     const count = Number(this.takeCount.value) || 1;
-    const label = clip.state === 'generating' ? 'Generating…' : clip.state === 'done' ? 'Try again'
-      : clip.state === 'outdated' ? `Update clip ${clip.number}` : `Generate clip ${clip.number}`;
-    this.generate.textContent = count > 1 && clip.state !== 'generating' ? `${label}, ${count} takes` : label;
-    this.takeCount.disabled = locked || busy || clip.state === 'generating' || clip.state === 'empty';
-    this.generate.className = `h3cv-btn${clip.state === 'done' ? '' : ' h3cv-primary'}`;
-    this.generate.disabled = locked || busy || clip.state === 'generating' || clip.state === 'empty' || !check?.ok && check?.why !== 'busy';
-    this.generate.title = clip.state === 'done' ? 'Make another take with a new seed. The take in use is kept.' : '';
-    const why = clip.state === 'empty' ? 'Write what happens first.'
+    const label = made === 'generating' ? 'Generating…' : made === 'done' ? 'Try again'
+      : made === 'outdated' ? `Update ${what}` : `Generate ${what}`;
+    this.generate.textContent = count > 1 && made !== 'generating' ? `${label}, ${count} takes` : label;
+    this.takeCount.disabled = locked || busy || made === 'generating' || made === 'empty';
+    this.generate.className = `h3cv-btn${made === 'done' ? '' : ' h3cv-primary'}`;
+    this.generate.disabled = locked || busy || made === 'generating' || made === 'empty' || !check?.ok && check?.why !== 'busy';
+    this.generate.title = made === 'done' ? 'Make another take with a new seed. The take in use is kept.' : '';
+    const why = made === 'empty' ? 'Write what happens first.'
       : check && !check.ok ? (check.why === 'problems' ? check.problems.join(' ') : WHY[check.why] ?? '') : '';
-    this.generateHelp.textContent = why || (clip.state === 'outdated' ? clip.reason || 'The film changed since this take was made.' : '');
-    this.generateHelp.className = `h3cv-help${check && !check.ok && clip.state !== 'empty' && check.why !== 'busy' ? ' h3cv-bad' : ''}`;
+    this.generateHelp.textContent = why || (made === 'outdated' ? !layer && clip.reason || 'The film changed since this take was made.' : '');
+    this.generateHelp.className = `h3cv-help${check && !check.ok && made !== 'empty' && check.why !== 'busy' ? ' h3cv-bad' : ''}`;
     this.generateHelp.hidden = !this.generateHelp.textContent;
 
     // What happens
@@ -756,7 +766,6 @@ export class CanvasPanel {
     this.length.max = model.seconds(core.frameLimit(index));
     this.length.disabled = locked || imported;
     this.lengthNote.textContent = imported ? 'An imported clip keeps the length of its file.' : `Up to ${model.seconds(core.frameLimit(index))} seconds. The length snaps to what the model can make.`;
-    const video = core.video();
     fill(this.seed, video?.seed == null ? '' : String(video.seed));
     this.seed.disabled = locked;
     this.seed.setAttribute('aria-invalid', String(!!core.seedError));
@@ -765,7 +774,8 @@ export class CanvasPanel {
 
     // How it starts
     const join = clip.join;
-    this.joinField.hidden = false;
+    this.joinField.hidden = !!layer;
+    this.pluggedField.hidden = this.framesField.hidden = this.fix.hidden = this.clipFoot.hidden = !!layer;
     if (!join) {
       this.join.hidden = true;
       this.joinNote.textContent = 'The film starts with this clip.';
@@ -815,20 +825,21 @@ export class CanvasPanel {
     this.lastNote.hidden = !lastOff;
 
     // Remembering
-    const memory = box.memory && box.memory !== 'off' ? box.memory : 'off';
+    const memory = video.memory && video.memory !== 'off' ? video.memory : 'off';
     setOptions(this.memoryMode, this.core.memoryModes(index).map((mode) => [mode, MEMORY_WORDS[mode]]), memory);
     this.memoryMode.disabled = locked;
     const sources = this.board.memory.filter((wire) => wire.to === box.id).length;
     this.memoryNote.textContent = memory === 'scene'
-      ? (sources ? `Looks back at ${sources} earlier ${sources === 1 ? 'clip' : 'clips'} in this scene, so people and places stay the same.`
+      ? (layer ? 'Remembers the clips before it in this scene, so people and places stay the same.' : sources ? `Looks back at ${sources} earlier ${sources === 1 ? 'clip' : 'clips'} in this scene, so people and places stay the same.`
         : 'Remembers the clips before it in this scene. There are none yet.')
       : MEMORY_HELP[memory];
     this.memoryTail.hidden = locked || memory !== 'scene' || !model.sceneHasPriorContinuation(state, index);
-    this.refreshMoments(box, index, locked);
+    this.refreshMoments(video, index, locked);
+    this.videos.draw(core, index);
 
     // Remedies
     this.fixMemory.disabled = locked || memory !== 'off';
-    this.fixAgain.disabled = locked || busy || clip.state === 'empty' || clip.state === 'generating';
+    this.fixAgain.disabled = locked || busy || made === 'empty' || made === 'generating';
     this.duplicate.disabled = this.remove.disabled = locked;
     this.clipNote.textContent = this.note;
     this.clipNote.hidden = !this.note;

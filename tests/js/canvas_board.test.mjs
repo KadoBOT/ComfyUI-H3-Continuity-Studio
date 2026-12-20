@@ -81,7 +81,7 @@ test('a long prompt is cut short on the card', () => {
 test('what Classic made that the board cannot draw is named on the clip', () => {
   const tag = (name, index = 0) => clipTags(fixture(name), index)[0];
   assert.deepEqual(clipTags(fixture('plain'), 0), []);
-  assert.deepEqual(tag('several videos', 1), {text: 'Edited in Classic', what: 'several videos'});
+  assert.deepEqual(tag('several videos', 1), {text: '2 videos', what: 'switches between several videos of the same moment', classic: false});
   assert.equal(tag('range fix').what, 'a fix to part of it');
   assert.equal(tag('trim').what, 'a trim');
   assert.equal(tag('imported', 1).what, 'an imported video');

@@ -60,6 +60,7 @@ const ROWS = [
     (core) => core.setJoinOf(1, 'transition')],
   ['a bridge from the join it crosses', (view) => { byClass(view.root, 'h3cv-join')[1].click(); menuItems(view)[4].click(); },
     (core) => core.addBridge(2)],
+  ['another video of a clip', (view) => { card(view, 1).click(); view.panel.videos.add.click(); }, (core) => core.addVideoOf(1)],
   ['a picture plugged in', async (view) => { card(view, 2).click(); view.panel.plugButton.click(); menuItems(view)[0].click(); await tick(); },
     (core) => core.plug(2, 'image1')],
   ['a first frame', (view) => set(view.panel.first, 'image1'), (core) => core.setGuide(0, 'first', 'image1')],
@@ -79,8 +80,8 @@ for (const [what, inCanvas, inCore] of ROWS) {
     made(plain.core);
     await inCore(plain.core);
     assert.ok(plain.host.writes.length > 0, 'the operation writes');
-    const ids = (text) => text.replace(/"id":"[^"]+"/g, '"id":"*"').replace(/"seed":\d+/g, '"seed":0');
-    const same = ['a clip duplicated', 'a clip added at the end cap', 'a bridge from the join it crosses'].includes(what) ? ids : (text) => text;
+    const ids = (text) => text.replace(/"(id|to)":"[^"]+"/g, '"$1":"*"').replace(/"seed":\d+/g, '"seed":0');
+    const same = ['a clip duplicated', 'a clip added at the end cap', 'a bridge from the join it crosses', 'another video of a clip'].includes(what) ? ids : (text) => text;
     assert.equal(same(shown.filmHost.text), same(plain.host.text));
     assert.equal(shown.writes.length, plain.host.writes.length, 'in as many writes');
   });

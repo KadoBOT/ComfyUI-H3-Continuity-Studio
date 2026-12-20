@@ -94,6 +94,8 @@ const CSS = `
 .h3cv-tag { display:inline-flex; align-items:center; gap:4px; max-width:100%; padding:1px 7px; border:1px solid #5a4b22; border-radius:9px;
   background:#2a2618; color:#f1dfae; font-size:11px; cursor:pointer; }
 .h3cv-tag:hover { border-color:#8a7434; }
+.h3cv-tag-plain { border-color:var(--v-line-strong); color:var(--v-text); background:#1b1f27cc; }
+.h3cv-tag-plain:hover { border-color:var(--v-muted); }
 .h3cv-clip .h3cv-tag { position:absolute; left:8px; top:38px; z-index:1; }
 @keyframes h3cv-pulse { 50% { opacity:.45; } }
 .h3cv-state-generating svg { animation:h3cv-pulse 1.4s ease-in-out infinite; }
@@ -219,6 +221,7 @@ const CSS = `
 .h3cv-plugs li.h3cv-moment { flex-wrap:wrap; padding:6px 8px; }
 .h3cv-plugs li.h3cv-moment > span:first-child { flex:1 1 100%; }
 .h3cv-moment-text { flex:1 1 0; min-width:0; }
+.h3cv-video-pick[aria-pressed="true"] { color:var(--v-text); font-weight:600; text-decoration:none; }
 .h3cv-seg { display:inline-flex; padding:2px; background:var(--v-bg); border:1px solid var(--v-line); border-radius:8px; align-self:flex-start; }
 .h3cv-seg button { min-height:26px; padding:0 10px; background:transparent; border:0; border-radius:6px; color:var(--v-muted); cursor:pointer; }
 .h3cv-seg button[aria-pressed="true"] { background:var(--v-raised); color:var(--v-text); }

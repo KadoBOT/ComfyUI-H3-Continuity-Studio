@@ -346,3 +346,55 @@ test('a board generates only the bridge; trying again gives it a new seed first'
   assert.equal(host.queued.length, 2);
   assert.equal(await core.generateBridge(1), false);
 });
+
+test('a board adds another video of a clip, asking before the clip after it becomes a Cut', () => {
+  const {core, host} = coreOn(three());
+  assert.equal(core.addVideoBlock(1), '');
+  assert.equal(core.addVideoOf(0), null, 'clip 2 continues clip 1, and the question was refused');
+  assert.equal(host.writes.length, 0);
+  core.ask = () => true;
+  const id = core.addVideoOf(0);
+  const [a, b] = saved(host).boxes;
+  assert.deepEqual(a.layers.map(layer => [layer.id, layer.prompt, layer.seed]), [[id, 'Clip a.', 1]]);
+  assert.deepEqual(a.switch.cuts.map(cut => cut.to), [id]);
+  assert.equal(b.cut, true);
+  assert.equal(core.pickedLayer().id, id);
+  assert.deepEqual(core.videosOf(0).map(video => [video.label, video.main, video.state]), [['1 · main', true, 'ready'], ['1b', false, 'ready']]);
+  core.addVideoOf(0);
+  core.addVideoOf(0);
+  assert.match(core.addVideoBlock(0), /at most 4 videos/);
+  assert.equal(core.addVideoOf(0), null);
+});
+
+test('a board picks a video of a clip, edits it, generates it and removes it', async () => {
+  const {core, host} = coreOn(three());
+  const id = core.addVideoOf(1);
+  assert.equal(core.pickVideo(1, null), true);
+  assert.equal(core.pickedLayer(), null);
+  assert.equal(core.pickVideo(1, id), true);
+  core.setPrompt('A close-up.');
+  core.flushTyping();
+  assert.equal(saved(host).boxes[1].layers[0].prompt, 'A close-up.');
+  assert.equal(saved(host).boxes[1].prompt, 'Clip b.');
+  assert.equal(core.pickVideo(1, 'nobody'), false);
+  const outcome = await core.generate(1, {video: id});
+  assert.equal(outcome.queued, 1);
+  assert.equal(host.queued.at(-1)[4], id);
+  assert.equal(core.pickedLayer().id, id);
+  assert.equal(core.removeVideoOf(1, id), true);
+  assert.equal(saved(host).boxes[1].layers, undefined);
+  assert.equal(core.pickedLayer(), null);
+  assert.equal(core.removeVideoOf(1, id), false);
+});
+
+test('a board sets when a clip switches to its other video, the fade and whose sound plays', () => {
+  const {core, host} = coreOn(three());
+  const id = core.addVideoOf(1);
+  assert.equal(core.setSwapOf(1, 0, 30), true);
+  assert.equal(core.setFadeOf(1, 99), true);
+  assert.equal(core.setSoundOf(1, id), true);
+  assert.equal(core.setSoundOf(1, 'nobody'), false);
+  assert.deepEqual(saved(host).boxes[1].switch, {cuts: [{at: 30, to: id}], fade: 12, sound: id});
+  assert.equal(core.setSwapOf(1, 4, 30), false);
+  assert.equal(core.setSwapOf(0, 0, 30), false);
+});
