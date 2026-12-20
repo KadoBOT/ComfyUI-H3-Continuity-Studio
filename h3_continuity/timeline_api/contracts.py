@@ -179,7 +179,7 @@ def _schemas():
     audio = _object({"track": ID, "slot": audio_slot, "file": FILE, "start": NONNEGATIVE,
                      "source_start": NONNEGATIVE, "duration": POSITIVE, "source_duration": POSITIVE, "description": TEXT,
                      "layer": {"enum": ["music", "soundscape", "shot"]}, "in_full_video": BOOL, "locked": BOOL,
-                     'box_windows': box_windows},
+                     "through_bridges": BOOL, 'box_windows': box_windows},
                     ("slot", "start", "source_start", "duration"), extra=True)
     line = _object({"version": {"type": "integer", "const": 1}, "prompt": TEXT, "boxes": _array(box, minItems=1),
                     "requires": _array({"type": "string", "minLength": 1}, uniqueItems=True),

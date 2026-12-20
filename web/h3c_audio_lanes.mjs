@@ -1,10 +1,10 @@
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import * as model from './h3c_timeline_model.mjs?v=082b3a29efab';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=5bd10bceecde';
+import * as model from './h3c_timeline_model.mjs?v=097905203ae5';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=a5a890bc94f6';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
-import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=97d143ceb45a';
+import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=a7031516f2b3';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {freeAudioSlot} from './h3c_voices.mjs?v=de94e65dc5b7';
+import {freeAudioSlot} from './h3c_voices.mjs?v=1e5a32551382';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -665,6 +665,20 @@ export class AudioLanes {
     toggle.addEventListener('change',async()=>{await this.setBoxLock(toggle.checked);this.renderSettings();});
     bound.append(toggle);this.settings.append(bound);
     if(!eligibility.ok)this.settings.append(node('div','h3ct-hint',eligibility.conflicts.join(' ')));
+    const through=node('label','h3ct-field','Plays through bridges'),runs=node('input');
+    runs.type='checkbox';runs.checked=clip.through_bridges===true;runs.setAttribute('aria-label','Plays through bridges');
+    through.title='Keep this recording running while an inserted bridge plays, instead of stopping it for the bridge. '
+      + 'Each clip after the bridge then hears the recording later by the bridge’s length, so it is marked outdated '
+      + 'until it is generated again in step with it.';
+    runs.addEventListener('change',()=>{
+      if(runs.checked)clip.through_bridges=true;else delete clip.through_bridges;
+      this.editor.commit();
+    });
+    through.append(runs);this.settings.append(through);
+    // Playing through bridges reads on past the end of the clip's selection, by as long as the bridges inside it.
+    const reads=clip.through_bridges===true?Math.max(0,...resolveWindows(clip,model.audioBoxSpans(this.editor.state)).map(w=>w.source_start+w.duration)):0;
+    if(sourceDuration!==null && reads>sourceDuration+1e-6)this.settings.append(node('div','h3ct-hint',
+      `Played through its bridges, this recording ends ${(reads-sourceDuration).toFixed(2)} s before its last clip does; the rest is silent.`));
     const beats = node('div', 'h3ct-row');
     beats.append(this.beatButton, this.snapField, this.beatMessage);
     this.settings.append(beats);

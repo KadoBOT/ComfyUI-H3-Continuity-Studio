@@ -19,6 +19,14 @@ from .timing import FPS, sample_at_frame
 SOUNDTRACK_KEYS = ("slot", "file", "start", "source_start", "duration")
 
 
+def _heard(clip, windows):
+    """What a soundtrack clip carries of how its boxes hear it: their `windows` and sample clock when it has a window
+    per box, and that it plays through bridges."""
+    found = audio_windows.clock(clip, windows)
+    return {**({'windows': windows, 'sample_clock': found} if found else {}),
+            **({'through_bridges': True} if clip.get('through_bridges') is True else {})}
+
+
 def file_path(file):
     rules.audio_file(file)
     root = folder_paths.get_directory_by_type(file["type"])
@@ -79,7 +87,7 @@ def for_box(timeline, index, context, sources):
         # Absolute endpoints keep adjacent boxes on the same sample clock, including non-24-divisible rates.
         first, last = round(start * rate), round(end * rate)
         windows = audio_windows.resolve(clip, rules.audio_box_spans(timeline))
-        chunk = samples(source, windows, first, last, clip.get('box_windows', {}).get('placement'))
+        chunk = samples(source, windows, first, last, audio_windows.clock(clip, windows))
         result[clip["slot"]] = {"waveform": chunk, "sample_rate": rate}
     return result
 
@@ -130,8 +138,7 @@ def marked(timeline, snapshots=None):
         if file is None:
             raise ValueError(f"H3 Timeline: {clip['slot']}'s full-video soundtrack replacement needs an uploaded audio file")
         clips.append({**{key: clip[key] for key in SOUNDTRACK_KEYS if key != 'file'}, 'file': file,
-                      **({'windows': audio_windows.resolve(clip,rules.audio_box_spans(timeline)),
-                          'sample_clock': clip['box_windows']['placement']} if 'box_windows' in clip else {})})
+                      **_heard(clip, audio_windows.resolve(clip, rules.audio_box_spans(timeline)))})
     return clips
 
 
@@ -181,8 +188,10 @@ def place(clips, sources, parts, *, loop_wrap=False):
 
     `parts` holds {frames, coverage} for the full video's boxes and inserted bridges (no coverage) in order, as
     `audio_windows.on_output` reads them. A clip plays over the Timeline time it lies over, so an inserted bridge
-    pushes it: it stops where the bridge plays and goes on after it from where it stopped; it is cut at the end. A bridge part's `own` (waveform [C, S],
-    sample_rate), the audio of its frames, plays over it, and the step where it meets the clips is smoothed.
+    pushes it: it stops where the bridge plays and goes on after it from where it stopped; it is cut at the end. A
+    bridge part's `own` (waveform [C, S], sample_rate), the audio of its frames, plays over it, and the step where it
+    meets the clips is smoothed. A clip that plays through bridges plays on over the bridge instead, and the bridge's
+    own audio stays out.
     Overlapping clips add up within full scale. When `loop_wrap=True`, cyclically crossfades the loop wrap boundary
     using any extra soundtrack samples past the trimmed final frame. Returns (waveform [C, S], sample_rate)."""
     rate = sources[clips[0]["slot"]]["sample_rate"]
@@ -198,16 +207,22 @@ def place(clips, sources, parts, *, loop_wrap=False):
     total_frames = sum(part['frames'] for part in parts)
     total_samples = sample_at_frame(total_frames, rate)
     out = torch.zeros(channels, total_samples)
+    played = []
     for clip in clips:
         wave = waves[clip["slot"]]
         wave = wave[:channels] if wave.shape[0] >= channels else wave.repeat(channels, 1)
         windows = audio_windows.on_output(clip,clip.get('windows',audio_windows.resolve(clip,[])),parts)
+        played += windows
         out += samples(dict(waveform=wave,sample_rate=rate),windows,0,out.shape[-1],clip.get('sample_clock'))
     joins, position = [], 0
     for part in parts:
+        begin, end = position / FPS, (position + part['frames']) / FPS
         first, last = sample_at_frame(position, rate), sample_at_frame(position + part['frames'], rate)
         position += part['frames']
         if part.get('own') is None or last <= first:
+            continue
+        # A clip playing through the bridge is its sound.
+        if any(window['start'] < end - 1e-9 and window['start'] + window['duration'] > begin + 1e-9 for window in played):
             continue
         wave, own_rate = part['own']
         wave = wave.float().cpu()

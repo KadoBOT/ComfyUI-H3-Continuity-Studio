@@ -2,12 +2,12 @@
 // clip that has several, the piece of each sound a clip hears, the cards plugged into clips, the wires, and the same
 // film as rows for a phone. Nothing here touches the page, and nothing here is saved: all of it is read from what the
 // film already says.
-import * as model from './h3c_timeline_model.mjs?v=082b3a29efab';
+import * as model from './h3c_timeline_model.mjs?v=097905203ae5';
 import { promptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 import { scheduleFor } from './h3c_cast_links.mjs?v=b16c22762122';
-import { onScreenBars } from './h3c_layers.mjs?v=082b3a29efab';
-import { captureWindows, resolveWindows } from './h3c_audio_windows.mjs?v=97d143ceb45a';
+import { onScreenBars } from './h3c_layers.mjs?v=097905203ae5';
+import { boxWindows } from './h3c_audio_windows.mjs?v=a7031516f2b3';
 
 // Canvas's words for the joins. The guide names Classic's words beside them.
 export const JOIN_WORDS = {continue: 'Extend', cut: 'Cut', new_scene: 'New scene', transition: 'Transition'};
@@ -243,7 +243,7 @@ export function waveOf(peaks, length, from, to) {
 
 // The sound placed in time, one card per recording, with the piece of it each clip hears as `hears`: the clip, and
 // from which second of the recording to which. A recording locked to its clips plays what each clip was given; any
-// other plays where it lies in time. A card of this kind has no wire: the piece under a clip is its plug.
+// other plays where it lies in time, later after each bridge it plays through. A card of this kind has no wire: the piece under a clip is its plug.
 // soundOf(url): the recording decoded, {peaks, duration}, when the host has it; else its saved outline is drawn.
 function tracksOf(state, connected, viewUrl, soundOf) {
   const spans = model.audioBoxSpans(state);
@@ -254,8 +254,7 @@ function tracksOf(state, connected, viewUrl, soundOf) {
     const off = !model.referenceEnabled(state, clip.slot);
     let windows = [];
     try {
-      windows = off ? [] : Object.hasOwn(clip, 'box_windows') ? resolveWindows(clip, spans)
-        : Object.entries(captureWindows(clip, spans, null).by_box).map(([box, window]) => ({box, ...window}));
+      windows = off ? [] : boxWindows(clip, spans);
     } catch {
       windows = [];
     }

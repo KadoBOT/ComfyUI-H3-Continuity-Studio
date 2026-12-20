@@ -214,6 +214,15 @@ class BridgeSoundTest(unittest.TestCase):
     def test_a_full_video_built_in_the_background_hears_the_same(self):
         self.check(self.heard(defer_audio=True))
 
+    def test_a_recording_that_plays_through_the_bridge_plays_instead_of_the_bridge_sound(self):
+        # As audio_tracks.marked hands it over: what each box hears, the second one half a second later.
+        self.clip.update(through_bridges=True, sample_clock={"start": 0, "source_start": 0, "duration": 2},
+                         windows=[dict(box="a", offset=0, start=0, source_start=0, duration=1),
+                                  dict(box="b", offset=0, start=1, source_start=1.5, duration=1)])
+        for options in ({}, {"defer_audio": True}):
+            waveform, _ = self.heard(**options)
+            self.assertTrue(torch.equal(waveform[0], self.song[0, 0, :60 * RATE // 24]))
+
     def test_a_bridge_saved_without_sound_is_silent(self):
         del self.bridge["audio_sample_rate"]
         waveform, _ = self.heard()

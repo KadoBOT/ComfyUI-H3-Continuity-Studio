@@ -1,10 +1,10 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=9d7b95a367db';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {MentionLayer} from './h3c_mentions.mjs?v=52bf3f631986';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=03305ae23e1b';
+import {MentionLayer} from './h3c_mentions.mjs?v=cf48711162ed';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=ab4a3055cbfa';
 import {decorateIcon,iconButton} from './h3c_icons.mjs?v=edbca2e6dbfe';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=bd33502c203a';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=ae77a30f500b';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',integrated_multimodal_description:'shots',

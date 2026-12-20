@@ -176,7 +176,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
   - `add_patch` (`box_id`, `patch`), `update_patch` (`box_id`, `patch_id`, `patch`), `remove_patch` (`box_id`, `patch_id`)
   - `add_marker` (`marker`), `remove_marker` (`marker_id`)
   - `upsert_layer` (`box_id`, `layer_id`, `layer`, `switch?`), `remove_layer` (`box_id`, `layer_id`)
-  - `upsert_audio_clip` (`audio_clip` — uploaded clips with `file` auto-allocate `@audio4+` when `slot` is omitted and reject new uploads on wired `@audio1..3`), `remove_audio_clip` (`audio_clip_id?` or `audio_slot?`)
+  - `upsert_audio_clip` (`audio_clip` — uploaded clips with `file` auto-allocate `@audio4+` when `slot` is omitted and reject new uploads on wired `@audio1..3`; `"through_bridges": true` keeps the recording running while inserted bridges play and adds `audio-through-bridges-1` to `requires`), `remove_audio_clip` (`audio_clip_id?` or `audio_slot?`)
   - `set_scene_map` (`box_id`, `scene_map`)
   - `upsert_cast_entity` (`entity_id?`, `name?`, `kind?`: `character` | `place` | `prop`, `description?`, `voice?`, `pictures?`, `looks?`) — creates or updates an entity in `timeline.bible.entities`, auto-allocating `e{next}` and incrementing `bible.next` on insert while preserving unspecified fields on update
   - `remove_cast_entity` (`entity_id?` or `name?`) — removes an entity from `timeline.bible.entities` and cleans stale references from every box's `cast` and `schedule`

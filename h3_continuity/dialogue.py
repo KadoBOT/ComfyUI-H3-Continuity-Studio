@@ -176,7 +176,8 @@ def projected(timeline):
     result = []
     for cue in cues(timeline):
         state, clip = binding(cue, timeline)
-        if state == 'bound' and 'box_windows' in clip:
+        # A recording its boxes each hear their own window of: locked to them, or playing through a bridge.
+        if state == 'bound' and ('box_windows' in clip or clip.get('through_bridges') is True):
             from . import audio_windows, timeline as rules
             positions = audio_windows.coalesce(audio_windows.resolve(clip,rules.audio_box_spans(timeline)))
             places = [where for window in positions if (where := placed(cue,window)) is not None]
@@ -348,7 +349,8 @@ def lock_conflicts(timeline):
         for bridge in timeline.bridges:
             index = positions[bridge["before"]]
             join = rules.box_start(timeline, index)
-            if start < join < end:
+            # A recording that plays through bridges runs on under the bridge.
+            if start < join < end and clip.get("through_bridges") is not True:
                 messages.append(f"@{slot} is locked to the sequence clock, but the bridge before box {index + 1} "
                                 f"inserts {bridge['frames'] / FPS:.2f} s inside it, so the recording stops there "
                                 f"while the bridge plays: {advice}.")

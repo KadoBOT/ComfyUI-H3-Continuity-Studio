@@ -1,6 +1,6 @@
 // Emit browser state for renderer agreement and saved-guide compatibility tests.
-import { parseState, serialize } from '../../web/h3c_timeline_model.mjs?v=082b3a29efab';
-import { splitBox } from '../../web/h3c_shot_split.mjs?v=950ca2a290ad';
+import { parseState, serialize } from '../../web/h3c_timeline_model.mjs?v=097905203ae5';
+import { splitBox } from '../../web/h3c_shot_split.mjs?v=88d4a70a456b';
 import { CONTEXT, shotGuideTimeline, savedGuideSplitTimeline, unstructuredGuideTimeline } from './shot_split_fixtures.mjs';
 
 const shot = parseState(JSON.stringify(shotGuideTimeline()));

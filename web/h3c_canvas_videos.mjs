@@ -2,9 +2,9 @@
 // a close-up of the same moment, say, with a soft fade from one to the other. On the board each video is a card
 // under its clip; this part holds the button that adds one, the switch's settings, and the list of videos a phone
 // shows where there is no board. Every change goes through the film core.
-import * as model from './h3c_timeline_model.mjs?v=082b3a29efab';
-import { MAX_FADE, SWAPS_DONT_FIT, switchFits } from './h3c_layers.mjs?v=082b3a29efab';
-import { button, el } from './h3c_canvas_view.mjs?v=1ea84b1409e0';
+import * as model from './h3c_timeline_model.mjs?v=097905203ae5';
+import { MAX_FADE, SWAPS_DONT_FIT, switchFits } from './h3c_layers.mjs?v=097905203ae5';
+import { button, el } from './h3c_canvas_view.mjs?v=afafd3e863bd';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const STATE_WORDS = {done: 'Done', outdated: 'Out of date', ready: 'Not generated yet'};

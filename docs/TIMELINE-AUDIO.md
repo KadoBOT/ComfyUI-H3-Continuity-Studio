@@ -54,6 +54,27 @@ Timeline and none of it is cut off the end (see
 If a ticked clip's file is missing, the full video isn't rebuilt, and the Studio names the file. Box and bridge takes
 keep H3's audio, and unticking every clip brings H3's audio back to the full video.
 
+## Plays through bridges
+
+Tick **Plays through bridges** in a lane's Audio settings, and the recording keeps running while an inserted bridge
+plays instead of stopping for it. It's off by default, per lane, and works with or without **Lock audio to boxes**. In
+the saved Timeline the lane has `"through_bridges": true` and the Timeline names `"audio-through-bridges-1"` in
+`requires`; a reader that doesn't know the feature stops rather than play the old timing.
+
+- Each box hears the recording later by the bridge time inserted before it, counted from the first box the lane
+  plays in. With 12-frame bridges before boxes 2 and 3, box 2 hears the recording 0.5 s later and box 3 a full second.
+  The lane's own `start`, `source_start`, `duration` and `box_windows` are unchanged; the shift is derived.
+- A box whose audio moved is outdated until it renders again. Dialogue cues, audio-synced timed text and detected
+  beats follow what the boxes hear. A cue that falls under a bridge is spoken by no box.
+- In the full video a ticked lane plays over each bridge it plays on both sides of, with the source that leads into
+  the box after the bridge, and the bridge's own audio stays out. The recording is read past the lane's selection by
+  the length of the bridges inside it, and past the end of the file it is silent.
+- A bridge at the lane's start or end isn't inside it, so nothing changes there, and without an inserted bridge the
+  setting does nothing. Replacement bridges insert no time.
+- `<name>_partial.mp4` has no bridges, so a lane that plays through them skips each bridge's stretch there.
+- A recording that is also **Locked to the sequence clock** is not reported as interrupted by a bridge it plays
+  through.
+
 ## Imported audio metadata
 
 An audio lane uses `start` (movie seconds), `source_start` (original recording

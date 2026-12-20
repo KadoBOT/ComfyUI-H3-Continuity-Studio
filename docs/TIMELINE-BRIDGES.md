@@ -50,7 +50,9 @@ each bridge it runs that much behind the audio lanes and the timed text: with a 
 everything from box 4 on plays 1.2 s later in the full video than on the Timeline. A clip ticked
 [In the full video](TIMELINE-AUDIO.md#in-the-full-video) moves with the boxes: it stops where a bridge plays and goes
 on after it from where it stopped, so each box still plays over the part of the recording it has on the Timeline, and
-the bridge plays its own audio in between.
+the bridge plays its own audio in between. A lane set to
+[play through bridges](TIMELINE-AUDIO.md#plays-through-bridges) runs on under the bridge instead, and every box after
+the bridge hears it that much later.
 
 ## When a bridge needs a render
 

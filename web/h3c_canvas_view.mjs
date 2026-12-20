@@ -2,7 +2,7 @@
 // clip that has several, the piece of sound each clip hears, the cards plugged into clips and their wires, on a
 // surface that pans and zooms. On a phone the same film is a list. The view draws what boardOf() made and reports
 // what the user did; it changes nothing itself.
-import { BOARD_JOINS, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=99c05bbf2111';
+import { BOARD_JOINS, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=b0745dfd2405';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const SVG = 'http://www.w3.org/2000/svg';
