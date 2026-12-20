@@ -7,7 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=22dd80086ffc';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=c0945b031aee';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=614eafa9d6b9';
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
 import * as videoLayers from './h3c_layers.mjs?v=1d09bac72502';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=f96653e12d45';
@@ -600,6 +600,9 @@ export class TimelineEditor {
     this.draft = null;
     this.sectionMarks = [];
     this.rawPrompt = false;
+    // A view that borrows the sectioned form can draw its own way of choosing a section in the place of the form's tabs:
+    // (sections, choose) => Node. Canvas sets it while it shows the form.
+    this.sectionPicker = null;
     this.activeTab = 'prompt';
     this.root = el('div', 'h3ct-root');
     this.root.addEventListener('pointerdown', (event) => event.stopPropagation());

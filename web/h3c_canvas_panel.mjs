@@ -9,16 +9,18 @@ import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=04bac3
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
 import { MAX_TAKES } from './h3c_take_rules.mjs?v=395cc85b2f3d';
 import { MAX_MOMENTS } from './h3c_film_core.mjs?v=ad5da49d8fa2';
-import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=5fdf83610e15';
-import { VoicePart } from './h3c_canvas_voice.mjs?v=e4ce5edb4f7d';
-import { BridgePart } from './h3c_canvas_bridge.mjs?v=2345c8763af3';
-import { SoundPart } from './h3c_canvas_sound.mjs?v=1264a9ebc073';
+import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=7c03634d1b5f';
+import { VoicePart } from './h3c_canvas_voice.mjs?v=c8ceac5f2f6e';
+import { BridgePart } from './h3c_canvas_bridge.mjs?v=743972398aae';
+import { SoundPart } from './h3c_canvas_sound.mjs?v=eb8bdbddf870';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { button, el } from './h3c_canvas_view.mjs?v=444372691882';
+import { button, el } from './h3c_canvas_view.mjs?v=d91d32a3a456';
 
 const ROLE_WORDS = {picture: 'Reference', video: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};
 const MEMORY_WORDS = {off: 'nothing', scene: 'the scene', scene_tail: 'the end of the clip before', selected: 'moments I choose', cast: 'the Cast'};
+// The sections of the sectioned prompt form, by what they are about, as the section menu heads them.
+const SECTION_GROUPS = [['clip', 'The clip'], ['shots', 'Its shots'], ['sound', 'Its sound'], ['rest', 'In no section']];
 const REF_ICONS = {character: 'face', place: 'image', prop: 'image', picture: 'image', video: 'video', sound: 'sound'};
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const px = (value) => `${Math.round(value)}px`;
@@ -757,6 +759,27 @@ export class CanvasPanel {
     this.on.onChanged?.();
   }
 
+  // Which section of the sectioned form is shown: one button that names it, with every section behind it in a menu,
+  // grouped by what it is about and marked when it has text. The form calls this each time it draws.
+  sectionPicker(sections, choose) {
+    const shown = sections.find((section) => section.selected) ?? sections[0];
+    const pick = button('', 'h3cv-btn h3cv-section-pick', () => this.on.onMenu?.(pick, {items: SECTION_GROUPS.flatMap(([group, heading]) => {
+      const inGroup = sections.filter((section) => section.group === group);
+      return inGroup.length ? [{heading}, ...inGroup.map((section) => ({label: section.title, checked: section === shown,
+        tone: section.written ? 'written' : 'empty', note: section.written ? 'written' : 'empty',
+        action: () => {
+          choose(section.key);
+          this.sectionPick?.focus?.();
+        }}))] : [];
+    })}), 'Choose the part of the prompt to write');
+    pick.append(el('span', 'h3cv-section-word', 'Section'), el('span', '', shown?.title ?? ''), icon('chevron'));
+    pick.setAttribute('aria-haspopup', 'menu');
+    this.sectionPick = pick;
+    const node = el('span', 'h3cv-section');
+    node.append(pick, el('span', 'h3cv-section-count', `${sections.filter((section) => section.written).length} of ${sections.length} written`));
+    return node;
+  }
+
   // The sectioned prompt form is the editor's own; the panel borrows it and gives it back.
   toggleSections() {
     if (this.sections) return this.leaveSections(true);
@@ -765,6 +788,7 @@ export class CanvasPanel {
     this.core?.flushTyping();
     this.sections = {form, parent: form.parentNode, next: form.nextSibling, raw: editor.rawPrompt};
     editor.rawPrompt = false;
+    editor.sectionPicker = (sections, choose) => this.sectionPicker(sections, choose);
     editor.renderPanel();
     this.formSlot.append(form);
     this.refresh();
@@ -778,6 +802,7 @@ export class CanvasPanel {
     if (held.parent) held.parent.insertBefore(held.form, held.next?.parentNode === held.parent ? held.next : null);
     else held.form.remove();
     if (editor) {
+      editor.sectionPicker = null;
       editor.rawPrompt = held.raw;
       editor.renderPanel?.();
     }

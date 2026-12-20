@@ -4,7 +4,7 @@
 // shows where there is no board. Every change goes through the film core.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
 import { MAX_FADE, SWAPS_DONT_FIT, switchFits } from './h3c_layers.mjs?v=1d09bac72502';
-import { button, el } from './h3c_canvas_view.mjs?v=444372691882';
+import { button, el } from './h3c_canvas_view.mjs?v=d91d32a3a456';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const STATE_WORDS = {done: 'Done', outdated: 'Out of date', ready: 'Not generated yet'};

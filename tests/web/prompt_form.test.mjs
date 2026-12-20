@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {formHarness} from './prompt_form_fixture.mjs';
 import {findAll,buttonNamed} from './fake_dom.mjs';
 import {SHOT_FIELDS} from '../../web/h3c_prompt_fields.mjs';
-import {tabNudge} from '../../web/h3c_prompt_form.mjs';
 test('opening and redrawing an empty form does not invent prompt content or history',()=>{
   const h=formHarness({prompt:''});h.panel.render();
   assert.equal(h.stored().boxes[0].prompt,'');assert.equal(h.history.entries.length,1);
@@ -177,26 +176,26 @@ test('prompt section tabs are icon and text tabs in the Studio section tab style
     assert.equal(tab.childNodes[1].className,'h3ci-caption');assert.ok(tab.childNodes[1].textContent);
   }
 });
-test('a row of tabs that scrolls sideways moves only as far as the selected tab needs',()=>{
-  const row={left:100,right:400};
-  assert.equal(tabNudge(row,{left:150,right:220}),0);
-  assert.equal(tabNudge(row,{left:380,right:460}),88);
-  assert.equal(tabNudge(row,{left:40,right:110}),-88);
-  assert.equal(tabNudge(row,{left:380,right:460},0),60);
-  assert.equal(tabNudge(row,{left:100,right:400}),0);
-});
-test('the section tabs keep their place across a redraw and bring the selected tab into view',()=>{
+test('a host can put its own section picker in the place of the tabs',()=>{
   const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'});
-  const listOf=()=>findAll(h.panel.root,n=>n.getAttribute?.('role')==='tablist')[0];
-  const wide=(list)=>{Object.assign(list,{scrollWidth:900,clientWidth:300});list.getBoundingClientRect=()=>({left:0,right:300});
-    for(const tab of findAll(list,n=>n.getAttribute?.('role')==='tab'))tab.getBoundingClientRect=()=>tab.getAttribute('aria-selected')==='true'?{left:340,right:420}:{left:10,right:90};};
-  const first=listOf();first.scrollLeft=120;
-  const made=h.panel.keepTab;
-  h.panel.keepTab=(list,...rest)=>{wide(list);return made.call(h.panel,list,...rest);};
+  const count=name=>findAll(h.panel.root,n=>name==='tablist'?n.getAttribute?.('role')==='tablist':n.className===name).length;
+  assert.equal(count('tablist'),1);
+  const seen=[];let pick=null;
+  h.panel.editor.sectionPicker=(sections,choose)=>{seen.push(sections);pick=choose;return Object.assign(document.createElement('span'),{className:'host-picker'});};
   h.panel.render();
-  assert.notEqual(listOf(),first);
-  assert.equal(listOf().scrollLeft,120+148);
-  assert.equal(listOf().dataset.more,'left right');
+  assert.equal(count('tablist'),0);assert.equal(count('host-picker'),1);
+  assert.deepEqual(seen.at(-1).map(s=>[s.key,s.title,s.group]),[['subject_definitions','Subjects & references','clip'],['summary','Summary','clip'],
+    ['retention_analysis','Reference retention','clip'],['integrated_multimodal_description','Shots','shots'],
+    ['overall_soundscape','Soundscape','sound'],['non_diegetic_music','Background music','sound']]);
+  assert.deepEqual(seen.at(-1).filter(s=>s.written).map(s=>s.title),['Shots']);
+  assert.deepEqual(seen.at(-1).filter(s=>s.selected).map(s=>s.title),['Shots']);
+  pick('summary');
+  assert.deepEqual(seen.at(-1).filter(s=>s.selected).map(s=>s.title),['Summary']);
+  assert.equal(count('host-picker'),1);
+  h.panel.advancedPins.set(h.panel.editor.selectedVideo?.()?.id??h.stored().boxes[0].id,true);h.panel.render();
+  assert.deepEqual(seen.at(-1).filter(s=>s.group==='shots').map(s=>s.title),['Shots','Action','Camera','Effects','Lighting','Acting','Continuity']);
+  h.panel.editor.sectionPicker=null;h.panel.render();
+  assert.equal(count('tablist'),1);assert.equal(count('host-picker'),0);
 });
 test('manual dialogue is an explicit choice and never duplicates recording-owned lines',()=>{
   const prompt='integrated_multimodal_description:\n[Shot 1] She waits.';

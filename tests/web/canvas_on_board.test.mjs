@@ -293,3 +293,26 @@ test('the outline under a clip is the recording as the browser decoded it, when 
   assert.equal(wave.length > 8, true);
   assert.deepEqual([wave[0], wave.at(-1)], [0.5, 1], 'the piece from 0:07 starts quiet and ends loud');
 });
+
+test('the section picker names the section, counts what is written and lists every section by group', () => {
+  const {view} = canvasOn(three());
+  const chosen = [];
+  const sections = [
+    {key: 'summary', title: 'Summary', group: 'clip', written: true, selected: false},
+    {key: 'integrated_multimodal_description', title: 'Shots', group: 'shots', written: true, selected: false},
+    {key: 'detail_acting', title: 'Acting', group: 'shots', written: false, selected: true},
+    {key: 'overall_soundscape', title: 'Soundscape', group: 'sound', written: false, selected: false}];
+  const node = view.panel.sectionPicker(sections, (key) => chosen.push(key));
+  const pick = byClass(node, 'h3cv-section-pick')[0];
+  assert.match(pick.textContent, /Section\s*Acting/);
+  assert.equal(pick.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(byClass(node, 'h3cv-section-count')[0].textContent, '2 of 4 written');
+  pick.click();
+  assert.deepEqual(byClass(view.view.menu.root, 'h3cv-menu-title').map((title) => title.textContent), ['The clip', 'Its shots', 'Its sound']);
+  assert.deepEqual(words(view), ['Summary', 'Shots', 'Acting', 'Soundscape']);
+  assert.deepEqual(menuItems(view).map((item) => item.getAttribute('aria-checked')), ['false', 'false', 'true', 'false']);
+  assert.deepEqual(menuItems(view).map((item) => item.getAttribute('aria-label')), ['Summary, written', 'Shots, written', 'Acting, empty', 'Soundscape, empty']);
+  assert.deepEqual(menuItems(view).map((item) => /h3cv-menu-written/.test(item.className)), [true, true, false, false]);
+  menuItems(view)[0].click();
+  assert.deepEqual(chosen, ['summary']);
+});

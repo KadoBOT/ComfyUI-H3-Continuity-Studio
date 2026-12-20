@@ -70,7 +70,7 @@ Click a clip. Its take plays in the card itself, a row of tools appears above it
 | Part | What it does |
 | --- | --- |
 | **Small pictures and +** | What is plugged into this clip. Click one to show its card or unplug it. **+** plugs in a character, a place, a picture or a sound. |
-| **The words** | The clip's prompt. **Sections** shows the same structured form Classic has (subjects, shots, sound, dialogue). Its tabs are one row: when there are more than fit, as with **Advanced** on, the row fades at that end. Scroll it sideways, turn the mouse wheel over it, or step through the tabs with the arrow keys. |
+| **The words** | The clip's prompt. **Sections** shows the same structured form Classic has (subjects, shots, sound, dialogue). The **Section** button names the part you are writing and says how many are written; press it to choose another. The menu groups them by the clip, its shots and its sound, with a dot on each one that has text. **Advanced**, on the same line, adds the details of a shot (action, camera, effects, lighting, acting, continuity). |
 | **Length** | In seconds. It snaps to what the model can make. |
 | **Remembers** | What the clip looks back at ([visual memory](../continuity/visual-memory.md)): **nothing**, **the scene**, **the end of the clip before**, **moments I choose** or **the Cast**. With **moments I choose**, pick an earlier clip, the time in it and a few words on what to keep, up to three moments. |
 | **1 take** | Makes up to six takes at once, each with its own seed. |

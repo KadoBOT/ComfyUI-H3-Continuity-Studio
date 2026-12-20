@@ -18,12 +18,12 @@ const DETAIL_TABS=[
   {key:'detail_acting',title:'Acting',icon:'face',fields:['gaze','expression','breathing','posture','hands']},
   {key:'detail_continuity',title:'Continuity',icon:'link',fields:['continuity','recovery','end_state']},
 ];
+// What a section is about, for a host that lists the sections in groups: the clip, its shots, its sound, or text in none.
+const groupOf=name=>['subject_definitions','summary','retention_analysis'].includes(name)?'clip':['overall_soundscape','non_diegetic_music'].includes(name)?'sound'
+  :name==='existing'?'rest':'shots';
 const titleOf=name=>SECTION_TITLES[name]??DETAIL_TABS.find(t=>t.key===name)?.title??'Existing text';
 export const hasAdvancedCues=(source,{tags=[]}={})=>readPromptFields(source,{tags}).sections
   .some(s=>s.entries.some(e=>e.kind==='cue'&&SHOT_FIELDS.find(f=>f.key===e.value.key)?.advanced&&e.value.text.trim()));
-// How far a row of tabs that scrolls sideways has to move for a tab to be whole in it, with some of its neighbour
-// showing: nothing when it already is whole.
-export const tabNudge=(row,tab,gap=28)=>tab.left<row.left?tab.left-row.left-gap:tab.right>row.right?tab.right-row.right+gap:0;
 let ids=0;
 const style=()=>{
   if(document.getElementById('h3pf-style'))return;
@@ -55,13 +55,6 @@ export class PromptFormPanel {
     this.section=null;this.controls=new Map();this.serial=++ids;this.message='';this.sectionStash=new Map();
     this.advanced=false;this.advancedPins=new Map();this.advancedKept=new Map();this.customRelationships=new Set();
     this.effectSlots=new Map();this.actionSlots=new Map();this.assist=new FieldAssistController(this);this._aiStatusRequested=false;
-  }
-  // Where a host gives the section tabs one row that scrolls sideways, a redraw keeps the row where it was and brings
-  // the selected tab into view. A row that wraps has nothing to scroll and is left alone.
-  keepTab(row,tab,scrolled) {
-    if(!tab||typeof row.getBoundingClientRect!=='function'||!(row.scrollWidth>row.clientWidth))return;
-    row.scrollLeft=scrolled;
-    row.scrollLeft+=tabNudge(row.getBoundingClientRect(),tab.getBoundingClientRect());
   }
   // As the Studio's Story Advanced: on while the clip has advanced details or after the user turns it on; off removes
   // them from the prompt, kept until it comes back on. A read-only Timeline only shows or hides them.
@@ -622,7 +615,6 @@ export class PromptFormPanel {
     this.assist.beginRender(video.id);
     const active=document.activeElement,key=this.root.contains(active)?active.dataset?.key:null;
     const selection=key&&typeof active.selectionStart==='number'?[active.selectionStart,active.selectionEnd]:null;
-    const scrolled=this.tabRow?.scrollLeft??0;
     this.source=video.prompt;this.root.disabled=!!this.editor.readOnly?.length;this.controls.clear();this.root.replaceChildren();
     const parsed=readPromptFields(this.source,{tags:this.tags()});
     const cues=parsed.sections.flatMap(s=>s.entries.map(entry=>({section:s.key,entry})))
@@ -639,13 +631,15 @@ export class PromptFormPanel {
     this.section??=parsed.sections[0]?.key??visual;if(this.section==='alignment')this.section='existing';
     if(!keys.includes(this.section))this.section=visual;
     const hasSceneSound=shotEntries.some(e=>e.kind==='cue'&&e.value.key==='scene_sound'&&e.value.text.trim());
+    const go=name=>{if(!this.canLeave())return;this.section=name;this.render();};
+    const emptyOf=name=>{const detail=DETAIL_TABS.find(t=>t.key===name);
+      return detail?!shotEntries.some(e=>e.kind==='cue'&&detail.fields.includes(e.value.key)&&e.value.text.trim())
+        :!(parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim()))||name==='overall_soundscape'&&hasSceneSound);};
     const tabs=el('div','h3pf-tabs h3ct-section-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Prompt sections');
     for(const name of keys) {
-      const tab=button('',()=>{if(!this.canLeave())return;this.section=name;this.render();});
-      const detail=DETAIL_TABS.find(t=>t.key===name);
-      decorateIcon(tab,detail?.icon??SECTION_ICONS[name]??'text',titleOf(name),{text:true});
-      tab.classList.toggle('empty',detail?!shotEntries.some(e=>e.kind==='cue'&&detail.fields.includes(e.value.key)&&e.value.text.trim())
-        :!(parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim()))||name==='overall_soundscape'&&hasSceneSound));
+      const tab=button('',()=>go(name));
+      decorateIcon(tab,DETAIL_TABS.find(t=>t.key===name)?.icon??SECTION_ICONS[name]??'text',titleOf(name),{text:true});
+      tab.classList.toggle('empty',emptyOf(name));
       tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(name===this.section));tab.tabIndex=name===this.section?0:-1;
       tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();
         const at=keys.indexOf(this.section),next=event.key==='Home'?0:event.key==='End'?keys.length-1:(at+(event.key==='ArrowRight'?1:-1)+keys.length)%keys.length;
@@ -655,14 +649,9 @@ export class PromptFormPanel {
     const legend=el('legend'),advanced=new SwitchSection('Advanced',{onToggle:on=>this.toggleAdvanced(on,cues)});
     advanced.body.hidden=true;advanced.head.dataset.key='Advanced';this.controls.set('Advanced',advanced.head);
     advanced.set(this.advanced,{state:!this.advanced&&cues.length?`${cues.length} hidden`:''});
-    legend.append(advanced.root,tabs);this.root.append(legend);
-    tabs.addEventListener('wheel',event=>{
-      if(!(tabs.scrollWidth>tabs.clientWidth)||Math.abs(event.deltaY)<=Math.abs(event.deltaX))return;
-      const from=tabs.scrollLeft;tabs.scrollLeft+=event.deltaY;if(tabs.scrollLeft!==from)event.preventDefault();},{passive:false});
-    // Which sides of the row have tabs out of view, for a host that fades the row's edge there.
-    const more=()=>{tabs.dataset.more=[tabs.scrollLeft>1&&'left',tabs.scrollLeft+tabs.clientWidth<tabs.scrollWidth-1&&'right'].filter(Boolean).join(' ');};
-    tabs.addEventListener('scroll',more);
-    this.tabRow=tabs;this.keepTab(tabs,[...tabs.childNodes].find(tab=>tab.getAttribute?.('aria-selected')==='true'),scrolled);more();
+    // A host with its own way of choosing a section (Canvas has one button and a menu) draws it in the place of the tabs.
+    const picker=this.editor.sectionPicker?.(keys.map(name=>({key:name,title:titleOf(name),group:groupOf(name),written:!emptyOf(name),selected:name===this.section})),go);
+    legend.append(advanced.root,picker??tabs);this.root.append(legend);
     this.note=el('p','h3pf-error',this.message);this.note.setAttribute('role','status');this.root.append(this.note);
     this.discardButton=button('Discard draft',()=>this.discardDrafts());this.discardButton.hidden=!this.hasDrafts();this.root.append(this.discardButton);
     const panel=el('div');panel.setAttribute('role','tabpanel');panel.setAttribute('aria-label',titleOf(this.section));this.root.append(panel);

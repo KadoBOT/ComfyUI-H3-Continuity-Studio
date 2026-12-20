@@ -48,7 +48,8 @@ export class Menu {
 
   get isOpen() { return !this.root.hidden; }
 
-  // items: [{label, help, checked, disabled, action}], or {heading} for a line that names the items after it.
+  // items: [{label, help, checked, disabled, action, tone, note}], or {heading} for a line that names the items after it.
+  // tone marks an item ('written' draws a dot after it, 'empty' dims it); note says the same to a screen reader.
   // title: what the choice is about.
   open(anchor, {title = '', items = []} = {}) {
     this.anchor = anchor;
@@ -62,6 +63,8 @@ export class Menu {
       mark.classList?.add('h3cv-menu-mark');
       node.append(mark, el('span', 'h3cv-menu-word', item.label));
       if (item.help) node.append(el('span', 'h3cv-menu-help', item.help));
+      if (item.tone) node.classList.add(`h3cv-menu-${item.tone}`);
+      if (item.note) node.setAttribute('aria-label', `${item.label}, ${item.note}`);
       node.disabled = !!item.disabled;
       node.addEventListener('click', (event) => {
         event.stopPropagation?.();
