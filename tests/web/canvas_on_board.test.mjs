@@ -255,3 +255,41 @@ test('a phone row names the piece of the song its clip hears', () => {
   const {view} = canvasOn(film([exact('a'), exact('b')], {audio_clips: [SONG]}), {phone: true});
   assert.deepEqual(byClass(view.view.list, 'h3cv-chip').map((node) => node.textContent), ['Night tram theme · 0:07–0:11', 'Night tram theme · 0:11–0:15']);
 });
+
+test('with nothing selected Canvas asks for no takes and fetches no video; a take that lands then asks nothing', async () => {
+  const asked = [];
+  const takes = async (action, body) => { asked.push(body.box); return {ok: true, box: {in_use: {created: '2026-01-02', seed: 9}, takes: []}}; };
+  const {view, core, filmHost} = canvasOn(three(), {services: {takes}});
+  core.setStatus(statusOf(core, [['done', 'a.mp4']]));
+  view.refresh();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(asked, []);
+  assert.equal(view.panel.video.src ?? '', '');
+  view.nextButton.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(filmHost.queued.length, 1);
+  core.setStatus(statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4']]));
+  view.refresh();
+  assert.equal(view.panel.root.hidden, true);
+  byClass(view.root, 'h3cv-clip')[1].click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(asked, ['b']);
+  assert.equal(view.panel.video.src, '/view?filename=b.mp4');
+  assert.equal(view.panel.decideBox.hidden, true, 'the take landed while nothing was selected');
+  escape(view);
+  assert.equal(view.panel.video.dataset.src, '');
+});
+
+test('the outline under a clip is the recording as the browser decoded it, when the host has it', async () => {
+  const {boardOf} = await import('../../web/h3c_canvas_board.mjs');
+  const state = model.parseState(film([exact('a'), exact('b')], {audio_clips: [{...SONG, peaks: undefined}]}));
+  const quiet = boardOf({state, viewUrl: (file) => `/view?filename=${file.filename}`});
+  assert.deepEqual(quiet.clips[0].sounds[0].wave, []);
+  const peaks = Float32Array.from({length: 20400}, (_, at) => (at < 900 ? 0.5 : 1));
+  const asked = [];
+  const board = boardOf({state, viewUrl: (file) => `/view?filename=${file.filename}`, soundOf: (url) => { asked.push(url); return {peaks, duration: 204}; }});
+  assert.deepEqual(asked, ['/view?filename=song.wav']);
+  const wave = board.clips[0].sounds[0].wave;
+  assert.equal(wave.length > 8, true);
+  assert.deepEqual([wave[0], wave.at(-1)], [0.5, 1], 'the piece from 0:07 starts quiet and ends loud');
+});

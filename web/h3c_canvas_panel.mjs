@@ -5,16 +5,16 @@
 // clip's videos, a character, a picture or a sound: its few fields. Every change goes through the film core, or
 // through the Cast functions Classic's Cast page calls.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=078b9f4ebd76';
+import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=04bac312f6e8';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
 import { MAX_TAKES } from './h3c_take_rules.mjs?v=395cc85b2f3d';
 import { MAX_MOMENTS } from './h3c_film_core.mjs?v=ad5da49d8fa2';
-import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=79058a26a7da';
-import { VoicePart } from './h3c_canvas_voice.mjs?v=526b3e0b33e8';
-import { BridgePart } from './h3c_canvas_bridge.mjs?v=2598262ead28';
-import { SoundPart } from './h3c_canvas_sound.mjs?v=fb97b18f103d';
+import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=5fdf83610e15';
+import { VoicePart } from './h3c_canvas_voice.mjs?v=e4ce5edb4f7d';
+import { BridgePart } from './h3c_canvas_bridge.mjs?v=2345c8763af3';
+import { SoundPart } from './h3c_canvas_sound.mjs?v=1264a9ebc073';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { button, el } from './h3c_canvas_view.mjs?v=77763dfd0696';
+import { button, el } from './h3c_canvas_view.mjs?v=444372691882';
 
 const ROLE_WORDS = {picture: 'Reference', video: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};
@@ -846,6 +846,10 @@ export class CanvasPanel {
     this.clipBody.hidden = !clip;
     this.cardBody.hidden = !card || track;
     this.sound.root.hidden = !track;
+    // Nothing plays on while it is out of sight.
+    if (!track) this.sound.audio.pause?.();
+    if (flags.open === false || !clip) this.video.pause?.();
+    if (flags.open === false || !bridge) this.bridge.video.pause?.();
     this.bridge.root.hidden = !bridge;
     this.switchBody.hidden = !swap;
     this.classic.hidden = !(card || clip || bridge || swap);
@@ -879,7 +883,7 @@ export class CanvasPanel {
     } else this.drawCard(card);
   }
 
-  drawClip(clip, {busy = false} = {}) {
+  drawClip(clip, {busy = false, open = true} = {}) {
     const core = this.core, state = core.state, index = clip.index, box = state.boxes[index];
     const locked = core.readOnly.length > 0, imported = model.isImported(state, index);
     // One of the clip's other videos, when that is the one picked: its own take, words, seed and memory.
@@ -892,11 +896,12 @@ export class CanvasPanel {
     // Player and takes
     const item = core.statusOf(box) ?? null;
     const signature = JSON.stringify([item?.video ?? null, item?.status ?? null]);
-    this.loadTakes(box.id, signature);
-    const takes = layer ? [] : this.takeList(), inUse = takes.find((take) => take.inUse) ?? null;
+    // Until something is selected, nothing is asked of the server and no video is fetched.
+    if (open) this.loadTakes(box.id, signature);
+    const takes = layer || !open ? [] : this.takeList(), inUse = takes.find((take) => take.inUse) ?? null;
     const viewing = this.viewing && takes.find((take) => take.folder === this.viewing) || null;
     const file = layer ? core.videoStatusOf(box, layer.id)?.video?.file ?? null : viewing?.video ?? takeFile(item);
-    const url = file ? this.core.host.viewUrl(file) : '';
+    const url = open && file ? this.core.host.viewUrl(file) : '';
     if ((this.video.dataset.src ?? '') !== url) {
       this.video.dataset.src = url;
       if (url) this.video.src = url;

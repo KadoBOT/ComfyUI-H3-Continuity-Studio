@@ -158,6 +158,7 @@ test('a take that lands is shown with Keep and Try again; Keep writes nothing', 
   const takes = async () => ({ok: true, box: {in_use: {created: '2026-01-02', seed: 9}, takes: [
     {folder: 't1', created: '2026-01-01', seed: 1, usable: true, video: {filename: 'old.mp4'}}]}});
   const {view, host, core, filmHost, writes} = canvasOn(three(), {services: {takes}});
+  byClass(view.root, 'h3cv-clip')[0].click();
   view.panel.generate.click();
   await tick();
   assert.equal(filmHost.queued.length, 1);
@@ -200,6 +201,7 @@ test('an earlier take can be watched and put in use, which posts the take and sa
       {folder: 't1', created: '2026-01-01', seed: 77, usable: true, video: {filename: 'old.mp4'}}]}};
   };
   const {view, core, writes} = canvasOn(three(), {services: {takes}});
+  byClass(view.root, 'h3cv-clip')[0].click();
   core.setStatus(statusOf(core, [['done', 'a.mp4']]));
   view.refresh();
   await tick();
@@ -300,6 +302,7 @@ test('a character on a clip with a schedule is unplugged by saving the schedule 
 
 test('the player plays the file of the take in use, and the joined stack of a clip with several videos', async () => {
   const {view, core} = canvasOn(three(), {services: {takes: async () => ({ok: true, busy: false, box: {in_use: null, takes: []}})}});
+  byClass(view.root, 'h3cv-clip')[0].click();
   core.setStatus(statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4']]));
   view.refresh();
   await tick();
@@ -324,6 +327,7 @@ test('a saved take can be deleted: Canvas says how much goes, asks, then removes
     return {ok: true, box: {in_use: {created: '2026-01-02', seed: 9}, takes: left}};
   };
   const {view, core, writes} = canvasOn(three(), {services: {takes}});
+  byClass(view.root, 'h3cv-clip')[0].click();
   core.setStatus(statusOf(core, [['done', 'a.mp4']]));
   view.refresh();
   await tick();

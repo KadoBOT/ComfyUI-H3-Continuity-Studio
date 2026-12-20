@@ -170,7 +170,7 @@ function entityPictures(bible) {
 }
 
 // Every card that can plug into a clip, with the clips it is plugged into as [{box, role}].
-function pluggable(state, connected, viewUrl) {
+function pluggable(state, connected, viewUrl, soundOf) {
   const boxes = state.boxes, bible = state.bible, found = [];
   const images = (connected?.images ?? []).filter((ref) => !ref.refmod);
   const byName = new Map(images.map((ref) => [ref.name, ref]));
@@ -200,7 +200,7 @@ function pluggable(state, connected, viewUrl) {
       problem: typeof ref.problem === 'string' ? ref.problem : '', links});
   }
   const lanes = new Set((state.audio_clips ?? []).map((clip) => clip.slot));
-  found.push(...tracksOf(state, connected, viewUrl));
+  found.push(...tracksOf(state, connected, viewUrl, soundOf));
   for (const ref of connected?.audios ?? []) {
     if (!/^audio[1-3]$/.test(ref.name) || lanes.has(ref.name) || ref.refmod) continue;
     const links = boxes.flatMap((box, index) => mentioned[index].has(ref.name) ? [{box: box.id, index, role: 'sound'}] : []);
@@ -219,13 +219,24 @@ function pluggable(state, connected, viewUrl) {
 }
 
 // The part of a recording's saved outline a clip hears, as bar heights from 0 to 1. Empty when no outline was saved.
-function waveOf(clip, from, to) {
-  const peaks = Array.isArray(clip.peaks) ? clip.peaks : [], length = Number(clip.source_duration);
-  if (!peaks.length || !(length > 0)) return [];
-  const loudest = peaks.reduce((most, peak) => Math.max(most, Number(peak) || 0), 0.001);
-  return Array.from({length: WAVE_BARS}, (_, at) => {
-    const time = from + (at + 0.5) / WAVE_BARS * (to - from);
-    const peak = Number(peaks[Math.min(peaks.length - 1, Math.max(0, Math.floor(time / length * peaks.length)))]) || 0;
+const loudestOf = new WeakMap();
+
+// The outline of a recording from second `from` to second `to`, as bars from 0 to 1 against its loudest moment.
+// peaks: how loud the recording is, evenly spaced over its `length` seconds. No peaks, no bars.
+export function waveOf(peaks, length, from, to) {
+  const count = peaks?.length ?? 0;
+  if (!count || !(Number(length) > 0) || !(to > from)) return [];
+  let loudest = loudestOf.get(peaks);
+  if (loudest == null) {
+    loudest = 0.001;
+    for (let at = 0; at < count; at += 1) loudest = Math.max(loudest, Number(peaks[at]) || 0);
+    loudestOf.set(peaks, loudest);
+  }
+  const binOf = (time) => Math.min(count - 1, Math.max(0, Math.floor(time / length * count)));
+  return Array.from({length: WAVE_BARS}, (_, bar) => {
+    const first = binOf(from + bar / WAVE_BARS * (to - from)), last = Math.max(first, binOf(from + (bar + 1) / WAVE_BARS * (to - from)));
+    let peak = 0;
+    for (let at = first; at <= last; at += 1) peak = Math.max(peak, Number(peaks[at]) || 0);
     return share(Math.min(1, peak / loudest));
   });
 }
@@ -233,7 +244,8 @@ function waveOf(clip, from, to) {
 // The sound placed in time, one card per recording, with the piece of it each clip hears as `hears`: the clip, and
 // from which second of the recording to which. A recording locked to its clips plays what each clip was given; any
 // other plays where it lies in time. A card of this kind has no wire: the piece under a clip is its plug.
-function tracksOf(state, connected, viewUrl) {
+// soundOf(url): the recording decoded, {peaks, duration}, when the host has it; else its saved outline is drawn.
+function tracksOf(state, connected, viewUrl, soundOf) {
   const spans = model.audioBoxSpans(state);
   const indexOf = new Map(state.boxes.map((box, index) => [box.id, index]));
   return (state.audio_clips ?? []).filter((clip) => clip && typeof clip.slot === 'string').map((clip) => {
@@ -247,17 +259,21 @@ function tracksOf(state, connected, viewUrl) {
     } catch {
       windows = [];
     }
-    const hears = windows.filter((window) => indexOf.has(window.box) && window.duration > 0).map((window) => {
+    const audio = file ? viewUrl(file) : null;
+    const heard = windows.filter((window) => indexOf.has(window.box) && window.duration > 0);
+    const detail = audio && heard.length ? soundOf(audio) : null;
+    const [peaks, seconds] = detail?.peaks?.length ? [detail.peaks, detail.duration] : [Array.isArray(clip.peaks) ? clip.peaks : null, clip.source_duration];
+    const hears = heard.map((window) => {
       const from = window.source_start, to = window.source_start + window.duration;
       return {box: window.box, index: indexOf.get(window.box), from: share(from), to: share(to), text: `${clock(from)}–${clock(to)}`,
-        wave: waveOf(clip, from, to)};
+        wave: waveOf(peaks, seconds, from, to)};
     }).sort((a, b) => a.index - b.index);
     const length = Number(clip.source_duration) > 0 ? clip.source_duration : clip.duration;
     const title = ref?.title || clip.title || file?.filename || `@${clip.slot}`;
     return {key: cardKey('track', clip.slot), kind: 'track', name: clip.slot, title,
       subtitle: `${SOUND_WORDS[clip.layer ?? 'music'] ?? 'Sound'} · ${off ? 'switched off' : clock(length)}`, preview: null, removable: false,
       problem: typeof ref?.problem === 'string' ? ref.problem : '', links: [], hears, off,
-      audio: file ? viewUrl(file) : null, description: String(clip.description ?? '')};
+      audio, description: String(clip.description ?? '')};
   });
 }
 
@@ -311,8 +327,9 @@ function stackOf(state, index, clip, status, viewUrl, top) {
 
 // state: the film. statusOf(box): its status item, or nothing. connected: the host's connected(). positions: where
 // the user dragged cards, by card key. generating: the number of the clip being generated. viewUrl(file): its address.
+// soundOf(url): a recording decoded, {peaks, duration}, or nothing.
 export function boardOf({state, statusOf = () => null, connected = null, positions = null, generating = null,
-  viewUrl = () => '', readOnly = false, bridgeOf = () => null, bridgeBlock = () => '', playBlock = () => ''} = {}) {
+  viewUrl = () => '', readOnly = false, bridgeOf = () => null, bridgeBlock = () => '', playBlock = () => '', soundOf = () => null} = {}) {
   const boxes = state?.boxes ?? [];
   const total = {frames: boxes.length ? model.totalFrames(state) : 0};
   total.seconds = model.seconds(total.frames);
@@ -329,7 +346,7 @@ export function boardOf({state, statusOf = () => null, connected = null, positio
   boxes.forEach((box, index) => xs.push(index === 0 ? PAD
     : xs[index - 1] + CLIP.w + (joined[index].bridge ? BRIDGE.before + BRIDGE.w + BRIDGE.after : CLIP.gap)));
   const clipX = (index) => xs[index] ?? PAD;
-  const found = pluggable(state, connected, viewUrl);
+  const found = pluggable(state, connected, viewUrl, soundOf);
   let start = 0;
   const clips = boxes.map((box, index) => {
     const status = statusOf(box) ?? null, frames = model.visibleFrames(state, index);

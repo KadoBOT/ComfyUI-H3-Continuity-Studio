@@ -9,6 +9,7 @@ from urllib.parse import urlparse, unquote, parse_qs
 from playwright.sync_api import sync_playwright
 import json
 import os
+from array import array
 import math
 import re
 import shutil
@@ -59,14 +60,16 @@ def mp4(name):
     return path.read_bytes()
 
 
-def wav(seconds=2, rate=8000):
-    path = MEDIA / 'tone.wav'
+def wav(seconds=30, rate=8000):
+    """Half a minute of a tone that swells and fades, so its outline has a shape."""
+    path = MEDIA / 'swell.wav'
     if not path.is_file():
         with wave.open(str(path), 'wb') as out:
             out.setnchannels(1)
             out.setsampwidth(2)
             out.setframerate(rate)
-            out.writeframes(b''.join(struct.pack('<h', int(9000 * math.sin(2 * math.pi * 220 * n / rate))) for n in range(seconds * rate)))
+            loud = lambda t: 0.12 + 0.88 * abs(math.sin(t * 1.3)) * abs(math.cos(t * 0.37))
+            out.writeframes(array('h', (int(24000 * loud(n / rate) * math.sin(2 * math.pi * 220 * n / rate)) for n in range(seconds * rate))).tobytes())
     return path.read_bytes()
 
 
@@ -101,7 +104,7 @@ const FILMS = {
     {id: 'a1', frames: 96, prompt: 'Mara waits under the station clock.', seed: 21, memory: 'scene'},
     {id: 'b2', frames: 96, prompt: 'She checks her watch and looks down the platform.', seed: 22, memory: 'scene'},
     {id: 'c3', frames: 96, prompt: 'The train pulls in, windows lit.', seed: 23, cut: true, memory: 'scene'}],
-    audio_clips: [{slot: 'audio1', file: file('theme.wav'), title: 'Night tram theme', start: 0, source_start: 7, duration: 12, source_duration: 204,
+    audio_clips: [{slot: 'audio1', file: file('theme.wav'), title: 'Night tram theme', start: 0, source_start: 2, duration: 12, source_duration: 30,
       layer: 'music', description: 'Slow synth over rain on glass.', peaks: Array.from({length: 240}, (_, at) => 0.25 + 0.7 * Math.abs(Math.sin(at / 7) * Math.cos(at / 23)))}],
     bible: {entities: [{id: 'e1', kind: 'character', name: 'Mara', pictures: [], description: 'Late twenties, short dark hair.', looks: []}], next: 2}},
     casts: {a1: {'1': 'e1'}, b2: {'1': 'e1'}},
@@ -518,6 +521,8 @@ with sync_playwright() as p:
     check('each clip carries the piece of the song it hears', page.locator('.h3cv-chunk').count() == 3
           and all(inside(page, f'.h3cv-chunk >> nth={i}', f'.h3cv-clip >> nth={i}', below=True) for i in range(3)))
     check('the song is a card on the board', page.locator('.h3cv-card', has_text='Night tram theme').count() == 1)
+    page.wait_for_function("new Set([...document.querySelectorAll('.h3cv-chunk .h3cv-wave path')].map((path) => path.getAttribute('d'))).size === 3")
+    check('each piece shows the outline of its own part of the recording', True)
     shot(page, 'desktop-19-board-with-sound')
     page.locator('.h3cv-settings-open').click()
     settle(page)

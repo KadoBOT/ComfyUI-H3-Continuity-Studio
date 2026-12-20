@@ -3,12 +3,13 @@
 // tool rail, the board, the film bar, and the toolbar and composer that open around whatever is selected on the
 // board; with nothing selected the board shows the film and nothing else. The host talks to it by the same names it
 // uses for the Classic Studio. Nothing here knows the Classic Studio's code.
+import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=078b9f4ebd76';
-import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=7a54e1c6047c';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=77763dfd0696';
-import { FilmSettings } from './h3c_canvas_settings.mjs?v=3d75784dec78';
-import {CanvasPanel, COMPOSER_WIDTH} from './h3c_canvas_panel.mjs?v=c2cc97bb581c';
+import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=04bac312f6e8';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=303c45cb2913';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=444372691882';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=1e867ac99c43';
+import {CanvasPanel, COMPOSER_WIDTH} from './h3c_canvas_panel.mjs?v=b78387919634';
 import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=0c000ad6f3f7';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
@@ -40,6 +41,7 @@ export class Canvas {
     this.card = null;
     this.started = false;
     this.panelOpen = false;
+    this.sounds = new Set();
     this.awaiting = null;
     this.wantDownload = false;
     this.wantPlay = false;
@@ -475,7 +477,7 @@ export class Canvas {
     const busy = this.busy(), positions = this.positions();
     const board = this.board = boardOf({state, statusOf, connected: host.connected?.() ?? null, positions,
       generating: busy?.number ?? null, viewUrl: (file) => host.viewUrl(file), readOnly,
-      bridgeOf: (id) => core.bridgeStatusOf(id),
+      bridgeOf: (id) => core.bridgeStatusOf(id), soundOf: (url) => this.soundOf(url),
       bridgeBlock: (index) => bridgeBlockText(core.bridgeCheck(index)),
       playBlock: (index) => this.joinPlayBlock(index)});
     const blank = !board.notice && !this.started && (state.boxes.length === 0 || model.isStarterBlankTimeline(state, statusOf));
@@ -502,7 +504,7 @@ export class Canvas {
     this.panel.show(!showPanel ? null : !this.card ? {kind: 'clip', id: core.box()?.id ?? null} : bridged ? {kind: 'bridge', box: bridged}
       : switched ? {kind: 'switch', box: switched} : {kind: 'card', key: this.card});
     this.drawing = true;
-    this.panel.refresh(board, {busy: !!busy, phone});
+    this.panel.refresh(board, {busy: !!busy, phone, open});
     this.drawing = false;
     // On the board the selection's take plays in its own card, and its toolbar and composer lie around it.
     this.anchor = !open || phone ? null : bridged ? {kind: 'bridge', key: this.card}
@@ -578,6 +580,17 @@ export class Canvas {
     this.soundtrack.hidden = !board.soundtrack;
   }
 
+  // A recording as the browser decoded it, for the outline of the piece under each clip. The first ask starts the
+  // decoding, as Classic's timeline does, and the board is drawn again when it is done.
+  soundOf(url) {
+    const found = loaded(url);
+    if (!found && !this.sounds.has(url)) {
+      this.sounds.add(url);
+      loadAudio(url).then(() => { if (this.host) this.refresh(); }, () => { /* the saved outline stays */ });
+    }
+    return found;
+  }
+
   // Makes room on the board for what is open around the selection, when the selection changes and again when the
   // composer grows, then places it. The board goes back to where the user had it when the selection is let go, and
   // a board the user moved since is left where they put it.
@@ -625,7 +638,8 @@ export class Canvas {
     const video = JSON.stringify(this.core.statusOf(box)?.video ?? null);
     if (video === wait.video || board.clips.find((clip) => clip.id === wait.box)?.state === 'generating') return;
     this.awaiting = null;
-    if (video !== 'null') this.panel.landed(wait.box);
+    // The question is asked where the clip is open; a take that lands with nothing selected just shows on its card.
+    if (video !== 'null' && this.panelOpen && !this.card && this.core.box()?.id === wait.box) this.panel.landed(wait.box);
   }
 
   // Doing
