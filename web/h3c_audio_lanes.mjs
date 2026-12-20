@@ -4,7 +4,7 @@ import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedT
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {freeAudioSlot} from './h3c_voices.mjs?v=d28a535d766f';
+import {freeAudioSlot} from './h3c_voices.mjs?v=0f283fd2008f';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);

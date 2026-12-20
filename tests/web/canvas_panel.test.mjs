@@ -420,3 +420,60 @@ test('a clip that already holds four videos says why it takes no more', () => {
   assert.equal(view.panel.videos.add.disabled, true);
   assert.match(view.panel.videos.note.textContent, /at most 4 videos/);
 });
+
+test('a character card says how they sound and holds a recording of their voice, through the Cast functions Classic calls', async () => {
+  const cast = {calls: [], busy: false, note: ''};
+  const mara = {id: 'e1', kind: 'character', name: 'Mara', pictures: [], description: '', looks: [], voice: 'low and dry'};
+  const yard = {id: 'e2', kind: 'place', name: 'Yard', pictures: [], description: '', looks: []};
+  const {view, core} = canvasOn(three({bible: {entities: [mara, yard], next: 3}}), {host: {editor: {cast}}});
+  cast.applyEntity = async (entity) => { cast.calls.push(['apply', entity.voice]); return true; };
+  cast.uploadClip = async (entity, file) => {
+    cast.calls.push(['upload', entity.id, file.name]);
+    core.state.bible.entities[0].voice_clip = 'audio1';
+    core.state.voice_clips = [{slot: 'audio1', file: {filename: 'mara.wav', type: 'input', subfolder: ''}}];
+    return true;
+  };
+  cast.removeClip = async (entity) => { cast.calls.push(['remove', entity.voice_clip]); return true; };
+  const [first, second] = byClass(view.root, 'h3cv-card');
+  first.click();
+  const voice = view.panel.voice;
+  assert.equal(voice.root.hidden, false);
+  assert.equal(voice.words.value, 'low and dry');
+  assert.equal(voice.file.textContent, 'No recording yet');
+  assert.equal(voice.play.hidden, true);
+  assert.equal(voice.remove.hidden, true);
+  voice.words.value = '  bright, quick  ';
+  voice.words.fire('change');
+  await tick();
+  voice.words.value = '';
+  voice.words.fire('change');
+  await tick();
+  voice.input.files = [{name: 'mara.wav'}];
+  voice.input.fire('change');
+  await tick();
+  view.refresh();
+  assert.equal(view.panel.voice.file.textContent, 'mara.wav');
+  assert.equal(view.panel.voice.play.hidden, false);
+  assert.equal(view.panel.voice.upload.textContent, 'Replace…');
+  view.panel.voice.play.click();
+  assert.equal(view.panel.voice.audio.src, '/view?filename=mara.wav');
+  assert.equal(view.panel.voice.play.textContent, 'Stop');
+  view.panel.voice.remove.click();
+  await tick();
+  assert.deepEqual(cast.calls, [['apply', 'bright, quick'], ['apply', undefined], ['upload', 'e1', 'mara.wav'], ['remove', 'audio1']]);
+  second.click();
+  assert.equal(view.panel.voice.root.hidden, true, 'a place has no voice');
+});
+
+test('a start or end picture is generated in Classic: the link opens that clip on its picture generator', () => {
+  const opened = [];
+  const {view, host, writes} = canvasOn(three(), {host: {editor: {cast: null, openStillTarget: (box, target) => opened.push([box, target])}}});
+  byClass(view.root, 'h3cv-clip')[2].click();
+  assert.equal(view.panel.firstMake.hidden, false, 'clip 3 starts new, so it can start on a picture');
+  view.panel.lastMake.click();
+  assert.deepEqual(host.calls, [['switch', 'classic', 'box']]);
+  assert.deepEqual(opened, [['c', {kind: 'last'}]]);
+  byClass(view.root, 'h3cv-clip')[1].click();
+  assert.equal(view.panel.firstMake.hidden, true, 'clip 2 carries on from clip 1');
+  assert.deepEqual(writes, []);
+});

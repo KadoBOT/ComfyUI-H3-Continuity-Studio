@@ -4,7 +4,7 @@ import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=5e391
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
 import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=d28a535d766f';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf, withVoice } from './h3c_voices.mjs?v=0f283fd2008f';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -270,12 +270,7 @@ export function withStyle(bible, text) {
   return look ? {...rest, style: {look}} : rest;
 }
 
-// `entity` with its voice set to the trimmed `text`, or without `voice` when `text` is empty.
-export function withVoice(entity, text) {
-  const {voice, ...rest} = structuredClone(entity);
-  const value = text.trim();
-  return value ? {...rest, voice: value} : rest;
-}
+export { withVoice };
 
 function nextEntityNumber(bible) {
   const highest = Math.max(0, ...(bible?.entities ?? []).map((item) => Number(item.id?.slice(1)) || 0));

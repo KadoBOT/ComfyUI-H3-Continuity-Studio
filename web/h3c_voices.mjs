@@ -34,6 +34,13 @@ export function freeVoiceSlot(state) {
   return freeAudioSlot(state);
 }
 
+// `entity` with its voice set to the trimmed `text`, or without `voice` when `text` is empty.
+export function withVoice(entity, text) {
+  const {voice, ...rest} = structuredClone(entity);
+  const value = text.trim();
+  return value ? {...rest, voice: value} : rest;
+}
+
 export function voiceClipOf(state, entity) {
   return (entity?.voice_clip && state.voice_clips?.find((clip) => clip.slot === entity.voice_clip)) || null;
 }

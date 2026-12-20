@@ -8,6 +8,7 @@ import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
 import { MAX_TAKES } from './h3c_take_rules.mjs?v=395cc85b2f3d';
 import { MAX_MOMENTS } from './h3c_film_core.mjs?v=e5b41890dfbd';
 import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=fcf20f97d97c';
+import { VoicePart } from './h3c_canvas_voice.mjs?v=cfe3951ffb19';
 import { BridgePart } from './h3c_canvas_bridge.mjs?v=b336a9ca590d';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
@@ -233,8 +234,12 @@ export class CanvasPanel {
     this.lastNote = el('p', 'h3cv-help');
     const frames = this.framesField = el('div', 'h3cv-pair');
     const firstField = field('Starts on picture', this.first), lastField = field('Ends on picture', this.last);
-    firstField.append(this.firstNote);
-    lastField.append(this.lastNote);
+    const still = (end) => button('Generate one in Classic', 'h3cv-link', () => this.on.onStill?.(this.core.selected, end),
+      'Opens Classic on this clip’s picture generator. It makes a few candidates and you choose one.');
+    this.firstMake = still('first');
+    this.lastMake = still('last');
+    firstField.append(this.firstNote, this.firstMake);
+    lastField.append(this.lastNote, this.lastMake);
     frames.append(firstField, lastField);
 
     this.memoryMode = el('select');
@@ -297,6 +302,9 @@ export class CanvasPanel {
     this.faceField = field('Picture', this.face);
     this.faceField.append(el('p', 'h3cv-help', 'A picture of the character keeps the face the same from clip to clip. Add one with the Picture tool.'));
 
+    this.voice = new VoicePart({apply: (change) => this.applyEntity(change), cast: () => this.cast,
+      note: (text) => { this.note = text; }, changed: () => this.on.onChanged?.()});
+
     this.cardClips = el('ul', 'h3cv-plugs');
     const clips = el('div', 'h3cv-field');
     clips.append(el('span', 'h3cv-label', 'Clips'), this.cardClips);
@@ -312,7 +320,7 @@ export class CanvasPanel {
     this.cardNote.setAttribute('role', 'status');
     const foot = el('div', 'h3cv-panel-foot');
     foot.append(this.removeCard);
-    body.append(this.cardPicture, this.cardKind, this.cardProblem, this.nameField, this.looksField, this.faceField, clips,
+    body.append(this.cardPicture, this.cardKind, this.cardProblem, this.nameField, this.looksField, this.faceField, this.voice.root, clips,
       this.cardNote, this.removeNote, foot, this.cardMore);
     return body;
   }
@@ -819,6 +827,8 @@ export class CanvasPanel {
     setOptions(this.last, [['', 'None'], ...pictures, ...known(box.last)], box.last ?? '');
     this.first.disabled = locked || !fresh;
     this.last.disabled = locked || lastOff;
+    this.firstMake.hidden = this.first.disabled;
+    this.lastMake.hidden = this.last.disabled;
     this.firstNote.textContent = fresh ? '' : 'It carries on from the clip before, so it starts where that one ends.';
     this.lastNote.textContent = lastOff ? 'The next clip carries on from this one, so its ending is not fixed.' : '';
     this.firstNote.hidden = fresh;
@@ -875,6 +885,8 @@ export class CanvasPanel {
       this.name.disabled = this.looks.disabled = this.face.disabled = locked || !!this.cast?.busy;
     }
 
+    this.voice.draw(core, entity, {locked});
+
     const role = card.kind === 'sound' ? 'sound' : card.kind === 'video' ? 'video' : card.kind === 'picture' ? 'picture' : card.kind === 'place' ? 'place' : 'character';
     const signature = JSON.stringify([card.key, card.links, this.board.clips.map((clip) => clip.id), locked]);
     if (this.cardClips.dataset.signature !== signature) {
@@ -898,7 +910,7 @@ export class CanvasPanel {
     this.removeCard.disabled = locked || card.links.length > 0;
     this.removeNote.hidden = this.removeCard.hidden || !card.links.length;
     this.removeNote.textContent = 'Unplug this picture from every clip before removing it.';
-    this.cardMore.textContent = entity ? 'Looks, voice and more in Classic' : card.kind === 'picture' ? 'Crop, replace or generate pictures in Classic' : card.kind === 'video' ? 'This video is wired to the node in ComfyUI' : 'Sound settings in Classic';
+    this.cardMore.textContent = entity ? 'Looks over time and more in Classic' : card.kind === 'picture' ? 'Crop, replace or generate pictures in Classic' : card.kind === 'video' ? 'This video is wired to the node in ComfyUI' : 'Sound settings in Classic';
     this.cardNote.textContent = this.note;
     this.cardNote.hidden = !this.note;
   }

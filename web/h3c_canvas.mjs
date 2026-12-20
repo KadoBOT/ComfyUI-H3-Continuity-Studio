@@ -7,8 +7,8 @@ import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=aa3e38380e00'
 import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=a9ba63d06369';
 import { BoardView, button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
 import { FilmSettings } from './h3c_canvas_settings.mjs?v=5027ba91e2be';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=464e19bc37a5';
-import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=636de5e90c3e';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=af665b25f81a';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=ffa3c63da5f5';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';
@@ -93,6 +93,7 @@ export class Canvas {
     this.panel = new CanvasPanel({
       onBack: () => this.closePanel(),
       onOpenClassic: (page, index) => this.openClassic(page, index),
+      onStill: (index, end) => this.openStill(index, end),
       onGenerate: (index, options) => this.generate(index, options),
       onGenerateBridge: (index, options) => this.generateBridge(index, options),
       onBridge: (index, what) => this.bridge(index, what),
@@ -688,6 +689,14 @@ export class Canvas {
     core?.flushTyping();
     if (Number.isInteger(index)) core?.focus(index);
     host.switchInterface?.('classic', {page: page ?? undefined});
+  }
+
+  // Opens Classic on clip `index`'s picture generator, for its first or its last picture.
+  openStill(index, end) {
+    const host = this.host, box = this.core?.state.boxes[index];
+    if (!host || !box) return;
+    this.openClassic('box', index);
+    host.editor?.openStillTarget?.(box.id, {kind: end});
   }
 
   // Adds a character, place or prop to the Cast, as Classic's Cast page does, and opens its card.
