@@ -35,14 +35,12 @@ export class VideosPart {
     this.sound = el('select');
     this.sound.setAttribute('aria-label', 'Whose sound plays');
     this.sound.addEventListener('change', () => this.edit((core) => core.setSoundOf(this.index, this.sound.value)));
-    const pair = el('div', 'h3cv-pair');
     const fadeField = el('div', 'h3cv-field'), soundField = el('div', 'h3cv-field');
     fadeField.append(el('label', '', 'With'), this.fade);
     soundField.append(el('label', '', 'Sound from'), this.sound);
-    pair.append(fadeField, soundField);
     this.warnings = el('p', 'h3cv-help h3cv-bad');
     this.switchBox = el('div', 'h3cv-moments');
-    this.switchBox.append(el('span', 'h3cv-label', 'The switch'), this.swaps, pair, this.warnings);
+    this.switchBox.append(el('span', 'h3cv-label', 'The switch'), this.swaps, fadeField, soundField, this.warnings);
     this.root.append(el('span', 'h3cv-label', 'Videos in this clip'), this.list, this.add, this.note, this.switchBox);
   }
 

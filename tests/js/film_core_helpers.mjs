@@ -1,6 +1,6 @@
 // Shared by the film core's tests: a film as JSON text, a clip, a host that records what the core asks of it,
 // and a core on that host with its events collected.
-import {FilmCore} from '../../web/h3c_film_core.mjs?v=e5b41890dfbd';
+import {FilmCore} from '../../web/h3c_film_core.mjs?v=ad5da49d8fa2';
 
 export const film = (boxes, extra = {}) => JSON.stringify({version: 1, prompt: '', boxes, ...extra});
 export const clip = (id, extra = {}) => ({id, frames: 96, prompt: `Clip ${id}.`, seed: 1, ...extra});

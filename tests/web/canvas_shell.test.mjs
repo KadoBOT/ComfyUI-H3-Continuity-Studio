@@ -351,3 +351,22 @@ test('a bridge that replaces footage around the cut is shown, and edited in Clas
   view.panel.classic.click();
   assert.deepEqual(host.calls.at(-1), ['switch', 'classic', 'box']);
 });
+
+test('Generate all keeps its count while an edit waits for the film to be checked again', () => {
+  const {view, core} = canvasOn(film([clip('a'), clip('b'), clip('c', {cut: true})]));
+  assert.equal(view.allButton.hidden, true, 'nothing is known before the first check');
+  core.setStatus(statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4'], ['done', 'c.mp4']]));
+  view.refresh();
+  assert.equal(view.allButton.hidden, true);
+  core.setSeed(7);
+  view.refresh();
+  assert.equal(core.stale, true);
+  assert.equal(view.allButton.hidden, true, 'an edit does not make every clip look ungenerated');
+  core.setStatus(statusOf(core, [['done', 'a.mp4']]));
+  view.refresh();
+  assert.equal(view.allButton.textContent, 'Generate all 2');
+  core.setSeed(8);
+  view.refresh();
+  assert.equal(view.allButton.hidden, false);
+  assert.equal(view.allButton.textContent, 'Generate all 2');
+});

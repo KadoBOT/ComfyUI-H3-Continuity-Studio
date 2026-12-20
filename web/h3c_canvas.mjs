@@ -7,7 +7,7 @@ import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=aa3e38380e00'
 import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=a9ba63d06369';
 import { BoardView, button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
 import { FilmSettings } from './h3c_canvas_settings.mjs?v=5027ba91e2be';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=af665b25f81a';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=63af19a48d9f';
 import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=ffa3c63da5f5';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
@@ -41,6 +41,7 @@ export class Canvas {
     this.wantPlay = false;
     this.wantJoin = null;
     this.stopRegion = null;
+    this.allCount = 0;
     this.activity = null;
     this.unsubscribe = null;
     this.frame = null;
@@ -265,6 +266,7 @@ export class Canvas {
       this.awaiting = null;
       this.wantDownload = this.wantPlay = false;
       this.wantJoin = null;
+      this.allCount = 0;
       this.hideConflictBanner();
       this.hideSyncNotice();
       this.hideActivity();
@@ -490,7 +492,9 @@ export class Canvas {
     const step = this.step = nextStep({state, statusOf, busy, readOnly});
     this.nextButton.textContent = step.label;
     this.nextButton.disabled = step.disabled;
-    const all = allStep({state, remaining: board.notice ? 0 : core.remaining(), busy, readOnly});
+    // An edit leaves the count unknown until the film is checked again; the button keeps what it said meanwhile.
+    if (!core.stale && core.status?.ok) this.allCount = core.remaining();
+    const all = allStep({state, remaining: board.notice ? 0 : this.allCount, busy, readOnly});
     this.allButton.hidden = !all.show;
     this.allButton.textContent = all.label;
     this.allButton.title = all.title;

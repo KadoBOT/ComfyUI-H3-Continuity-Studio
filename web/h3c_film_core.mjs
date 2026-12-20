@@ -851,7 +851,7 @@ export class FilmCore {
     const box = this.state.boxes[index];
     if (!box) return [];
     return videoLayers.videosOf(this.state, index).map((video) => {
-      const status = this.stale ? null : this.videoStatusOf(box, video.id)?.status;
+      const status = this.videoStatusOf(box, video.id)?.status;
       return {...video, state: status === 'done' || status === 'outdated' ? status : 'ready'};
     });
   }
