@@ -1,10 +1,13 @@
-// What Canvas draws for a film: clip cards on a line, the joins between them, the cards plugged into them, the
-// wires, and the same film as rows for a phone. Nothing here touches the page, and nothing here is saved: a wire is
-// read from what the film already says.
+// What Canvas draws for a film: clip cards on a line, the joins and bridges between them, the videos stacked under a
+// clip that has several, the piece of each sound a clip hears, the cards plugged into clips, the wires, and the same
+// film as rows for a phone. Nothing here touches the page, and nothing here is saved: all of it is read from what the
+// film already says.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
 import { promptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 import { scheduleFor } from './h3c_cast_links.mjs?v=b16c22762122';
+import { onScreenBars } from './h3c_layers.mjs?v=1d09bac72502';
+import { captureWindows, resolveWindows } from './h3c_audio_windows.mjs?v=4d2abe5f802e';
 
 // Canvas's words for the joins. The guide names Classic's words beside them.
 export const JOIN_WORDS = {continue: 'Extend', cut: 'Cut', new_scene: 'New scene', transition: 'Transition'};
@@ -46,16 +49,34 @@ function bridgeState(item) {
 
 export const CLIP = {w: 208, h: 236, gap: 104};
 export const CARD = {w: 176, h: 56, gap: 16};
+// A bridge's card on the line, and the room the line makes for it: the join's label, the card, a short run of line.
+export const BRIDGE = {w: 148, h: 136, before: 72, after: 40};
+// One of a clip's other videos, stacked under it; `rise` is the room above the first for the switch's label.
+export const STACK = {h: 176, gap: 14, rise: 44};
+// The piece of a sound a clip hears, docked under the clip.
+export const CHUNK = {h: 26};
 const PAD = 32;
 const LINE_Y = CARD.h + 72;
-const SHELF_Y = LINE_Y + CLIP.h + 84;
+const SHELF_GAP = 48;
 const END_CAP = 44;
+const WAVE_BARS = 40;
 // How far below a clip card's top the line of joins runs: through the middle of its picture.
 export const JOIN_RISE = 88;
 const JOIN_Y = LINE_Y + JOIN_RISE;
 
 const STATE_LABELS = {empty: 'Not written yet', ready: 'Not generated yet', generating: 'Generating…', done: 'Done',
-  outdated: 'Out of date'};
+  outdated: 'Out of date', waiting: 'Waiting', problem: 'Needs a look'};
+const SOUND_WORDS = {music: 'Music', soundscape: 'Soundscape', shot: 'Voice or shot sound'};
+const FADE_WORDS = {0: 'hard cut', 6: 'quick fade', 12: 'soft fade'};
+
+// Seconds as m:ss.
+export function clock(seconds) {
+  const whole = Math.max(0, Math.floor(Number(seconds) || 0));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+}
+
+const share = (value) => Math.round(value * 1000) / 1000;
+const listed = (words) => (words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0] ?? '');
 const KIND_WORDS = {character: 'Character', place: 'Place', prop: 'Prop'};
 
 export function cardKey(kind, name) {
@@ -128,7 +149,7 @@ function joinOf(state, index, {readOnly, bridgeOf, bridgeBlock, playBlock}) {
     frames: model.isReplacement(kept) ? kept.left + kept.right : kept.frames, ...bridgeState(item), file: item?.video?.file ?? null} : null;
   const choices = readOnly ? [] : bridge ? ['cut', 'new_scene']
     : ['continue', 'cut', 'new_scene', ...(state.bible || kind === 'transition' ? ['transition'] : [])];
-  return {id: box.id, index, kind, bridge, choices, label: `${JOIN_WORDS[kind] ?? kind}${bridge ? ' + bridge' : ''}`,
+  return {id: box.id, index, kind, bridge, choices, word: JOIN_WORDS[kind] ?? kind, label: `${JOIN_WORDS[kind] ?? kind}${bridge ? ' + bridge' : ''}`,
     help: JOIN_HELP[kind] ?? '', editable: choices.length > 0,
     playBlock: playBlock(index),
     bridgeBlock: bridge || readOnly ? '' : box.cut ? bridgeBlock(index) : bridgeBlockText({why: 'join'})};
@@ -149,7 +170,7 @@ function entityPictures(bible) {
 }
 
 // Every card that can plug into a clip, with the clips it is plugged into as [{box, role}].
-function pluggable(state, connected) {
+function pluggable(state, connected, viewUrl) {
   const boxes = state.boxes, bible = state.bible, found = [];
   const images = (connected?.images ?? []).filter((ref) => !ref.refmod);
   const byName = new Map(images.map((ref) => [ref.name, ref]));
@@ -179,6 +200,7 @@ function pluggable(state, connected) {
       problem: typeof ref.problem === 'string' ? ref.problem : '', links});
   }
   const lanes = new Set((state.audio_clips ?? []).map((clip) => clip.slot));
+  found.push(...tracksOf(state, connected, viewUrl));
   for (const ref of connected?.audios ?? []) {
     if (!/^audio[1-3]$/.test(ref.name) || lanes.has(ref.name) || ref.refmod) continue;
     const links = boxes.flatMap((box, index) => mentioned[index].has(ref.name) ? [{box: box.id, index, role: 'sound'}] : []);
@@ -196,28 +218,95 @@ function pluggable(state, connected) {
   return found;
 }
 
-const KIND_ORDER = ['character', 'prop', 'place', 'picture', 'video', 'sound'];
+// The part of a recording's saved outline a clip hears, as bar heights from 0 to 1. Empty when no outline was saved.
+function waveOf(clip, from, to) {
+  const peaks = Array.isArray(clip.peaks) ? clip.peaks : [], length = Number(clip.source_duration);
+  if (!peaks.length || !(length > 0)) return [];
+  const loudest = peaks.reduce((most, peak) => Math.max(most, Number(peak) || 0), 0.001);
+  return Array.from({length: WAVE_BARS}, (_, at) => {
+    const time = from + (at + 0.5) / WAVE_BARS * (to - from);
+    const peak = Number(peaks[Math.min(peaks.length - 1, Math.max(0, Math.floor(time / length * peaks.length)))]) || 0;
+    return share(Math.min(1, peak / loudest));
+  });
+}
+
+// The sound placed in time, one card per recording, with the piece of it each clip hears as `hears`: the clip, and
+// from which second of the recording to which. A recording locked to its clips plays what each clip was given; any
+// other plays where it lies in time. A card of this kind has no wire: the piece under a clip is its plug.
+function tracksOf(state, connected, viewUrl) {
+  const spans = model.audioBoxSpans(state);
+  const indexOf = new Map(state.boxes.map((box, index) => [box.id, index]));
+  return (state.audio_clips ?? []).filter((clip) => clip && typeof clip.slot === 'string').map((clip) => {
+    const ref = (connected?.audios ?? []).find((item) => item.name === clip.slot) ?? null;
+    const file = ref?.problem || (ref?.replaced && !ref.mediaFile) ? null : ref?.mediaFile ?? clip.file ?? null;
+    const off = !model.referenceEnabled(state, clip.slot);
+    let windows = [];
+    try {
+      windows = off ? [] : Object.hasOwn(clip, 'box_windows') ? resolveWindows(clip, spans)
+        : Object.entries(captureWindows(clip, spans, null).by_box).map(([box, window]) => ({box, ...window}));
+    } catch {
+      windows = [];
+    }
+    const hears = windows.filter((window) => indexOf.has(window.box) && window.duration > 0).map((window) => {
+      const from = window.source_start, to = window.source_start + window.duration;
+      return {box: window.box, index: indexOf.get(window.box), from: share(from), to: share(to), text: `${clock(from)}–${clock(to)}`,
+        wave: waveOf(clip, from, to)};
+    }).sort((a, b) => a.index - b.index);
+    const length = Number(clip.source_duration) > 0 ? clip.source_duration : clip.duration;
+    const title = ref?.title || clip.title || file?.filename || `@${clip.slot}`;
+    return {key: cardKey('track', clip.slot), kind: 'track', name: clip.slot, title,
+      subtitle: `${SOUND_WORDS[clip.layer ?? 'music'] ?? 'Sound'} · ${off ? 'switched off' : clock(length)}`, preview: null, removable: false,
+      problem: typeof ref?.problem === 'string' ? ref.problem : '', links: [], hears, off,
+      audio: file ? viewUrl(file) : null, description: String(clip.description ?? '')};
+  });
+}
+
+const KIND_ORDER = ['character', 'prop', 'place', 'picture', 'video', 'sound', 'track'];
 const order = (kind) => { const at = KIND_ORDER.indexOf(kind); return at < 0 ? KIND_ORDER.length : at; };
 
-// A card the user placed keeps its place. Otherwise a plugged card sits above the line at its first clip, pushed
-// right past the card before it, and a card plugged into nothing rests in a row below the line.
-function place(found, clipX, positions) {
-  const sorted = [...found].sort((a, b) => (a.links[0]?.index ?? Infinity) - (b.links[0]?.index ?? Infinity)
+// A card the user placed keeps its place. Otherwise a card that goes with clips sits above the line at its first
+// clip, pushed right past the card before it, and a card that goes with none rests in a row below the film.
+function place(found, clipX, positions, shelfY) {
+  const first = (item) => item.links[0]?.index ?? item.hears?.[0]?.index ?? Infinity;
+  const sorted = [...found].sort((a, b) => first(a) - first(b)
     || order(a.kind) - order(b.kind) || a.key.localeCompare(b.key, undefined, {numeric: true}));
   let above = -Infinity, below = PAD;
   return sorted.map((item) => {
     const saved = positions?.[item.key];
-    const base = {...item, w: CARD.w, h: CARD.h, clips: [...new Set(item.links.map((link) => link.box))]};
+    const base = {...item, w: CARD.w, h: CARD.h, clips: [...new Set((item.hears ?? item.links).map((link) => link.box))]};
     if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) return {...base, x: saved.x, y: saved.y, placed: true};
-    if (item.links.length) {
-      const x = Math.max(clipX(item.links[0].index), above);
+    if (base.clips.length) {
+      const x = Math.max(clipX(first(item)), above);
       above = x + CARD.w + CARD.gap;
       return {...base, x, y: 0, placed: false};
     }
     const x = below;
     below += CARD.w + CARD.gap;
-    return {...base, x, y: SHELF_Y, placed: false};
+    return {...base, x, y: shelfY, placed: false};
   });
+}
+
+// The other videos of a clip, stacked under it, with when each is on screen as shares of the clip's time, and the
+// label of the switch between them. A clip with one video has none of this.
+function stackOf(state, index, clip, status, viewUrl, top) {
+  const box = state.boxes[index], layers = box.layers ?? [];
+  if (!layers.length) return {videos: [], spans: null, swap: null};
+  const played = model.playedFrames(box.frames, box.exact, model.isFresh(state, index)) || 1;
+  const bars = onScreenBars(box, played);
+  const spansOf = (id) => bars.filter((bar) => bar.id === id && bar.end > bar.start)
+    .map((bar) => ({from: share(bar.start / played), to: share(Math.min(played, bar.end) / played)}));
+  const videos = layers.map((layer, at) => {
+    const item = status?.videos?.find((video) => video.id === layer.id) ?? null;
+    const made = item?.status === 'done' || item?.status === 'outdated' ? item.status : String(layer.prompt ?? '').trim() ? 'ready' : 'empty';
+    const label = `${index + 1}${'bcd'[at] ?? at + 2}`;
+    return {id: layer.id, label, name: `Video ${label}`, state: made, stateLabel: STATE_LABELS[made],
+      video: item?.video?.file ? viewUrl(item.video.file) : null, spans: spansOf(layer.id),
+      x: clip.x, y: top + STACK.rise + at * (STACK.h + STACK.gap), w: clip.w, h: STACK.h};
+  });
+  const cuts = box.switch?.cuts ?? [], fade = box.switch?.fade ?? 0;
+  const text = cuts.length ? `Switches at ${listed(cuts.map((item) => `${model.seconds(item.at)} s`))} · ${FADE_WORDS[fade] ?? `${model.seconds(fade)} s fade`}`
+    : 'No switch yet';
+  return {videos, spans: spansOf(box.id), swap: {key: `switch:${box.id}`, text, x: clip.x + 18, y: top + STACK.rise / 2}};
 }
 
 // state: the film. statusOf(box): its status item, or nothing. connected: the host's connected(). positions: where
@@ -228,14 +317,19 @@ export function boardOf({state, statusOf = () => null, connected = null, positio
   const total = {frames: boxes.length ? model.totalFrames(state) : 0};
   total.seconds = model.seconds(total.frames);
   const soundtrack = !!state && hasSoundtrack(state);
-  const nothing = {notice: null, clips: [], joins: [], cards: [], wires: [], memory: [], segments: [], rows: [],
+  const nothing = {notice: null, clips: [], joins: [], bridges: [], cards: [], wires: [], memory: [], segments: [], rows: [],
     total, soundtrack, end: {x: PAD, y: LINE_Y, w: END_CAP, h: CLIP.h}, size: {width: 0, height: 0}};
   if (!state) return nothing;
   if (tracks.enabled(state)) {
     return {...nothing, notice: {kind: 'lanes',
       text: 'This film has extra video lanes. Canvas cannot show lanes yet, so it is not drawn here. Open it in Classic to keep working on it.'}};
   }
-  const clipX = (index) => PAD + index * (CLIP.w + CLIP.gap);
+  const joined = boxes.map((box, index) => joinOf(state, index, {readOnly, bridgeOf, bridgeBlock, playBlock}));
+  const xs = [];
+  boxes.forEach((box, index) => xs.push(index === 0 ? PAD
+    : xs[index - 1] + CLIP.w + (joined[index].bridge ? BRIDGE.before + BRIDGE.w + BRIDGE.after : CLIP.gap)));
+  const clipX = (index) => xs[index] ?? PAD;
+  const found = pluggable(state, connected, viewUrl);
   let start = 0;
   const clips = boxes.map((box, index) => {
     const status = statusOf(box) ?? null, frames = model.visibleFrames(state, index);
@@ -243,13 +337,30 @@ export function boardOf({state, statusOf = () => null, connected = null, positio
     const clip = {id: box.id, index, number: index + 1, x: clipX(index), y: LINE_Y, w: CLIP.w, h: CLIP.h,
       prompt: preview(cardText(state, box)), reason: made === 'outdated' ? String(status?.reason ?? '') : '', frames, seconds: model.seconds(frames), start, state: made,
       stateLabel: box.imported === true && made === 'done' ? 'Imported video' : STATE_LABELS[made],
-      thumb: status?.thumb ? viewUrl(status.thumb) : null, tags: clipTags(state, index),
-      join: joinOf(state, index, {readOnly, bridgeOf, bridgeBlock, playBlock})};
+      thumb: status?.thumb ? viewUrl(status.thumb) : null, tags: clipTags(state, index), join: joined[index]};
+    clip.sounds = found.filter((item) => item.kind === 'track').flatMap((item) => item.hears.filter((heard) => heard.box === box.id)
+      .map((heard) => ({key: item.key, title: item.title, from: heard.from, to: heard.to, text: heard.text, wave: heard.wave})))
+      .map((sound, at) => ({...sound, x: clip.x, y: clip.y + CLIP.h + at * CHUNK.h, w: CLIP.w, h: CHUNK.h}));
+    const under = clip.y + CLIP.h + clip.sounds.length * CHUNK.h;
+    Object.assign(clip, stackOf(state, index, clip, status, viewUrl, under));
+    clip.bottom = clip.videos.length ? clip.videos.at(-1).y + STACK.h : under;
     start += frames;
     return clip;
   });
-  const joins = clips.filter((clip) => clip.join).map((clip) => ({...clip.join, x: clip.x - CLIP.gap / 2, y: JOIN_Y}));
-  const cards = place(pluggable(state, connected), clipX, positions);
+  const joins = clips.filter((clip) => clip.join).map((clip) => {
+    const before = clips[clip.index - 1];
+    return {...clip.join, x: before.x + before.w + (clip.join.bridge ? BRIDGE.before : clip.x - before.x - before.w) / 2, y: JOIN_Y};
+  });
+  // A bridge's picture sits on the line of joins, as a clip's does.
+  const bridges = joins.filter((join) => join.bridge).map((join) => {
+    const before = clips[join.index - 1];
+    return {key: join.bridge.key, id: join.id, index: join.index, mode: join.bridge.mode, frames: join.bridge.frames,
+      seconds: model.seconds(join.bridge.frames), state: join.bridge.state, stateLabel: STATE_LABELS[join.bridge.state], text: join.bridge.text,
+      video: join.bridge.file ? viewUrl(join.bridge.file) : null,
+      x: before.x + before.w + BRIDGE.before, y: JOIN_Y - 68, w: BRIDGE.w, h: BRIDGE.h};
+  });
+  const shelf = Math.max(LINE_Y + CLIP.h, ...clips.map((clip) => clip.bottom)) + SHELF_GAP;
+  const cards = place(found, clipX, positions, shelf);
   const byId = new Map(clips.map((clip) => [clip.id, clip]));
   const wires = cards.flatMap((card) => card.links.map((link, at) => {
     const clip = byId.get(link.box), above = card.y + card.h / 2 < clip.y + clip.h / 2;
@@ -257,27 +368,30 @@ export function boardOf({state, statusOf = () => null, connected = null, positio
     return {key: `${card.key}>${link.box}:${link.role}`, from: card.key, to: link.box, role: link.role,
       x1: card.x + card.w / 2, y1: above ? card.y + card.h : card.y,
       x2: Math.min(clip.x + clip.w - 16, Math.max(clip.x + 16, clip.x + clip.w / 2 + spread + (card.x + card.w / 2 - clip.x - clip.w / 2) * 0.25)),
-      y2: above ? clip.y : clip.y + clip.h};
+      y2: above ? clip.y : clip.bottom};
   }));
+  // What each clip remembers: the earlier clips it looks back at. The board marks them when the clip is selected.
   const memory = boxes.flatMap((box, index) => {
     const seen = new Set();
     return model.memorySources(state, index).flatMap((source) => {
       const from = byId.get(source.box);
       if (!from || from.id === box.id || seen.has(from.id)) return [];
       seen.add(from.id);
-      const to = clips[index];
-      return [{key: `${from.id}~${box.id}`, from: from.id, to: box.id, label: `Remembers clip ${from.number}`,
-        x1: from.x + from.w / 2, y1: from.y + from.h, x2: to.x + to.w / 2, y2: to.y + to.h}];
+      return [{key: `${from.id}~${box.id}`, from: from.id, to: box.id, label: `Remembers clip ${from.number}`}];
     });
   });
-  const segments = clips.map(({id, number, start: at, frames, state: made}) => ({id, number, start: at, frames, state: made}));
+  // The film bar: every clip in order, with a bridge that adds time between the two clips it joins.
+  const segments = clips.flatMap(({id, number, start: at, frames, state: made, join}) => [
+    ...(join?.bridge?.mode === 'insert' ? [{kind: 'bridge', key: join.bridge.key, id, frames: join.bridge.frames, state: join.bridge.state}] : []),
+    {id, number, start: at, frames, state: made}]);
   const rows = clips.map((clip) => ({id: clip.id, index: clip.index, number: clip.number, prompt: clip.prompt,
     seconds: clip.seconds, state: clip.state, stateLabel: clip.stateLabel, thumb: clip.thumb, tags: clip.tags,
-    join: clip.join, chips: cards.flatMap((card) => card.links.filter((link) => link.box === clip.id)
-      .map((link) => ({key: card.key, title: card.title, role: link.role})))}));
+    join: clip.join, chips: [...cards.flatMap((card) => card.links.filter((link) => link.box === clip.id)
+      .map((link) => ({key: card.key, title: card.title, role: link.role}))),
+    ...clip.sounds.map((sound) => ({key: sound.key, title: sound.title, role: 'sound'}))]}));
   const end = {x: clips.length ? clips.at(-1).x + CLIP.w + 36 : PAD, y: LINE_Y, w: END_CAP, h: CLIP.h};
   const right = Math.max(end.x + END_CAP, ...cards.map((card) => card.x + card.w));
-  const bottom = Math.max(LINE_Y + CLIP.h + (memory.length ? 64 : 0), ...cards.map((card) => card.y + card.h));
-  return {notice: null, clips, joins, cards, wires, memory, segments, rows, total, soundtrack, end,
+  const bottom = Math.max(LINE_Y + CLIP.h, ...clips.map((clip) => clip.bottom), ...cards.map((card) => card.y + card.h));
+  return {notice: null, clips, joins, bridges, cards, wires, memory, segments, rows, total, soundtrack, end,
     size: {width: right + PAD, height: bottom + PAD}};
 }

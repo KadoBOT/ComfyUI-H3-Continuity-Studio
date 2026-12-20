@@ -3,11 +3,11 @@
 // tool rail, the board, the side panel and the film bar; the host talks to it by the same names it uses for the
 // Classic Studio. Nothing here knows the Classic Studio's code.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=aa3e38380e00';
-import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=a9ba63d06369';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
-import { FilmSettings } from './h3c_canvas_settings.mjs?v=5027ba91e2be';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=63af19a48d9f';
+import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=6545995cde19';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=fa5e03f8c5a8';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=244a057a939d';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=7c5e3f8df88c';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=b08b450b999d';
 import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=a956d18c0331';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
