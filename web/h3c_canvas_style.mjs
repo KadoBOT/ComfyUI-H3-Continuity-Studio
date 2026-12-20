@@ -110,8 +110,10 @@ const CSS = `
 .h3cv-slot { position:absolute; z-index:2; background:#000; overflow:hidden; cursor:default; }
 .h3cv-slot .h3cv-player { width:100%; height:100%; aspect-ratio:auto; border-radius:0; }
 /* The player's controls wait for the pointer or the keyboard, so a selected card still looks like its picture. */
-.h3cv-slot video::-webkit-media-controls-panel { opacity:0; transition:opacity .15s; }
-.h3cv-slot:hover video::-webkit-media-controls-panel, .h3cv-slot:focus-within video::-webkit-media-controls-panel { opacity:1; }
+@media (hover:hover) {
+  .h3cv-slot video::-webkit-media-controls { opacity:0; transition:opacity .15s; }
+  .h3cv-slot:hover video::-webkit-media-controls, .h3cv-slot:focus-within video::-webkit-media-controls { opacity:1; }
+}
 .h3cv-thumb.h3cv-blank { background:repeating-linear-gradient(135deg, #15181d 0 10px, #191c22 10px 20px); }
 .h3cv-clip-text { flex:none; margin:0; padding:8px 10px 0; overflow:hidden; display:-webkit-box;
   -webkit-line-clamp:2; -webkit-box-orient:vertical; color:#c9cfd9; font-size:12px; line-height:1.35; }
