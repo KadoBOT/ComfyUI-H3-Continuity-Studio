@@ -1,7 +1,7 @@
 // A character's voice on its card in Canvas: a few words on how they sound, and a recording of them speaking.
 // Both are saved by the Cast functions Classic's Cast page calls.
 import { voiceClipOf, withVoice } from './h3c_voices.mjs?v=0f283fd2008f';
-import { button, el } from './h3c_canvas_view.mjs?v=244a057a939d';
+import { button, el } from './h3c_canvas_view.mjs?v=5146385fe8b9';
 
 export class VoicePart {
   // `apply(change)` saves the card's character as `change(entity)` returns it; `cast()` is Classic's Cast, or null;
