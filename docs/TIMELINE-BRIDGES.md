@@ -48,8 +48,9 @@ A bridge lives on the join, outside the boxes. Box starts, audio lanes, timed te
 Check, drift, memory and pins never see it. The full video plays each rendered bridge between its two boxes, so after
 each bridge it runs that much behind the audio lanes and the timed text: with a 29-frame bridge before box 4,
 everything from box 4 on plays 1.2 s later in the full video than on the Timeline. A clip ticked
-[In the full video](TIMELINE-AUDIO.md#in-the-full-video) starts with its box, after the bridges before it, and plays
-straight through later bridges, so the boxes after a later bridge run that much behind it.
+[In the full video](TIMELINE-AUDIO.md#in-the-full-video) moves with the boxes: it stops where a bridge plays and goes
+on after it from where it stopped, so each box still plays over the part of the recording it has on the Timeline, and
+the bridge plays its own audio in between.
 
 ## When a bridge needs a render
 

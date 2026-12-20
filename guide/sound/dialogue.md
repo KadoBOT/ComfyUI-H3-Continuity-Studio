@@ -62,27 +62,27 @@ Changing what a clip is asked to say, its words, times, speakers or portrayals, 
 
 ## Lock a recording
 
-**Locked to the sequence clock** in the recording's audio settings, or **Lock recording** in **Dialogue cues**, keeps the recording where it is in the full video. The picture then adapts to the recording:
+**Locked to the sequence clock** in the recording's audio settings, or **Lock recording** in **Dialogue cues**, keeps the recording where it is in the full video, playing without a break. The picture then adapts to the recording:
 
 - no bridge may add time inside it, so **Insert bridge** is off and its cuts stay cuts. [Replacement bridges](../continuity/joins-and-bridges.md#replacement-bridges), which would bridge such a cut within the video's length, are unavailable for now;
 - the Timeline's hint line names a lock that can't hold, for example:
     - *@audio1 is locked to the sequence clock but isn't in the full video: turn on In the full video, or unlock it.*
-    - *@audio1 is locked to the sequence clock, but the bridge before box 4 inserts 1.21 s inside it, so the picture after it drifts from the recording: remove the bridge, so the join plays as a cut.*
+    - *@audio1 is locked to the sequence clock, but the bridge before box 4 inserts 1.21 s inside it, so the recording stops there while the bridge plays: remove the bridge, so the join plays as a cut.*
 
 Locking never moves, cuts or re-renders anything, and it doesn't change an existing bridge: remove an inserted bridge inside the recording. All locked recordings share one clock; none is moved to fit another.
 
 !!! warning "A lock warns; it doesn't stop a render"
     The hint line, and `timing_conflicts` in a project's status over the [API](../automation/api.md), only *name* a lock that can't hold. A bridge that would add time inside a locked recording is still planned for rendering.
 
-!!! warning "Without a lock, a bridge moves the picture, not the recording"
-    A cue's time is on its clip's own clock, which never includes bridge time. Take a recording in the full video with a cue at 4.20 s, in a clip that starts at 3.75 s, and an inserted 29-frame bridge before that clip. The clip's speech still starts 0.45 s into the clip, but the clip now starts at 4.96 s in the full video, so the picture speaks at 5.41 s while the recording says the line at 4.20 s, 1.21 s apart. Nothing warns about this when the recording is not locked. To keep a recording and its picture together, lock it and keep the cut.
+!!! note "Without a lock, a bridge interrupts the recording and the clips stay in sync"
+    A cue's time is on its clip's own clock, which never includes bridge time, and a recording in the full video follows the clips. Take a recording with a cue at 4.20 s, in a clip that starts at 3.75 s, and an inserted 29-frame bridge before that clip. The recording stops at 3.75 s, the bridge plays its own audio for 1.21 s, and the recording goes on when the clip starts at 4.96 s in the full video: the line is spoken 0.45 s into the clip, as on the Timeline. Words or music that run across the cut are interrupted by the bridge. Nothing warns about this when the recording is not locked; to keep a recording unbroken, lock it and keep the cut.
 
 ## Limits
 
 - There is no automatic transcription, forced alignment or speaker detection. Cues come from a transcript, the Story or typing, and **Checked** means you listened.
 - Nothing measures lips in the rendered footage. A cue's times are where the words are in the recording; whether a render's mouths match is for you to watch.
 - Cue times are not changed to fit a clip window: a cut cue stops the clip until you extend the clip or edit the words.
-- An inserted bridge does not move cues. Only a locked recording is protected from one, and only by a warning.
+- An inserted bridge does not move cues: each stays at its time in its clip. Only a locked recording is protected from being interrupted by one, and only by a warning.
 
 !!! note "Older installs"
     An older H3 Continuity install ignores dialogue cues and locks, and its Studio drops the cues and each clip's **Dialogue** choice when it saves.

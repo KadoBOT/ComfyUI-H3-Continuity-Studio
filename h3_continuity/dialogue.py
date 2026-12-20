@@ -327,7 +327,7 @@ def locked_clips(timeline):
 
 
 def lock_conflicts(timeline):
-    """Why a locked recording and the picture would not stay together in the full video; [] when they do."""
+    """Why a locked recording would not play unbroken at its place in the full video; [] when it does."""
     from . import replacement, timeline as rules
     advice = ("remove the bridge, so the join plays as a cut" if replacement.UNAVAILABLE
               else "replace within the existing duration, or remove the bridge")
@@ -350,6 +350,6 @@ def lock_conflicts(timeline):
             join = rules.box_start(timeline, index)
             if start < join < end:
                 messages.append(f"@{slot} is locked to the sequence clock, but the bridge before box {index + 1} "
-                                f"inserts {bridge['frames'] / FPS:.2f} s inside it, so the picture after it drifts "
-                                f"from the recording: {advice}.")
+                                f"inserts {bridge['frames'] / FPS:.2f} s inside it, so the recording stops there "
+                                f"while the bridge plays: {advice}.")
     return messages

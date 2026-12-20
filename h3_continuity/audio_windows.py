@@ -68,17 +68,29 @@ def coalesce(windows):
 
 
 def on_output(clip, windows, parts):
-    total = sum(part['frames'] for part in parts) / 24
+    """Where `clip` plays in the full video, whose `parts` ({frames, coverage[, inserted]}) are its boxes and inserted
+    bridges in order. A part with no coverage is an inserted bridge, unless `inserted` says it is Timeline time with
+    no picture. A clip plays over the Timeline time it lies over: it stops where an inserted bridge plays and goes on
+    after it from where it stopped, and it is cut at the last frame."""
     if 'box_windows' not in clip and 'windows' not in clip:
-        movie, output, shift = 0, 0, 0
+        # `movie` counts the Timeline's frames, `output` the bridges' as well. `began` is where in the clip the window
+        # still playing started, None once a bridge has stopped it.
+        result, movie, output, began = [], 0, 0, None
         for part in parts:
-            if part['coverage']:
-                if movie <= clip['start']: shift = output-movie
-                movie += part['frames']/24
-            output += part['frames']/24
-        start = clip['start']+shift
-        duration = min(clip['duration'],total-start)
-        return [dict(box=None,offset=0,start=start,source_start=clip['source_start'],duration=duration)] if clip['start'] < movie and duration > 0 else []
+            frames = part['frames']
+            if not part.get('inserted', not part['coverage']):
+                begin, stop = max(0, movie/24-clip['start']), min(clip['duration'], (movie+frames)/24-clip['start'])
+                if stop > begin and began is None:
+                    began = begin
+                    result.append(dict(box=None,offset=0,start=output/24 if begin else clip['start']+(output-movie)/24,
+                                       source_start=clip['source_start']+begin,duration=stop-begin))
+                elif stop > begin:
+                    result[-1]['duration'] = stop-began
+                movie += frames
+            elif frames:
+                began = None
+            output += frames
+        return result
     result, output = [], 0
     for part in parts:
         cursor = 0

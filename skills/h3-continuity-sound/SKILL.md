@@ -21,14 +21,14 @@ Read `timeline-audio`, `timeline-text`, and `examples/whisper-source30.json` in 
 
 ## Master soundtrack (`in_full_video: true`), `disabled_refs` & `box_windows`
 
-- Individual clip takes (`00001.mp4`) always keep H3's generated audio. In `<name>_partial.mp4` and `<name>_full.mp4`, setting **`"in_full_video": true`** on one or more `audio_clips` replaces H3's audio track with **only** those marked recordings (silent where none play, summed cleanly without fades). Toggling `in_full_video` rebuilds the full video without re-rendering boxes.
+- Individual clip takes (`00001.mp4`) always keep H3's generated audio. In `<name>_partial.mp4` and `<name>_full.mp4`, setting **`"in_full_video": true`** on one or more `audio_clips` replaces H3's audio track with **only** those marked recordings (silent where none play, summed cleanly without fades). An inserted `bridges` entry **pushes** them: every marked recording stops where the bridge plays, the bridge plays its own generated audio, and the recording resumes after it from where it stopped, so each box keeps the source window it has on the Timeline and the soundtrack is as long as the video. Toggling `in_full_video` rebuilds the full video without re-rendering boxes.
 - **Avoid the two soundtrack traps:**
   1. **`box_windows` (`requires: ["box-audio-windows-1"]`) restricts `in_full_video` too!** Mapping `by_box` on an `in_full_video: true` clip limits both H3 conditioning AND exported full-video playback to only those mapped boxes — unmapped intro/outro clips turn silent.
   2. **`disabled_refs` disables H3 conditioning, NOT `in_full_video` playback.** Adding a slot to `disabled_refs` stops H3 from hearing/conditioning on it while still letting `in_full_video: true` play cleanly in the exported movie.
 - **Recommended music-video setup:**
   - **Standard (single slot):** One full-song uploaded `audio4` clip (`in_full_video: true`, no `box_windows`) so non-vocal intro/outro boxes still feel the real beat while vocal boxes sync lips & lyrics.
   - **Silent-ref non-vocal boxes + unbroken master soundtrack:** `audio4` (`box_windows` on vocal clips only, `in_full_video: false`) + `audio5` (full song span, `in_full_video: true`, and `"audio5"` in `disabled_refs`).
-- **Locked recording vs bridges:** Never insert `bridges` inside a locked `in_full_video` recording — bridges add visual frames without stretching the recording, causing picture-to-music drift (`timing_conflicts` warns you). Preserve `box_windows` ownership (`by_box`, `source`, `placement`); unlock before editing placement.
+- **Locked recording vs bridges:** Never insert `bridges` inside a locked `in_full_video` recording — the recording would stop for the bridge's length instead of playing unbroken (`timing_conflicts` warns you). Without a lock the interruption is silent in `timing_conflicts`: expect a break in the song or line at each inserted bridge, with boxes after it still in sync. Preserve `box_windows` ownership (`by_box`, `source`, `placement`); unlock before editing placement.
 
 ## Lip sync, singing & dialogue (`dialogue-cues-1` vs `<d>`)
 

@@ -2,12 +2,12 @@
 // clip that has several, the piece of each sound a clip hears, the cards plugged into clips, the wires, and the same
 // film as rows for a phone. Nothing here touches the page, and nothing here is saved: all of it is read from what the
 // film already says.
-import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
+import * as model from './h3c_timeline_model.mjs?v=082b3a29efab';
 import { promptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 import { scheduleFor } from './h3c_cast_links.mjs?v=b16c22762122';
-import { onScreenBars } from './h3c_layers.mjs?v=1d09bac72502';
-import { captureWindows, resolveWindows } from './h3c_audio_windows.mjs?v=4d2abe5f802e';
+import { onScreenBars } from './h3c_layers.mjs?v=082b3a29efab';
+import { captureWindows, resolveWindows } from './h3c_audio_windows.mjs?v=97d143ceb45a';
 
 // Canvas's words for the joins. The guide names Classic's words beside them.
 export const JOIN_WORDS = {continue: 'Extend', cut: 'Cut', new_scene: 'New scene', transition: 'Transition'};

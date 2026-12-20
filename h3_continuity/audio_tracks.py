@@ -179,8 +179,10 @@ def soundtrack_sources(clips):
 def place(clips, sources, parts, *, loop_wrap=False):
     """The full video's audio: `clips` from their decoded `sources` by slot, on the full video's clock.
 
-    `parts` holds (played frames, is a bridge) for the full video's boxes and bridges in order. A clip starts with
-    the box its start falls in, after the bridges before that box, and plays straight through; it is cut at the end.
+    `parts` holds {frames, coverage} for the full video's boxes and inserted bridges (no coverage) in order, as
+    `audio_windows.on_output` reads them. A clip plays over the Timeline time it lies over, so an inserted bridge
+    pushes it: it stops where the bridge plays and goes on after it from where it stopped; it is cut at the end. A bridge part's `own` (waveform [C, S],
+    sample_rate), the audio of its frames, plays over it, and the step where it meets the clips is smoothed.
     Overlapping clips add up within full scale. When `loop_wrap=True`, cyclically crossfades the loop wrap boundary
     using any extra soundtrack samples past the trimmed final frame. Returns (waveform [C, S], sample_rate)."""
     rate = sources[clips[0]["slot"]]["sample_rate"]
@@ -201,7 +203,25 @@ def place(clips, sources, parts, *, loop_wrap=False):
         wave = wave[:channels] if wave.shape[0] >= channels else wave.repeat(channels, 1)
         windows = audio_windows.on_output(clip,clip.get('windows',audio_windows.resolve(clip,[])),parts)
         out += samples(dict(waveform=wave,sample_rate=rate),windows,0,out.shape[-1],clip.get('sample_clock'))
+    joins, position = [], 0
+    for part in parts:
+        first, last = sample_at_frame(position, rate), sample_at_frame(position + part['frames'], rate)
+        position += part['frames']
+        if part.get('own') is None or last <= first:
+            continue
+        wave, own_rate = part['own']
+        wave = wave.float().cpu()
+        if own_rate != rate:
+            import comfy.audio
+            wave = comfy.audio.resample(wave, own_rate, rate)
+        wave = (wave[:channels] if wave.shape[0] >= channels else wave.repeat(channels, 1))[:, :last - first]
+        out[:, first:first + wave.shape[-1]] += wave
+        joins += [(first, last), (last, total_samples)]
     out = out.clamp_(-1, 1)
+    if joins:
+        from . import media
+        for cut, end in joins:
+            media._declick_cut(out, cut, end - cut, end, rate)
     if loop_wrap and parts and total_samples > 0:
         from . import media
         last_part = dict(parts[-1])

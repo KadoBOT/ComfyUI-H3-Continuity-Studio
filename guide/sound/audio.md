@@ -41,11 +41,11 @@ With at least one clip ticked, the full video plays **only** the ticked clips:
 
 - each plays the source window its lane shows, from its video start, at original speed;
 - overlapping clips add up, held within full scale;
-- the video is silent where no ticked clip plays, and a clip past the last frame is cut there;
+- the video is silent where no ticked clip plays, except over an [inserted bridge](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer), which plays its own audio; a clip past the last frame is cut there;
 - the sample rate is the first ticked clip's (in slot order) and the audio is stereo if any ticked clip is;
-- there are no fades.
+- there are no fades. Where a bridge's audio meets a ticked clip, 3 ms on each side are smoothed so the join doesn't click.
 
-The full video rebuilds on its own a moment after a ticked clip changes, with nothing re-rendered, and the Full video view names the clips it plays. Ticking never puts a rendered clip out of date. If a ticked clip's file is missing the full video isn't rebuilt and the Studio names the file. Clip and bridge takes keep H3's audio, and unticking every clip brings H3's audio back. With [inserted bridges](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer), a ticked clip starts with its clip after the bridges before it, then plays straight through. [Replacement bridges](../continuity/joins-and-bridges.md#replacement-bridges) add no time, so a ticked clip plays at its own place across them.
+The full video rebuilds on its own a moment after a ticked clip changes, with nothing re-rendered, and the Full video view names the clips it plays. Ticking never puts a rendered clip out of date. If a ticked clip's file is missing the full video isn't rebuilt and the Studio names the file. Clip and bridge takes keep H3's audio, and unticking every clip brings H3's audio back. An [inserted bridge](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer) pushes a ticked clip: the recording stops where the bridge plays and goes on after it from where it stopped, so every clip keeps the part of the recording it has on the Timeline, and none of it is cut off the end. [Replacement bridges](../continuity/joins-and-bridges.md#replacement-bridges) add no time, so a ticked clip plays at its own place across them.
 
 ## Lock audio to boxes
 
@@ -59,7 +59,7 @@ Turn on **Lock audio to boxes** in a lane's Audio settings to keep each existing
 - Unlock before moving, trimming, fitting, slipping or replacing the recording. Descriptions and **In the full video** remain editable. Disabling a reference preserves its bindings.
 - Unlocking restores the original continuous placement while keeping box edits. If playback would change, confirm before applying it. **Undo** restores the bindings and hidden tails; locking again captures fresh ranges.
 
-Enabling does not change the audio you hear. Add boxes first; if an existing inserted bridge would change a selected soundtrack when locked, the setting identifies that bridge and stays off until you resolve it. An inserted bridge added after locking contributes silence from that lane. Existing sequence-clock lock restrictions still apply.
+Enabling does not change the audio you hear. Add boxes first. An inserted bridge is heard the same with the setting on or off: the lane is silent over it and the bridge plays its own audio. If locking would still change how a selected soundtrack plays around an inserted bridge, the setting identifies that bridge and stays off until you resolve it. Existing sequence-clock lock restrictions still apply.
 
 Silence is specific to this lane: other lanes keep playing. **In the full video** continues to choose whether the original recording plays; locking does not turn it on. An empty native reference does not guarantee that H3 generates silence. Source windows stay synchronized, but continuation, memory or changed replay can still make later takes outdated.
 
@@ -67,4 +67,4 @@ Saved workflows and checkpoints retain the bindings. Older readers stop with a r
 
 ## Locked to the sequence clock
 
-An uploaded clip's settings also have **Locked to the sequence clock**. A locked recording keeps its place in the full video: no bridge may add time across a cut inside it, so those cuts stay cuts and its dialogue stays in sync, and the Timeline names any bridge or setting that would move the picture away from it. Lock a recording when its words or beats must line up with the clips. See [Dialogue cues](dialogue.md#lock-a-recording).
+An uploaded clip's settings also have **Locked to the sequence clock**. A locked recording keeps its place in the full video and plays without a break: no bridge may add time across a cut inside it, so those cuts stay cuts, and the Timeline names any bridge or setting that would interrupt it. Lock a recording that must not stop for a bridge, such as a song or a line spoken across a cut. See [Dialogue cues](dialogue.md#lock-a-recording).

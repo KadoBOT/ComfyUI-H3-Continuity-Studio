@@ -39,14 +39,16 @@ With at least one clip ticked, the full video plays only the ticked clips:
 
 - each plays the source window its lane shows, from its video start, at original speed;
 - overlapping clips add up, held within full scale;
-- the video is silent where no ticked clip plays, and a clip that runs past the last frame is cut there;
+- the video is silent where no ticked clip plays, except over an inserted bridge, which plays its own audio; a clip
+  that runs past the last frame is cut there;
 - the sample rate is the first ticked clip's, in slot order, and the audio is stereo if any ticked clip is;
-- there are no fades.
+- there are no fades; where a bridge's audio meets a ticked clip, 3 ms on each side are smoothed against a click.
 
 A moment after a ticked clip changes, the full video is rebuilt on its own, with nothing rendered, and the Studio's
 Full video view names the clips it plays. Ticking never puts a rendered box out of date; moving or trimming a clip
-that H3 hears still does, as before. With bridges, a ticked clip starts with the box it starts in, after the bridges
-before that box, then plays straight through (see
+that H3 hears still does, as before. An inserted bridge pushes a ticked clip: the recording stops where
+the bridge plays and goes on after it from where it stopped, so every box keeps the part of the recording it has on the
+Timeline and none of it is cut off the end (see
 [Only the full video gets longer](TIMELINE-BRIDGES.md#only-the-full-video-gets-longer)).
 
 If a ticked clip's file is missing, the full video isn't rebuilt, and the Studio names the file. Box and bridge takes

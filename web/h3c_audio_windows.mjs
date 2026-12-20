@@ -84,16 +84,28 @@ export function coalesceWindows(windows) {
   return result;
 }
 
+// Where `clip` plays in the full video, whose `parts` ({frames, coverage[, inserted]}) are its boxes and inserted
+// bridges in order, as audio_windows.on_output places it. A part with no coverage is an inserted bridge, unless
+// `inserted` says it is Timeline time with no picture. A clip plays over the Timeline time it lies over: it stops
+// where an inserted bridge plays and goes on after it from where it stopped, and it is cut at the last frame.
 export function outputWindows(clip, windows, parts) {
-  const total=parts.reduce((n,p)=>n+p.frames,0)/24;
   if (!Object.hasOwn(clip,'box_windows') && !Object.hasOwn(clip,'windows')) {
-    let movie=0,output=0,shift=0;
+    // `movie` counts the Timeline's frames, `output` the bridges' as well. `began` is where in the clip the window
+    // still playing started, null once a bridge has stopped it.
+    const result=[];let movie=0,output=0,began=null;
     for(const part of parts) {
-      if(part.coverage.length) { if(movie<=clip.start)shift=output-movie; movie+=part.frames/24; }
-      output+=part.frames/24;
+      const frames=part.frames;
+      if(!(part.inserted??!part.coverage.length)) {
+        const begin=Math.max(0,movie/24-clip.start),stop=Math.min(clip.duration,(movie+frames)/24-clip.start);
+        if(stop>begin && began===null) {
+          began=begin;
+          result.push({box:null,offset:0,start:begin?output/24:clip.start+(output-movie)/24,source_start:clip.source_start+begin,duration:stop-begin});
+        } else if(stop>begin) result.at(-1).duration=stop-began;
+        movie+=frames;
+      } else if(frames) began=null;
+      output+=frames;
     }
-    const start=clip.start+shift,duration=Math.min(clip.duration,total-start);
-    return clip.start<movie && duration>0 ? [{box:null,offset:0,start,source_start:clip.source_start,duration}] : [];
+    return result;
   }
   const result=[];let output=0;
   for(const part of parts) {
