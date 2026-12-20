@@ -214,6 +214,44 @@ test('a clip with videos under it opens its composer beside it, so the videos st
   byClass(view.root, 'h3cv-clip')[1].click();
   assert.equal(core.pickedLayer(), null);
   const rect = view.view.rectOf({kind: 'clip', id: 'b'}), composer = view.panel.composer;
-  assert.equal(Number.parseFloat(composer.style.left) >= Math.min(rect.right, view.view.stageSize().width - 568), true);
+  assert.equal(Number.parseFloat(composer.style.left) >= rect.right, true);
   assert.equal(byText(view.root, 'Switches at 2.1 s · quick fade').length, 1);
+});
+
+test('the board makes room for what opens and goes back when the selection is let go; a board the user moved stays', () => {
+  const {view} = canvasOn(three());
+  const board = view.view, before = {...board.view}, stage = board.stageSize();
+  byClass(view.root, 'h3cv-clip')[1].click();
+  const rect = board.rectOf({kind: 'clip', id: 'b'});
+  assert.notDeepEqual(board.view, before, 'the fake stage is too low for a clip and its composer where the film opens');
+  assert.equal(rect.top >= 56 && (rect.bottom + view.panel.fullHeight() + 18 <= stage.height || rect.top === 56), true);
+  byClass(view.root, 'h3cv-clip')[2].click();
+  escape(view);
+  assert.deepEqual(board.view, before);
+  byClass(view.root, 'h3cv-clip')[1].click();
+  board.view = {...board.view, x: board.view.x - 120};
+  board.apply();
+  const moved = {...board.view};
+  escape(view);
+  assert.deepEqual(board.view, moved);
+});
+
+test('a bridge keeps showing what was made while the film is checked again after an edit', () => {
+  const text = film([clip('a'), clip('b', {cut: true})], {bridges: [{before: 'b', frames: 29, seed: 7, prompt: 'Swing round.'}]});
+  const {view, core} = canvasOn(text);
+  core.setStatus({...statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4']]),
+    bridges: [{box: 'b', status: 'done', video: {file: {filename: 'bridge.mp4'}, frames: 29}}]});
+  view.refresh();
+  byClass(view.root, 'h3cv-bridge')[0].click();
+  // An edit leaves the status stale until the host checks the film again.
+  core.stale = true;
+  view.refresh();
+  assert.equal(view.board.bridges[0].state, 'done');
+  assert.equal(view.view.slot.contains(view.panel.bridge.video), true);
+  assert.equal(view.panel.bridge.generate.disabled, true, 'it is generated again only once the film is checked');
+});
+
+test('a phone row names the piece of the song its clip hears', () => {
+  const {view} = canvasOn(film([exact('a'), exact('b')], {audio_clips: [SONG]}), {phone: true});
+  assert.deepEqual(byClass(view.view.list, 'h3cv-chip').map((node) => node.textContent), ['Night tram theme · 0:07–0:11', 'Night tram theme · 0:11–0:15']);
 });

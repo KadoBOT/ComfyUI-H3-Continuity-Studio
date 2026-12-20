@@ -2,7 +2,7 @@
 // clip that has several, the piece of sound each clip hears, the cards plugged into clips and their wires, on a
 // surface that pans and zooms. On a phone the same film is a list. The view draws what boardOf() made and reports
 // what the user did; it changes nothing itself.
-import { BOARD_JOINS, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=6545995cde19';
+import { BOARD_JOINS, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=078b9f4ebd76';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -582,16 +582,20 @@ export class BoardView {
     return at && {left: at.x * z + x, top: at.y * z + y, right: (at.x + at.w) * z + x, bottom: (at.y + at.h) * z + y};
   }
 
-  // Moves the board up or down so `target` shows with `above` and `below` pixels of room for what opens around it.
-  reveal(target, {above = 0, below = 0} = {}) {
+  // Moves the board so `target` shows with `above`, `below` and `right` pixels of room for what opens around it.
+  // Where the stage is too small for all of it, the target's top left corner is what stays in view. True when the
+  // board moved; the caller applies it.
+  reveal(target, {above = 0, below = 0, right = 0} = {}) {
     const rect = this.rectOf(target);
-    if (!rect || this.options.phone) return;
+    if (!rect || this.options.phone) return false;
     const stage = this.stageSize();
-    let shift = rect.bottom + below > stage.height ? stage.height - rect.bottom - below : 0;
-    if (rect.top + shift < above) shift = above - rect.top;
-    if (!shift) return;
-    this.view = {...this.view, y: this.view.y + shift};
-    this.apply();
+    let down = rect.bottom + below > stage.height ? stage.height - rect.bottom - below : 0;
+    if (rect.top + down < above) down = above - rect.top;
+    let across = rect.right + right > stage.width ? stage.width - rect.right - right : 0;
+    if (rect.left + across < 8) across = 8 - rect.left;
+    if (!down && !across) return false;
+    this.view = {...this.view, x: this.view.x + across, y: this.view.y + down};
+    return true;
   }
 
   // Puts the player's slot over the picture of the card it plays: a clip, one of its other videos, or a bridge.

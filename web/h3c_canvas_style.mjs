@@ -199,6 +199,7 @@ const CSS = `
 .h3cv-tool:hover:not(:disabled) { background:var(--v-raised); color:#fff; }
 .h3cv-tool:disabled { opacity:.45; cursor:default; }
 .h3cv-tool svg { flex:none; width:15px; height:15px; }
+.h3cv-tools-bare { display:none; }
 .h3cv-tool.h3cv-danger:hover:not(:disabled) { color:var(--v-bad); }
 .h3cv-take-step { display:inline-flex; align-items:center; margin:0 4px; padding:0 3px; border-left:1px solid var(--v-line); border-right:1px solid var(--v-line); }
 .h3cv-take-step .h3cv-tool { padding:0 5px; }
@@ -229,16 +230,19 @@ const CSS = `
 .h3cv-chip:hover, .h3cv-chip:focus-within { background:var(--v-raised); }
 .h3cv-chip > span { color:var(--v-muted); }
 .h3cv-chip select, .h3cv-chip input { min-height:28px; padding:0; background:transparent; border:0; color:var(--v-text); font:inherit; font-weight:600; cursor:pointer; }
+.h3cv-chip select { field-sizing:content; max-width:190px; }
 .h3cv-chip select:disabled, .h3cv-chip input:disabled { opacity:.5; cursor:default; }
 .h3cv-chip select option { background:var(--v-raised); color:var(--v-text); font-weight:400; }
-.h3cv-chip-length input { width:50px; text-align:right; cursor:text; }
+.h3cv-chip-length input { width:34px; text-align:right; cursor:text; appearance:textfield; }
+.h3cv-chip-length input::-webkit-inner-spin-button { appearance:none; }
 .h3cv-chip-seed input { width:96px; cursor:text; }
 .h3cv-more svg { width:13px; height:13px; }
 .h3cv-more[aria-expanded="true"] { background:var(--v-raised); }
 .h3cv-more[aria-expanded="true"] svg { transform:rotate(180deg); }
 .h3cv-btn.h3cv-go { margin-left:auto; min-height:34px; padding:0 16px; border-radius:17px; }
 .h3cv-more-box { padding-top:12px; border-top:1px solid var(--v-line); gap:12px; }
-.h3cv-player-home:empty { display:none; }
+/* On a board the take plays in its card; the sheet of a phone has no card, so it plays there. */
+.h3cv-player-home { display:none; }
 .h3cv-card-top { display:flex; align-items:flex-start; gap:12px; }
 .h3cv-card-preview { flex:none; width:96px; aspect-ratio:1; }
 .h3cv-card-preview img { object-fit:cover; }
@@ -341,7 +345,7 @@ const CSS = `
 .h3cv-row-head { display:flex; align-items:center; gap:8px; }
 .h3cv-row-text { margin:0; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; color:#c9cfd9; font-size:12px; line-height:1.35; }
 .h3cv-chips { grid-column:1 / -1; display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
-.h3cv-chip { padding:2px 9px; border:1px solid var(--v-line-strong); border-radius:11px; background:var(--v-bg); color:var(--v-text); font-size:12px; }
+.h3cv-chips .h3cv-chip { min-height:0; padding:2px 9px; border:1px solid var(--v-line-strong); border-radius:11px; background:var(--v-bg); color:var(--v-text); font-size:12px; cursor:default; }
 .h3cv-pill-row { display:flex; justify-content:center; padding:6px 0; }
 .h3cv-pill-row .h3cv-join { position:static; transform:none; min-height:32px; padding:0 14px; }
 .h3cv-list-add { align-self:center; margin-top:10px; min-height:44px; }
@@ -362,9 +366,11 @@ const CSS = `
   .h3cv-tools, .h3cv-composer { position:static; background:transparent; border:0; border-radius:0; box-shadow:none; }
   .h3cv-tools { flex:none; flex-wrap:wrap; gap:4px; padding:8px; border-bottom:1px solid var(--v-line); white-space:normal; }
   .h3cv-tools h2 { flex:1 1 0; max-width:none; color:var(--v-text); font-size:15px; }
+  .h3cv-tools-bare { display:flex; }
   .h3cv-composer { flex:1 1 0; }
   .h3cv-composer-body { padding-bottom:84px; }
   .h3cv-back { display:inline-flex; }
+  .h3cv-player-home { display:block; }
   .h3cv-input, .h3cv-field textarea, .h3cv-field select, .h3cv-words textarea { min-height:44px; font-size:16px; }
   .h3cv-words textarea { min-height:120px; }
   .h3cv-tool, .h3cv-chip, .h3cv-seg button, .h3cv-plugs .h3cv-btn { min-height:40px; }

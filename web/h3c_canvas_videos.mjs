@@ -4,7 +4,7 @@
 // shows where there is no board. Every change goes through the film core.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
 import { MAX_FADE, SWAPS_DONT_FIT, switchFits } from './h3c_layers.mjs?v=1d09bac72502';
-import { button, el } from './h3c_canvas_view.mjs?v=5146385fe8b9';
+import { button, el } from './h3c_canvas_view.mjs?v=77763dfd0696';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const STATE_WORDS = {done: 'Done', outdated: 'Out of date', ready: 'Not generated yet'};
@@ -48,7 +48,7 @@ export class VideosPart {
     how.append(fadeField, soundField);
     this.warnings = el('p', 'h3cv-help h3cv-bad');
     // The switch: shown on its own when the switch's label on the board is selected.
-    this.switchBox = el('div', 'h3cv-panel-part');
+    this.switchBox = el('div', 'h3cv-panel-part h3cv-switch');
     this.switchBox.append(this.swaps, how, this.warnings);
   }
 

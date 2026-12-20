@@ -4,12 +4,12 @@
 // board; with nothing selected the board shows the film and nothing else. The host talks to it by the same names it
 // uses for the Classic Studio. Nothing here knows the Classic Studio's code.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=6545995cde19';
-import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=fa5e03f8c5a8';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=5146385fe8b9';
-import { FilmSettings } from './h3c_canvas_settings.mjs?v=34aefdc717d1';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=e1f0251d7b01';
-import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=d20b91ae8fd1';
+import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=078b9f4ebd76';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=7a54e1c6047c';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=77763dfd0696';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=3d75784dec78';
+import {CanvasPanel, COMPOSER_WIDTH} from './h3c_canvas_panel.mjs?v=c2cc97bb581c';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=0c000ad6f3f7';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';
@@ -24,6 +24,9 @@ function storage() {
     return null;
   }
 }
+
+// A stage lower than this has no room for a composer under a clip.
+const SHORT_STAGE = 600;
 
 export class Canvas {
   constructor() {
@@ -99,6 +102,7 @@ export class Canvas {
       onBack: () => this.closePanel(),
       onOpenClassic: (page, index) => this.openClassic(page, index),
       onStill: (index, end) => this.openStill(index, end),
+      onDrawn: () => { if (!this.drawing) this.settle(); },
       onWatch: (url, note) => this.watch(url, note),
       onGenerate: (index, options) => this.generate(index, options),
       onGenerateBridge: (index, options) => this.generateBridge(index, options),
@@ -471,7 +475,7 @@ export class Canvas {
     const busy = this.busy(), positions = this.positions();
     const board = this.board = boardOf({state, statusOf, connected: host.connected?.() ?? null, positions,
       generating: busy?.number ?? null, viewUrl: (file) => host.viewUrl(file), readOnly,
-      bridgeOf: (id) => (core.stale ? undefined : core.bridgeStatusOf(id)),
+      bridgeOf: (id) => core.bridgeStatusOf(id),
       bridgeBlock: (index) => bridgeBlockText(core.bridgeCheck(index)),
       playBlock: (index) => this.joinPlayBlock(index)});
     const blank = !board.notice && !this.started && (state.boxes.length === 0 || model.isStarterBlankTimeline(state, statusOf));
@@ -497,19 +501,20 @@ export class Canvas {
     this.panel.root.classList.toggle('h3cv-panel-open', open);
     this.panel.show(!showPanel ? null : !this.card ? {kind: 'clip', id: core.box()?.id ?? null} : bridged ? {kind: 'bridge', box: bridged}
       : switched ? {kind: 'switch', box: switched} : {kind: 'card', key: this.card});
+    this.drawing = true;
     this.panel.refresh(board, {busy: !!busy, phone});
+    this.drawing = false;
     // On the board the selection's take plays in its own card, and its toolbar and composer lie around it.
     this.anchor = !open || phone ? null : bridged ? {kind: 'bridge', key: this.card}
       : this.card && !switched ? {kind: 'card', key: this.card} : {kind: 'clip', id: switched ?? selected};
     const plays = this.anchor && !switched && this.anchor.kind !== 'card' && this.panel.watching() ? {...this.anchor, video: picked} : null;
     this.view.placeSlot(plays);
     this.panel.mount(plays ? this.view.slot : null);
-    // A clip with videos stacked under it is tall, so its composer opens beside it; any other opens below.
-    this.beside = this.anchor?.kind === 'clip' && (board.clips.find((clip) => clip.id === this.anchor.id)?.videos.length ?? 0) > 0;
-    const anchored = this.anchor ? JSON.stringify(this.anchor) : null;
-    if (anchored && anchored !== this.revealed) this.view.reveal(this.anchor, {above: 56, below: this.beside ? 12 : 280});
-    this.revealed = anchored;
-    this.placePanel();
+    // A clip with videos stacked under it is tall, so its composer opens beside it, and so does any on a stage too
+    // short to hold a card and a composer one above the other; any other opens below.
+    this.beside = !!this.anchor && (this.view.stageSize().height < SHORT_STAGE
+      || this.anchor.kind === 'clip' && (board.clips.find((clip) => clip.id === this.anchor.id)?.videos.length ?? 0) > 0);
+    this.settle();
 
     // Top bar
     const done = board.clips.filter((clip) => clip.state === 'done').length, count = board.clips.length;
@@ -571,6 +576,35 @@ export class Canvas {
     }
     this.total.textContent = `${board.total.seconds} s`;
     this.soundtrack.hidden = !board.soundtrack;
+  }
+
+  // Makes room on the board for what is open around the selection, when the selection changes and again when the
+  // composer grows, then places it. The board goes back to where the user had it when the selection is let go, and
+  // a board the user moved since is left where they put it.
+  settle() {
+    const view = this.view, anchored = this.anchor ? JSON.stringify([this.anchor, !!this.beside]) : null;
+    const same = (one, other) => one.x === other.x && one.y === other.y && one.z === other.z;
+    if (this.shifted && !same(view.view, this.shifted.to)) this.shifted = null;
+    const fresh = anchored !== this.revealed;
+    let moved = false;
+    if (fresh && this.shifted) {
+      view.view = {...this.shifted.from};
+      moved = true;
+    }
+    const rect = anchored ? view.rectOf(this.anchor) : null;
+    if (rect) {
+      const need = this.panel.fullHeight() + 18;
+      if (fresh || need > this.roomMade) {
+        const from = this.shifted?.from ?? {...view.view};
+        if (view.reveal(this.anchor, this.beside ? {above: 56, below: Math.max(12, need - (rect.bottom - rect.top)), right: COMPOSER_WIDTH + 22}
+          : {above: 56, below: need, right: Math.max(0, COMPOSER_WIDTH - (rect.right - rect.left)) + 8})) moved = true;
+        this.shifted = same(view.view, from) ? null : {from, to: {...view.view}};
+      }
+      this.roomMade = fresh ? need : Math.max(need, this.roomMade);
+    } else if (fresh) this.shifted = null;
+    this.revealed = anchored;
+    if (moved) view.apply({glide: true});
+    else this.placePanel();
   }
 
   // Puts the toolbar and the composer around the selected card, where the board shows it now.

@@ -5,16 +5,16 @@
 // clip's videos, a character, a picture or a sound: its few fields. Every change goes through the film core, or
 // through the Cast functions Classic's Cast page calls.
 import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=6545995cde19';
+import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=078b9f4ebd76';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
 import { MAX_TAKES } from './h3c_take_rules.mjs?v=395cc85b2f3d';
 import { MAX_MOMENTS } from './h3c_film_core.mjs?v=ad5da49d8fa2';
-import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=30d0d68b7d6c';
-import { VoicePart } from './h3c_canvas_voice.mjs?v=75ec7188fc2d';
-import { BridgePart } from './h3c_canvas_bridge.mjs?v=98ddeb735244';
-import { SoundPart } from './h3c_canvas_sound.mjs?v=fa31a3993178';
+import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=79058a26a7da';
+import { VoicePart } from './h3c_canvas_voice.mjs?v=526b3e0b33e8';
+import { BridgePart } from './h3c_canvas_bridge.mjs?v=2598262ead28';
+import { SoundPart } from './h3c_canvas_sound.mjs?v=fb97b18f103d';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { button, el } from './h3c_canvas_view.mjs?v=5146385fe8b9';
+import { button, el } from './h3c_canvas_view.mjs?v=77763dfd0696';
 
 const ROLE_WORDS = {picture: 'Reference', video: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};
@@ -75,6 +75,9 @@ function fill(input, value) {
   if (input.value !== value) input.value = value;
 }
 
+// How wide the composer is on a board, where the stage has the room.
+export const COMPOSER_WIDTH = 580;
+
 export class CanvasPanel {
   // on: onBack(), onOpenClassic(page, index), onGenerate(index, {again}), onClip(index), onCard(key),
   // onMenu(anchor, {title, items}), onChanged(), onGenerateBridge(index, {again}), onBridge(index, 'remove').
@@ -97,7 +100,8 @@ export class CanvasPanel {
     this.root = el('div', 'h3cv-panel');
     this.root.setAttribute('aria-label', 'The selected card');
     this.back = button('Back', 'h3cv-btn h3cv-quiet h3cv-back', () => this.on.onBack?.());
-    decorateIcon(this.back, 'left', 'Back to the film', {text: true});
+    decorateIcon(this.back, 'left', 'Back', {text: true});
+    this.back.title = 'Back to the film';
     this.title = el('h2');
     this.classic = button('Open in Classic', 'h3cv-link', () => this.openClassic(),
       'Open the Classic Studio on this card, where every setting is');
@@ -111,7 +115,7 @@ export class CanvasPanel {
     this.switchBody.append(this.videos.switchBox);
 
     this.watch = button('', 'h3cv-tool', () => this.watchBig());
-    decorateIcon(this.watch, 'expand', 'Watch big', {text: true});
+    decorateIcon(this.watch, 'viewer', 'Watch big', {text: true});
     this.watch.title = 'Watch it large, with sound';
     this.tools = el('div', 'h3cv-tools');
     this.tools.setAttribute('role', 'toolbar');
@@ -695,12 +699,14 @@ export class CanvasPanel {
   // Both stay on the stage when the card is moved off it. With no rect they lie where the page's
   // style puts them, as a phone's sheet.
   place(rect, stage, {beside = false} = {}) {
+    // A toolbar with no tool in it says only the card's name, which the card says itself; a phone's sheet keeps it for Back.
+    this.tools.classList.toggle('h3cv-tools-bare', ![...this.tools.children].some((node) => node !== this.title && node !== this.back && !node.hidden));
     if (!rect) {
       for (const node of [this.tools, this.composer]) Object.assign(node.style, {left: '', top: '', width: '', maxHeight: ''});
       return;
     }
     const toolsH = this.tools.offsetHeight || 40, toolsW = this.tools.offsetWidth || 360;
-    const width = Math.min(560, stage.width - 16);
+    const width = Math.min(COMPOSER_WIDTH, stage.width - 16);
     const above = rect.top - toolsH - 8 >= 4;
     const toolsTop = clamp(above ? rect.top - toolsH - 8 : rect.bottom + 8, 4, Math.max(4, stage.height - toolsH - 170));
     const under = toolsTop + toolsH + 8;
@@ -709,6 +715,11 @@ export class CanvasPanel {
     Object.assign(this.tools.style, {left: px(clamp(rect.left, 8, Math.max(8, stage.width - toolsW - 8))), top: px(toolsTop)});
     Object.assign(this.composer.style, {left: px(clamp(beside ? rect.right + 14 : rect.left, 8, Math.max(8, stage.width - width - 8))), top: px(top), width: px(width),
       maxHeight: px(Math.max(160, stage.height - top - 10))});
+  }
+
+  // How tall the composer is with all of it showing, for the board to make room.
+  fullHeight() {
+    return (this.composer.firstElementChild?.offsetHeight || 52) + (this.body.scrollHeight || 220) + 2;
   }
 
   runGenerate() {
@@ -819,7 +830,13 @@ export class CanvasPanel {
 
   // Drawing
 
+  // Draws what is selected, then tells the shell, which places it: what the composer holds may have grown.
   refresh(board = this.board, flags = this.flags ?? {}) {
+    this.draw(board, flags);
+    this.on.onDrawn?.();
+  }
+
+  draw(board, flags) {
     this.board = board;
     this.flags = flags;
     const core = this.core, bridge = this.currentBridge(), swap = bridge ? null : this.currentSwitch();

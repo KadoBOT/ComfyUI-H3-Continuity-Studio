@@ -388,7 +388,7 @@ export function boardOf({state, statusOf = () => null, connected = null, positio
     seconds: clip.seconds, state: clip.state, stateLabel: clip.stateLabel, thumb: clip.thumb, tags: clip.tags,
     join: clip.join, chips: [...cards.flatMap((card) => card.links.filter((link) => link.box === clip.id)
       .map((link) => ({key: card.key, title: card.title, role: link.role}))),
-    ...clip.sounds.map((sound) => ({key: sound.key, title: sound.title, role: 'sound'}))]}));
+    ...clip.sounds.map((sound) => ({key: sound.key, title: `${sound.title} · ${sound.text}`, role: 'sound'}))]}));
   const end = {x: clips.length ? clips.at(-1).x + CLIP.w + 36 : PAD, y: LINE_Y, w: END_CAP, h: CLIP.h};
   const right = Math.max(end.x + END_CAP, ...cards.map((card) => card.x + card.w));
   const bottom = Math.max(LINE_Y + CLIP.h, ...clips.map((clip) => clip.bottom), ...cards.map((card) => card.y + card.h));
