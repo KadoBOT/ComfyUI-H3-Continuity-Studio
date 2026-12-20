@@ -8,7 +8,7 @@ import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v
 import { BoardView, button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
 import { FilmSettings } from './h3c_canvas_settings.mjs?v=5027ba91e2be';
 import { CanvasPanel } from './h3c_canvas_panel.mjs?v=63af19a48d9f';
-import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=ffa3c63da5f5';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=a956d18c0331';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';

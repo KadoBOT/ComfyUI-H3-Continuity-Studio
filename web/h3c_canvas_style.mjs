@@ -169,6 +169,8 @@ const CSS = `
 .h3cv-panel-part { display:flex; flex-direction:column; gap:14px; }
 .h3cv-film-player { width:min(960px, calc(100vw - 32px)); padding:12px; background:var(--v-surface); color:var(--v-text); border:1px solid var(--v-line-strong);
   border-radius:12px; }
+/* The page's reset takes a dialog's own margin away, which is what centres it. */
+.h3cv-film-player, .h3cv-settings { position:fixed; inset:0; margin:auto; height:fit-content; }
 .h3cv-film-player::backdrop, .h3cv-settings::backdrop { background:#000b; }
 .h3cv-settings { width:min(440px, calc(100vw - 32px)); max-height:calc(100vh - 32px); padding:16px; background:var(--v-surface); color:var(--v-text);
   border:1px solid var(--v-line-strong); border-radius:12px; overflow:auto; }
