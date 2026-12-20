@@ -44,16 +44,17 @@ def png(seed, width=320, height=180):
 
 
 def mp4(name):
-    """A two-second video with a tone, tinted by its name. None without ffmpeg."""
-    path = MEDIA / re.sub(r'[^\w.-]', '_', name)
+    """Two seconds of the picture its take shows on the board, with a tone. None without ffmpeg."""
+    path = MEDIA / ('take-' + re.sub(r'[^\w.-]', '_', name))
     if not path.is_file():
         ffmpeg = shutil.which('ffmpeg')
         if not ffmpeg:
             return None
-        hue = sum(name.encode()) * 47 % 360
-        done = subprocess.run([ffmpeg, '-y', '-v', 'error', '-f', 'lavfi', '-i', f'testsrc2=size=320x180:rate=24:duration=2,hue=h={hue}',
-                               '-f', 'lavfi', '-i', 'sine=frequency=330:duration=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
-                               '-c:a', 'aac', '-shortest', '-movflags', '+faststart', str(path)], capture_output=True)
+        still = MEDIA / 'still.png'
+        still.write_bytes(png(re.sub(r'(-\d+)?\.mp4$', '.png', name)))
+        done = subprocess.run([ffmpeg, '-y', '-v', 'error', '-loop', '1', '-i', str(still), '-f', 'lavfi', '-i', 'sine=frequency=330:duration=2',
+                               '-t', '2', '-r', '24', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest',
+                               '-movflags', '+faststart', str(path)], capture_output=True)
         if done.returncode != 0:
             path.unlink(missing_ok=True)
             return None
@@ -261,7 +262,12 @@ with sync_playwright() as p:
                 return request.fulfill(body=wav(), content_type='audio/wav')
             video = mp4(name) if name.endswith('.mp4') else None
             if video:
-                return request.fulfill(body=video, content_type='video/mp4')
+                asked = re.match(r'bytes=(\d+)-(\d*)', request.request.headers.get('range', ''))
+                if not asked:
+                    return request.fulfill(body=video, content_type='video/mp4', headers={'Accept-Ranges': 'bytes'})
+                first, last = int(asked[1]), min(int(asked[2] or len(video) - 1), len(video) - 1)
+                return request.fulfill(status=206, body=video[first:last + 1], content_type='video/mp4',
+                                       headers={'Accept-Ranges': 'bytes', 'Content-Range': f'bytes {first}-{last}/{len(video)}'})
             return request.fulfill(status=404, body='')
         target = (ROOT / path.lstrip('/')).resolve()
         if ROOT in target.parents and target.is_file():
@@ -287,6 +293,13 @@ with sync_playwright() as p:
 
     def shot(page, name):
         settle(page)
+        shown = "[...document.querySelectorAll('.h3cv-slot video, .h3cv-panel video')].filter(video=>video.currentSrc&&video.offsetParent)"
+        if page.evaluate(f'()=>{shown}.length'):  # a video that is still loading draws a spinner over its picture
+            try:
+                page.wait_for_function(f'()=>{shown}.every(video=>video.readyState>=3||video.error)', timeout=2500)
+            except Exception:
+                pass
+            page.wait_for_timeout(1500)  # the spinner finishes its turn before it goes
         page.screenshot(path=str(OUT / f'canvas-{name}.png'))
 
     def box_of(page, selector):
