@@ -2,7 +2,7 @@
 // Studio shares, so a change made on the node shows in the Studio and the other way round.
 import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {FLF_REFMODS_HELP} from './h3c_film_core.mjs?v=31d6b055186b';
+import {FLF_REFMODS_HELP} from './h3c_film_core.mjs?v=50456d99cc09';
 export const FACE_HEIGHT = 120;
 const STYLE_ID = 'h3ct-face-style';
 const CSS = `

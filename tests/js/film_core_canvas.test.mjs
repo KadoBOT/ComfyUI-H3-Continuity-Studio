@@ -206,3 +206,41 @@ test('useTake writes nothing when the server refuses, the film is read-only, or 
   assert.equal((await refused.core.useTake(0, {folder: null})).ok, false);
   assert.deepEqual(locked.host.writes, []);
 });
+
+test('a board sets every way of remembering; Cast only in a film with a Cast', () => {
+  const {core, host} = coreOn(three());
+  assert.deepEqual(core.memoryModes(1), ['off', 'scene', 'scene_tail', 'selected']);
+  for (const mode of ['scene', 'scene_tail', 'selected', 'off']) {
+    assert.equal(core.setMemoryOf(1, mode), true);
+    assert.equal(saved(host).boxes[1].memory ?? 'off', mode);
+  }
+  assert.equal(core.setMemoryOf(1, 'off'), false);
+  assert.equal(core.setMemoryOf(1, 'cast'), false);
+  assert.equal(core.setMemoryOf(1, 'everything'), false);
+  const cast = coreOn(film([clip('a'), clip('b')], {bible: {version: 1, entities: []}}));
+  assert.deepEqual(cast.core.memoryModes(1), ['off', 'scene', 'scene_tail', 'selected', 'cast']);
+  assert.equal(cast.core.setMemoryOf(1, 'cast'), true);
+  assert.equal(saved(cast.host).boxes[1].memory, 'cast');
+});
+
+test('a board remembers up to three moments of earlier clips, relabels and forgets them', () => {
+  const {core, host} = coreOn(three());
+  core.setMemoryOf(2, 'selected');
+  const writes = host.writes.length;
+  assert.equal(core.addMoment(2, {box: 'c', frame: 3, label: 'itself'}), false);
+  assert.equal(core.addMoment(2, {box: 'a', frame: 3, label: '  '}), false);
+  assert.equal(core.addMoment(0, {box: 'a', frame: 3, label: 'no earlier clip'}), false);
+  assert.equal(host.writes.length, writes);
+  assert.equal(core.addMoment(2, {box: 'a', frame: 12.4, label: ' red door '}), true);
+  assert.equal(core.addMoment(2, {box: 'b', frame: 9999, label: 'blue scarf'}), true);
+  assert.equal(core.addMoment(2, {box: 'b', frame: -4, label: 'the lamp'}), true);
+  assert.equal(core.addMoment(2, {box: 'a', frame: 1, label: 'a fourth'}), false);
+  const last = core.state.boxes[1].frames - 1;
+  assert.deepEqual(saved(host).boxes[2].memories, [{box: 'a', frame: 12, label: 'red door'},
+    {box: 'b', frame: last, label: 'blue scarf'}, {box: 'b', frame: 0, label: 'the lamp'}]);
+  assert.equal(core.setMomentLabel(2, 1, 'green scarf'), true);
+  assert.equal(core.setMomentLabel(2, 1, 'green scarf'), false);
+  assert.equal(core.removeMoment(2, 0), true);
+  assert.equal(core.removeMoment(2, 5), false);
+  assert.deepEqual(saved(host).boxes[2].memories.map(item => item.label), ['green scarf', 'the lamp']);
+});

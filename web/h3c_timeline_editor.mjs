@@ -29,7 +29,7 @@ import { MAX_TAKES, TakesPanel, renderLabel } from './h3c_takes.mjs?v=ef0225486f
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e9c9312ca3e6';
-import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, allocateBatchSeeds, hasTake } from './h3c_film_core.mjs?v=31d6b055186b';
+import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, MAX_MOMENTS, allocateBatchSeeds, hasTake } from './h3c_film_core.mjs?v=50456d99cc09';
 
 export { MAX_TAKES, TYPING_PAUSE, allocateBatchSeeds };
 
@@ -544,7 +544,6 @@ function group(label, ...controls) {
 }
 
 const VIDEO_COLORS = ['143,188,255', '240,180,90', '199,146,234', '127,209,199'];
-const MAX_MOMENTS = 3;
 
 function percent(fraction) {
   return `${(fraction * 100).toFixed(3)}%`;
@@ -4687,7 +4686,7 @@ export class TimelineEditor {
     if (this.state.bible || box.memory === 'cast') modes.push(['cast', 'Cast']);
     for (const [value, title] of modes) mode.append(option(value, title));
     mode.value = box.memory;
-    mode.addEventListener('change', () => { box.memory = mode.value; this.commit(); });
+    mode.addEventListener('change', () => this.core.setMemoryOf(this.selected, mode.value));
     mode.setAttribute('aria-label', 'Visual memory mode');
     root.append(field('Mode', mode), el('p', 'h3ct-hint', box.memory === 'selected'
       ? 'Up to three moments you pick from earlier clips. On a same-scene cut without speech the clip also sees a '
@@ -4709,10 +4708,8 @@ export class TimelineEditor {
         const warnRow = el('div', 'h3ct-row h3ct-memory-posture-warning');
         warnRow.append(
           el('span', 'h3ct-hint problem', 'Same scene pulls frame 0 of the scene start (before earlier continuations). If a character changed pose or blocking since then, switch to Scene tail.'),
-          button('Use Scene tail', 'Anchor memory to the previous clip ending instead of scene-start frame 0', () => {
-            box.memory = 'scene_tail';
-            this.commit();
-          }),
+          button('Use Scene tail', 'Anchor memory to the previous clip ending instead of scene-start frame 0',
+            () => this.core.setMemoryOf(this.selected, 'scene_tail')),
         );
         root.append(warnRow);
       }
@@ -4777,10 +4774,9 @@ export class TimelineEditor {
     text.title = 'For example: red brick house, blue door';
     text.setAttribute('aria-label', 'What to remember at this moment');
     const remember = button('Remember', '', () => {
-      box.memories ??= [];
-      box.memories.push({box: draft.source, frame: draft.frame, label: draft.label.trim()});
+      const moment = {box: draft.source, frame: draft.frame, label: draft.label};
       draft.label = '';
-      this.commit();
+      if (!this.core.addMoment(this.selected, moment)) draft.label = moment.label;
     });
     const ready = () => {
       remember.disabled = full || !draft.label.trim();
@@ -4808,14 +4804,14 @@ export class TimelineEditor {
       label.value = memory.label ?? '';
       label.placeholder = 'What to remember';
       label.setAttribute('aria-label', `What remembered moment ${index + 1} keeps`);
-      label.addEventListener('change', () => { memory.label = label.value; this.commit(); });
+      label.addEventListener('change', () => this.core.setMomentLabel(this.selected, index, label.value));
       row.append(el('span', 'h3ct-moment-at', `Clip ${clipOf(memory.box) || '?'} · ${at(memory.frame)}`), label,
         button('Show', 'Play the earlier clip from this moment', () => {
           Object.assign(draft, {source: memory.box, frame: memory.frame});
           this.renderMemory();
           if (player.dataset.url) player.currentTime = memory.frame / model.FPS;
         }),
-        button('Remove', 'Forget this moment', () => { box.memories.splice(index, 1); this.commit(); }));
+        button('Remove', 'Forget this moment', () => this.core.removeMoment(this.selected, index)));
       root.append(row);
     }
     const automatic = sources.filter(item => !memories.includes(item));

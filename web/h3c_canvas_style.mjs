@@ -194,6 +194,13 @@ const CSS = `
 .h3cv-plugs li > span:first-child { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .h3cv-plug-role { color:var(--v-muted); font-size:11px; white-space:nowrap; }
 .h3cv-plugs .h3cv-btn { min-height:24px; padding:0 8px; font-size:12px; }
+.h3cv-moments { display:flex; flex-direction:column; gap:8px; padding:10px; border:1px solid var(--v-line); border-radius:8px; }
+.h3cv-moments[hidden] { display:none; }
+.h3cv-moment-video { width:100%; max-height:180px; background:#000; border-radius:6px; }
+.h3cv-moments > .h3cv-btn { align-self:flex-start; }
+.h3cv-plugs li.h3cv-moment { flex-wrap:wrap; padding:6px 8px; }
+.h3cv-plugs li.h3cv-moment > span:first-child { flex:1 1 100%; }
+.h3cv-moment-text { flex:1 1 0; min-width:0; }
 .h3cv-seg { display:inline-flex; padding:2px; background:var(--v-bg); border:1px solid var(--v-line); border-radius:8px; align-self:flex-start; }
 .h3cv-seg button { min-height:26px; padding:0 10px; background:transparent; border:0; border-radius:6px; color:var(--v-muted); cursor:pointer; }
 .h3cv-seg button[aria-pressed="true"] { background:var(--v-raised); color:var(--v-text); }

@@ -48,7 +48,12 @@ const ROWS = [
     (core) => core.moveTo(0, 1)],
   ['a clip duplicated', (view) => { card(view, 1).click(); view.panel.duplicate.click(); }, (core) => core.duplicateClip(1)],
   ['a clip deleted', (view) => { card(view, 1).click(); view.panel.remove.click(); }, (core) => core.deleteClip(1)],
-  ['remembering turned off', (view) => { card(view, 1).click(); view.panel.memoryOff.click(); }, (core) => core.setMemoryOf(1, 'off')],
+  ['remembering turned off', (view) => { card(view, 1).click(); set(view.panel.memoryMode, 'off'); }, (core) => core.setMemoryOf(1, 'off')],
+  ['remembering the end of the clip before', (view) => { card(view, 1).click(); set(view.panel.memoryMode, 'scene_tail'); },
+    (core) => core.setMemoryOf(1, 'scene_tail')],
+  ['a remembered moment', (view) => { card(view, 1).click(); set(view.panel.memoryMode, 'selected'); view.panel.momentText.value = 'red door';
+    view.panel.momentText.fire('input'); view.panel.momentAdd.click(); },
+    (core) => { core.setMemoryOf(1, 'selected'); core.addMoment(1, {box: 'a', frame: 0, label: 'red door'}); }],
   ['a picture plugged in', async (view) => { card(view, 2).click(); view.panel.plugButton.click(); menuItems(view)[0].click(); await tick(); },
     (core) => core.plug(2, 'image1')],
   ['a first frame', (view) => set(view.panel.first, 'image1'), (core) => core.setGuide(0, 'first', 'image1')],

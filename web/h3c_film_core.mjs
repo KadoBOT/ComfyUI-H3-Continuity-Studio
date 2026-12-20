@@ -48,6 +48,9 @@ export function allocateBatchSeeds(count, savedSeed, seedMode = 'fixed', nextSee
 }
 
 // Whether Render next / Render remaining should auto-queue `box`: imported clips and missing imported media are skipped.
+// The most moments of earlier clips one clip remembers.
+export const MAX_MOMENTS = 3;
+
 export function needsAutoRender(box, status) {
   if (box?.imported === true) return false;
   if (status?.status === 'missing') return false;
@@ -687,11 +690,54 @@ export class FilmCore {
     return this.commit();
   }
 
-  // 'off', or 'scene' for Same scene. The other modes are set where their settings are.
+  // Remembering. Each of these edits the video of clip `index` a view edits: the clip, or the one of its other videos
+  // that is picked when the clip is already the selected one.
+
+  // The ways clip `index` can remember. Cast is offered in a film with a Cast, or to a clip already set to it.
+  memoryModes(index) {
+    const video = this.state.boxes[index] === this.box() ? this.video() : this.state.boxes[index];
+    if (!video) return [];
+    return ['off', 'scene', 'scene_tail', 'selected', ...(this.state.bible || video.memory === 'cast' ? ['cast'] : [])];
+  }
+
+  memoryTarget(index) {
+    if (!this.state.boxes[index] || this.readOnly.length) return null;
+    if (this.selected !== index && !this.focus(index)) return null;
+    return this.video() ?? null;
+  }
+
   setMemoryOf(index, mode) {
-    const box = this.state.boxes[index];
-    if (!box || !['off', 'scene'].includes(mode) || (box.memory ?? 'off') === mode) return false;
-    return this.focus(index) && this.setMemory(mode);
+    if (!this.memoryModes(index).includes(mode)) return false;
+    const video = this.memoryTarget(index);
+    if (!video || (video.memory ?? 'off') === mode) return false;
+    video.memory = mode;
+    return this.commit();
+  }
+
+  // Remembers a moment of an earlier clip: {box: its id, frame, label: what to keep there}. At most MAX_MOMENTS.
+  addMoment(index, {box: source, frame = 0, label = ''} = {}) {
+    const at = this.state.boxes.findIndex((item) => item.id === source), text = String(label ?? '').trim();
+    if (at < 0 || at >= index || !text) return false;
+    const video = this.memoryTarget(index);
+    if (!video || (video.memories?.length ?? 0) >= MAX_MOMENTS) return false;
+    const last = Math.max(0, this.state.boxes[at].frames - 1), wanted = Math.round(Number(frame));
+    video.memories ??= [];
+    video.memories.push({box: source, frame: Math.min(last, Math.max(0, Number.isFinite(wanted) ? wanted : 0)), label: text});
+    return this.commit();
+  }
+
+  removeMoment(index, at) {
+    const video = this.memoryTarget(index);
+    if (!video?.memories?.[at]) return false;
+    video.memories.splice(at, 1);
+    return this.commit();
+  }
+
+  setMomentLabel(index, at, label) {
+    const video = this.memoryTarget(index), moment = video?.memories?.[at];
+    if (!moment || (moment.label ?? '') === label) return false;
+    moment.label = label;
+    return this.commit();
   }
 
   // Adds uploaded pictures ({file} each) to the film as one edit. Their slots, or none when the film was not written.

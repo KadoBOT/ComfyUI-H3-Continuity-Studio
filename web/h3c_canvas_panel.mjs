@@ -5,12 +5,19 @@
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=9df45eda2e75';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
+import { MAX_MOMENTS } from './h3c_film_core.mjs?v=50456d99cc09';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { button, el } from './h3c_canvas_view.mjs?v=e9154a576475';
 
 const ROLE_WORDS = {picture: 'Reference', video: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};
-const MEMORY_WORDS = {scene_tail: 'End of the scene', selected: 'Chosen clips', cast: 'Cast'};
+const MEMORY_WORDS = {off: 'Nothing', scene: 'Same scene', scene_tail: 'End of the clip before', selected: 'Moments I choose', cast: 'Cast'};
+const MEMORY_HELP = {
+  off: 'This clip is made without looking back at earlier clips.',
+  scene_tail: 'Looks only at the end of the clip before it in this scene. Use it when people have moved or changed pose since the scene began.',
+  selected: 'Looks at up to three moments you pick from earlier clips, each with a few words about what to keep.',
+  cast: 'Looks at the clips that show this clip’s characters, places and props, so each keeps its look.',
+};
 const WHY = {
   read_only: 'This film is read-only here.',
   no_video_output: 'Connect this node’s video output in the workflow, then generate.',
@@ -204,16 +211,13 @@ export class CanvasPanel {
     lastField.append(this.lastNote);
     frames.append(firstField, lastField);
 
-    this.memoryOff = button('Off', '', () => this.edit((core) => core.setMemoryOf(core.selected, 'off')));
-    this.memoryScene = button('Same scene', '', () => this.edit((core) => core.setMemoryOf(core.selected, 'scene')));
-    this.memorySeg = el('div', 'h3cv-seg');
-    this.memorySeg.setAttribute('role', 'group');
-    this.memorySeg.setAttribute('aria-label', 'Remembering');
-    this.memorySeg.append(this.memoryOff, this.memoryScene);
+    this.memoryMode = el('select');
+    this.memoryMode.addEventListener('change', () => this.edit((core) => core.setMemoryOf(core.selected, this.memoryMode.value)));
     this.memoryNote = el('p', 'h3cv-help');
-    this.memoryLink = button('Change in Classic', 'h3cv-link', () => this.on.onOpenClassic?.('box', this.core?.selected ?? null));
-    const memory = el('div', 'h3cv-field');
-    memory.append(el('span', 'h3cv-label', 'Remembering'), this.memorySeg, this.memoryNote, this.memoryLink);
+    this.memoryTail = button('Use the end of the clip before instead', 'h3cv-link',
+      () => this.edit((core) => core.setMemoryOf(core.selected, 'scene_tail')));
+    const memory = field('Remembering', this.memoryMode);
+    memory.append(this.memoryNote, this.memoryTail, this.buildMoments());
 
     this.fixMemory = button('', '', () => this.edit((core) => core.setMemoryOf(core.selected, 'scene')));
     this.fixMemory.append(el('strong', '', 'A person, their clothes or the room changed'),
@@ -289,6 +293,138 @@ export class CanvasPanel {
   // Changing the film
 
   // Runs `change(core)` on the selected clip and tells the shell. A refused change redraws the fields as the film has them.
+  // The moments a clip remembers: an earlier clip to watch, the time to keep, a few words, and the list so far.
+  buildMoments() {
+    this.moments = el('div', 'h3cv-moments');
+    this.momentSource = el('select');
+    this.momentSource.addEventListener('change', () => {
+      Object.assign(this.draft ?? {}, {source: this.momentSource.value, frame: 0});
+      this.refresh();
+    });
+    this.momentVideo = el('video', 'h3cv-moment-video');
+    Object.assign(this.momentVideo, {controls: true, muted: true, preload: 'metadata', playsInline: true});
+    const follow = () => {
+      const draft = this.draft;
+      if (!draft || !this.momentVideo.dataset.src) return;
+      draft.frame = Math.min(draft.last, Math.max(0, Math.round(this.momentVideo.currentTime * model.FPS)));
+      fill(this.momentTime, (draft.frame / model.FPS).toFixed(2));
+    };
+    for (const event of ['timeupdate', 'seeked']) this.momentVideo.addEventListener(event, follow);
+    this.momentVideoNote = el('p', 'h3cv-help');
+    this.momentTime = el('input', 'h3cv-input');
+    Object.assign(this.momentTime, {type: 'number', min: '0', step: String(1 / model.FPS)});
+    this.momentTime.addEventListener('change', () => {
+      const draft = this.draft, frame = Math.round(Number(this.momentTime.value) * model.FPS);
+      if (!draft || !Number.isFinite(frame)) return;
+      draft.frame = Math.min(draft.last, Math.max(0, frame));
+      this.momentTime.value = (draft.frame / model.FPS).toFixed(2);
+      if (this.momentVideo.dataset.src) this.momentVideo.currentTime = draft.frame / model.FPS;
+    });
+    this.momentText = el('input', 'h3cv-input');
+    this.momentText.type = 'text';
+    this.momentText.placeholder = 'For example: red brick house, blue door';
+    this.momentText.addEventListener('input', () => {
+      if (this.draft) this.draft.label = this.momentText.value;
+      this.readyMoment();
+    });
+    this.momentText.addEventListener('keydown', (event) => { if (event.key === 'Enter') this.momentAdd.click(); });
+    this.momentAdd = button('Remember', 'h3cv-btn', () => {
+      const draft = this.draft;
+      if (!draft) return;
+      const moment = {box: draft.source, frame: draft.frame, label: draft.label};
+      if (!this.edit((core) => core.addMoment(core.selected, moment), {redraw: false})) return;
+      draft.label = '';
+      this.momentText.value = '';
+      this.on.onChanged?.();
+    });
+    const pair = el('div', 'h3cv-pair');
+    pair.append(field('Earlier clip', this.momentSource), field('At (seconds)', this.momentTime));
+    const keep = field('What to keep from it', this.momentText);
+    this.momentCount = el('span', 'h3cv-label');
+    this.momentList = el('ul', 'h3cv-plugs h3cv-moment-list');
+    this.momentNone = el('p', 'h3cv-help', 'Nothing yet. Play the earlier clip, stop where it shows what to keep, say what it is and press Remember.');
+    this.moments.append(pair, this.momentVideo, this.momentVideoNote, keep, this.momentAdd, this.momentCount, this.momentNone, this.momentList);
+    return this.moments;
+  }
+
+  readyMoment() {
+    const box = this.core?.box(), full = (box?.memories?.length ?? 0) >= MAX_MOMENTS;
+    const locked = !!this.core?.readOnly.length;
+    this.momentAdd.disabled = locked || full || !this.draft?.label.trim();
+    this.momentAdd.title = full ? `Remove a moment to remember another (${MAX_MOMENTS} at most)`
+      : this.draft?.label.trim() ? '' : 'Say what to keep first';
+  }
+
+  refreshMoments(box, index, locked) {
+    const state = this.core.state, earlier = state.boxes.slice(0, index), memories = box.memories ?? [];
+    const shown = box.memory === 'selected';
+    this.moments.hidden = !shown;
+    if (!shown) {
+      this.draft = null;
+      return;
+    }
+    const numberOf = (id) => state.boxes.findIndex((item) => item.id === id) + 1;
+    const at = (frame) => `${(frame / model.FPS).toFixed(2)} s`;
+    let seek = false;
+    if (earlier.length && (this.draft?.clip !== box.id || !earlier.some((item) => item.id === this.draft.source))) {
+      this.draft = {clip: box.id, source: earlier.at(-1).id, frame: 0, label: ''};
+      this.momentText.value = '';
+      seek = true;
+    } else if (!earlier.length) this.draft = null;
+    const draft = this.draft, source = draft && earlier.find((item) => item.id === draft.source);
+    for (const node of [this.momentSource, this.momentTime, this.momentText]) node.disabled = locked || !draft;
+    this.momentVideoNote.hidden = false;
+    if (!draft) {
+      this.momentVideo.hidden = true;
+      this.momentVideoNote.textContent = 'The first clip has no earlier clip to remember.';
+    } else {
+      draft.last = Math.max(0, source.frames - 1);
+      draft.frame = Math.min(draft.frame, draft.last);
+      setOptions(this.momentSource, earlier.map((item, i) => [item.id, `Clip ${i + 1}`]), draft.source);
+      const file = takeFile(this.core.statusOf(source)), url = file ? this.core.host.viewUrl(file) : '';
+      if ((this.momentVideo.dataset.src ?? '') !== url) {
+        this.momentVideo.dataset.src = url;
+        if (url) this.momentVideo.src = url;
+        else {
+          this.momentVideo.removeAttribute('src');
+          this.momentVideo.load?.();
+        }
+        seek = true;
+      }
+      if (seek && url) this.momentVideo.currentTime = draft.frame / model.FPS;
+      this.momentVideo.hidden = !url;
+      this.momentVideoNote.hidden = !!url;
+      this.momentVideoNote.textContent = url ? '' : `Generate clip ${numberOf(draft.source)} to watch it here. Until then, type the time.`;
+      this.momentTime.max = String(draft.last / model.FPS);
+      fill(this.momentTime, (draft.frame / model.FPS).toFixed(2));
+    }
+    this.readyMoment();
+    this.momentCount.textContent = `Remembered (${memories.length} of ${MAX_MOMENTS})`;
+    this.momentNone.hidden = !!memories.length || !draft;
+    const signature = JSON.stringify([box.id, memories, locked]);
+    this.momentList.hidden = !memories.length;
+    if (this.momentList.dataset.signature === signature) return;
+    this.momentList.dataset.signature = signature;
+    this.momentList.replaceChildren(...memories.map((memory, order) => {
+      const row = el('li', 'h3cv-moment'), label = el('input', 'h3cv-input h3cv-moment-text');
+      label.type = 'text';
+      label.value = memory.label ?? '';
+      label.disabled = locked;
+      label.setAttribute('aria-label', `What moment ${order + 1} keeps`);
+      label.addEventListener('change', () => this.edit((core) => core.setMomentLabel(core.selected, order, label.value)));
+      const show = button('Show', 'h3cv-btn', () => {
+        if (!this.draft) return;
+        Object.assign(this.draft, {source: memory.box, frame: memory.frame});
+        this.refresh();
+        if (this.momentVideo.dataset.src) this.momentVideo.currentTime = memory.frame / model.FPS;
+      });
+      const out = button('Remove', 'h3cv-btn', () => this.edit((core) => core.removeMoment(core.selected, order)));
+      out.disabled = locked;
+      row.append(el('span', 'h3cv-plug-role', `Clip ${numberOf(memory.box) || '?'} · ${at(memory.frame)}`), label, show, out);
+      return row;
+    }));
+  }
+
   edit(change, {redraw = true} = {}) {
     const core = this.core;
     if (!core || !core.box() || core.readOnly.length) return this.refresh();
@@ -606,17 +742,16 @@ export class CanvasPanel {
     this.lastNote.hidden = !lastOff;
 
     // Remembering
-    const memory = box.memory && box.memory !== 'off' ? box.memory : 'off', other = MEMORY_WORDS[memory];
-    this.memorySeg.hidden = !!other;
-    this.memoryLink.hidden = !other;
-    this.memoryOff.setAttribute('aria-pressed', String(memory === 'off'));
-    this.memoryScene.setAttribute('aria-pressed', String(memory === 'scene'));
-    this.memoryOff.disabled = this.memoryScene.disabled = locked;
+    const memory = box.memory && box.memory !== 'off' ? box.memory : 'off';
+    setOptions(this.memoryMode, this.core.memoryModes(index).map((mode) => [mode, MEMORY_WORDS[mode]]), memory);
+    this.memoryMode.disabled = locked;
     const sources = this.board.memory.filter((wire) => wire.to === box.id).length;
-    this.memoryNote.textContent = other ? `Set to “${other}” in Classic.`
-      : memory === 'scene' ? (sources ? `Looks back at ${sources} earlier ${sources === 1 ? 'clip' : 'clips'} in this scene, so people and places stay the same.`
+    this.memoryNote.textContent = memory === 'scene'
+      ? (sources ? `Looks back at ${sources} earlier ${sources === 1 ? 'clip' : 'clips'} in this scene, so people and places stay the same.`
         : 'Remembers the clips before it in this scene. There are none yet.')
-        : 'This clip is made without looking back at earlier clips.';
+      : MEMORY_HELP[memory];
+    this.memoryTail.hidden = locked || memory !== 'scene' || !model.sceneHasPriorContinuation(state, index);
+    this.refreshMoments(box, index, locked);
 
     // Remedies
     this.fixMemory.disabled = locked || memory !== 'off';

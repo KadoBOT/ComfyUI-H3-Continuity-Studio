@@ -77,18 +77,67 @@ test('a picture starts or ends a clip where the film allows it', () => {
   assert.equal(view.panel.firstNote.hidden, false);
 });
 
-test('remembering is Off or Same scene; another mode is named with the way to Classic', () => {
-  const {view, host, writes} = canvasOn(film([clip('a'), clip('b', {memory: 'scene'}), clip('c', {memory: 'cast'})]));
-  assert.equal(view.panel.memoryOff.getAttribute('aria-pressed'), 'true');
+test('remembering: every way Classic has, chosen from one list', () => {
+  const {view, core, writes} = canvasOn(film([clip('a'), clip('b', {memory: 'scene'}), clip('c', {memory: 'cast'})]));
+  const mode = view.panel.memoryMode, values = () => [...mode.children].map(item => item.value);
+  assert.equal(mode.value, 'off');
+  assert.deepEqual(values(), ['off', 'scene', 'scene_tail', 'selected']);
   byClass(view.root, 'h3cv-clip')[1].click();
-  assert.equal(view.panel.memoryScene.getAttribute('aria-pressed'), 'true');
-  view.panel.memoryOff.click();
+  assert.equal(mode.value, 'scene');
+  assert.equal(view.panel.moments.hidden, true);
+  mode.value = 'scene_tail';
+  mode.fire('change');
+  assert.equal(saved(writes).boxes[1].memory, 'scene_tail');
+  assert.match(view.panel.memoryNote.textContent, /end of the clip before/i);
+  mode.value = 'off';
+  mode.fire('change');
   assert.equal(saved(writes).boxes[1].memory, 'off');
   byClass(view.root, 'h3cv-clip')[2].click();
-  assert.equal(view.panel.memorySeg.hidden, true);
-  assert.match(view.panel.memoryNote.textContent, /Cast/);
-  view.panel.memoryLink.click();
-  assert.deepEqual(host.calls.at(-1), ['switch', 'classic', 'box']);
+  assert.deepEqual(values(), ['off', 'scene', 'scene_tail', 'selected', 'cast']);
+  assert.equal(mode.value, 'cast');
+  assert.equal(core.state.boxes[2].memory, 'cast');
+});
+
+test('remembering moments I choose: an earlier clip, a time and what to keep, up to three', () => {
+  const {view, core, writes} = canvasOn(film([clip('a'), clip('b'), clip('c', {memory: 'selected'})]));
+  core.setStatus(statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4']]));
+  byClass(view.root, 'h3cv-clip')[2].click();
+  const panel = view.panel;
+  assert.equal(panel.moments.hidden, false);
+  assert.deepEqual([...panel.momentSource.children].map(item => [item.value, item.textContent]), [['a', 'Clip 1'], ['b', 'Clip 2']]);
+  assert.equal(panel.momentSource.value, 'b');
+  assert.match(panel.momentVideo.src, /b\.mp4/);
+  assert.equal(panel.momentAdd.disabled, true);
+  panel.momentSource.value = 'a';
+  panel.momentSource.fire('change');
+  assert.match(panel.momentVideo.src, /a\.mp4/);
+  panel.momentTime.value = '0.5';
+  panel.momentTime.fire('change');
+  panel.momentText.value = 'red door';
+  panel.momentText.fire('input');
+  assert.equal(panel.momentAdd.disabled, false);
+  panel.momentAdd.click();
+  assert.deepEqual(saved(writes).boxes[2].memories, [{box: 'a', frame: 12, label: 'red door'}]);
+  assert.equal(panel.momentText.value, '');
+  const rows = () => byClass(panel.momentList, 'h3cv-moment');
+  assert.equal(rows().length, 1);
+  assert.match(rows()[0].textContent, /Clip 1 · 0\.50 s/);
+  const label = byClass(rows()[0], 'h3cv-moment-text')[0];
+  label.value = 'green door';
+  label.fire('change');
+  assert.equal(saved(writes).boxes[2].memories[0].label, 'green door');
+  byText(rows()[0], 'Remove')[0].click();
+  assert.deepEqual(saved(writes).boxes[2].memories, []);
+  assert.match(panel.momentCount.textContent, /0 of 3/);
+});
+
+test('Same scene offers the end of the clip before once the scene has moved on', () => {
+  const {view, writes} = canvasOn(film([clip('a'), clip('b'), clip('c', {memory: 'scene'})]));
+  byClass(view.root, 'h3cv-clip')[2].click();
+  assert.equal(view.panel.memoryTail.hidden, false);
+  view.panel.memoryTail.click();
+  assert.equal(saved(writes).boxes[2].memory, 'scene_tail');
+  assert.equal(view.panel.memoryTail.hidden, true);
 });
 
 test('Something is not right: the first remedy sets Same scene, the second makes another take', async () => {
