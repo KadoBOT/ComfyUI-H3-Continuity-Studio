@@ -10,7 +10,7 @@ import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v
 import { BoardView, button, el } from './h3c_canvas_view.mjs?v=444372691882';
 import { FilmSettings } from './h3c_canvas_settings.mjs?v=1e867ac99c43';
 import {CanvasPanel, COMPOSER_WIDTH} from './h3c_canvas_panel.mjs?v=b78387919634';
-import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=e18cbff7e2d1';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=497204aafec4';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';

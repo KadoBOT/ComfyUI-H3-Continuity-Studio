@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {formHarness} from './prompt_form_fixture.mjs';
 import {findAll,buttonNamed} from './fake_dom.mjs';
 import {SHOT_FIELDS} from '../../web/h3c_prompt_fields.mjs';
+import {tabNudge} from '../../web/h3c_prompt_form.mjs';
 test('opening and redrawing an empty form does not invent prompt content or history',()=>{
   const h=formHarness({prompt:''});h.panel.render();
   assert.equal(h.stored().boxes[0].prompt,'');assert.equal(h.history.entries.length,1);
@@ -175,6 +176,27 @@ test('prompt section tabs are icon and text tabs in the Studio section tab style
     assert.equal(tab.childNodes[0].tagName.toLowerCase(),'svg');
     assert.equal(tab.childNodes[1].className,'h3ci-caption');assert.ok(tab.childNodes[1].textContent);
   }
+});
+test('a row of tabs that scrolls sideways moves only as far as the selected tab needs',()=>{
+  const row={left:100,right:400};
+  assert.equal(tabNudge(row,{left:150,right:220}),0);
+  assert.equal(tabNudge(row,{left:380,right:460}),88);
+  assert.equal(tabNudge(row,{left:40,right:110}),-88);
+  assert.equal(tabNudge(row,{left:380,right:460},0),60);
+  assert.equal(tabNudge(row,{left:100,right:400}),0);
+});
+test('the section tabs keep their place across a redraw and bring the selected tab into view',()=>{
+  const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'});
+  const listOf=()=>findAll(h.panel.root,n=>n.getAttribute?.('role')==='tablist')[0];
+  const wide=(list)=>{Object.assign(list,{scrollWidth:900,clientWidth:300});list.getBoundingClientRect=()=>({left:0,right:300});
+    for(const tab of findAll(list,n=>n.getAttribute?.('role')==='tab'))tab.getBoundingClientRect=()=>tab.getAttribute('aria-selected')==='true'?{left:340,right:420}:{left:10,right:90};};
+  const first=listOf();first.scrollLeft=120;
+  const made=h.panel.keepTab;
+  h.panel.keepTab=(list,...rest)=>{wide(list);return made.call(h.panel,list,...rest);};
+  h.panel.render();
+  assert.notEqual(listOf(),first);
+  assert.equal(listOf().scrollLeft,120+148);
+  assert.equal(listOf().dataset.more,'left right');
 });
 test('manual dialogue is an explicit choice and never duplicates recording-owned lines',()=>{
   const prompt='integrated_multimodal_description:\n[Shot 1] She waits.';

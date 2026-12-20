@@ -476,6 +476,52 @@ with sync_playwright() as p:
     settle(page, 300)
     check('Sections shows the structured form in the composer', page.locator('.h3cv-form-slot:visible *').count() > 3 and onstage(page, '.h3cv-composer'))
     shot(page, 'desktop-17-sections')
+    # Its fields look like fields, and its tabs are one row that scrolls sideways
+    words_before = page.evaluate("stored().boxes[1].prompt")
+    boxes = "[...document.querySelectorAll('.h3cv-form-slot :is(textarea,select,input:not([type=checkbox]))')].filter(node=>node.offsetParent)"
+    # a field that marks its @mentions keeps its background on the layer behind it
+    framed = f"()=>{boxes}.length>0&&{boxes}.every(node=>{{const filled=(one)=>!!one&&getComputedStyle(one).backgroundColor!=='rgba(0, 0, 0, 0)';return parseFloat(getComputedStyle(node).borderTopWidth)>=1&&(filled(node)||filled(node.parentNode.querySelector('.h3cm-layer')))}})"
+    tab_row = "document.querySelector('.h3cv-form-slot [role=tablist]')"
+    one_row = f"()=>new Set([...{tab_row}.querySelectorAll('[role=tab]')].map(tab=>Math.round(tab.getBoundingClientRect().top))).size===1"
+    chosen_shown = f"()=>{{const row={tab_row}.getBoundingClientRect(),tab={tab_row}.querySelector('[aria-selected=true]').getBoundingClientRect();return tab.left>=row.left-1&&tab.right<=row.right+1}}"
+    check('the form draws its text boxes as boxes', page.evaluate(framed))
+    page.locator('.h3cv-form-slot button', has_text='Add shot').click()
+    settle(page, 300)
+    page.locator('.h3cv-form-slot .h3sw-head').first.click()
+    settle(page, 300)
+    check('its tabs stay on one row', page.evaluate(one_row))
+    check('which scrolls sideways when there are more than fit', page.evaluate(f"()=>{tab_row}.scrollWidth>{tab_row}.clientWidth&&getComputedStyle({tab_row}).overflowX==='auto'"))
+    check('and fades at the end that has more', page.evaluate(f"()=>{tab_row}.dataset.more") == 'right')
+    page.locator('.h3cv-form-slot [role=tab]', has_text='Soundscape').scroll_into_view_if_needed()
+    page.locator('.h3cv-form-slot [role=tab]', has_text='Acting').click()
+    settle(page, 300)
+    check('a tab chosen from the far end is still in view after the form redraws', page.evaluate(chosen_shown) and page.evaluate(f"()=>{tab_row}.scrollLeft>0"))
+    check('with the row faded where it began', 'left' in page.evaluate(f"()=>{tab_row}.dataset.more"))
+    check('and the fields of an Advanced tab are boxes too', page.evaluate(framed) and page.locator('.h3cv-form-slot textarea:visible').count() >= 5)
+    shot(page, 'desktop-17b-sections-advanced')
+    unframed = []
+    for at in range(page.locator('.h3cv-form-slot [role=tab]').count()):
+        tab = page.locator('.h3cv-form-slot [role=tab]').nth(at)
+        name = tab.inner_text().strip()
+        tab.click()
+        settle(page, 150)
+        if page.evaluate(f'()=>{boxes}.length') and not page.evaluate(framed):
+            unframed.append(name)
+        if not page.evaluate(chosen_shown):
+            unframed.append(name + ' (tab out of view)')
+    check('every tab of the form draws its fields as boxes and stays in view when chosen', not unframed)
+    if unframed:
+        print('  ', unframed)
+    page.locator('.h3cv-form-slot [role=tab]', has_text='Acting').click()
+    settle(page, 200)
+    page.locator('.h3cv-form-slot [role=tablist]').hover()
+    before = page.evaluate(f"()=>{tab_row}.scrollLeft")
+    page.mouse.wheel(0, -400)
+    settle(page, 200)
+    check('the mouse wheel moves along the tabs', page.evaluate(f"()=>{tab_row}.scrollLeft") < before)
+    page.evaluate("host.undo()")
+    settle(page, 300)
+    check('Undo takes the added shot back out', page.evaluate("stored().boxes[1].prompt") == words_before)
     page.locator('.h3cv-composer .h3cv-link', has_text='One box').click()
     settle(page)
     check('and hands it back', page.locator('.h3cv-form-slot:visible *').count() == 0 and page.locator('.h3cv-composer textarea:visible').count() >= 1)

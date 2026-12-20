@@ -225,10 +225,10 @@ const CSS = `
 .h3cv-composer-body { flex:1 1 auto; min-height:0; overflow:auto; padding:10px 14px 12px; display:flex; flex-direction:column; gap:10px;
   scrollbar-color:var(--v-line-strong) transparent; scrollbar-width:thin; }
 .h3cv-panel-part { display:flex; flex-direction:column; gap:10px; }
-.h3cv-words textarea { display:block; width:100%; min-height:84px; max-height:240px; padding:2px 0; background:transparent; border:0; resize:none;
+.h3cv-words > textarea { display:block; width:100%; min-height:84px; max-height:240px; padding:2px 0; background:transparent; border:0; resize:none;
   color:var(--v-text); font:inherit; font-size:14px; line-height:1.5; caret-color:var(--v-focus); field-sizing:content; }
-.h3cv-words textarea:focus-visible { outline:none; }
-.h3cv-words textarea::placeholder { color:var(--v-faint); }
+.h3cv-words > textarea:focus-visible { outline:none; }
+.h3cv-words > textarea::placeholder { color:var(--v-faint); }
 .h3cv-chips-row { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
 .h3cv-chip { display:inline-flex; align-items:center; gap:5px; min-height:30px; padding:0 9px; background:transparent; border:1px solid transparent;
   border-radius:8px; color:#d6dae2; font-size:12px; white-space:nowrap; cursor:pointer; }
@@ -326,6 +326,30 @@ const CSS = `
 .h3cv-fix-body button:disabled { opacity:.5; cursor:default; }
 .h3cv-fix-body button span { color:var(--v-muted); font-size:12px; }
 .h3cv-form-slot { margin:0 -4px; }
+/* Classic's sectioned form, borrowed into the composer: its fields and buttons are drawn as Canvas draws them, and its
+   section tabs are one row that scrolls sideways, fading at an edge that has more, instead of wrapping into several. */
+.h3cv-form-slot :is(textarea, select, input:not([type="checkbox"])) { min-height:32px; padding:6px 8px; background:var(--v-bg); border:1px solid var(--v-line);
+  border-radius:6px; color:var(--v-text); font:inherit; caret-color:var(--v-focus); }
+.h3cv-form-slot textarea { max-height:240px; line-height:1.45; resize:vertical; field-sizing:content; }
+.h3cv-form-slot :is(textarea, select, input:not([type="checkbox"])):hover { border-color:var(--v-line-strong); }
+.h3cv-form-slot :is(textarea, input)::placeholder { color:var(--v-faint); }
+.h3cv-form-slot .h3pf-error { margin:0; }
+.h3cv-form-slot .h3pf-error:not(:empty) { margin:0 0 8px; }
+.h3cv-form-slot .h3ct-button:not(.h3pf-icon-btn, [role="tab"]) { min-height:28px; padding:0 10px; background:var(--v-raised); border:1px solid var(--v-line);
+  border-radius:6px; color:var(--v-text); filter:none; }
+.h3cv-form-slot .h3ct-button:not(.h3pf-icon-btn, [role="tab"]):hover:not(:disabled) { background:#2e343f; border-color:var(--v-line-strong); }
+.h3cv-form-slot .h3pf-tabs { --fade-left:0px; --fade-right:0px; flex-wrap:nowrap; gap:2px; margin-bottom:10px; overflow-x:auto; overscroll-behavior-x:contain;
+  scrollbar-width:none; mask-image:linear-gradient(to right, transparent, #000 var(--fade-left), #000 calc(100% - var(--fade-right)), transparent); }
+.h3cv-form-slot .h3pf-tabs::-webkit-scrollbar { display:none; }
+.h3cv-form-slot .h3pf-tabs[data-more~="left"] { --fade-left:32px; }
+.h3cv-form-slot .h3pf-tabs[data-more~="right"] { --fade-right:32px; }
+.h3cv-form-slot .h3pf-tabs [role="tab"] { flex:none; display:inline-flex; align-items:center; gap:6px; min-height:28px; padding:0 10px; background:transparent;
+  border:1px solid transparent; border-radius:6px; color:var(--v-text); white-space:nowrap; filter:none; outline-offset:-2px; }
+.h3cv-form-slot .h3pf-tabs [role="tab"].empty { color:var(--v-muted); }
+.h3cv-form-slot .h3pf-tabs .empty > .h3ci-caption { opacity:1; }
+.h3cv-form-slot .h3pf-tabs [role="tab"]:hover { background:var(--v-raised); color:var(--v-text); }
+.h3cv-form-slot .h3pf-tabs [role="tab"][aria-selected="true"] { background:var(--v-raised); border-color:var(--v-line-strong); color:var(--v-text); }
+.h3cv-form-slot .h3pf-tabs [role="tab"] svg { flex:none; width:15px; height:15px; }
 
 .h3cv-film { flex:none; display:flex; align-items:center; gap:10px; min-height:48px; padding:8px 12px; background:var(--v-surface); border-top:1px solid var(--v-line); }
 .h3cv-segments { flex:1 1 0; display:flex; gap:2px; min-width:0; height:26px; }
@@ -376,8 +400,9 @@ const CSS = `
   .h3cv-composer-body { padding-bottom:84px; }
   .h3cv-back { display:inline-flex; }
   .h3cv-player-home { display:block; }
-  .h3cv-input, .h3cv-field textarea, .h3cv-field select, .h3cv-words textarea { min-height:44px; font-size:16px; }
-  .h3cv-words textarea { min-height:120px; }
+  .h3cv-input, .h3cv-field textarea, .h3cv-field select, .h3cv-words > textarea, .h3cv-form-slot :is(textarea, select, input:not([type="checkbox"])) { min-height:44px; font-size:16px; }
+  .h3cv-words > textarea { min-height:120px; }
+  .h3cv-form-slot .h3pf-tabs [role="tab"] { min-height:40px; }
   .h3cv-tool, .h3cv-chip, .h3cv-seg button, .h3cv-plugs .h3cv-btn { min-height:40px; }
   .h3cv-clipchip { min-width:40px; min-height:40px; }
   .h3cv-chip select, .h3cv-chip input { font-size:16px; }
