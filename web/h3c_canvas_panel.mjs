@@ -6,7 +6,7 @@ import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=9df45eda2e75';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
 import { MAX_TAKES } from './h3c_take_rules.mjs?v=395cc85b2f3d';
-import { MAX_MOMENTS } from './h3c_film_core.mjs?v=40e911d4d5c4';
+import { MAX_MOMENTS } from './h3c_film_core.mjs?v=4a39c6a8fa06';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { button, el } from './h3c_canvas_view.mjs?v=e9154a576475';
 

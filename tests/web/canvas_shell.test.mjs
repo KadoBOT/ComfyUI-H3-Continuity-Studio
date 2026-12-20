@@ -202,3 +202,58 @@ test('Generate all queues every run that is left, through the core', async () =>
   view.refresh();
   assert.equal(view.allButton.hidden, true);
 });
+
+test('the Cast tool adds a character, a place or a prop through the Cast', async () => {
+  const added = [];
+  const cast = {note: '', async addEntity(kind) { added.push(kind); return false; }};
+  const {view} = canvasOn(film([clip('a')]), {host: {editor: {cast}}});
+  view.castTool.click();
+  menuItems(view)[1].click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  view.castTool.click();
+  menuItems(view)[2].click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(added, ['place', 'prop']);
+});
+
+test('Film settings: the size, what each clip carries over, and what is said before every clip', () => {
+  const {view, host, core, writes} = canvasOn(film([clip('a'), clip('b')]));
+  const settings = view.settings;
+  assert.equal(settings.dialog.open, false);
+  view.settingsButton.click();
+  assert.equal(settings.dialog.open, true);
+  assert.deepEqual([settings.width.value, settings.height.value], ['768', '448']);
+  assert.deepEqual([...settings.carry.children].map((item) => item.value), ['22', '39', '90', '141']);
+  assert.equal(settings.carry.value, '39');
+  assert.equal(settings.sound.checked, true);
+  settings.width.value = '1000';
+  settings.width.fire('change');
+  assert.deepEqual(host.calls.at(-1), ['size', 1000, 448]);
+  assert.equal(settings.width.value, '992');
+  settings.carry.value = '90';
+  settings.carry.fire('change');
+  assert.deepEqual(host.calls.at(-1), ['setting', 'context_frames', '90']);
+  settings.sound.checked = false;
+  settings.sound.fire('change');
+  assert.deepEqual(host.calls.at(-1), ['setting', 'carry_audio', false]);
+  const before = writes.length;
+  settings.shared.value = 'Film noir, rain.';
+  settings.shared.fire('input');
+  assert.equal(JSON.parse(writes.at(-1).text).prompt, 'Film noir, rain.');
+  assert.equal(writes.length, before + 1);
+  assert.equal(core.state.prompt, 'Film noir, rain.');
+  settings.dialog.close();
+  assert.equal(settings.dialog.open, false);
+});
+
+test('Film settings: a setting wired from another node, or a read-only film, cannot be changed here', () => {
+  const {view, host} = canvasOn(film([clip('a')]));
+  host.locked.add('width').add('context_frames');
+  view.settingsButton.click();
+  const settings = view.settings;
+  assert.equal(settings.width.disabled, true);
+  assert.equal(settings.carry.disabled, true);
+  assert.equal(settings.sound.disabled, false);
+  assert.match(settings.sizeNote.textContent, /wired/);
+  assert.match(settings.carryNote.textContent, /wired/);
+});

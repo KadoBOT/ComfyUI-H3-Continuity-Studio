@@ -266,7 +266,9 @@ test('a character is added, named and plugged in through the Cast functions Clas
   await tick();
   byText(view.panel.cardClips, 'Plug in')[0].click();
   await tick();
-  view.characterTool.click();
+  view.castTool.click();
+  assert.deepEqual(menuItems(view).map((node) => byClass(node, 'h3cv-menu-word')[0].textContent), ['Character', 'Place', 'Prop']);
+  menuItems(view)[0].click();
   await tick();
   assert.deepEqual(cast.calls, [['apply', 'Mara Voss', ''], ['assign', 'a', 'e1'], ['add', 'character']]);
   assert.equal(view.panel.title.textContent, 'Character 2');

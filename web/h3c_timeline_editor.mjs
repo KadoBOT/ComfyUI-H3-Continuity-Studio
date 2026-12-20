@@ -29,7 +29,7 @@ import { MAX_TAKES, TakesPanel, renderLabel } from './h3c_takes.mjs?v=ef0225486f
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e9c9312ca3e6';
-import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, MAX_MOMENTS, allocateBatchSeeds, hasTake } from './h3c_film_core.mjs?v=40e911d4d5c4';
+import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, MAX_MOMENTS, allocateBatchSeeds, hasTake } from './h3c_film_core.mjs?v=4a39c6a8fa06';
 
 export { MAX_TAKES, TYPING_PAUSE, allocateBatchSeeds };
 
@@ -1001,10 +1001,7 @@ export class TimelineEditor {
     this.sharedEl.rows = 2;
     this.sharedEl.placeholder = 'Added before every clip’s prompt: style, place, who @image1 is…';
     this.sharedEl.setAttribute('aria-label', 'Shared prompt');
-    this.sharedEl.addEventListener('input', () => {
-      this.state.prompt = this.sharedEl.value;
-      this.typed();
-    });
+    this.sharedEl.addEventListener('input', () => this.core.setSharedPrompt(this.sharedEl.value));
     this.sharedMarks = new MentionLayer(this.sharedEl, this.mentionHooks());
     shared.append(el('span', 'h3ct-label', 'Shared prompt'), this.sharedMarks.root);
 

@@ -265,3 +265,11 @@ test('a board deletes a saved take: first the count, then the files', async () =
   const broken = coreOn(three(), {takes: async () => { throw new Error('offline'); }});
   assert.match((await broken.core.deleteTake('t1')).error, /offline/);
 });
+
+test('what is said before every clip is typed into the film', () => {
+  const {core, host} = coreOn(three());
+  assert.equal(core.setSharedPrompt('Film noir, rain.'), true);
+  assert.equal(saved(host).prompt, 'Film noir, rain.');
+  core.flushTyping();
+  assert.equal(saved(host).boxes.length, 3);
+});

@@ -6,8 +6,9 @@ import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import { boardOf } from './h3c_canvas_board.mjs?v=9df45eda2e75';
 import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=f7236f9820fa';
 import { BoardView, button, el } from './h3c_canvas_view.mjs?v=e9154a576475';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=b296edd28d55';
-import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=03424ab36e38';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=c48e0f622795';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=a753e9ed1fb8';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=9edb0b01606d';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';
@@ -111,7 +112,7 @@ export class Canvas {
     const main = el('div', 'h3cv-main');
     main.append(this.buildRail(), this.view.root, this.panel.root);
     root.append(this.buildBar(), this.conflictBanner, this.syncNoticeBanner, this.readOnlyNotice, this.activityNotice, main,
-      this.buildFilmBar(), this.view.menu.root, this.buildFilmPlayer());
+      this.buildFilmBar(), this.view.menu.root, this.buildFilmPlayer(), this.settings.dialog);
 
     this.phone = globalThis.matchMedia?.(PHONE_QUERY) ?? null;
     this.phone?.addEventListener?.('change', () => this.refresh());
@@ -133,6 +134,13 @@ export class Canvas {
       if (!this.nameEl.disabled) this.openLibrary();
     });
 
+    this.settings = new FilmSettings();
+    this.settingsButton = button('', 'h3cv-btn h3cv-quiet h3cv-settings-open', () => {
+      if (this.host) this.settings.open(this.host);
+    });
+    decorateIcon(this.settingsButton, 'settings', 'Film settings');
+    this.settingsButton.title = 'Film settings: the size, what each clip carries over, and what is said before every clip';
+
     this.switchEl = interfaceSwitch('canvas', (which) => this.host?.switchInterface?.(which));
     this.counts = el('span', 'h3cv-counts');
     this.savedSlot = el('span', 'h3cv-saved');
@@ -151,7 +159,7 @@ export class Canvas {
     this.allButton = button('', 'h3cv-btn h3cv-all', () => this.generateAll());
     this.allButton.hidden = true;
     this.nextButton = button('', 'h3cv-btn h3cv-primary h3cv-next', () => this.next());
-    bar.append(leave, this.nameEl, this.switchEl, this.counts, this.savedSlot, grow, this.progress, this.stopButton,
+    bar.append(leave, this.nameEl, this.settingsButton, this.switchEl, this.counts, this.savedSlot, grow, this.progress, this.stopButton,
       this.undoButton, this.redoButton, this.exportButton, this.allButton, this.nextButton);
     return bar;
   }
@@ -167,7 +175,14 @@ export class Canvas {
     };
     this.clipTool = tool('video', 'Clip', 'Add a clip after the last one', () => this.view.openAdd(this.clipTool));
     this.clipTool.setAttribute('aria-haspopup', 'menu');
-    this.characterTool = tool('face', 'Character', 'Add a character to plug into clips', () => this.addCharacter());
+    this.castTool = tool('face', 'Cast', 'Add a character, a place or a prop to plug into clips', () => this.view.menu.open(this.castTool, {
+      title: 'Add to the Cast',
+      items: [
+        {label: 'Character', help: 'A person or creature whose face and outfit should stay the same.', action: () => this.addEntity('character')},
+        {label: 'Place', help: 'A room or location the film comes back to.', action: () => this.addEntity('place')},
+        {label: 'Prop', help: 'An object that should look the same every time.', action: () => this.addEntity('prop')},
+      ]}));
+    this.castTool.setAttribute('aria-haspopup', 'menu');
     this.pictureTool = tool('image', 'Picture', 'Add a picture from your computer', () => this.pictureInput.click());
     this.pictureInput = el('input');
     this.pictureInput.type = 'file';
@@ -179,7 +194,7 @@ export class Canvas {
       this.pictureInput.value = '';
       this.addPictures(files);
     });
-    rail.append(this.clipTool, this.characterTool, this.pictureTool, this.pictureInput);
+    rail.append(this.clipTool, this.castTool, this.pictureTool, this.pictureInput);
     return rail;
   }
 
@@ -265,6 +280,7 @@ export class Canvas {
     this.libraryManager?.close();
     this.view.menu.close({focus: false});
     this.filmPlayer.close?.();
+    this.settings.close();
     host?.core?.flushTyping?.();
     host?.history?.endGroup?.();
     this.hideConflictBanner();
@@ -475,7 +491,7 @@ export class Canvas {
     } else if (this.wantDownload && out.kind === 'none') this.wantDownload = false;
     this.readOnlyNotice.hidden = !readOnly;
     if (readOnly) this.readOnlyNotice.textContent = model.readOnlyNote(core.readOnly);
-    for (const tool of [this.clipTool, this.characterTool, this.pictureTool]) tool.disabled = readOnly || !!board.notice;
+    for (const tool of [this.clipTool, this.castTool, this.pictureTool]) tool.disabled = readOnly || !!board.notice;
 
     // Film bar
     this.filmBar.hidden = !!board.notice || blank;
@@ -630,18 +646,19 @@ export class Canvas {
     host.switchInterface?.('classic', {page: page ?? undefined});
   }
 
-  async addCharacter() {
+  // Adds a character, place or prop to the Cast, as Classic's Cast page does, and opens its card.
+  async addEntity(kind) {
     const cast = this.host?.editor?.cast, core = this.core;
     if (!cast || !core || core.readOnly.length) return;
     core.flushTyping();
     const before = new Set((core.state.bible?.entities ?? []).map((entity) => entity.id));
-    const done = await cast.addEntity('character');
+    const done = await cast.addEntity(kind);
     if (!this.host) return;
     const made = done && (core.state.bible?.entities ?? []).find((entity) => !before.has(entity.id));
     this.started = true;
     if (made) this.selectCard(`entity:${made.id}`, {open: true});
     else {
-      this.panel.note = cast.note ?? 'The character could not be added.';
+      this.panel.note = cast.note || 'That could not be added to the Cast.';
       this.refresh();
     }
   }
@@ -714,7 +731,7 @@ export class Canvas {
       event.stopPropagation();
       return;
     }
-    if (this.newProjectDialog?.open || this.projectErrorDialog?.open || this.filmPlayer.open) {
+    if (this.newProjectDialog?.open || this.projectErrorDialog?.open || this.filmPlayer.open || this.settings.dialog.open) {
       event.stopPropagation();
       if (event.key === 'Escape' && this.newProjectDialog?.open) {
         event.preventDefault();

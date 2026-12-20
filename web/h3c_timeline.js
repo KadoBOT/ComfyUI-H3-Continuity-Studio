@@ -14,9 +14,9 @@ import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } f
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
 import { studio, studioIfBuilt } from './h3c_studio.mjs?v=457b6ac253b9';
 import { interfaceFor, rememberInterface, rememberedInterface, shownShell } from './h3c_shells.mjs?v=3ab651786ab5';
-import { canvas, canvasIfBuilt } from './h3c_canvas.mjs?v=bc26a59e0842';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=388715337a5b';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=9a8213037db2';
+import { canvas, canvasIfBuilt } from './h3c_canvas.mjs?v=83ba8924f8f0';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=435a577c7d16';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=4b61d7463e6d';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, isStarterBlankTimeline, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=993d753c0d6c';
 import { pictureRefs } from './h3c_pictures.mjs?v=c33912e599b2';
@@ -2127,6 +2127,31 @@ export class TimelineHost {
     heightWidget.value = h;
     this.node.setDirtyCanvas?.(true, true);
     this.settingChanged('width');
+    return true;
+  }
+
+  // A film setting kept on the node, for a view that shows it: {value, values (a list's choices), locked (wired from
+  // another node)}, or null when the node has none.
+  setting(name) {
+    const widget = SETTINGS.includes(name) ? findWidget(this.node, name) : null;
+    if (!widget) return null;
+    return {value: widget.value, values: Array.isArray(widget.options?.values) ? [...widget.options.values] : null,
+      locked: isLinked(this.node, name)};
+  }
+
+  // Sets how much a continuing clip carries over ('context_frames') or whether its sound comes too ('carry_audio'),
+  // as changing the widget on the node does. Whether it changed.
+  setSetting(name, value) {
+    if (!['context_frames', 'carry_audio'].includes(name)) return false;
+    const widget = findWidget(this.node, name);
+    if (!widget || isLinked(this.node, name)) return false;
+    const values = widget.options?.values;
+    const next = name === 'carry_audio' ? !!value
+      : Array.isArray(values) ? values.find((item) => String(item) === String(value)) : value;
+    if (next === undefined || widget.value === next) return false;
+    widget.value = next;
+    this.node.setDirtyCanvas?.(true, true);
+    this.settingChanged(name);
     return true;
   }
 

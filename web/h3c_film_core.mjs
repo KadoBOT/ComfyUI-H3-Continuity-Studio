@@ -574,6 +574,12 @@ export class FilmCore {
     return this.typed();
   }
 
+  // What is said before every clip's own prompt.
+  setSharedPrompt(text) {
+    this.state.prompt = text;
+    return this.typed();
+  }
+
   setMemory(mode) {
     const box = this.box();
     if (!box) return false;

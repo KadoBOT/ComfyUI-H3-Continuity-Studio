@@ -159,7 +159,15 @@ const CSS = `
 .h3cv-panel-part { display:flex; flex-direction:column; gap:14px; }
 .h3cv-film-player { width:min(960px, calc(100vw - 32px)); padding:12px; background:var(--v-surface); color:var(--v-text); border:1px solid var(--v-line-strong);
   border-radius:12px; }
-.h3cv-film-player::backdrop { background:#000b; }
+.h3cv-film-player::backdrop, .h3cv-settings::backdrop { background:#000b; }
+.h3cv-settings { width:min(440px, calc(100vw - 32px)); max-height:calc(100vh - 32px); padding:16px; background:var(--v-surface); color:var(--v-text);
+  border:1px solid var(--v-line-strong); border-radius:12px; overflow:auto; }
+.h3cv-settings[open] { display:flex; flex-direction:column; gap:12px; }
+.h3cv-settings-title { margin:0; font-size:15px; font-weight:600; }
+.h3cv-settings .h3cv-row { justify-content:flex-end; }
+.h3cv-settings .h3cv-field textarea { min-height:72px; }
+.h3cv-check { display:flex; align-items:center; gap:8px; min-height:28px; color:var(--v-text); font-size:13px; cursor:pointer; }
+.h3cv-check input { width:16px; height:16px; accent-color:var(--v-primary); }
 .h3cv-film-player video { display:block; width:100%; max-height:70vh; background:#000; border-radius:8px; }
 .h3cv-film-player .h3cv-row { justify-content:space-between; margin-top:10px; }
 .h3cv-panel-idle { margin:auto; max-width:30ch; color:var(--v-muted); text-align:center; line-height:1.5; }
