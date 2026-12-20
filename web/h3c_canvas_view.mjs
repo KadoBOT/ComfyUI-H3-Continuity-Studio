@@ -1,14 +1,14 @@
 // Canvas's board: the film as clip cards on a line, the joins between them, the cards plugged into them and the
 // wires, on a surface that pans and zooms. On a phone the same film is a list. The view draws what boardOf() made
 // and reports what the user did; it changes nothing itself.
-import { BOARD_JOINS, CLIP, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=8fd4a6ea0985';
+import { BOARD_JOINS, CLIP, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=9df45eda2e75';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const ZOOM = {min: 0.25, max: 1.5, step: 1.2};
 const DRAG_START = 5;
 const STATE_ICONS = {done: 'check', outdated: 'rewrite', generating: 'sparkles'};
-const CARD_ICONS = {character: 'face', place: 'image', prop: 'image', picture: 'image', sound: 'sound'};
+const CARD_ICONS = {character: 'face', place: 'image', prop: 'image', picture: 'image', video: 'video', sound: 'sound'};
 const ACTIONS = {empty: ['describe', 'Describe'], ready: ['generate', 'Generate'], outdated: ['update', 'Update']};
 
 export function el(tag, className = '', text = null) {

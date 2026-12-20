@@ -238,7 +238,7 @@ const CSS = `
 
 @media ${PHONE_QUERY} {
   .h3cv-bar { flex-wrap:wrap; gap:6px; padding:6px 8px; }
-  .h3cv-counts, .h3cv-progress, .h3cv-saved, .h3cv-bar .h3cv-export, .h3cv-bar .h3cv-history { display:none; }
+  .h3cv-counts, .h3cv-progress, .h3cv-saved, .h3cv-bar .h3cv-export, .h3cv-bar .h3cv-all, .h3cv-bar .h3cv-history { display:none; }
   .h3cv-name { max-width:38vw; }
   .h3cv-btn { min-height:44px; }
   .h3cv-rail, .h3cv-zoom, .h3cv-hint, .h3cv-film { display:none; }

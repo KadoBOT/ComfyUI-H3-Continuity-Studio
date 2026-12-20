@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as model from '../../web/h3c_timeline_model.mjs';
-import {nextStep, exportStep, filmPlay} from '../../web/h3c_canvas_next.mjs';
+import {nextStep, exportStep, filmPlay, allStep} from '../../web/h3c_canvas_next.mjs';
 import {film, clip} from './film_core_helpers.mjs';
 import {FILMS} from '../web/film_fixtures.mjs';
 
@@ -73,4 +73,15 @@ test('the film bar plays the film, as much as exists, or offers to make a previe
   assert.equal(filmPlay({ok: true, video_export: {mode: 'so_far', can_build: true, ready: false, building: false}}).canBuild, true);
   assert.equal(filmPlay({ok: true, video_export: {mode: 'so_far', can_build: false, ready: false, building: true}}).label, 'Putting the film together…');
   assert.deepEqual([filmPlay(null).file, filmPlay(null).canBuild], [null, false]);
+});
+
+test('Generate all is offered when two or more runs are left, every clip is written and nothing is generating', () => {
+  const state = stateOf(film([clip('a'), clip('b'), clip('c', {cut: true})]));
+  assert.deepEqual(allStep({state, remaining: 3}), {show: true, count: 3, label: 'Generate all 3',
+    title: 'Generates every clip that has no take yet, in film order. Clips that are out of date keep their take.'});
+  assert.equal(allStep({state, remaining: 1}).show, false);
+  assert.equal(allStep({state, remaining: 3, busy: {number: 1}}).show, false);
+  assert.equal(allStep({state, remaining: 3, readOnly: true}).show, false);
+  state.boxes[1].prompt = '';
+  assert.equal(allStep({state, remaining: 3}).show, false);
 });

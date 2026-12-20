@@ -188,3 +188,17 @@ test('no Canvas module imports the Classic Studio', () => {
   assert.equal(seen.has('h3c_studio.mjs'), false);
   assert.equal(seen.has('h3c_timeline_editor.mjs'), false);
 });
+
+test('Generate all queues every run that is left, through the core', async () => {
+  const {view, core, filmHost} = canvasOn(film([clip('a'), clip('b'), clip('c', {cut: true})]));
+  core.setStatus(statusOf(core, [['done', 'a.mp4']]));
+  view.refresh();
+  assert.equal(view.allButton.hidden, false);
+  assert.equal(view.allButton.textContent, 'Generate all 2');
+  await view.generateAll();
+  assert.equal(filmHost.queued.length, 1);
+  assert.equal(filmHost.queued[0][0], 2);
+  core.setStatus(statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4']]));
+  view.refresh();
+  assert.equal(view.allButton.hidden, true);
+});

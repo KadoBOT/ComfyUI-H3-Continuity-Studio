@@ -3,11 +3,11 @@
 // tool rail, the board, the side panel and the film bar; the host talks to it by the same names it uses for the
 // Classic Studio. Nothing here knows the Classic Studio's code.
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import { boardOf } from './h3c_canvas_board.mjs?v=8fd4a6ea0985';
-import { exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=c3a39313e387';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=18bdd0565c10';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=9da236cc0091';
-import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=ad15fd6cc2ac';
+import { boardOf } from './h3c_canvas_board.mjs?v=9df45eda2e75';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=f7236f9820fa';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=e9154a576475';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=c1b6b1de55f5';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=b883f239857e';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';
@@ -148,9 +148,11 @@ export class Canvas {
     decorateIcon(this.redoButton, 'redo', 'Redo');
     this.redoButton.title = 'Redo the change you undid (Ctrl/Cmd+Shift+Z or Ctrl+Y outside text fields)';
     this.exportButton = button('Export video', 'h3cv-btn h3cv-export', () => this.exportVideo());
+    this.allButton = button('', 'h3cv-btn h3cv-all', () => this.generateAll());
+    this.allButton.hidden = true;
     this.nextButton = button('', 'h3cv-btn h3cv-primary h3cv-next', () => this.next());
     bar.append(leave, this.nameEl, this.switchEl, this.counts, this.savedSlot, grow, this.progress, this.stopButton,
-      this.undoButton, this.redoButton, this.exportButton, this.nextButton);
+      this.undoButton, this.redoButton, this.exportButton, this.allButton, this.nextButton);
     return bar;
   }
 
@@ -459,6 +461,10 @@ export class Canvas {
     const step = this.step = nextStep({state, statusOf, busy, readOnly});
     this.nextButton.textContent = step.label;
     this.nextButton.disabled = step.disabled;
+    const all = allStep({state, remaining: board.notice ? 0 : core.remaining(), busy, readOnly});
+    this.allButton.hidden = !all.show;
+    this.allButton.textContent = all.label;
+    this.allButton.title = all.title;
     const out = this.out = exportStep(core.status, {attached});
     this.exportButton.textContent = out.label;
     this.exportButton.title = out.title;
@@ -604,6 +610,15 @@ export class Canvas {
     else if (step.kind === 'generate' || step.kind === 'update') this.generate(step.index);
     else if (step.kind === 'add') this.view.openAdd(this.nextButton);
     else if (step.kind === 'classic') this.openClassic(null, null);
+  }
+
+  // Queues every run the film still needs, in film order, as Classic's Render remaining does.
+  async generateAll() {
+    const core = this.core;
+    if (!core || core.readOnly.length || core.isBusy()) return;
+    core.flushTyping();
+    await core.queue();
+    if (this.host) this.refresh();
   }
 
   // Opens the Classic Studio on this film: on `page` when it names one, on clip `index` when that is given.

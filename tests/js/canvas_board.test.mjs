@@ -209,3 +209,36 @@ test('every film fixture draws, and an empty film draws nothing but the end cap'
   assert.deepEqual([empty.clips.length, empty.total.frames, empty.total.seconds], [0, 0, '0.0']);
   assert.equal(boardOf().clips.length, 0);
 });
+
+const STRUCTURED = ['subject_definitions:', '<Subject 1> is Mara, in a yellow raincoat; appearance reference: @image2',
+  '<Subject 2> is the morning room; environment reference: @image1', '', 'summary:',
+  '[reference generation] <Subject 1> crosses <Subject 2> and opens the window.', '', 'detailed_description:',
+  '[Shot 1] Wide shot. Action: she walks.'].join('\n');
+
+test('a card says what happens: the story beat, else the summary of a structured prompt with its names, else the prompt', () => {
+  const state = castFilm();
+  state.boxes[0].prompt = STRUCTURED;
+  state.boxes[0].cast = {'<Subject 1>': 'e1', '<Subject 2>': 'e2'};
+  state.boxes[1].beat = 'She turns to the door.';
+  const drawn = board(state, {connected: WIRED});
+  assert.deepEqual(drawn.clips.map(item => item.prompt),
+    ['Mara crosses Morning room and opens the window.', 'She turns to the door.', 'Later.']);
+  assert.equal(drawn.rows[0].prompt, 'Mara crosses Morning room and opens the window.');
+});
+
+test('a clip that is out of date carries the reason the server gave', () => {
+  const state = fixture('plain');
+  const status = {a: {status: 'outdated', reason: 'The prompt changed.'}, b: {status: 'done', reason: 'ignored'}};
+  const drawn = board(state, {statusOf: box => status[box.id]});
+  assert.deepEqual(drawn.clips.map(item => item.reason), ['The prompt changed.', '']);
+});
+
+test('a wired video is a card, plugged into the clips that name it', () => {
+  const state = stateOf(film([clip('a', {prompt: 'Follow @video1.'}), clip('b', {prompt: 'Then @video_audio1.', cut: true})]));
+  const drawn = board(state, {connected: {images: [], audios: [], videos: [{name: 'video1', title: 'Dance take'}],
+    video_audios: [{name: 'video_audio1', title: 'Interview'}]}});
+  assert.deepEqual(drawn.cards.map(item => [item.key, item.kind, item.title, item.subtitle, item.clips, item.removable]), [
+    ['video:video1', 'video', 'Dance take', 'Video', ['a'], false],
+    ['video:video_audio1', 'video', 'Interview', 'Video with sound', ['b'], false]]);
+  assert.deepEqual(drawn.wires.map(wire => wire.key), ['video:video1>a:video', 'video:video_audio1>b:video']);
+});

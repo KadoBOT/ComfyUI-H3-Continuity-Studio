@@ -3,12 +3,12 @@
 // sound: its few fields and the clips it is plugged into. Every change goes through the film core, or through the
 // Cast functions Classic's Cast page calls.
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=8fd4a6ea0985';
+import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=9df45eda2e75';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { button, el } from './h3c_canvas_view.mjs?v=18bdd0565c10';
+import { button, el } from './h3c_canvas_view.mjs?v=e9154a576475';
 
-const ROLE_WORDS = {picture: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
+const ROLE_WORDS = {picture: 'Reference', video: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};
 const MEMORY_WORDS = {scene_tail: 'End of the scene', selected: 'Chosen clips', cast: 'Cast'};
 const WHY = {
@@ -107,7 +107,7 @@ export class CanvasPanel {
 
   openClassic() {
     const card = this.currentCard();
-    if (card) this.on.onOpenClassic?.(card.kind === 'picture' ? 'pictures' : card.kind === 'sound' ? 'box' : 'cast', null);
+    if (card) this.on.onOpenClassic?.(card.kind === 'picture' ? 'pictures' : card.kind === 'sound' || card.kind === 'video' ? 'box' : 'cast', null);
     else this.on.onOpenClassic?.('box', this.core?.selected ?? null);
   }
 
@@ -311,7 +311,7 @@ export class CanvasPanel {
     const core = this.core, box = core?.state.boxes[index];
     if (!box || core.readOnly.length) return false;
     let done;
-    if (card.kind === 'picture' || card.kind === 'sound') done = core.plug(index, card.name);
+    if (card.kind === 'picture' || card.kind === 'sound' || card.kind === 'video') done = core.plug(index, card.name);
     else {
       if (!core.focus(index)) return false;
       done = await this.cast?.addToClip(box.id, card.name);
@@ -327,7 +327,7 @@ export class CanvasPanel {
     if (!box || core.readOnly.length) return false;
     let done = false;
     if (role === 'first' || role === 'last') done = core.setGuide(index, role, '');
-    else if (role === 'picture' || role === 'sound') done = core.unplug(index, card.name);
+    else if (role === 'picture' || role === 'sound' || role === 'video') done = core.unplug(index, card.name);
     else if (box.schedule && this.cast && core.focus(index)) {
       this.cast.saveSchedule(box.id, role === 'place' ? {...box.schedule, place: null} : scheduleWithout(box.schedule, card.name));
       done = true;
@@ -529,7 +529,7 @@ export class CanvasPanel {
     this.generate.title = clip.state === 'done' ? 'Make another take with a new seed. The take in use is kept.' : '';
     const why = clip.state === 'empty' ? 'Write what happens first.'
       : check && !check.ok ? (check.why === 'problems' ? check.problems.join(' ') : WHY[check.why] ?? '') : '';
-    this.generateHelp.textContent = why || (clip.state === 'outdated' ? 'The film changed since this take was made.' : '');
+    this.generateHelp.textContent = why || (clip.state === 'outdated' ? clip.reason || 'The film changed since this take was made.' : '');
     this.generateHelp.className = `h3cv-help${check && !check.ok && clip.state !== 'empty' && check.why !== 'busy' ? ' h3cv-bad' : ''}`;
     this.generateHelp.hidden = !this.generateHelp.textContent;
 
@@ -628,7 +628,7 @@ export class CanvasPanel {
 
   drawCard(card) {
     const core = this.core, locked = core.readOnly.length > 0;
-    const entity = card.kind === 'picture' || card.kind === 'sound' ? null
+    const entity = card.kind === 'picture' || card.kind === 'sound' || card.kind === 'video' ? null
       : core.state.bible?.entities?.find((item) => item.id === card.name) ?? null;
     this.title.textContent = card.title;
     this.cardKind.textContent = entity ? card.subtitle : `${card.subtitle} · written @${card.name} in a clip’s words`;
@@ -656,7 +656,7 @@ export class CanvasPanel {
       this.name.disabled = this.looks.disabled = this.face.disabled = locked || !!this.cast?.busy;
     }
 
-    const role = card.kind === 'sound' ? 'sound' : card.kind === 'picture' ? 'picture' : card.kind === 'place' ? 'place' : 'character';
+    const role = card.kind === 'sound' ? 'sound' : card.kind === 'video' ? 'video' : card.kind === 'picture' ? 'picture' : card.kind === 'place' ? 'place' : 'character';
     const signature = JSON.stringify([card.key, card.links, this.board.clips.map((clip) => clip.id), locked]);
     if (this.cardClips.dataset.signature !== signature) {
       this.cardClips.dataset.signature = signature;
@@ -679,7 +679,7 @@ export class CanvasPanel {
     this.removeCard.disabled = locked || card.links.length > 0;
     this.removeNote.hidden = this.removeCard.hidden || !card.links.length;
     this.removeNote.textContent = 'Unplug this picture from every clip before removing it.';
-    this.cardMore.textContent = entity ? 'Looks, voice and more in Classic' : card.kind === 'picture' ? 'Crop, replace or generate pictures in Classic' : 'Sound settings in Classic';
+    this.cardMore.textContent = entity ? 'Looks, voice and more in Classic' : card.kind === 'picture' ? 'Crop, replace or generate pictures in Classic' : card.kind === 'video' ? 'This video is wired to the node in ComfyUI' : 'Sound settings in Classic';
     this.cardNote.textContent = this.note;
     this.cardNote.hidden = !this.note;
   }

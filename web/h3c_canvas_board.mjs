@@ -2,6 +2,7 @@
 // wires, and the same film as rows for a phone. Nothing here touches the page, and nothing here is saved: a wire is
 // read from what the film already says.
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
+import { promptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 import { scheduleFor } from './h3c_cast_links.mjs?v=b16c22762122';
 
@@ -64,6 +65,20 @@ export function clipTags(state, index) {
   if (box.imported === true) what.push('an imported video');
   if (box.flf_refmods) what.push('converted first and last frames');
   return what.length ? [{text: 'Edited in Classic', what: what.join(', ')}] : [];
+}
+
+// What a clip's card says happens in it: the story beat; else, for a prompt written in sections, its summary with
+// the subjects called by their Cast names and the leading [mode] note dropped; else the prompt as typed.
+export function cardText(state, box) {
+  const beat = String(box?.beat ?? '').trim();
+  if (beat) return beat;
+  const prompt = String(box?.prompt ?? '');
+  const summary = promptSections(prompt)?.find((section) => section.key === 'summary')?.fields?.[0]?.value ?? '';
+  if (!summary.trim()) return prompt;
+  const names = new Map((Array.isArray(state?.bible?.entities) ? state.bible.entities : []).map((entity) => [entity?.id, entity?.name]));
+  const cast = box.cast && typeof box.cast === 'object' ? box.cast : {};
+  return summary.replace(/^\s*\[[^\]\n]*\]\s*/, '')
+    .replace(/<(?:Subject|Picture|Audio|Video) [1-9]\d*>/g, (label) => names.get(cast[label]) || label);
 }
 
 function preview(text) {
@@ -135,10 +150,18 @@ function pluggable(state, connected) {
     found.push({key: cardKey('sound', ref.name), kind: 'sound', name: ref.name, title: ref.title || `@${ref.name}`,
       subtitle: 'Sound', preview: null, removable: false, problem: typeof ref.problem === 'string' ? ref.problem : '', links});
   }
+  for (const [refs, subtitle] of [[connected?.videos, 'Video'], [connected?.video_audios, 'Video with sound']]) {
+    for (const ref of refs ?? []) {
+      if (!ref?.name || ref.refmod) continue;
+      const links = boxes.flatMap((box, index) => mentioned[index].has(ref.name) ? [{box: box.id, index, role: 'video'}] : []);
+      found.push({key: cardKey('video', ref.name), kind: 'video', name: ref.name, title: ref.title || `@${ref.name}`,
+        subtitle, preview: null, removable: false, problem: typeof ref.problem === 'string' ? ref.problem : '', links});
+    }
+  }
   return found;
 }
 
-const KIND_ORDER = ['character', 'prop', 'place', 'picture', 'sound'];
+const KIND_ORDER = ['character', 'prop', 'place', 'picture', 'video', 'sound'];
 const order = (kind) => { const at = KIND_ORDER.indexOf(kind); return at < 0 ? KIND_ORDER.length : at; };
 
 // A card the user placed keeps its place. Otherwise a plugged card sits above the line at its first clip, pushed
@@ -184,7 +207,7 @@ export function boardOf({state, statusOf = () => null, connected = null, positio
     const status = statusOf(box) ?? null, frames = model.visibleFrames(state, index);
     const made = clipState(box, status, {generating: generating === index + 1});
     const clip = {id: box.id, index, number: index + 1, x: clipX(index), y: LINE_Y, w: CLIP.w, h: CLIP.h,
-      prompt: preview(box.prompt), frames, seconds: model.seconds(frames), start, state: made,
+      prompt: preview(cardText(state, box)), reason: made === 'outdated' ? String(status?.reason ?? '') : '', frames, seconds: model.seconds(frames), start, state: made,
       stateLabel: box.imported === true && made === 'done' ? 'Imported video' : STATE_LABELS[made],
       thumb: status?.thumb ? viewUrl(status.thumb) : null, tags: clipTags(state, index),
       join: joinOf(state, index, bridged, readOnly)};
