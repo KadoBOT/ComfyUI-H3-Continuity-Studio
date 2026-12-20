@@ -6,8 +6,8 @@ import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import { boardOf } from './h3c_canvas_board.mjs?v=9df45eda2e75';
 import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=f7236f9820fa';
 import { BoardView, button, el } from './h3c_canvas_view.mjs?v=e9154a576475';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=91a3b39aa779';
-import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=cd8560ddd709';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=b296edd28d55';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=03424ab36e38';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';
@@ -585,7 +585,7 @@ export class Canvas {
     this.selectClip(made, {open: true});
   }
 
-  async generate(index, {again = false} = {}) {
+  async generate(index, {again = false, count = 1} = {}) {
     const core = this.core;
     if (!core || this.busy()) return null;
     core.flushTyping();
@@ -594,7 +594,7 @@ export class Canvas {
     this.card = null;
     this.started = true;
     const before = JSON.stringify(core.statusOf(box)?.video ?? null);
-    const running = core.generate(index, {again});
+    const running = core.generate(index, {again, count});
     this.refresh();
     const outcome = await running;
     if (outcome?.queued > 0) this.awaiting = {box: box.id, video: before};

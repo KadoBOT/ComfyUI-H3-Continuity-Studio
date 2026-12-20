@@ -758,10 +758,21 @@ export class FilmCore {
   }
 
   // Queues one take of clip `index`. again: with a new seed, so the take differs from the last one.
-  async generate(index, {again = false} = {}) {
+  async generate(index, {again = false, count = 1} = {}) {
     if (!this.focus(index) || this.isBusy()) return null;
     if (again && this.box().seed_mode !== 'randomize' && !this.newSeed()) return null;
-    return this.queueBox(1);
+    return this.queueBox(count);
+  }
+
+  // Deletes the files of one saved take by its folder. Without `apply` nothing is removed: the answer says what
+  // would go ({ok, count, bytes, protected_by_checkpoints}). The server's answer, or {ok: false, error}.
+  async deleteTake(folder, {apply = false} = {}) {
+    if (!folder || !this.host.takes) return {ok: false, error: 'This take cannot be deleted here.'};
+    try {
+      return await this.host.takes('delete', {scope: 'take', take: folder, apply}) ?? {ok: false, error: 'Takes unavailable.'};
+    } catch (error) {
+      return {ok: false, error: `Takes unavailable: ${error?.message ?? error}`};
+    }
   }
 
   // Puts a saved take of clip `index` in use: {folder, created, seed}. The posted film gives the take its seed; the

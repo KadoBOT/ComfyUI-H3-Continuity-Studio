@@ -176,6 +176,8 @@ const CSS = `
 .h3cv-decide strong { font-size:13px; }
 .h3cv-decide span { color:var(--v-muted); font-size:12px; }
 .h3cv-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.h3cv-make .h3cv-btn { flex:1 1 auto; }
+.h3cv-field select.h3cv-take-count { width:auto; flex:none; }
 .h3cv-field { display:flex; flex-direction:column; gap:4px; min-width:0; }
 .h3cv-field > label, .h3cv-label { color:var(--v-muted); font-size:12px; }
 .h3cv-field-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }

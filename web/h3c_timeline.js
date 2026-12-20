@@ -14,9 +14,9 @@ import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } f
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
 import { studio, studioIfBuilt } from './h3c_studio.mjs?v=457b6ac253b9';
 import { interfaceFor, rememberInterface, rememberedInterface, shownShell } from './h3c_shells.mjs?v=3ab651786ab5';
-import { canvas, canvasIfBuilt } from './h3c_canvas.mjs?v=abdd126df867';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a5038cabf590';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=7676de5a1ab1';
+import { canvas, canvasIfBuilt } from './h3c_canvas.mjs?v=bc26a59e0842';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=388715337a5b';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=9a8213037db2';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, isStarterBlankTimeline, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=993d753c0d6c';
 import { pictureRefs } from './h3c_pictures.mjs?v=c33912e599b2';

@@ -5,7 +5,8 @@
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=9df45eda2e75';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
-import { MAX_MOMENTS } from './h3c_film_core.mjs?v=50456d99cc09';
+import { MAX_TAKES } from './h3c_take_rules.mjs?v=395cc85b2f3d';
+import { MAX_MOMENTS } from './h3c_film_core.mjs?v=40e911d4d5c4';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { button, el } from './h3c_canvas_view.mjs?v=e9154a576475';
 
@@ -25,6 +26,13 @@ const WHY = {
   bad_seed: 'The seed is not a number the model accepts.',
   too_long: 'This imported clip is too long to generate again. Trim it in Classic.',
 };
+
+function megabytes(bytes) {
+  const size = Number(bytes) || 0;
+  if (size < 1024 ** 2) return `${Math.round(size / 1024)} KB`;
+  if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(1)} MB`;
+  return `${(size / 1024 ** 3).toFixed(1)} GB`;
+}
 
 function option(value, label) {
   const node = el('option', '', label);
@@ -150,8 +158,15 @@ export class CanvasPanel {
 
     this.generate = button('Generate', 'h3cv-btn h3cv-primary', () => this.runGenerate());
     this.generateHelp = el('p', 'h3cv-help');
+    this.takeCount = el('select', 'h3cv-take-count');
+    this.takeCount.setAttribute('aria-label', 'How many takes to make');
+    this.takeCount.title = 'Make several takes at once, each with its own seed, and keep the one you like.';
+    for (let count = 1; count <= MAX_TAKES; count += 1) this.takeCount.append(option(String(count), count === 1 ? '1 take' : `${count} takes`));
+    this.takeCount.addEventListener('change', () => this.refresh());
+    const makeRow = el('div', 'h3cv-row h3cv-make');
+    makeRow.append(this.generate, this.takeCount);
     const make = el('div', 'h3cv-field');
-    make.append(this.generate, this.generateHelp);
+    make.append(makeRow, this.generateHelp);
 
     this.prompt = el('textarea');
     this.prompt.placeholder = 'Describe what happens in this clip: who, where, what they do, how the camera moves.';
@@ -485,7 +500,34 @@ export class CanvasPanel {
 
   runGenerate() {
     const clip = this.currentClip();
-    if (clip) this.on.onGenerate?.(clip.index, {again: clip.state === 'done'});
+    if (clip) this.on.onGenerate?.(clip.index, {again: clip.state === 'done', count: Number(this.takeCount.value) || 1});
+  }
+
+  // Deleting a saved take: the server counts what would go, the panel asks, then the files are removed.
+  async askDelete(take) {
+    const found = await this.core.deleteTake(take.folder);
+    const kept = Number(found?.protected_by_checkpoints) > 0;
+    if (!found?.ok || !found.count) {
+      this.note = !found?.ok ? found?.error ?? 'Takes unavailable.'
+        : kept ? `Take ${take.number} is kept: a checkpoint or another clip still uses it.` : 'There is nothing to delete.';
+      return this.refresh();
+    }
+    this.note = '';
+    this.deleting = {folder: take.folder, number: take.number, text: `Delete take ${take.number} (${megabytes(found.bytes)})? This can’t be undone.`};
+    this.refresh();
+  }
+
+  async deleteNow() {
+    const asked = this.deleting;
+    if (!asked) return;
+    this.deleting = null;
+    // The player lets go of the file before it is removed.
+    this.viewing = null;
+    this.refresh();
+    const found = await this.core.deleteTake(asked.folder, {apply: true});
+    this.note = found?.ok ? '' : found?.error ?? 'That take could not be deleted.';
+    this.takes.signature = '';
+    this.on.onChanged?.();
   }
 
   // The sectioned prompt form is the editor's own; the panel borrows it and gives it back.
@@ -623,20 +665,31 @@ export class CanvasPanel {
 
     if (this.decide && this.decide.box !== box.id) this.decide = null;
     // The question does not wait for the takes list: without it the take is kept by what it is, not by number.
-    const asking = viewing ? 'use' : this.decide?.box === box.id && item?.video ? 'keep' : '';
+    if (this.deleting && this.deleting.folder !== viewing?.folder) this.deleting = null;
+    const asking = this.deleting ? 'delete' : viewing ? 'use' : this.decide?.box === box.id && item?.video ? 'keep' : '';
     const ready = inUse ? `take ${inUse.number}` : 'this take';
     this.decideBox.hidden = !asking;
-    const decideSignature = JSON.stringify([asking, viewing?.folder ?? null, inUse?.number ?? null, viewing?.usable ?? null, locked, busy]);
+    const decideSignature = JSON.stringify([asking, this.deleting?.text ?? null, viewing?.folder ?? null, inUse?.number ?? null, viewing?.usable ?? null, locked, busy]);
     if (this.decideBox.dataset.signature !== decideSignature) {
       this.decideBox.dataset.signature = decideSignature;
       const row = el('div', 'h3cv-row');
-      if (asking === 'use') {
+      if (asking === 'delete') {
+        const go = button('Delete', 'h3cv-btn h3cv-danger', () => this.deleteNow());
+        row.append(go, button('Cancel', 'h3cv-btn', () => {
+          this.deleting = null;
+          this.refresh();
+        }));
+        this.decideBox.replaceChildren(el('strong', '', this.deleting.text), row);
+      } else if (asking === 'use') {
         const use = button(`Use take ${viewing.number}`, 'h3cv-btn h3cv-primary', () => this.useTake(viewing));
         use.disabled = locked || !viewing.usable;
         row.append(use, button(`Back to take ${inUse?.number ?? ''}`.trim(), 'h3cv-btn', () => {
           this.viewing = null;
           this.refresh();
         }));
+        const remove = button(`Delete take ${viewing.number}`, 'h3cv-btn', () => this.askDelete(viewing), 'Delete this take’s files. The take in use is not touched.');
+        remove.disabled = locked;
+        row.append(remove);
         this.decideBox.replaceChildren(el('strong', '', `Watching take ${viewing.number}`),
           el('span', '', viewing.usable ? 'The clip uses another take. You can put this one in its place.'
             : `This take can’t be used: ${viewing.why ?? 'the film has changed since it was made'}.`), row);
@@ -657,9 +710,15 @@ export class CanvasPanel {
 
     // Generate
     const check = core.generateCheck();
+    if (this.countFor !== box.id) {
+      this.countFor = box.id;
+      this.takeCount.value = '1';
+    }
+    const count = Number(this.takeCount.value) || 1;
     const label = clip.state === 'generating' ? 'Generating…' : clip.state === 'done' ? 'Try again'
       : clip.state === 'outdated' ? `Update clip ${clip.number}` : `Generate clip ${clip.number}`;
-    this.generate.textContent = label;
+    this.generate.textContent = count > 1 && clip.state !== 'generating' ? `${label}, ${count} takes` : label;
+    this.takeCount.disabled = locked || busy || clip.state === 'generating' || clip.state === 'empty';
     this.generate.className = `h3cv-btn${clip.state === 'done' ? '' : ' h3cv-primary'}`;
     this.generate.disabled = locked || busy || clip.state === 'generating' || clip.state === 'empty' || !check?.ok && check?.why !== 'busy';
     this.generate.title = clip.state === 'done' ? 'Make another take with a new seed. The take in use is kept.' : '';

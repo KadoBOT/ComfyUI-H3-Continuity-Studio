@@ -295,3 +295,50 @@ test('the player plays the file of the take in use, and the joined stack of a cl
   view.refresh();
   assert.equal(view.panel.video.src, '/view?filename=a-stack.mp4');
 });
+
+test('a saved take can be deleted: Canvas says how much goes, asks, then removes it and lists the takes again', async () => {
+  const asked = [];
+  let left = [{folder: 't1', created: '2026-01-01', seed: 77, usable: true, video: {filename: 'old.mp4'}}];
+  const takes = async (action, body) => {
+    asked.push([action, body.apply ?? null]);
+    if (action === 'delete') {
+      if (body.apply) left = [];
+      return {ok: true, count: 1, bytes: 3 * 1024 ** 2};
+    }
+    return {ok: true, box: {in_use: {created: '2026-01-02', seed: 9}, takes: left}};
+  };
+  const {view, core, writes} = canvasOn(three(), {services: {takes}});
+  core.setStatus(statusOf(core, [['done', 'a.mp4']]));
+  view.refresh();
+  await tick();
+  const before = writes.length;
+  byClass(view.panel.takesStrip, 'h3cv-take')[0].click();
+  byText(view.panel.decideBox, 'Delete take 1')[0].click();
+  await tick();
+  assert.match(view.panel.decideBox.textContent, /Delete take 1 \(3\.0 MB\)\? This can’t be undone\./);
+  assert.deepEqual(asked.filter(([action]) => action === 'delete'), [['delete', false]]);
+  byText(view.panel.decideBox, 'Delete')[0].click();
+  await tick();
+  await tick();
+  assert.deepEqual(asked.filter(([action]) => action === 'delete'), [['delete', false], ['delete', true]]);
+  assert.equal(view.panel.takesStrip.hidden, true);
+  assert.equal(view.panel.video.src, '/view?filename=a.mp4');
+  assert.equal(writes.length, before, 'deleting a saved take does not change the film');
+});
+
+test('Try again can make up to six takes at once', async () => {
+  const {view, core, filmHost} = canvasOn(three());
+  core.setStatus(statusOf(core, [['done', 'a.mp4']]));
+  view.refresh();
+  const count = view.panel.takeCount;
+  assert.deepEqual([...count.children].map((item) => item.textContent), ['1 take', '2 takes', '3 takes', '4 takes', '5 takes', '6 takes']);
+  count.value = '3';
+  count.fire('change');
+  assert.equal(view.panel.generate.textContent, 'Try again, 3 takes');
+  view.panel.generate.click();
+  await tick();
+  await tick();
+  assert.equal(filmHost.queued.length, 3);
+  byClass(view.root, 'h3cv-clip')[1].click();
+  assert.equal(count.value, '1');
+});

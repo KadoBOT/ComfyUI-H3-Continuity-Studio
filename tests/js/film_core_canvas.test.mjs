@@ -244,3 +244,24 @@ test('a board remembers up to three moments of earlier clips, relabels and forge
   assert.equal(core.removeMoment(2, 5), false);
   assert.deepEqual(saved(host).boxes[2].memories.map(item => item.label), ['green scarf', 'the lamp']);
 });
+
+test('a board generates several takes of one clip at once, each with its own seed', async () => {
+  const {core, host} = coreOn(three());
+  const outcome = await core.generate(1, {count: 3});
+  assert.equal(outcome.requested, 3);
+  assert.equal(outcome.queued, 3);
+  assert.equal(new Set(outcome.seeds).size, 3);
+  assert.equal(host.queued.length, 3);
+  assert.equal((await core.generate(1, {count: 99})).requested, 6);
+});
+
+test('a board deletes a saved take: first the count, then the files', async () => {
+  const asked = [];
+  const {core} = coreOn(three(), {takes: async (action, body) => { asked.push([action, body]); return {ok: true, count: 1, bytes: 2048}; }});
+  assert.deepEqual(await core.deleteTake('t1'), {ok: true, count: 1, bytes: 2048});
+  assert.deepEqual(await core.deleteTake('t1', {apply: true}), {ok: true, count: 1, bytes: 2048});
+  assert.deepEqual(asked, [['delete', {scope: 'take', take: 't1', apply: false}], ['delete', {scope: 'take', take: 't1', apply: true}]]);
+  assert.equal((await core.deleteTake('')).ok, false);
+  const broken = coreOn(three(), {takes: async () => { throw new Error('offline'); }});
+  assert.match((await broken.core.deleteTake('t1')).error, /offline/);
+});
