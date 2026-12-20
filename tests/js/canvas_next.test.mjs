@@ -78,7 +78,7 @@ test('the film bar plays the film, as much as exists, or offers to make a previe
 test('Generate all is offered when two or more runs are left, every clip is written and nothing is generating', () => {
   const state = stateOf(film([clip('a'), clip('b'), clip('c', {cut: true})]));
   assert.deepEqual(allStep({state, remaining: 3}), {show: true, count: 3, label: 'Generate all 3',
-    title: 'Generates every clip that has no take yet, in film order. Clips that are out of date keep their take.'});
+    title: 'Generates every clip and bridge that has no take yet, in film order. Clips that are out of date keep their take.'});
   assert.equal(allStep({state, remaining: 1}).show, false);
   assert.equal(allStep({state, remaining: 3, busy: {number: 1}}).show, false);
   assert.equal(allStep({state, remaining: 3, readOnly: true}).show, false);

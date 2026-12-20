@@ -2,13 +2,13 @@
 // core, so either can be open on a film and a switch between them loses nothing. This shell is the top bar, the
 // tool rail, the board, the side panel and the film bar; the host talks to it by the same names it uses for the
 // Classic Studio. Nothing here knows the Classic Studio's code.
-import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import { boardOf } from './h3c_canvas_board.mjs?v=9df45eda2e75';
-import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=f7236f9820fa';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=e9154a576475';
-import { FilmSettings } from './h3c_canvas_settings.mjs?v=c48e0f622795';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=a753e9ed1fb8';
-import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=9edb0b01606d';
+import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
+import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=72fc75d8b111';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=76fdf1bcb2f5';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=1734f66f37ba';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=9c9fa1873044';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=c53eec20e8a3';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=8dad346463e5';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';
@@ -74,6 +74,7 @@ export class Canvas {
       onOpen: (index) => this.selectClip(index, {open: true}),
       onAct: (index, kind) => (kind === 'describe' ? this.describe(index) : this.generate(index)),
       onJoin: (index, kind) => this.change(() => this.core.setJoinOf(index, kind)),
+      onBridge: (index, what) => this.bridge(index, what),
       onAdd: (kind) => this.addClip(kind),
       onMove: (index, target) => this.change(() => this.core.moveTo(index, target)),
       onDelete: (index) => this.change(() => this.core.deleteClip(index)),
@@ -90,6 +91,8 @@ export class Canvas {
       onBack: () => this.closePanel(),
       onOpenClassic: (page, index) => this.openClassic(page, index),
       onGenerate: (index, options) => this.generate(index, options),
+      onGenerateBridge: (index, options) => this.generateBridge(index, options),
+      onBridge: (index, what) => this.bridge(index, what),
       onClip: (index) => this.selectClip(index),
       onCard: (key) => this.selectCard(key),
       onMenu: (anchor, spec) => this.view.menu.open(anchor, spec),
@@ -451,9 +454,12 @@ export class Canvas {
     const state = core.state, statusOf = (box) => core.statusOf(box), readOnly = core.readOnly.length > 0;
     const busy = this.busy(), positions = this.positions();
     const board = this.board = boardOf({state, statusOf, connected: host.connected?.() ?? null, positions,
-      generating: busy?.number ?? null, viewUrl: (file) => host.viewUrl(file), readOnly});
+      generating: busy?.number ?? null, viewUrl: (file) => host.viewUrl(file), readOnly,
+      bridgeOf: (id) => (core.stale ? undefined : core.bridgeStatusOf(id)),
+      bridgeBlock: (index) => bridgeBlockText(core.bridgeCheck(index))});
     const blank = !board.notice && !this.started && (state.boxes.length === 0 || model.isStarterBlankTimeline(state, statusOf));
-    if (this.card && !board.cards.some((card) => card.key === this.card)) this.card = null;
+    const bridged = this.card?.startsWith('bridge:') ? this.card.slice(7) : null;
+    if (this.card && !(bridged ? board.joins.some((join) => join.bridge?.key === this.card) : board.cards.some((card) => card.key === this.card))) this.card = null;
     const selected = core.box()?.id ?? null, phone = this.isPhone();
     this.view.draw(board, {selected, card: this.card, readOnly, phone, blank, busy: !!busy,
       placed: !!positions && Object.keys(positions).length > 0});
@@ -462,7 +468,7 @@ export class Canvas {
     const showPanel = !board.notice && !blank;
     this.panel.root.hidden = !showPanel;
     this.panel.root.classList.toggle('h3cv-panel-open', showPanel && this.panelOpen);
-    this.panel.show(!showPanel ? null : this.card ? {kind: 'card', key: this.card} : {kind: 'clip'});
+    this.panel.show(!showPanel ? null : !this.card ? {kind: 'clip'} : bridged ? {kind: 'bridge', box: bridged} : {kind: 'card', key: this.card});
     this.panel.refresh(board, {busy: !!busy});
 
     // Top bar
@@ -616,6 +622,36 @@ export class Canvas {
     if (outcome?.queued > 0) this.awaiting = {box: box.id, video: before};
     if (this.host) this.refresh();
     return outcome;
+  }
+
+  // The bridge across the join into clip `index`: 'add' one and open it, 'open' it in the panel, or 'remove' it.
+  bridge(index, what) {
+    const core = this.core, id = core?.state.boxes[index]?.id;
+    if (!id || core.readOnly.length) return;
+    core.flushTyping();
+    const key = `bridge:${id}`;
+    if (what === 'remove') {
+      core.removeBridgeOf(index);
+      if (this.card === key) this.card = null;
+      return this.refresh();
+    }
+    if (what === 'add') {
+      if (!core.addBridge(index)) return this.refresh();
+      this.started = true;
+    } else core.focus(index);
+    this.selectCard(key, {open: true});
+  }
+
+  async generateBridge(index, {again = false} = {}) {
+    const core = this.core;
+    if (!core || this.busy()) return false;
+    core.flushTyping();
+    this.started = true;
+    const running = core.generateBridge(index, {again});
+    this.refresh();
+    const queued = await running;
+    if (this.host) this.refresh();
+    return queued;
   }
 
   next() {

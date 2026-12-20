@@ -3,7 +3,7 @@
 // so the video keeps its length and recordings stay in place. Plain DOM without ComfyUI imports; the editor's host
 // queues the run, and Play asks the Studio to show a take or candidate. Every region, protection and choice comes from
 // the Timeline's status.
-import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
+import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 import {decorateIcon} from './h3c_icons.mjs?v=edbca2e6dbfe';
 
@@ -409,15 +409,10 @@ export class BridgePanel {
     if (editor.stale || !editor.status?.ok) return WAIT;
     const index = editor.selected;
     if (mode === 'replace') return this.unavailable() && sentence(this.unavailable());
-    if (model.lockedClips(editor.state).length) return this.unavailable() ? KEEP_CUT : LOCKED;
-    const problem = model.bridgeProblem(editor.state, index);
-    if (problem) return problem;
-    const beforeIdx = tracks.enabled(editor.state) ? tracks.previousIndex(editor.state, index) : index > 0 ? index - 1 : null;
-    const pair = beforeIdx !== null ? [beforeIdx, index] : [index];
-    const waiting = pair
-      .filter((idx) => !['done', 'outdated'].includes(editor.statusOf(editor.state.boxes[idx])?.status))
-      .map((idx) => idx + 1);
-    return waiting.length ? `Render ${waiting.map((n) => `box ${n}`).join(' and ')} first.` : '';
+    const check = model.bridgeCheck(editor.state, index, {statusOf: (box) => editor.statusOf(box)});
+    if (check.why === 'locked') return this.unavailable() ? KEEP_CUT : LOCKED;
+    if (check.why === 'problem') return check.problem;
+    return check.why === 'clips' ? `Render ${check.clips.map((n) => `box ${n}`).join(' and ')} first.` : '';
   }
 
   async draftWithAI() {

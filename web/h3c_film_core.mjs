@@ -2,15 +2,15 @@
 // subscribes to it and draws what it reports. Nothing here, or in anything this imports, touches the page.
 // host: read() -> JSON text, write(text, typing), context() -> carried frames, connected() -> {images, audios},
 // queue(count, box?, bridge?), changed() after every edit.
-import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import * as videoLayers from './h3c_layers.mjs?v=c5490aeac5c2';
+import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
+import * as videoLayers from './h3c_layers.mjs?v=1d09bac72502';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=c5490aeac5c2';
+import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=1d09bac72502';
 
 import {MAX_TAKES, followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
-import {addPictures, removePicture, usedBy} from './h3c_picture_slots.mjs?v=68637279cb58';
+import {addPictures, removePicture, usedBy} from './h3c_picture_slots.mjs?v=43efd8b6bc1b';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=e9c9312ca3e6';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=779e45b3fe1b';
 
 // A clip Render skips: it has a saved take, current or outdated.
 export function hasTake(status) {
@@ -645,14 +645,81 @@ export class FilmCore {
     return this.focus(index) ? this.duplicate() : null;
   }
 
-  // How clip `index` joins the one before. A Transition, and a join a bridge leads into, are made and changed by
-  // the view that edits bridges, so they are refused here, as is the first clip.
+  // The joins clip `index` can take: none for the first clip; with a bridge leading in, the two that keep the cut
+  // the bridge crosses; a Transition in a film with a Cast, or where the join already is one.
+  joinChoices(index) {
+    const box = this.state.boxes[index];
+    if (!box || index === 0) return [];
+    if (model.bridgeOf(this.state, index)) return ['cut', 'new_scene'];
+    return ['continue', 'cut', 'new_scene', ...(this.state.bible || model.joinKind(box) === 'transition' ? ['transition'] : [])];
+  }
+
+  // How clip `index` joins the one before.
   setJoinOf(index, kind) {
     const box = this.state.boxes[index];
-    if (!box || index === 0 || !['continue', 'cut', 'new_scene'].includes(kind)) return false;
-    const now = model.joinKind(box);
-    if (now === kind || now === 'transition' || model.keptBridges(this.state).some((bridge) => bridge.before === box.id)) return false;
+    if (!box || !this.joinChoices(index).includes(kind) || model.joinKind(box) === kind) return false;
     return this.focus(index) && this.setJoin(kind);
+  }
+
+  // Bridges: a short generated shot that adds time between two clips at a cut.
+
+  // What stands in the way of a bridge that adds time into clip `index`, as model.bridgeCheck says it.
+  bridgeCheck(index) {
+    return model.bridgeCheck(this.state, index, {ready: !this.stale && !!this.status?.ok, statusOf: (box) => this.statusOf(box)});
+  }
+
+  // Adds a bridge into clip `index`: one that adds time ('insert', only where bridgeCheck finds nothing in the way),
+  // or one that replaces footage around the cut ('replace').
+  addBridge(index, mode = 'insert') {
+    const box = this.state.boxes[index];
+    if (!box || this.readOnly.length || model.bridgeOf(this.state, index)) return false;
+    if (mode === 'insert' && this.bridgeCheck(index).why) return false;
+    if (this.selected !== index && !this.focus(index)) return false;
+    model.insertBridge(this.state, index, mode);
+    return this.commit();
+  }
+
+  removeBridgeOf(index) {
+    if (this.readOnly.length || !model.bridgeOf(this.state, index)) return false;
+    model.removeBridge(this.state, index);
+    return this.commit();
+  }
+
+  // One of model.BRIDGE_FRAMES. A replacement keeps its share before the cut.
+  setBridgeFrames(index, frames) {
+    const bridge = model.bridgeOf(this.state, index), length = Number(frames);
+    if (!bridge || this.readOnly.length || !model.BRIDGE_FRAMES.includes(length)) return false;
+    if (model.isReplacement(bridge)) {
+      if (bridge.left + bridge.right === length) return false;
+      model.setCoverage(bridge, length, Math.round(bridge.left * length / (bridge.left + bridge.right)));
+    } else if (bridge.frames === length) return false;
+    else bridge.frames = length;
+    return this.commit();
+  }
+
+  setBridgePrompt(index, text) {
+    const bridge = model.bridgeOf(this.state, index);
+    if (!bridge || this.readOnly.length) return false;
+    bridge.prompt = text;
+    return this.typed();
+  }
+
+  // A whole number from 0, or null for a new one.
+  setBridgeSeed(index, seed) {
+    const bridge = model.bridgeOf(this.state, index);
+    if (!bridge || this.readOnly.length) return false;
+    if (seed == null) bridge.seed = model.newSeed();
+    else if (Number.isSafeInteger(seed) && seed >= 0) bridge.seed = seed;
+    else return false;
+    return this.commit();
+  }
+
+  // Generates only the bridge into clip `index`, with its saved seed, or a new one for another go. Whether it queued.
+  async generateBridge(index, {again = false} = {}) {
+    const bridge = model.bridgeOf(this.state, index);
+    if (!bridge || this.queuing) return false;
+    if (again && !this.setBridgeSeed(index, null)) return false;
+    return this.submit(1, null, bridge.before);
   }
 
   // Mentions @name at the end of clip `index`'s prompt, unless the prompt already mentions it.

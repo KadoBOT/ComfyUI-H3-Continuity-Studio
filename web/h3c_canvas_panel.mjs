@@ -2,13 +2,14 @@
 // happens in it, how long it is, how it starts, what is plugged in, what it remembers. For a character, picture or
 // sound: its few fields and the clips it is plugged into. Every change goes through the film core, or through the
 // Cast functions Classic's Cast page calls.
-import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=9df45eda2e75';
+import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
+import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=72fc75d8b111';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
 import { MAX_TAKES } from './h3c_take_rules.mjs?v=395cc85b2f3d';
-import { MAX_MOMENTS } from './h3c_film_core.mjs?v=4a39c6a8fa06';
+import { MAX_MOMENTS } from './h3c_film_core.mjs?v=805b7954e9bc';
+import { BridgePart } from './h3c_canvas_bridge.mjs?v=819904ae9a4b';
 import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { button, el } from './h3c_canvas_view.mjs?v=e9154a576475';
+import { button, el } from './h3c_canvas_view.mjs?v=1734f66f37ba';
 
 const ROLE_WORDS = {picture: 'Reference', video: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};
@@ -68,7 +69,7 @@ function fill(input, value) {
 
 export class CanvasPanel {
   // on: onBack(), onOpenClassic(page, index), onGenerate(index, {again}), onClip(index), onCard(key),
-  // onMenu(anchor, {title, items}), onChanged().
+  // onMenu(anchor, {title, items}), onChanged(), onGenerateBridge(index, {again}), onBridge(index, 'remove').
   constructor(on = {}) {
     this.on = on;
     this.host = null;
@@ -92,8 +93,10 @@ export class CanvasPanel {
     this.idle = el('p', 'h3cv-panel-idle', 'Select a clip or a card to see and change it here.');
     this.clipBody = this.buildClip();
     this.cardBody = this.buildCard();
+    this.bridge = new BridgePart({onGenerate: (index, options) => this.on.onGenerateBridge?.(index, options),
+      onRemove: (index) => this.on.onBridge?.(index, 'remove'), onChanged: () => this.on.onChanged?.()});
     this.body = el('div', 'h3cv-panel-body');
-    this.body.append(this.idle, this.clipBody, this.cardBody);
+    this.body.append(this.idle, this.clipBody, this.cardBody, this.bridge.root);
     this.root.append(head, this.body);
   }
 
@@ -110,7 +113,8 @@ export class CanvasPanel {
     this.note = '';
   }
 
-  // target: {kind: 'clip'} for the core's selected clip, {kind: 'card', key}, or null.
+  // target: {kind: 'clip'} for the core's selected clip, {kind: 'card', key}, {kind: 'bridge', box: the id of the
+  // clip the bridge leads into}, or null.
   show(target) {
     const same = JSON.stringify(target) === JSON.stringify(this.target);
     this.target = target;
@@ -121,13 +125,19 @@ export class CanvasPanel {
   }
 
   openClassic() {
-    const card = this.currentCard();
-    if (card) this.on.onOpenClassic?.(card.kind === 'picture' ? 'pictures' : card.kind === 'sound' || card.kind === 'video' ? 'box' : 'cast', null);
+    const card = this.currentCard(), bridge = this.currentBridge();
+    if (bridge) this.on.onOpenClassic?.('box', bridge.index);
+    else if (card) this.on.onOpenClassic?.(card.kind === 'picture' ? 'pictures' : card.kind === 'sound' || card.kind === 'video' ? 'box' : 'cast', null);
     else this.on.onOpenClassic?.('box', this.core?.selected ?? null);
   }
 
   currentCard() {
     return this.target?.kind === 'card' ? this.board?.cards.find((card) => card.key === this.target.key) ?? null : null;
+  }
+
+  // The join whose bridge the panel shows.
+  currentBridge() {
+    return this.target?.kind === 'bridge' ? this.board?.joins.find((join) => join.bridge && join.id === this.target.box) ?? null : null;
   }
 
   currentClip() {
@@ -606,16 +616,20 @@ export class CanvasPanel {
   refresh(board = this.board, flags = this.flags ?? {}) {
     this.board = board;
     this.flags = flags;
-    const core = this.core, card = this.currentCard(), clip = card ? null : this.currentClip();
-    this.idle.hidden = !!(card || clip);
+    const core = this.core, card = this.currentCard(), bridge = this.currentBridge(), clip = card || bridge ? null : this.currentClip();
+    this.idle.hidden = !!(card || clip || bridge);
     this.clipBody.hidden = !clip;
     this.cardBody.hidden = !card;
-    this.classic.hidden = !(card || clip);
-    if (!core || (!card && !clip)) {
+    this.bridge.root.hidden = !bridge;
+    this.classic.hidden = !(card || clip || bridge);
+    if (!core || (!card && !clip && !bridge)) {
       this.title.textContent = 'Details';
       return;
     }
-    if (clip) this.drawClip(clip, flags);
+    if (bridge) {
+      this.title.textContent = `Bridge into clip ${bridge.index + 1}`;
+      this.bridge.draw(this.host, bridge, flags);
+    } else if (clip) this.drawClip(clip, flags);
     else this.drawCard(card);
   }
 
@@ -760,9 +774,9 @@ export class CanvasPanel {
       this.joinNote.textContent = `${join.label}. ${join.help}`;
     } else {
       this.join.hidden = false;
-      setOptions(this.join, BOARD_JOINS.map((kind) => [kind, JOIN_WORDS[kind]]), join.kind);
+      setOptions(this.join, join.choices.map((kind) => [kind, JOIN_WORDS[kind]]), join.kind);
       this.join.disabled = locked;
-      this.joinNote.textContent = JOIN_HELP[join.kind];
+      this.joinNote.textContent = `${JOIN_HELP[join.kind]}${join.bridge ? ` A bridge leads into this clip: ${join.bridge.text}` : ''}`;
     }
 
     // Plugged in

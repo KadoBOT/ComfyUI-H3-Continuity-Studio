@@ -60,10 +60,10 @@ test('a join is set by clip, and the joins the board cannot make are refused', (
   assert.equal(host.writes.length, 1);
 });
 
-test('a Transition and a bridged join are left alone', () => {
+test('a Transition can become another join; a bridged join keeps the cut its bridge crosses', () => {
   const transition = coreOn(film([clip('a'), clip('b', {join: {kind: 'transition', note: ''}})]));
-  assert.equal(transition.core.setJoinOf(1, 'cut'), false);
-  assert.equal(transition.host.writes.length, 0);
+  assert.equal(transition.core.setJoinOf(1, 'cut'), true);
+  assert.equal(transition.host.writes.length, 1);
   const bridged = coreOn(film([clip('a'), clip('b', {cut: true})], {bridges: [{before: 'b', frames: 29, seed: 7, prompt: 'Bridge.'}]}));
   assert.equal(bridged.core.setJoinOf(1, 'continue'), false);
   assert.equal(bridged.host.writes.length, 0);
@@ -272,4 +272,77 @@ test('what is said before every clip is typed into the film', () => {
   assert.equal(saved(host).prompt, 'Film noir, rain.');
   core.flushTyping();
   assert.equal(saved(host).boxes.length, 3);
+});
+
+const BIBLE = {version: 1, entities: [], next: 1};
+const done = (core, ids, extra = {}) => core.setStatus({ok: true, boxes: core.state.boxes.map(box => ids.includes(box.id)
+  ? {id: box.id, status: 'done', video: {file: {filename: `${box.id}.mp4`}, frames: box.frames, fps: 24}} : {id: box.id, status: 'pending'}), ...extra});
+
+test('a board sets a Transition in a film with a Cast, and changes it back', () => {
+  const plain = coreOn(three());
+  assert.deepEqual(plain.core.joinChoices(1), ['continue', 'cut', 'new_scene']);
+  assert.deepEqual(plain.core.joinChoices(0), []);
+  assert.equal(plain.core.setJoinOf(1, 'transition'), false);
+  const {core, host} = coreOn(film([clip('a'), clip('b'), clip('c', {cut: true})], {bible: BIBLE}));
+  assert.deepEqual(core.joinChoices(1), ['continue', 'cut', 'new_scene', 'transition']);
+  assert.equal(core.setJoinOf(1, 'transition'), true);
+  assert.deepEqual(saved(host).boxes[1].join, {kind: 'transition', note: ''});
+  assert.equal(!!saved(host).boxes[1].cut, false);
+  assert.equal(core.setJoinOf(1, 'cut'), true);
+  assert.equal(joins(host)[1], 'cut');
+  assert.equal(saved(host).boxes[1].join, undefined);
+});
+
+test('a board adds a bridge into a cut once both clips have a take, and says why when it cannot', () => {
+  const {core, host} = coreOn(three());
+  assert.deepEqual(core.bridgeCheck(2), {why: 'wait'});
+  done(core, ['a']);
+  assert.deepEqual(core.bridgeCheck(1), {why: 'join'});
+  assert.deepEqual(core.bridgeCheck(2), {why: 'clips', clips: [2, 3]});
+  assert.equal(core.addBridge(2), false);
+  done(core, ['a', 'b', 'c']);
+  assert.deepEqual(core.bridgeCheck(2), {why: ''});
+  assert.equal(core.addBridge(1), false);
+  const writes = host.writes.length;
+  assert.equal(core.addBridge(2), true);
+  assert.equal(host.writes.length, writes + 1);
+  const [bridge] = saved(host).bridges;
+  assert.deepEqual({...bridge, seed: 0}, {before: 'c', frames: 29, seed: 0, prompt: 'Clip c.'});
+  assert.equal(core.addBridge(2), false);
+  assert.deepEqual(core.joinChoices(2), ['cut', 'new_scene']);
+  assert.equal(core.setJoinOf(2, 'continue'), false);
+  assert.equal(core.setJoinOf(2, 'new_scene'), true);
+  assert.equal(saved(host).bridges.length, 1);
+});
+
+test('a board sets the length, the prompt and the seed of a bridge, and removes it', () => {
+  const {core, host} = coreOn(three());
+  done(core, ['a', 'b', 'c']);
+  core.addBridge(2);
+  assert.equal(core.setBridgeFrames(2, 46), true);
+  assert.equal(core.setBridgeFrames(2, 46), false);
+  assert.equal(core.setBridgeFrames(2, 30), false);
+  assert.equal(core.setBridgePrompt(2, 'The camera swings round.'), true);
+  assert.equal(core.setBridgeSeed(2, 77), true);
+  assert.equal(core.setBridgeSeed(2, -1), false);
+  core.flushTyping();
+  assert.deepEqual(saved(host).bridges, [{before: 'c', frames: 46, seed: 77, prompt: 'The camera swings round.'}]);
+  assert.equal(core.removeBridgeOf(2), true);
+  assert.deepEqual(saved(host).bridges ?? [], []);
+  assert.equal(core.removeBridgeOf(2), false);
+});
+
+test('a board generates only the bridge; trying again gives it a new seed first', async () => {
+  const {core, host} = coreOn(three());
+  done(core, ['a', 'b', 'c']);
+  core.addBridge(2);
+  core.setBridgeSeed(2, 77);
+  done(core, ['a', 'b', 'c'], {bridges: [{box: 'c', status: 'pending'}]});
+  assert.equal(await core.generateBridge(2), true);
+  assert.deepEqual(host.queued.at(-1).slice(0, 3), [1, null, 'c']);
+  assert.equal(saved(host).bridges[0].seed, 77);
+  assert.equal(await core.generateBridge(2, {again: true}), true);
+  assert.notEqual(saved(host).bridges[0].seed, 77);
+  assert.equal(host.queued.length, 2);
+  assert.equal(await core.generateBridge(1), false);
 });

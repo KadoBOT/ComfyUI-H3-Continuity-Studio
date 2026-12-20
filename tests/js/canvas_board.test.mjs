@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as model from '../../web/h3c_timeline_model.mjs';
-import {boardOf, clipState, clipTags, cardKey, CLIP, CARD, JOIN_WORDS} from '../../web/h3c_canvas_board.mjs';
+import {boardOf, clipState, clipTags, cardKey, CLIP, CARD, JOIN_WORDS, bridgeBlockText, canvasWords} from '../../web/h3c_canvas_board.mjs';
 import {film, clip} from './film_core_helpers.mjs';
 import {FILMS} from '../web/film_fixtures.mjs';
 
@@ -31,11 +31,11 @@ test('the joins carry the board words', () => {
   assert.equal(drawn.clips[0].join, null);
 });
 
-test('a transition and a bridged join cannot be changed on the board', () => {
+test('a transition and a bridged join are labelled as what they are', () => {
   const transition = board(fixture('transition')).joins[0];
-  assert.deepEqual([transition.kind, transition.label, transition.editable], ['transition', 'Transition', false]);
+  assert.deepEqual([transition.kind, transition.label, transition.editable], ['transition', 'Transition', true]);
   const bridged = board(fixture('bridge')).joins[0];
-  assert.deepEqual([bridged.kind, bridged.label, bridged.editable, bridged.bridge], ['cut', 'Cut + bridge', false, true]);
+  assert.deepEqual([bridged.kind, bridged.label, bridged.editable, bridged.bridge.mode], ['cut', 'Cut + bridge', true, 'insert']);
 });
 
 test('a read-only film has no editable join', () => {
@@ -241,4 +241,49 @@ test('a wired video is a card, plugged into the clips that name it', () => {
     ['video:video1', 'video', 'Dance take', 'Video', ['a'], false],
     ['video:video_audio1', 'video', 'Interview', 'Video with sound', ['b'], false]]);
   assert.deepEqual(drawn.wires.map(wire => wire.key), ['video:video1>a:video', 'video:video_audio1>b:video']);
+});
+
+test('a join says which joins it can become, and what its bridge is doing', () => {
+  const state = stateOf(film([clip('a'), clip('b'), clip('c', {cut: true}), clip('d', {join: {kind: 'transition', note: ''}})],
+    {bible: {version: 1, entities: [], next: 1}, bridges: [{before: 'c', frames: 29, seed: 5, prompt: 'Swing round.'}]}));
+  const status = {c: {status: 'done', video: {file: {filename: 'bridge.mp4'}, frames: 29}}};
+  const drawn = board(state, {bridgeOf: id => status[id], bridgeBlock: () => 'Generate clip 1 first.'});
+  assert.deepEqual(drawn.joins.map(join => [join.kind, join.label, join.choices, join.editable]), [
+    ['continue', 'Extend', ['continue', 'cut', 'new_scene', 'transition'], true],
+    ['cut', 'Cut + bridge', ['cut', 'new_scene'], true],
+    ['transition', 'Transition', ['continue', 'cut', 'new_scene', 'transition'], true]]);
+  assert.deepEqual(drawn.joins[1].bridge, {key: 'bridge:c', mode: 'insert', frames: 29, state: 'done',
+    text: 'Generated, 29 frames.', file: {filename: 'bridge.mp4'}});
+  assert.equal(drawn.joins[0].bridge, null);
+  assert.equal(drawn.joins[0].bridgeBlock, 'A bridge goes into a Cut or a New scene.');
+  assert.equal(drawn.joins[1].bridgeBlock, '');
+  const locked = board(state, {readOnly: true});
+  assert.deepEqual(locked.joins.map(join => [join.choices, join.editable]), [[[], false], [[], false], [[], false]]);
+  const plain = board(stateOf(film([clip('a'), clip('b')])));
+  assert.deepEqual(plain.joins[0].choices, ['continue', 'cut', 'new_scene']);
+  const cut = board(stateOf(film([clip('a'), clip('b', {cut: true})])), {bridgeBlock: index => `Generate clip ${index} first.`});
+  assert.equal(cut.joins[0].bridgeBlock, 'Generate clip 1 first.');
+});
+
+test('a bridge that is not generated yet, waits, or has a problem says so in Canvas words', () => {
+  const state = stateOf(film([clip('a'), clip('b', {cut: true})], {bridges: [{before: 'b', frames: 12, seed: 5, prompt: 'Swing.'}]}));
+  const say = item => board(state, {bridgeOf: () => item}).joins[0].bridge;
+  assert.deepEqual([say({status: 'pending'}).state, say({status: 'pending'}).text], ['ready', 'Not generated yet. Until then the join plays as a cut.']);
+  assert.deepEqual([say({status: 'waiting', note: 'render box 1 first'}).state, say({status: 'waiting', note: 'render box 1 first'}).text],
+    ['waiting', 'Generate clip 1 first.']);
+  assert.equal(say({status: 'problem', note: 'the bridge before box 2 has no prompt'}).state, 'problem');
+  assert.equal(say(undefined).state, 'ready');
+  const replaced = stateOf(film([clip('a'), clip('b', {cut: true})], {bridges: [{before: 'b', mode: 'replace', left: 14, right: 15, seed: 5, prompt: 'Swing.'}]}));
+  assert.equal(board(replaced).joins[0].bridge.mode, 'replace');
+});
+
+test('why a bridge cannot be added here, in Canvas words', () => {
+  assert.equal(bridgeBlockText({why: ''}), '');
+  assert.equal(bridgeBlockText({why: 'join'}), 'A bridge goes into a Cut or a New scene.');
+  assert.equal(bridgeBlockText({why: 'clips', clips: [2, 3]}), 'Generate clip 2 and clip 3 first.');
+  assert.match(bridgeBlockText({why: 'wait'}), /a moment/);
+  assert.match(bridgeBlockText({why: 'locked'}), /Classic/);
+  assert.equal(bridgeBlockText({why: 'problem', problem: 'Box 1 plays only 3 visible frames; the bridge before box 2 needs at least 5 frames before the cut.'}),
+    'Clip 1 plays only 3 visible frames; the bridge before clip 2 needs at least 5 frames before the cut.');
+  assert.equal(canvasWords('render box 1 first'), 'Generate clip 1 first.');
 });

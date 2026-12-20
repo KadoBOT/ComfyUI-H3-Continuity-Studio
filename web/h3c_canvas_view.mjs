@@ -1,7 +1,7 @@
 // Canvas's board: the film as clip cards on a line, the joins between them, the cards plugged into them and the
 // wires, on a surface that pans and zooms. On a phone the same film is a list. The view draws what boardOf() made
 // and reports what the user did; it changes nothing itself.
-import { BOARD_JOINS, CLIP, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=9df45eda2e75';
+import { BOARD_JOINS, CLIP, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=72fc75d8b111';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -45,10 +45,12 @@ export class Menu {
 
   get isOpen() { return !this.root.hidden; }
 
-  // items: [{label, help, checked, action}]. title: what the choice is about.
+  // items: [{label, help, checked, disabled, action}], or {heading} for a line that names the items after it.
+  // title: what the choice is about.
   open(anchor, {title = '', items = []} = {}) {
     this.anchor = anchor;
-    this.items = items.map((item) => {
+    const nodes = items.map((item) => {
+      if (item.heading) return el('div', 'h3cv-menu-title', item.heading);
       const node = el('button');
       node.type = 'button';
       node.setAttribute('role', item.checked == null ? 'menuitem' : 'menuitemradio');
@@ -57,6 +59,7 @@ export class Menu {
       mark.classList?.add('h3cv-menu-mark');
       node.append(mark, el('span', 'h3cv-menu-word', item.label));
       if (item.help) node.append(el('span', 'h3cv-menu-help', item.help));
+      node.disabled = !!item.disabled;
       node.addEventListener('click', (event) => {
         event.stopPropagation?.();
         this.close();
@@ -64,7 +67,8 @@ export class Menu {
       });
       return node;
     });
-    this.root.replaceChildren(...(title ? [el('div', 'h3cv-menu-title', title)] : []), ...this.items);
+    this.items = nodes.filter((node) => node.tagName === 'BUTTON' && !node.disabled);
+    this.root.replaceChildren(...(title ? [el('div', 'h3cv-menu-title', title)] : []), ...nodes);
     this.root.hidden = false;
     this.position();
     (this.items.find((node) => node.getAttribute('aria-checked') === 'true') ?? this.items[0])?.focus?.();
@@ -112,7 +116,8 @@ export const joinItems = (current, choose) => BOARD_JOINS.map((kind) => (
 export class BoardView {
   // Every callback is optional. onSelect(index), onOpen(index), onAct(index, 'describe'|'generate'|'update'),
   // onJoin(index, kind), onAdd(kind), onMove(index, target), onDelete(index), onCard(key), onPlug(index, card),
-  // onCardMove(key, {x, y}), onTidy(), onBackground(), onOpenClassic(index | null), onWriteFirst(), onWriteFilm().
+  // onCardMove(key, {x, y}), onTidy(), onBackground(), onOpenClassic(index | null), onWriteFirst(), onWriteFilm(),
+  // onBridge(index, 'add' | 'open' | 'remove').
   constructor(on = {}) {
     this.on = on;
     this.menu = new Menu();
@@ -355,29 +360,40 @@ export class BoardView {
     }
   }
 
-  join(join) {
-    const node = button(join.label, `h3cv-join h3cv-join-${join.editable ? join.kind : 'fixed'}`, () => this.openJoin(node, join),
-      join.editable ? `${join.help} Choose how this clip follows the one before.` : join.help);
+  // The label of a join, on the line or in the list. A bridge shows with it, marked by what it is doing.
+  joinLabel(join) {
+    const node = button(join.label, `h3cv-join h3cv-join-${join.editable ? join.kind : 'fixed'}${join.bridge ? ` h3cv-bridged h3cv-bridge-${join.bridge.state}` : ''}`,
+      () => this.openJoin(node, join),
+      [join.help, join.bridge ? `Bridge: ${join.bridge.text}` : '', join.editable ? 'Choose how this clip follows the one before.' : ''].filter(Boolean).join(' '));
     node.setAttribute('aria-haspopup', 'menu');
     node.setAttribute('aria-label', `${join.label}: how clip ${join.index + 1} follows clip ${join.index}`);
+    if (join.bridge && join.bridge.key === this.options.card) node.setAttribute('aria-current', 'true');
+    return node;
+  }
+
+  join(join) {
+    const node = this.joinLabel(join);
     node.dataset.focusKey = `join:${join.id}`;
     node.style.left = px(join.x);
     node.style.top = px(join.y);
     return node;
   }
 
-  // A join the board can set offers the three joins. A Transition or a bridged join offers only the way to Classic.
+  // A join offers the joins it can become, and the bridge across it: to open or remove, or to add at a cut.
   openJoin(anchor, join) {
-    if (this.options.readOnly) return;
-    if (join.editable) {
-      this.menu.open(anchor, {title: `How clip ${join.index + 1} follows clip ${join.index}`,
-        items: joinItems(join.kind, (kind) => this.on.onJoin?.(join.index, kind))});
-    } else {
-      this.menu.open(anchor, {title: join.bridge && join.kind !== 'transition'
-        ? 'A bridge leads into this clip. Bridges are made and changed in Classic.'
-        : 'A Transition is a generated bridge between two shots. It is made and changed in Classic.',
-      items: [{label: 'Open in Classic', action: () => this.on.onOpenClassic?.(join.index)}]});
+    if (this.options.readOnly || !join.editable) return;
+    const act = (what) => () => this.on.onBridge?.(join.index, what);
+    const items = join.choices.map((kind) => ({label: JOIN_WORDS[kind], help: JOIN_HELP[kind], checked: kind === join.kind,
+      action: () => this.on.onJoin?.(join.index, kind)}));
+    if (join.bridge) {
+      items.push({heading: 'The bridge between them'},
+        {label: 'Open the bridge', help: join.bridge.text, action: act('open')},
+        {label: 'Remove the bridge', help: 'The join plays as a plain cut again.', action: act('remove')});
+    } else if (join.kind === 'cut' || join.kind === 'new_scene') {
+      items.push({heading: 'Between them'}, {label: 'Add a bridge', disabled: !!join.bridgeBlock, action: act('add'),
+        help: join.bridgeBlock || `A short generated shot that carries the picture from clip ${join.index} into clip ${join.index + 1}.`});
     }
+    this.menu.open(anchor, {title: `How clip ${join.index + 1} follows clip ${join.index}`, items});
   }
 
   openAdd(anchor) {
@@ -582,11 +598,7 @@ export class BoardView {
     for (const row of board.rows) {
       if (row.join) {
         const pill = el('div', 'h3cv-pill-row');
-        const node = button(row.join.label, `h3cv-join h3cv-join-${row.join.editable ? row.join.kind : 'fixed'}`,
-          () => this.openJoin(node, row.join));
-        node.setAttribute('aria-haspopup', 'menu');
-        node.setAttribute('aria-label', `${row.join.label}: how clip ${row.number} follows clip ${row.number - 1}`);
-        pill.append(node);
+        pill.append(this.joinLabel(row.join));
         nodes.push(pill);
       }
       const card = el('div', 'h3cv-rowcard');

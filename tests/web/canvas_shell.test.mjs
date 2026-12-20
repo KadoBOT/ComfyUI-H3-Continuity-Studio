@@ -9,6 +9,9 @@ import {film, clip} from '../js/film_core_helpers.mjs';
 import {FILMS} from './film_fixtures.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 
+const words = (view) => menuItems(view).map((node) => byClass(node, 'h3cv-menu-word')[0].textContent);
+const lastFilm = (writes) => JSON.parse(writes.at(-1).text);
+
 const three = () => film([clip('a'), clip('b'), clip('c', {cut: true})]);
 const saved = (writes) => model.parseState(writes.at(-1).text);
 
@@ -48,16 +51,24 @@ test('the end cap asks what happens next and adds a clip with the chosen join, s
   assert.equal(view.panel.title.textContent, 'Clip 4');
 });
 
-test('a Transition label offers no joins, only the way to Classic', () => {
+test('a Transition can be changed from its label, and is offered in a film with a Cast', () => {
   const text = FILMS.find((item) => item.name === 'transition').text;
-  const {view, host, writes} = canvasOn(text);
+  const {view, writes} = canvasOn(text);
   const [label] = byClass(view.root, 'h3cv-join');
   assert.equal(label.textContent, 'Transition');
   label.click();
-  assert.deepEqual(menuItems(view).map((node) => node.children[1].textContent), ['Open in Classic']);
+  assert.deepEqual(words(view), ['Extend', 'Cut', 'New scene', 'Transition']);
+  assert.equal(menuItems(view)[3].getAttribute('aria-checked'), 'true');
   menuItems(view)[0].click();
-  assert.deepEqual(host.calls, [['switch', 'classic', 'box']]);
-  assert.deepEqual(writes, []);
+  assert.equal(model.joinKind(JSON.parse(writes.at(-1).text).boxes[1]), 'continue');
+  const cast = canvasOn(film([clip('a'), clip('b')], {bible: {version: 1, entities: [], next: 1}}));
+  byClass(cast.view.root, 'h3cv-join')[0].click();
+  assert.deepEqual(words(cast.view), ['Extend', 'Cut', 'New scene', 'Transition']);
+  menuItems(cast.view)[3].click();
+  assert.deepEqual(JSON.parse(cast.writes.at(-1).text).boxes[1].join, {kind: 'transition', note: ''});
+  const plain = canvasOn(film([clip('a'), clip('b')]));
+  byClass(plain.view.root, 'h3cv-join')[0].click();
+  assert.deepEqual(words(plain.view), ['Extend', 'Cut', 'New scene']);
 });
 
 test('a film with extra video lanes shows one notice and a button that asks the host for Classic', () => {
@@ -256,4 +267,87 @@ test('Film settings: a setting wired from another node, or a read-only film, can
   assert.equal(settings.sound.disabled, false);
   assert.match(settings.sizeNote.textContent, /wired/);
   assert.match(settings.carryNote.textContent, /wired/);
+});
+
+const cutFilm = () => film([clip('a'), clip('b'), clip('c', {cut: true})]);
+const allDone = (core, extra = {}) => core.setStatus({...statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4'], ['done', 'c.mp4']]), ...extra});
+
+test('a bridge is added from the join it crosses, once both clips have a take', () => {
+  const {view, core, writes} = canvasOn(cutFilm());
+  core.setStatus(statusOf(core, [['done', 'a.mp4']]));
+  view.refresh();
+  byClass(view.root, 'h3cv-join')[1].click();
+  assert.deepEqual(words(view), ['Extend', 'Cut', 'New scene', 'Add a bridge']);
+  const blocked = menuItems(view)[3];
+  assert.equal(blocked.disabled, true);
+  assert.match(blocked.textContent, /Generate clip 2 and clip 3 first\./);
+  view.view.menu.close();
+  byClass(view.root, 'h3cv-join')[0].click();
+  assert.deepEqual(words(view), ['Extend', 'Cut', 'New scene']);
+  view.view.menu.close();
+  allDone(core);
+  view.refresh();
+  byClass(view.root, 'h3cv-join')[1].click();
+  assert.equal(menuItems(view)[3].disabled, false);
+  menuItems(view)[3].click();
+  assert.deepEqual(lastFilm(writes).bridges.map((bridge) => [bridge.before, bridge.frames, bridge.prompt]), [['c', 29, 'Clip c.']]);
+  assert.equal(byClass(view.root, 'h3cv-join')[1].textContent, 'Cut + bridge');
+  assert.equal(view.panel.title.textContent, 'Bridge into clip 3');
+  assert.equal(view.panel.bridge.root.hidden, false);
+  assert.equal(view.panel.clipBody.hidden, true);
+});
+
+test('the bridge panel sets its length and words, generates only the bridge, plays it and removes it', async () => {
+  const {view, core, filmHost, writes} = canvasOn(film([clip('a'), clip('b'), clip('c', {cut: true})],
+    {bridges: [{before: 'c', frames: 29, seed: 7, prompt: 'Swing round.'}]}));
+  allDone(core, {bridges: [{box: 'c', status: 'pending'}]});
+  view.refresh();
+  byClass(view.root, 'h3cv-join')[1].click();
+  assert.deepEqual(words(view), ['Cut', 'New scene', 'Open the bridge', 'Remove the bridge']);
+  menuItems(view)[2].click();
+  const part = view.panel.bridge;
+  assert.equal(part.generate.textContent, 'Generate the bridge');
+  assert.equal(part.video.hidden, true);
+  assert.deepEqual([...part.length.children].map((item) => item.value), ['12', '29', '46']);
+  assert.equal(part.length.value, '29');
+  part.length.value = '46';
+  part.length.fire('change');
+  assert.equal(lastFilm(writes).bridges[0].frames, 46);
+  part.prompt.value = 'The camera swings round to the door.';
+  part.prompt.fire('input');
+  assert.equal(lastFilm(writes).bridges[0].prompt, 'The camera swings round to the door.');
+  assert.equal(part.generate.disabled, true, 'not until the film has been checked again');
+  allDone(core, {bridges: [{box: 'c', status: 'pending'}]});
+  view.refresh();
+  part.generate.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(filmHost.queued.at(-1).slice(0, 3), [1, null, 'c']);
+  assert.equal(lastFilm(writes).bridges[0].seed, 7);
+  allDone(core, {bridges: [{box: 'c', status: 'done', video: {file: {filename: 'bridge.mp4'}, frames: 46}}]});
+  view.refresh();
+  assert.equal(part.video.src, '/view?filename=bridge.mp4');
+  assert.equal(part.generate.textContent, 'Try again');
+  assert.match(part.state.textContent, /Generated, 46 frames/);
+  part.generate.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.notEqual(lastFilm(writes).bridges[0].seed, 7);
+  part.remove.click();
+  assert.deepEqual(lastFilm(writes).bridges ?? [], []);
+  assert.equal(view.panel.bridge.root.hidden, true);
+  assert.equal(view.panel.title.textContent, 'Clip 3');
+  assert.equal(byClass(view.root, 'h3cv-join')[1].textContent, 'Cut');
+});
+
+test('a bridge that replaces footage around the cut is shown, and edited in Classic', () => {
+  const {view, core, host} = canvasOn(film([clip('a'), clip('b', {cut: true})],
+    {bridges: [{before: 'b', mode: 'replace', left: 14, right: 15, seed: 7, prompt: 'Swing.'}]}));
+  core.setStatus(statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4']]));
+  view.refresh();
+  byClass(view.root, 'h3cv-join')[0].click();
+  menuItems(view)[2].click();
+  const part = view.panel.bridge;
+  assert.equal(part.fields.hidden, true);
+  assert.match(part.replaceNote.textContent, /Classic/);
+  view.panel.classic.click();
+  assert.deepEqual(host.calls.at(-1), ['switch', 'classic', 'box']);
 });

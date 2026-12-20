@@ -1,8 +1,8 @@
 // The Timeline face and the node's native advanced widgets. They edit the film through the film core, which the
 // Studio shares, so a change made on the node shows in the Studio and the other way round.
-import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=c5490aeac5c2';
+import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=1d09bac72502';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {FLF_REFMODS_HELP} from './h3c_film_core.mjs?v=4a39c6a8fa06';
+import {FLF_REFMODS_HELP} from './h3c_film_core.mjs?v=805b7954e9bc';
 export const FACE_HEIGHT = 120;
 const STYLE_ID = 'h3ct-face-style';
 const CSS = `
