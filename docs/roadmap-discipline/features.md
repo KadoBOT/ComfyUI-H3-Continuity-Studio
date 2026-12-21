@@ -1,7 +1,7 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) active at `LP0` (design gate), with Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) queued immediately next; prior Phase 27 (`SV1`–`SV4`) complete.
-**Current Phase:** Phase 28: Long-Chain Anti-Degradation v2
+**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) complete and verified on branch `feat/long-chain-protection-v2`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) active at `CL0` (design gate).
+**Current Phase:** Phase 29: Continuous Latent Decode & Halo Audio Continuation
 
 ## Phase Ledgers
 
@@ -67,78 +67,38 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 279,
-  "phase": "Phase 28: Long-Chain Anti-Degradation v2",
+  "revision": 284,
+  "phase": "Phase 29: Continuous Latent Decode & Halo Audio Continuation",
   "active_features": [
-    "LP1"
+    "CL0"
   ],
-  "focus_feature": "LP1",
-  "goal": "Execute Phase 28 (Long-Chain Anti-Degradation v2, LP1-LP6) via Native inline execution on isolated worktree branch feat/long-chain-protection-v2, followed by Phase 29 (CL0-CL5).",
-  "done_when": "LP1 DiT Feature Guard implemented with TDD tests passing on real tiny MiniMaxH3Model, base model unmutated, cut_memory skipped, truthful bypass receipt, and carryErr=0.0.",
-  "last_completed": "LP0 passed: Phase 28 design spec and 6-task implementation plan approved by user with Native execution selected.",
-  "in_progress": "Setting up isolated worktree .worktrees/feat-long-chain-protection-v2 and starting Task 1 (LP1).",
+  "focus_feature": "CL0",
+  "goal": "Complete Phase 28 (LP0-LP6) integration and design/execute Phase 29 (Continuous Latent Decode & Halo Audio Continuation, CL0-CL5).",
+  "done_when": "CL0 design spec and implementation plan written, reviewed, and approved by user.",
+  "last_completed": "Phase 28 LP0-LP6 complete and whole-branch reviewed on feat/long-chain-protection-v2 (DEFAULT_FEATURE_GUARD=0.55 promoted on LP5 Fixtures A-D GPU evidence; 738/738 JS, 1248/1254 Python [6 pre-existing upstream PromptExecutor.success errors], 107/107 targeted, 92/92 mcp_adapter, mkdocs --strict, git diff --check clean).",
+  "in_progress": "Awaiting user integration choice on feat/long-chain-protection-v2 (merge/PR/keep), then ready to start Phase 29 CL0 brainstorming.",
   "next": {
-    "action": "Run baseline protection tests in .worktrees/feat-long-chain-protection-v2, write failing FeatureGuardTest (RED), implement LP1 in h3_continuity/protection.py (GREEN), verify all test_protection_*.py pass, and commit.",
-    "reason": "LP0 design & plan gate is approved; LP1 is the first locked implementation increment of Phase 28."
+    "action": "Finish feat/long-chain-protection-v2 branch integration per user choice, then start Phase 29 CL0 design spec for chunked BigVGAN Halo audio decoding, Native Audio Guide, and streaming continuous latent master export.",
+    "reason": "Phase 28 (LP0-LP6) passed all CPU, GPU (Fixtures A-D), MCP parity, strict docs, and whole-branch review gates."
   },
-  "files": [
-    {
-      "path": "docs/superpowers/specs/2026-12-21-long-chain-protection-v2-design.md",
-      "state": "approved Phase 28 design spec"
-    },
-    {
-      "path": "docs/superpowers/plans/2026-12-21-long-chain-protection-v2.md",
-      "state": "Phase 28 implementation plan (self-reviewed, awaiting user review)"
-    }
-  ],
+  "files": [],
   "repository": {
-    "branch": "main",
-    "head": "f0599a61bb70",
-    "dirty": [
-      ".agents/skills/frontend-design/",
-      ".claude/",
-      ".gemini/",
-      ".impeccable/",
-      "PRODUCT.md",
-      "docs/release-video/",
-      "docs/research/2026-12-21-prefixstream-audit.md",
-      "docs/superpowers/plans/2026-11-05-v1-modular-timeline.md",
-      "docs/superpowers/plans/2026-11-06-story-checkpoints.md",
-      "docs/superpowers/plans/2026-11-10-minimax-h3-image-still.md",
-      "docs/superpowers/plans/2026-11-12-read-only-unknown-features.md",
-      "docs/superpowers/plans/2026-11-12-video-layers-slice-1.md",
-      "docs/superpowers/plans/2026-11-13-clip-still-prompt-fix.md",
-      "docs/superpowers/plans/2026-11-29-h3-extensions-harness.md",
-      "docs/superpowers/plans/2026-12-19-canvas-parity.md",
-      "docs/superpowers/plans/2026-12-19-canvas.md",
-      "docs/superpowers/plans/2026-12-19-film-core.md",
-      "docs/superpowers/plans/2026-12-20-canvas-on-the-board.md",
-      "docs/superpowers/plans/2026-12-21-long-chain-protection-v2.md",
-      "docs/superpowers/specs/2026-11-05-v1-modular-timeline-design.md",
-      "docs/superpowers/specs/2026-11-12-video-layers-design.md",
-      "docs/superpowers/specs/2026-11-12-video-layers/",
-      "docs/superpowers/specs/2026-11-13-v1-studio-redesign/",
-      "docs/superpowers/specs/2026-11-29-h3-extensions-harness-design.md",
-      "docs/superpowers/specs/2026-12-19-canvas-studio-design.md",
-      "docs/superpowers/specs/2026-12-19-canvas-studio/",
-      "docs/superpowers/specs/2026-12-21-long-chain-protection-v2-design.md",
-      "docs/tutorial-video/",
-      "extensions/",
-      "h3_continuity/extensions/",
-      "skills-lock.json"
-    ],
-    "dirty_hash": "68027027a71b3a7a8d79f3b4a1b5b3a6b15a97f625e9c6f9b91577fe94d18651"
+    "branch": "feat/long-chain-protection-v2",
+    "head": "718c20349174",
+    "dirty": [],
+    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "COMFY_ROOT=C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe -m unittest discover -s tests/python -t . -p \"test_protection_*.py\" -v",
-    "last_run": "User approved spec + plan (LP0); roadmap.mjs check --strict",
-    "status": "not_run",
-    "detail": "LP1 implementation starting in isolated worktree."
+    "required": "docs/superpowers/specs/2026-12-21-continuous-latent-decode-audio-design.md and docs/superpowers/plans/2026-12-21-continuous-latent-decode-audio.md written, reviewed, and approved by user",
+    "last_run": "targeted 107/107 + JS 738/738 + Python 1248/1254 + mcp_adapter 92/92 + mkdocs --strict + git diff --check f0599a6..HEAD",
+    "status": "passed",
+    "detail": "All Phase 28 tests, MCP/docs parity, and whole-branch review fixes pass; 6 pre-existing upstream ComfyUI PromptExecutor.success errors remain in unrelated test_minimax_image_still.py and test_ph3_image_lazy.py."
   },
   "blockers": [],
   "reload": [
     "docs/superpowers/plans/2026-12-21-long-chain-protection-v2.md",
-    "docs/roadmap-discipline/phases/2026-12-21-long-chain-protection-v2.md"
+    "docs/roadmap-discipline/phases/2026-12-21-long-chain-protection-v2.md",
+    "docs/roadmap-discipline/phases/2026-12-21-continuous-latent-decode-audio.md"
   ]
 }
 ```
