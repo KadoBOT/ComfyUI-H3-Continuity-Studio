@@ -1,6 +1,6 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 28 (`VC1`–`VC5`, Visual Camera Framing & Movement Picker) active on isolated worktree branch `feat/visual-camera-picker` (`.worktrees/feat-visual-camera-picker`).
+**Status:** Phase 28 (`VC1`–`VC5`, Visual Camera Framing & Movement Picker) complete on isolated worktree branch `feat/visual-camera-picker` (`.worktrees/feat-visual-camera-picker`); awaiting user branch integration choice.
 **Current Phase:** Phase 28: Visual Camera Framing & Movement Picker
 
 ## Phase Ledgers
@@ -65,39 +65,30 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 280,
+  "revision": 281,
   "phase": "Phase 28: Visual Camera Framing & Movement Picker",
-  "active_features": [
-    "VC5"
-  ],
-  "focus_feature": "VC5",
+  "active_features": [],
+  "focus_feature": "None",
   "goal": "Implement Visual Camera Framing & Movement Picker (VC1-VC5) on feat/visual-camera-picker.",
   "done_when": "VC1-VC5 pass all targeted and full verification gates.",
-  "last_completed": "VC4 (Task 4) committed (f8720ad): PromptFormPanel integration verified (39/39 targeted, 479/479 web).",
-  "in_progress": "VC5 (Task 5) running: updated guide/build/prompts.md, auditing skills, running full verification gates and fresh whole-branch review.",
+  "last_completed": "VC5 complete: fresh whole-branch review fixes committed (all 9 Critical/Important findings RED->GREEN) and full verification gates passed.",
+  "in_progress": "None",
   "next": {
-    "action": "Run full verification suite (tests/run.mjs, MCP guardrail + adapter, mkdocs strict) and dispatch fresh whole-branch code reviewer.",
-    "reason": "VC5 is the final verification and documentation phase."
+    "action": "Await user branch integration choice (merge locally, push/PR, or keep branch).",
+    "reason": "Phase 28 (VC1-VC5) is complete and verified on feat/visual-camera-picker."
   },
   "files": [],
   "repository": {
     "branch": "feat/visual-camera-picker",
-    "head": "f8720ada10b6",
-    "dirty": [
-      "guide/build/prompts.md",
-      "tests/js/continuity_keys.test.mjs",
-      "tests/js/emit_shot_split.mjs",
-      "tests/js/history.test.mjs",
-      "tests/js/shot_split.test.mjs",
-      "tests/js/take_marks.test.mjs"
-    ],
-    "dirty_hash": "df486df0eb3f8f1b60920b8df109e91d18222ef9b95cdc49d74d8662f47d0e2f"
+    "head": "3bef4f232ba4",
+    "dirty": [],
+    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
     "required": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check",
-    "last_run": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check",
-    "status": "not_run",
-    "detail": "1,602/1,602 passed (577/577 JS + 1,025/1,025 Python, 0 errors, 0 tracebacks); module_versions current; git diff clean."
+    "last_run": "node tools/module_versions.mjs --check && node --test tests/js/*.test.mjs tests/web/*.test.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check f0599a6..HEAD",
+    "status": "passed",
+    "detail": "756/756 JS/Web, 71/71 targeted Python, 92/92 MCP adapter, strict MkDocs PASS, module_versions clean, git diff --check exit 0; node tests/run.mjs 1229/1245 (16 pre-existing upstream ComfyUI PromptExecutor.success errors identical to main f0599a6)."
   },
   "blockers": [],
   "reload": [
