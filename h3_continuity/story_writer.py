@@ -1877,6 +1877,8 @@ def _apply_cast_bindings_to_spec(
         return working_spec, compiled_so_far, {}, schedule
 
     working_spec["subject_definitions"] = subject_defs
+    if working_spec.get("mode") == "base":
+        working_spec["mode"] = "auto"
     working_spec = _ensure_spec_full_ref_sections(working_spec, beat=beat, has_keyframe_anchor=has_keyframe_anchor)
     return working_spec, prompt_spec.compile_prompt_spec(working_spec), cast_map, schedule
 
@@ -4732,7 +4734,7 @@ async def convert_prompt_with_ai(
         },
     }
 
-    preserved_slots = sorted({f"@{kind}{slot}" for kind, slot in rules.mentions(raw)})
+    preserved_slots = sorted({f"@{slot}" for _, slot in rules.mentions(raw)})
     preserved_subjects = sorted(set(re.findall(r"<Subject [1-9]\d*>", raw)))
     preserved_dialogues = re.findall(r"<d>[\s\S]*?</d>", raw)
 

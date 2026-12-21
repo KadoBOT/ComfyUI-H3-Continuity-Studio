@@ -777,7 +777,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 all_seam_warns.extend({"box": box.id, "index": index + 1, **warning} for warning in seam_warns[index])
             if parsed.dialogue is not None and context is not None:
                 try:
-                    problem = dialogue.box_problem(parsed, index, context, rules.assemble_prompt(parsed, index))
+                    problem = dialogue.box_problem(parsed, index, context, rules.assemble_prompt(parsed, index, context))
                 except ValueError as error:
                     problem = str(error).removeprefix("H3 Timeline: ")
                 if problem:
@@ -2188,7 +2188,7 @@ def _finish_status_timed_text(status, parsed, context):
             try:
                 window = rules.text_window(parsed, index, context)
                 slots = rules.box_slots(parsed, index, context)
-                prompt = rules.rewrite(rules.assemble_prompt(parsed, index), slots.tags)
+                prompt = rules.rewrite(rules.assemble_prompt(parsed, index, context), slots.tags)
                 item.update(text_window=window,
                             effective_prompt=rules.timed_prompt(parsed, index, context, prompt, slots.mode, window))
             except ValueError as error:

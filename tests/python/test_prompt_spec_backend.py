@@ -6,6 +6,7 @@ timeline_prepare semantic_boxes mutual exclusion, story_bible, still_continuity,
 import copy
 import json
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -15,14 +16,18 @@ from tests.continuity_support import enable_comfy_cpu
 enable_comfy_cpu()
 
 from h3_continuity import (  # noqa: E402
+    h3_prompt_ir,
     layers,
+    long_merge,
     project_store,
     prompt_fields,
     prompt_spec,
     still_continuity,
     still_prompt_preparation,
+    stills,
     story_bible,
     timeline as rules,
+    timeline_node,
     timeline_prepare,
 )
 from h3_continuity.agent_api import projects as agent_projects  # noqa: E402
@@ -410,6 +415,164 @@ class PromptSpecBackendTests(unittest.TestCase):
         self.assertEqual(raw_res["mode"], "raw")
         self.assertIsNone(raw_res["prompt_spec"])
         self.assertEqual(raw_res["compiled_prompt"], "A lantern sways above the dock.")
+
+    def test_stills_last_frame_projection_and_reference_scope_use_prompt_spec_and_carry(self):
+        # Review #3: resolve_continuity_context + _frame_reference_scope must pass prompt_spec & apply carry_ms
+        spec = _make_nadia_spec(advanced=False)
+        compiled = prompt_spec.compile_prompt_spec(spec)
+        # With advanced=False, final_state is hidden from compiled prose, so only prompt_spec can provide it!
+        self.assertNotIn("corrugated archway", compiled)
+        doc = {
+            "version": 1,
+            "prompt": "",
+            "requires": [prompt_spec.FEATURE],
+            "boxes": [{"id": "b1", "frames": 48, "prompt": compiled, "prompt_spec": spec}],
+        }
+        body = {
+            "name": "seq-stills-ps",
+            "timeline": json.dumps(doc),
+            "box": "b1",
+            "target": {"kind": "last"},
+            "settings": {"context_frames": 12},
+        }
+        _, _, _, target_prompt = stills.resolve_continuity_context(body)
+        self.assertIn("corrugated archway", target_prompt)
+        self.assertNotIn("holds motionless behind the steel dumpster", target_prompt)
+
+        # Continuing multi-shot clip: Shot 2 starts at 2500ms (frame 60 local); with context=24 (carry_ms=1000),
+        # _frame_reference_scope at frame 70 must select Shot 2 (frame 60 <= 70), NOT mis-shift Shot 2 to frame 37!
+        spec2 = prompt_spec.create_empty_prompt_spec(advanced=False)
+        spec2["shots"] = [
+            {
+                **spec2["shots"][0],
+                "number": 1,
+                "start_ms": 0,
+                "action_chain": {**spec2["shots"][0]["action_chain"], "primary_action": "Opening shot with @image1"},
+            },
+            {
+                **spec2["shots"][0],
+                "number": 2,
+                "start_ms": 2500,
+                "transition": "cut",
+                "action_chain": {**spec2["shots"][0]["action_chain"], "primary_action": "Second shot with @image2"},
+            },
+        ]
+        doc2 = {
+            "version": 1,
+            "prompt": "",
+            "requires": [prompt_spec.FEATURE],
+            "boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Prev clip.", "cut": True},
+                {"id": "b2", "frames": 90, "prompt": prompt_spec.compile_prompt_spec(spec2), "prompt_spec": spec2, "cut": False},
+            ],
+        }
+        parsed2 = rules.parse(json.dumps(doc2))
+        scope_body = {"timeline": json.dumps(doc2), "prompt": parsed2.boxes[1].prompt, "target": {"kind": "patch_frame"}}
+        # Frame 50 is BEFORE Shot 2 (local frame 60) -> must scope to Shot 1 (@image1), NOT Shot 2 (@image2)!
+        text_at_50, _ = stills._frame_reference_scope(scope_body, parsed2, 1, 50, context=24)
+        self.assertIn("@image1", text_at_50)
+        self.assertNotIn("@image2", text_at_50)
+
+    def test_long_merge_strips_prompt_spec_and_preserves_all_merged_prompts(self):
+        # Review #5: merge_continuing must not keep box 1's prompt_spec (which would wipe box 2 on parse!)
+        spec1 = _make_two_shot_spec()
+        spec2 = prompt_spec.create_empty_prompt_spec(advanced=False)
+        spec2["shots"][0]["action_chain"]["primary_action"] = "Second box action survives merge"
+        doc = {
+            "version": 1,
+            "prompt": "",
+            "requires": [prompt_spec.FEATURE],
+            "boxes": [
+                {"id": "b1", "frames": 39, "prompt": prompt_spec.compile_prompt_spec(spec1), "prompt_spec": spec1, "cut": True},
+                {"id": "b2", "frames": 34, "prompt": prompt_spec.compile_prompt_spec(spec2), "prompt_spec": spec2, "cut": False},
+            ],
+        }
+        merged_json = long_merge.merge_continuing(json.dumps(doc), "b1", "b2")
+        merged_doc = json.loads(merged_json)
+        self.assertNotIn("prompt_spec", merged_doc["boxes"][0])
+        self.assertNotIn(prompt_spec.FEATURE, merged_doc.get("requires", []))
+        parsed = rules.parse(merged_json)
+        self.assertIn("A barista pours espresso", parsed.boxes[0].prompt)
+        self.assertIn("Second box action survives merge", parsed.boxes[0].prompt)
+
+    def test_timeline_node_status_timed_text_applies_live_carry_ms(self):
+        # Review #6: _finish_status_timed_text must pass context to assemble_prompt so Shot 2+ shifts by carry_ms
+        spec = _make_two_shot_spec()
+        doc = {
+            "version": 1,
+            "prompt": "",
+            "requires": [prompt_spec.FEATURE],
+            "timed_text": {
+                "version": 1,
+                "source_name": "lyrics.srt",
+                "direction": "",
+                "source_sha256": "a" * 64,
+                "enabled": True,
+                "sync_audio": False,
+                "audio_slot": "audio1",
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 5.0,
+                "cues": [],
+            },
+            "boxes": [
+                {"id": "b1", "frames": 48, "prompt": "Opening.", "cut": True},
+                {"id": "b2", "frames": 72, "prompt": "", "prompt_spec": spec, "cut": False},
+            ],
+        }
+        parsed = rules.parse(json.dumps(doc))
+        status = {"boxes": [{"box": "b1"}, {"box": "b2"}]}
+        out = timeline_node._finish_status_timed_text(status, parsed, context=12)
+        self.assertIn("[Shot 2] At 00:03.000,", out["boxes"][1]["effective_prompt"])
+
+    def test_h3_prompt_ir_resolve_clears_prompt_spec_on_synthetic_slot_box(self):
+        # Review #7: h3_prompt_ir.resolve replaces box.prompt with synthetic @slot mentions -> must clear prompt_spec
+        spec = _make_nadia_spec(advanced=False)  # references @image1
+        doc = {
+            "version": 1,
+            "prompt": "",
+            "requires": [prompt_spec.FEATURE],
+            "boxes": [{"id": "b1", "frames": 48, "prompt": "", "prompt_spec": spec}],
+        }
+        parsed = rules.parse(json.dumps(doc))
+        fake_ref = types.SimpleNamespace(name="image2")
+        ctx = types.SimpleNamespace(
+            references=[fake_ref],
+            timeline=parsed,
+            boxes=[types.SimpleNamespace(frames=48, carried=0)],
+            idea_references={},
+        )
+        # Selected only image2 (image1 is NOT connected); without prompt_spec=None, box_slots would still see @image1!
+        resolved = h3_prompt_ir.resolve(ctx, 0, ["image2"])
+        self.assertEqual(resolved.slots.image_inputs, ["image2"])
+
+    def test_story_bible_assign_upgrades_base_mode_and_uses_environment_role_for_place(self):
+        # Review #10a: mode='base' -> 'auto' on subject assignment; place entity uses role='environment'
+        spec = prompt_spec.create_empty_prompt_spec(advanced=False)
+        spec["mode"] = "base"
+        spec["summary"] = "Storm clouds gather over the lighthouse."
+        spec["shots"][0]["action_chain"]["primary_action"] = "Waves crash against the stone pier"
+        tl = {
+            "version": 1,
+            "prompt": "",
+            "requires": [prompt_spec.FEATURE],
+            "bible": {
+                "entities": [
+                    {"id": "e1", "name": "Harbor Pier", "kind": "place", "description": "weathered granite pier", "pictures": ["image1"], "looks": []},
+                ],
+                "next": 2,
+            },
+            "boxes": [
+                {"id": "b1", "frames": 48, "prompt": prompt_spec.compile_prompt_spec(spec), "prompt_spec": spec},
+            ],
+        }
+        res = story_bible.assign(tl, "b1", "e1")
+        updated = res["prompt_specs"]["b1"]
+        self.assertEqual(updated["mode"], "auto")
+        self.assertEqual(updated["subject_definitions"][0]["sources"], [{"slot": "image1", "role": "environment"}])
+        self.assertIn("; environment reference: @image1", res["prompts"]["b1"])
+        self.assertIn("detailed_description:\n", res["prompts"]["b1"])
+        self.assertIn("summary:\nStorm clouds gather", res["prompts"]["b1"])
 
 
 if __name__ == "__main__":

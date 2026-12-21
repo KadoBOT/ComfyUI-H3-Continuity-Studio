@@ -456,6 +456,62 @@ class PromptSpecStoryWriterTest(unittest.TestCase):
         self.assertIn("<Subject 1>", out_box.get("cast", {}))
         self.assertNotIn("Camera movement:", out_box["prompt"])
 
+    def test_apply_cast_bindings_to_spec_flips_explicit_base_mode_to_auto(self):
+        """Fix #10b: injecting subject_definitions into a mode='base' prompt_spec switches mode to 'auto'."""
+        spec = _sample_v1_spec(advanced=False)
+        spec["mode"] = "base"
+        spec["subject_definitions"] = []
+        spec["retention_analysis"] = []
+        spec["task_types"] = []
+        spec["summary"] = ""
+        tl = {
+            "version": 1,
+            "requires": [prompt_spec.FEATURE],
+            "prompt": "",
+            "pictures": [{"slot": "image1", "enabled": True, "label": "Nadia"}],
+            "bible": {
+                "entities": [
+                    {
+                        "id": "e1",
+                        "kind": "character",
+                        "name": "Nadia",
+                        "description": "young woman in weathered navy bomber jacket",
+                        "pictures": ["image1"],
+                        "looks": [],
+                    }
+                ],
+                "next": 2,
+            },
+            "boxes": [
+                {
+                    "id": "c1",
+                    "frames": 100,
+                    "exact": True,
+                    "seed": 1,
+                    "beat": "Nadia bolts down the alley.",
+                    "prompt_spec": spec,
+                    "prompt": prompt_spec.compile_prompt_spec(spec),
+                }
+            ],
+        }
+        updated_spec, compiled, cast_map, _ = story_writer._apply_cast_bindings_to_spec(
+            tl,
+            tl["boxes"][0],
+            0,
+            spec,
+            ["Nadia"],
+            "",
+            {"image": {"image1"}, "audio": set(), "video": set(), "video_audio": set()},
+            {"image": set(), "audio": set(), "video": set()},
+            beat="Nadia bolts down the alley.",
+        )
+        self.assertEqual(updated_spec["mode"], "auto")
+        self.assertEqual(cast_map, {"<Subject 1>": "e1"})
+        self.assertIn("subject_definitions:", compiled)
+        self.assertIn("summary:", compiled)
+        self.assertIn("detailed_description:", compiled)
+        self.assertNotIn("integrated_multimodal_description:", compiled)
+
 
 class PromptSpecFieldAssistTest(unittest.TestCase):
     def test_field_assist_accepts_prompt_spec_and_field_path_for_displacement_and_legacy_aliases(self):
@@ -571,6 +627,48 @@ class PromptSpecFieldAssistTest(unittest.TestCase):
             self.assertFalse(ba_body["fields"]["f_disp"].startswith("Displacement:"))
             self.assertFalse(ba_body["fields"]["f_end"].startswith("Final state:"))
 
+    def test_assist_block_structured_lowercases_speed_amplitude_and_instructs_label_free_prose(self):
+        """Fix #8: structured assist_block uses lowercase speed/amplitude options, label-free prose rules, and lowercases output."""
+        spec = _sample_v1_spec(advanced=True)
+        captured = []
+
+        async def fake_block_gen(system, user, images=(), **kwargs):
+            captured.append({"system": system, "user": user})
+            return json.dumps({
+                "fields": {
+                    "camera_movement": "Side tracking",
+                    "camera_speed": "Fast",
+                    "camera_amplitude": "Large",
+                }
+            })
+
+        with mock.patch.object(story_backend, "load_ai_settings", return_value={"backend": "openai_compatible"}), \
+             mock.patch.object(story_backend, "resolve_backend", return_value="openai_compatible"), \
+             mock.patch.object(story_backend, "generate_text", side_effect=fake_block_gen):
+            res = asyncio.run(
+                field_assist.assist_block({
+                    "block_key": "detail_camera",
+                    "scope": "shot",
+                    "shot_number": 1,
+                    "mode": "generate",
+                    "style": "short",
+                    "prompt_spec": spec,
+                    "fields": [
+                        {"id": "f_move", "field_key": "camera_movement", "field_path": "shots[0].camera_chain.movement", "shot_number": 1, "current_value": ""},
+                        {"id": "f_spd", "field_key": "camera_speed", "field_path": "shots[0].camera_chain.speed", "shot_number": 1, "current_value": ""},
+                        {"id": "f_amp", "field_key": "camera_amplitude", "field_path": "shots[0].camera_chain.amplitude", "shot_number": 1, "current_value": ""},
+                    ],
+                })
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["fields"]["f_spd"], "fast")
+        self.assertEqual(res["fields"]["f_amp"], "large")
+        sys_prompt = captured[0]["system"]
+        self.assertIn("slow, normal, fast", sys_prompt)
+        self.assertIn("small, normal, large", sys_prompt)
+        self.assertIn("prompt_spec", sys_prompt)
+        self.assertIn("ZERO 'Key: Value' cue prefixes", sys_prompt)
+
 
 class PromptConvertRouteTest(unittest.TestCase):
     def test_convert_route_deterministic_mode_converts_legacy_cues_and_reports_dropped_narratives(self):
@@ -681,6 +779,56 @@ class PromptConvertRouteTest(unittest.TestCase):
         self.assertNotIn("Camera movement:", compiled)
         self.assertNotIn("Dialogue:", compiled)
         self.assertEqual(body["unparsed_prose_shots"], [])
+
+    def test_convert_prompt_with_ai_preserves_exact_slot_names_without_double_prefix_and_warns_when_omitted(self):
+        """Fix #1: rules.mentions() slots already include kind prefix; never emit @imageimage1/@audioaudio1."""
+        src = (
+            "subject_definitions:\n"
+            "<Subject 1> is Nadia in a navy jacket; appearance reference: @image1; voice reference: @audio1\n\n"
+            "detailed_description:\n"
+            "[Shot 1] <Subject 1> sprints through the rainy alley.\n\n"
+            "overall_soundscape:\n"
+            "Rain.\n\n"
+            "non_diegetic_music:\n"
+            "N/A"
+        )
+        prompts_seen = []
+
+        # Case A: LLM preserves BOTH @image1 and @audio1 -> zero omission notes, zero double-prefix in prompt
+        spec_both = _sample_v1_spec(advanced=True)
+        spec_both["subject_definitions"][0]["sources"] = [
+            {"slot": "image1", "role": "appearance"},
+            {"slot": "audio1", "role": "voice"},
+        ]
+
+        async def fake_both(system, user, images=(), **kwargs):
+            prompts_seen.append(user)
+            return json.dumps(spec_both)
+
+        res_both = asyncio.run(
+            story_writer.convert_prompt_with_ai(src, advanced=True, backend_ctx={"generate_text": fake_both})
+        )
+        self.assertIn("@image1", prompts_seen[0])
+        self.assertIn("@audio1", prompts_seen[0])
+        self.assertNotIn("@imageimage1", prompts_seen[0])
+        self.assertNotIn("@audioaudio1", prompts_seen[0])
+        self.assertEqual(res_both["notes"], [])
+
+        # Case B: LLM drops @audio1 -> notes must flag omitted @audio1 (not @audioaudio1)
+        spec_missing_audio = _sample_v1_spec(advanced=True)
+        spec_missing_audio["subject_definitions"][0]["sources"] = [
+            {"slot": "image1", "role": "appearance"},
+        ]
+
+        async def fake_missing_audio(system, user, images=(), **kwargs):
+            return json.dumps(spec_missing_audio)
+
+        res_miss = asyncio.run(
+            story_writer.convert_prompt_with_ai(src, advanced=True, backend_ctx={"generate_text": fake_missing_audio})
+        )
+        self.assertEqual(len(res_miss["notes"]), 1)
+        self.assertIn("@audio1", res_miss["notes"][0])
+        self.assertNotIn("@audioaudio1", res_miss["notes"][0])
 
 
 if __name__ == "__main__":

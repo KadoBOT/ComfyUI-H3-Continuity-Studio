@@ -4,6 +4,7 @@ import * as model from '../../web/h3c_timeline_model.mjs';
 import * as videoLayers from '../../web/h3c_layers.mjs';
 import { splitBox, splitTiming } from '../../web/h3c_shot_split.mjs';
 import { shotTiming, editPromptShot } from '../../web/h3c_prompt_shots.mjs';
+import { shotFrames, buildStillPrompt } from '../../web/h3c_shot_preview.mjs';
 import {
   FEATURE,
   createEmptyPromptSpec,
@@ -409,4 +410,30 @@ test('shotTiming and editPromptShot operate natively on structured prompt_spec',
   assert.equal(removed.boxes[1].prompt_spec.shots[1].number, 2);
   assert.equal(removed.boxes[1].prompt_spec.shots[1].start_ms, 4000);
   assert.deepEqual(removed.boxes[1].prompt_spec.retention_analysis[1].shots, [2]);
+});
+
+test('Review #2: shotFrames uses live carryMs on continuing structured clips and buildStillPrompt isolates visual prompt', () => {
+  const spec = sampleSpec();
+  const state = model.parseState(JSON.stringify({
+    requires: [FEATURE],
+    boxes: [
+      { id: 'b1', frames: 96, exact: true, seed: 1, cut: true, prompt: 'Opening clip.' },
+      { id: 'b2', frames: 144, exact: true, seed: 2, cut: false, prompt: '', prompt_spec: spec },
+    ],
+  }));
+
+  // Continuing clip with context = 39 (carry = 39 frames, 1625ms):
+  // Shot 2 start_ms = 2500ms -> 60 clip-local frames -> generated = 99 -> frame = 99 - (39 - 1) = 61 (NOT shifted down by 38 to 22!)
+  const frames = shotFrames(state, 1, 39);
+  assert.equal(frames.length, 3);
+  assert.deepEqual(frames[0], { shot: 1, frame: 0 });
+  assert.deepEqual(frames[1], { shot: 2, frame: 61 });
+  assert.deepEqual(frames[2], { shot: 3, frame: 97 });
+
+  // buildStillPrompt (legacyStillPrompt path) isolates Shot 2 visual prompt without leaking Shot 1 dialogue or soundscape/music
+  const stillShot2 = buildStillPrompt(state, 1, { kind: 'shot', shot: 2 });
+  assert.match(stillShot2, /banks tightly between brick walls/i);
+  assert.doesNotMatch(stillShot2, /<d>/);
+  assert.doesNotMatch(stillShot2, /overall_soundscape:|non_diegetic_music:/);
+  assert.doesNotMatch(stillShot2, /Move now!/);
 });

@@ -40,6 +40,7 @@ def merge_continuing(text, first_id, last_id):
     merged = copy.deepcopy(raw[start])
     merged["frames"] = total
     merged.pop("seconds", None)
+    merged.pop("prompt_spec", None)
     merged["prompt"] = "\n\n".join(parsed.boxes[index].prompt.strip() for index in range(start, end + 1)
                                    if parsed.boxes[index].prompt.strip())
     merged["last"] = raw[end].get("last", "")
@@ -51,6 +52,20 @@ def merge_continuing(text, first_id, last_id):
                     merged.setdefault(key, []).append({**item, "frame": item["frame"] + offset})
         offset += played[position]
     data["boxes"] = raw[:start] + [merged] + raw[end + 1:]
+    if rules.STRUCTURED_PROMPTS_FEATURE in (data.get("requires") or ()):
+        has_structured = any(
+            isinstance(b, dict) and (
+                b.get("prompt_spec") is not None
+                or any(isinstance(l, dict) and l.get("prompt_spec") is not None for l in (b.get("layers") or ()))
+            )
+            for b in data["boxes"]
+        )
+        if not has_structured:
+            reqs = [r for r in data["requires"] if r != rules.STRUCTURED_PROMPTS_FEATURE]
+            if reqs:
+                data["requires"] = reqs
+            else:
+                data.pop("requires", None)
     data["max_frames"] = max(data.get("max_frames", rules.MAX_FRAMES), total)
     result = json.dumps(data)
     rules.parse(result)

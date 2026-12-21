@@ -125,12 +125,14 @@ class TimelineOperation(BaseModel):
     # structured prompt_spec
     prompt_spec: dict[str, Any] | None = None
     prompt_spec_patch: dict[str, Any] | None = None
+    carry_ms: StrictInt | None = None
 
 
 _AUDIO_MENTION_RE = re.compile(r'(?<![\w@])@(audio\d+)(?!\w)', re.IGNORECASE)
 _WIRED_AUDIO_SLOTS = frozenset({'audio1', 'audio2', 'audio3'})
 _ENTITY_ID_RE = re.compile(r'^e[1-9]\d*$')
 _PICTURE_SLOT_RE = re.compile(r'^image[1-9]\d*$')
+_SHOT_CLOCK_RE = re.compile(r'(?m)^([ \t]*\[Shot\s+(?:[2-9]|[1-9]\d+)\]\s+At\s+)(\d{2,}):(\d{2})\.(\d{3})(,)')
 _STORY_PATCH_STR_FIELDS = frozenset({
     'title',
     'premise',
@@ -485,6 +487,18 @@ def _sync_structured_prompts_requires(tl: dict[str, Any]) -> None:
             reqs[:] = [r for r in reqs if r != _STRUCTURED_PROMPTS_FEATURE]
             if not reqs:
                 tl.pop('requires', None)
+
+
+def _shift_shot_clocks_ms(prompt: str, carry_ms: int) -> str:
+    if not prompt or carry_ms <= 0:
+        return prompt
+
+    def _replace(match: re.Match[str]) -> str:
+        prefix, minutes, seconds, millis, comma = match.groups()
+        total_ms = int(minutes) * 60000 + int(seconds) * 1000 + int(millis) + carry_ms
+        return f'{prefix}{total_ms // 60000:02d}:{(total_ms // 1000) % 60:02d}.{total_ms % 1000:03d}{comma}'
+
+    return _SHOT_CLOCK_RE.sub(_replace, prompt)
 
 
 def _resolve_prompt_spec_target(
@@ -1367,8 +1381,12 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             applied.append(f'patch_prompt_spec:{label}')
 
         elif op == 'detach_prompt_spec':
+            if item.carry_ms is not None and item.carry_ms < 0:
+                raise StudioError('detach_prompt_spec carry_ms must be >= 0.', code='invalid_arguments', status=400)
             target_video, label = _resolve_prompt_spec_target(tl, item.box_id, item.layer_id, 'detach_prompt_spec')
-            target_video.pop('prompt_spec', None)
+            had_spec = target_video.pop('prompt_spec', None) is not None
+            if had_spec and item.carry_ms and isinstance(target_video.get('prompt'), str):
+                target_video['prompt'] = _shift_shot_clocks_ms(target_video['prompt'], int(item.carry_ms))
             _sync_structured_prompts_requires(tl)
             applied.append(f'detach_prompt_spec:{label}')
 

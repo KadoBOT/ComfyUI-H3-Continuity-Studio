@@ -1,10 +1,10 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=20b26397e4c2';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {MentionLayer} from './h3c_mentions.mjs?v=924281c47c6e';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=8c04e4e986a7';
+import {MentionLayer} from './h3c_mentions.mjs?v=1725ba2b173e';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=754fe5ae1f4f';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=29ea7acbdfe1';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=3e2d96e1498b';
 import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=31b272a9507c';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=f6f3e0c24d0b';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
@@ -167,6 +167,7 @@ export class PromptFormPanel {
     let tab='shots';
     let focusKey=null;
     if(w.code==='summary_camera_leak'||w.path==='summary'){tab='summary';focusKey='Summary';}
+    else if(w.path==='style'){tab='shots';focusKey='Clip style';}
     else if(w.code==='unbound_subject_ref'){tab='subject_definitions';}
     else if(w.code==='camera_height_clash'){tab='detail_camera';focusKey=`Shot ${shot} Camera position`;}
     else if(w.code==='dof_focus_clash'){tab='detail_camera';focusKey=`Shot ${shot} Depth of field`;}
@@ -307,11 +308,17 @@ export class PromptFormPanel {
     if(editor.readOnly?.length)return;
     if(this._usesSpecMode(video)) {
       try {
+        const layerId=editor.pickedLayer?.()?.id??null;
+        const working=structuredClone(editor.state);
         if(!this._isStructured(video)) {
-          this._commitSpec(this._currentSpec(video),{structural:true});
+          const wTarget=layerId?working.boxes[editor.selected].layers?.find(v=>v.id===layerId):working.boxes[editor.selected];
+          if(wTarget) {
+            wTarget.prompt_spec=this._currentSpec(video);
+            wTarget.prompt=compilePromptSpec(wTarget.prompt_spec);
+          }
         }
-        const trial=editPromptShot(editor.state,editor.selected,change,editor.host.context(),editor.pickedLayer?.()?.id??null);
-        const next=editor.pickedLayer?.()?trial.boxes[editor.selected].layers.find(v=>v.id===video.id):trial.boxes[editor.selected];
+        const trial=editPromptShot(working,editor.selected,change,editor.host.context(),layerId);
+        const next=layerId?trial.boxes[editor.selected].layers.find(v=>v.id===video.id):trial.boxes[editor.selected];
         const previews=video.previews;
         this.drafts.delete(key);this.newShot=false;this.message='';
         video.previews=next.previews;
@@ -1266,6 +1273,18 @@ export class PromptFormPanel {
       parent.append(el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.'));
       parent.append(button('Use typed dialogue',()=>{if(!this.canLeave()||ro)return;editor.host.undoStep?.();video.dialogue='manual';editor.commit();editor.host.undoStep?.();this.render();}));
     }
+    const clipStyleRow=el('div','h3pf-row');
+    this._specField(clipStyleRow,{
+      label:'Clip style',
+      value:spec.style,
+      fieldKey:'style',
+      fieldPath:'style',
+      area:false,
+      suggestions:styleSug,
+      placeholder:'Overall visual style for this clip (optional)…',
+      apply:(draft,v)=>{draft.style=v;},
+    });
+    parent.append(clipStyleRow);
     spec.shots.forEach((shot,si)=>{
       const shotNum=shot.number??(si+1);
       const tShot=timing.shots[si]??{number:shotNum,seconds:si?shot.start_ms/1000:0,cut:shot.transition==='cut'?true:shot.transition==='continue'?false:null};
@@ -1320,7 +1339,7 @@ export class PromptFormPanel {
       this._specField(row,{
         label:`Shot ${shotNum} Main Action`,
         value:shot.action_chain.primary_action,
-        fieldKey:'action',
+        fieldKey:'primary_action',
         fieldPath:`shots[${si}].action_chain.primary_action`,
         shotNumber:shotNum,
         placeholder:'Primary physical action happening in this shot…',
@@ -1437,7 +1456,7 @@ export class PromptFormPanel {
         });
         this._specField(row,{
           label:`Shot ${shotNum} Primary action`,value:shot.action_chain.primary_action,
-          fieldKey:'action',fieldPath:`shots[${si}].action_chain.primary_action`,shotNumber:shotNum,
+          fieldKey:'primary_action',fieldPath:`shots[${si}].action_chain.primary_action`,shotNumber:shotNum,
           apply:(d,v)=>{d.shots[si].action_chain.primary_action=v;},collector:shotFields,
         });
         const slotKey=`${videoId}:${shotNum}:spec_action`;
@@ -1663,14 +1682,13 @@ export class PromptFormPanel {
         }
       }
       row.append(el('strong',null,val.target||''));
+      const sources=isDraft?(val.sources??[]):(this.drafts.get('spec-def-src:'+idx)?.sources??val.sources??[]);
       const defActions=[
         this._iconAction('addSource','Add source',()=>{
-          const nextSources=[...(val.sources??[]),{slot:'',role:''}];
+          const nextSources=[...sources,{slot:'',role:''}];
           if(isDraft){update({sources:nextSources},{rerender:true});}
           else {
-            const draftList=this.drafts.get('spec-def-src:'+idx)?.sources??nextSources;
             this.drafts.set('spec-def-src:'+idx,{sources:nextSources});
-            void draftList;
             this.render();
           }
         }),
@@ -1695,7 +1713,6 @@ export class PromptFormPanel {
           collector,
         });
       }
-      const sources=isDraft?(val.sources??[]):(this.drafts.get('spec-def-src:'+idx)?.sources??val.sources??[]);
       sources.forEach((src,at)=>{
         const updateSrc=(patch)=>{
           const nextSources=sources.map((s,i)=>i===at?{...s,...patch}:s);
@@ -1707,7 +1724,21 @@ export class PromptFormPanel {
             this.drafts.set('spec-def-src:'+idx,{sources:nextSources});
           }
         };
-        this.field(row,`${val.target} source ${at+1}`,src.slot,slot=>updateSrc({slot}),{options:(this.editor.referenceOptions?.()??[]).map(r=>[r.name,r.title||r.name])});
+        const removeSrc=()=>{
+          const nextSources=sources.filter((_,i)=>i!==at);
+          if(isDraft){update({sources:nextSources},{rerender:true});return;}
+          if(nextSources.every(s=>s.slot)) {
+            this.drafts.delete('spec-def-src:'+idx);
+            this._mutateSpec(draft=>{if(draft.subject_definitions[idx])draft.subject_definitions[idx].sources=nextSources;},{structural:true,rerender:true});
+          } else {
+            this.drafts.set('spec-def-src:'+idx,{sources:nextSources});
+            this.render();
+          }
+        };
+        this.field(row,`${val.target} source ${at+1}`,src.slot,slot=>updateSrc({slot}),{
+          options:(this.editor.referenceOptions?.()??[]).map(r=>[r.name,r.title||r.name]),
+          actions:[this._iconAction('trash',`Remove ${val.target} source ${at+1}`,removeSrc,Boolean(this.editor.readOnly?.length))],
+        });
         this.field(row,`${val.target} source ${at+1} role`,src.role,role=>updateSrc({role}),{suggestions:['appearance','environment','clothing','style','object','pose']});
       });
     };
@@ -1887,7 +1918,7 @@ export class PromptFormPanel {
     if(name==='subject_definitions')return !spec.subject_definitions.length;
     if(name==='summary')return !(spec.summary||spec.task_types.length);
     if(name==='retention_analysis')return !spec.retention_analysis.length;
-    if(name==='shots')return !spec.shots.some(s=>s.subject_state.summary||s.action_chain.primary_action||s.composition.framing||s.composition.shot_size||s.camera_chain.movement||s.style||s.dialogue.length||s.scene_sound);
+    if(name==='shots')return !(spec.style||spec.shots.some(s=>s.subject_state.summary||s.action_chain.primary_action||s.composition.framing||s.composition.shot_size||s.camera_chain.movement||s.style||s.dialogue.length||s.scene_sound));
     if(name==='overall_soundscape')return !(spec.overall_soundscape||spec.shots.some(s=>s.scene_sound));
     if(name==='non_diegetic_music')return !spec.non_diegetic_music;
     if(name==='alignment')return !spec.alignment.length;

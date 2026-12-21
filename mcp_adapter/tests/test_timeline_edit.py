@@ -930,3 +930,62 @@ class TimelineEditTest(unittest.TestCase):
                         [TimelineOperation(op='patch_prompt_spec', box_id='b1', prompt_spec_patch=bad_patch)],
                     )
                 self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_detach_prompt_spec_shifts_shot_clocks_by_carry_ms_once_and_rejects_negative(self):
+        self.doc['timeline']['requires'] = ['structured-prompts-1']
+        self.doc['timeline']['boxes'].append({
+            'id': 'b2',
+            'frames': 121,
+            'seed': 18446744073709551614,
+            'cut': False,
+            'prompt_spec': {
+                'version': 1,
+                'advanced': False,
+                'shots': [
+                    {'number': 1, 'action_chain': {'primary_action': 'Continues walking'}},
+                    {'number': 2, 'start_ms': 2500, 'transition': 'cut', 'action_chain': {'primary_action': 'Turns around'}},
+                    {'number': 10, 'start_ms': 59750, 'transition': 'continue', 'action_chain': {'primary_action': 'Exits frame'}},
+                ],
+            },
+            'prompt': (
+                'integrated_multimodal_description:\n'
+                '[Shot 1] Continues walking. Mentions At 00:02.500, in prose.\n'
+                '[Shot 2] At 00:02.500, the camera cuts to a new shot. Turns around.\n'
+                '[Shot 10] At 00:59.750, the view continues without a cut. Exits frame.\n\n'
+                'overall_soundscape:\nN/A\n\nnon_diegetic_music:\nN/A'
+            ),
+        })
+
+        # Negative carry_ms fails cleanly with 400 / invalid_arguments.
+        with self.assertRaises(StudioError) as bad_err:
+            self.tools.h3_timeline_edit(
+                self.target,
+                copy.deepcopy(self.rev),
+                [TimelineOperation(op='detach_prompt_spec', box_id='b2', carry_ms=-1)],
+            )
+        self.assertEqual(bad_err.exception.code, 'invalid_arguments')
+        self.assertEqual(bad_err.exception.status, 400)
+
+        # Positive carry_ms shifts Shot 2+ timestamps into the continuing clip's generation clock.
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='detach_prompt_spec', box_id='b2', carry_ms=500)],
+        )
+        self.assertEqual(res1['applied_operations'], ['detach_prompt_spec:b2'])
+        saved1 = json.loads(res1['document_json'])
+        b2 = saved1['timeline']['boxes'][1]
+        self.assertNotIn('prompt_spec', b2)
+        self.assertNotIn('structured-prompts-1', saved1['timeline'].get('requires', []))
+        self.assertIn('[Shot 1] Continues walking. Mentions At 00:02.500, in prose.', b2['prompt'])
+        self.assertIn('[Shot 2] At 00:03.000, the camera cuts to a new shot. Turns around.', b2['prompt'])
+        self.assertIn('[Shot 10] At 01:00.250, the view continues without a cut. Exits frame.', b2['prompt'])
+
+        # Calling detach_prompt_spec again on the already-raw box does not double-shift timestamps.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='detach_prompt_spec', box_id='b2', carry_ms=500)],
+        )
+        saved2 = json.loads(res2['document_json'])
+        self.assertEqual(saved2['timeline']['boxes'][1]['prompt'], b2['prompt'])

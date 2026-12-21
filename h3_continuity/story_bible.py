@@ -345,8 +345,11 @@ def assign(timeline, box_id, entity_id):
         label = f'<Subject {number}>'
         desc_text = re.sub(r'\s*\n\s*', ' ', description or entity['name']).strip()
         has_inline_img = any(kind == 'image' for kind, _ in rules.mentions(desc_text))
-        sources = [] if has_inline_img else [{'slot': slot, 'role': 'appearance'} for slot in pictures]
+        role = 'environment' if entity.get('kind') == 'place' else 'appearance'
+        sources = [] if has_inline_img else [{'slot': slot, 'role': role} for slot in pictures]
         spec['subject_definitions'].append({'target': label, 'description': desc_text, 'sources': sources})
+        if spec.get('mode') == 'base':
+            spec['mode'] = 'auto'
         if pictures and not any(r.get('target') == label for r in spec['retention_analysis']):
             spec['retention_analysis'].append({
                 'target': label,

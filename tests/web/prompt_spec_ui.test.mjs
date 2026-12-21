@@ -405,6 +405,8 @@ test('test_raw_preview_displays_carry_shifted_clock_while_persisting_local_start
   assert.equal(h.stored().boxes[1].prompt_spec, undefined);
   assert.equal(h.editor.promptEl.readOnly, false);
   assert.match(h.stored().boxes[1].prompt, /Streetlights blink on\./);
+  // Review #4: Detach on a continuing clip MUST preserve carry-shifted clock (00:03.000, not 00:02.500) so re-converting doesn't double-subtract carryMs!
+  assert.match(h.stored().boxes[1].prompt, /\[Shot 2\] At 00:03\.000, the camera cuts to a new shot\./);
   assert.ok(!model.requiredFeatures(h.editor.state).includes(FEATURE));
 });
 
@@ -562,4 +564,93 @@ test('test_cast_apply_updates_prompt_specs_atomically', async () => {
   editor.state.boxes[0].prompt_spec.shots[0].action_chain.primary_action = 'User edited while in flight.';
   resolveLate(structuredClone(answer));
   assert.equal(await pending, false);
+});
+
+test('Review #9 & #11: Clip style field + style warning jump, atomic blank-clip applyShot, multi-add/remove subject sources, and primary_action fieldKey', async () => {
+  // 1. Clip-level style editable in Sections and reachable via style warning pill
+  const spec = createEmptyPromptSpec({ advanced: false });
+  spec.style = '35mm film aesthetic';
+  spec.shots[0].action_chain.primary_action = 'She crosses the courtyard.';
+  const h = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 192, exact: true, seed: 1, cut: true, prompt: '', prompt_spec: spec }],
+  });
+  const styleWarn = findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === 'unsolicited_screen_fx')[0];
+  assert.ok(styleWarn, 'Must surface unsolicited_screen_fx pill for spec.style');
+  styleWarn.click();
+  assert.equal(h.panel.section, 'shots');
+  const clipStyleInp = h.field('Clip style');
+  assert.ok(clipStyleInp, 'Clip style field must be rendered in Sections mode');
+  assert.equal(clipStyleInp.value, '35mm film aesthetic');
+  h.input('Clip style', 'Crisp natural live-action cinematography');
+  assert.equal(h.stored().boxes[0].prompt_spec.style, 'Crisp natural live-action cinematography');
+  assert.match(h.stored().boxes[0].prompt, /Crisp natural live-action cinematography\./);
+  assert.equal(findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === 'unsolicited_screen_fx').length, 0);
+
+  // 2. Review #11: Main Action (Shots) and Primary action (Action tab) both send field_key: 'primary_action'
+  const mainAssistBtn = findAll(h.panel.root, (n) => n.getAttribute?.('aria-label') === 'Enhance Shot 1 Main Action with AI')[0];
+  assert.ok(mainAssistBtn);
+  mainAssistBtn.click();
+  buttonNamed(h.panel.root, 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.assistCalls.at(-1).field_key, 'primary_action');
+  assert.equal(h.assistCalls.at(-1).field_path, 'shots[0].action_chain.primary_action');
+  buttonNamed(h.panel.root, 'Discard').click();
+
+  h.advancedSwitch().click();
+  h.openTab('Action');
+  const primAssistBtn = findAll(h.panel.root, (n) => n.getAttribute?.('aria-label') === 'Enhance Shot 1 Primary action with AI')[0];
+  assert.ok(primAssistBtn);
+  primAssistBtn.click();
+  buttonNamed(h.panel.root, 'Enhance').click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(h.assistCalls.at(-1).field_key, 'primary_action');
+  assert.equal(h.assistCalls.at(-1).field_path, 'shots[0].action_chain.primary_action');
+  buttonNamed(h.panel.root, 'Discard').click();
+
+  // 3. Review #9: applyShot on blank clip validates BEFORE committing (no mutation/undo on error, single undo on valid Add shot)
+  const blank = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 192, exact: true, seed: 1, cut: true, prompt: '' }],
+  });
+  const initHist = blank.history.entries.length;
+  buttonNamed(blank.panel.root, 'Add shot').click();
+  const newStartInp = blank.field('New shot start (seconds)');
+  newStartInp.value = '-1';
+  newStartInp.fire('input');
+  buttonNamed(blank.panel.root, 'Apply new shot').click();
+  assert.equal(blank.stored().boxes[0].prompt_spec, undefined, 'Invalid Add shot on blank clip must NOT initialize prompt_spec');
+  assert.equal(blank.history.entries.length, initHist, 'Invalid Add shot must NOT push an undo entry');
+
+  const newStartInp2 = blank.field('New shot start (seconds)');
+  newStartInp2.value = '2.5';
+  newStartInp2.fire('input');
+  buttonNamed(blank.panel.root, 'Apply new shot').click();
+  assert.equal(blank.stored().boxes[0].prompt_spec.shots.length, 2);
+  assert.equal(blank.stored().boxes[0].prompt_spec.shots[1].start_ms, 2500);
+  assert.equal(blank.history.entries.length, initHist + 1, 'Valid Add shot on blank clip must create exactly 1 undo step');
+
+  // 4. Review #9: _specSubjectsTab multi-add source preserves prior draft row AND Remove source deletes existing source cleanly
+  const subSpec = createEmptyPromptSpec({ advanced: false });
+  subSpec.subject_definitions = [
+    { target: '<Subject 1>', description: 'Nadia', sources: [{ slot: 'image1', role: 'appearance' }] },
+  ];
+  const sh = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 120, exact: true, seed: 1, cut: true, prompt: '', prompt_spec: subSpec }],
+  });
+  sh.editor.referenceOptions = () => [
+    { name: 'image1', title: 'Nadia front' },
+    { name: 'image2', title: 'Nadia side' },
+    { name: 'image3', title: 'Nadia back' },
+  ];
+  sh.openTab('Subjects & references');
+  // Click Add source twice -> 3 source rows total (1 committed + 2 drafts), never clobbering 1st draft!
+  findAll(sh.panel.root, (n) => n.getAttribute?.('aria-label') === 'Add source')[0].click();
+  findAll(sh.panel.root, (n) => n.getAttribute?.('aria-label') === 'Add source')[0].click();
+  assert.ok(sh.field('<Subject 1> source 2'));
+  assert.ok(sh.field('<Subject 1> source 3'));
+  // Remove both draft rows then remove existing source 1 cleanly without stalling in drafts
+  findAll(sh.panel.root, (n) => n.getAttribute?.('aria-label') === 'Remove <Subject 1> source 3')[0].click();
+  findAll(sh.panel.root, (n) => n.getAttribute?.('aria-label') === 'Remove <Subject 1> source 2')[0].click();
+  findAll(sh.panel.root, (n) => n.getAttribute?.('aria-label') === 'Remove <Subject 1> source 1')[0].click();
+  assert.equal(sh.stored().boxes[0].prompt_spec.subject_definitions[0].sources.length, 0);
+  assert.equal(sh.panel.hasDrafts(), false);
 });

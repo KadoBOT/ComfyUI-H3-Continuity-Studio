@@ -656,6 +656,7 @@ def prepare(body):
                 frame=frame,
                 played=played,
                 carried=carried,
+                prompt_spec=parsed.boxes[index].prompt_spec,
             )
             if projected:
                 effective_input_prompt = projected
@@ -1195,7 +1196,13 @@ def _frame_reference_scope(body, parsed, index, frame, context):
     number = target.get('shot', 1)
     if len(shots) > 1 and target['kind'] in ('last', 'patch_frame'):
         played, carried = rules.box_length(parsed, index, context)
-        frames = rules._shot_frames(prompt, carried, played - (0 if carried else 1))
+        box_obj = parsed.boxes[index]
+        timing_prompt = (
+            rules.prompt_spec.compile_prompt_spec(box_obj.prompt_spec, carry_ms=round(carried * 1000 / rules.FPS))
+            if (box_obj.prompt_spec is not None and carried and prompt == clip)
+            else prompt
+        )
+        frames = rules._shot_frames(timing_prompt, carried, played - (0 if carried else 1))
         number = max((n for n in frames if frames[n] <= frame), key=lambda n: (frames[n], n), default=1)
     shot = shots[0] if len(shots) == 1 else next((shot for shot in shots if shot['number'] == number), None)
     text = '\n'.join(filter(None, (_visual(style), _visual(shot['text']) if shot else '')))
@@ -1277,6 +1284,7 @@ def resolve_continuity_context(body):
             frame=frame,
             played=played,
             carried=carried,
+            prompt_spec=parsed.boxes[index].prompt_spec,
         )
         if projected:
             target_prompt = projected

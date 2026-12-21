@@ -1661,6 +1661,7 @@ def build_block_prompts(
     block_label = block_spec["label"]
     ctx = context if isinstance(context, dict) else {}
     effective_spec = prompt_spec if isinstance(prompt_spec, dict) else (ctx.get("prompt_spec") if isinstance(ctx.get("prompt_spec"), dict) else None)
+    is_structured = effective_spec is not None or any(item.get("field_path") for _, item in slot_entries)
     h3_rules = COMPACT_H3_RULES if style == "short" else prompt_guidance.H3_WRITING_RULES
 
     present_scales: list[str] = []
@@ -1680,6 +1681,8 @@ def build_block_prompts(
         line = f"- {fk} ({spec['label']}): {spec['guidance']}"
         suggestions = spec.get("suggestions")
         if suggestions:
+            if is_structured and fk in ("camera_speed", "camera_amplitude"):
+                suggestions = tuple(s.lower() for s in suggestions)
             line += f" Canonical options: {', '.join(suggestions)}."
         field_guide_lines.append(line)
 
@@ -1689,6 +1692,13 @@ def build_block_prompts(
         f"Block cohesion guidance ({block_label}):\n{block_spec['guidance']}",
         f"Writing style: {_STYLE_TITLES[style]}\n" + "\n".join(scale_lines),
     ]
+    if is_structured:
+        sys_parts.append(
+            "Structured JSON prompt rule: This clip uses `prompt_spec` v1 compiled into clean natural prose. "
+            "Write crisp natural sentences or phrases with ZERO 'Key: Value' cue prefixes and without duplicating "
+            "neighboring chain steps. Use canonical lowercase enum tokens for camera_speed (slow, normal, fast) "
+            "and camera_amplitude (small, normal, large)."
+        )
     if "dialogue_words" in distinct_keys:
         sys_parts.append(
             "Duration limit: Playable shot duration strictly overrides and caps the writing style's word/sentence "
@@ -1804,6 +1814,7 @@ def clean_block_output(
     slot_entries: list[tuple[str, dict]],
     *,
     mode: str,
+    structured: bool = False,
 ) -> dict[str, str]:
     """Parse JSON block reply, sanitize each field via clean_field_output, and enforce clearable rules."""
     try:
@@ -1855,6 +1866,11 @@ def clean_block_output(
                         cleaned = "" if clearable else current
                     else:
                         raise
+                if structured or item.get("field_path"):
+                    if item["field_key"] == "camera_speed" and cleaned.lower() in prompt_spec_mod.SPEED_ENUM:
+                        cleaned = cleaned.lower()
+                    elif item["field_key"] == "camera_amplitude" and cleaned.lower() in prompt_spec_mod.AMPLITUDE_ENUM:
+                        cleaned = cleaned.lower()
 
         result[fid] = cleaned
         if cleaned.strip():
@@ -1986,5 +2002,6 @@ async def assist_block(body: dict, *, comfy=None) -> dict:
                 raise FieldAssistError(f"Could not generate suggestion: {scrubbed}") from err
             raise
 
-    cleaned = clean_block_output(raw, slot_entries, mode=mode)
+    is_structured_block = raw_spec is not None or any(item.get("field_path") for item in fields)
+    cleaned = clean_block_output(raw, slot_entries, mode=mode, structured=is_structured_block)
     return {"ok": True, "fields": cleaned, "backend": backend}
