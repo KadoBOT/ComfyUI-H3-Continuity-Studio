@@ -116,7 +116,7 @@ class ProtectionSaveTest(unittest.TestCase):
         self.assertEqual(mode_in.default, 'full')
         self.assertEqual(list(mode_in.options), ['full', 'photometric', 'contrast_only'])
         self.assertEqual(next(v for v in schema.inputs if v.id == 'attention_balance').default, 1.0)
-        self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'feature_guard').default, 0.0)
+        self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'feature_guard').default, 0.55)
         self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'tail_noise_aug').default, 0.0)
         self.assertEqual([v.io_type for v in schema.outputs],['MODEL','LATENT','H3C_SEGMENT','STRING'])
         self.assertIn(cls,asyncio.run(extension.H3ContinuityExtension().get_node_list()))

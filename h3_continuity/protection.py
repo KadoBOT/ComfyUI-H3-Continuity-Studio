@@ -20,7 +20,7 @@ FEATURE_GUARD_BLOCKS = (26, 29, 32, 35, 38, 41, 44, 47)
 FEATURE_GUARD_RATE = 0.045
 FEATURE_GUARD_MIN_RETAIN = 0.85
 FEATURE_GUARD_SEAM_TAPER = 0.65
-DEFAULT_FEATURE_GUARD = 0.0
+DEFAULT_FEATURE_GUARD = 0.55
 DEFAULT_TAIL_NOISE_AUG = 0.0
 MAX_TAIL_NOISE_AUG = 0.30
 TAIL_NOISE_STEP_CAP = 0.45
@@ -1311,7 +1311,7 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                  io.Float.Input('feature_guard', default=DEFAULT_FEATURE_GUARD, min=0.0, max=1.0,
                                                 step=0.05, optional=True,
                                                 tooltip='Veda-compatible DiT mid-late double_block spatial HF damping on '
-                                                        'carried prefix hidden tokens only (0 = off).'),
+                                                        'carried prefix hidden tokens only (default 0.55; 0 = off).'),
                                  io.Float.Input('tail_noise_aug', default=DEFAULT_TAIL_NOISE_AUG, min=0.0,
                                                 max=MAX_TAIL_NOISE_AUG, step=0.01, optional=True,
                                                 tooltip='Opt-in zero-VAE in-loop tapered Flow-Matching noise augmentation '
