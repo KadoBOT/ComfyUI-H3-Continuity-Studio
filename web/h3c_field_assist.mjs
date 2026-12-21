@@ -1,7 +1,7 @@
 import {decorateIcon} from './h3c_icons.mjs?v=2123dfc8c97d';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {shotTiming} from './h3c_prompt_shots.mjs?v=3480d97134bf';
-import {lookAt} from './h3c_timeline_model.mjs?v=8879f06baf9f';
+import {shotTiming} from './h3c_prompt_shots.mjs?v=8c04e4e986a7';
+import {lookAt} from './h3c_timeline_model.mjs?v=9e4a23165f24';
 
 export const ACTIVE_ASSIST_MESSAGE = 'Finish, discard, or cancel the active AI suggestion first.';
 export const LEAVE_ASSIST_MESSAGE = 'Accept, discard, or cancel the active AI suggestion before leaving this clip.';
@@ -101,6 +101,13 @@ export class FieldAssistController {
       if (WRITING_STYLE_VALUES.has(select.value)) this.selectedStyle = select.value;
     });
     return select;
+  }
+
+  _videoSignature(video) {
+    if (!video) return '';
+    return video.prompt_spec && typeof video.prompt_spec === 'object'
+      ? JSON.stringify(video.prompt_spec)
+      : String(video.prompt ?? '');
   }
 
   canAssist() {
@@ -231,7 +238,7 @@ export class FieldAssistController {
     }
 
     if (isActive) {
-      if (this.session.state === 'preview' && this.panel.editor.video?.()?.prompt !== this.session.expectedSource) {
+      if (this.session.state === 'preview' && this._videoSignature(this.panel.editor.video?.()) !== this.session.expectedSource) {
         this.session.stale = true;
       }
       this._mountBar(entry, {focus: false});
@@ -288,7 +295,7 @@ export class FieldAssistController {
     anchor.append(trigger);
 
     if (isActive) {
-      if (this.session.state === 'preview' && this.panel.editor.video?.()?.prompt !== this.session.expectedSource) {
+      if (this.session.state === 'preview' && this._videoSignature(this.panel.editor.video?.()) !== this.session.expectedSource) {
         this.session.stale = true;
       }
       this._mountBlockBar(entry, {focus: false});
@@ -643,7 +650,7 @@ export class FieldAssistController {
 
     session.boxId = editor.box?.()?.id ?? video.id;
     session.videoId = video.id;
-    session.expectedSource = video.prompt;
+    session.expectedSource = this._videoSignature(video);
     session.originalValue = entry.input.value;
     session.initialMode = session.originalValue.trim() ? 'enhance' : 'generate';
     session.initialFeedback = session.feedback.trim();
@@ -735,8 +742,11 @@ export class FieldAssistController {
       ? entry.meta.itemLabel()
       : (entry.meta.itemLabel ?? '');
 
+    const liveVideo = this.panel.editor.video?.();
     const payload = {
       field_key: entry.meta.fieldKey,
+      ...(entry.meta.fieldPath ? { field_path: entry.meta.fieldPath } : {}),
+      ...(liveVideo?.prompt_spec && typeof liveVideo.prompt_spec === 'object' ? { prompt_spec: structuredClone(liveVideo.prompt_spec) } : {}),
       mode,
       style: this.selectedStyle,
       current_value: mode === 'enhance' ? currentValue : '',
@@ -765,7 +775,7 @@ export class FieldAssistController {
       session.hasProposal = true;
       session.followUp = '';
       session.error = '';
-      session.stale = video.prompt !== session.expectedSource;
+      session.stale = this._videoSignature(video) !== session.expectedSource;
       session.state = 'preview';
 
       this._syncDiscardButton();
@@ -790,7 +800,7 @@ export class FieldAssistController {
       const message = String(err?.message || err || 'Could not generate suggestion.');
       session.error = message;
       if (session.hasProposal) {
-        session.stale = video.prompt !== session.expectedSource;
+        session.stale = this._videoSignature(video) !== session.expectedSource;
         session.state = 'preview';
       } else {
         session.state = 'error';
@@ -810,7 +820,7 @@ export class FieldAssistController {
       this.reset();
       return;
     }
-    if (video.prompt !== session.expectedSource || editor.readOnly?.length) {
+    if (this._videoSignature(video) !== session.expectedSource || editor.readOnly?.length) {
       session.stale = true;
       const liveEntry = this.fields.get(session.fieldId) ?? entry;
       if (liveEntry) this._mountBar(liveEntry, {focus: false});
@@ -1093,7 +1103,7 @@ export class FieldAssistController {
     const nonEmpty = [...origMap.values()].some((v) => v.trim() !== '');
     session.boxId = editor.box?.()?.id ?? video.id;
     session.videoId = video.id;
-    session.expectedSource = video.prompt;
+    session.expectedSource = this._videoSignature(video);
     session.originalValues = origMap;
     session.initialMode = nonEmpty ? 'enhance' : 'generate';
     session.initialFeedback = session.feedback.trim();
@@ -1192,6 +1202,7 @@ export class FieldAssistController {
       return {
         id: f.id,
         field_key: f.fieldKey,
+        ...(f.fieldPath ? { field_path: f.fieldPath } : {}),
         label: f.label,
         shot_number: f.shotNumber ?? null,
         item_index: f.itemIndex ?? null,
@@ -1202,10 +1213,12 @@ export class FieldAssistController {
       };
     });
 
+    const liveVideo = this.panel.editor.video?.();
     const payload = {
       block_key: entry.meta.blockKey,
       scope: entry.meta.scope,
       shot_number: entry.meta.shotNumber ?? null,
+      ...(liveVideo?.prompt_spec && typeof liveVideo.prompt_spec === 'object' ? { prompt_spec: structuredClone(liveVideo.prompt_spec) } : {}),
       mode,
       style: this.selectedStyle,
       feedback,
@@ -1237,7 +1250,7 @@ export class FieldAssistController {
       session.hasProposal = true;
       session.followUp = '';
       session.error = '';
-      session.stale = video.prompt !== session.expectedSource;
+      session.stale = this._videoSignature(video) !== session.expectedSource;
       session.state = 'preview';
 
       this._syncDiscardButton();
@@ -1262,7 +1275,7 @@ export class FieldAssistController {
       const message = String(err?.message || err || 'Could not generate suggestion.');
       session.error = message;
       if (session.hasProposal) {
-        session.stale = video.prompt !== session.expectedSource;
+        session.stale = this._videoSignature(video) !== session.expectedSource;
         session.state = 'preview';
       } else {
         session.state = 'error';
@@ -1283,7 +1296,7 @@ export class FieldAssistController {
       return;
     }
     const liveEntry = this.blocks.get(session.blockId) ?? entry;
-    if (video.prompt !== session.expectedSource || editor.readOnly?.length) {
+    if (this._videoSignature(video) !== session.expectedSource || editor.readOnly?.length) {
       session.stale = true;
       if (liveEntry) this._mountBlockBar(liveEntry, {focus: false});
       return;

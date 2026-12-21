@@ -563,3 +563,28 @@ test('CameraPickerModal supports movement-only mode, custom copy/quickMovementId
   assert.equal(findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera amplitude Large')[0].getAttribute('aria-pressed'), 'true');
   modal.destroy();
 });
+
+test('CameraPickerModal.open recalls initialSelection.framingId directly', () => {
+  const modal = new CameraPickerModal({onApply: () => ({ok: true})});
+  modal.open({
+    shotNumber: 1,
+    initialMode: 'framing',
+    currentCues: {composition: 'Custom non-catalog description'},
+    initialSelection: {
+      framingId: 'lens-fisheye-low-8',
+      movementId: 'move-side-track',
+      variantId: 'side-track',
+      cameraSpeed: 'fast',
+      cameraAmplitude: 'large',
+    },
+  });
+  assert.equal(modal.stagedFramingId, 'lens-fisheye-low-8');
+  assert.equal(modal.stagedMovementId, 'move-side-track');
+  assert.equal(modal.stagedVariantId, 'side-track');
+  assert.equal(modal.stagedSpeed, 'Fast');
+  assert.equal(modal.stagedAmplitude, 'Large');
+  const fisheyeCard = findAll(modal.root, (n) => n.dataset?.id === 'lens-fisheye-low-8')[0];
+  assert.ok(fisheyeCard);
+  assert.equal(fisheyeCard.getAttribute('aria-pressed'), 'true');
+  modal.destroy();
+});

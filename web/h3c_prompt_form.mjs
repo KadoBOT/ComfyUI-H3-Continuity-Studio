@@ -1,15 +1,16 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=20b26397e4c2';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {MentionLayer} from './h3c_mentions.mjs?v=9ac2b4e38a14';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=3480d97134bf';
+import {MentionLayer} from './h3c_mentions.mjs?v=924281c47c6e';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=8c04e4e986a7';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=e8a2f06dee1f';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=911218957a0a';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=29ea7acbdfe1';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=31b272a9507c';
+import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=f6f3e0c24d0b';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
-const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',integrated_multimodal_description:'shots',
-  detailed_description:'shots',overall_soundscape:'sound',non_diegetic_music:'audio'};
+const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',shots:'shots',integrated_multimodal_description:'shots',
+  detailed_description:'shots',overall_soundscape:'sound',non_diegetic_music:'audio',alignment:'text'};
 // Advanced shot details, one tab each after Shots; every advanced SHOT_FIELDS key belongs to exactly one.
 const DETAIL_TABS=[
   {key:'detail_action',title:'Action',icon:'motion',fields:['initial_state','trigger','action','contact','reaction','physical_response']},
@@ -19,7 +20,7 @@ const DETAIL_TABS=[
   {key:'detail_acting',title:'Acting',icon:'face',fields:['gaze','expression','breathing','posture','hands']},
   {key:'detail_continuity',title:'Continuity',icon:'link',fields:['continuity','recovery','end_state']},
 ];
-const titleOf=name=>SECTION_TITLES[name]??DETAIL_TABS.find(t=>t.key===name)?.title??'Existing text';
+const titleOf=name=>name==='shots'?'Shots':name==='alignment'?'Alignment':SECTION_TITLES[name]??DETAIL_TABS.find(t=>t.key===name)?.title??'Existing text';
 export const hasAdvancedCues=(source,{tags=[]}={})=>readPromptFields(source,{tags}).sections
   .some(s=>s.entries.some(e=>e.kind==='cue'&&SHOT_FIELDS.find(f=>f.key===e.value.key)?.advanced&&e.value.text.trim()));
 let ids=0;
@@ -68,6 +69,13 @@ const style=()=>{
 .h3pf-ac-label{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .h3pf-ac-hint{font-size:11px;color:#93a2b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .h3pf-ac-opt[aria-selected=true] .h3pf-ac-hint{color:#c4d8f8}
+.h3pf-legacy-banner,.h3pf-notice{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 8px;padding:7px 9px;border:1px solid #354155;border-radius:6px;background:#19202b;font-size:12px;color:#cdd6e5}
+.h3pf-legacy-banner>span,.h3pf-notice>span{margin-right:auto}
+.h3pf-warnings{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 8px}
+.h3pf-warn-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:12px;border:1px solid rgba(240,180,90,.48);background:rgba(240,180,90,.12);color:#f6cc86;font-size:11px;line-height:1.3;cursor:pointer;text-align:left}
+.h3pf-warn-pill:hover{background:rgba(240,180,90,.22);border-color:rgba(240,180,90,.75)}
+.h3pf-chain-link{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;padding:6px 8px;border:1px dashed #343c4c;border-radius:5px;font-size:12px;color:#aeb9cc}
+.h3pf-chain-link>span{margin-right:auto}
 `;document.head.append(node);
 };
 
@@ -78,12 +86,120 @@ export class PromptFormPanel {
     this.advanced=false;this.advancedPins=new Map();this.advancedKept=new Map();this.customRelationships=new Set();
     this.effectSlots=new Map();this.actionSlots=new Map();this.assist=new FieldAssistController(this);this._aiStatusRequested=false;
     this.cameraPicker=null;this._pickerCtx=null;this._tabsScrollLeft=0;this._tabsResizeObserver=null;this._suppressAcFocusKey=null;
+    this._conversionNotice=null;this._warningsEl=null;
+  }
+  _isStructured(video=this.editor.video?.()) {
+    return Boolean(video?.prompt_spec&&typeof video.prompt_spec==='object');
+  }
+  _isBlank(video=this.editor.video?.()) {
+    return !this._isStructured(video)&&!String(video?.prompt??'').trim();
+  }
+  _usesSpecMode(video=this.editor.video?.()) {
+    return this._isStructured(video)||this._isBlank(video);
+  }
+  _currentSpec(video=this.editor.video?.()) {
+    if(this._isStructured(video))return normalizePromptSpec(video.prompt_spec);
+    return createEmptyPromptSpec({advanced:this.advancedPins.get(video?.id)===true});
+  }
+  setConversionNotice(result) {
+    const video=this.editor.video?.();
+    if(!video||!result){this._conversionNotice=null;return;}
+    const parts=[];
+    if(result.dropped_narratives?.length) {
+      parts.push(`Cleaned up ${result.dropped_narratives.length} overlapping legacy shot narrative${result.dropped_narratives.length===1?'':'s'}.`);
+    }
+    if(result.unparsed_prose_shots?.length) {
+      parts.push(`Shot ${result.unparsed_prose_shots.join(', ')} prose placed in Main Action (use Decompose with AI to split further).`);
+    }
+    if(!parts.length&&result.notes?.length)parts.push(result.notes[0]);
+    this._conversionNotice=parts.length?{videoId:video.id,text:parts.join(' ')}:null;
+  }
+  _commitSpec(nextSpec,{structural=false}={}) {
+    const video=this.editor.video?.();
+    if(!video||this.editor.readOnly?.length)return false;
+    if(typeof this.editor.applyPromptSpec==='function') {
+      return this.editor.applyPromptSpec(nextSpec,{structural});
+    }
+    const norm=normalizePromptSpec(nextSpec);
+    const compiled=compilePromptSpec(norm);
+    video.prompt_spec=norm;
+    video.prompt=compiled;
+    if(structural){this.editor.host?.undoStep?.();this.editor.commit?.();this.editor.host?.undoStep?.();}
+    else this.editor.typed?.();
+    return true;
+  }
+  _mutateSpec(mutator,{structural=false,rerender=false}={}) {
+    const video=this.editor.video?.();
+    if(!video||this.editor.readOnly?.length)return false;
+    const draft=this._currentSpec(video);
+    mutator(draft);
+    if(this._commitSpec(draft,{structural})===false)return false;
+    this.source=video.prompt;
+    this.message='';
+    if(this.note)this.note.textContent='';
+    if(rerender)this.render();
+    else this._syncWarningsBar();
+    return true;
+  }
+  _specWarnings(spec) {
+    const allowedContext=[this.editor.state?.prompt??'',this.editor.state?.bible?.style??''].filter(Boolean).join('\n');
+    return lintPromptSpec(spec,{allowedContext,sharedPrompt:this.editor.state?.prompt??''});
+  }
+  _syncWarningsBar() {
+    if(!this._warningsEl)return;
+    const video=this.editor.video?.();
+    if(!this._isStructured(video)){this._warningsEl.hidden=true;this._warningsEl.replaceChildren();return;}
+    const warnings=this._specWarnings(normalizePromptSpec(video.prompt_spec));
+    this._warningsEl.replaceChildren();
+    if(!warnings.length){this._warningsEl.hidden=true;return;}
+    this._warningsEl.hidden=false;
+    for(const w of warnings) {
+      const prefix=w.shot?`Shot ${w.shot} · `:'';
+      const pill=el('button','h3pf-warn-pill',`⚠ ${prefix}${w.message}`);
+      pill.type='button';
+      pill.dataset.code=w.code;
+      pill.addEventListener('click',()=>this._jumpToWarning(w));
+      this._warningsEl.append(pill);
+    }
+  }
+  _jumpToWarning(w) {
+    const shot=w.shot||1;
+    let tab='shots';
+    let focusKey=null;
+    if(w.code==='summary_camera_leak'||w.path==='summary'){tab='summary';focusKey='Summary';}
+    else if(w.code==='unbound_subject_ref'){tab='subject_definitions';}
+    else if(w.code==='camera_height_clash'){tab='detail_camera';focusKey=`Shot ${shot} Camera position`;}
+    else if(w.code==='dof_focus_clash'){tab='detail_camera';focusKey=`Shot ${shot} Depth of field`;}
+    else if(w.code==='static_camera_motion_clash'){tab='detail_camera';focusKey=`Shot ${shot} Camera movement`;}
+    else if(w.path?.includes('.camera_chain.')||w.path?.includes('.composition.')){tab='detail_camera';}
+    else if(w.path?.includes('.action_chain.')){tab='detail_action';}
+    else if(w.path?.includes('.lighting.')){tab='detail_lighting';}
+    else if(w.path?.includes('.subject_state.')){tab=w.path.endsWith('.summary')?'shots':'detail_acting';}
+    else if(w.path?.includes('.environment_feedback.')){tab='detail_effects';}
+    else if(w.path?.includes('.continuity.')){tab='detail_continuity';}
+    else if(w.path==='overall_soundscape'||w.path?.endsWith('.scene_sound')){tab='overall_soundscape';}
+    else if(w.path==='non_diegetic_music'){tab='non_diegetic_music';}
+    if(tab.startsWith('detail_')&&!this.advanced)tab='shots';
+    this.section=tab;
+    this.render();
+    if(focusKey)this.controls.get(focusKey)?.focus?.({preventScroll:true});
   }
   // As the Studio's Story Advanced: on while the clip has advanced details or after the user turns it on; off removes
   // them from the prompt, kept until it comes back on. A read-only Timeline only shows or hides them.
   toggleAdvanced(on,cues) {
     const video=this.editor.video(),id=video.id;
     if(this.editor.readOnly?.length){this.advancedPins.set(id,on);this.render();return;}
+    if(this._usesSpecMode(video)) {
+      if(!on&&!this.canLeave())return;
+      if(this._isStructured(video)) {
+        this._mutateSpec(draft=>{draft.advanced=Boolean(on);},{structural:true,rerender:true});
+      } else {
+        if(on)this.advancedPins.set(id,true);
+        else this.advancedPins.delete(id);
+        this.render();
+      }
+      return;
+    }
     if(on) {
       this.advancedPins.set(id,true);
       const kept=this.advancedKept.get(id);this.advancedKept.delete(id);
@@ -187,8 +303,24 @@ export class PromptFormPanel {
     if(this.discardButton)this.discardButton.hidden=!this.hasDrafts();
   }
   applyShot(change,key='shot:new') {
-    const editor=this.editor,source=editor.video().prompt;
+    const editor=this.editor,video=editor.video(),source=video.prompt;
     if(editor.readOnly?.length)return;
+    if(this._usesSpecMode(video)) {
+      try {
+        if(!this._isStructured(video)) {
+          this._commitSpec(this._currentSpec(video),{structural:true});
+        }
+        const trial=editPromptShot(editor.state,editor.selected,change,editor.host.context(),editor.pickedLayer?.()?.id??null);
+        const next=editor.pickedLayer?.()?trial.boxes[editor.selected].layers.find(v=>v.id===video.id):trial.boxes[editor.selected];
+        const previews=video.previews;
+        this.drafts.delete(key);this.newShot=false;this.message='';
+        video.previews=next.previews;
+        if(this._commitSpec(next.prompt_spec,{structural:true})===false){video.previews=previews;throw new Error('The prompt is read-only or changed.');}
+        this.source=video.prompt;
+        this.render();
+      } catch(error){this.draftMessage(error.message);}
+      return;
+    }
     try {
       if(source!==this.source||this.drafts.get(key)?.source&&this.drafts.get(key).source!==source)throw new Error('The prompt changed. Discard this draft and reopen the field.');
       const trial=editPromptShot(editor.state,editor.selected,change,editor.host.context(),editor.pickedLayer?.()?.id??null);
@@ -415,7 +547,26 @@ export class PromptFormPanel {
     }));
   }
   _shotCameraCues(section,shot) {
-    const parsed=readPromptFields(this.editor.video()?.prompt??'',{tags:this.tags()});
+    const video=this.editor.video?.();
+    if(this._usesSpecMode(video)) {
+      const spec=this._currentSpec(video);
+      const s=spec.shots.find(item=>item.number===shot)??spec.shots[0];
+      if(!s)return {};
+      const title=(v)=>v?v[0].toUpperCase()+v.slice(1):'';
+      const cues={};
+      if(s.composition.shot_size)cues.shot_size=s.composition.shot_size;
+      if(s.composition.framing)cues.composition=s.composition.framing;
+      if(s.camera_chain.position)cues.camera_position=s.camera_chain.position;
+      if(s.camera_chain.movement)cues.camera_movement=s.camera_chain.movement;
+      if(s.camera_chain.direction)cues.camera_direction=s.camera_chain.direction;
+      if(s.camera_chain.speed)cues.camera_speed=title(s.camera_chain.speed);
+      if(s.camera_chain.amplitude)cues.camera_amplitude=title(s.camera_chain.amplitude);
+      if(s.camera_chain.subject_followed)cues.camera_subject=s.camera_chain.subject_followed;
+      if(s.camera_chain.focus)cues.focus=s.camera_chain.focus;
+      if(s.camera_chain.depth_of_field)cues.depth_of_field=s.camera_chain.depth_of_field;
+      return cues;
+    }
+    const parsed=readPromptFields(video?.prompt??'',{tags:this.tags()});
     const secKey=parsed.sections.find(s=>s.key===section)?.key
       ??parsed.sections.find(s=>s.key==='detailed_description'||s.key==='integrated_multimodal_description')?.key
       ??section;
@@ -427,9 +578,51 @@ export class PromptFormPanel {
     }
     return cues;
   }
-  applyCameraPatch(section,shot,patch,{pinAdvanced=true,ctx=null}={}) {
+  _applyStructuredCameraPatch(shot,patch,selection=null,{clear=false,ctx=null}={}) {
     const video=this.editor.video?.();
     if(!video||this.editor.readOnly?.length)return {ok:false,error:'This prompt is read-only or changed.'};
+    if(ctx&&(video.id!==ctx.videoId||JSON.stringify(video.prompt_spec??null)!==ctx.openedSpecJson)) {
+      return {ok:false,error:'The prompt changed. Close and reopen the camera picker before applying.'};
+    }
+    this.editor.flushTyping?.();
+    const ok=this._mutateSpec(draft=>{
+      const target=draft.shots.find(s=>s.number===shot)??draft.shots[0];
+      if(!target)return;
+      if(clear) {
+        target.composition={framing_id:'',shot_size:'',framing:''};
+        target.camera_chain={
+          ...target.camera_chain,
+          movement_id:'',variant_id:'',position:'',movement:'',direction:'',speed:'',amplitude:'',depth_of_field:'',
+        };
+        return;
+      }
+      if(selection) {
+        target.composition.framing_id=selection.framingId||'';
+        target.camera_chain.movement_id=selection.movementId||'';
+        target.camera_chain.variant_id=selection.variantId||'';
+      }
+      if(Object.hasOwn(patch,'shot_size'))target.composition.shot_size=String(patch.shot_size??'');
+      if(Object.hasOwn(patch,'composition'))target.composition.framing=String(patch.composition??'');
+      if(Object.hasOwn(patch,'camera_position'))target.camera_chain.position=String(patch.camera_position??'');
+      if(Object.hasOwn(patch,'camera_movement'))target.camera_chain.movement=String(patch.camera_movement??'');
+      if(Object.hasOwn(patch,'camera_direction'))target.camera_chain.direction=String(patch.camera_direction??'');
+      if(Object.hasOwn(patch,'camera_speed'))target.camera_chain.speed=String(patch.camera_speed??'').trim().toLowerCase();
+      if(Object.hasOwn(patch,'camera_amplitude'))target.camera_chain.amplitude=String(patch.camera_amplitude??'').trim().toLowerCase();
+      if(Object.hasOwn(patch,'depth_of_field'))target.camera_chain.depth_of_field=String(patch.depth_of_field??'');
+      if(selection?.movementId==='move-static') {
+        target.camera_chain.direction='';
+        target.camera_chain.speed='';
+        target.camera_chain.amplitude='';
+      }
+    },{structural:true,rerender:true});
+    return ok?{ok:true}:{ok:false,error:'This prompt is read-only or changed.'};
+  }
+  applyCameraPatch(section,shot,patch,{pinAdvanced=true,ctx=null,selection=null}={}) {
+    const video=this.editor.video?.();
+    if(!video||this.editor.readOnly?.length)return {ok:false,error:'This prompt is read-only or changed.'};
+    if(this._usesSpecMode(video)) {
+      return this._applyStructuredCameraPatch(shot,patch,selection,{ctx});
+    }
     if(ctx&&(video.id!==ctx.videoId||video.prompt!==ctx.openedSource)) {
       return {ok:false,error:'The prompt changed. Close and reopen the camera picker before applying.'};
     }
@@ -461,16 +654,34 @@ export class PromptFormPanel {
     if(!video||this.editor.readOnly?.length)return;
     if(!this.canLeave())return;
     const currentCues=this._shotCameraCues(section,shot);
+    let initialSelection=null;
+    if(this._usesSpecMode(video)) {
+      const spec=this._currentSpec(video);
+      const s=spec.shots.find(item=>item.number===shot)??spec.shots[0];
+      if(s) {
+        initialSelection={
+          framingId:s.composition.framing_id||null,
+          movementId:s.camera_chain.movement_id||null,
+          variantId:s.camera_chain.variant_id||null,
+          cameraSpeed:s.camera_chain.speed||null,
+          cameraAmplitude:s.camera_chain.amplitude||null,
+        };
+      }
+    }
     this.cameraPicker??=new CameraPickerModal({
-      onApply:patch=>this.applyCameraPatch(this._pickerCtx?.section,this._pickerCtx?.shot,patch,{pinAdvanced:true,ctx:this._pickerCtx}),
+      onApply:(patch,selection)=>this.applyCameraPatch(this._pickerCtx?.section,this._pickerCtx?.shot,patch,{pinAdvanced:true,ctx:this._pickerCtx,selection}),
       onClear:()=>{
+        const live=this.editor.video?.();
+        if(this._usesSpecMode(live)) {
+          return this._applyStructuredCameraPatch(this._pickerCtx?.shot,{},null,{clear:true,ctx:this._pickerCtx});
+        }
         const clearPatch=Object.fromEntries(CAMERA_CUE_KEYS.map(k=>[k,'']));
         return this.applyCameraPatch(this._pickerCtx?.section,this._pickerCtx?.shot,clearPatch,{pinAdvanced:false,ctx:this._pickerCtx});
       },
       onClose:()=>{this._pickerCtx=null;},
     });
-    this._pickerCtx={section,shot,videoId:video.id,openedSource:video.prompt};
-    this.cameraPicker.open({shotNumber:shot,initialMode,currentCues,readOnly:Boolean(this.editor.readOnly?.length)});
+    this._pickerCtx={section,shot,videoId:video.id,openedSource:video.prompt,openedSpecJson:JSON.stringify(video.prompt_spec??null)};
+    this.cameraPicker.open({shotNumber:shot,initialMode,currentCues,initialSelection,readOnly:Boolean(this.editor.readOnly?.length)});
   }
   _iconAction(iconName,label,action,disabled=false) {
     const b=iconButton(iconName,label,action);
@@ -479,10 +690,24 @@ export class PromptFormPanel {
     return b;
   }
   _definedSubjects() {
-    const defs=(readPromptFields(this.source,{tags:this.tags()}).sections.find(s=>s.key==='subject_definitions')?.entries??[])
-      .filter(e=>e.kind==='definition'&&String(e.value.target??'').startsWith('<Subject '));
+    const video=this.editor.video?.();
     const cast=this.editor.box?.()?.cast??{};
     const entities=Array.isArray(this.editor.state?.bible?.entities)?this.editor.state.bible.entities:[];
+    if(this._usesSpecMode(video)) {
+      const spec=this._currentSpec(video);
+      const out=[],seen=new Set();
+      for(const def of spec.subject_definitions??[]) {
+        const target=def.target;
+        if(!target||!target.startsWith('<Subject ')||seen.has(target))continue;
+        seen.add(target);
+        const entityId=cast[target];
+        const name=entityId?entities.find(e=>e.id===entityId)?.name??'':'';
+        out.push({target,name,description:String(def.description??'').trim()});
+      }
+      return out;
+    }
+    const defs=(readPromptFields(this.source,{tags:this.tags()}).sections.find(s=>s.key==='subject_definitions')?.entries??[])
+      .filter(e=>e.kind==='definition'&&String(e.value.target??'').startsWith('<Subject '));
     const out=[],seen=new Set();
     for(const entry of defs) {
       const target=entry.value.target;
@@ -875,6 +1100,818 @@ export class PromptFormPanel {
     }
     if(kind!=='narrative'&&kind!=='definition')row.append(button('Remove entry',()=>edit(null)));
   }
+  _applySpecBlockFields(descriptors,proposalsMap) {
+    const video=this.editor.video?.();
+    if(!video||this.editor.readOnly?.length)return {ok:false,error:'This prompt is read-only or changed.'};
+    this.editor.flushTyping?.();
+    const ok=this._mutateSpec(draft=>{
+      for(const d of descriptors) {
+        const current=String(d.getValue?.()??'');
+        const proposed=proposalsMap.has(d.id)?String(proposalsMap.get(d.id)??''):current;
+        if(proposed===current)continue;
+        d.apply?.(draft,proposed);
+      }
+    },{structural:true,rerender:true});
+    return ok?{ok:true}:{ok:false,error:'This prompt is read-only or changed.'};
+  }
+  _specField(parent,{label,value,fieldKey,fieldPath,shotNumber=null,itemIndex=null,itemLabel='',area=true,suggestions=null,actions=null,placeholder='',apply,collector=null,clearable=true,autocomplete=null}) {
+    const videoId=this.editor.video().id;
+    const fieldId=`${videoId}:spec:${fieldPath}`;
+    const commit=(text,{structural=false}={})=>{
+      this._mutateSpec(draft=>{apply(draft,text);},{structural,rerender:structural});
+    };
+    const inp=this.field(parent,label,value??'',text=>commit(text,{structural:false}),{
+      area,
+      suggestions:autocomplete?null:suggestions,
+      actions,
+      assist:{
+        id:fieldId,fieldKey,fieldPath,label,
+        shotNumber,itemIndex,itemLabel,suggestions,
+        onAccept:text=>commit(text,{structural:true}),
+      },
+    });
+    if(placeholder)inp.placeholder=placeholder;
+    const inputWrap=inp.parentNode;
+    if(autocomplete==='speed') {
+      const opts=[
+        {value:'slow',label:'Slow',hint:'Unrushed, gradual camera motion'},
+        {value:'normal',label:'Normal',hint:'Natural steady pace'},
+        {value:'fast',label:'Fast',hint:'Brisk, urgent movement'},
+      ];
+      this._attachAutocomplete(inp,inputWrap,{
+        getState:()=>({options:opts}),
+        onPick:text=>commit(text,{structural:true}),
+      });
+    } else if(autocomplete==='amplitude') {
+      const opts=[
+        {value:'small',label:'Small',hint:'Subtle shift or tight travel'},
+        {value:'normal',label:'Normal',hint:'Standard travel distance'},
+        {value:'large',label:'Large',hint:'Wide sweeping camera traverse'},
+      ];
+      this._attachAutocomplete(inp,inputWrap,{
+        getState:()=>({options:opts}),
+        onPick:text=>commit(text,{structural:true}),
+      });
+    } else if(autocomplete==='subject') {
+      const getRec=()=>recommendCameraSubjects(this._shotCameraCues('shots',shotNumber),this._definedSubjects());
+      const syncPlaceholder=()=>{
+        const rec=getRec();
+        if(rec.recommendedCount>=2)inp.placeholder=`Recommended: ${rec.recommendedCount} subjects for ${rec.label}…`;
+        else if(rec.options.length)inp.placeholder='Pick <Subject N> or describe prop / reveal…';
+      };
+      syncPlaceholder();
+      this._attachAutocomplete(inp,inputWrap,{
+        allowAppend:true,
+        getState:()=>{
+          const rec=getRec();
+          syncPlaceholder();
+          const note=rec.needsMoreSubjects
+            ?`${rec.hint}. Add another subject in Subjects & references or type a character/prop.`
+            :(rec.recommendedCount>=2&&!rec.options.length?rec.hint:'');
+          return {options:rec.options,note};
+        },
+        onPick:text=>commit(text,{structural:true}),
+      });
+    }
+    if(collector) {
+      collector.push({
+        id:fieldId,fieldKey,fieldPath,label,shotNumber,itemIndex,itemLabel,clearable,
+        suggestions,getValue:()=>inp.value,apply,
+      });
+    }
+    return inp;
+  }
+  _specDialogueRow(parent,shotIdx,shotNum,dlg,dlgIdx,isDraft,draftKey,collector) {
+    const video=this.editor.video(),manual=video.dialogue==='manual',videoId=video.id;
+    const title=`Shot ${shotNum} dialogue ${dlgIdx+1}`;
+    const row=el('fieldset','h3pf-row');row.disabled=!manual;row.append(el('legend',null,title));parent.append(row);
+    const update=(patch,{structural=false}={})=>{
+      if(!manual)return;
+      if(isDraft) {
+        const cur=this.drafts.get(draftKey)?.value??dlg;
+        const nextVal={...cur,...patch};
+        if(nextVal.text?.trim()) {
+          this._mutateSpec(draft=>{
+            draft.shots[shotIdx].dialogue.push(nextVal);
+          },{structural:true,rerender:false});
+          this.newRows=this.newRows.filter(r=>r.key!==draftKey);
+          this.drafts.delete(draftKey);
+          this.render();
+        } else {
+          this.drafts.set(draftKey,{value:nextVal});
+          const pending=this.newRows.find(r=>r.key===draftKey);
+          if(pending)pending.value=nextVal;
+        }
+        return;
+      }
+      this._mutateSpec(draft=>{
+        const target=draft.shots[shotIdx]?.dialogue?.[dlgIdx];
+        if(!target)return;
+        Object.assign(target,patch);
+      },{structural,rerender:structural});
+    };
+    const remove=()=>{
+      if(isDraft) {
+        this.newRows=this.newRows.filter(r=>r.key!==draftKey);
+        this.drafts.delete(draftKey);
+        this.render();
+        return;
+      }
+      this._mutateSpec(draft=>{
+        draft.shots[shotIdx]?.dialogue?.splice(dlgIdx,1);
+      },{structural:true,rerender:true});
+    };
+    const value=isDraft?(this.drafts.get(draftKey)?.value??dlg):dlg;
+    const dialogueMeta=()=>({
+      speakers:value.speakers??[],identity:value.identity??'',language:value.language??'',
+      voiceover:Boolean(value.voiceover),singing:Boolean(value.singing),
+    });
+    const deliverySug=['Quietly','Whispering','Shouting','Breathless','Measured'];
+    const subjects=this._definedSubjects().map(s=>s.target);
+    this.field(row,title+' speaker IDs',(value.speakers??['S1']).join(', '),text=>update({speakers:text.split(/[,\s]+/).filter(Boolean)}),{suggestions:['S1','S2','S3']});
+    this.field(row,title+' speaker',value.identity??'',identity=>update({identity}),{suggestions:subjects});
+    this.field(row,title+' language',value.language??'English',language=>update({language}),{suggestions:['English','Spanish','Portuguese','French','Dutch','German','Japanese','Chinese','Korean']});
+    const wordsPath=`shots[${shotIdx}].dialogue[${dlgIdx}].text`;
+    const wordsId=`${videoId}:spec:${wordsPath}`;
+    const wordsInp=this.field(row,title+' words',value.text??'',text=>update({text}),{area:true,
+      assist:manual?{id:wordsId,fieldKey:'dialogue_words',fieldPath:wordsPath,label:title+' words',
+        shotNumber:shotNum,itemIndex:dlgIdx+1,itemLabel:'',dialogueMeta,suggestions:null,
+        onAccept:text=>update({text},{structural:true})}:null});
+    const delivPath=`shots[${shotIdx}].dialogue[${dlgIdx}].delivery`;
+    const delivId=`${videoId}:spec:${delivPath}`;
+    const delivInp=this.field(row,title+' delivery',value.delivery??'',delivery=>update({delivery}),{suggestions:deliverySug,
+      assist:manual?{id:delivId,fieldKey:'dialogue_delivery',fieldPath:delivPath,label:title+' delivery',
+        shotNumber:shotNum,itemIndex:dlgIdx+1,itemLabel:'',dialogueMeta,suggestions:deliverySug,
+        onAccept:delivery=>update({delivery},{structural:true})}:null});
+    if(collector&&manual&&!isDraft) {
+      collector.push({id:wordsId,fieldKey:'dialogue_words',fieldPath:wordsPath,label:title+' words',shotNumber:shotNum,itemIndex:dlgIdx+1,itemLabel:'',clearable:false,suggestions:null,dialogueMeta,
+        getValue:()=>wordsInp.value,apply:(draft,v)=>{if(draft.shots[shotIdx]?.dialogue?.[dlgIdx])draft.shots[shotIdx].dialogue[dlgIdx].text=v;}});
+      collector.push({id:delivId,fieldKey:'dialogue_delivery',fieldPath:delivPath,label:title+' delivery',shotNumber:shotNum,itemIndex:dlgIdx+1,itemLabel:'',clearable:true,suggestions:deliverySug,dialogueMeta,
+        getValue:()=>delivInp.value,apply:(draft,v)=>{if(draft.shots[shotIdx]?.dialogue?.[dlgIdx])draft.shots[shotIdx].dialogue[dlgIdx].delivery=v;}});
+    }
+    for(const [name,label] of [['voiceover','Off-screen voiceover'],['singing','Singing'],['from_previous','Continues from previous shot'],['to_next','Continues into next shot'],['cutoff','Cut off at the end']]) {
+      const wrap=el('label','h3pf-actions'),input=el('input');input.type='checkbox';input.checked=!!value[name];input.setAttribute('aria-label',title+' '+label);
+      input.addEventListener('change',()=>update({[name]:input.checked,...(input.checked?{voiceover:{singing:false},singing:{voiceover:false},to_next:{cutoff:false},cutoff:{to_next:false}}[name]??{}:{})},{structural:true}));
+      wrap.append(input,el('span',null,label));row.append(wrap);
+    }
+    row.append(button('Remove dialogue',remove));
+  }
+  _specShotsTab(parent,spec) {
+    const editor=this.editor,video=editor.video(),ro=Boolean(editor.readOnly?.length);
+    const timing=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null);
+    const styleSug=SHOT_FIELDS.find(f=>f.key==='style')?.suggestions??null;
+    const allFields=[];
+    if(timing.carry)parent.append(el('p','h3ct-hint',`Times are in this clip’s playback. H3’s prompt also includes ${(timing.carry/24).toFixed(3)} s of replay.`));
+    if(video.dialogue!=='manual') {
+      parent.append(el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.'));
+      parent.append(button('Use typed dialogue',()=>{if(!this.canLeave()||ro)return;editor.host.undoStep?.();video.dialogue='manual';editor.commit();editor.host.undoStep?.();this.render();}));
+    }
+    spec.shots.forEach((shot,si)=>{
+      const shotNum=shot.number??(si+1);
+      const tShot=timing.shots[si]??{number:shotNum,seconds:si?shot.start_ms/1000:0,cut:shot.transition==='cut'?true:shot.transition==='continue'?false:null};
+      const row=el('section','h3pf-row');row.setAttribute('aria-label',`Shot ${shotNum}`);
+      const head=el('div','h3pf-row-head');head.append(el('strong',null,`Shot ${shotNum}`));row.append(head);parent.append(row);
+      const shotFields=[];
+
+      if(shotNum!==1) {
+        const key='shot-start:'+shotNum,draft=this.drafts.get(key);
+        const input=this.field(row,`Shot ${shotNum} start (seconds)`,draft?.text??tShot.seconds??'',text=>{
+          this.drafts.set(key,{text,source:this.source});this.draftMessage('Start not applied yet. Leave the field or press Apply start to apply it.');
+        });
+        input.type='number';input.min='0';input.max=String(timing.duration);input.step='0.001';
+        const apply=()=>this.applyShot({kind:'set-start',shot:shotNum,seconds:input.value.trim()===''?NaN:Number(input.value)},key);
+        input.addEventListener('change',apply);input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();apply();}});
+        row.append(button('Apply start',apply));
+        this.field(row,`Shot ${shotNum} change`,shot.transition==='continue'?'continue':'cut',value=>{
+          this.applyShot({kind:'set-cut',shot:shotNum,cut:value==='cut'},'shot-change:'+shotNum);
+        },{options:[['cut','Cut'],['continue','Continue without a cut']]});
+      }
+
+      // 1. Camera summary bar + Visual Camera Picker icon
+      const camBar=el('div','h3pf-cam-bar');
+      const camTop=el('div','h3pf-cam-top');
+      camTop.append(
+        el('span','h3pf-cam-label',`Shot ${shotNum} Camera`),
+        this._iconAction('camera',`Pick camera for Shot ${shotNum}`,()=>this.openCameraPicker('shots',shotNum,'framing'),ro),
+      );
+      const pills=el('div','h3pf-cam-pills');
+      const framingText=shot.composition.shot_size||shot.composition.framing;
+      const moveParts=[shot.camera_chain.movement,shot.camera_chain.speed,shot.camera_chain.amplitude].filter(Boolean);
+      const moveText=moveParts.join(' · ');
+      if(framingText)pills.append(el('span','h3pf-cam-pill',`Framing: ${framingText}`));
+      if(moveText)pills.append(el('span','h3pf-cam-pill',`Move: ${moveText}`));
+      if(!framingText&&!moveText)pills.append(el('span','h3pf-cam-pill muted','No camera cues set'));
+      camBar.append(camTop,pills);
+      row.append(camBar);
+
+      // 2. Subject / Scene (compact field 1.A)
+      this._specField(row,{
+        label:`Shot ${shotNum} Subject / Scene`,
+        value:shot.subject_state.summary,
+        fieldKey:'subject_state_summary',
+        fieldPath:`shots[${si}].subject_state.summary`,
+        shotNumber:shotNum,
+        placeholder:'Who is in frame and their immediate state or posture…',
+        apply:(draft,v)=>{draft.shots[si].subject_state.summary=v;},
+        collector:shotFields,
+      });
+
+      // 3. Main Action (compact field 1.A)
+      this._specField(row,{
+        label:`Shot ${shotNum} Main Action`,
+        value:shot.action_chain.primary_action,
+        fieldKey:'action',
+        fieldPath:`shots[${si}].action_chain.primary_action`,
+        shotNumber:shotNum,
+        placeholder:'Primary physical action happening in this shot…',
+        apply:(draft,v)=>{draft.shots[si].action_chain.primary_action=v;},
+        collector:shotFields,
+      });
+      (shot.action_chain.additional_actions??[]).forEach((extra,ai)=>{
+        this._specField(row,{
+          label:`Shot ${shotNum} Action ${ai+2}`,
+          value:extra,
+          fieldKey:'action',
+          fieldPath:`shots[${si}].action_chain.additional_actions[${ai}]`,
+          shotNumber:shotNum,
+          itemIndex:ai+2,
+          apply:(draft,v)=>{draft.shots[si].action_chain.additional_actions[ai]=v;},
+          collector:shotFields,
+        });
+      });
+
+      // Style & Scene sound
+      this._specField(row,{
+        label:`Shot ${shotNum} Style`,
+        value:shot.style,
+        fieldKey:'style',
+        fieldPath:`shots[${si}].style`,
+        shotNumber:shotNum,
+        area:false,
+        suggestions:styleSug,
+        apply:(draft,v)=>{draft.shots[si].style=v;},
+        collector:shotFields,
+      });
+      this._specField(row,{
+        label:`Shot ${shotNum} Scene sound`,
+        value:shot.scene_sound,
+        fieldKey:'scene_sound',
+        fieldPath:`shots[${si}].scene_sound`,
+        shotNumber:shotNum,
+        placeholder:'Diegetic sounds heard in this shot…',
+        apply:(draft,v)=>{draft.shots[si].scene_sound=v;},
+        collector:shotFields,
+      });
+
+      // Dialogue rows
+      (shot.dialogue??[]).forEach((dlg,di)=>this._specDialogueRow(row,si,shotNum,dlg,di,false,null,shotFields));
+      const pendingDlgs=this.newRows.filter(r=>r.kind==='spec_dialogue'&&r.shot===shotNum);
+      pendingDlgs.forEach((d,i)=>this._specDialogueRow(row,si,shotNum,d.value,(shot.dialogue?.length??0)+i,true,d.key,null));
+      if(video.dialogue==='manual') {
+        row.append(button('Add dialogue',()=>{
+          const draftKey='spec-dialogue:new:'+ ++ids;
+          const val={speakers:['S1'],identity:'',language:'English',text:'',delivery:'',voiceover:false,singing:false,from_previous:false,to_next:false,cutoff:false};
+          this.newRows.push({section:'shots',kind:'spec_dialogue',shot:shotNum,key:draftKey,value:val});
+          this.render();
+        }));
+      }
+
+      if(shotFields.length&&this.assist.canAssist()) {
+        const blockId=`${video.id}:block:shots:shot-${shotNum}`;
+        this.assist.attachBlock(row,head,{
+          id:blockId,blockKey:'shots',scope:'shot',shotNumber:shotNum,label:`Shot ${shotNum} block`,
+          fields:shotFields,onAccept:proposals=>this._applySpecBlockFields(shotFields,proposals),
+        });
+        allFields.push(...shotFields);
+      }
+      if(spec.shots.length>1) {
+        row.append(button(`Delete Shot ${shotNum}`,()=>this.applyShot({kind:'remove',shot:shotNum},'shot-remove:'+shotNum)));
+      }
+    });
+    if(spec.shots.length>=2&&allFields.length&&this.assist.canAssist()) {
+      const head=el('div','h3pf-block-head');head.append(el('strong',null,'All shots — Shots'));parent.prepend(head);
+      this.assist.attachBlock(parent,head,{
+        id:`${video.id}:block:shots:tab`,blockKey:'shots',scope:'tab',shotNumber:null,label:'All shots — Shots',
+        fields:allFields,onAccept:proposals=>this._applySpecBlockFields(allFields,proposals),
+      });
+    }
+    if(this.newShot) {
+      const key='shot:new',draft=this.drafts.get(key)??{text:''};
+      const input=this.field(parent,'New shot start (seconds)',draft.text??'',text=>{
+        this.drafts.set(key,{...draft,text});this.draftMessage('Enter a start after the previous shot, then apply it.');
+      });
+      input.type='number';input.step='0.001';input.min='0';input.max=String(timing.duration);
+      const apply=()=>this.applyShot({kind:'append',seconds:input.value.trim()===''?NaN:Number(input.value),cut:true,text:''},key);
+      input.addEventListener('change',apply);parent.append(button('Apply new shot',apply));
+    }
+    parent.append(button('Add shot',()=>{
+      if(!this.canLeave())return;
+      this.newShot=true;this.drafts.set('shot:new',{text:''});this.render();
+    }));
+  }
+  _specDetailTab(parent,tab,spec) {
+    const video=this.editor.video(),videoId=video.id,ro=Boolean(this.editor.readOnly?.length);
+    const sugOf=k=>SHOT_FIELDS.find(f=>f.key===k)?.suggestions??null;
+    const allFields=[];
+    spec.shots.forEach((shot,si)=>{
+      const shotNum=shot.number??(si+1);
+      const row=el('section','h3pf-row');row.setAttribute('aria-label',`${tab.title} in Shot ${shotNum}`);
+      const head=el('div','h3pf-row-head');head.append(el('strong',null,`Shot ${shotNum}`));
+      if(tab.key==='detail_camera') {
+        head.append(this._iconAction('camera',`Visual picker for Shot ${shotNum}`,()=>this.openCameraPicker('shots',shotNum,'framing'),ro));
+      }
+      row.append(head);parent.append(row);
+      const shotFields=[];
+
+      if(tab.key==='detail_action') {
+        // Strict 6-step Action chain order: Initial state -> Trigger -> Primary action (+ extra) -> Displacement -> Contact/reaction -> Final state
+        this._specField(row,{
+          label:`Shot ${shotNum} Initial state`,value:shot.action_chain.initial_state,
+          fieldKey:'initial_state',fieldPath:`shots[${si}].action_chain.initial_state`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].action_chain.initial_state=v;},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Trigger`,value:shot.action_chain.trigger,
+          fieldKey:'trigger',fieldPath:`shots[${si}].action_chain.trigger`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].action_chain.trigger=v;},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Primary action`,value:shot.action_chain.primary_action,
+          fieldKey:'action',fieldPath:`shots[${si}].action_chain.primary_action`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].action_chain.primary_action=v;},collector:shotFields,
+        });
+        const slotKey=`${videoId}:${shotNum}:spec_action`;
+        const extraCount=Math.max(shot.action_chain.additional_actions.length,this.actionSlots.get(slotKey)??0);
+        for(let ai=0;ai<extraCount;ai++) {
+          this._specField(row,{
+            label:`Shot ${shotNum} Action ${ai+2}`,value:shot.action_chain.additional_actions[ai]??'',
+            fieldKey:'action',fieldPath:`shots[${si}].action_chain.additional_actions[${ai}]`,shotNumber:shotNum,itemIndex:ai+2,
+            apply:(d,v)=>{
+              while(d.shots[si].action_chain.additional_actions.length<=ai)d.shots[si].action_chain.additional_actions.push('');
+              d.shots[si].action_chain.additional_actions[ai]=v;
+            },collector:shotFields,
+          });
+        }
+        row.append(button(`Add Shot ${shotNum} action`,()=>{this.actionSlots.set(slotKey,extraCount+1);this.render();}));
+        this._specField(row,{
+          label:`Shot ${shotNum} Displacement / momentum`,value:shot.action_chain.displacement,
+          fieldKey:'displacement',fieldPath:`shots[${si}].action_chain.displacement`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].action_chain.displacement=v;},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Contact or reaction`,value:shot.action_chain.contact_or_reaction,
+          fieldKey:'contact_or_reaction',fieldPath:`shots[${si}].action_chain.contact_or_reaction`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].action_chain.contact_or_reaction=v;},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Final state`,value:shot.action_chain.final_state,
+          fieldKey:'final_state',fieldPath:`shots[${si}].action_chain.final_state`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].action_chain.final_state=v;},collector:shotFields,
+        });
+      } else if(tab.key==='detail_camera') {
+        this._specField(row,{
+          label:`Shot ${shotNum} Shot size`,value:shot.composition.shot_size,
+          fieldKey:'shot_size',fieldPath:`shots[${si}].composition.shot_size`,shotNumber:shotNum,area:false,suggestions:sugOf('shot_size'),
+          apply:(d,v)=>{d.shots[si].composition.shot_size=v;},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Composition`,value:shot.composition.framing,
+          fieldKey:'composition',fieldPath:`shots[${si}].composition.framing`,shotNumber:shotNum,
+          actions:[this._iconAction('camera',`Browse framing for Shot ${shotNum}`,()=>this.openCameraPicker('shots',shotNum,'framing'),ro)],
+          apply:(d,v)=>{d.shots[si].composition.framing=v;d.shots[si].composition.framing_id='';},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Camera position`,value:shot.camera_chain.position,
+          fieldKey:'camera_position',fieldPath:`shots[${si}].camera_chain.position`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].camera_chain.position=v;},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Camera movement`,value:shot.camera_chain.movement,
+          fieldKey:'camera_movement',fieldPath:`shots[${si}].camera_chain.movement`,shotNumber:shotNum,area:false,suggestions:sugOf('camera_movement'),
+          actions:[this._iconAction('motion',`Browse camera movement for Shot ${shotNum}`,()=>this.openCameraPicker('shots',shotNum,'movement'),ro)],
+          apply:(d,v)=>{d.shots[si].camera_chain.movement=v;d.shots[si].camera_chain.movement_id='';d.shots[si].camera_chain.variant_id='';},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Camera direction`,value:shot.camera_chain.direction,
+          fieldKey:'camera_direction',fieldPath:`shots[${si}].camera_chain.direction`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].camera_chain.direction=v;},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Camera speed`,value:shot.camera_chain.speed,
+          fieldKey:'camera_speed',fieldPath:`shots[${si}].camera_chain.speed`,shotNumber:shotNum,area:false,autocomplete:'speed',
+          apply:(d,v)=>{
+            const lc=String(v??'').trim().toLowerCase();
+            if(['','slow','normal','fast'].includes(lc))d.shots[si].camera_chain.speed=lc;
+          },collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Camera amplitude`,value:shot.camera_chain.amplitude,
+          fieldKey:'camera_amplitude',fieldPath:`shots[${si}].camera_chain.amplitude`,shotNumber:shotNum,area:false,autocomplete:'amplitude',
+          apply:(d,v)=>{
+            const lc=String(v??'').trim().toLowerCase();
+            if(['','small','normal','large'].includes(lc))d.shots[si].camera_chain.amplitude=lc;
+          },collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Camera subject`,value:shot.camera_chain.subject_followed,
+          fieldKey:'camera_subject',fieldPath:`shots[${si}].camera_chain.subject_followed`,shotNumber:shotNum,area:false,autocomplete:'subject',
+          apply:(d,v)=>{d.shots[si].camera_chain.subject_followed=v;},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Focus`,value:shot.camera_chain.focus,
+          fieldKey:'focus',fieldPath:`shots[${si}].camera_chain.focus`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].camera_chain.focus=v;},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Depth of field`,value:shot.camera_chain.depth_of_field,
+          fieldKey:'depth_of_field',fieldPath:`shots[${si}].camera_chain.depth_of_field`,shotNumber:shotNum,area:false,suggestions:sugOf('depth_of_field'),
+          apply:(d,v)=>{d.shots[si].camera_chain.depth_of_field=v;},collector:shotFields,
+        });
+      } else if(tab.key==='detail_effects') {
+        this._specField(row,{
+          label:`Shot ${shotNum} Physical response`,value:shot.environment_feedback.physical_response,
+          fieldKey:'physical_response',fieldPath:`shots[${si}].environment_feedback.physical_response`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].environment_feedback.physical_response=v;},collector:shotFields,
+        });
+        const effSlot=`${videoId}:${shotNum}:spec_effect`;
+        const effCount=Math.max(1,shot.environment_feedback.effects.length,this.effectSlots.get(effSlot)??0);
+        for(let ei=0;ei<effCount;ei++) {
+          const eff=shot.environment_feedback.effects[ei]??{trigger:'',effect:'',motion:'',response:''};
+          const ensure=(d)=>{
+            while(d.shots[si].environment_feedback.effects.length<=ei) {
+              d.shots[si].environment_feedback.effects.push({trigger:'',effect:'',motion:'',response:''});
+            }
+            return d.shots[si].environment_feedback.effects[ei];
+          };
+          for(const [subK,fKey,suffix] of [
+            ['trigger','effect_trigger',`Effect ${ei+1} trigger`],
+            ['effect','effect',`Effect ${ei+1}`],
+            ['motion','effect_motion',`Effect ${ei+1} motion`],
+            ['response','effect_response',`Effect ${ei+1} response`],
+          ]) {
+            this._specField(row,{
+              label:`Shot ${shotNum} ${suffix}`,value:eff[subK],
+              fieldKey:fKey,fieldPath:`shots[${si}].environment_feedback.effects[${ei}].${subK}`,shotNumber:shotNum,itemIndex:ei+1,
+              apply:(d,v)=>{ensure(d)[subK]=v;},collector:shotFields,
+            });
+          }
+        }
+        row.append(button(`Add Shot ${shotNum} effect`,()=>{this.effectSlots.set(effSlot,effCount+1);this.render();}));
+      } else if(tab.key==='detail_lighting') {
+        for(const [subK,label] of [
+          ['lighting','Lighting'],['light_direction','Light direction'],['colour_contrast','Colour and contrast'],
+          ['reflections','Reflections'],['atmosphere','Atmosphere'],['materials','Materials'],
+        ]) {
+          this._specField(row,{
+            label:`Shot ${shotNum} ${label}`,value:shot.lighting[subK],
+            fieldKey:subK,fieldPath:`shots[${si}].lighting.${subK}`,shotNumber:shotNum,
+            apply:(d,v)=>{d.shots[si].lighting[subK]=v;},collector:shotFields,
+          });
+        }
+      } else if(tab.key==='detail_acting') {
+        this._specField(row,{
+          label:`Shot ${shotNum} Subject / Scene`,value:shot.subject_state.summary,
+          fieldKey:'subject_state_summary',fieldPath:`shots[${si}].subject_state.summary`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].subject_state.summary=v;},collector:shotFields,
+        });
+        for(const [subK,label] of [
+          ['gaze','Gaze'],['expression','Expression'],['breathing','Breathing'],['posture','Posture'],['hands','Hands'],
+        ]) {
+          this._specField(row,{
+            label:`Shot ${shotNum} ${label}`,value:shot.subject_state[subK],
+            fieldKey:subK,fieldPath:`shots[${si}].subject_state.${subK}`,shotNumber:shotNum,
+            apply:(d,v)=>{d.shots[si].subject_state[subK]=v;},collector:shotFields,
+          });
+        }
+      } else if(tab.key==='detail_continuity') {
+        this._specField(row,{
+          label:`Shot ${shotNum} Continuity`,value:shot.continuity.continuity,
+          fieldKey:'continuity',fieldPath:`shots[${si}].continuity.continuity`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].continuity.continuity=v;},collector:shotFields,
+        });
+        this._specField(row,{
+          label:`Shot ${shotNum} Recovery`,value:shot.continuity.recovery,
+          fieldKey:'recovery',fieldPath:`shots[${si}].continuity.recovery`,shotNumber:shotNum,
+          apply:(d,v)=>{d.shots[si].continuity.recovery=v;},collector:shotFields,
+        });
+        const link=el('div','h3pf-chain-link');
+        link.append(
+          el('span',null,shot.action_chain.final_state?`Final state (from Action): ${shot.action_chain.final_state}`:'Final state lives at the end of the Action chain.'),
+          button('Edit Final state in Action',()=>{
+            this.section='detail_action';this.render();
+            this.controls.get(`Shot ${shotNum} Final state`)?.focus?.({preventScroll:true});
+          }),
+        );
+        row.append(link);
+      }
+
+      if(shotFields.length&&this.assist.canAssist()) {
+        this.assist.attachBlock(row,head,{
+          id:`${videoId}:block:${tab.key}:shot-${shotNum}`,blockKey:tab.key,scope:'shot',shotNumber:shotNum,
+          label:`Shot ${shotNum} ${tab.title} block`,fields:shotFields,
+          onAccept:proposals=>this._applySpecBlockFields(shotFields,proposals),
+        });
+        allFields.push(...shotFields);
+      }
+    });
+    if(spec.shots.length>=2&&allFields.length&&this.assist.canAssist()) {
+      const head=el('div','h3pf-block-head');head.append(el('strong',null,`All shots — ${tab.title}`));parent.prepend(head);
+      this.assist.attachBlock(parent,head,{
+        id:`${videoId}:block:${tab.key}:tab`,blockKey:tab.key,scope:'tab',shotNumber:null,
+        label:`All shots — ${tab.title}`,fields:allFields,
+        onAccept:proposals=>this._applySpecBlockFields(allFields,proposals),
+      });
+    }
+  }
+  _specSubjectsTab(parent,spec) {
+    const collector=[];
+    const renderDefRow=(def,idx,isDraft,draftKey)=>{
+      const row=el('div','h3pf-row');parent.append(row);
+      const val=isDraft?(this.drafts.get(draftKey)?.value??def):def;
+      const update=(patch,{structural=false,rerender=false}={})=>{
+        if(isDraft) {
+          const next={...val,...patch};
+          if(next.target&&(next.description?.trim()||(next.type&&next.type!=='subject'))) {
+            this._mutateSpec(draft=>{
+              draft.subject_definitions.push({target:next.target,description:next.description??'',sources:next.sources??[]});
+            },{structural:true,rerender:false});
+            this.newRows=this.newRows.filter(r=>r.key!==draftKey);
+            this.drafts.delete(draftKey);
+            this.render();
+          } else {
+            this.drafts.set(draftKey,{value:next});
+            const pending=this.newRows.find(r=>r.key===draftKey);
+            if(pending)pending.value=next;
+            if(rerender)this.render();
+          }
+          return;
+        }
+        this._mutateSpec(draft=>{
+          if(draft.subject_definitions[idx])Object.assign(draft.subject_definitions[idx],patch);
+        },{structural,rerender});
+      };
+      if(isDraft) {
+        this.field(row,'Definition type',val.type??'subject',type=>{
+          const max=Math.max(0,...spec.subject_definitions.map(d=>Number(/<Subject (\d+)>/.exec(d.target)?.[1]??0)));
+          const target=type==='subject'?`<Subject ${max+1}>`:'';
+          update({type,target},{rerender:true});
+        },{options:[['subject','Subject'],['image','Picture'],['video','Video'],['audio','Audio']]});
+        if(val.type&&val.type!=='subject') {
+          this.field(row,'Definition target',val.target,target=>update({target},{rerender:true}),{
+            options:(this.editor.referenceOptions?.()??[]).filter(r=>r.name.startsWith(val.type)).map(r=>['@'+r.name,r.title||r.name]),
+          });
+        }
+      }
+      row.append(el('strong',null,val.target||''));
+      const defActions=[
+        this._iconAction('addSource','Add source',()=>{
+          const nextSources=[...(val.sources??[]),{slot:'',role:''}];
+          if(isDraft){update({sources:nextSources},{rerender:true});}
+          else {
+            const draftList=this.drafts.get('spec-def-src:'+idx)?.sources??nextSources;
+            this.drafts.set('spec-def-src:'+idx,{sources:nextSources});
+            void draftList;
+            this.render();
+          }
+        }),
+        ...(this.editor.box()?.cast?.[val.target]?[this._iconAction('unlink','Unlink from Cast',async()=>{
+          await this.editor.cast.change({action:'apply',bible:this.editor.state.bible,links:{[this.editor.box().id]:{[val.target]:null}}});
+        })]:[]),
+        this._iconAction('trash','Remove entry',()=>{
+          if(!isDraft&&this.editor.box()?.cast?.[val.target]){this.draftMessage('Unlink this subject from Cast before deleting its definition.');return;}
+          if(isDraft){this.newRows=this.newRows.filter(r=>r.key!==draftKey);this.drafts.delete(draftKey);this.render();return;}
+          this._mutateSpec(draft=>{draft.subject_definitions.splice(idx,1);},{structural:true,rerender:true});
+        }),
+      ];
+      const descLabel=`${val.target} description`;
+      if(isDraft) {
+        this.field(row,descLabel,val.description??'',description=>update({description}),{area:true,actions:defActions});
+      } else {
+        this._specField(row,{
+          label:descLabel,value:val.description,fieldKey:'subject_description',
+          fieldPath:`subject_definitions[${idx}].description`,itemLabel:val.target,
+          actions:defActions,clearable:false,
+          apply:(draft,v)=>{if(draft.subject_definitions[idx])draft.subject_definitions[idx].description=v;},
+          collector,
+        });
+      }
+      const sources=isDraft?(val.sources??[]):(this.drafts.get('spec-def-src:'+idx)?.sources??val.sources??[]);
+      sources.forEach((src,at)=>{
+        const updateSrc=(patch)=>{
+          const nextSources=sources.map((s,i)=>i===at?{...s,...patch}:s);
+          if(isDraft){update({sources:nextSources});return;}
+          if(nextSources.every(s=>s.slot)) {
+            this.drafts.delete('spec-def-src:'+idx);
+            this._mutateSpec(draft=>{if(draft.subject_definitions[idx])draft.subject_definitions[idx].sources=nextSources;},{structural:true,rerender:true});
+          } else {
+            this.drafts.set('spec-def-src:'+idx,{sources:nextSources});
+          }
+        };
+        this.field(row,`${val.target} source ${at+1}`,src.slot,slot=>updateSrc({slot}),{options:(this.editor.referenceOptions?.()??[]).map(r=>[r.name,r.title||r.name])});
+        this.field(row,`${val.target} source ${at+1} role`,src.role,role=>updateSrc({role}),{suggestions:['appearance','environment','clothing','style','object','pose']});
+      });
+    };
+    spec.subject_definitions.forEach((def,idx)=>renderDefRow(def,idx,false,null));
+    const pending=this.newRows.filter(r=>r.section==='subject_definitions');
+    pending.forEach(d=>renderDefRow(d.value,null,true,d.key));
+    if(!spec.subject_definitions.length&&!pending.length)parent.append(el('p','h3ct-hint','Empty. Add only the fields this clip needs.'));
+    const footer=el('div','h3pf-section-footer');
+    if(this.editor.state.bible&&this.editor.cast)footer.append(this.editor.cast.scheduleAdd(this.editor.box()));
+    else footer.append(button('Open Cast',()=>this.editor.cast?.open?.(null)));
+    const addBtn=button('Add subject / reference',()=>{
+      const max=Math.max(0,...spec.subject_definitions.map(d=>Number(/<Subject (\d+)>/.exec(d.target)?.[1]??0)),
+        ...[...(this.editor.state.prompt??'').matchAll(/<Subject (\d+)>/g)].map(m=>Number(m[1])));
+      const draftKey='spec-def:new:'+ ++ids;
+      const val={type:'subject',target:`<Subject ${max+1}>`,description:'',sources:[]};
+      this.newRows.push({section:'subject_definitions',kind:'definition',key:draftKey,value:val});
+      this.drafts.set(draftKey,{value:val});
+      this.render();
+    });
+    addBtn.title='Add a new Subject, Picture, Video, or Audio definition to subject_definitions';
+    footer.append(addBtn);
+    parent.append(footer);
+    if(collector.length&&this.assist.canAssist()) {
+      const head=el('div','h3pf-block-head');head.append(el('strong',null,'Subjects & references'));parent.prepend(head);
+      this.assist.attachBlock(parent,head,{
+        id:`${this.editor.video().id}:block:subject_definitions:tab`,blockKey:'subject_definitions',scope:'tab',shotNumber:null,
+        label:'Subjects & references',fields:collector,onAccept:proposals=>this._applySpecBlockFields(collector,proposals),
+      });
+    }
+  }
+  _specSummaryTab(parent,spec) {
+    const row=el('div','h3pf-row');parent.append(row);
+    this.field(row,'Task types',spec.task_types??[],chosen=>{
+      this._mutateSpec(draft=>{
+        const custom=(draft.task_types??[]).filter(t=>!SUMMARY_TASKS.includes(t));
+        draft.task_types=[...chosen,...custom];
+      },{structural:true});
+    },{options:SUMMARY_TASKS,multiple:true});
+    const custom=(spec.task_types??[]).filter(t=>!SUMMARY_TASKS.includes(t));
+    this.field(row,'Custom task types',custom.join(' + '),text=>{
+      this._mutateSpec(draft=>{
+        const std=(draft.task_types??[]).filter(t=>SUMMARY_TASKS.includes(t));
+        draft.task_types=[...std,...text.split(/\s*\+\s*/).filter(Boolean)];
+      });
+    });
+    this._specField(row,{
+      label:'Summary',value:spec.summary,fieldKey:'summary',fieldPath:'summary',
+      placeholder:'High-level story/subject intent (keep camera-free)…',
+      apply:(draft,v)=>{draft.summary=v;},
+    });
+  }
+  _specRetentionTab(parent,spec) {
+    const collector=[];
+    const targets=[...new Set([
+      ...spec.subject_definitions.map(d=>d.target),
+      ...(this.editor.referenceOptions?.()??[]).map(r=>'@'+r.name),
+    ].filter(Boolean))];
+    const shotNums=spec.shots.map(s=>s.number);
+    const renderRet=(item,idx,isDraft,draftKey)=>{
+      const row=el('div','h3pf-row');parent.append(row);
+      const val=isDraft?(this.drafts.get(draftKey)?.value??item):item;
+      const key=isDraft?draftKey:`spec-ret:${idx}`;
+      const update=(patch,{structural=false,rerender=false}={})=>{
+        if(isDraft) {
+          const next={...val,...patch};
+          if(next.target&&next.relationship?.trim()) {
+            this._mutateSpec(draft=>{draft.retention_analysis.push(next);},{structural:true,rerender:false});
+            this.newRows=this.newRows.filter(r=>r.key!==draftKey);
+            this.drafts.delete(draftKey);
+            this.render();
+          } else {
+            this.drafts.set(draftKey,{value:next});
+            const pending=this.newRows.find(r=>r.key===draftKey);
+            if(pending)pending.value=next;
+            if(rerender)this.render();
+          }
+          return;
+        }
+        this._mutateSpec(draft=>{if(draft.retention_analysis[idx])Object.assign(draft.retention_analysis[idx],patch);},{structural,rerender});
+      };
+      const targetOpts=[...new Set([...targets,val.target].filter(Boolean))];
+      this.field(row,'Reference',val.target,target=>update({target},{structural:true}),{options:targetOpts});
+      this.field(row,'Appears in shots',val.shots??[],shots=>update({shots:shots.map(Number)},{structural:true}),{options:shotNums.map(n=>[n,`Shot ${n}`]),multiple:true});
+      this.field(row,'Reference role or scope',val.scope??'',scope=>update({scope}),{suggestions:['first frame','keyframe','last frame','composition','storyboard','cut and pacing structure']});
+      const markers=/^@(?:audio|video_audio)/.test(val.target)?RETENTION_AUDIO:RETENTION_VISUAL;
+      const custom=this.customRelationships.has(key)||!!val.relationship&&!markers.includes(val.relationship);
+      this.field(row,'Relationship',custom?'__custom':val.relationship,relationship=>{
+        if(relationship==='__custom'){this.customRelationships.add(key);this.render();return;}
+        this.customRelationships.delete(key);update({relationship},{structural:true,rerender:custom});
+      },{options:[...markers.map(m=>[m,m[0].toUpperCase()+m.slice(1).replaceAll('_',' ')]),['__custom','Custom…']]});
+      if(custom) {
+        this.field(row,'Custom relationship',markers.includes(val.relationship)?'':val.relationship,relationship=>update({relationship}));
+        row.append(el('small','h3ct-hint','Outside the expected H3 vocabulary; written as typed.'));
+      }
+      if(isDraft) {
+        this.field(row,'Retention details',val.detail??'',detail=>update({detail}),{area:true});
+      } else {
+        this._specField(row,{
+          label:'Retention details',value:val.detail,fieldKey:'retention_details',
+          fieldPath:`retention_analysis[${idx}].detail`,itemLabel:val.target,
+          apply:(draft,v)=>{if(draft.retention_analysis[idx])draft.retention_analysis[idx].detail=v;},
+          collector,
+        });
+      }
+      row.append(button('Remove entry',()=>{
+        if(isDraft){this.newRows=this.newRows.filter(r=>r.key!==draftKey);this.drafts.delete(draftKey);this.render();return;}
+        this._mutateSpec(draft=>{draft.retention_analysis.splice(idx,1);},{structural:true,rerender:true});
+      }));
+    };
+    spec.retention_analysis.forEach((item,idx)=>renderRet(item,idx,false,null));
+    const pending=this.newRows.filter(r=>r.section==='retention_analysis');
+    pending.forEach(d=>renderRet(d.value,null,true,d.key));
+    if(!spec.retention_analysis.length&&!pending.length)parent.append(el('p','h3ct-hint','Empty. Add only the fields this clip needs.'));
+    const footer=el('div','h3pf-section-footer');
+    footer.append(button('Add retention',()=>{
+      const draftKey='spec-ret:new:'+ ++ids;
+      const val={target:'',shots:[],scope:'',relationship:'',detail:''};
+      this.newRows.push({section:'retention_analysis',kind:'retention',key:draftKey,value:val});
+      this.drafts.set(draftKey,{value:val});
+      this.render();
+    }));
+    parent.append(footer);
+    if(collector.length&&this.assist.canAssist()) {
+      const head=el('div','h3pf-block-head');head.append(el('strong',null,'Reference retention'));parent.prepend(head);
+      this.assist.attachBlock(parent,head,{
+        id:`${this.editor.video().id}:block:retention_analysis:tab`,blockKey:'retention_analysis',scope:'tab',shotNumber:null,
+        label:'Reference retention',fields:collector,onAccept:proposals=>this._applySpecBlockFields(collector,proposals),
+      });
+    }
+  }
+  _specSoundscapeTab(parent,spec) {
+    const collector=[];
+    const row=el('div','h3pf-row');parent.append(row);
+    this._specField(row,{
+      label:'Soundscape',value:spec.overall_soundscape,fieldKey:'overall_soundscape',fieldPath:'overall_soundscape',
+      placeholder:'Ambient soundscape across this clip (leave empty for N/A)…',
+      apply:(draft,v)=>{draft.overall_soundscape=v;},collector,
+    });
+    spec.shots.forEach((shot,si)=>{
+      const shotNum=shot.number??(si+1);
+      const sRow=el('section','h3pf-row');sRow.setAttribute('aria-label',`Scene sound in Shot ${shotNum}`);
+      sRow.append(el('strong',null,`Shot ${shotNum}`));parent.append(sRow);
+      this._specField(sRow,{
+        label:`Shot ${shotNum} Scene sound`,value:shot.scene_sound,fieldKey:'scene_sound',
+        fieldPath:`shots[${si}].scene_sound`,shotNumber:shotNum,
+        apply:(draft,v)=>{draft.shots[si].scene_sound=v;},collector,
+      });
+    });
+    if(collector.length&&this.assist.canAssist()) {
+      const head=el('div','h3pf-block-head');head.append(el('strong',null,'Soundscape block'));parent.prepend(head);
+      this.assist.attachBlock(parent,head,{
+        id:`${this.editor.video().id}:block:overall_soundscape:tab`,blockKey:'overall_soundscape',scope:'tab',shotNumber:null,
+        label:'Soundscape block',fields:collector,onAccept:proposals=>this._applySpecBlockFields(collector,proposals),
+      });
+    }
+  }
+  _specMusicTab(parent,spec) {
+    const row=el('div','h3pf-row');parent.append(row);
+    this._specField(row,{
+      label:'Background music',value:spec.non_diegetic_music,fieldKey:'non_diegetic_music',fieldPath:'non_diegetic_music',
+      placeholder:'Non-diegetic score / music cues (leave empty for N/A)…',
+      apply:(draft,v)=>{draft.non_diegetic_music=v;},
+    });
+  }
+  _specAlignmentTab(parent,spec) {
+    spec.alignment.forEach((line,i)=>{
+      const row=el('div','h3pf-row');parent.append(row);
+      this.field(row,`Alignment ${i+1}`,line,text=>{
+        this._mutateSpec(draft=>{draft.alignment[i]=text;});
+      },{area:true});
+      row.append(button('Remove entry',()=>{
+        this._mutateSpec(draft=>{draft.alignment.splice(i,1);},{structural:true,rerender:true});
+      }));
+    });
+  }
+  _specTabEmpty(name,spec) {
+    if(name==='subject_definitions')return !spec.subject_definitions.length;
+    if(name==='summary')return !(spec.summary||spec.task_types.length);
+    if(name==='retention_analysis')return !spec.retention_analysis.length;
+    if(name==='shots')return !spec.shots.some(s=>s.subject_state.summary||s.action_chain.primary_action||s.composition.framing||s.composition.shot_size||s.camera_chain.movement||s.style||s.dialogue.length||s.scene_sound);
+    if(name==='overall_soundscape')return !(spec.overall_soundscape||spec.shots.some(s=>s.scene_sound));
+    if(name==='non_diegetic_music')return !spec.non_diegetic_music;
+    if(name==='alignment')return !spec.alignment.length;
+    if(name==='detail_action')return !spec.shots.some(s=>s.action_chain.initial_state||s.action_chain.trigger||s.action_chain.primary_action||s.action_chain.additional_actions.length||s.action_chain.displacement||s.action_chain.contact_or_reaction||s.action_chain.final_state);
+    if(name==='detail_camera')return !spec.shots.some(s=>s.composition.shot_size||s.composition.framing||s.camera_chain.position||s.camera_chain.movement||s.camera_chain.direction||s.camera_chain.speed||s.camera_chain.amplitude||s.camera_chain.subject_followed||s.camera_chain.focus||s.camera_chain.depth_of_field);
+    if(name==='detail_effects')return !spec.shots.some(s=>s.environment_feedback.physical_response||s.environment_feedback.effects.length);
+    if(name==='detail_lighting')return !spec.shots.some(s=>Object.values(s.lighting).some(Boolean));
+    if(name==='detail_acting')return !spec.shots.some(s=>Object.values(s.subject_state).some(Boolean));
+    if(name==='detail_continuity')return !spec.shots.some(s=>s.continuity.continuity||s.continuity.recovery||s.action_chain.final_state);
+    return true;
+  }
+  _countHiddenAdvancedFields(spec) {
+    let n=0;
+    for(const s of spec.shots) {
+      for(const k of ['initial_state','trigger','displacement','contact_or_reaction','final_state'])if(s.action_chain[k])n++;
+      for(const k of ['gaze','expression','breathing','posture','hands'])if(s.subject_state[k])n++;
+      if(s.environment_feedback.physical_response)n++;
+      n+=s.environment_feedback.effects.length;
+      for(const k of ['light_direction','colour_contrast','reflections','atmosphere','materials'])if(s.lighting[k])n++;
+      if(s.continuity.continuity)n++;
+      if(s.continuity.recovery)n++;
+    }
+    return n;
+  }
   render() {
     this.destroy();const video=this.editor.video?.();if(!video){this.cameraPicker?.close?.();this.assist.reset();return;}
     if(this.cameraPicker?.isOpen?.()&&(video.id!==this._pickerCtx?.videoId||this.editor.readOnly?.length)){this.cameraPicker.close();}
@@ -887,21 +1924,31 @@ export class PromptFormPanel {
     const savedScroll=[];
     for(let p=this.root.parentNode;p;p=p.parentNode)if((p.scrollTop||0)>0)savedScroll.push([p,p.scrollTop]);
     this.source=video.prompt;this.root.disabled=!!this.editor.readOnly?.length;this.controls.clear();this.root.replaceChildren();
-    const parsed=readPromptFields(this.source,{tags:this.tags()});
-    const cues=parsed.sections.flatMap(s=>s.entries.map(entry=>({section:s.key,entry})))
+    const specMode=this._usesSpecMode(video);
+    const spec=specMode?this._currentSpec(video):null;
+    const parsed=specMode?null:readPromptFields(this.source,{tags:this.tags()});
+    const cues=specMode?[]:parsed.sections.flatMap(s=>s.entries.map(entry=>({section:s.key,entry})))
       .filter(({entry})=>entry.kind==='cue'&&SHOT_FIELDS.find(f=>f.key===entry.value.key)?.advanced&&entry.value.text.trim());
     const pin=this.advancedPins.get(video.id);
-    this.advanced=this.editor.readOnly?.length&&pin!==undefined?pin:cues.length>0||pin===true;
-    const visual=parsed.sections.some(s=>s.key==='detailed_description')
+    if(specMode) {
+      this.advanced=this.editor.readOnly?.length&&pin!==undefined?pin:(this._isStructured(video)?Boolean(spec.advanced):pin===true);
+    } else {
+      this.advanced=this.editor.readOnly?.length&&pin!==undefined?pin:cues.length>0||pin===true;
+    }
+    const visual=specMode?'shots':(parsed.sections.some(s=>s.key==='detailed_description')
       ||(parsed.sections.some(s=>['subject_definitions','summary','retention_analysis'].includes(s.key))
         &&!parsed.sections.some(s=>s.key==='integrated_multimodal_description'))
-      ?'detailed_description':'integrated_multimodal_description';
-    const shotEntries=parsed.sections.filter(s=>s.key===visual).flatMap(s=>s.entries);
-    const keys=['subject_definitions','summary','retention_analysis',visual,...this.advanced?DETAIL_TABS.map(t=>t.key):[],'overall_soundscape','non_diegetic_music'];
-    if(parsed.sections.some(s=>s.key==='existing'||s.key==='alignment'))keys.push('existing');
-    this.section??=parsed.sections[0]?.key??visual;if(this.section==='alignment')this.section='existing';
+      ?'detailed_description':'integrated_multimodal_description');
+    const shotEntries=specMode?[]:parsed.sections.filter(s=>s.key===visual).flatMap(s=>s.entries);
+    const keys=specMode
+      ?['subject_definitions','summary','retention_analysis','shots',...(this.advanced?DETAIL_TABS.map(t=>t.key):[]),'overall_soundscape','non_diegetic_music',...(spec.alignment.length?['alignment']:[])]
+      :['subject_definitions','summary','retention_analysis',visual,...this.advanced?DETAIL_TABS.map(t=>t.key):[],'overall_soundscape','non_diegetic_music',...(parsed.sections.some(s=>s.key==='existing'||s.key==='alignment')?['existing']:[])];
+    if(specMode&&(this.section==='detailed_description'||this.section==='integrated_multimodal_description'))this.section='shots';
+    if(!specMode&&this.section==='shots')this.section=visual;
+    this.section??=specMode?(spec.subject_definitions.length?'subject_definitions':'shots'):(parsed.sections[0]?.key??visual);
+    if(!specMode&&this.section==='alignment')this.section='existing';
     if(!keys.includes(this.section))this.section=visual;
-    const hasSceneSound=shotEntries.some(e=>e.kind==='cue'&&e.value.key==='scene_sound'&&e.value.text.trim());
+    const hasSceneSound=specMode?false:shotEntries.some(e=>e.kind==='cue'&&e.value.key==='scene_sound'&&e.value.text.trim());
     const tabsWrap=el('div','h3pf-tabs-wrap');
     const tabs=el('div','h3pf-tabs h3ct-section-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Prompt sections');
     const scrollTabs=(dir)=>{
@@ -918,8 +1965,11 @@ export class PromptFormPanel {
       const tab=button('',()=>{if(!this.canLeave())return;this.section=name;this.render();});
       const detail=DETAIL_TABS.find(t=>t.key===name);
       decorateIcon(tab,detail?.icon??SECTION_ICONS[name]??'text',titleOf(name),{text:true});
-      tab.classList.toggle('empty',detail?!shotEntries.some(e=>e.kind==='cue'&&detail.fields.includes(e.value.key)&&e.value.text.trim())
-        :!(parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim()))||name==='overall_soundscape'&&hasSceneSound));
+      const isEmpty=specMode
+        ?this._specTabEmpty(name,spec)
+        :(detail?!shotEntries.some(e=>e.kind==='cue'&&detail.fields.includes(e.value.key)&&e.value.text.trim())
+          :!(parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim()))||name==='overall_soundscape'&&hasSceneSound));
+      tab.classList.toggle('empty',isEmpty);
       tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(name===this.section));tab.tabIndex=name===this.section?0:-1;
       if(name===this.section)activeTabEl=tab;
       tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();
@@ -950,7 +2000,8 @@ export class PromptFormPanel {
     // In the fieldset's legend so a read-only Timeline, which disables the fieldset, can still browse sections and details.
     const legend=el('legend'),advanced=new SwitchSection('Advanced',{onToggle:on=>this.toggleAdvanced(on,cues)});
     advanced.body.hidden=true;advanced.head.dataset.key='Advanced';this.controls.set('Advanced',advanced.head);
-    advanced.set(this.advanced,{state:!this.advanced&&cues.length?`${cues.length} hidden`:''});
+    const hiddenCount=specMode?(this._isStructured(video)&&!this.advanced?this._countHiddenAdvancedFields(spec):0):(!this.advanced?cues.length:0);
+    advanced.set(this.advanced,{state:hiddenCount?`${hiddenCount} hidden`:''});
     legend.append(advanced.root,tabsWrap);this.root.append(legend);
     const keepActiveTabVisible=()=>{
       if(!activeTabEl||!(tabs.clientWidth||0))return;
@@ -974,6 +2025,35 @@ export class PromptFormPanel {
       this._tabsResizeObserver=new globalThis.ResizeObserver(syncTabScroll);
       this._tabsResizeObserver.observe(tabs);
     }
+    if(!specMode&&typeof this.editor.convertPromptToStructured==='function') {
+      const legacy=el('div','h3pf-legacy-banner');
+      legacy.append(el('span',null,'Legacy raw text prompt'));
+      const convertBtn=button('Convert to Structured JSON',()=>{
+        this.editor.convertPromptToStructured({useAi:false}).catch(err=>this.draftMessage(err?.message??String(err)));
+      });
+      convertBtn.disabled=Boolean(this.editor.readOnly?.length);
+      legacy.append(convertBtn);
+      if(this.editor.host?.hasTextAi?.()&&this.editor.host?.convertPrompt) {
+        const aiBtn=button('Decompose with AI',()=>{
+          aiBtn.disabled=true;
+          this.editor.convertPromptToStructured({useAi:true})
+            .catch(err=>this.draftMessage(err?.message??String(err)))
+            .finally(()=>{aiBtn.disabled=Boolean(this.editor.readOnly?.length);});
+        });
+        aiBtn.disabled=Boolean(this.editor.readOnly?.length);
+        legacy.append(aiBtn);
+      }
+      this.root.append(legacy);
+    }
+    if(this._conversionNotice?.videoId===video.id) {
+      const notice=el('div','h3pf-notice');
+      notice.append(el('span',null,this._conversionNotice.text),button('Dismiss',()=>{this._conversionNotice=null;this.render();}));
+      this.root.append(notice);
+    }
+    this._warningsEl=el('div','h3pf-warnings');
+    this._warningsEl.setAttribute('aria-label','Prompt warnings');
+    this.root.append(this._warningsEl);
+    this._syncWarningsBar();
     this.note=el('p','h3pf-error',this.message);this.note.setAttribute('role','status');this.root.append(this.note);
     this.discardButton=button('Discard draft',()=>this.discardDrafts());this.discardButton.hidden=!this.hasDrafts();this.root.append(this.discardButton);
     const panel=el('div');panel.setAttribute('role','tabpanel');panel.setAttribute('aria-label',titleOf(this.section));this.root.append(panel);
@@ -986,6 +2066,17 @@ export class PromptFormPanel {
       this._suppressAcFocusKey=null;
     };
     const detail=DETAIL_TABS.find(t=>t.key===this.section);
+    if(specMode) {
+      if(detail)this._specDetailTab(body,detail,spec);
+      else if(this.section==='shots')this._specShotsTab(body,spec);
+      else if(this.section==='subject_definitions')this._specSubjectsTab(body,spec);
+      else if(this.section==='summary')this._specSummaryTab(body,spec);
+      else if(this.section==='retention_analysis')this._specRetentionTab(body,spec);
+      else if(this.section==='overall_soundscape')this._specSoundscapeTab(body,spec);
+      else if(this.section==='non_diegetic_music')this._specMusicTab(body,spec);
+      else if(this.section==='alignment')this._specAlignmentTab(body,spec);
+      finish();return;
+    }
     if(detail) {
       this.detailTab(body,detail,visual,shotEntries);
       finish();return;

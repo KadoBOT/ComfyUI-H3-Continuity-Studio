@@ -432,7 +432,9 @@ export class CameraPickerModal {
       }
       : null;
     const matched = matchCameraSelection(selCues ? {...selCues, ...this.currentCues} : this.currentCues);
-    this.stagedFramingId = this.modes.includes('framing') ? matched.framingId : null;
+    const initFramingId = initialSelection?.framingId && FRAMING_BY_ID.has(initialSelection.framingId)
+      ? initialSelection.framingId : null;
+    this.stagedFramingId = this.modes.includes('framing') ? (initFramingId ?? matched.framingId) : null;
     const initMove = initialSelection?.movementId && MOVEMENT_BY_ID.has(initialSelection.movementId)
       ? MOVEMENT_BY_ID.get(initialSelection.movementId) : null;
     if (initMove && this.modes.includes('movement')) {

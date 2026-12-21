@@ -5,9 +5,10 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8879f06baf9f';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=9e4a23165f24';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=54feb4d97176';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8879f06baf9f';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=9e4a23165f24';
+import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec} from './h3c_prompt_spec.mjs?v=f6f3e0c24d0b';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -540,11 +541,19 @@ function parseLayers(box) {
   if (!items.length) return {};
   const sw = record(box.switch) ? box.switch : {};
   return {
-    layers: items.map((item) => Object.fromEntries(LAYER_FIELDS.filter((key) => Object.hasOwn(item, key)).map((key) => [
-      key, key === 'first' || key === 'last' ? slotName(item[key]) : key === 'id' ? String(item.id)
-        : key === 'previews' && Array.isArray(item.previews)
-          ? item.previews.filter(record).map((p) => cleanPreview(p, true))
-          : structuredClone(item[key])]))),
+    layers: items.map((item) => {
+      const layer = Object.fromEntries(LAYER_FIELDS.filter((key) => Object.hasOwn(item, key) && key !== 'prompt_spec').map((key) => [
+        key, key === 'first' || key === 'last' ? slotName(item[key]) : key === 'id' ? String(item.id)
+          : key === 'previews' && Array.isArray(item.previews)
+            ? item.previews.filter(record).map((p) => cleanPreview(p, true))
+            : structuredClone(item[key])]));
+      if (record(item.prompt_spec)) {
+        const spec = normalizePromptSpec(item.prompt_spec);
+        layer.prompt_spec = spec;
+        layer.prompt = compilePromptSpec(spec);
+      }
+      return layer;
+    }),
     switch: {
       cuts: Array.isArray(sw.cuts) ? structuredClone(sw.cuts).filter(record) : [],
       fade: Number.isInteger(sw.fade) ? sw.fade : 6,
@@ -880,12 +889,15 @@ export function parseState(text) {
     ...(Array.isArray(data.requires) ? { requires: data.requires.filter((item) => typeof item === 'string') } : {}),
     ...(Number.isInteger(data.max_frames) ? { max_frames: data.max_frames } : {}),
     ...(markers.length ? { markers } : {}),
-    boxes: boxes.map((box, index) => ({
+    boxes: boxes.map((box, index) => {
+      const promptSpec = record(box.prompt_spec) ? normalizePromptSpec(box.prompt_spec) : null;
+      return {
       ...(Object.hasOwn(box,'track') ? {track:box.track,start:box.start} : {}),
       id: String(box.id || `box${index + 1}`),
       frames: Number.isFinite(box.frames) ? Math.round(box.frames)
         : Number.isFinite(box.seconds) ? Math.round(box.seconds * FPS) : null,
-      prompt: typeof box.prompt === 'string' ? box.prompt : '',
+      prompt: promptSpec ? compilePromptSpec(promptSpec) : (typeof box.prompt === 'string' ? box.prompt : ''),
+      ...(promptSpec ? { prompt_spec: promptSpec } : {}),
       seed: seedValue(box.seed),
       ...(box.seed_mode === 'randomize' ? {seed_mode:'randomize'} : {}),
       cut: !!box.cut,
@@ -916,7 +928,7 @@ export function parseState(text) {
       ...(record(box.scene_map) ? { scene_map: normalizeSceneMap(box.scene_map) } : {}),
       ...parseClipEdits(box),
       ...parseLayers(box),
-    })),
+    };}),
   };
 }
 
@@ -954,9 +966,14 @@ export function serialize(state) {
     ...(state.dialogue ? { dialogue: state.dialogue } : {}),
     ...(Number.isInteger(state.max_frames) ? { max_frames: state.max_frames } : {}),
     ...(markers.length ? { markers } : {}),
-    boxes: state.boxes.map((box) => ({
+    boxes: state.boxes.map((box) => {
+      const boxSpec = record(box.prompt_spec) ? normalizePromptSpec(box.prompt_spec) : null;
+      return {
       ...(tracks.enabled(state) ? {track:box.track,start:box.start} : {}),
-      id: box.id, frames: box.frames, prompt: box.prompt, seed: box.seed, cut: !!box.cut,
+      id: box.id, frames: box.frames,
+      prompt: boxSpec ? compilePromptSpec(boxSpec) : box.prompt,
+      ...(boxSpec ? { prompt_spec: boxSpec } : {}),
+      seed: box.seed, cut: !!box.cut,
       ...(box.seed_mode === 'randomize' ? {seed_mode:'randomize'} : {}),
       first: box.first || '', last: box.last || '',
       ...(box.exact ? { exact: true } : {}),
@@ -982,10 +999,22 @@ export function serialize(state) {
       ...(box.scene_map ? { scene_map: box.scene_map } : {}),
       ...serializeClipEdits(box),
       ...(box.layers?.length ? {
-        layers: box.layers.map((layer) => (layer.previews?.length ? { ...layer, previews: layer.previews.map((p) => cleanPreview(p)) } : layer)),
+        layers: box.layers.map((layer) => {
+          const lSpec = record(layer.prompt_spec) ? normalizePromptSpec(layer.prompt_spec) : null;
+          const outLayer = layer.previews?.length
+            ? { ...layer, previews: layer.previews.map((p) => cleanPreview(p)) }
+            : { ...layer };
+          if (lSpec) {
+            outLayer.prompt_spec = lSpec;
+            outLayer.prompt = compilePromptSpec(lSpec);
+          } else {
+            delete outLayer.prompt_spec;
+          }
+          return outLayer;
+        }),
         switch: box.switch,
       } : {}),
-    })),
+    };}),
   });
 }
 
@@ -993,9 +1022,14 @@ export const LAYERS_FEATURE = 'video-layers-1';
 export const CLIP_EDITS_FEATURE = 'clip-edits-1';
 export const IMPORTED_VIDEOS_FEATURE = 'imported-videos-1';
 export const JOIN_BRIDGES_FEATURE = 'join-bridges-1';
+export const STRUCTURED_PROMPTS_FEATURE = STRUCTURED_PROMPTS_TOKEN;
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
 export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
-  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE];
+  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE];
+
+export function hasStructuredPrompts(state) {
+  return (state?.boxes ?? []).some((box) => record(box?.prompt_spec) || (box?.layers ?? []).some((layer) => record(layer?.prompt_spec)));
+}
 
 export function hasClipEdits(state) {
   if ((state?.markers?.length ?? 0) > 0) return true;
@@ -1020,6 +1054,7 @@ export function requiredFeatures(state) {
   if (state.boxes.some(box => box.scene_map?.on)) own.push(SCENE_MAP_FEATURE);
   if (hasClipEdits(state)) own.push(CLIP_EDITS_FEATURE);
   if (state.boxes.some(box => box.imported === true)) own.push(IMPORTED_VIDEOS_FEATURE);
+  if (hasStructuredPrompts(state)) own.push(STRUCTURED_PROMPTS_FEATURE);
   return [...new Set([...(state.requires ?? []).filter((item) => !OWN_FEATURES.includes(item)), ...own])].sort();
 }
 
@@ -2026,7 +2061,7 @@ export function mentions(text) {
   return found;
 }
 
-export function assemblePrompt(state, index, renderIndex = null, precomputedActive = null) {
+export function assemblePrompt(state, index, renderIndex = null, precomputedActive = null, context = 0) {
   const audioClips = state.audio_clips ?? [];
   let view = state;
   if (audioClips.length) {
@@ -2034,8 +2069,13 @@ export function assemblePrompt(state, index, renderIndex = null, precomputedActi
     const inactive = audioClips.filter(clip => !active.includes(clip)).map(clip => clip.slot);
     if (inactive.length) view = {disabled_refs: [...state.disabled_refs ?? [], ...inactive]};
   }
-  const [shared, prompt] = [state.prompt, state.boxes[index].prompt].map((part) => withoutDisabledRefs((part ?? '').trim(), view));
-  if (shared && /^(integrated_multimodal_description:|subject_definitions:|For the target video,|How the reference pictures align)/.test(prompt)
+  const box = state.boxes[index];
+  const carryMs = record(box?.prompt_spec) && context && !isFresh(state, index, renderIndex?.trackIndex ?? null)
+    ? Math.round(context * 1000 / FPS)
+    : 0;
+  const rawBoxPrompt = record(box?.prompt_spec) ? compilePromptSpec(box.prompt_spec, { carryMs }) : box?.prompt;
+  const [shared, prompt] = [state.prompt, rawBoxPrompt].map((part) => withoutDisabledRefs((part ?? '').trim(), view));
+  if (shared && /^(integrated_multimodal_description:|detailed_description:|subject_definitions:|summary:|retention_analysis:|For the target video,|How the reference pictures align)/.test(prompt)
       && prompt.includes('\noverall_soundscape:') && prompt.includes('\nnon_diegetic_music:')
       && prompt.includes('[Shot 1] ')) {
     return prompt.replace('[Shot 1] ', () => `[Shot 1] ${shared} `);
@@ -2157,9 +2197,28 @@ export function applyImageDescription(state, slot, description) {
       if (pictures.includes(slot)) look.description = wording(pictures);
     }
   }
+  const updateSpecDesc = (video) => {
+    if (!record(video.prompt_spec)) {
+      video.prompt = imageDescriptionPrompt(video.prompt, slot, text);
+      return;
+    }
+    const cleanText = String(text ?? '').trim().replace(/[.\s]+$/, '');
+    let touched = false;
+    for (const def of video.prompt_spec.subject_definitions ?? []) {
+      const srcSlots = (def.sources ?? []).map((s) => s.slot).filter(Boolean);
+      if (srcSlots.includes(slot)) {
+        if (srcSlots.length === 1 && cleanText) {
+          def.description = cleanText;
+          touched = true;
+        }
+      }
+    }
+    if (touched) video.prompt = compilePromptSpec(video.prompt_spec);
+  };
   state.prompt = imageDescriptionPrompt(state.prompt, slot, text);
   for (const box of [...state.boxes, ...state.bridges ?? []]) {
-    box.prompt = imageDescriptionPrompt(box.prompt, slot, text);
+    updateSpecDesc(box);
+    for (const layer of box.layers ?? []) updateSpecDesc(layer);
     const entities = (state.bible?.entities ?? []).filter(entity => {
       let pictures = entity.pictures ?? [];
       for (const look of [...entity.looks ?? []].sort((a,b)=>(positions.get(a.from)??-1)-(positions.get(b.from)??-1)))
@@ -2261,7 +2320,7 @@ export function switchReference(state, from, to, pools) {
   // Only authored content is rewritten. Library definitions and generated media retain their original slots.
   const rewrite=(value,key='')=> {
     if(key==='voice_clip'&&swaps[value])return (state.voice_clips??[]).some(clip=>clip.slot===swaps[value]) ? swaps[value] : undefined;
-    if(typeof value==='string')return ['first','last','pictures','references','sources','source','audio_slot'].includes(key)
+    if(typeof value==='string')return ['first','last','pictures','references','sources','source','audio_slot','slot'].includes(key)
       ? swaps[value] ?? text(value) : text(value);
     if(Array.isArray(value)) {
       const values=value.map(item=>rewrite(item,key));
@@ -2275,6 +2334,8 @@ export function switchReference(state, from, to, pools) {
   state.boxes=state.boxes.map(box=> {
     const next=rewrite(box);
     for(const key of ['plate_changes','plate_edits'])if(box[key])next[key]=box[key].filter(item=>!swaps[item.slot]);
+    if(record(next.prompt_spec))next.prompt=compilePromptSpec(next.prompt_spec);
+    for(const layer of next.layers ?? [])if(record(layer.prompt_spec))layer.prompt=compilePromptSpec(layer.prompt_spec);
     return next;
   });
   if(state.bible)state.bible=rewrite(state.bible);
@@ -2915,6 +2976,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null) {
 function cloneClipMeta(box) {
   return {
     prompt: typeof box.prompt === 'string' ? box.prompt : '',
+    ...(record(box.prompt_spec) ? { prompt_spec: structuredClone(box.prompt_spec) } : {}),
     seed: box.seed,
     ...(box.seed_mode === 'randomize' ? { seed_mode: 'randomize' } : {}),
     first: '',
@@ -3525,6 +3587,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   if (!hasBefore && !hasAfter) {
     box.source_take = middleTake;
     if (patch.prompt) box.prompt = patch.prompt;
+    delete box.prompt_spec;
     if (others.length) box.patches = others;
     else delete box.patches;
     return { promotedIndex: boxIndex, promotedId: box.id, indices: [boxIndex] };
@@ -3549,6 +3612,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
       source_take: middleTake,
       source_box: rootSourceBox,
     };
+    delete mid.prompt_spec;
     setTrimFields(mid, sIn, sOut, rendered);
     return mid;
   };
