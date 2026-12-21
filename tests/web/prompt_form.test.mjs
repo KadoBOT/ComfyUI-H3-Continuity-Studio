@@ -507,3 +507,85 @@ test('Camera picker guards stale source across render(), closes on clip switch/r
   assert.equal((dup.editor.video().prompt.match(/^Composition:/gm)??[]).length,2);
   dup.panel.dispose();
 });
+
+test('Camera triggers use consistent Studio ghost icon buttons, section tabs scroll horizontally with overflow hints, and Camera speed/amplitude/subject have quick-pick pills',()=>{
+  const prompt='subject_definitions:\n<Subject 1> is a woman in a dark coat.\n<Subject 2> is an older detective.\n\ndetailed_description:\n[Shot 1] Mara crosses the lobby.';
+  const h=formHarness({prompt});
+  h.editor.state.bible={entities:[{id:'e1',name:'Mara'}]};
+  h.editor.state.boxes[0].cast={'<Subject 1>':'e1'};
+  h.panel.render();
+  openTab(h,'Shots');
+
+  // 1. Shot-card Pick camera uses Studio ghost icon button (no primary blue box)
+  const pickBtn=findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0];
+  assert.ok(pickBtn.classList.contains('h3ci-button'));
+  assert.ok(pickBtn.classList.contains('h3pf-icon-btn'));
+  assert.equal(pickBtn.classList.contains('h3ct-primary'),false);
+  assert.equal(pickBtn.childNodes[0].tagName.toLowerCase(),'svg');
+
+  // 2. Single-line scrollable section tabs wrap with prev/next chevron buttons and overflow state
+  advancedSwitch(h).click();
+  const tabsWrap=findAll(h.panel.root,n=>n.classList?.contains('h3pf-tabs-wrap'))[0];
+  assert.ok(tabsWrap,'Prompt sections must be wrapped in .h3pf-tabs-wrap');
+  const prevBtn=findAll(tabsWrap,n=>n.getAttribute?.('aria-label')==='Scroll tabs left')[0];
+  const nextBtn=findAll(tabsWrap,n=>n.getAttribute?.('aria-label')==='Scroll tabs right')[0];
+  assert.ok(prevBtn&&nextBtn,'Scroll left/right buttons must exist');
+  const tabList=findAll(tabsWrap,n=>n.getAttribute?.('role')==='tablist')[0];
+  // Simulate overflow: clientWidth 260, scrollWidth 900, scrollLeft 0
+  tabList.clientWidth=260;tabList.scrollWidth=900;tabList.scrollLeft=0;
+  tabList.scrollBy=({left})=>{tabList.scrollLeft=Math.max(0,Math.min(640,tabList.scrollLeft+left));tabList.fire('scroll');};
+  tabList.fire('scroll');
+  assert.equal(tabsWrap.classList.contains('has-left'),false);
+  assert.equal(tabsWrap.classList.contains('has-right'),true);
+  assert.equal(prevBtn.hidden,true);
+  assert.equal(nextBtn.hidden,false);
+  nextBtn.click();
+  assert.ok(tabList.scrollLeft>0,'Clicking Scroll tabs right must scroll the tab bar');
+  assert.equal(tabsWrap.classList.contains('has-left'),true);
+  assert.equal(prevBtn.hidden,false);
+
+  // 3. Advanced -> Camera uses Studio ghost icon buttons for Visual picker, Browse framing, and Browse moves
+  openTab(h,'Camera');
+  for(const aria of ['Visual picker for Shot 1','Browse framing for Shot 1','Browse camera movement for Shot 1']) {
+    const btn=findAll(h.panel.root,n=>n.getAttribute?.('aria-label')===aria)[0];
+    assert.ok(btn,`Missing ${aria}`);
+    assert.ok(btn.classList.contains('h3ci-button'),`${aria} must use Studio iconButton`);
+    assert.ok(btn.classList.contains('h3pf-icon-btn'),`${aria} must use .h3pf-icon-btn`);
+    assert.equal(btn.classList.contains('h3ct-primary'),false,`${aria} must not use loud .h3ct-primary`);
+    assert.equal(btn.childNodes[0].tagName.toLowerCase(),'svg');
+  }
+
+  // 4. Camera speed and Camera amplitude quick-pick pills toggle cues cleanly while keeping input editable
+  const fastPill=findAll(h.panel.root,n=>n.classList?.contains('h3pf-pill')&&n.getAttribute?.('aria-label')==='Shot 1 Camera speed: Fast')[0];
+  const largePill=findAll(h.panel.root,n=>n.classList?.contains('h3pf-pill')&&n.getAttribute?.('aria-label')==='Shot 1 Camera amplitude: Large')[0];
+  assert.ok(fastPill&&largePill);
+  fastPill.click();
+  assert.match(h.stored().boxes[0].prompt,/Camera speed: Fast/);
+  assert.equal(findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera speed: Fast')[0].getAttribute('aria-pressed'),'true');
+  // Clicking active pill clears it
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera speed: Fast')[0].click();
+  assert.doesNotMatch(h.stored().boxes[0].prompt,/Camera speed:/);
+  largePill.click();
+  assert.match(h.stored().boxes[0].prompt,/Camera amplitude: Large/);
+
+  // 5. Hybrid Camera subject chips show <Subject N> (+ Cast name) and work alongside free text
+  const s1Chip=findAll(h.panel.root,n=>n.classList?.contains('h3pf-pill')&&n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 1>')[0];
+  const s2Chip=findAll(h.panel.root,n=>n.classList?.contains('h3pf-pill')&&n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 2>')[0];
+  assert.ok(s1Chip&&s2Chip);
+  assert.ok(s1Chip.parentNode.parentNode.classList.contains('h3pf-field'),'Pills must mount in .h3pf-field, outside .h3pf-input-wrap');
+  assert.match(s1Chip.textContent,/Mara/);
+  s1Chip.click();
+  assert.match(h.stored().boxes[0].prompt,/Camera subject: <Subject 1>/);
+  // Switching single subject to <Subject 2>
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 2>')[0].click();
+  assert.match(h.stored().boxes[0].prompt,/Camera subject: <Subject 2>/);
+  // Clicking active chip clears it
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 2>')[0].click();
+  assert.doesNotMatch(h.stored().boxes[0].prompt,/Camera subject:/);
+  // Free text + subject chip appends and toggles cleanly
+  h.input('Shot 1 Camera subject','the brass key held by');
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 1>')[0].click();
+  assert.match(h.stored().boxes[0].prompt,/Camera subject: the brass key held by <Subject 1>/);
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 1>')[0].click();
+  assert.match(h.stored().boxes[0].prompt,/Camera subject: the brass key held by(?:\n|$)/);
+});

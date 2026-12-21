@@ -5,7 +5,9 @@ const FRAMING_BY_ID = new Map(CAMERA_CATALOG.framing.map((p) => [p.id, p]));
 const MOVEMENT_BY_ID = new Map(CAMERA_CATALOG.movements.map((m) => [m.id, m]));
 const ANGLE_CROSS_LIST = new Set(CAMERA_CATALOG.angleCrossListIds);
 
-export const CAMERA_CUE_KEYS = ['composition', 'shot_size', 'camera_position', 'camera_movement', 'camera_direction', 'depth_of_field'];
+export const CAMERA_CUE_KEYS = ['composition', 'shot_size', 'camera_position', 'camera_movement', 'camera_direction', 'camera_speed', 'camera_amplitude', 'depth_of_field'];
+const CAMERA_SPEED_OPTIONS = ['Slow', 'Normal', 'Fast'];
+const CAMERA_AMPLITUDE_OPTIONS = ['Small', 'Normal', 'Large'];
 const CUE_LABELS = {
   shot_size: 'Shot size',
   composition: 'Composition',
@@ -13,6 +15,8 @@ const CUE_LABELS = {
   depth_of_field: 'Depth of field',
   camera_movement: 'Camera movement',
   camera_direction: 'Camera direction',
+  camera_speed: 'Camera speed',
+  camera_amplitude: 'Camera amplitude',
 };
 
 const assetUrl = (dir, file) => new URL(`./assets/${dir}/${file}`, import.meta.url).href;
@@ -36,6 +40,8 @@ export function computeCameraCuePatch({
   variantId = null,
   includeRigPosition = null,
   existingCameraPosition = '',
+  cameraSpeed = null,
+  cameraAmplitude = null,
 } = {}) {
   const patch = {};
   const framing = framingId ? FRAMING_BY_ID.get(framingId) : null;
@@ -44,6 +50,12 @@ export function computeCameraCuePatch({
   const variant = variantOf(move, variantId);
   if (move && variant) {
     Object.assign(patch, variant.cues);
+    if (move.id !== 'move-static') {
+      const speed = String(cameraSpeed ?? '').trim();
+      const amplitude = String(cameraAmplitude ?? '').trim();
+      if (speed) patch.camera_speed = speed;
+      if (amplitude) patch.camera_amplitude = amplitude;
+    }
     if (variant.rigPosition) {
       const hasConflict = Boolean(framing || String(existingCameraPosition ?? '').trim());
       const applyRig = includeRigPosition === null ? !hasConflict : Boolean(includeRigPosition);
@@ -164,6 +176,8 @@ export class CameraPickerModal {
     this.stagedFramingId = null;
     this.stagedMovementId = null;
     this.stagedVariantId = null;
+    this.stagedSpeed = null;
+    this.stagedAmplitude = null;
     this.includeRigPosition = false;
     this.rigTouched = false;
     this.hovered = null;
@@ -303,6 +317,8 @@ export class CameraPickerModal {
       variantId: this.stagedVariantId,
       includeRigPosition: this._hasRigConflict() ? this.includeRigPosition : null,
       existingCameraPosition: this.currentCues.camera_position ?? '',
+      cameraSpeed: this.stagedSpeed,
+      cameraAmplitude: this.stagedAmplitude,
     });
   }
 
@@ -317,10 +333,16 @@ export class CameraPickerModal {
     if (toggle && this.stagedMovementId === item.id) {
       this.stagedMovementId = null;
       this.stagedVariantId = null;
+      this.stagedSpeed = null;
+      this.stagedAmplitude = null;
     } else {
       const changed = this.stagedMovementId !== item.id;
       this.stagedMovementId = item.id;
       if (changed || !this.stagedVariantId) this.stagedVariantId = item.defaultVariant;
+      if (item.id === 'move-static') {
+        this.stagedSpeed = null;
+        this.stagedAmplitude = null;
+      }
       if (changed) {
         this.rigTouched = false;
         this.includeRigPosition = !(this.stagedFramingId || String(this.currentCues.camera_position ?? '').trim());
@@ -667,6 +689,37 @@ export class CameraPickerModal {
       nodes.push(vRow);
     }
 
+    if (move && move.id !== 'move-static') {
+      const tuneRow = el('div', 'h3cam-vrow');
+      tuneRow.append(el('span', 'h3cam-vlabel', 'Speed:'));
+      for (const opt of CAMERA_SPEED_OPTIONS) {
+        const chip = el('button', 'h3cam-vchip', opt);
+        chip.type = 'button';
+        chip.setAttribute('aria-label', `Camera speed ${opt}`);
+        chip.setAttribute('aria-pressed', String(this.stagedSpeed === opt));
+        chip.disabled = this.readOnly;
+        chip.addEventListener('click', () => {
+          this.stagedSpeed = this.stagedSpeed === opt ? null : opt;
+          this._renderFooter();
+        });
+        tuneRow.append(chip);
+      }
+      tuneRow.append(el('span', 'h3cam-vlabel', 'Amplitude:'));
+      for (const opt of CAMERA_AMPLITUDE_OPTIONS) {
+        const chip = el('button', 'h3cam-vchip', opt);
+        chip.type = 'button';
+        chip.setAttribute('aria-label', `Camera amplitude ${opt}`);
+        chip.setAttribute('aria-pressed', String(this.stagedAmplitude === opt));
+        chip.disabled = this.readOnly;
+        chip.addEventListener('click', () => {
+          this.stagedAmplitude = this.stagedAmplitude === opt ? null : opt;
+          this._renderFooter();
+        });
+        tuneRow.append(chip);
+      }
+      nodes.push(tuneRow);
+    }
+
     if (this._hasRigConflict() && variant?.rigPosition) {
       const overlap = el('label', 'h3cam-overlap');
       const chk = el('input');
@@ -740,8 +793,15 @@ export class CameraPickerModal {
       const rm = el('button', null, '×');
       rm.type = 'button';
       rm.setAttribute('aria-label', 'Unstage movement');
-      rm.addEventListener('click', () => { this.stagedMovementId = null; this.stagedVariantId = null; this._syncSelectionUI(); });
-      pill.append(el('span', null, `Move: ${variant.label}`), rm);
+      rm.addEventListener('click', () => {
+        this.stagedMovementId = null;
+        this.stagedVariantId = null;
+        this.stagedSpeed = null;
+        this.stagedAmplitude = null;
+        this._syncSelectionUI();
+      });
+      const extras = [this.stagedSpeed, this.stagedAmplitude].filter(Boolean).join(' · ');
+      pill.append(el('span', null, `Move: ${variant.label}${extras ? ` · ${extras}` : ''}`), rm);
       staged.append(pill);
     }
     if (!framing && !move) staged.append(el('span', 'h3cam-hint', 'Nothing staged'));

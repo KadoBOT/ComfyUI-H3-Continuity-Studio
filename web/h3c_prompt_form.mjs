@@ -5,7 +5,7 @@ import {MentionLayer} from './h3c_mentions.mjs?v=afe0720e7d59';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=98daa0533cbc';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
 import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=f413704f3460';
-import {CAMERA_CUE_KEYS,CameraPickerModal,summarizeShotCamera} from './h3c_camera_picker.mjs?v=8f54591364c7';
+import {CAMERA_CUE_KEYS,CameraPickerModal,summarizeShotCamera} from './h3c_camera_picker.mjs?v=17181ee17d71';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',integrated_multimodal_description:'shots',
@@ -26,10 +26,20 @@ let ids=0;
 const style=()=>{
   if(document.getElementById('h3pf-style'))return;
   const node=el('style');node.id='h3pf-style';node.textContent=`
-.h3pf{border:0;padding:0;margin:0;min-width:0}.h3pf [hidden]{display:none!important}.h3pf>legend{width:100%;padding:0;margin:0 0 8px}
-.h3pf-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:12px}.h3pf-tabs [aria-selected=true]{border-color:#809fcc;background:#293545}.h3pf-tabs .empty>.h3ci-caption{opacity:.6}
+.h3pf{border:0;padding:0;margin:0;min-width:0}.h3pf [hidden]{display:none!important}.h3pf>legend{width:100%;padding:0;margin:0 0 8px;min-width:0}
+.h3pf-tabs-wrap{position:relative;display:flex;align-items:center;gap:2px;width:100%;max-width:100%;min-width:0;margin-bottom:12px;padding:2px;border-radius:7px;background:#ffffff08;box-sizing:border-box}
+.h3pf .h3pf-tabs-wrap .h3pf-tabs.h3ct-section-tabs{flex:1 1 auto;min-width:0;width:auto;max-width:100%;margin:0;padding:0;background:transparent;border-radius:5px;display:flex;flex-wrap:nowrap;align-items:center;gap:2px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none}
+.h3pf .h3pf-tabs-wrap .h3pf-tabs.h3ct-section-tabs::-webkit-scrollbar{display:none}
+.h3pf .h3pf-tabs-wrap .h3pf-tabs [role=tab]{flex:0 0 auto}
+.h3pf-tabs [aria-selected=true]{border-color:#809fcc;background:#293545}.h3pf-tabs .empty>.h3ci-caption{opacity:.6}
+.h3pf-tabs-wrap.has-right .h3pf-tabs{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 26px),transparent)}
+.h3pf-tabs-wrap.has-left .h3pf-tabs{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 26px),transparent)}
+.h3pf-tabs-wrap.has-left.has-right .h3pf-tabs{-webkit-mask-image:linear-gradient(to right,transparent,#000 24px,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(to right,transparent,#000 24px,#000 calc(100% - 24px),transparent)}
+.h3pf-tabs-nav{flex:none;width:24px;height:28px;min-height:28px;padding:0!important;display:inline-flex;align-items:center;justify-content:center;border-radius:5px;color:#c9d6ea;background:rgba(255,255,255,.06);border:1px solid rgba(130,156,196,.22)}
+.h3pf-tabs-nav:hover:not(:disabled){color:#f2f6ff;background:rgba(91,143,232,.22);border-color:rgba(91,143,232,.55)}
+.h3pf-tabs-nav svg{width:14px;height:14px}
 .h3pf-row{padding:10px 0;border-bottom:1px solid #343a46;min-width:0}.h3pf-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px}
-.h3pf-row-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px}
+.h3pf-row-head{display:flex;align-items:center;gap:4px;margin-bottom:4px}.h3pf-row-head>strong{margin-right:auto}
 .h3pf-block-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 0 8px;border-bottom:1px solid #343a46;margin-bottom:4px;font-size:12px;color:#d7dde8}
 .h3pf-field{display:flex;flex-direction:column;gap:4px;margin:6px 0;min-width:0}.h3pf-field>span,.h3pf-label-row>label{font-size:12px;color:var(--h3b-muted,#aab2bf)}
 .h3pf-label-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
@@ -45,13 +55,17 @@ const style=()=>{
 .h3pf-actions{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.h3pf-error{color:#ffc2bb;white-space:pre-wrap;overflow-wrap:anywhere}
 .h3pf :is(input,textarea,select,button):focus-visible{outline:2px solid #8fbcff;outline-offset:2px}.h3pf input[type=checkbox]{width:auto}
 .h3pf-cam-bar{display:flex;flex-direction:column;gap:6px;margin:6px 0;padding:8px 10px;border:1px solid #2e3647;border-radius:6px;background:#191d27}
-.h3pf-cam-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.h3pf-cam-label{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#cdd6e5}
-.h3pf-cam-label svg{width:14px;height:14px;color:#7baaf7}
+.h3pf-cam-top{display:flex;align-items:center;gap:6px}
+.h3pf-cam-label{font-size:12px;font-weight:600;color:#cdd6e5;margin-right:auto}
 .h3pf-cam-pills{display:flex;flex-wrap:wrap;gap:5px}
 .h3pf-cam-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:4px;font-size:12px;background:#222938;border:1px solid #384359;color:#dce6f5;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .h3pf-cam-pill.muted{background:transparent;border-style:dashed;border-color:#323948;color:#8896ab}
-.h3pf-cam-btn{padding:2px 7px;min-height:22px;font-size:12px}
+.h3pf-pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}
+.h3pf-pill{display:inline-flex;align-items:center;gap:4px;min-height:24px;padding:2px 8px;border-radius:4px;border:1px solid #343d4e;background:#1b2029;color:#b8c3d4;font:12px/1.3 inherit;font-weight:500;cursor:pointer;max-width:100%}
+.h3pf-pill:hover:not(:disabled){color:#edf3fc;border-color:#536685;background:#232a36}
+.h3pf-pill[aria-pressed=true]{background:#263c5e;border-color:#6ea5ff;color:#eef5ff}
+.h3pf-pill:disabled{opacity:.4;cursor:default}
+.h3pf-pill-sub{color:#8fa0b8;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px}
 `;document.head.append(node);
 };
 
@@ -61,7 +75,7 @@ export class PromptFormPanel {
     this.section=null;this.controls=new Map();this.serial=++ids;this.message='';this.sectionStash=new Map();
     this.advanced=false;this.advancedPins=new Map();this.advancedKept=new Map();this.customRelationships=new Set();
     this.effectSlots=new Map();this.actionSlots=new Map();this.assist=new FieldAssistController(this);this._aiStatusRequested=false;
-    this.cameraPicker=null;this._pickerCtx=null;
+    this.cameraPicker=null;this._pickerCtx=null;this._tabsScrollLeft=0;this._tabsResizeObserver=null;
   }
   // As the Studio's Story Advanced: on while the clip has advanced details or after the user turns it on; off removes
   // them from the prompt, kept until it comes back on. A read-only Timeline only shows or hides them.
@@ -113,7 +127,7 @@ export class PromptFormPanel {
     this.message='Finish or discard the unsaved field before leaving this clip.';this.render();return false;
   }
   discardDrafts(message=''){this.cameraPicker?.close?.();this.assist.reset();this.drafts.clear();this.newRows=[];this.newShot=false;this.message=message;this.render();}
-  destroy(){for(const mark of this.marks)mark.destroy();this.marks=[];}
+  destroy(){this._tabsResizeObserver?.disconnect?.();this._tabsResizeObserver=null;for(const mark of this.marks)mark.destroy();this.marks=[];}
   dispose(){this.cameraPicker?.destroy?.();this.cameraPicker=null;this.assist.dispose();this.destroy();}
   focusSubject(label){this.section='subject_definitions';this.editor.setTab?.('prompt');this.render();this.controls.get(`${label} description`)?.focus?.();}
   field(parent,label,value,onChange,{options=null,multiple=false,area=false,suggestions=null,assist=null,actions=null}={}) {
@@ -456,6 +470,28 @@ export class PromptFormPanel {
     this._pickerCtx={section,shot,videoId:video.id,openedSource:video.prompt};
     this.cameraPicker.open({shotNumber:shot,initialMode,currentCues,readOnly:Boolean(this.editor.readOnly?.length)});
   }
+  _iconAction(iconName,label,action,disabled=false) {
+    const b=iconButton(iconName,label,action);
+    b.classList.add('h3pf-icon-btn');
+    b.disabled=Boolean(disabled);
+    return b;
+  }
+  _definedSubjects() {
+    const defs=(readPromptFields(this.source,{tags:this.tags()}).sections.find(s=>s.key==='subject_definitions')?.entries??[])
+      .filter(e=>e.kind==='definition'&&String(e.value.target??'').startsWith('<Subject '));
+    const cast=this.editor.box?.()?.cast??{};
+    const entities=Array.isArray(this.editor.state?.bible?.entities)?this.editor.state.bible.entities:[];
+    const out=[],seen=new Set();
+    for(const entry of defs) {
+      const target=entry.value.target;
+      if(!target||seen.has(target))continue;
+      seen.add(target);
+      const entityId=cast[target];
+      const name=entityId?entities.find(e=>e.id===entityId)?.name??'':'';
+      out.push({target,name,description:String(entry.value.description??'').trim()});
+    }
+    return out;
+  }
   cueField(parent,section,shot,field,cues,texts,entries,{index=null,pinAdvanced=false,assistScope=section,collector=null}={}) {
     const id=this.editor.video().id;
     const prefix=field.prefix.includes(' N')?field.prefix.replace(' N',' '+index):field.repeatable&&index?`${field.prefix} ${index}`:field.prefix;
@@ -467,19 +503,87 @@ export class PromptFormPanel {
     let actions=null;
     if(field.key==='composition'||field.key==='camera_movement') {
       const mode=field.key==='composition'?'framing':'movement';
-      const btn=button(mode==='framing'?'Browse framing':'Browse moves',()=>this.openCameraPicker(section,shot,mode));
-      btn.classList.add('h3pf-cam-btn');
-      btn.setAttribute('aria-label',mode==='framing'?`Browse framing for Shot ${shot}`:`Browse camera movement for Shot ${shot}`);
-      btn.disabled=Boolean(this.editor.readOnly?.length);
-      actions=[btn];
+      actions=[this._iconAction(
+        mode==='framing'?'camera':'motion',
+        mode==='framing'?`Browse framing for Shot ${shot}`:`Browse camera movement for Shot ${shot}`,
+        ()=>this.openCameraPicker(section,shot,mode),
+        Boolean(this.editor.readOnly?.length),
+      )];
     }
-    const inp=this.field(parent,label,this.drafts.get(key)?.value?.text??value.text,text=>{
+    let syncPills=null;
+    const commitCue=(text,{structural=false}={})=>{
       if(pinAdvanced)this.advancedPins.set(id,true);
-      this.edit(section,at,key,'cue',{...value,text},shot);
+      this.edit(section,at,key,'cue',{...value,text},shot,{structural});
+    };
+    const inp=this.field(parent,label,this.drafts.get(key)?.value?.text??value.text,text=>{
+      syncPills?.(text);
+      commitCue(text);
     },{area:!sug,suggestions:sug,actions,
       assist:{id:fieldId,fieldKey:field.key,label,
         shotNumber:shot,itemIndex:index,itemLabel:'',suggestions:sug,
-        onAccept:text=>{if(pinAdvanced)this.advancedPins.set(id,true);this.edit(section,at,key,'cue',{...value,text},shot,{structural:true});}}});
+        onAccept:text=>{syncPills?.(text);commitCue(text,{structural:true});}}});
+    let fieldWrap=inp.parentNode;
+    while(fieldWrap&&!fieldWrap.classList?.contains?.('h3pf-field'))fieldWrap=fieldWrap.parentNode;
+    if(fieldWrap&&(field.key==='camera_speed'||field.key==='camera_amplitude')&&sug?.length) {
+      const pillRow=el('div','h3pf-pills');
+      const pills=[];
+      const refresh=(cur)=>{
+        const norm=String(cur??'').trim().toLowerCase();
+        for(const {btn,opt} of pills)btn.setAttribute('aria-pressed',String(norm===opt.toLowerCase()));
+      };
+      for(const opt of sug) {
+        const p=el('button','h3pf-pill',opt);
+        p.type='button';
+        p.setAttribute('aria-label',`${label}: ${opt}`);
+        p.disabled=Boolean(this.editor.readOnly?.length);
+        p.addEventListener('click',()=>{
+          const next=inp.value.trim().toLowerCase()===opt.toLowerCase()?'':opt;
+          inp.value=next;
+          refresh(next);
+          commitCue(next,{structural:true});
+        });
+        pills.push({btn:p,opt});
+        pillRow.append(p);
+      }
+      refresh(inp.value);
+      syncPills=refresh;
+      fieldWrap.append(pillRow);
+    } else if(fieldWrap&&field.key==='camera_subject') {
+      const subjects=this._definedSubjects();
+      if(subjects.length) {
+        const pillRow=el('div','h3pf-pills');
+        const pills=[];
+        const refresh=(cur)=>{
+          const text=String(cur??'').trim();
+          for(const {btn,target} of pills)btn.setAttribute('aria-pressed',String(text===target||text.includes(target)));
+        };
+        for(const {target,name,description} of subjects) {
+          const p=el('button','h3pf-pill');
+          p.type='button';
+          p.setAttribute('aria-label',`${label}: ${target}`);
+          p.title=description?`${target}${name?` (${name})`:''}: ${description}`:`${target}${name?` · ${name}`:''}`;
+          p.disabled=Boolean(this.editor.readOnly?.length);
+          p.append(el('span',null,target));
+          if(name)p.append(el('span','h3pf-pill-sub',name));
+          p.addEventListener('click',()=>{
+            const cur=inp.value.trim();
+            let next;
+            if(cur===target)next='';
+            else if(!cur||/^<Subject \d+>$/.test(cur))next=target;
+            else if(cur.includes(target))next=cur.replace(target,'').replace(/\s{2,}/g,' ').trim();
+            else next=`${cur} ${target}`;
+            inp.value=next;
+            refresh(next);
+            commitCue(next,{structural:true});
+          });
+          pills.push({btn:p,target});
+          pillRow.append(p);
+        }
+        refresh(inp.value);
+        syncPills=refresh;
+        fieldWrap.append(pillRow);
+      }
+    }
     if(collector)collector.push({id:fieldId,fieldKey:field.key,label,shotNumber:shot,itemIndex:index,itemLabel:'',clearable:true,
       suggestions:sug,getValue:()=>inp.value,kind:'cue',section,cueKey:field.key,cueIndex:index});
   }
@@ -491,13 +595,10 @@ export class PromptFormPanel {
     const summary=summarizeShotCamera(camMap);
     const camBar=el('div','h3pf-cam-bar');
     const camTop=el('div','h3pf-cam-top');
-    const camLbl=el('span','h3pf-cam-label');
-    camLbl.append(icon('camera'),el('span',null,`Shot ${shot} Camera`));
-    const pickBtn=button('Pick camera',()=>this.openCameraPicker(this.section,shot,'framing'));
-    pickBtn.classList.add('h3ct-primary','h3pf-cam-btn');
-    pickBtn.setAttribute('aria-label',`Pick camera for Shot ${shot}`);
-    pickBtn.disabled=Boolean(this.editor.readOnly?.length);
-    camTop.append(camLbl,pickBtn);
+    camTop.append(
+      el('span','h3pf-cam-label',`Shot ${shot} Camera`),
+      this._iconAction('camera',`Pick camera for Shot ${shot}`,()=>this.openCameraPicker(this.section,shot,'framing'),Boolean(this.editor.readOnly?.length)),
+    );
     const pills=el('div','h3pf-cam-pills');
     if(summary.framing)pills.append(el('span','h3pf-cam-pill',`Framing: ${summary.framing}`));
     if(summary.movement)pills.append(el('span','h3pf-cam-pill',`Move: ${summary.movement}`));
@@ -536,11 +637,7 @@ export class PromptFormPanel {
       const row=el('section','h3pf-row');row.setAttribute('aria-label',`${tab.title} in Shot ${shot}`);
       const head=el('div','h3pf-row-head');head.append(el('strong',null,`Shot ${shot}`));
       if(tab.key==='detail_camera') {
-        const visualBtn=button('Visual picker',()=>this.openCameraPicker(section,shot,'framing'));
-        visualBtn.classList.add('h3ct-primary','h3pf-cam-btn');
-        visualBtn.setAttribute('aria-label',`Visual picker for Shot ${shot}`);
-        visualBtn.disabled=Boolean(this.editor.readOnly?.length);
-        head.append(visualBtn);
+        head.append(this._iconAction('camera',`Visual picker for Shot ${shot}`,()=>this.openCameraPicker(section,shot,'framing'),Boolean(this.editor.readOnly?.length)));
       }
       row.append(head);parent.append(row);
       const shotFields=[];
@@ -732,7 +829,18 @@ export class PromptFormPanel {
     this.section??=parsed.sections[0]?.key??visual;if(this.section==='alignment')this.section='existing';
     if(!keys.includes(this.section))this.section=visual;
     const hasSceneSound=shotEntries.some(e=>e.kind==='cue'&&e.value.key==='scene_sound'&&e.value.text.trim());
+    const tabsWrap=el('div','h3pf-tabs-wrap');
     const tabs=el('div','h3pf-tabs h3ct-section-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Prompt sections');
+    const scrollTabs=(dir)=>{
+      const step=Math.max(120,Math.round((tabs.clientWidth||240)*0.7));
+      if(typeof tabs.scrollBy==='function')tabs.scrollBy({left:dir*step,behavior:'smooth'});
+      else tabs.scrollLeft=Math.max(0,(tabs.scrollLeft||0)+dir*step);
+    };
+    const prevTabs=iconButton('left','Scroll tabs left',()=>scrollTabs(-1));
+    prevTabs.classList.add('h3pf-tabs-nav');prevTabs.tabIndex=-1;prevTabs.hidden=true;
+    const nextTabs=iconButton('right','Scroll tabs right',()=>scrollTabs(1));
+    nextTabs.classList.add('h3pf-tabs-nav');nextTabs.tabIndex=-1;nextTabs.hidden=true;
+    let activeTabEl=null;
     for(const name of keys) {
       const tab=button('',()=>{if(!this.canLeave())return;this.section=name;this.render();});
       const detail=DETAIL_TABS.find(t=>t.key===name);
@@ -740,15 +848,50 @@ export class PromptFormPanel {
       tab.classList.toggle('empty',detail?!shotEntries.some(e=>e.kind==='cue'&&detail.fields.includes(e.value.key)&&e.value.text.trim())
         :!(parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim()))||name==='overall_soundscape'&&hasSceneSound));
       tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(name===this.section));tab.tabIndex=name===this.section?0:-1;
+      if(name===this.section)activeTabEl=tab;
       tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();
         const at=keys.indexOf(this.section),next=event.key==='Home'?0:event.key==='End'?keys.length-1:(at+(event.key==='ArrowRight'?1:-1)+keys.length)%keys.length;
         if(this.canLeave()){this.section=keys[next];this.render();}});tabs.append(tab);
     }
+    const syncTabScroll=()=>{
+      const maxScroll=Math.max(0,(tabs.scrollWidth||0)-(tabs.clientWidth||0));
+      const left=tabs.scrollLeft||0;
+      this._tabsScrollLeft=left;
+      const hasLeft=left>2;
+      const hasRight=maxScroll>2&&left<maxScroll-2;
+      tabsWrap.classList.toggle('has-left',hasLeft);
+      tabsWrap.classList.toggle('has-right',hasRight);
+      prevTabs.hidden=!hasLeft;
+      nextTabs.hidden=!hasRight;
+    };
+    tabs.addEventListener('scroll',syncTabScroll,{passive:true});
+    tabs.addEventListener('wheel',(event)=>{
+      if((tabs.scrollWidth||0)<=(tabs.clientWidth||0)+1)return;
+      if(Math.abs(event.deltaY||0)>Math.abs(event.deltaX||0)) {
+        event.preventDefault?.();
+        tabs.scrollLeft=(tabs.scrollLeft||0)+(event.deltaY||0);
+        syncTabScroll();
+      }
+    },{passive:false});
+    tabsWrap.append(prevTabs,tabs,nextTabs);
     // In the fieldset's legend so a read-only Timeline, which disables the fieldset, can still browse sections and details.
     const legend=el('legend'),advanced=new SwitchSection('Advanced',{onToggle:on=>this.toggleAdvanced(on,cues)});
     advanced.body.hidden=true;advanced.head.dataset.key='Advanced';this.controls.set('Advanced',advanced.head);
     advanced.set(this.advanced,{state:!this.advanced&&cues.length?`${cues.length} hidden`:''});
-    legend.append(advanced.root,tabs);this.root.append(legend);
+    legend.append(advanced.root,tabsWrap);this.root.append(legend);
+    if(this._tabsScrollLeft)tabs.scrollLeft=this._tabsScrollLeft;
+    syncTabScroll();
+    if(typeof globalThis.requestAnimationFrame==='function') {
+      globalThis.requestAnimationFrame(()=>{
+        if(this._tabsScrollLeft)tabs.scrollLeft=this._tabsScrollLeft;
+        activeTabEl?.scrollIntoView?.({block:'nearest',inline:'nearest'});
+        syncTabScroll();
+      });
+    }
+    if(typeof globalThis.ResizeObserver==='function') {
+      this._tabsResizeObserver=new globalThis.ResizeObserver(syncTabScroll);
+      this._tabsResizeObserver.observe(tabs);
+    }
     this.note=el('p','h3pf-error',this.message);this.note.setAttribute('role','status');this.root.append(this.note);
     this.discardButton=button('Discard draft',()=>this.discardDrafts());this.discardButton.hidden=!this.hasDrafts();this.root.append(this.discardButton);
     const panel=el('div');panel.setAttribute('role','tabpanel');panel.setAttribute('aria-label',titleOf(this.section));this.root.append(panel);

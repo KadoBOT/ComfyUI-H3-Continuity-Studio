@@ -345,3 +345,49 @@ test('CameraPickerModal shows Preview unavailable fallback for broken framing we
   assert.match(wsCardAfter.textContent, /Preview unavailable/);
   modal.destroy();
 });
+
+test('CameraPickerModal supports optional Speed and Amplitude pills for non-static moves and hides them on Static Shot', () => {
+  const withSpeedAmp = computeCameraCuePatch({
+    movementId: 'move-arc-180',
+    variantId: 'arc-right',
+    cameraSpeed: 'Slow',
+    cameraAmplitude: 'Large',
+  });
+  assert.equal(withSpeedAmp.camera_speed, 'Slow');
+  assert.equal(withSpeedAmp.camera_amplitude, 'Large');
+
+  const staticWithSpeed = computeCameraCuePatch({
+    movementId: 'move-static',
+    cameraSpeed: 'Fast',
+    cameraAmplitude: 'Large',
+  });
+  assert.equal('camera_speed' in staticWithSpeed, false);
+  assert.equal('camera_amplitude' in staticWithSpeed, false);
+
+  const applied = [];
+  const modal = new CameraPickerModal({onApply: (patch) => { applied.push(patch); return {ok: true}; }});
+  modal.open({shotNumber: 1, initialMode: 'movement', currentCues: {}});
+
+  // Stage Static Shot -> no Speed or Amplitude pills shown
+  findAll(modal.root, (n) => n.dataset?.id === 'move-static')[0].click();
+  assert.equal(findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera speed Slow').length, 0);
+
+  // Switch to 180° Arc -> Speed & Amplitude pills appear, toggleable
+  findAll(modal.root, (n) => n.dataset?.id === 'move-arc-180')[0].click();
+  const slowBtn = findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera speed Slow')[0];
+  const smallBtn = findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera amplitude Small')[0];
+  assert.ok(slowBtn);
+  assert.ok(smallBtn);
+  slowBtn.click();
+  smallBtn.click();
+  // Toggle Small off then Large on
+  findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera amplitude Small')[0].click();
+  findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera amplitude Large')[0].click();
+
+  buttonNamed(modal.root, 'Apply to Shot 1').click();
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].camera_movement, '180° Arc');
+  assert.equal(applied[0].camera_speed, 'Slow');
+  assert.equal(applied[0].camera_amplitude, 'Large');
+  modal.destroy();
+});
