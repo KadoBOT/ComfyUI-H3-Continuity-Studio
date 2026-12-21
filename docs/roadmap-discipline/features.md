@@ -1,9 +1,13 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 27 (`SV1`–`SV4`, Smart Local AI VRAM Retention & Auto-Fit Unload) complete and independently verified (1,602/1,602 tests passing) on isolated branch `feat/smart-local-vram`; awaiting user decision on PR into `feat/h3-story-rewrite-magnetic-cut` and `v2.0.0-rc.5` pre-release.
-**Current Phase:** Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload
+**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) active at `LP0` (design gate), with Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) queued immediately next; prior Phase 27 (`SV1`–`SV4`) complete.
+**Current Phase:** Phase 28: Long-Chain Anti-Degradation v2
 
 ## Phase Ledgers
+
+- [Long-Chain Anti-Degradation v2](phases/2026-12-21-long-chain-protection-v2.md)
+
+- [Continuous Latent Decode & Halo Audio Continuation](phases/2026-12-21-continuous-latent-decode-audio.md)
 
 - [Smart Local AI VRAM Retention & Auto-Fit Unload](phases/2026-12-03-smart-local-ai-vram.md)
 
@@ -63,34 +67,78 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 275,
-  "phase": "Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload",
-  "active_features": [],
-  "focus_feature": "None",
-  "goal": "Implement Phase 27 Smart Local AI VRAM Retention & Auto-Fit Unload (SV1-SV4) on feat/smart-local-vram.",
-  "done_when": "SV1-SV4 pass all targeted and full regression tests (node tests/run.mjs), module_versions has 0 drift, git diff --check is clean, and whole-branch review passes.",
-  "last_completed": "Phase 27 (SV1-SV4, Smart Local AI VRAM Retention & Auto-Fit Unload) implemented and independently verified on feat/smart-local-vram (3df17f5, 6ccf774, 222dc0f, 5df08b4).",
-  "in_progress": "None — Phase 27 complete and clean.",
+  "revision": 279,
+  "phase": "Phase 28: Long-Chain Anti-Degradation v2",
+  "active_features": [
+    "LP1"
+  ],
+  "focus_feature": "LP1",
+  "goal": "Execute Phase 28 (Long-Chain Anti-Degradation v2, LP1-LP6) via Native inline execution on isolated worktree branch feat/long-chain-protection-v2, followed by Phase 29 (CL0-CL5).",
+  "done_when": "LP1 DiT Feature Guard implemented with TDD tests passing on real tiny MiniMaxH3Model, base model unmutated, cut_memory skipped, truthful bypass receipt, and carryErr=0.0.",
+  "last_completed": "LP0 passed: Phase 28 design spec and 6-task implementation plan approved by user with Native execution selected.",
+  "in_progress": "Setting up isolated worktree .worktrees/feat-long-chain-protection-v2 and starting Task 1 (LP1).",
   "next": {
-    "action": "Await user choice: open PR into feat/h3-story-rewrite-magnetic-cut and publish v2.0.0-rc.5 pre-release, or keep on feat/smart-local-vram.",
-    "reason": "All Phase 27 features (SV1-SV4) passed 1,602/1,602 full-suite tests with 0 regressions."
+    "action": "Run baseline protection tests in .worktrees/feat-long-chain-protection-v2, write failing FeatureGuardTest (RED), implement LP1 in h3_continuity/protection.py (GREEN), verify all test_protection_*.py pass, and commit.",
+    "reason": "LP0 design & plan gate is approved; LP1 is the first locked implementation increment of Phase 28."
   },
-  "files": [],
+  "files": [
+    {
+      "path": "docs/superpowers/specs/2026-12-21-long-chain-protection-v2-design.md",
+      "state": "approved Phase 28 design spec"
+    },
+    {
+      "path": "docs/superpowers/plans/2026-12-21-long-chain-protection-v2.md",
+      "state": "Phase 28 implementation plan (self-reviewed, awaiting user review)"
+    }
+  ],
   "repository": {
-    "branch": "feat/smart-local-vram",
-    "head": "5df08b488412",
-    "dirty": [],
-    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
+    "branch": "main",
+    "head": "f0599a61bb70",
+    "dirty": [
+      ".agents/skills/frontend-design/",
+      ".claude/",
+      ".gemini/",
+      ".impeccable/",
+      "PRODUCT.md",
+      "docs/release-video/",
+      "docs/research/2026-12-21-prefixstream-audit.md",
+      "docs/superpowers/plans/2026-11-05-v1-modular-timeline.md",
+      "docs/superpowers/plans/2026-11-06-story-checkpoints.md",
+      "docs/superpowers/plans/2026-11-10-minimax-h3-image-still.md",
+      "docs/superpowers/plans/2026-11-12-read-only-unknown-features.md",
+      "docs/superpowers/plans/2026-11-12-video-layers-slice-1.md",
+      "docs/superpowers/plans/2026-11-13-clip-still-prompt-fix.md",
+      "docs/superpowers/plans/2026-11-29-h3-extensions-harness.md",
+      "docs/superpowers/plans/2026-12-19-canvas-parity.md",
+      "docs/superpowers/plans/2026-12-19-canvas.md",
+      "docs/superpowers/plans/2026-12-19-film-core.md",
+      "docs/superpowers/plans/2026-12-20-canvas-on-the-board.md",
+      "docs/superpowers/plans/2026-12-21-long-chain-protection-v2.md",
+      "docs/superpowers/specs/2026-11-05-v1-modular-timeline-design.md",
+      "docs/superpowers/specs/2026-11-12-video-layers-design.md",
+      "docs/superpowers/specs/2026-11-12-video-layers/",
+      "docs/superpowers/specs/2026-11-13-v1-studio-redesign/",
+      "docs/superpowers/specs/2026-11-29-h3-extensions-harness-design.md",
+      "docs/superpowers/specs/2026-12-19-canvas-studio-design.md",
+      "docs/superpowers/specs/2026-12-19-canvas-studio/",
+      "docs/superpowers/specs/2026-12-21-long-chain-protection-v2-design.md",
+      "docs/tutorial-video/",
+      "extensions/",
+      "h3_continuity/extensions/",
+      "skills-lock.json"
+    ],
+    "dirty_hash": "68027027a71b3a7a8d79f3b4a1b5b3a6b15a97f625e9c6f9b91577fe94d18651"
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check; node tests/run.mjs; git diff --check",
-    "last_run": "none (pre-implementation)",
-    "status": "passed",
-    "detail": "1,602/1,602 passed (577/577 JS + 1,025/1,025 Python, 0 errors, 0 tracebacks); module_versions current; git diff clean."
+    "required": "COMFY_ROOT=C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe -m unittest discover -s tests/python -t . -p \"test_protection_*.py\" -v",
+    "last_run": "User approved spec + plan (LP0); roadmap.mjs check --strict",
+    "status": "not_run",
+    "detail": "LP1 implementation starting in isolated worktree."
   },
   "blockers": [],
   "reload": [
-    "docs/roadmap-discipline/phases/2026-12-03-smart-local-ai-vram.md"
+    "docs/superpowers/plans/2026-12-21-long-chain-protection-v2.md",
+    "docs/roadmap-discipline/phases/2026-12-21-long-chain-protection-v2.md"
   ]
 }
 ```
