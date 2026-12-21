@@ -12,10 +12,15 @@ STUDIO_ONLY = "Replacement regions are reviewed and selected in the Studio."
 
 
 def media_units(units):
-    """The units whose media the full video verifies and snapshots; replacements and bypassed bridges stay out."""
+    """The units whose media the full video verifies and snapshots; replacements and bypassed-action bridges stay out.
+
+    An explicitly selected bypassed bridge (`action != 'bypassed'`, e.g. `selection.kind == 'bridges'`) stays included
+    so `artifacts.finalize()` verifies and snapshots its rendered artifact while keeping `delta_frames == 0`.
+    """
     return [
         unit for unit in units
-        if unit["kind"] != "replacement" and unit.get("action") != "bypassed" and not unit.get("bypass")
+        if unit["kind"] != "replacement"
+        and (unit["action"] != "bypassed" if "action" in unit else not unit.get("bypass"))
     ]
 
 
@@ -34,7 +39,11 @@ def splice_ranges(units):
                     "delta_frames": 0,
                 })
             else:
-                ranges.append({"unit_id": bridge["id"], "range": [offset, offset + bridge["frames"]]})
+                ranges.append({
+                    "unit_id": bridge["id"],
+                    "range": [offset, offset + bridge["frames"]],
+                    "delta_frames": bridge["frames"],
+                })
                 offset += bridge["frames"]
         swap = by_id.get("replacement:" + unit["box_id"])
         if swap is not None:

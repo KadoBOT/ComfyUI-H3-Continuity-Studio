@@ -1869,8 +1869,10 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
             from . import track_output
             mode = 'full' if kind in ('full', 'draft') else 'so_far'
             quality = 'master' if kind == 'full' else 'draft'
-            record, building, note = track_output.ensure(folder, name, manifest['_track_timeline'], manifest, crf,
-                                                         mode, quality=quality)
+            record, building, note = track_output.ensure(
+                folder, name, manifest['_track_timeline'], manifest, crf, mode, quality=quality,
+                active_bridges={e['box'] for e in spliced} if spliced is not None else None,
+            )
             return BUILDING if building else (f"Full video: {record['file']}" if record else note)
         if kind == "draft":
             try:
@@ -2013,8 +2015,13 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
     deferred_audio = None
     if defer_audio:
         audio = None
-        deferred_audio = (list(soundtrack), audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None,
-                          copy.deepcopy(ordered))
+        deferred_audio = (
+            list(soundtrack),
+            audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None,
+            copy.deepcopy(ordered),
+            copy.deepcopy(manifest),
+            timeline,
+        )
     elif soundtrack:
         try:
             audio = audio_tracks.soundtrack_audio(soundtrack, audio_parts(manifest, ordered, timeline=timeline),
@@ -2056,14 +2063,17 @@ def _finish_full_video(plan):
     audio = plan["audio"]
     deferred = plan.get("_deferred_audio")
     if audio is None and deferred is not None:
-        soundtrack, parts_for_soundtrack, ordered = deferred
+        soundtrack, parts_for_soundtrack, ordered = deferred[:3]
+        deferred_manifest = deferred[3] if len(deferred) > 3 else plan.get("manifest")
+        deferred_timeline = deferred[4] if len(deferred) > 4 else None
         if soundtrack:
             try:
                 audio = audio_tracks.soundtrack_audio(soundtrack, parts_for_soundtrack, loop_wrap=loop_trim)
             except ValueError as error:
                 return _not_rebuilt(error)
         else:
-            audio = _generated_audio(folder, ordered, loop_wrap=loop_trim)
+            audio = _generated_audio(folder, ordered, loop_wrap=loop_trim,
+                                     manifest=deferred_manifest, timeline=deferred_timeline)
     temporary = os.path.join(folder, f"{name}{suffix.removesuffix('.mp4')}.{threading.get_ident()}.tmp.mp4")
     seams = plan.get("seams")
     report = {}

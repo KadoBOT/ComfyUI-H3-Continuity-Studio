@@ -166,8 +166,8 @@ def compile_bridge_prompt(timeline, bridge) -> str:
     if seam_cue and user_text and seam_cue.lower() in user_text.lower():
         seam_cue = ""
 
-    # Require at least one bridge-specific directive (user text, camera move, or non-auto seam cue)
-    if not user_text and not cam and not seam_cue:
+    # Require at least one directive (shared timeline prompt, user bridge text, camera move, or non-auto seam cue)
+    if not shared and not user_text and not cam and not seam_cue:
         return ""
 
     n_frames = bridge_frames(bridge)
@@ -603,7 +603,11 @@ def key(timeline, bridge, known, *, folder=None, manifest=None, pin_target_audio
     result = {
         "mode": mode,
         "layout": layout(timeline, bridge),
-        "settings": {name: value for name, value in known.items() if value is not None or name == 'audio_context_frames'},
+        "settings": {
+            name: value
+            for name, value in known.items()
+            if name != "pin_target_audio" and (value is not None or name == "audio_context_frames")
+        },
     }
     if bridge.get("bypass") is True:
         result["bypass"] = True

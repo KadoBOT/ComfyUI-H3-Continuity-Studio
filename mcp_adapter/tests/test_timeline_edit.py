@@ -600,6 +600,14 @@ class TimelineEditTest(unittest.TestCase):
                 TimelineOperation(
                     op='upsert_bridge',
                     bridge={'before': 'b2', 'audio_mode': 'regenerate', 'seam_mode': 'foreground_pass'},
+                    bridge_camera={
+                        'movement_id': '  move-whip-pan  ',
+                        'variant_id': '  whip-right  ',
+                        'movement': '  Whip-pan  ',
+                        'direction': '  right  ',
+                        'speed': ' fast ',
+                        'amplitude': ' large ',
+                    },
                     bypass=False,
                 ),
                 TimelineOperation(
@@ -615,6 +623,14 @@ class TimelineEditTest(unittest.TestCase):
         by_before4 = {b['before']: b for b in saved4['timeline']['bridges']}
         self.assertEqual(by_before4['b2']['audio_mode'], 'regenerate')
         self.assertEqual(by_before4['b2']['seam_mode'], 'foreground_pass')
+        self.assertEqual(by_before4['b2']['camera'], {
+            'movement_id': 'move-whip-pan',
+            'variant_id': 'whip-right',
+            'movement': 'Whip-pan',
+            'direction': 'right',
+            'speed': 'fast',
+            'amplitude': 'large',
+        })
         self.assertIs(by_before4['b2'].get('bypass', False), False)
         self.assertIs(by_before4['b3']['bypass'], True)
         self.assertIn('join-bridges-1', saved4['timeline']['requires'])
@@ -677,10 +693,13 @@ class TimelineEditTest(unittest.TestCase):
             TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='edit', left_frames=10, right_frames=19),
             # Unknown field in shorthand bridge dict (e.g. anchor_mode)
             TimelineOperation(op='upsert_bridge', box_id='b3', bridge={'mode': 'edit', 'left': 10, 'right': 10, 'anchor_mode': 'edge'}),
-            # Invalid camera object (unknown key, bad speed, empty movement)
+            # Invalid camera object (unknown key, bad speed, empty movement, variant_id without movement_id)
             TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': 'pan', 'bogus': 1}),
             TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': 'pan', 'speed': 'warp'}),
             TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'direction': 'left'}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': '   '}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': 'Whip-pan', 'variant_id': 'whip-right'}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement_id': '   ', 'variant_id': 'whip-right', 'movement': 'Whip-pan'}),
             # remove_bridge missing target or nonexistent bridge
             TimelineOperation(op='remove_bridge'),
             TimelineOperation(op='remove_bridge', box_id='b3'),

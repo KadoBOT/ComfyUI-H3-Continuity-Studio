@@ -684,6 +684,231 @@ class JoinBridgesEngineTest(unittest.TestCase):
                 bad_resp = asyncio.run(routes.story_bridge_draft(_FakeRequest({**body, "bridge_mode": "invalid"})))
                 self.assertEqual(bad_resp.status, 400)
 
+    def test_sequence_seconds_excludes_zero_time_edit_bridges(self):
+        """Fix #3: store.sequence_seconds() must NOT add zero-time edit bridge frames."""
+        manifest = {
+            "segments": [
+                {"index": 1, "frames": 50, "context_frames": 0, "played": 50},
+                {"index": 2, "frames": 50, "context_frames": 0, "played": 50},
+                {"index": 3, "frames": 50, "context_frames": 0, "played": 50},
+            ],
+        }
+        edit_br = {"box": "b", "frames": 39, "context_frames": 0, "played": 37, "timeline": {"mode": "edit", "left": 18, "right": 19}}
+        flf_br = {"box": "c", "frames": 22, "context_frames": 0, "played": 20, "timeline": {"mode": "flf2va"}}
+        self.assertAlmostEqual(store.sequence_seconds(manifest, [edit_br]), 150 / 24.0, places=6)
+        self.assertAlmostEqual(store.sequence_seconds(manifest, [edit_br, flf_br]), (150 + 20) / 24.0, places=6)
+
+    def test_track_output_edit_list_rejects_stale_widened_and_mode_switched_takes(self):
+        """Fix #4: stale, widened, or mode-switched takes must fall back cleanly to the original cut."""
+        with tempfile.TemporaryDirectory() as folder:
+            tl_raw = {
+                "version": 1,
+                "requires": [tracks.FEATURE, "join-bridges-1"],
+                "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+                "boxes": [
+                    {"id": "A", "track": "v1", "start": 0, "frames": 60, "exact": True, "cut": True, "prompt": "A."},
+                    {"id": "B", "track": "v1", "start": 60, "frames": 60, "exact": True, "cut": True, "prompt": "B."},
+                ],
+                "bridges": [
+                    {"before": "B", "mode": "edit", "left": 18, "right": 19, "seed": 5, "prompt": "Pan right."},
+                ],
+            }
+            parsed = rules.parse(json.dumps(tl_raw))
+            entries = []
+            for idx, (cid, ch) in enumerate([("A", 0), ("B", 2)], 1):
+                img = torch.zeros(60, 32, 48, 3)
+                img[:, :, :, ch] = 0.7
+                media.write_segment_video(os.path.join(folder, f"{cid}.mp4"), img, 24, 16)
+                entries.append({
+                    "index": idx, "stem": cid, "frames": 60, "context_frames": 0, "played": 60,
+                    "timeline": {"box": cid}, "video": {"file": f"{cid}.mp4", "fps": 24, "frames": 60},
+                })
+            # 1) Widened bridge: timeline wants 18+19=37f, manifest has older 10+10=20f take
+            media.write_segment_video(os.path.join(folder, "bridge@B.mp4"), torch.zeros(20, 32, 48, 3), 24, 16)
+            widened_br = {
+                "box": "B", "stem": "bridge@B", "frames": 22, "context_frames": 0, "trim_start_frames": 1, "played": 20,
+                "timeline": {"bridge": "B", "mode": "edit", "left": 10, "right": 10, "played": 20},
+                "video": {"file": "bridge@B.mp4", "fps": 24, "frames": 20},
+            }
+            m_widened = {"segments": entries, "bridges": [widened_br]}
+            el_widened = track_output.edit_list(parsed, m_widened)
+            self.assertEqual([r["bridgeId"] for r in el_widened], [None, None])
+            rec, note = track_output.build(folder, "trk", parsed, m_widened, 16, "full")
+            self.assertIsNotNone(rec, note)
+            self.assertEqual(rec["frames"], 120)
+
+            # 2) Mode-switched stale flf2va take with equal length (37f)
+            flf_br = {
+                "box": "B", "stem": "bridge@B", "frames": 39, "context_frames": 0, "trim_start_frames": 1, "played": 37,
+                "timeline": {"bridge": "B", "mode": "flf2va", "played": 37},
+                "video": {"file": "bridge@B.mp4", "fps": 24, "frames": 37},
+            }
+            el_flf = track_output.edit_list(parsed, {"segments": entries, "bridges": [flf_br]})
+            self.assertEqual([r["bridgeId"] for r in el_flf], [None, None])
+
+            # 3) Stale layout hash on matching-length edit take
+            stale_br = {
+                "box": "B", "stem": "bridge@B", "frames": 39, "context_frames": 0, "trim_start_frames": 1, "played": 37,
+                "timeline": {"bridge": "B", "mode": "edit", "left": 18, "right": 19, "layout": "outdated-digest", "played": 37},
+                "video": {"file": "bridge@B.mp4", "fps": 24, "frames": 37},
+            }
+            el_stale = track_output.edit_list(parsed, {"segments": entries, "bridges": [stale_br]})
+            self.assertEqual([r["bridgeId"] for r in el_stale], [None, None])
+
+            # 4) Explicit active_bridges exclusion (e.g. stale edge_digest computed by caller)
+            current_br = {
+                "box": "B", "stem": "bridge@B", "frames": 39, "context_frames": 0, "trim_start_frames": 1, "played": 37,
+                "timeline": {
+                    "bridge": "B", "mode": "edit", "left": 18, "right": 19,
+                    "layout": bridges.layout(parsed, parsed.bridges[0]), "played": 37,
+                },
+                "video": {"file": "bridge@B.mp4", "fps": 24, "frames": 37},
+            }
+            el_excl = track_output.edit_list(parsed, {"segments": entries, "bridges": [current_br]}, active_bridges=set())
+            self.assertEqual([r["bridgeId"] for r in el_excl], [None, None])
+
+    def test_defer_audio_background_threads_manifest_and_timeline(self):
+        """Fix #10: defer_audio=True background full-video path matches sync _generated_audio with manifest+timeline."""
+        sr = 8000
+        with tempfile.TemporaryDirectory() as folder:
+            _write_indexed_mp4(os.path.join(folder, "a.mp4"), 60, 48, 32, fps=24)
+            _write_indexed_mp4(os.path.join(folder, "b.mp4"), 60, 48, 32, fps=24)
+            _write_indexed_mp4(os.path.join(folder, "bridge@b.mp4"), 37, 48, 32, fps=24)
+            seg_a = {"index": 1, "stem": "a", "frames": 60, "context_frames": 0, "played": 60,
+                     "audio_sample_rate": sr, "timeline": {"box": "a"},
+                     "video": {"file": "a.mp4", "fps": 24, "width": 48, "height": 32, "frames": 60}}
+            seg_b = {"index": 2, "stem": "b", "frames": 60, "context_frames": 0, "played": 60,
+                     "audio_sample_rate": sr, "timeline": {"box": "b"},
+                     "video": {"file": "b.mp4", "fps": 24, "width": 48, "height": 32, "frames": 60}}
+            br = {"box": "b", "stem": "bridge@b", "frames": 39, "context_frames": 0, "trim_start_frames": 1,
+                  "played": 37, "audio_sample_rate": sr,
+                  "timeline": {"bridge": "b", "mode": "edit", "left": 18, "right": 19,
+                               "audio_mode": "keep_original", "played": 37, "trim_start_frames": 1},
+                  "video": {"file": "bridge@b.mp4", "fps": 24, "width": 48, "height": 32, "frames": 37}}
+            store.save_segment(folder, seg_a, torch.zeros(1, 24, 1, 1, 1), torch.zeros(1, 1),
+                               torch.full((2, timing.sample_at_frame(60, sr)), 0.25))
+            store.save_segment(folder, seg_b, torch.zeros(1, 24, 1, 1, 1), torch.zeros(1, 1),
+                               torch.full((2, timing.sample_at_frame(60, sr)), 0.65))
+            store.save_segment(folder, br, torch.zeros(1, 24, 1, 1, 1), torch.zeros(1, 1),
+                               torch.full((2, timing.sample_at_frame(39, sr)), -0.75))
+            manifest = {"segments": [seg_a, seg_b], "bridges": [br]}
+            tl_doc = document(
+                [box("a", 60, trim_in=6, trim_out=56), box("b", 60, cut=True, trim_in=4, trim_out=44)],
+                requires=["join-bridges-1"],
+                bridges=[{"before": "b", "mode": "edit", "left": 18, "right": 19, "seed": 4,
+                          "prompt": "Pan.", "audio_mode": "keep_original"}],
+            )
+            parsed = rules.parse(json.dumps(tl_doc))
+            plan, err = nodes._plan_full_video(folder, "seq", manifest, 16, [br], (), (),
+                                               defer_audio=True, blend_seams=False, timeline=parsed)
+            self.assertIsNotNone(plan, err)
+            self.assertEqual(len(plan["_deferred_audio"]), 5)
+            self.assertIs(plan["_deferred_audio"][4], parsed)
+
+    def test_pin_target_audio_priority1_edit_stays_done_across_status_takes_and_build(self):
+        """Fix #2: Priority 1 edit bridge rendered with pin_target_audio=True stays done across status, takes, and splice."""
+        from h3_continuity import takes
+        sr = 24000
+        with tempfile.TemporaryDirectory() as root_dir:
+            seq_name = "seq_pin_p1"
+            folder = os.path.join(root_dir, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            _write_indexed_mp4(os.path.join(folder, "a.mp4"), 50, 64, 32, fps=24)
+            _write_indexed_mp4(os.path.join(folder, "b.mp4"), 50, 64, 32, fps=24)
+            _write_indexed_mp4(os.path.join(folder, "bridge@b.mp4"), 37, 64, 32, fps=24)
+            pin_path = os.path.join(folder, "pin.wav")
+            Path(pin_path).write_bytes(b"RIFF")
+
+            seg_a = {"index": 1, "stem": "a", "frames": 50, "context_frames": 0, "played": 50,
+                     "audio_sample_rate": sr, "timeline": {"box": "a"},
+                     "video": {"file": "a.mp4", "fps": 24, "width": 64, "height": 32, "frames": 50, "color_space": "sRGB"}}
+            seg_b = {"index": 2, "stem": "b", "frames": 50, "context_frames": 0, "played": 50,
+                     "audio_sample_rate": sr, "timeline": {"box": "b"},
+                     "video": {"file": "b.mp4", "fps": 24, "width": 64, "height": 32, "frames": 50, "color_space": "sRGB"}}
+            store.save_segment(folder, seg_a, torch.zeros(1, 24, 1, 2, 4), torch.zeros(1, 32, 2, 10),
+                               torch.full((2, timing.sample_at_frame(50, sr)), 0.2))
+            store.save_segment(folder, seg_b, torch.zeros(1, 24, 1, 2, 4), torch.zeros(1, 32, 2, 10),
+                               torch.full((2, timing.sample_at_frame(50, sr)), 0.6))
+
+            pin_file = {"type": "input", "subfolder": "", "filename": "pin.wav"}
+            tl_doc = document(
+                [box("a", 50, exact=True), box("b", 50, cut=True, exact=True)],
+                requires=["join-bridges-1"],
+                audio_clips=[clip("audio1", start=0.0, source_start=0.0, duration=4.5, file=pin_file,
+                                  in_full_video=False, locked=False)],
+                bridges=[{"before": "b", "mode": "edit", "left": 18, "right": 19, "seed": 9,
+                          "prompt": "Pan.", "audio_mode": "keep_original"}],
+            )
+            parsed = rules.parse(json.dumps(tl_doc))
+            known_node = {"width": 64, "height": 32, "context_frames": 22, "carry_audio": True, "audio_context_frames": 0}
+            manifest = {"segments": [seg_a, seg_b], "bridges": []}
+
+            with mock.patch("h3_continuity.audio_tracks.file_path", return_value=pin_path), \
+                 mock.patch("h3_continuity.audio_tracks.read",
+                            return_value={"waveform": torch.full((1, 2, sr * 5), 0.7), "sample_rate": sr}), \
+                 mock.patch("h3_continuity.nodes.sequences_root", return_value=root_dir), \
+                 mock.patch("h3_continuity.timeline_api.service.authorize_sequence", lambda *a, **k: None):
+                plan = bridges.plan(parsed, parsed.bridges[0], 22, True, 64, 32, seg_a, seg_b)
+                rec = bridges.record(
+                    folder, parsed, parsed.bridges[0], plan, seg_a, seg_b, known_node, manifest=manifest,
+                    before_index=0, after_index=1, trim_start_frames=1, pin_target_audio=True,
+                )
+                self.assertIsNotNone(rec.get("pinned_audio_digest"))
+                br_entry = {
+                    "box": "b", "stem": "bridge@b", "frames": 39, "context_frames": 0, "trim_start_frames": 1,
+                    "played": 37, "audio_sample_rate": sr, "timeline": rec,
+                    "video": {"file": "bridge@b.mp4", "fps": 24, "width": 64, "height": 32, "frames": 37},
+                }
+                store.save_segment(folder, br_entry, torch.zeros(1, 24, 1, 2, 4), torch.zeros(1, 32, 2, 10),
+                                   torch.full((2, timing.sample_at_frame(39, sr)), 0.7))
+                manifest["bridges"] = [br_entry]
+                store.write_manifest(folder, manifest)
+
+                body_pin = {
+                    "name": seq_name,
+                    "timeline": json.dumps(tl_doc),
+                    "settings": {**known_node, "pin_target_audio": True},
+                }
+                status_pin = timeline_node.request_status(body_pin, materialize=False, include_cached_videos=False)
+                self.assertTrue(status_pin.get("ok"), status_pin)
+                self.assertEqual(status_pin["bridges"][0]["status"], "done")
+                # Fix #3 check via live status payload too: 50 + 50 = 100f (4.17s, NOT 137f / 5.71s!)
+                self.assertEqual(status_pin["seconds"], round(store.seconds(100), 2))
+
+                # request_video_build must also thread pin_target_audio=True into bridges.splice AND final _status
+                build_res = timeline_node.request_video_build({**body_pin, "quality": "master"})
+                self.assertTrue(build_res.get("ok"), build_res)
+                self.assertEqual(build_res["bridges"][0]["status"], "done")
+                self.assertEqual(build_res["seconds"], round(store.seconds(100), 2))
+                nodes.wait_full_video(folder, timeout=10)
+                rebuilt_manifest = store.load_manifest(folder)
+                self.assertIsNotNone(rebuilt_manifest.get("full_video"))
+                with av.open(os.path.join(folder, rebuilt_manifest["full_video"]["file"])) as container:
+                    self.assertEqual(sum(1 for _ in container.decode(video=0)), 100)
+                expected_with_bridge = store.full_video_fingerprint(
+                    folder, {"segments": [seg_a, seg_b]}, [br_entry], (), blend_seams=True, loop_trim=False,
+                )
+                expected_without_bridge = store.full_video_fingerprint(
+                    folder, {"segments": [seg_a, seg_b]}, [], (), blend_seams=True, loop_trim=False,
+                )
+                self.assertNotEqual(expected_with_bridge, expected_without_bridge)
+                self.assertEqual(rebuilt_manifest["full_video"]["sources"], expected_with_bridge)
+
+                # takes.bridge_fit and takes.warnings must also see the Priority 1 bridge as current
+                seq_obj = takes._Sequence(body_pin)
+                self.assertEqual(takes.bridge_fit(seq_obj, parsed.bridges[0], {"folder": ".", "entry": br_entry}), "")
+                self.assertTrue(any("bridge before box 2" in w for w in takes.warnings(seq_obj, 0)))
+
+                # Turning pin_target_audio OFF marks the Priority 1 bridge stale as expected
+                body_nopin = {
+                    "name": seq_name,
+                    "timeline": json.dumps(tl_doc),
+                    "settings": {**known_node, "pin_target_audio": False},
+                }
+                status_nopin = timeline_node.request_status(body_nopin, materialize=False, include_cached_videos=False)
+                self.assertEqual(status_nopin["bridges"][0]["status"], "next")
+                self.assertIn("pinned audio", status_nopin["bridges"][0].get("note", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

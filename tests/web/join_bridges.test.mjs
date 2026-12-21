@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { installDom, findAll, buttonNamed } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as tracks from '../../web/h3c_tracks.mjs';
@@ -407,5 +408,120 @@ test('edit bridge renders markers in TrackEditor and scrubs across [start - left
     assert.equal(Studio.prototype.timelineFrameOf.call(fakeStudio, bridgeVideo), 90);
   } finally {
     editor.destroy();
+  }
+});
+
+test('Review fixes #2, #5, #8, #9: SETTINGS includes pin_target_audio, remaining/header ignore bypassed and edit +0s, and editChunkFromRange honors margins and short clips', () => {
+  setupDom();
+
+  // #2: web/h3c_timeline.js forwards pin_target_audio in SETTINGS
+  const timelineJs = readFileSync(new URL('../../web/h3c_timeline.js', import.meta.url), 'utf8');
+  const settingsMatch = timelineJs.match(/const\s+SETTINGS\s*=\s*\[([^\]]+)\]/);
+  assert.ok(settingsMatch, 'SETTINGS constant found in web/h3c_timeline.js');
+  assert.match(settingsMatch[1], /'pin_target_audio'/, 'SETTINGS must include pin_target_audio');
+
+  const makeEditor = (doc) => new TimelineEditor({
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    undoStep() {},
+  });
+
+  // #5 & #8: remaining() skips bypassed bridges; renderHead() never labels edit bridges as +0.0 s and skips bypassed bridges
+  const ed = makeEditor({
+    version: 1,
+    prompt: 'Street.',
+    boxes: [
+      { id: 'a', frames: 90, cut: true, prompt: 'A.', seed: 1 },
+      { id: 'b', frames: 90, cut: true, prompt: 'B.', seed: 2 },
+      { id: 'c', frames: 90, cut: true, prompt: 'C.', seed: 3 },
+    ],
+    bridges: [
+      { before: 'b', mode: 'edit', left: 18, right: 19, seed: 7, prompt: 'Whip.', bypass: true },
+    ],
+  });
+  try {
+    // Stale/no-status remaining counts only the 3 boxes, NOT the bypassed bridge
+    assert.equal(ed.remaining(), 3, 'stale remaining() must skip bypassed bridge');
+    ed.setStatus({
+      ok: true,
+      message: 'All rendered',
+      boxes: [{ id: 'a', status: 'done' }, { id: 'b', status: 'done' }, { id: 'c', status: 'done' }],
+      bridges: [{ box: 'b', mode: 'edit', status: 'next', bypass: true }],
+    });
+    assert.equal(ed.remaining(), 0, 'live remaining() must skip unrendered bypassed bridge');
+    assert.equal(ed.renderButton.disabled, true);
+    assert.doesNotMatch(ed.summaryEl.textContent, /\+0\.0\s*s|bridge|in-place/i, 'bypassed bridge omitted from header summary');
+
+    // Un-bypass edit bridge -> header reports "1 in-place join (0s)" with NO "+0.0 s"
+    delete ed.state.bridges[0].bypass;
+    ed.setStatus({
+      ok: true,
+      message: 'Ready',
+      boxes: [{ id: 'a', status: 'done' }, { id: 'b', status: 'done' }, { id: 'c', status: 'done' }],
+      bridges: [{ box: 'b', mode: 'edit', status: 'next' }],
+    });
+    assert.equal(ed.remaining(), 1);
+    assert.match(ed.summaryEl.textContent, /1 in-place join \(0s\)/);
+    assert.doesNotMatch(ed.summaryEl.textContent, /\+0\.0\s*s/);
+
+    // Add active flf2va (37f) alongside active edit -> reports both cleanly
+    model.insertBridge(ed.state, 2, 'flf2va', { frames: 37, prompt: 'Crane.' });
+    ed.renderHead();
+    assert.match(ed.summaryEl.textContent, /1 bridge, \+1\.5 s/);
+    assert.match(ed.summaryEl.textContent, /1 in-place join \(0s\)/);
+  } finally {
+    ed.destroy();
+  }
+
+  // #9a: editChunkFromRange on a 1-frame clip falls back cleanly to flf2va instead of clamping left=1
+  const shortEd = makeEditor({
+    version: 1,
+    prompt: 'Short.',
+    boxes: [
+      { id: 'a', frames: 1, exact: true, cut: true, prompt: 'One frame.', seed: 1 },
+      { id: 'b', frames: 90, cut: true, prompt: 'Second.', seed: 2 },
+    ],
+  });
+  try {
+    shortEd.setRange(0, 20);
+    const res = shortEd.editChunkFromRange();
+    assert.equal(res.routed, 'bridge');
+    assert.equal(shortEd.state.bridges.length, 1);
+    assert.equal(shortEd.state.bridges[0].mode, 'flf2va', '1-frame clip cannot fit edit -> must fall back to flf2va');
+    assert.equal(model.bridgeProblem(shortEd.state, 1), '');
+  } finally {
+    shortEd.destroy();
+  }
+
+  // #9b: editChunkFromRange subtracts adjacentEditMargins so sibling edit bridges never overlap
+  const chainEd = makeEditor({
+    version: 1,
+    prompt: 'Chain.',
+    boxes: [
+      { id: 'a', frames: 90, cut: true, prompt: 'A.', seed: 1 },
+      { id: 'b', frames: 30, exact: true, cut: true, prompt: 'B.', seed: 2 },
+      { id: 'c', frames: 90, cut: true, prompt: 'C.', seed: 3 },
+    ],
+    bridges: [
+      { before: 'b', mode: 'edit', left: 12, right: 25, seed: 4, prompt: 'First edit.' },
+    ],
+  });
+  try {
+    // Seam B->C is at frame 120. B has 30f with 25f consumed on left by Bridge 1 -> maxLeft = 30 - 1 - 25 = 4.
+    chainEd.setRange(105, 138);
+    const res = chainEd.editChunkFromRange();
+    assert.equal(res.routed, 'bridge');
+    const br2 = model.bridgeOf(chainEd.state, 2);
+    assert.equal(br2.mode, 'edit');
+    assert.ok(br2.left <= 4, `expected left <= 4 after subtracting adjacentEditMargins, got ${br2.left}`);
+    assert.equal(model.bridgeProblem(chainEd.state, 2), '');
+    assert.equal(model.bridgeProblem(chainEd.state, 1), '');
+  } finally {
+    chainEd.destroy();
   }
 });

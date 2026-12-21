@@ -1458,7 +1458,7 @@ export class TimelineEditor {
   // yet.
   remaining() {
     const nativeCount = this.state.boxes.filter((box) => box.imported !== true).length;
-    const bridges = model.keptBridges(this.state);
+    const bridges = model.keptBridges(this.state).filter((bridge) => bridge.bypass !== true);
     const indexOf = (bridge) => this.state.boxes.findIndex((box) => box.id === bridge.before);
     if (this.stale || !this.status?.ok) {
       return nativeCount + videoLayers.layerIds(this.state).length + bridges.filter((bridge) => (!model.isReplacement(bridge) || bridge.review)
@@ -2289,41 +2289,66 @@ export class TimelineEditor {
           const beforeVis = model.visibleFrames(this.state, cls.beforeIndex);
           const afterVis = model.visibleFrames(this.state, cls.afterIndex);
           const minAfterSurvive = model.isLoopClosing(this.state, cls.afterIndex) ? 2 : 1;
-          const maxLeft = Math.max(1, beforeVis - 1);
-          const maxRight = Math.max(1, afterVis - minAfterSurvive);
-          let left = Math.min(maxLeft, Math.max(1, cls.seamFrame - range.inFrame));
-          let right = Math.min(maxRight, Math.max(1, range.outFrame - cls.seamFrame));
-          let total = left + right;
-          if (total < model.BRIDGE_MIN_FRAMES) {
-            const target = Math.min(maxLeft + maxRight, model.EDIT_BRIDGE_PRESETS[0] ?? model.BRIDGE_MIN_FRAMES);
-            const need = Math.max(0, target - total);
-            const addLeft = Math.min(maxLeft - left, Math.floor(need / 2));
-            left += addLeft;
-            const addRight = Math.min(maxRight - right, need - addLeft);
-            right += addRight;
-            const rem = target - (left + right);
-            if (rem > 0) left = Math.min(maxLeft, left + rem);
-            total = left + right;
-          } else if (total > model.BRIDGE_MAX_FRAMES) {
-            const scale = model.BRIDGE_MAX_FRAMES / total;
-            left = Math.min(maxLeft, Math.max(1, Math.round(left * scale)));
-            right = Math.min(maxRight, Math.max(1, model.BRIDGE_MAX_FRAMES - left));
-            total = left + right;
-          }
+          const selfId = afterBox.id;
+          const beforeMargins = model.adjacentEditMargins(this.state, cls.beforeIndex, selfId);
+          const afterMargins = model.adjacentEditMargins(this.state, cls.afterIndex, selfId);
+          const prevBridge = model.bridgeOf(this.state, cls.beforeIndex);
+          const prevActiveInsert = prevBridge && prevBridge.bypass !== true && prevBridge.before !== selfId && model.bridgeMode(prevBridge) === 'insert';
+          const followingIdx = tracks.followingIndex(this.state, cls.afterIndex);
+          const nextBridge = followingIdx !== null ? model.bridgeOf(this.state, followingIdx) : null;
+          const nextActiveInsert = nextBridge && nextBridge.bypass !== true && nextBridge.before !== selfId && model.bridgeMode(nextBridge) === 'insert';
+          const maxLeft = Math.min(
+            beforeVis - 1 - beforeMargins.leftTaken,
+            prevActiveInsert ? beforeVis - 5 : Infinity,
+          );
+          const maxRight = Math.min(
+            afterVis - minAfterSurvive - afterMargins.rightTaken,
+            nextActiveInsert ? afterVis - 5 : Infinity,
+          );
           const existing = model.bridgeOf(this.state, cls.afterIndex);
-          if (!existing && total >= model.BRIDGE_MIN_FRAMES) {
-            this.host.undoStep?.();
-            model.insertBridge(this.state, cls.afterIndex, 'edit', { left, right });
-            this.commit();
-            this.host.undoStep?.();
-          } else if (existing && model.isEditBridge(existing) && total >= model.BRIDGE_MIN_FRAMES) {
-            this.host.undoStep?.();
-            model.setEditCoverage(existing, total, left);
-            this.commit();
-            this.host.undoStep?.();
+          const canFitEdit = maxLeft >= 1 && maxRight >= 1 && (maxLeft + maxRight) >= model.BRIDGE_MIN_FRAMES;
+          if (canFitEdit) {
+            let left = Math.min(maxLeft, Math.max(1, cls.seamFrame - range.inFrame));
+            let right = Math.min(maxRight, Math.max(1, range.outFrame - cls.seamFrame));
+            let total = left + right;
+            if (total < model.BRIDGE_MIN_FRAMES) {
+              const target = Math.min(maxLeft + maxRight, model.EDIT_BRIDGE_PRESETS[0] ?? model.BRIDGE_MIN_FRAMES);
+              const need = Math.max(0, target - total);
+              const addLeft = Math.min(maxLeft - left, Math.floor(need / 2));
+              left += addLeft;
+              const addRight = Math.min(maxRight - right, need - addLeft);
+              right += addRight;
+              const rem = target - (left + right);
+              if (rem > 0) left = Math.min(maxLeft, left + rem);
+              const rem2 = target - (left + right);
+              if (rem2 > 0) right = Math.min(maxRight, right + rem2);
+              total = left + right;
+            } else if (total > model.BRIDGE_MAX_FRAMES) {
+              const scale = model.BRIDGE_MAX_FRAMES / total;
+              left = Math.min(maxLeft, Math.max(1, Math.round(left * scale)));
+              right = Math.min(maxRight, Math.max(1, model.BRIDGE_MAX_FRAMES - left));
+              if (left + right > model.BRIDGE_MAX_FRAMES) left = Math.max(1, model.BRIDGE_MAX_FRAMES - right);
+              total = left + right;
+            }
+            if (!existing) {
+              this.host.undoStep?.();
+              model.insertBridge(this.state, cls.afterIndex, 'edit', { left, right });
+              this.commit();
+              this.host.undoStep?.();
+            } else if (model.isEditBridge(existing)) {
+              this.host.undoStep?.();
+              model.setEditCoverage(existing, total, left);
+              this.commit();
+              this.host.undoStep?.();
+            }
           } else if (!existing && !model.bridgeProblem(this.state, cls.afterIndex, 'flf2va')) {
             this.host.undoStep?.();
             model.insertBridge(this.state, cls.afterIndex, 'flf2va');
+            this.commit();
+            this.host.undoStep?.();
+          } else if (!existing && !model.bridgeProblem(this.state, cls.afterIndex, 'insert')) {
+            this.host.undoStep?.();
+            model.insertBridge(this.state, cls.afterIndex, 'insert');
             this.commit();
             this.host.undoStep?.();
           }
@@ -3793,15 +3818,21 @@ export class TimelineEditor {
     const ok = this.status?.ok === true;
     const remaining = this.remaining();
     const bridges = model.keptBridges(this.state);
-    const what = bridges.length ? 'clip or bridge' : 'clip';
+    const activeBridges = bridges.filter((bridge) => bridge.bypass !== true);
+    const what = activeBridges.length ? 'clip or bridge' : 'clip';
     const onScreen = model.seconds(model.totalFrames(this.state));
     let summary = `${count} ${count === 1 ? 'clip' : 'clips'} · ` + (videoLayers.hasLayers(this.state)
       ? `on screen ${onScreen} s · renders ${model.seconds(videoLayers.renderFrames(this.state))} s` : `${onScreen} s`);
-    const replaced = bridges.filter(model.isReplacement).length, inserted = bridges.length - replaced;
+    const legacyReplaced = activeBridges.filter(model.isReplacement).length;
+    const inPlaceEdits = activeBridges.filter(model.isEditBridge).length;
+    const inserted = activeBridges.length - legacyReplaced - inPlaceEdits;
     if (inserted) {
       summary += ` · ${inserted} ${inserted === 1 ? 'bridge' : 'bridges'}, +${model.seconds(model.insertedFrames(this.state))} s`;
     }
-    if (replaced) summary += ` · ${replaced} ${replaced === 1 ? 'replacement' : 'replacements'}`;
+    if (inPlaceEdits) {
+      summary += ` · ${inPlaceEdits} ${inPlaceEdits === 1 ? 'in-place join' : 'in-place joins'} (0s)`;
+    }
+    if (legacyReplaced) summary += ` · ${legacyReplaced} ${legacyReplaced === 1 ? 'replacement' : 'replacements'}`;
     if (model.isLoopEnabled(this.state)) summary += ' · ↻ Loop';
     if (ok && !this.stale) summary += ` · ${this.status.message}`;
     const seamCount = ok && !this.stale ? (this.status.seam_warnings?.length ?? 0) : 0;

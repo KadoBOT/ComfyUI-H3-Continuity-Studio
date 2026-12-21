@@ -382,14 +382,16 @@ def _validate_bridge_camera(raw: Any) -> dict[str, str]:
             continue
         if not isinstance(value, str):
             raise StudioError(f'bridge camera.{key} must be a string.', code='invalid_arguments')
-        cleaned[key] = value
+        cleaned[key] = value.strip()
     speed = cleaned.get('speed', '')
     if speed not in _BRIDGE_CAMERA_SPEEDS:
         raise StudioError('bridge camera.speed must be "", "slow", "normal", or "fast".', code='invalid_arguments')
     amplitude = cleaned.get('amplitude', '')
     if amplitude not in _BRIDGE_CAMERA_AMPLITUDES:
         raise StudioError('bridge camera.amplitude must be "", "small", "normal", or "large".', code='invalid_arguments')
-    if not cleaned.get('movement', '').strip() and not cleaned.get('movement_id', '').strip():
+    if cleaned.get('variant_id') and not cleaned.get('movement_id'):
+        raise StudioError('bridge camera.variant_id requires camera.movement_id.', code='invalid_arguments')
+    if not cleaned.get('movement') and not cleaned.get('movement_id'):
         raise StudioError('bridge_camera requires a non-empty movement or movement_id.', code='invalid_arguments')
     return cleaned
 

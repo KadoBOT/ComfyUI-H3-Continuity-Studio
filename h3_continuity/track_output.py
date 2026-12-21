@@ -11,7 +11,7 @@ import torch
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
 from PIL import Image, ImageDraw
 
-from . import tracks, timeline as rules, media, store, stacks, audio_tracks, color
+from . import tracks, timeline as rules, media, store, stacks, audio_tracks, bridges, color
 from .timing import FPS
 
 _LOCK = threading.RLock()
@@ -30,7 +30,7 @@ def _trim_offset(parsed, entries, box_id):
     return 0
 
 
-def edit_list(parsed, manifest, available=None, *, loop_trim=False):
+def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridges=None):
     data = tracks.document(parsed)
     placements = tracks.placements(data)
     placement_by_id = {p['id']: p for p in placements}
@@ -42,7 +42,20 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False):
         if br.get('mode', 'insert') != 'edit' or br.get('bypass') is True:
             continue
         bid = br['before']
-        if ('bridge:' + bid) not in entries:
+        if active_bridges is not None and bid not in active_bridges:
+            continue
+        b_entry = entries.get('bridge:' + bid)
+        if b_entry is None:
+            continue
+        b_rec = b_entry.get('timeline') or {}
+        left_n, right_n = int(br['left']), int(br['right'])
+        if b_rec.get('mode') != 'edit':
+            continue
+        if store.played_frames(b_entry) != left_n + right_n:
+            continue
+        if int(b_rec.get('left') or 0) != left_n or int(b_rec.get('right') or 0) != right_n:
+            continue
+        if b_rec.get('layout') is not None and b_rec.get('layout') != bridges.layout(parsed, br):
             continue
         after_p = placement_by_id.get(bid)
         after_idx = box_idx_by_id.get(bid)
@@ -55,8 +68,8 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False):
             after_p['track'],
             before_id,
             bid,
-            cut - int(br['left']),
-            cut + int(br['right']),
+            cut - left_n,
+            cut + right_n,
             br.get('audio_mode', 'keep_original'),
         ))
     result = []
@@ -127,7 +140,7 @@ def _entries(manifest):
     return found
 
 
-def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master'):
+def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, active_bridges=None):
     stamps = []
     include_overlap = (quality != 'draft')
     for entry in [*manifest['segments'], *manifest.get('layers', []), *manifest.get('patches', []), *manifest.get('bridges', [])]:
@@ -161,6 +174,8 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master'):
         payload['quality'] = quality
     if mode == 'full' and rules.is_loop_trim_active(parsed):
         payload['loop_trim'] = True
+    if active_bridges is not None:
+        payload['active_bridges'] = sorted(active_bridges)
     return rules._digest(payload)
 
 
@@ -206,9 +221,9 @@ def _track_frames(path, picks, size, source_space):
         yield last
 
 
-def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
+def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *, active_bridges=None):
     """Write a CPU-composed movie, return its record and a user-facing note. Does not mutate the manifest."""
-    key = fingerprint(folder, parsed, manifest, mode, crf, quality=quality)
+    key = fingerprint(folder, parsed, manifest, mode, crf, quality=quality, active_bridges=active_bridges)
     view = manifest
     if parsed.layers or any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))):
         view, waiting = stacks.substitute(folder, parsed, manifest, len(parsed.boxes), crf, partial=mode!='full')
@@ -219,7 +234,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
         entries['source']=dict(stem=name+'_source',frames=source['frames'],context_frames=0,
                                video=dict(file=source['file'],fps=24),audio_sample_rate=None)
     loop_trim = (mode == 'full' and rules.is_loop_trim_active(parsed))
-    spans, rows = edit_list(parsed, view, loop_trim=loop_trim), []
+    spans, rows = edit_list(parsed, view, loop_trim=loop_trim, active_bridges=active_bridges), []
     note = ''
     for row in spans:
         missing = _missing(folder, parsed, row, entries)
@@ -428,9 +443,9 @@ def state(folder, mode, quality='master'):
         return {'building': bool(thread and thread.is_alive()), 'key': job.get('key'), 'error': job.get('error')}
 
 
-def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality='master'):
+def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality='master', *, active_bridges=None):
     """Nonblocking status/save integration, with immutable content-addressed movie files."""
-    key = fingerprint(folder, parsed, manifest, mode, crf, quality=quality)
+    key = fingerprint(folder, parsed, manifest, mode, crf, quality=quality, active_bridges=active_bridges)
     record_key = _record_key(mode, quality)
     saved = manifest.get(record_key)
     if saved and saved.get('sources') == key and os.path.isfile(os.path.join(folder, saved['file'])):
@@ -446,17 +461,20 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
         def run():
             error = ''
             try:
-                record, error = build(folder, name, parsed, snapshot, crf, mode, quality=quality)
+                record, error = build(folder, name, parsed, snapshot, crf, mode, quality=quality,
+                                      active_bridges=active_bridges)
                 if record:
                     from .nodes import sequence_lock
                     discard_file = None
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
-                        if fingerprint(folder, parsed, latest, mode, crf, quality=quality) == key:
+                        if fingerprint(folder, parsed, latest, mode, crf, quality=quality,
+                                       active_bridges=active_bridges) == key:
                             master_current = False
                             if record_key == 'track_draft':
                                 m_rec = latest.get('track_full')
-                                m_key = fingerprint(folder, parsed, latest, mode, crf, quality='master')
+                                m_key = fingerprint(folder, parsed, latest, mode, crf, quality='master',
+                                                    active_bridges=active_bridges)
                                 master_current = bool(
                                     m_rec and m_rec.get('sources') == m_key
                                     and os.path.isfile(os.path.join(folder, m_rec.get('file', '')))

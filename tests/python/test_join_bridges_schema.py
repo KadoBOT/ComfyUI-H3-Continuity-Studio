@@ -495,6 +495,111 @@ class JoinBridgesSchemaTest(unittest.TestCase):
         self.assertEqual(prep_limits["flf2va_bridge_presets"], [20, 37, 54, 71, 88])
         self.assertEqual(prep_limits["edit_bridge_presets"], [20, 37, 54, 71, 88, 105])
 
+    def test_review_fixes_shared_prompt_pin_settings_forced_bypass_and_delta_frames(self):
+        # Fix #6: non-empty shared timeline.prompt satisfies flf2va/edit prompt requirement even when
+        # bridge.prompt == "", camera is absent, and seam_mode == "auto"
+        for mode in ("flf2va", "edit"):
+            br_spec = (
+                {"before": "b", "mode": "flf2va", "frames": 37, "prompt": ""}
+                if mode == "flf2va"
+                else {"before": "b", "mode": "edit", "left": 18, "right": 19, "prompt": ""}
+            )
+            tl_shared = parse(
+                [box("a", 90), box("b", 90, cut=True)],
+                prompt="Soft golden-hour dusk over wet cobblestones @image1",
+                bridges=[br_spec],
+            )
+            self.assertEqual(bridges.problem(tl_shared, tl_shared.bridges[0]), "")
+            compiled = bridges.compile_bridge_prompt(tl_shared, tl_shared.bridges[0])
+            self.assertIn("aligns with the 0.00-second mark", compiled)
+            self.assertIn("Soft golden-hour dusk over wet cobblestones", compiled)
+            self.assertNotIn("@image1", compiled)
+
+            # Still rejected when shared prompt, bridge prompt, camera, and seam_mode are all empty/auto
+            tl_empty = parse([box("a", 90), box("b", 90, cut=True)], prompt="", bridges=[br_spec])
+            self.assertIn("no prompt", bridges.problem(tl_empty, tl_empty.bridges[0]))
+
+        # Fix #2 guard: pin_target_audio inside `known` is NEVER included in bridges.key()["settings"]
+        tl_ins = parse(
+            [box("a", 56), box("b", 56, cut=True)],
+            bridges=[{"before": "b", "frames": 29, "seed": 5, "prompt": "Slow move."}],
+        )
+        known_base = bridges.settings(832, 480, 22, True)
+        known_with_pin = {**known_base, "pin_target_audio": True}
+        k1 = bridges.key(tl_ins, tl_ins.bridges[0], known_base)
+        k2 = bridges.key(tl_ins, tl_ins.bridges[0], known_with_pin)
+        self.assertNotIn("pin_target_audio", k2["settings"])
+        self.assertEqual(k1["settings"], k2["settings"])
+
+        # Fix #7 & #11b:
+        # - Explicitly rendering a bypassed bridge (`selection.kind == "bridges"`) keeps it in media_units()
+        #   and snapshots its artifact in finalize() without inflating full_video output_frames (delta_frames == 0).
+        # - Inserting (`insert`/`flf2va`) splice_ranges items include "delta_frames": bridge["frames"].
+        doc = document(
+            [box("a", 90), box("b", 90, cut=True), box("c", 90, cut=True)],
+            requires=["join-bridges-1"],
+            bridges=[
+                {"before": "b", "mode": "flf2va", "frames": 37, "seed": 1, "prompt": "Sweep right."},
+                {"before": "c", "mode": "edit", "left": 18, "right": 19, "seed": 2, "prompt": "Whip pan.", "bypass": True},
+            ],
+        )
+        native = {
+            "ok": True,
+            "boxes": [{"id": bid, "status": "done"} for bid in ("a", "b", "c")],
+            "bridges": [
+                {"box": "b", "mode": "flf2va", "status": "done", "bypass": False},
+                {"box": "c", "mode": "edit", "status": "done", "bypass": True},
+            ],
+            "unit_evidence": {
+                "box:a": "ea", "box:b": "eb", "box:c": "ec", "bridge:b": "ebr_b", "bridge:c": "ebr_c",
+            },
+            "manifest_sha256": "2" * 64,
+        }
+        plan_forced = _planner(native).plan(_project(doc), {"kind": "bridges", "ids": ["c"], "rerender": True})
+        by_id = {u["id"]: u for u in plan_forced["units"]}
+        self.assertEqual(by_id["bridge:c"]["action"], "render")
+        self.assertEqual(by_id["bridge:c"]["delta_frames"], 0)
+        # Fix #7: forced bypassed bridge IS included in media_units()
+        m_ids = [u["id"] for u in planning.media_units(plan_forced["units"])]
+        self.assertIn("bridge:c", m_ids)
+        # Fix #11b: inserting flf2va splice_range includes delta_frames == 37; bypassed bridge:c omitted from splice_ranges
+        br_ranges = [r for r in plan_forced["splice_ranges"] if r["unit_id"].startswith("bridge:")]
+        self.assertEqual(br_ranges, [{"unit_id": "bridge:b", "range": [90, 127], "delta_frames": 37}])
+        self.assertEqual(plan_forced["total_frames"], 307)
+
+        # Verify finalize() snapshots forced bypassed bridge:c (37f) AND keeps full_video output_frames == 307 (not 344!)
+        proj = _project(doc)
+        verified_records = {
+            f"p_jb:{u['id']}": {"verified": True, "input_sha256": u["input_sha256"], "native_sha256": native["unit_evidence"][u["id"]]}
+            for u in planning.media_units(plan_forced["units"])
+        }
+        with tempfile.TemporaryDirectory() as tmp_art:
+            records_stub = SimpleNamespace(
+                root=Path(tmp_art),
+                get_blob_record=lambda kind, key: verified_records[key],
+            )
+            art_mgr = artifacts.Artifacts(records_stub, tmp_art)
+            snaps = []
+
+            def fake_snap(project_arg, job_arg, descriptor, *, expected_frames, kind):
+                snaps.append((kind, expected_frames, descriptor.get("output_frames")))
+                return {"id": f"a_{len(snaps)}", "kind": kind, "audio": {"sample_rate": 32000}}
+
+            job = {
+                "id": "job2", "revision": 1, "profile_sha256": "0" * 64, "owner_token": "tok",
+                "selection": {"kind": "bridges", "ids": ["c"], "rerender": True}, "plan": plan_forced,
+            }
+            native_facade = SimpleNamespace(status=lambda *a, **k: {"ok": True, "full_video": {"file": "full.mp4", "frames": 307}})
+            with mock.patch.object(artifacts, "native_status", return_value=native), \
+                 mock.patch.object(art_mgr, "_unit", return_value={"file": "u.mp4"}), \
+                 mock.patch.object(art_mgr, "snapshot", side_effect=fake_snap):
+                art_mgr.finalize(proj, job, native_facade)
+
+        # 3 boxes + bridge:b (37f) + forced bypassed bridge:c (37f) + full_video (307f, output_frames=307)
+        self.assertEqual([k for k, _, _ in snaps], ["box", "box", "box", "bridge", "bridge", "full_video"])
+        self.assertEqual(snaps[4][1], 37)
+        self.assertEqual(snaps[5], ("full_video", 307, 307))
+
 
 if __name__ == "__main__":
     unittest.main()

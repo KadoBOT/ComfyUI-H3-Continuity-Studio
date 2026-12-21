@@ -14,7 +14,7 @@ import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } f
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
 import { studio } from './h3c_studio.mjs?v=2b79a7a4ee9a';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=68137a7466e5';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=c46f6d1fd89e';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=3c749794b96a';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=8879f06baf9f';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=35813e794155';
 import { pictureRefs } from './h3c_pictures.mjs?v=c0d932150170';
@@ -84,7 +84,7 @@ const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
 const IMPORT_VIDEO_URL = '/h3c/timeline/import-video';
 const BIBLE_URL = '/h3c/timeline/bible';
-const SETTINGS = ['width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames'];
+const SETTINGS = ['width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames', 'pin_target_audio'];
 const MUTED = 2;
 const BYPASSED = 4;
 // The still panel serializes the workflow (~100 ms on a large one) and asks the server for each clip it opens; it waits
@@ -2791,7 +2791,10 @@ export class TimelineHost {
   // The Timeline's name, text and render settings, as every status and takes request sends them.
   requestBody() {
     return { name: this.project?.project?.sequence ?? widgetValue(this.node, 'name'), timeline: this.widget.value ?? '',
-      settings: Object.fromEntries(SETTINGS.map((key) => [key, widgetValue(this.node, key)])) };
+      settings: Object.fromEntries(SETTINGS.map((key) => {
+        const value = widgetValue(this.node, key);
+        return [key, key === 'pin_target_audio' && value == null && !isLinked(this.node, key) ? false : value];
+      })) };
   }
 
   _isStatusInFlightForCurrent() {

@@ -225,7 +225,7 @@ def _check_cancelled(cancelled):
 
 def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=False, known=None, managed_owner=None,
             *, stale_cache=None, cancelled=None, _lock_held=False, materialize_video=None, include_cached_videos=True,
-            background_video=True):
+            background_video=True, pin_target_audio=False):
     """`known` holds the node settings a bridge compares, None where they are unknown."""
     from contextlib import nullcontext
     do_video = materialize if materialize_video is None else materialize_video
@@ -256,7 +256,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         missing = {i for i in range(count) if rules.is_imported(parsed, i) and i not in done and i not in kept}
         next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept and i not in missing), None)
         known = known or {}
-        keys = bridges.splice(parsed, known, folder=folder, manifest=manifest)
+        keys = bridges.splice(parsed, known, folder=folder, manifest=manifest, pin_target_audio=pin_target_audio)
         spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
         current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
         found_replacements, replaced, unchecked = replacement_states(
@@ -459,13 +459,15 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 if do_video:
                     from .timeline_api.service import authorize_sequence
                     authorize_sequence(name, managed_owner, 'full_video')
+                active_bridge_ids = {e['box'] for e in spliced}
                 if mode == 'full':
                     master_rec, master_bld, master_note = track_output.ensure(
-                        folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=do_video, quality='master')
+                        folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=do_video, quality='master',
+                        active_bridges=active_bridge_ids)
                     draft_rec, draft_bld, draft_note = (
                         (None, False, '') if master_rec is not None
                         else track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full',
-                                                 make=False, quality='draft')
+                                                 make=False, quality='draft', active_bridges=active_bridge_ids)
                     )
                     record = master_rec or draft_rec
                     t_building = master_bld or (draft_bld and master_rec is None)
@@ -489,10 +491,12 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     }
                 else:
                     record, t_building, note = track_output.ensure(
-                        folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=do_video, quality='draft')
+                        folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=do_video, quality='draft',
+                        active_bridges=active_bridge_ids)
                     if record is None and not t_building:
                         m_rec, _, _ = track_output.ensure(
-                            folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=False, quality='master')
+                            folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=False, quality='master',
+                            active_bridges=active_bridge_ids)
                         if m_rec is not None:
                             record = m_rec
                     if record:
@@ -537,7 +541,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                                      f"{layers.label(parsed, upcoming.index, upcoming.layer['id'])} is next.")
         if parsed.all_bridges:
             items = {}
-            found = bridges.states(folder, parsed, manifest, done | kept, known)
+            found = bridges.states(folder, parsed, manifest, done | kept, known, pin_target_audio=pin_target_audio)
             items.update((state.bridge["before"], _bridge_item(name, state)) for state in found)
             upcoming = next((state for state in found if state.status == "next"), None)
             if upcoming is not None:
@@ -2097,7 +2101,7 @@ def _render_flf2va_bridge(state, parsed, name, folder, manifest, by_index, is_do
                 f"box {n}'s first frame ({plan.generated}f trimmed 1f/end). Seed {effective_seed}.")
     if state.entry is not None:
         info += " Saving it moves its earlier take to takes/."
-    status = _status(name, folder, parsed, manifest, is_done, known=known)
+    status = _status(name, folder, parsed, manifest, is_done, known=known, pin_target_audio=pin_target_audio)
     return io.NodeOutput(positive, negative, latent, segment, effective_seed, plan.prompt, info,
                          ui={"h3c_timeline": [status]})
 
@@ -2117,7 +2121,8 @@ def status_test(parsed, folder, entries, known, context, *, stale_cache=None, ma
     return is_done, reasons
 
 
-def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known, *, materialize_video=True):
+def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known, *, materialize_video=True,
+                             pin_target_audio=False):
     """Check (read-only) whether a materializing status actually needs to write manifest.json or start a build."""
     if aligned and os.path.isdir(folder):
         return True
@@ -2144,7 +2149,7 @@ def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_
     missing = {i for i in range(count) if rules.is_imported(parsed, i) and i not in done and i not in kept}
     next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept and i not in missing), None)
     complete = bool(count) and len(done | kept) == count and not missing and next_index is None
-    keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest)
+    keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_target_audio)
     spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
     _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known)
     if unchecked:
@@ -2201,6 +2206,7 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
         from .timeline_api.service import authorize_sequence
         authorize_sequence(body_name, managed_owner, "full_video")
     name = os.path.basename(folder)
+    pin_audio = bool(known.get("pin_target_audio"))
     bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
                                     known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0))
     if not materialize and not do_video:
@@ -2219,7 +2225,8 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
             status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
                              managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
                              cancelled=cancelled, _lock_held=True, materialize_video=False,
-                             include_cached_videos=include_cached_videos, background_video=background_video)
+                             include_cached_videos=include_cached_videos, background_video=background_video,
+                             pin_target_audio=pin_audio)
         return _finish_status_timed_text(status, parsed, context)
 
     # Optimistic shared read-lock path for materializing status when nothing needs writing/building.
@@ -2237,12 +2244,13 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
             stale_cache = {}
             is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache, manifest=manifest)
         need_write = _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known,
-                                              materialize_video=do_video)
+                                              materialize_video=do_video, pin_target_audio=pin_audio)
         if not need_write:
             status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=materialize,
                              managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
                              cancelled=cancelled, _lock_held=True, materialize_video=do_video,
-                             include_cached_videos=include_cached_videos, background_video=background_video)
+                             include_cached_videos=include_cached_videos, background_video=background_video,
+                             pin_target_audio=pin_audio)
             return _finish_status_timed_text(status, parsed, context)
 
     # Exclusive per-sequence write lock only when manifest persistence or video/stack materialization is required.
@@ -2257,7 +2265,8 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
         status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=materialize,
                          managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
                          cancelled=cancelled, _lock_held=True, materialize_video=do_video,
-                         include_cached_videos=include_cached_videos, background_video=background_video)
+                         include_cached_videos=include_cached_videos, background_video=background_video,
+                         pin_target_audio=pin_audio)
     return _finish_status_timed_text(status, parsed, context)
 
 
@@ -2293,6 +2302,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
     name = os.path.basename(folder)
+    pin_audio = bool(known.get("pin_target_audio"))
     bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
                                     known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0))
     try:
@@ -2318,7 +2328,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                         done.add(i)
             missing = {i for i in range(count) if rules.is_imported(parsed, i) and i not in done and i not in kept}
             next_index = next((i for i in rules.render_order(parsed) if i not in done and i not in kept and i not in missing), None)
-            keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest)
+            keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
             spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
             current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
             _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known, current_takes=current_takes)
@@ -2342,16 +2352,20 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
 
             sync_error = ""
             if track_mode:
+                active_bridge_ids = {e['box'] for e in spliced}
                 mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
                 build_q = quality if mode == 'full' else 'draft'
                 if mode == 'full' and build_q == 'draft':
-                    m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=False, quality='master')
+                    m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=False, quality='master',
+                                                      active_bridges=active_bridge_ids)
                     if m_rec is None:
-                        rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=True, quality='draft')
+                        rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=True, quality='draft',
+                                                             active_bridges=active_bridge_ids)
                         if rec is None and not bld and note:
                             sync_error = note
                 else:
-                    rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=True, quality=build_q)
+                    rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=True, quality=build_q,
+                                                         active_bridges=active_bridge_ids)
                     if rec is None and not bld and note:
                         sync_error = note
             elif complete and not waiting:
@@ -2387,7 +2401,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
                              managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
                              cancelled=cancelled, _lock_held=True, materialize_video=False,
-                             include_cached_videos=True)
+                             include_cached_videos=True, pin_target_audio=pin_audio)
         return _finish_status_timed_text(status, parsed, context)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
@@ -2632,7 +2646,7 @@ class H3C_Timeline(io.ComfyNode):
                 raise ValueError(f"H3 Timeline: render_flatten box {render_flatten!r} is not in this timeline")
             return cls.flatten(index, parsed, name, folder, manifest, width, height, int(context_frames), carry_audio,
                                ref_image_size, audio_context_frames, clip, vae, audio_vae, negative,
-                               defer_full_video=defer_full_video)
+                               defer_full_video=defer_full_video, pin_target_audio=bool(pin_target_audio))
         if clip is None or vae is None:
             raise ValueError("H3 Timeline video generation requires an H3 CLIP and VAE")
         reference_replacements.refmods(parsed)
@@ -2813,6 +2827,7 @@ class H3C_Timeline(io.ComfyNode):
                 connected_videos=connected_videos,
                 render_seed=render_seed,
                 defer_full_video=defer_full_video,
+                pin_target_audio=pin_target_audio,
             )
         # A clip's other videos render right after its main video, before the next box, bridges and replacements.
         if parsed.layers and parsed.render_box is None and parsed.render_bridge is None:
@@ -2830,7 +2845,8 @@ class H3C_Timeline(io.ComfyNode):
                             and layers_taken(folder, parsed, manifest, but=chosen.layer["id"]))
                 return cls.layer(chosen, parsed, name, folder, manifest, by_index, is_done, box_known, known, complete,
                                  media, clip, vae, audio_vae, negative,
-                                 render_seed=render_seed, defer_full_video=defer_full_video)
+                                 render_seed=render_seed, defer_full_video=defer_full_video,
+                                 pin_target_audio=pin_target_audio)
         replacing = parsed.render_bridge in {item["before"] for item in parsed.replacements}
         if (parsed.render_bridge is not None and not replacing) or (next_index is None and parsed.bridges):
             done = {i for i in range(len(parsed.boxes)) if i + 1 in by_index and is_done(i, by_index[i + 1])}
@@ -2858,11 +2874,13 @@ class H3C_Timeline(io.ComfyNode):
                 chosen = next((state for state in found if state.status == "next"), None)
             if chosen is not None:
                 return cls.replace(chosen, parsed, name, folder, manifest, by_index, is_done, known,
-                                   clip, vae, audio_vae, ref_image_size, negative)
+                                   clip, vae, audio_vae, ref_image_size, negative,
+                                   pin_target_audio=pin_target_audio)
         if next_index is None:
             if missing:
-                return cls.finish(name, folder, parsed, manifest, is_done, known, missing=missing)
-            return cls.finish(name, folder, parsed, manifest, is_done, known)
+                return cls.finish(name, folder, parsed, manifest, is_done, known, missing=missing,
+                                  pin_target_audio=pin_target_audio)
+            return cls.finish(name, folder, parsed, manifest, is_done, known, pin_target_audio=pin_target_audio)
         if parsed.video_slices and parsed.video_slices[0] in images:
             partial_video.keep_source(folder, name, parsed.video_slices[0], images, audios, width, height,
                                       MediaHashes(images, audios).digest)
@@ -3083,8 +3101,9 @@ class H3C_Timeline(io.ComfyNode):
         if ending:
             segment.timeline["ending_context_frames"] = ending
         if parsed.bridges:
-            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest)
-            segment.bridge_splicer = bridges.splicer(parsed, known)
+            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest,
+                                                        pin_target_audio=pin_target_audio)
+            segment.bridge_splicer = bridges.splicer(parsed, known, pin_target_audio=pin_target_audio)
         if parsed.replacements:
             segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, known)
         attach_soundtrack(segment.timeline, parsed, manifest)
@@ -3092,14 +3111,14 @@ class H3C_Timeline(io.ComfyNode):
         info = describe(box, len(parsed.boxes), saved, segment.preserve_following)
         if ending:
             info += f" Ending frozen to the first {ending} frames of box {next_index + 2}; later boxes are kept."
-        status = _status(name, folder, parsed, manifest, is_done, known=known)
+        status = _status(name, folder, parsed, manifest, is_done, known=known, pin_target_audio=pin_target_audio)
         return io.NodeOutput(positive, negative, latent, segment, effective_seed, box.prompt, info,
                              ui={"h3c_timeline": [status]})
 
     @classmethod
     def patch(cls, parsed, patch_id, *, name, folder, manifest, by_index, is_done, known, ref_image_size,
               complete, media, clip, vae, audio_vae, negative, connected_videos=(), render_seed=None,
-              defer_full_video=False):
+              defer_full_video=False, pin_target_audio=False):
         """Dispatch a `render_patch` run by `patch['kind']` using extensible `cls.PATCH_HANDLERS`."""
         found = None
         for idx, box_patches in enumerate(getattr(parsed, "patches", ())):
@@ -3138,12 +3157,14 @@ class H3C_Timeline(io.ComfyNode):
             connected_videos=connected_videos,
             render_seed=render_seed,
             defer_full_video=defer_full_video,
+            pin_target_audio=pin_target_audio,
         )
 
     @classmethod
     def _render_ai_chunk_patch(cls, index, patch, parsed, *, name, folder, manifest, by_index, is_done, known,
                                ref_image_size, complete, media, clip, vae, audio_vae, negative,
-                               connected_videos=(), render_seed=None, defer_full_video=False):
+                               connected_videos=(), render_seed=None, defer_full_video=False,
+                               pin_target_audio=False):
         """Arm A visual chunk edit engine: REF2VA + `@chunk` `<Video 1>` + exact 17f binary pins (`0.0`/`1.0`)
         + `H3C_ContinuityProtection` rooted at host clip + drop-in full-clip (<=362f) or windowed (>362f) latent."""
         from dataclasses import asdict
@@ -3465,8 +3486,9 @@ class H3C_Timeline(io.ComfyNode):
             if base_is_imported:
                 segment.timeline["base_played"] = base_played
         if parsed.bridges:
-            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest)
-            segment.bridge_splicer = bridges.splicer(parsed, known)
+            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest,
+                                                        pin_target_audio=pin_target_audio)
+            segment.bridge_splicer = bridges.splicer(parsed, known, pin_target_audio=pin_target_audio)
         if parsed.replacements:
             segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, known)
         attach_soundtrack(segment.timeline, parsed, manifest)
@@ -3476,14 +3498,15 @@ class H3C_Timeline(io.ComfyNode):
             f"Patch {patch_id} on clip {index + 1} ({box.id}): {patch_slots.mode.upper()}, {mode_label}, "
             f"snapped [{window.snapped_start}, {window.snapped_end}), exit={exit_mode}. Seed {effective_seed}."
         )
-        status = _status(name, folder, parsed, manifest, is_done, known=known)
+        status = _status(name, folder, parsed, manifest, is_done, known=known, pin_target_audio=pin_target_audio)
         return io.NodeOutput(positive, negative, latent, segment, effective_seed, final_prompt, info,
                              ui={"h3c_timeline": [status]})
 
     @classmethod
     def _render_keyframe_chunk_patch(cls, index, patch, parsed, *, name, folder, manifest, by_index, is_done, known,
                                      ref_image_size, complete, media, clip, vae, audio_vae, negative,
-                                     connected_videos=(), render_seed=None, defer_full_video=False):
+                                     connected_videos=(), render_seed=None, defer_full_video=False,
+                                     pin_target_audio=False):
         """Keyframe-first surgical still engine: Arm A visual chunk patch + `MiniMaxH3AddGuide` pinned at
         sampler-local `(context_frames + guide_frame) - window.output_start_l` after prefix/suffix guide drops."""
         patch_id = patch["id"]
@@ -3521,6 +3544,7 @@ class H3C_Timeline(io.ComfyNode):
             connected_videos=connected_videos,
             render_seed=render_seed,
             defer_full_video=defer_full_video,
+            pin_target_audio=pin_target_audio,
         )
         positive, neg_out, latent, segment, effective_seed, final_prompt, info = base_out.args
         window = patches.PatchWindow(**segment.timeline["patch_window"])
@@ -3556,7 +3580,8 @@ class H3C_Timeline(io.ComfyNode):
     @classmethod
     def _render_audio_patch(cls, index, patch, parsed, *, name, folder, manifest, by_index, is_done, known,
                             ref_image_size, complete, media, clip, vae, audio_vae, negative,
-                            connected_videos=(), render_seed=None, defer_full_video=False):
+                            connected_videos=(), render_seed=None, defer_full_video=False,
+                            pin_target_audio=False):
         """Arm D audio-only patch engine: video locked (`video_mask = 0`), exact 40 Hz audio ticks unmasked
         (`audio_mask = 1.0` strictly on `[rel_in_tick:rel_out_tick]`), T2VA by default (zero `<Video 1>` ref),
         `H3C_ContinuityProtection` passthrough, and lazy video/audio decode flags for `H3C_SaveSegment`."""
@@ -3788,8 +3813,9 @@ class H3C_Timeline(io.ComfyNode):
         if "played" in base_entry:
             segment.timeline["played"] = base_entry["played"]
         if parsed.bridges:
-            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest)
-            segment.bridge_splicer = bridges.splicer(parsed, known)
+            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest,
+                                                        pin_target_audio=pin_target_audio)
+            segment.bridge_splicer = bridges.splicer(parsed, known, pin_target_audio=pin_target_audio)
         if parsed.replacements:
             segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, known)
         attach_soundtrack(segment.timeline, parsed, manifest)
@@ -3800,13 +3826,13 @@ class H3C_Timeline(io.ComfyNode):
             f"frames [{patch['in_frame']}, {patch['out_frame']}) -> ticks [{win.in_tick}:{win.out_tick}]. "
             f"Seed {effective_seed}."
         )
-        status = _status(name, folder, parsed, manifest, is_done, known=known)
+        status = _status(name, folder, parsed, manifest, is_done, known=known, pin_target_audio=pin_target_audio)
         return io.NodeOutput(positive, negative, latent, segment, effective_seed, final_prompt, info,
                              ui={"h3c_timeline": [status]})
 
     @classmethod
     def layer(cls, state, parsed, name, folder, manifest, by_index, is_done, known, bridge_known, complete, media,
-              clip, vae, audio_vae, negative, *, render_seed=None, defer_full_video=False):
+              clip, vae, audio_vae, negative, *, render_seed=None, defer_full_video=False, pin_target_audio=False):
         """Renders the video of `state` as a fresh generation of its clip's time, planned on the layer view."""
         index, item = state.index, state.layer
         width, height, context, carry_audio, ref_image_size, audio_context_frames = (known[key] for key in (
@@ -3857,8 +3883,9 @@ class H3C_Timeline(io.ComfyNode):
         if memories:
             segment.timeline["memories"] = memories
         if parsed.bridges:
-            segment.timeline["splice"] = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest)
-            segment.bridge_splicer = bridges.splicer(parsed, bridge_known)
+            segment.timeline["splice"] = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest,
+                                                        pin_target_audio=pin_target_audio)
+            segment.bridge_splicer = bridges.splicer(parsed, bridge_known, pin_target_audio=pin_target_audio)
         if parsed.replacements:
             segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, bridge_known)
         attach_soundtrack(segment.timeline, parsed, manifest)
@@ -3869,7 +3896,7 @@ class H3C_Timeline(io.ComfyNode):
         if state.entry is not None:
             info += " Saving it moves its earlier take to takes/."
         info = " ".join([info, *plan.notes])
-        status = _status(name, folder, parsed, manifest, is_done, known=bridge_known)
+        status = _status(name, folder, parsed, manifest, is_done, known=bridge_known, pin_target_audio=pin_target_audio)
         return io.NodeOutput(positive, negative, latent, segment, effective_seed, plan.prompt, info,
                              ui={"h3c_timeline": [status]})
 
@@ -3926,8 +3953,9 @@ class H3C_Timeline(io.ComfyNode):
             before_index=before_idx, after_index=after_idx,
             before_dir=before_dir, after_dir=after_dir,
             used_edited_edge=before_edited or after_edited,
+            pin_target_audio=pin_target_audio,
         )
-        segment.bridge_splicer = bridges.splicer(parsed, known)
+        segment.bridge_splicer = bridges.splicer(parsed, known, pin_target_audio=pin_target_audio)
         if defer_full_video:
             segment.timeline["defer_full_video"] = True
         if parsed.replacements:
@@ -3940,13 +3968,13 @@ class H3C_Timeline(io.ComfyNode):
                 f"to box {n}'s first {e_frames}. Seed {effective_seed}.")
         if state.entry is not None:
             info += " Saving it moves its earlier take to takes/."
-        status = _status(name, folder, parsed, manifest, is_done, known=known)
+        status = _status(name, folder, parsed, manifest, is_done, known=known, pin_target_audio=pin_target_audio)
         return io.NodeOutput(positive, negative, latent, segment, effective_seed, plan.prompt, info,
                              ui={"h3c_timeline": [status]})
 
     @classmethod
     def replace(cls, state, parsed, name, folder, manifest, by_index, is_done, known,
-                clip, vae, audio_vae, ref_image_size, negative):
+                clip, vae, audio_vae, ref_image_size, negative, *, pin_target_audio=False):
         """Renders a candidate for the reviewed replacement of `state` from the footage that survives around it."""
         before, after = by_index[rules.previous_index(parsed,state.index)+1], by_index[state.index + 1]
         width, height, context, carry_audio = (known[key] for key in ("width", "height", "context_frames", "carry_audio"))
@@ -3966,20 +3994,22 @@ class H3C_Timeline(io.ComfyNode):
                             "windows": [list(shape.left_window), list(shape.right_window)],
                             "played": shape.frames, "seed": bridge["seed"]}
         if parsed.bridges:
-            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest)
+            segment.timeline["splice"] = bridges.splice(parsed, known, folder=folder, manifest=manifest,
+                                                        pin_target_audio=pin_target_audio)
         attach_soundtrack(segment.timeline, parsed, manifest)
         n = state.index + 1
         info = (f"Replacement candidate before box {n}: {shape.frames} frames in place of the last {shape.left} of box "
                 f"{n - 1} and the first {shape.right} of box {n}, from box {n - 1}'s surviving {shape.context_frames} "
                 f"frames to box {n}'s next {shape.ending_frames}. Seed {bridge['seed']}. It plays in the full video "
                 "only once you select it.")
-        status = _status(name, folder, parsed, manifest, is_done, known=known)
+        status = _status(name, folder, parsed, manifest, is_done, known=known, pin_target_audio=pin_target_audio)
         return io.NodeOutput(positive, negative, latent, segment, bridge["seed"], plan.prompt, info,
                              ui={"h3c_timeline": [status]})
 
     @classmethod
     def flatten(cls, index, parsed, name, folder, manifest, width, height, context, carry_audio, ref_image_size,
-                audio_context_frames, clip, vae, audio_vae, negative, *, defer_full_video=False):
+                audio_context_frames, clip, vae, audio_vae, negative, *, defer_full_video=False,
+                pin_target_audio=False):
         """GPU Flatten (Tier 2): encode clip `index`'s composited `stack@<clip_id>.mp4` + waveform through Video VAE
         and Audio VAE into real H3 latents with all-zero noise_mask and lazy video/audio skip flags."""
         import copy
@@ -4166,8 +4196,9 @@ class H3C_Timeline(io.ComfyNode):
             and layers_taken(folder, parsed_after, manifest)
         )
         if parsed_after.bridges:
-            segment.timeline["splice"] = bridges.splice(parsed_after, known, folder=folder, manifest=manifest)
-            segment.bridge_splicer = bridges.splicer(parsed_after, known)
+            segment.timeline["splice"] = bridges.splice(parsed_after, known, folder=folder, manifest=manifest,
+                                                        pin_target_audio=pin_target_audio)
+            segment.bridge_splicer = bridges.splicer(parsed_after, known, pin_target_audio=pin_target_audio)
         attach_soundtrack(segment.timeline, parsed_after, manifest)
         # Empty positive/negative conditionings skip DiT sampling (0 steps) even when `negative` is wired.
         positive = []
@@ -4176,7 +4207,7 @@ class H3C_Timeline(io.ComfyNode):
         return io.NodeOutput(positive, neg_out, latent, segment, box.seed, box.prompt, info)
 
     @classmethod
-    def finish(cls, name, folder, parsed, manifest, is_done, known=None, *, missing=()):
+    def finish(cls, name, folder, parsed, manifest, is_done, known=None, *, missing=(), pin_target_audio=False):
         """Every box has a saved take: move bridges the Timeline no longer has to takes/, start the full video in the
         background and block the sampling nodes. Takes of boxes the Timeline no longer has stay where they are, so
         the box finds its take again when it comes back."""
@@ -4202,7 +4233,7 @@ class H3C_Timeline(io.ComfyNode):
                 info += f"; moved {moved} bridge{'s' if moved > 1 else ''} the Timeline no longer has to takes/"
             if moved_layers:
                 info += f"; moved {moved_layers} video{'s' if moved_layers > 1 else ''} the Timeline no longer has to takes/"
-            keys = bridges.splice(parsed, known or {}, folder=folder, manifest=manifest)
+            keys = bridges.splice(parsed, known or {}, folder=folder, manifest=manifest, pin_target_audio=pin_target_audio)
             spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
             joined = {**manifest, "segments": store.placed(manifest, count)}
             finish_seconds = store.sequence_seconds(joined, spliced)
@@ -4211,7 +4242,7 @@ class H3C_Timeline(io.ComfyNode):
             info += f" ({finish_seconds:.1f} s). Nothing to generate."
             blocked = ExecutionBlocker(None)
             status = _status(name, folder, parsed, manifest, is_done, materialize=False, known=known,
-                             managed_owner=sequence_owner(cls), _lock_held=True)
+                             managed_owner=sequence_owner(cls), _lock_held=True, pin_target_audio=pin_target_audio)
             return io.NodeOutput(blocked, blocked, blocked, blocked, blocked, blocked, info, ui={"h3c_timeline": [status]})
 
 
