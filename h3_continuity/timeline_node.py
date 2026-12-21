@@ -2877,10 +2877,12 @@ class H3C_Timeline(io.ComfyNode):
                                    clip, vae, audio_vae, ref_image_size, negative,
                                    pin_target_audio=pin_target_audio)
         if next_index is None:
+            finish_kw = {}
             if missing:
-                return cls.finish(name, folder, parsed, manifest, is_done, known, missing=missing,
-                                  pin_target_audio=pin_target_audio)
-            return cls.finish(name, folder, parsed, manifest, is_done, known, pin_target_audio=pin_target_audio)
+                finish_kw["missing"] = missing
+            if pin_target_audio:
+                finish_kw["pin_target_audio"] = True
+            return cls.finish(name, folder, parsed, manifest, is_done, known, **finish_kw)
         if parsed.video_slices and parsed.video_slices[0] in images:
             partial_video.keep_source(folder, name, parsed.video_slices[0], images, audios, width, height,
                                       MediaHashes(images, audios).digest)
