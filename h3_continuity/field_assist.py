@@ -3,7 +3,7 @@
 import asyncio
 import re
 
-from . import camera_catalog, h3_prompt_ir, llm, prompt_guidance, story_backend, story_keys, story_writer
+from . import camera_catalog, h3_prompt_ir, llm, prompt_guidance, prompt_spec as prompt_spec_mod, story_backend, story_keys, story_writer
 
 FIELD_ASSIST_LOCK = asyncio.Lock()
 MAX_FEEDBACK_CHARS = 2000
@@ -416,6 +416,315 @@ FIELD_INSTRUCTIONS: dict[str, dict] = {
     ),
 }
 
+# Additive structured prompt_spec v1 fields (kept separate from the 48 legacy FIELD_INSTRUCTIONS entries).
+STRUCTURED_FIELD_INSTRUCTIONS: dict[str, dict] = {
+    "subject_state_summary": _spec(
+        "Subject / scene state",
+        None,
+        "Describe the subject's visible opening stance, posture, and placement in the scene at the start of this shot "
+        "as a concise natural sentence or phrase without cue prefixes or later action progression.",
+        scale="cue",
+    ),
+    "primary_action": _spec(
+        "Primary action",
+        None,
+        "Describe this shot's main observable physical action beat (onset, mechanics, and motion) as a crisp natural "
+        "sentence without duplicating initial_state, trigger, displacement, contact_or_reaction, final_state, or "
+        "camera/lighting cues, and with zero 'Key: Value' prefix.",
+        scale="cue",
+    ),
+    "displacement": _spec(
+        "Displacement / momentum",
+        None,
+        "Describe spatial movement, trajectory, weight transfer, stride, and physical momentum carrying the primary "
+        "action forward across the scene, without repeating trigger, contact, or final_state and with zero cue prefixes.",
+        scale="cue",
+    ),
+    "contact_or_reaction": _spec(
+        "Contact or reaction",
+        None,
+        "Describe physical contact, impact, or immediate observable character/object reaction caused by the action "
+        "and momentum, as a clean natural sentence without cue prefixes or unrelated camera/lighting details.",
+        scale="cue",
+    ),
+    "final_state": _spec(
+        "Final state",
+        None,
+        "Describe the exact final pose, location, prop placement, and settled spatial state held at the end of this "
+        "shot as a crisp natural sentence without cue prefixes.",
+        scale="cue",
+    ),
+}
+
+# Leaf-name aliases used by prompt_spec v1 field paths and structured UI callers.
+STRUCTURED_FIELD_ALIASES: dict[str, str] = {
+    "framing": "composition",
+    "position": "camera_position",
+    "movement": "camera_movement",
+    "direction": "camera_direction",
+    "speed": "camera_speed",
+    "amplitude": "camera_amplitude",
+    "subject_followed": "camera_subject",
+}
+
+LEGACY_TO_STRUCTURED_PATH: dict[str, str] = {
+    "action": "action_chain.primary_action",
+    "primary_action": "action_chain.primary_action",
+    "initial_state": "action_chain.initial_state",
+    "trigger": "action_chain.trigger",
+    "displacement": "action_chain.displacement",
+    "contact": "action_chain.contact_or_reaction",
+    "reaction": "action_chain.contact_or_reaction",
+    "contact_or_reaction": "action_chain.contact_or_reaction",
+    "end_state": "action_chain.final_state",
+    "final_state": "action_chain.final_state",
+    "composition": "composition.framing",
+    "framing": "composition.framing",
+    "shot_size": "composition.shot_size",
+    "camera_position": "camera_chain.position",
+    "position": "camera_chain.position",
+    "camera_movement": "camera_chain.movement",
+    "movement": "camera_chain.movement",
+    "camera_direction": "camera_chain.direction",
+    "direction": "camera_chain.direction",
+    "camera_speed": "camera_chain.speed",
+    "speed": "camera_chain.speed",
+    "camera_amplitude": "camera_chain.amplitude",
+    "amplitude": "camera_chain.amplitude",
+    "camera_subject": "camera_chain.subject_followed",
+    "subject_followed": "camera_chain.subject_followed",
+    "focus": "camera_chain.focus",
+    "depth_of_field": "camera_chain.depth_of_field",
+    "subject_state_summary": "subject_state.summary",
+    "gaze": "subject_state.gaze",
+    "expression": "subject_state.expression",
+    "breathing": "subject_state.breathing",
+    "posture": "subject_state.posture",
+    "hands": "subject_state.hands",
+    "physical_response": "environment_feedback.physical_response",
+    "lighting": "lighting.lighting",
+    "light_direction": "lighting.light_direction",
+    "colour_contrast": "lighting.colour_contrast",
+    "reflections": "lighting.reflections",
+    "atmosphere": "lighting.atmosphere",
+    "materials": "lighting.materials",
+    "continuity": "continuity.continuity",
+    "recovery": "continuity.recovery",
+    "scene_sound": "scene_sound",
+    "style": "style",
+}
+
+_FIELD_PATH_SHOT_RE = re.compile(r"^shots\[(\d+)\]\.(.+)$")
+_FIELD_PATH_EFFECT_RE = re.compile(r"^environment_feedback\.effects\[(\d+)\]\.(trigger|effect|motion|response)$")
+_FIELD_PATH_DLG_RE = re.compile(r"^dialogue\[(\d+)\]\.(text|delivery)$")
+_FIELD_PATH_ADD_ACT_RE = re.compile(r"^action_chain\.additional_actions\[(\d+)\]$")
+_FIELD_PATH_SUBJ_RE = re.compile(r"^subject_definitions\[(\d+)\]\.description$")
+_FIELD_PATH_RET_RE = re.compile(r"^retention_analysis\[(\d+)\]\.detail$")
+
+_PATH_SUB_TO_FIELD_KEY: dict[str, str] = {
+    "style": "style",
+    "scene_sound": "scene_sound",
+    "composition.shot_size": "shot_size",
+    "composition.framing": "composition",
+    "subject_state.summary": "subject_state_summary",
+    "subject_state.gaze": "gaze",
+    "subject_state.expression": "expression",
+    "subject_state.breathing": "breathing",
+    "subject_state.posture": "posture",
+    "subject_state.hands": "hands",
+    "action_chain.initial_state": "initial_state",
+    "action_chain.trigger": "trigger",
+    "action_chain.primary_action": "primary_action",
+    "action_chain.displacement": "displacement",
+    "action_chain.contact_or_reaction": "contact_or_reaction",
+    "action_chain.final_state": "final_state",
+    "camera_chain.position": "camera_position",
+    "camera_chain.movement": "camera_movement",
+    "camera_chain.direction": "camera_direction",
+    "camera_chain.speed": "camera_speed",
+    "camera_chain.amplitude": "camera_amplitude",
+    "camera_chain.subject_followed": "camera_subject",
+    "camera_chain.focus": "focus",
+    "camera_chain.depth_of_field": "depth_of_field",
+    "environment_feedback.physical_response": "physical_response",
+    "lighting.lighting": "lighting",
+    "lighting.light_direction": "light_direction",
+    "lighting.colour_contrast": "colour_contrast",
+    "lighting.reflections": "reflections",
+    "lighting.atmosphere": "atmosphere",
+    "lighting.materials": "materials",
+    "continuity.continuity": "continuity",
+    "continuity.recovery": "recovery",
+}
+
+
+def _resolve_field_key(field_key: str | None) -> str | None:
+    if not isinstance(field_key, str):
+        return None
+    if field_key in FIELD_INSTRUCTIONS or field_key in STRUCTURED_FIELD_INSTRUCTIONS:
+        return field_key
+    mapped = STRUCTURED_FIELD_ALIASES.get(field_key)
+    if mapped and (mapped in FIELD_INSTRUCTIONS or mapped in STRUCTURED_FIELD_INSTRUCTIONS):
+        return mapped
+    return None
+
+
+def _get_field_spec(field_key: str) -> dict | None:
+    resolved = _resolve_field_key(field_key)
+    if resolved is None:
+        return None
+    return FIELD_INSTRUCTIONS.get(resolved) or STRUCTURED_FIELD_INSTRUCTIONS.get(resolved)
+
+
+def _infer_from_field_path(field_path: str | None) -> tuple[str | None, int | None, int | None]:
+    """Parse a `prompt_spec` v1 dotted field path into `(field_key, shot_number, item_index)`."""
+    if not isinstance(field_path, str):
+        return None, None, None
+    fp = field_path.strip()
+    if not fp:
+        return None, None, None
+    if fp in ("summary", "style", "overall_soundscape", "non_diegetic_music"):
+        return fp, None, None
+    sm = _FIELD_PATH_SUBJ_RE.match(fp)
+    if sm:
+        return "subject_description", None, int(sm.group(1)) + 1
+    rm = _FIELD_PATH_RET_RE.match(fp)
+    if rm:
+        return "retention_details", None, int(rm.group(1)) + 1
+    shot_m = _FIELD_PATH_SHOT_RE.match(fp)
+    if not shot_m:
+        return None, None, None
+    shot_num = int(shot_m.group(1)) + 1
+    sub = shot_m.group(2)
+    if sub in _PATH_SUB_TO_FIELD_KEY:
+        return _PATH_SUB_TO_FIELD_KEY[sub], shot_num, None
+    em = _FIELD_PATH_EFFECT_RE.match(sub)
+    if em:
+        eff_key = {"trigger": "effect_trigger", "effect": "effect", "motion": "effect_motion", "response": "effect_response"}[em.group(2)]
+        return eff_key, shot_num, int(em.group(1)) + 1
+    dm = _FIELD_PATH_DLG_RE.match(sub)
+    if dm:
+        return ("dialogue_words" if dm.group(2) == "text" else "dialogue_delivery"), shot_num, int(dm.group(1)) + 1
+    am = _FIELD_PATH_ADD_ACT_RE.match(sub)
+    if am:
+        return "action", shot_num, int(am.group(1)) + 2
+    return None, shot_num, None
+
+
+def _format_structured_chain_context(
+    spec: dict,
+    *,
+    field_key: str = "",
+    shot_number: int | None = None,
+    field_path: str = "",
+    block_key: str = "",
+) -> str:
+    """Build structured Action/Camera/Subject chain context for a `prompt_spec`-backed assist call."""
+    norm = prompt_spec_mod.normalize_prompt_spec(spec)
+    shots = norm.get("shots") or []
+    target_shot = None
+    if shot_number is not None and 1 <= shot_number <= len(shots):
+        target_shot = shots[shot_number - 1]
+    elif shots:
+        target_shot = shots[0]
+
+    sub_path = LEGACY_TO_STRUCTURED_PATH.get(field_key, "")
+    if field_path:
+        sm = _FIELD_PATH_SHOT_RE.match(field_path.strip())
+        if sm:
+            sub_path = sm.group(2)
+            idx = int(sm.group(1))
+            if 0 <= idx < len(shots):
+                target_shot = shots[idx]
+
+    sections: list[str] = []
+    if target_shot is not None:
+        snum = target_shot.get("number", shot_number or 1)
+        group = sub_path.split(".", 1)[0] if "." in sub_path else ""
+
+        if group == "action_chain" or block_key == "detail_action":
+            act = target_shot.get("action_chain") or {}
+            rows = [
+                ("action_chain.initial_state", "1. Initial state", act.get("initial_state") or ""),
+                ("action_chain.trigger", "2. Trigger", act.get("trigger") or ""),
+                ("action_chain.primary_action", "3. Primary action", act.get("primary_action") or ""),
+                ("action_chain.displacement", "4. Displacement / momentum", act.get("displacement") or ""),
+                ("action_chain.contact_or_reaction", "5. Contact or reaction", act.get("contact_or_reaction") or ""),
+                ("action_chain.final_state", "6. Final state", act.get("final_state") or ""),
+            ]
+            lines = []
+            for pth, lbl, val in rows:
+                mark = " <<< TARGET >>>" if sub_path == pth else ""
+                lines.append(f"- {lbl}: {val or '(empty)'}{mark}")
+            extra = act.get("additional_actions") or []
+            if extra:
+                lines.append("- Additional actions: " + " | ".join(extra))
+            sections.append(f"## Structured Action Chain Context (Shot {snum})\n" + "\n".join(lines))
+
+        if group in ("camera_chain", "composition") or block_key == "detail_camera":
+            comp = target_shot.get("composition") or {}
+            cam = target_shot.get("camera_chain") or {}
+            rows = [
+                ("composition.shot_size", "Shot size", comp.get("shot_size") or ""),
+                ("composition.framing", "Framing", comp.get("framing") or ""),
+                ("camera_chain.position", "1. Camera position", cam.get("position") or ""),
+                ("camera_chain.movement", "2. Movement", cam.get("movement") or ""),
+                ("camera_chain.direction", "3. Direction", cam.get("direction") or ""),
+                ("camera_chain.speed", "4. Speed", cam.get("speed") or ""),
+                ("camera_chain.amplitude", "5. Amplitude", cam.get("amplitude") or ""),
+                ("camera_chain.subject_followed", "6. Subject followed", cam.get("subject_followed") or ""),
+                ("camera_chain.focus", "7. Focus", cam.get("focus") or ""),
+                ("camera_chain.depth_of_field", "8. Depth of field", cam.get("depth_of_field") or ""),
+            ]
+            lines = []
+            for pth, lbl, val in rows:
+                mark = " <<< TARGET >>>" if sub_path == pth else ""
+                lines.append(f"- {lbl}: {val or '(empty)'}{mark}")
+            sections.append(f"## Structured Camera Chain Context (Shot {snum})\n" + "\n".join(lines))
+
+        if group == "subject_state" or block_key == "detail_acting":
+            st = target_shot.get("subject_state") or {}
+            rows = [
+                ("subject_state.summary", "Subject / scene state", st.get("summary") or ""),
+                ("subject_state.posture", "Posture", st.get("posture") or ""),
+                ("subject_state.gaze", "Gaze", st.get("gaze") or ""),
+                ("subject_state.expression", "Expression", st.get("expression") or ""),
+                ("subject_state.hands", "Hands", st.get("hands") or ""),
+                ("subject_state.breathing", "Breathing", st.get("breathing") or ""),
+            ]
+            lines = [f"- {lbl}: {val or '(empty)'}{' <<< TARGET >>>' if sub_path == pth else ''}" for pth, lbl, val in rows]
+            sections.append(f"## Structured Subject State Context (Shot {snum})\n" + "\n".join(lines))
+
+        if group == "lighting" or block_key == "detail_lighting":
+            lt = target_shot.get("lighting") or {}
+            rows = [
+                ("lighting.lighting", "Lighting", lt.get("lighting") or ""),
+                ("lighting.light_direction", "Light direction", lt.get("light_direction") or ""),
+                ("lighting.colour_contrast", "Colour and contrast", lt.get("colour_contrast") or ""),
+                ("lighting.reflections", "Reflections", lt.get("reflections") or ""),
+                ("lighting.atmosphere", "Atmosphere", lt.get("atmosphere") or ""),
+                ("lighting.materials", "Materials", lt.get("materials") or ""),
+            ]
+            lines = [f"- {lbl}: {val or '(empty)'}{' <<< TARGET >>>' if sub_path == pth else ''}" for pth, lbl, val in rows]
+            sections.append(f"## Structured Lighting Context (Shot {snum})\n" + "\n".join(lines))
+
+        if group == "continuity" or block_key == "detail_continuity":
+            ct = target_shot.get("continuity") or {}
+            act = target_shot.get("action_chain") or {}
+            rows = [
+                ("continuity.continuity", "Continuity", ct.get("continuity") or ""),
+                ("continuity.recovery", "Recovery", ct.get("recovery") or ""),
+                ("action_chain.final_state", "Final state (from Action Chain)", act.get("final_state") or ""),
+            ]
+            lines = [f"- {lbl}: {val or '(empty)'}{' <<< TARGET >>>' if sub_path == pth else ''}" for pth, lbl, val in rows]
+            sections.append(f"## Structured Continuity Context (Shot {snum})\n" + "\n".join(lines))
+
+    lint_warnings = prompt_spec_mod.lint_prompt_spec(norm)
+    if lint_warnings:
+        w_lines = [f"- [{w['code']}] {w['message']}" for w in lint_warnings[:5]]
+        sections.append("## Active Contradiction Warnings\n" + "\n".join(w_lines))
+    return "\n\n".join(sections)
+
 _THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
 _ORPHAN_CLOSE_THINK_RE = re.compile(r"</think>", re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"<think>[\s\S]*\Z", re.IGNORECASE)
@@ -434,11 +743,14 @@ _DIALOGUE_CLOSER_RE = re.compile(r"</d>", re.IGNORECASE)
 
 
 def _display_label(field_key: str, item_index: int | None = None) -> str:
-    entry = FIELD_INSTRUCTIONS[field_key]
+    resolved = _resolve_field_key(field_key) or field_key
+    entry = _get_field_spec(resolved)
+    if entry is None:
+        raise KeyError(field_key)
     prefix = entry.get("prefix")
     if prefix and " N" in prefix:
         return prefix.replace(" N", f" {item_index}" if item_index is not None else "", 1)
-    if field_key == "action" and item_index is not None:
+    if resolved == "action" and item_index is not None:
         return f"Action {item_index}"
     return entry["label"]
 
@@ -465,34 +777,49 @@ def build_prompts(
     item_index: int | None = None,
     item_label: str = "",
     context: dict | None = None,
+    prompt_spec: dict | None = None,
+    field_path: str | None = None,
 ) -> tuple[str, str]:
     """Assemble (system_prompt, user_prompt) for generating or enhancing one H3 prompt field."""
-    if not isinstance(field_key, str) or field_key not in FIELD_INSTRUCTIONS:
+    resolved_key = _resolve_field_key(field_key)
+    if resolved_key is None:
         raise ValueError(f"Unknown prompt field '{field_key}'.")
     if mode not in ("generate", "enhance"):
         raise ValueError("mode must be 'generate' or 'enhance'.")
     if not isinstance(style, str) or style not in WRITING_STYLES:
         raise ValueError("style must be 'short', 'detailed', or 'elaborate'.")
 
-    entry = FIELD_INSTRUCTIONS[field_key]
+    entry = _get_field_spec(resolved_key)
     scale = entry["scale"]
-    label = _display_label(field_key, item_index)
+    label = _display_label(resolved_key, item_index)
     ctx = context if isinstance(context, dict) else {}
+    effective_spec = prompt_spec if isinstance(prompt_spec, dict) else (ctx.get("prompt_spec") if isinstance(ctx.get("prompt_spec"), dict) else None)
+    clean_fp = field_path.strip() if isinstance(field_path, str) else ""
     h3_rules = COMPACT_H3_RULES if style == "short" else prompt_guidance.H3_WRITING_RULES
 
     sys_parts = [
         "You are a concise MiniMax H3 single-field prompt assistant.",
         "Follow these core H3 authoring rules:\n" + h3_rules,
-        f"Target field: {label} ({field_key})\nField guidance: {entry['guidance']}",
+        f"Target field: {label} ({resolved_key})\nField guidance: {entry['guidance']}",
         f"Writing style: {_STYLE_TITLES[style]}\n{STYLE_SCALE_GUIDANCE[style][scale]}",
     ]
-    if field_key == "dialogue_words":
+    if resolved_key == "summary" or clean_fp == "summary":
+        sys_parts.append(
+            "Summary rule: Keep summary strictly camera-free—describe story/subject intent and visual outcome only; "
+            "never mention camera angles, shot sizes, framing, lenses, or camera movements so future camera edits never contradict it."
+        )
+    if effective_spec is not None:
+        sys_parts.append(
+            "Structured JSON prompt rule: This clip uses `prompt_spec` v1 compiled into clean natural prose. "
+            "Write a crisp natural sentence or phrase with ZERO 'Key: Value' cue prefixes and without duplicating neighboring chain steps."
+        )
+    if resolved_key == "dialogue_words":
         sys_parts.append(
             "Duration limit: Playable shot duration strictly overrides and caps the writing style's word/sentence "
             "target—keep the spoken or sung line short enough to deliver naturally within the shot's playable duration "
             "(roughly ~2.5 spoken words per second when duration is given)."
         )
-    if field_key == "action" and item_index is not None:
+    if resolved_key == "action" and item_index is not None:
         sys_parts.append(
             f"Focus strictly on Action {item_index} as a distinct beat; do not duplicate sibling Action lines."
         )
@@ -518,7 +845,9 @@ def build_prompts(
 
     sections = []
 
-    target_lines = [f"- Field: {label} ({field_key})"]
+    target_lines = [f"- Field: {label} ({resolved_key})"]
+    if clean_fp:
+        target_lines.append(f"- Field path: {clean_fp}")
     if shot_number is not None:
         target_lines.append(f"- Shot: Shot {shot_number}")
     if item_index is not None:
@@ -526,7 +855,7 @@ def build_prompts(
     if item_label:
         target_lines.append(f"- Item: {item_label}")
     dialogue_meta = ctx.get("dialogue_meta")
-    if isinstance(dialogue_meta, dict) and field_key in ("dialogue_words", "dialogue_delivery"):
+    if isinstance(dialogue_meta, dict) and resolved_key in ("dialogue_words", "dialogue_delivery"):
         speakers = dialogue_meta.get("speakers")
         if isinstance(speakers, list) and speakers:
             target_lines.append(f"- Speakers: {', '.join(str(s) for s in speakers if s)}")
@@ -647,8 +976,20 @@ def build_prompts(
     else:
         marker = f"<<< TARGET: {label} >>>"
     prompt_body = str(ctx.get("prompt") or "")
+    if not prompt_body.strip() and effective_spec is not None:
+        prompt_body = prompt_spec_mod.compile_prompt_spec(effective_spec)
     marked_prompt = _insert_target_marker(prompt_body, marker, shot_number)
     sections.append(f"## Current Clip Prompt\n{marked_prompt}")
+
+    if effective_spec is not None:
+        chain_ctx = _format_structured_chain_context(
+            effective_spec,
+            field_key=resolved_key,
+            shot_number=shot_number,
+            field_path=clean_fp,
+        )
+        if chain_ctx:
+            sections.append(chain_ctx)
 
     if mode == "enhance":
         sections.append(f"## Current Field Value\n{current_value.strip()}")
@@ -702,7 +1043,8 @@ def _unwrap_outer_quotes(text: str) -> str:
 
 
 def _strip_echoed_prefix(text: str, field_key: str, *, item_index: int | None = None, item_label: str = "") -> str:
-    entry = FIELD_INSTRUCTIONS.get(field_key, {})
+    resolved = _resolve_field_key(field_key) or field_key
+    entry = _get_field_spec(resolved) or {}
     patterns: list[re.Pattern] = []
 
     prefix = entry.get("prefix")
@@ -717,27 +1059,39 @@ def _strip_echoed_prefix(text: str, field_key: str, *, item_index: int | None = 
     if label:
         patterns.append(re.compile(rf"^{re.escape(label)}\s*:\s*", re.IGNORECASE))
 
-    if field_key == "shot_description":
+    if resolved == "shot_description":
         patterns.append(_SHOT_DESC_PREFIX_RE)
-    elif field_key == "subject_description":
+    elif resolved == "subject_description":
         if item_label:
             patterns.append(re.compile(rf"^{re.escape(item_label)}\s+(?:is\s+|description\s*:\s*)", re.IGNORECASE))
         patterns.append(_SUBJECT_PREFIX_RE)
-    elif field_key == "overall_soundscape":
+    elif resolved == "subject_state_summary":
+        patterns.append(re.compile(r"^(?:subject\s*/\s*scene(?:\s+state)?|subject\s+state(?:\s+summary)?)\s*:\s*", re.IGNORECASE))
+    elif resolved == "primary_action":
+        patterns.append(re.compile(r"^(?:primary\s+action|action(?:\s+[1-9]\d*)?)\s*:\s*", re.IGNORECASE))
+    elif resolved == "displacement":
+        patterns.append(re.compile(r"^(?:displacement(?:\s*/\s*momentum)?|momentum)\s*:\s*", re.IGNORECASE))
+    elif resolved == "contact_or_reaction":
+        patterns.append(re.compile(r"^(?:contact\s*(?:or|/)\s*reaction|contact|reaction)\s*:\s*", re.IGNORECASE))
+    elif resolved == "final_state":
+        patterns.append(re.compile(r"^(?:final\s+state|end\s+state)\s*:\s*", re.IGNORECASE))
+    elif resolved == "composition":
+        patterns.append(re.compile(r"^framing\s*:\s*", re.IGNORECASE))
+    elif resolved == "overall_soundscape":
         patterns.append(re.compile(r"^(?:overall_soundscape|overall\s+soundscape|soundscape)\s*:\s*", re.IGNORECASE))
-    elif field_key == "non_diegetic_music":
+    elif resolved == "non_diegetic_music":
         patterns.append(re.compile(r"^(?:non_diegetic_music|non-diegetic\s+music|background\s+music|music)\s*:\s*", re.IGNORECASE))
-    elif field_key == "retention_details":
+    elif resolved == "retention_details":
         if item_label:
             patterns.append(re.compile(rf"^{re.escape(item_label)}(?:\s*\([^)]*\))?\s*:\s*[^\n]*?\s*-\s*", re.IGNORECASE))
         patterns.append(re.compile(r"^(?:retention\s+details?|details?)\s*:\s*", re.IGNORECASE))
-    elif field_key == "cast_description":
+    elif resolved == "cast_description":
         patterns.append(re.compile(r"^(?:visual\s+description|cast\s+description|entity\s+description|description)\s*:\s*", re.IGNORECASE))
-    elif field_key == "cast_voice":
+    elif resolved == "cast_voice":
         patterns.append(re.compile(r"^(?:cast\s+voice|voice)\s*:\s*", re.IGNORECASE))
-    elif field_key == "cast_style":
+    elif resolved == "cast_style":
         patterns.append(re.compile(r"^(?:visual\s+style|cast\s+style|bible\s+style|style)\s*:\s*", re.IGNORECASE))
-    elif field_key == "cast_look":
+    elif resolved == "cast_look":
         patterns.append(re.compile(r"^(?:cast\s+look|look(?:\s+description)?)\s*:\s*", re.IGNORECASE))
 
     for pat in patterns:
@@ -789,7 +1143,7 @@ def clean_field_output(
             raise FieldAssistError("The AI returned invalid dialogue delimiter text. Try again.")
 
     # 6. Single-line normalization for suggestion-backed fields.
-    entry = FIELD_INSTRUCTIONS.get(field_key, {})
+    entry = _get_field_spec(field_key) or {}
     if entry.get("suggestions"):
         text = re.sub(r"\s*\n+\s*", " ", text)
 
@@ -822,9 +1176,21 @@ async def assist_field(body: dict, *, comfy=None) -> dict:
     if not isinstance(body, dict):
         raise ValueError("The field assist request is not a JSON object.")
 
-    field_key = body.get("field_key")
-    if not isinstance(field_key, str) or field_key not in FIELD_INSTRUCTIONS:
-        raise ValueError(f"Unknown prompt field '{field_key}'.")
+    raw_field_path = body.get("field_path")
+    if raw_field_path is None:
+        field_path = None
+    elif isinstance(raw_field_path, str):
+        field_path = raw_field_path.strip() or None
+    else:
+        raise ValueError("field_path must be a string.")
+
+    inferred_key, inferred_shot, inferred_item = _infer_from_field_path(field_path)
+    raw_field_key = body.get("field_key")
+    if raw_field_key is None and inferred_key is not None:
+        raw_field_key = inferred_key
+    field_key = _resolve_field_key(raw_field_key)
+    if field_key is None:
+        raise ValueError(f"Unknown prompt field '{raw_field_key}'.")
 
     mode = body.get("mode")
     if mode not in ("generate", "enhance"):
@@ -865,7 +1231,11 @@ async def assist_field(body: dict, *, comfy=None) -> dict:
         attempt = raw_attempt
 
     shot_number = _validate_positive_int(body.get("shot_number"), "shot_number")
+    if shot_number is None and inferred_shot is not None:
+        shot_number = inferred_shot
     item_index = _validate_positive_int(body.get("item_index"), "item_index")
+    if item_index is None and inferred_item is not None:
+        item_index = inferred_item
 
     raw_item_label = body.get("item_label", "")
     if raw_item_label is None:
@@ -875,11 +1245,19 @@ async def assist_field(body: dict, *, comfy=None) -> dict:
     else:
         raise ValueError("item_label must be a string.")
 
+    raw_spec = body.get("prompt_spec")
+    if raw_spec is not None and not isinstance(raw_spec, dict):
+        raise ValueError("prompt_spec must be a JSON object.")
+
     context = body.get("context")
+    if context is None and (raw_spec is not None or field_path is not None):
+        context = {}
     if not isinstance(context, dict):
         raise ValueError("context must be a JSON object.")
     if "prompt" in context and context["prompt"] is not None and not isinstance(context["prompt"], str):
         raise ValueError("context.prompt must be a string.")
+    if raw_spec is None and isinstance(context.get("prompt_spec"), dict):
+        raw_spec = context["prompt_spec"]
 
     if story_writer.WRITER_JOBS.busy() or FIELD_ASSIST_LOCK.locked():
         raise FieldAssistBusyError(BUSY_MESSAGE)
@@ -899,6 +1277,8 @@ async def assist_field(body: dict, *, comfy=None) -> dict:
         item_index=item_index,
         item_label=item_label,
         context=context,
+        prompt_spec=raw_spec,
+        field_path=field_path,
     )
 
     # Re-check immediately before lock acquisition (no awaits in between) so we never queue.
@@ -935,7 +1315,15 @@ async def assist_field(body: dict, *, comfy=None) -> dict:
             raise
 
     cleaned = clean_field_output(raw, field_key, item_index=item_index, item_label=item_label)
-    return {"ok": True, "text": cleaned, "backend": backend}
+    if raw_spec is not None or field_path:
+        if field_key == "camera_speed" and cleaned.lower() in prompt_spec_mod.SPEED_ENUM:
+            cleaned = cleaned.lower()
+        elif field_key == "camera_amplitude" and cleaned.lower() in prompt_spec_mod.AMPLITUDE_ENUM:
+            cleaned = cleaned.lower()
+    out = {"ok": True, "text": cleaned, "backend": backend}
+    if field_path:
+        out["field_path"] = field_path
+    return out
 
 
 BLOCK_INSTRUCTIONS: dict[str, dict] = {
@@ -1071,12 +1459,28 @@ def _normalize_block_fields(raw_fields) -> list[dict]:
             raise ValueError(f"Duplicate field id '{fid}'.")
         seen_ids.add(fid)
 
-        field_key = raw.get("field_key")
-        if not isinstance(field_key, str) or field_key not in FIELD_INSTRUCTIONS:
-            raise ValueError(f"Unknown prompt field '{field_key}'.")
+        raw_fp = raw.get("field_path")
+        if raw_fp is None:
+            field_path = None
+        elif isinstance(raw_fp, str):
+            field_path = raw_fp.strip() or None
+        else:
+            raise ValueError("field.field_path must be a string.")
+
+        inf_key, inf_shot, inf_item = _infer_from_field_path(field_path)
+        raw_fk = raw.get("field_key")
+        if raw_fk is None and inf_key is not None:
+            raw_fk = inf_key
+        field_key = _resolve_field_key(raw_fk)
+        if field_key is None:
+            raise ValueError(f"Unknown prompt field '{raw_fk}'.")
 
         shot_number = _validate_positive_int(raw.get("shot_number"), "field.shot_number")
+        if shot_number is None and inf_shot is not None:
+            shot_number = inf_shot
         item_index = _validate_positive_int(raw.get("item_index"), "field.item_index")
+        if item_index is None and inf_item is not None:
+            item_index = inf_item
 
         raw_item_label = raw.get("item_label", "")
         if raw_item_label is None:
@@ -1120,6 +1524,8 @@ def _normalize_block_fields(raw_fields) -> list[dict]:
             "current_value": current_value,
             "clearable": clearable,
         }
+        if field_path:
+            entry["field_path"] = field_path
         dialogue_meta = raw.get("dialogue_meta")
         if isinstance(dialogue_meta, dict):
             entry["dialogue_meta"] = dialogue_meta
@@ -1230,6 +1636,7 @@ def build_block_prompts(
     feedback: str = "",
     shot_number: int | None = None,
     context: dict | None = None,
+    prompt_spec: dict | None = None,
 ) -> tuple[str, str, list[tuple[str, dict]], dict]:
     """Assemble (system_prompt, user_prompt, slot_entries, response_format) for a multi-field H3 block."""
     if not isinstance(block_key, str) or block_key not in BLOCK_INSTRUCTIONS:
@@ -1253,6 +1660,7 @@ def build_block_prompts(
     block_spec = BLOCK_INSTRUCTIONS[block_key]
     block_label = block_spec["label"]
     ctx = context if isinstance(context, dict) else {}
+    effective_spec = prompt_spec if isinstance(prompt_spec, dict) else (ctx.get("prompt_spec") if isinstance(ctx.get("prompt_spec"), dict) else None)
     h3_rules = COMPACT_H3_RULES if style == "short" else prompt_guidance.H3_WRITING_RULES
 
     present_scales: list[str] = []
@@ -1261,14 +1669,14 @@ def build_block_prompts(
         fk = item["field_key"]
         if fk not in distinct_keys:
             distinct_keys.append(fk)
-        sc = FIELD_INSTRUCTIONS[fk]["scale"]
+        sc = _get_field_spec(fk)["scale"]
         if sc not in present_scales:
             present_scales.append(sc)
 
     scale_lines = [STYLE_SCALE_GUIDANCE[style][sc] for sc in present_scales]
     field_guide_lines: list[str] = []
     for fk in distinct_keys:
-        spec = FIELD_INSTRUCTIONS[fk]
+        spec = _get_field_spec(fk)
         line = f"- {fk} ({spec['label']}): {spec['guidance']}"
         suggestions = spec.get("suggestions")
         if suggestions:
@@ -1350,8 +1758,19 @@ def build_block_prompts(
     else:
         marker = f"<<< TARGET BLOCK: {block_label} >>>"
     prompt_body = str(ctx.get("prompt") or "")
+    if not prompt_body.strip() and effective_spec is not None:
+        prompt_body = prompt_spec_mod.compile_prompt_spec(effective_spec)
     marked_prompt = _insert_target_marker(prompt_body, marker, shot_number if scope == "shot" else None)
     sections.append(f"## Current Clip Prompt\n{marked_prompt}")
+
+    if effective_spec is not None:
+        chain_ctx = _format_structured_chain_context(
+            effective_spec,
+            shot_number=shot_number,
+            block_key=block_key,
+        )
+        if chain_ctx:
+            sections.append(chain_ctx)
 
     clean_feedback = feedback.strip()
     if clean_feedback:
@@ -1499,11 +1918,19 @@ async def assist_block(body: dict, *, comfy=None) -> dict:
     if mode == "enhance" and not any(item["current_value"].strip() for item in fields):
         raise ValueError("At least one field must have a current_value when mode is 'enhance'.")
 
+    raw_spec = body.get("prompt_spec")
+    if raw_spec is not None and not isinstance(raw_spec, dict):
+        raise ValueError("prompt_spec must be a JSON object.")
+
     context = body.get("context")
+    if context is None and (raw_spec is not None or any(item.get("field_path") for item in fields)):
+        context = {}
     if not isinstance(context, dict):
         raise ValueError("context must be a JSON object.")
     if "prompt" in context and context["prompt"] is not None and not isinstance(context["prompt"], str):
         raise ValueError("context.prompt must be a string.")
+    if raw_spec is None and isinstance(context.get("prompt_spec"), dict):
+        raw_spec = context["prompt_spec"]
 
     if story_writer.WRITER_JOBS.busy() or FIELD_ASSIST_LOCK.locked():
         raise FieldAssistBusyError(BUSY_MESSAGE)
@@ -1522,6 +1949,7 @@ async def assist_block(body: dict, *, comfy=None) -> dict:
         feedback=feedback,
         shot_number=shot_number,
         context=context,
+        prompt_spec=raw_spec,
     )
     min_max_length = min(4096, max(1536, 1024 + 128 * len(fields)))
 

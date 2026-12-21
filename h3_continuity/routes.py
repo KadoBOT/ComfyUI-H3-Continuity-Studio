@@ -24,6 +24,7 @@ from . import (
     nodes as continuity,
     project_store,
     prompt_fields,
+    prompt_spec,
     reference_assets,
     refmods,
     still_prompt_preparation,
@@ -168,6 +169,7 @@ STORY_SETTINGS_ROUTE = "/h3c/story/settings"
 TEMPLATES_ROUTE = "/h3c/story/templates"
 FIELD_ASSIST_ROUTE = "/h3c/prompt/field-assist"
 BLOCK_ASSIST_ROUTE = "/h3c/prompt/block-assist"
+CONVERT_PROMPT_ROUTE = "/h3c/prompts/convert"
 
 
 async def prompt_field_view(request):
@@ -175,6 +177,132 @@ async def prompt_field_view(request):
         return web.json_response(await _run(_FAST_EXECUTOR, prompt_fields.request, await _object(request) or {}))
     except (ValueError, TypeError) as error:
         return web.json_response({'error': str(error)}, status=400)
+
+
+def _resolve_convert_source(body: dict) -> tuple[str, str, str]:
+    """Resolve `(prompt_text, allowed_context, shared_prompt)` from a `/h3c/prompts/convert` request body."""
+    raw_prompt = body.get("prompt")
+    allowed_context = body.get("allowed_context") or ""
+    if not isinstance(allowed_context, str):
+        raise ValueError("allowed_context must be a string.")
+    shared_prompt = body.get("shared_prompt") or ""
+    if not isinstance(shared_prompt, str):
+        raise ValueError("shared_prompt must be a string.")
+
+    if raw_prompt is not None:
+        if not isinstance(raw_prompt, str):
+            raise ValueError("prompt must be a string.")
+        return raw_prompt, allowed_context, shared_prompt
+
+    raw_timeline = body.get("timeline")
+    if isinstance(raw_timeline, str):
+        try:
+            line = json.loads(raw_timeline)
+        except json.JSONDecodeError as err:
+            raise ValueError("timeline must be valid JSON.") from err
+    elif isinstance(raw_timeline, dict):
+        line = raw_timeline
+    else:
+        raise ValueError("Give a prompt, or a timeline with box/box_id (and optional layer/layer_id).")
+
+    if not isinstance(line, dict):
+        raise ValueError("timeline must be a JSON object.")
+    if not shared_prompt and isinstance(line.get("prompt"), str):
+        shared_prompt = line["prompt"]
+    boxes = [b for b in (line.get("boxes") or []) if isinstance(b, dict)]
+    target_box = body.get("box") if body.get("box") is not None else body.get("box_id")
+    clip = next((b for b in boxes if b.get("id") == target_box), None)
+    target_layer = body.get("layer") if body.get("layer") is not None else body.get("layer_id")
+    if clip is not None and target_layer is not None:
+        clip = next(
+            (lyr for lyr in (clip.get("layers") or []) if isinstance(lyr, dict) and lyr.get("id") == target_layer),
+            None,
+        )
+    if clip is None:
+        raise ValueError("Choose a box, and optionally one of its layers, from this Timeline.")
+    return str(clip.get("prompt") or ""), allowed_context, shared_prompt
+
+
+def _convert_prompt_deterministic(
+    prompt_text: str,
+    *,
+    advanced: bool | None,
+    tags: list[dict],
+    carry_ms: int,
+    allowed_context: str,
+    shared_prompt: str,
+) -> dict:
+    res = prompt_spec.raw_to_prompt_spec(prompt_text, advanced=advanced, tags=tags, carry_ms=carry_ms)
+    if allowed_context or shared_prompt:
+        res["warnings"] = prompt_spec.lint_prompt_spec(
+            res["prompt_spec"],
+            allowed_context=allowed_context,
+            shared_prompt=shared_prompt,
+        )
+    return {"ok": True, "mode": "deterministic", **res}
+
+
+async def prompt_convert(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "The prompt convert request is not a JSON object."}, status=400)
+    try:
+        mode = body.get("mode", "deterministic")
+        if mode is None:
+            mode = "deterministic"
+        if not isinstance(mode, str) or mode not in ("deterministic", "ai"):
+            raise ValueError("mode must be 'deterministic' or 'ai'.")
+
+        advanced = body.get("advanced", None)
+        if advanced is not None and not isinstance(advanced, bool):
+            raise ValueError("advanced must be a boolean or null.")
+
+        tags = body.get("tags") or []
+        if not isinstance(tags, list) or any(not isinstance(t, dict) for t in tags):
+            raise ValueError("tags must be a list of objects.")
+
+        raw_carry = body.get("carry_ms", 0)
+        if raw_carry is None:
+            carry_ms = 0
+        elif isinstance(raw_carry, bool) or not isinstance(raw_carry, int) or raw_carry < 0:
+            raise ValueError("carry_ms must be a non-negative integer.")
+        else:
+            carry_ms = raw_carry
+
+        prompt_text, allowed_context, shared_prompt = _resolve_convert_source(body)
+        if mode == "deterministic":
+            result = await _run(
+                _FAST_EXECUTOR,
+                _convert_prompt_deterministic,
+                prompt_text,
+                advanced=advanced,
+                tags=tags,
+                carry_ms=carry_ms,
+                allowed_context=allowed_context,
+                shared_prompt=shared_prompt,
+            )
+            return web.json_response(result)
+
+        snapshot = await _run(_FAST_EXECUTOR, story_writer._resolve_snapshot_from_body, body)
+        backend_ctx = {
+            "snapshot": snapshot,
+            "timeline_id": body.get("timeline_id"),
+            "settings": body.get("settings") if isinstance(body.get("settings"), dict) else None,
+            "sequence": body.get("sequence"),
+            "comfy": story_writer.WRITER_JOBS.comfy,
+        }
+        result = await story_writer.convert_prompt_with_ai(
+            prompt_text,
+            advanced=advanced,
+            tags=tags,
+            carry_ms=carry_ms,
+            allowed_context=allowed_context,
+            shared_prompt=shared_prompt,
+            backend_ctx=backend_ctx,
+        )
+        return web.json_response(result)
+    except (ValueError, TypeError, KeyError, OSError, llm.ChatError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
 async def timeline_status(request):
@@ -1539,6 +1667,7 @@ def register():
     routes.post(STORY_SETTINGS_ROUTE)(story_settings_save)
     routes.get(TEMPLATES_ROUTE)(story_templates_view)
     routes.post('/h3c/prompts/fields')(prompt_field_view)
+    routes.post(CONVERT_PROMPT_ROUTE)(prompt_convert)
     routes.post(FIELD_ASSIST_ROUTE)(prompt_field_assist)
     routes.post(BLOCK_ASSIST_ROUTE)(prompt_block_assist)
     routes.get("/h3c/projects")(projects_list)
