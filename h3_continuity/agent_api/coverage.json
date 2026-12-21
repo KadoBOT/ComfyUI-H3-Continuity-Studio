@@ -33,7 +33,8 @@
     "H3C_PH3StillSize",
     "H3C_DiskCache",
     "H3C_SceneMap",
-    "H3C_ChunkMediaSource"
+    "H3C_ChunkMediaSource",
+    "H3C_ExportContinuousLatent"
   ],
   "routes": {
     "DELETE /h3c/projects/{id}": {

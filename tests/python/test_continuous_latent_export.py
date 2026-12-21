@@ -1,0 +1,431 @@
+import json
+import math
+import os
+import tempfile
+import unittest
+
+import av
+import torch
+
+from tests.continuity_support import enable_comfy_cpu
+
+enable_comfy_cpu()
+from h3_continuity import store, timing
+
+
+class _MockPatcher:
+    def __init__(self, free_memory=16 * 1024**3):
+        self._free = free_memory
+
+    def get_free_memory(self, device=None):
+        return self._free
+
+
+class _MockTemporalVideoFSM:
+    """Minimal exact replica of MiniMaxH3VideoVAE's temporal decoder math for O(1) streaming parity tests."""
+
+    def __init__(self):
+        self.noncausal = False
+        self.tokens_chunk_size = 5
+        self.token_overlap = 2
+        self.token_drop = 0
+        self.vae_ratio_t = 4
+        self.clip_length = 17
+        self.frame_pre_padding = 3
+        self.frame_overlap = 5
+        self.still_frame = None
+        self.latents_mean = torch.linspace(-0.2, 0.2, 24, dtype=torch.float32)
+        self.latents_std = torch.linspace(0.8, 1.2, 24, dtype=torch.float32)
+
+    def _decode_temporal_chunks(self, z_len):
+        pseudo_total = z_len + self.token_drop
+        pad_tokens = (-pseudo_total) % self.tokens_chunk_size
+        pseudo_total += pad_tokens
+        num_chunks = pseudo_total // self.tokens_chunk_size - int(self.token_drop > 0)
+        if num_chunks < 1:
+            pad_tokens += self.tokens_chunk_size
+            num_chunks += 1
+        return pad_tokens, num_chunks
+
+    def decode_output_shape(self, shape):
+        b, _, z_len, h, w = shape
+        if z_len == 1:
+            return (b, 3, 1, h * 16, w * 16)
+        return (b, 3, timing.frames_for_tokens(z_len), h * 16, w * 16)
+
+    def _adaptive_decode(self, clip_z, frame_slice=None):
+        # Deterministic pixel synthesis [B, 3, T*4, H*16, W*16] in [-1, 1] depending on chunk local positions
+        b, _, t, h, w = clip_z.shape
+        rgb = clip_z[:, :3].float().tanh()  # [B, 3, t, h, w]
+        up_t = rgb.repeat_interleave(self.vae_ratio_t, dim=2)
+        ramp = torch.linspace(-0.08, 0.08, t * self.vae_ratio_t, dtype=torch.float32).view(1, 1, -1, 1, 1)
+        out = (up_t + ramp).clamp(-1.0, 1.0)
+        out = out.repeat_interleave(16, dim=3).repeat_interleave(16, dim=4)
+        if frame_slice is not None:
+            out = out[:, :, frame_slice]
+        return out
+
+    @staticmethod
+    def blend(a, b, overlap, dim=-3):
+        overlap = min(overlap, a.shape[dim], b.shape[dim])
+        if overlap <= 0:
+            return b
+        w = torch.linspace(0.0, 1.0, overlap, device=b.device, dtype=b.dtype)
+        shape = [1] * b.ndim
+        shape[dim] = overlap
+        w = w.view(*shape)
+        blended = a[:, :, -overlap:] * (1.0 - w) + b[:, :, :overlap] * w
+        return torch.cat([blended, b[:, :, overlap:]], dim=dim)
+
+    @staticmethod
+    def _finalize_pixels(x):
+        return ((x.float() + 1.0) * 0.5).clamp(0.0, 1.0)
+
+    def decode_temporal(self, z):
+        latents_mean = self.latents_mean.view(1, -1, 1, 1, 1).to(z)
+        latents_std = self.latents_std.view(1, -1, 1, 1, 1).to(z)
+        z = z * latents_std + latents_mean
+        chunk_dec = self.tokens_chunk_size * self.vae_ratio_t
+        split_count = int(self.token_drop > 0) + 1
+        out = torch.empty(self.decode_output_shape(z.shape), dtype=torch.float32)
+        pad_tokens, num_chunks = self._decode_temporal_chunks(z.shape[2])
+        if pad_tokens > 0:
+            z = torch.cat([z, z[:, :, -1:].repeat(1, 1, pad_tokens, 1, 1)], dim=2)
+        dec_overlap = None
+        write_pos = 0
+
+        def write_part(part):
+            nonlocal write_pos
+            if part.shape[2] <= 0:
+                return
+            part = self._finalize_pixels(part)
+            n = min(part.shape[2], max(0, out.shape[2] - write_pos))
+            if n > 0:
+                out[:, :, write_pos : write_pos + n].copy_(part[:, :, :n])
+                write_pos += n
+
+        for i in range(num_chunks):
+            t0 = i * self.tokens_chunk_size
+            t1 = t0 + self.tokens_chunk_size + self.token_overlap
+            clip_dec = self._adaptive_decode(z[:, :, t0:t1])
+            for j in range(split_count):
+                f0 = j * chunk_dec
+                f1 = min(f0 + chunk_dec, clip_dec.shape[2])
+                chunk = clip_dec[:, :, f0:f1][:, :, self.frame_pre_padding :]
+                if j == 0:
+                    if dec_overlap is not None:
+                        chunk = self.blend(dec_overlap, chunk, self.frame_overlap, dim=-3)
+                        dec_overlap = None
+                    write_part(chunk)
+                else:
+                    dec_overlap = chunk.contiguous()
+            if i == num_chunks - 1 and dec_overlap is not None:
+                write_part(dec_overlap)
+                dec_overlap = None
+        return out
+
+
+class _MockTemporalVAE:
+    def __init__(self):
+        self.first_stage_model = _MockTemporalVideoFSM()
+        self.device = torch.device("cpu")
+        self.vae_dtype = torch.float32
+        self.patcher = _MockPatcher()
+        self.disable_offload = False
+        self.prepare_calls = []
+
+    def memory_used_decode(self, shape, dtype):
+        return int(shape[2] * 1024 * 1024)
+
+    def prepare_decode(self, shape, memory_required=None):
+        self.prepare_calls.append((tuple(shape), memory_required))
+        return 1
+
+    def decode(self, z):
+        return self.first_stage_model.decode_temporal(z).movedim(1, -1)
+
+
+class _MockNonCausalDecoder:
+    def __init__(self):
+        self.block = 5
+        self.frames_to_trim = 3
+        self.calls = []
+
+    def iter_decode(self, z):
+        self.calls.append(int(z.shape[2]))
+        b, _, t, h, w = z.shape
+        f0 = 0
+        for t0 in range(0, t, self.block):
+            sub = z[:, :3, t0 : min(t, t0 + self.block)].float().tanh()
+            up = sub.repeat_interleave(4, dim=2)[:, :, self.frames_to_trim :]
+            up = up.repeat_interleave(16, dim=3).repeat_interleave(16, dim=4)
+            yield f0, up
+            f0 += up.shape[2]
+
+
+class _MockNonCausalFSM:
+    def __init__(self):
+        self.noncausal = True
+        self.decoder = _MockNonCausalDecoder()
+        self.latents_mean = torch.zeros(24, dtype=torch.float32)
+        self.latents_std = torch.ones(24, dtype=torch.float32)
+
+    def post_quant_conv(self, z):
+        return z
+
+    @staticmethod
+    def _finalize_pixels(x):
+        return ((x.float() + 1.0) * 0.5).clamp(0.0, 1.0)
+
+    def decode_output_shape(self, shape):
+        b, _, t, h, w = shape
+        if t == 1:
+            return (b, 3, 1, h * 16, w * 16)
+        return (b, 3, timing.frames_for_tokens(t), h * 16, w * 16)
+
+
+class _MockNonCausalVAE:
+    def __init__(self, *, free_vram=16 * 1024**3, bytes_per_token=10 * 1024**2):
+        self.first_stage_model = _MockNonCausalFSM()
+        self.device = torch.device("cpu")
+        self.vae_dtype = torch.float32
+        self.patcher = _MockPatcher(free_memory=free_vram)
+        self.disable_offload = False
+        self.bytes_per_token = bytes_per_token
+        self.prepare_calls = []
+
+    def memory_used_decode(self, shape, dtype):
+        return int(shape[2] * self.bytes_per_token)
+
+    def prepare_decode(self, shape, memory_required=None):
+        self.prepare_calls.append((tuple(shape), memory_required))
+        return 1
+
+
+class _GenericStubVAE:
+    """Plain VAE exposing only .decode() -> [B, F, H, W, 3] for Path C fallback."""
+
+    def __init__(self):
+        self.calls = []
+
+    def decode(self, z):
+        self.calls.append(int(z.shape[2]))
+        b, _, t, h, w = z.shape
+        frames = timing.frames_for_tokens(t)
+        rgb = z[:, :3, 0:1].float().sigmoid().repeat(1, 1, frames, 1, 1)
+        rgb = rgb.repeat_interleave(16, dim=3).repeat_interleave(16, dim=4)
+        return rgb.movedim(1, -1)
+
+
+class _StubAudioVAE:
+    audio_sample_rate = 32000
+    upscale_ratio = 800
+
+    def decode(self, z):
+        b, _, s, t = z.shape
+        amp = z[:, 0, :2, :].float().clamp(-0.9, 0.9)
+        phase = torch.sin(torch.linspace(0.0, 4.0 * math.pi, 800)).view(1, 1, 1, 800)
+        wave = (amp.unsqueeze(-1) * phase).reshape(b, 2, t * 800)
+        return wave.movedim(1, -1)
+
+
+class ContinuousLatentExportTest(unittest.TestCase):
+    def test_partition_scenes_cuts_lineage_resolution_midchain_and_tail_drop(self):
+        from h3_continuity import continuous_decode
+
+        entries = [
+            {"index": 1, "stem": "seg_0001", "frames": 73, "context_frames": 0, "latent_width": 64, "latent_height": 48, "created": "2026-12-21T10:00:01"},
+            {"index": 2, "stem": "seg_0002", "frames": 73, "context_frames": 22, "latent_width": 64, "latent_height": 48, "carried_from": "2026-12-21T10:00:01", "created": "2026-12-21T10:00:02"},
+            # Cut (context_frames=0)
+            {"index": 3, "stem": "seg_0003", "frames": 56, "context_frames": 0, "latent_width": 80, "latent_height": 48, "created": "2026-12-21T10:00:03"},
+            # Lineage mismatch despite context_frames=22 -> new scene with leading_skip_frames=22
+            {"index": 4, "stem": "seg_0004", "frames": 73, "context_frames": 22, "played": 40, "latent_width": 80, "latent_height": 48, "carried_from": "2026-12-21T09:00:00", "created": "2026-12-21T10:00:04"},
+        ]
+        scenes = continuous_decode.partition_scenes(entries)
+        self.assertEqual(len(scenes), 3)
+        self.assertEqual([e["index"] for e in scenes[0].entries], [1, 2])
+        self.assertEqual(scenes[0].leading_skip_frames, 0)
+        self.assertEqual(scenes[0].played_frames, 73 + 51)
+
+        self.assertEqual([e["index"] for e in scenes[1].entries], [3])
+        self.assertEqual(scenes[1].leading_skip_frames, 0)
+        self.assertEqual(scenes[1].played_frames, 56)
+
+        self.assertEqual([e["index"] for e in scenes[2].entries], [4])
+        self.assertEqual(scenes[2].leading_skip_frames, 22)
+        self.assertEqual(scenes[2].played_frames, 40)
+
+        # Mid-chain slice starting at index 2 (which carries 22 context frames) -> leading_skip_frames=22
+        mid = continuous_decode.partition_scenes(entries[1:2])
+        self.assertEqual(len(mid), 1)
+        self.assertEqual(mid[0].leading_skip_frames, 22)
+        self.assertEqual(mid[0].played_frames, 51)
+
+        # Mid-scene dropped trailing frames before a continuing clip -> ValueError
+        bad_drop = [
+            {"index": 1, "stem": "seg_0001", "frames": 73, "context_frames": 0, "played": 60, "latent_width": 64, "latent_height": 48},
+            {"index": 2, "stem": "seg_0002", "frames": 73, "context_frames": 22, "latent_width": 64, "latent_height": 48},
+        ]
+        with self.assertRaises(ValueError):
+            continuous_decode.partition_scenes(bad_drop)
+
+        # Imported latent-less clip -> ValueError
+        bad_imp = [{"index": 1, "stem": "seg_0001", "frames": 73, "context_frames": 0, "has_latents": False}]
+        with self.assertRaises(ValueError):
+            continuous_decode.partition_scenes(bad_imp)
+
+    def test_iter_video_vae_chunks_path_a_matches_decode_temporal_in_bounded_chunks(self):
+        from h3_continuity import continuous_decode
+
+        vae = _MockTemporalVAE()
+        gen = torch.Generator().manual_seed(42)
+        for tokens in (12, 37, 62):
+            z = torch.randn((1, 24, tokens, 3, 4), generator=gen)
+            expected = vae.first_stage_model.decode_temporal(z)[0].permute(1, 2, 3, 0)  # [F, H, W, 3]
+            mode, gen_chunks = continuous_decode.iter_video_vae_chunks(vae, z)
+            self.assertEqual(mode, "temporal_stream")
+            chunks = list(gen_chunks)
+            self.assertGreaterEqual(len(chunks), 2)
+            self.assertLessEqual(max(c.shape[0] for c in chunks), 17)
+            actual = torch.cat(chunks, dim=0)
+            self.assertEqual(actual.shape, expected.shape)
+            self.assertLess(float((actual - expected).abs().max()), 1e-6)
+
+    def test_iter_video_vae_chunks_path_b_noncausal_stream_and_vram_windowed_fallback(self):
+        from h3_continuity import continuous_decode
+
+        gen = torch.Generator().manual_seed(55)
+        z = torch.randn((1, 24, 52, 3, 4), generator=gen)  # 5*10 + 2 = 52 tokens -> 175 frames
+
+        # Normal VRAM -> direct noncausal_stream
+        vae_big = _MockNonCausalVAE(free_vram=16 * 1024**3, bytes_per_token=10 * 1024**2)
+        mode, chunks_iter = continuous_decode.iter_video_vae_chunks(vae_big, z)
+        self.assertEqual(mode, "noncausal_stream")
+        chunks = list(chunks_iter)
+        self.assertLessEqual(max(c.shape[0] for c in chunks), 17)
+        full_out = torch.cat(chunks, dim=0)
+        self.assertEqual(full_out.shape[0], timing.frames_for_tokens(52))
+        # First prepare_decode was the 5-token probe, never reserving oversized blindly
+        self.assertEqual(vae_big.prepare_calls[0][0][2], 5)
+
+        # Tight VRAM (free = 400 MB, 10 MB/token -> 52 tokens = 520 MB > 0.85*400 = 340 MB -> super-window ~25 tokens)
+        vae_tight = _MockNonCausalVAE(free_vram=400 * 1024**2, bytes_per_token=10 * 1024**2)
+        mode_w, chunks_w_iter = continuous_decode.iter_video_vae_chunks(vae_tight, z)
+        self.assertEqual(mode_w, "noncausal_windowed")
+        chunks_w = list(chunks_w_iter)
+        win_out = torch.cat(chunks_w, dim=0)
+        self.assertEqual(win_out.shape[0], timing.frames_for_tokens(52))
+        self.assertEqual(vae_tight.prepare_calls[0][0][2], 5)
+        # Never requested the oversized 52-token full scene in prepare_decode or iter_decode
+        self.assertTrue(all(c[0][2] < 52 for c in vae_tight.prepare_calls))
+        self.assertTrue(all(t < 52 for t in vae_tight.first_stage_model.decoder.calls))
+        # Deterministic identity matches full_out identically in this block-local mock!
+        self.assertLess(float((win_out - full_out).abs().max()), 1e-5)
+
+    def test_iter_video_vae_chunks_path_c_generic_vae_fallback(self):
+        from h3_continuity import continuous_decode
+
+        vae = _GenericStubVAE()
+        z = torch.randn((1, 24, 37, 3, 4))  # 124 frames
+        mode, chunks_iter = continuous_decode.iter_video_vae_chunks(vae, z)
+        self.assertEqual(mode, "vae_chunked")
+        out = torch.cat(list(chunks_iter), dim=0)
+        self.assertEqual(out.shape[0], 124)
+        self.assertGreaterEqual(len(vae.calls), 3)
+
+    def test_export_continuous_latent_multi_scene_mp4_audio_modes_and_invariants(self):
+        from h3_continuity import continuous_decode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "demo")
+            os.makedirs(folder, exist_ok=True)
+            gen = torch.Generator().manual_seed(77)
+
+            # Scene 1: seg 1 (73f, ctx=0, 64x48) + seg 2 (73f, ctx=22, 64x48, diverging audio)
+            v1 = torch.randn((1, 24, timing.tokens_for_frames(73), 3, 4), generator=gen)
+            a1 = torch.full((1, 32, 2, timing.ticks_for_frames(73)), 0.15)
+            v2 = torch.randn((1, 24, timing.tokens_for_frames(73), 3, 4), generator=gen)
+            v2[:, :, : timing.tokens_for_frames(22)] = v1[:, :, -timing.tokens_for_frames(22) :]
+            a2 = torch.full((1, 32, 2, timing.ticks_for_frames(73)), 0.75)  # diverges -> adaptive 4-tick crossfade!
+
+            # Scene 2: seg 3 (56f, ctx=0, cut, different resolution 80x48)
+            v3 = torch.randn((1, 24, timing.tokens_for_frames(56), 3, 5), generator=gen)
+            a3 = torch.full((1, 32, 2, timing.ticks_for_frames(56)), 0.40)
+
+            w1 = torch.full((2, timing.sample_at_frame(73, 32000)), 0.10)
+            w2 = torch.full((2, timing.sample_at_frame(73, 32000)), 0.20)
+            w3 = torch.full((2, timing.sample_at_frame(56, 32000)), 0.30)
+
+            entries = [
+                {
+                    "index": 1, "stem": "seg_0001", "frames": 73, "context_frames": 0,
+                    "carried_audio": False, "latent_width": 64, "latent_height": 48,
+                    "audio_sample_rate": 32000, "created": "2026-12-21T10:00:01",
+                    "video": {"file": "seg_0001.mp4", "fps": 48.0, "width": 64, "height": 48, "frames": 146, "color_space": "sRGB"},
+                },
+                {
+                    "index": 2, "stem": "seg_0002", "frames": 73, "context_frames": 22,
+                    "carried_audio": True, "carried_from": "2026-12-21T10:00:01",
+                    "latent_width": 64, "latent_height": 48,
+                    "audio_sample_rate": 32000, "created": "2026-12-21T10:00:02",
+                },
+                {
+                    "index": 3, "stem": "seg_0003", "frames": 56, "context_frames": 0,
+                    "carried_audio": False, "latent_width": 80, "latent_height": 48,
+                    "audio_sample_rate": 32000, "created": "2026-12-21T10:00:03",
+                },
+            ]
+            for e, v, a, w in zip(entries, (v1, v2, v3), (a1, a2, a3), (w1, w2, w3)):
+                store.save_segment(folder, e, v, a, w)
+            manifest = {"segments": entries, "bridges": [{"box": "b2", "stem": "br"}], "reference_audio": {"a": "x"}}
+            store.write_manifest(folder, manifest)
+            with open(os.path.join(folder, "manifest.json"), "r", encoding="utf-8") as mf:
+                manifest_before = mf.read()
+
+            vae = _MockTemporalVAE()
+            audio_vae = _StubAudioVAE()
+
+            # 1. Raw export with unsafe output_suffix sanitization
+            out_path, info = continuous_decode.export_continuous_latent(
+                folder, "demo", vae, audio_vae=audio_vae, audio_normalize="raw", output_suffix="../_my_cont"
+            )
+            self.assertTrue(os.path.isfile(out_path))
+            self.assertEqual(os.path.dirname(os.path.abspath(out_path)), os.path.abspath(folder))
+            self.assertIn("2 scenes", info)
+            self.assertIn("crossfaded", info.lower())
+            self.assertIn("post-processing", info.lower())
+            self.assertIn("bridges", info.lower())
+
+            with av.open(out_path) as c:
+                v_frames = sum(1 for _ in c.decode(video=0))
+                self.assertEqual(v_frames, 73 + 51 + 56)
+                v_dur = float(c.streams.video[0].duration * c.streams.video[0].time_base)
+                a_dur = float(c.streams.audio[0].duration * c.streams.audio[0].time_base)
+                self.assertLess(abs(a_dur - v_dur), 0.05)
+
+            # 2. film_std5 + loop_trim=True (drops 1 final frame -> 179)
+            out_loop, info_loop = continuous_decode.export_continuous_latent(
+                folder, "demo", vae, audio_vae=audio_vae, audio_normalize="film_std5",
+                output_suffix="_loop", loop_trim=True,
+            )
+            with av.open(out_loop) as c:
+                self.assertEqual(sum(1 for _ in c.decode(video=0)), 73 + 51 + 56 - 1)
+            self.assertIn("film_std5", info_loop)
+
+            # 3. audio_vae=None fallback reuses saved waveforms and skips film_std5 double normalization
+            out_fb, info_fb = continuous_decode.export_continuous_latent(
+                folder, "demo", vae, audio_vae=None, audio_normalize="film_std5", output_suffix="_fallback"
+            )
+            self.assertTrue(os.path.isfile(out_fb))
+            self.assertIn("double normalization", info_fb.lower())
+            with av.open(out_fb) as c:
+                self.assertEqual(len(c.streams.audio), 1)
+
+            # 4. manifest.json 100% untouched
+            with open(os.path.join(folder, "manifest.json"), "r", encoding="utf-8") as mf:
+                manifest_after = mf.read()
+            self.assertEqual(manifest_before, manifest_after)
+
+
+if __name__ == "__main__":
+    unittest.main()
