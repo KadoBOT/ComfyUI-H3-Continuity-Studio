@@ -1,0 +1,658 @@
+import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=50b4a4398871';
+import {icon} from './h3c_icons.mjs?v=2123dfc8c97d';
+
+const FRAMING_BY_ID = new Map(CAMERA_CATALOG.framing.map((p) => [p.id, p]));
+const MOVEMENT_BY_ID = new Map(CAMERA_CATALOG.movements.map((m) => [m.id, m]));
+const ANGLE_CROSS_LIST = new Set(CAMERA_CATALOG.angleCrossListIds);
+
+export const CAMERA_CUE_KEYS = ['composition', 'shot_size', 'camera_position', 'camera_movement', 'camera_direction', 'depth_of_field'];
+const CUE_LABELS = {
+  shot_size: 'Shot size',
+  composition: 'Composition',
+  camera_position: 'Camera position',
+  depth_of_field: 'Depth of field',
+  camera_movement: 'Camera movement',
+  camera_direction: 'Camera direction',
+};
+
+const assetUrl = (dir, file) => new URL(`./assets/${dir}/${file}`, import.meta.url).href;
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+function variantOf(move, variantId) {
+  if (!move) return null;
+  return move.variants.find((v) => v.id === variantId)
+    ?? move.variants.find((v) => v.id === move.defaultVariant)
+    ?? move.variants[0] ?? null;
+}
+
+export function computeCameraCuePatch({
+  framingId = null,
+  movementId = null,
+  variantId = null,
+  includeRigPosition = null,
+  existingCameraPosition = '',
+} = {}) {
+  const patch = {};
+  const framing = framingId ? FRAMING_BY_ID.get(framingId) : null;
+  if (framing) Object.assign(patch, framing.cues);
+  const move = movementId ? MOVEMENT_BY_ID.get(movementId) : null;
+  const variant = variantOf(move, variantId);
+  if (move && variant) {
+    Object.assign(patch, variant.cues);
+    if (variant.rigPosition) {
+      const hasConflict = Boolean(framing || String(existingCameraPosition ?? '').trim());
+      const applyRig = includeRigPosition === null ? !hasConflict : Boolean(includeRigPosition);
+      if (applyRig) patch.camera_position = variant.rigPosition;
+    }
+  }
+  return patch;
+}
+
+export function summarizeShotCamera(cues = {}) {
+  const clean = (k) => String(cues?.[k] ?? '').trim();
+  const framing = clean('shot_size') || clean('composition');
+  const movement = clean('camera_movement');
+  const count = Object.values(cues ?? {}).filter((v) => String(v ?? '').trim()).length;
+  return {framing, movement, count};
+}
+
+function injectStyle() {
+  if (document.getElementById('h3cp-style')) return;
+  const node = el('style');
+  node.id = 'h3cp-style';
+  node.textContent = `
+.h3cp{position:fixed;inset:0;z-index:10060;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(7,9,14,.72);color:#e6ecf5;font:13px/1.45 system-ui,-apple-system,sans-serif}
+.h3cp [hidden]{display:none!important}.h3cp *{box-sizing:border-box}
+.h3cp-dialog{width:min(960px,100%);max-height:min(88vh,860px);background:#161920;border:1px solid #323948;border-radius:10px;box-shadow:0 22px 54px rgba(0,0,0,.6);display:flex;flex-direction:column;overflow:hidden}
+.h3cp-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid #272d39;background:#181c24;flex:none}
+.h3cp-title{margin:0;font-size:15px;font-weight:600;color:#eef3fc}.h3cp-sub{margin:2px 0 0;font-size:12px;color:#93a0b4}
+.h3cp-head-actions{display:flex;align-items:center;gap:6px;flex:none}
+.h3cp-toolbar{padding:10px 16px;border-bottom:1px solid #272d39;background:#14171e;display:flex;flex-direction:column;gap:9px;flex:none}
+.h3cp-mode-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.h3cp-modes{display:inline-flex;background:#101319;border:1px solid #2d3442;border-radius:6px;padding:3px;gap:3px}
+.h3cp-mode-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:0;border-radius:4px;background:transparent;color:#9aa6b8;font:inherit;font-weight:500;cursor:pointer}
+.h3cp-mode-btn:hover{color:#e6ecf5}.h3cp-mode-btn[aria-selected=true]{background:#293545;color:#f3f7ff;box-shadow:inset 0 0 0 1px #5b8fe8}
+.h3cp-mode-btn svg{width:14px;height:14px}.h3cp-dot{width:7px;height:7px;border-radius:50%;background:#6ea5ff}
+.h3cp-search-wrap{position:relative;flex:1 1 220px;max-width:340px;display:flex;align-items:center}
+.h3cp-search-wrap>svg{position:absolute;left:9px;width:14px;height:14px;color:#8492a8;pointer-events:none}
+.h3cp-search{width:100%;height:34px;padding:0 30px 0 30px;background:#101319;border:1px solid #303746;border-radius:6px;color:#e6ecf5;font:inherit}
+.h3cp-search:focus{border-color:#5b8fe8;outline:none;box-shadow:0 0 0 1px #5b8fe8}
+.h3cp-search-clear{position:absolute;right:5px;width:22px;height:22px;border:0;border-radius:4px;background:transparent;color:#93a0b4;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.h3cp-search-clear:hover{background:#262c38;color:#eef3fc}.h3cp-search-clear svg{width:13px;height:13px}
+.h3cp-cats{display:flex;align-items:center;gap:6px;overflow-x:auto;padding-bottom:2px}
+.h3cp-cat{padding:4px 10px;border-radius:999px;border:1px solid #2e3543;background:#1a1e27;color:#a9b5c7;font:12px/1.3 inherit;font-weight:500;white-space:nowrap;cursor:pointer}
+.h3cp-cat:hover{background:#232936;color:#edf2fa}.h3cp-cat[aria-pressed=true]{background:#293545;border-color:#7ea3da;color:#f3f7ff}
+.h3cp-match{margin-left:auto;font-size:12px;color:#8f9cb0;white-space:nowrap}
+.h3cp-body{flex:1 1 auto;overflow-y:auto;padding:14px 16px 16px;display:flex;flex-direction:column;gap:14px;min-height:220px}
+.h3cp-sec-title{margin:0 0 8px;font-size:12px;font-weight:600;color:#9aa6b8}
+.h3cp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:10px}
+.h3cp-card{display:flex;flex-direction:column;padding:0;text-align:left;background:#1b2029;border:1px solid #2c3342;border-radius:8px;overflow:hidden;cursor:pointer;color:inherit;font:inherit}
+.h3cp-card:hover{border-color:#546682;background:#202633}
+.h3cp-card[aria-pressed=true]{border-color:#6ea5ff;background:#212e42;box-shadow:0 0 0 1px #6ea5ff}
+.h3cp-thumb{position:relative;width:100%;aspect-ratio:3/2;background:#101319;overflow:hidden;border-bottom:1px solid #262c38}
+.h3cp-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.h3cp-fallback{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:8px;background:#141821;color:#93a1b7}
+.h3cp-fallback svg{width:22px;height:22px;color:#6f83a6}
+.h3cp-fallback-tag{font-size:12px;padding:2px 7px;border-radius:4px;background:#1e2430;border:1px dashed #3e485c;color:#a9b7cc}
+.h3cp-code{position:absolute;top:6px;left:6px;padding:2px 6px;border-radius:4px;background:rgba(16,19,25,.88);border:1px solid rgba(130,148,178,.35);color:#e6ecf5;font-size:12px;font-weight:600;line-height:1.2}
+.h3cp-vbadge{position:absolute;top:6px;right:6px;padding:2px 6px;border-radius:4px;background:rgba(20,26,38,.9);border:1px solid rgba(91,143,232,.45);color:#bed6ff;font-size:12px;font-weight:500;line-height:1.2}
+.h3cp-check{position:absolute;bottom:6px;right:6px;width:22px;height:22px;border-radius:999px;background:#4e86e4;color:#fff;display:inline-flex;align-items:center;justify-content:center}
+.h3cp-check svg{width:13px;height:13px}
+.h3cp-meta{padding:7px 9px 8px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.h3cp-label{font-size:12px;font-weight:600;color:#e6ecf5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.h3cp-hint{font-size:12px;color:#8f9cb0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.h3cp-craft{padding:7px 16px;border-top:1px solid #262c38;background:#13161d;display:flex;align-items:baseline;gap:8px;min-height:34px;font-size:12px;color:#9aa6b8;flex:none}
+.h3cp-craft strong{color:#e6ecf5;white-space:nowrap}.h3cp-craft span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.h3cp-footer{padding:10px 16px 12px;border-top:1px solid #2b3240;background:#181c24;display:flex;flex-direction:column;gap:8px;flex:none}
+.h3cp-vrow{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.h3cp-vlabel{font-size:12px;font-weight:600;color:#aab6c9;margin-right:4px}
+.h3cp-vchip{padding:4px 10px;border-radius:999px;border:1px solid #384152;background:#1e232e;color:#cdd7e6;font:12px/1.3 inherit;font-weight:500;cursor:pointer}
+.h3cp-vchip:hover{background:#272e3d;color:#f3f7ff}.h3cp-vchip[aria-pressed=true]{background:#263c5e;border-color:#6ea5ff;color:#f3f8ff}
+.h3cp-overlap{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;background:#1e2330;border:1px solid #343d50;font-size:12px;color:#cdd7e6}
+.h3cp-overlap input{width:15px;height:15px;margin:0;accent-color:#5b8fe8}.h3cp-overlap-hint{color:#8f9db3}
+.h3cp-cue-details{background:#11141b;border:1px solid #2a3140;border-radius:6px;font-size:12px}
+.h3cp-cue-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;cursor:pointer;list-style:none;color:#c5d3e8}
+.h3cp-cue-summary::-webkit-details-marker{display:none}.h3cp-cue-toggle{color:#7da6e8;font-weight:500;white-space:nowrap}
+.h3cp-cue-list{display:flex;flex-wrap:wrap;gap:5px;padding:7px 10px 8px;border-top:1px solid #222836}
+.h3cp-cue-line{display:inline-flex;align-items:baseline;gap:5px;padding:2px 7px;border-radius:4px;background:#1a202c;border:1px solid #2e3748;color:#dce6f5;max-width:100%}
+.h3cp-cue-k{color:#89a8d8;font-weight:600;white-space:nowrap}.h3cp-cue-v{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.h3cp-error{margin:0;color:#ffc2bb;font-size:12px}
+.h3cp-bottom{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.h3cp-staged{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.h3cp-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:4px;background:#233046;border:1px solid #486492;font-size:12px;color:#e6f0ff}
+.h3cp-pill button{border:0;background:transparent;color:#a9c4ee;cursor:pointer;padding:0 2px;font:inherit}
+.h3cp-pill button:hover{color:#fff}
+.h3cp-actions{display:flex;align-items:center;gap:8px;margin-left:auto}
+.h3cp-empty{padding:32px 16px;text-align:center;color:#8f9cb0;border:1px dashed #2e3646;border-radius:8px}
+.h3cp :is(button,input):focus-visible{outline:2px solid #8fbcff;outline-offset:2px}
+`;
+  document.head.append(node);
+}
+
+export class CameraPickerModal {
+  constructor({onApply = () => ({ok: true}), onClear = null, onClose = null, mount = null} = {}) {
+    injectStyle();
+    this.onApply = onApply;
+    this.onClear = onClear;
+    this.onClose = onClose;
+    this.mount = mount;
+    this.root = null;
+    this._open = false;
+    this._onKeyDown = (event) => this._handleKeyDown(event);
+    this._restoreFocus = null;
+    this._brokenAssets = new Set();
+    this._resetState();
+  }
+
+  _resetState() {
+    this.shotNumber = 1;
+    this.mode = 'framing';
+    this.framingCat = 'all';
+    this.movementCat = 'all';
+    this.query = '';
+    this.currentCues = {};
+    this.readOnly = false;
+    this.stagedFramingId = null;
+    this.stagedMovementId = null;
+    this.stagedVariantId = null;
+    this.includeRigPosition = false;
+    this.rigTouched = false;
+    this.hovered = null;
+    this.errorMessage = '';
+    this.detailsOpen = false;
+  }
+
+  isOpen() { return this._open; }
+
+  open({shotNumber = 1, initialMode = 'framing', currentCues = {}, readOnly = false} = {}) {
+    this._resetState();
+    this.shotNumber = shotNumber;
+    this.mode = initialMode === 'movement' ? 'movement' : 'framing';
+    this.currentCues = {...currentCues};
+    this.readOnly = Boolean(readOnly);
+    this._restoreFocus = document.activeElement ?? null;
+    this._open = true;
+
+    if (!this.root) {
+      this.root = el('div', 'h3cp');
+      this.root.addEventListener('click', (event) => {
+        if (event.target === this.root) this.close();
+      });
+      this.root.addEventListener('keydown', this._onKeyDown);
+    }
+    const host = this.mount ?? document.body ?? document.head;
+    if (this.root.parentNode !== host) host.append(this.root);
+    globalThis.addEventListener?.('keydown', this._onKeyDown);
+    this.render();
+  }
+
+  close() {
+    if (!this._open) return;
+    this._open = false;
+    globalThis.removeEventListener?.('keydown', this._onKeyDown);
+    this.root?.remove();
+    const prev = this._restoreFocus;
+    this._restoreFocus = null;
+    prev?.focus?.();
+    this.onClose?.();
+  }
+
+  showError(message) {
+    this.errorMessage = String(message ?? '');
+    if (this._errorEl) {
+      this._errorEl.textContent = this.errorMessage;
+      this._errorEl.hidden = !this.errorMessage;
+    }
+  }
+
+  destroy() {
+    this.close();
+    this.root = null;
+  }
+
+  _handleKeyDown(event) {
+    if (!this._open) return;
+    if (event.key === 'Escape') {
+      event.preventDefault?.();
+      this.close();
+    } else if (event.key === 'Enter' && event.target?.tagName !== 'BUTTON' && event.target?.tagName !== 'SUMMARY') {
+      const patch = this._currentPatch();
+      if (Object.keys(patch).length && !this.readOnly) {
+        event.preventDefault?.();
+        this._commit();
+      }
+    }
+  }
+
+  _hasRigConflict() {
+    const move = this.stagedMovementId ? MOVEMENT_BY_ID.get(this.stagedMovementId) : null;
+    const variant = variantOf(move, this.stagedVariantId);
+    if (!variant?.rigPosition) return false;
+    return Boolean(this.stagedFramingId || String(this.currentCues.camera_position ?? '').trim());
+  }
+
+  _currentPatch() {
+    return computeCameraCuePatch({
+      framingId: this.stagedFramingId,
+      movementId: this.stagedMovementId,
+      variantId: this.stagedVariantId,
+      includeRigPosition: this._hasRigConflict() ? this.includeRigPosition : null,
+      existingCameraPosition: this.currentCues.camera_position ?? '',
+    });
+  }
+
+  _commit() {
+    if (this.readOnly) return;
+    const patch = this._currentPatch();
+    if (!Object.keys(patch).length) return;
+    const result = this.onApply(patch);
+    if (result && result.ok === false) {
+      this.showError(result.error || 'Could not apply camera selection.');
+      return;
+    }
+    this.close();
+  }
+
+  _visibleItems() {
+    const q = this.query.trim().toLowerCase();
+    if (this.mode === 'framing') {
+      if (q) {
+        return CAMERA_CATALOG.framing.filter((p) =>
+          p.label.toLowerCase().includes(q) || p.shortCode.toLowerCase().includes(q)
+          || p.id.toLowerCase().includes(q) || p.says.toLowerCase().includes(q) || p.use.toLowerCase().includes(q));
+      }
+      if (this.framingCat === 'all') return CAMERA_CATALOG.framing;
+      if (this.framingCat === 'angle-roll') {
+        return CAMERA_CATALOG.framing.filter((p) => p.tab === 'angle-roll' || ANGLE_CROSS_LIST.has(p.id));
+      }
+      return CAMERA_CATALOG.framing.filter((p) => p.tab === this.framingCat);
+    }
+    if (q) {
+      return CAMERA_CATALOG.movements.filter((m) =>
+        m.label.toLowerCase().includes(q) || m.shortCode.toLowerCase().includes(q)
+        || m.id.toLowerCase().includes(q) || m.says.toLowerCase().includes(q) || m.use.toLowerCase().includes(q)
+        || m.variants.some((v) => v.label.toLowerCase().includes(q) || v.cues.camera_movement.toLowerCase().includes(q)));
+    }
+    if (this.movementCat === 'all') return CAMERA_CATALOG.movements;
+    return CAMERA_CATALOG.movements.filter((m) => m.tab === this.movementCat);
+  }
+
+  _fallbackTile(move) {
+    const box = el('div', 'h3cp-fallback');
+    box.append(icon('camera'), el('span', 'h3cp-fallback-tag', `GIF pending · ${move.shortCode}`));
+    return box;
+  }
+
+  _cardNode(item, isFraming) {
+    const selected = isFraming ? this.stagedFramingId === item.id : this.stagedMovementId === item.id;
+    const card = el('button', 'h3cp-card');
+    card.type = 'button';
+    card.dataset.id = item.id;
+    card.setAttribute('aria-pressed', String(selected));
+
+    const thumb = el('div', 'h3cp-thumb');
+    const brokenKey = `${isFraming ? 'f' : 'm'}:${item.id}`;
+    if (!isFraming && this._brokenAssets.has(brokenKey)) {
+      thumb.append(this._fallbackTile(item));
+    } else {
+      const img = el('img');
+      img.src = assetUrl(isFraming ? 'camera-framing' : 'camera-moves', item.asset);
+      img.alt = item.label;
+      img.loading = 'lazy';
+      img.addEventListener('error', () => {
+        this._brokenAssets.add(brokenKey);
+        if (img.parentNode === thumb) thumb.replaceChild(this._fallbackTile(item), img);
+      });
+      thumb.append(img);
+    }
+    thumb.append(el('span', 'h3cp-code', item.shortCode));
+    if (!isFraming && item.variants.length > 1) {
+      thumb.append(el('span', 'h3cp-vbadge', `${item.variants.length} dirs`));
+    }
+    if (selected) {
+      const badge = el('span', 'h3cp-check');
+      badge.append(icon('check'));
+      thumb.append(badge);
+    }
+    const meta = el('div', 'h3cp-meta');
+    meta.append(
+      el('span', 'h3cp-label', item.label),
+      el('span', 'h3cp-hint', isFraming ? item.says : item.variants.map((v) => v.label).join(' · ')),
+    );
+    card.append(thumb, meta);
+
+    card.addEventListener('mouseenter', () => { this.hovered = item; this._updateCraft(); });
+    card.addEventListener('mouseleave', () => { this.hovered = null; this._updateCraft(); });
+    card.addEventListener('click', () => {
+      if (this.readOnly) return;
+      this.errorMessage = '';
+      if (isFraming) {
+        this.stagedFramingId = this.stagedFramingId === item.id ? null : item.id;
+        if (this.stagedFramingId && !this.rigTouched) this.includeRigPosition = false;
+      } else if (this.stagedMovementId === item.id) {
+        this.stagedMovementId = null;
+        this.stagedVariantId = null;
+      } else {
+        this.stagedMovementId = item.id;
+        this.stagedVariantId = item.defaultVariant;
+        this.rigTouched = false;
+        this.includeRigPosition = !(this.stagedFramingId || String(this.currentCues.camera_position ?? '').trim());
+      }
+      this.render();
+    });
+    card.addEventListener('dblclick', () => {
+      if (this.readOnly) return;
+      this.errorMessage = '';
+      if (isFraming) this.stagedFramingId = item.id;
+      else {
+        this.stagedMovementId = item.id;
+        this.stagedVariantId = item.defaultVariant;
+      }
+      this._commit();
+    });
+    return card;
+  }
+
+  _updateCraft() {
+    if (!this._craftLabel || !this._craftText) return;
+    const item = this.hovered
+      ?? (this.mode === 'framing' ? FRAMING_BY_ID.get(this.stagedFramingId) : MOVEMENT_BY_ID.get(this.stagedMovementId))
+      ?? FRAMING_BY_ID.get(this.stagedFramingId)
+      ?? MOVEMENT_BY_ID.get(this.stagedMovementId);
+    if (!item) {
+      this._craftLabel.textContent = 'Tip';
+      this._craftText.textContent = 'Click a card to stage it, switch tabs to combine Framing + Movement, or double-click to apply.';
+      return;
+    }
+    this._craftLabel.textContent = item.label;
+    this._craftText.textContent = `${item.says} Best for: ${item.use}`;
+  }
+
+  render() {
+    if (!this.root || !this._open) return;
+    const dialog = el('div', 'h3cp-dialog');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', `Camera Picker — Shot ${this.shotNumber}`);
+
+    // Header
+    const head = el('div', 'h3cp-head');
+    const titleWrap = el('div');
+    titleWrap.append(
+      el('h2', 'h3cp-title', `Camera Picker · Shot ${this.shotNumber}`),
+      el('p', 'h3cp-sub', 'Pair a framing shot and camera movement in one visit; all H3 prompt fields stay editable.'),
+    );
+    const headActions = el('div', 'h3cp-head-actions');
+    if (this.onClear) {
+      const clearBtn = el('button', 'h3ct-button', 'Clear camera');
+      clearBtn.type = 'button';
+      clearBtn.disabled = this.readOnly;
+      clearBtn.addEventListener('click', () => {
+        if (this.readOnly) return;
+        const res = this.onClear();
+        if (res && res.ok === false) { this.showError(res.error || 'Could not clear camera cues.'); return; }
+        this.close();
+      });
+      headActions.append(clearBtn);
+    }
+    const closeBtn = el('button', 'h3ct-button');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Close camera picker');
+    closeBtn.append(icon('close'));
+    closeBtn.addEventListener('click', () => this.close());
+    headActions.append(closeBtn);
+    head.append(titleWrap, headActions);
+
+    // Toolbar
+    const toolbar = el('div', 'h3cp-toolbar');
+    const modeRow = el('div', 'h3cp-mode-row');
+    const modes = el('div', 'h3cp-modes');
+    modes.setAttribute('role', 'tablist');
+    modes.setAttribute('aria-label', 'Camera picker mode');
+
+    for (const [id, label, count, iconName, staged] of [
+      ['framing', 'Framing', CAMERA_CATALOG.framing.length, 'camera', Boolean(this.stagedFramingId)],
+      ['movement', 'Movement & Shots', CAMERA_CATALOG.movements.length, 'motion', Boolean(this.stagedMovementId)],
+    ]) {
+      const tab = el('button', 'h3cp-mode-btn');
+      tab.type = 'button';
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', String(this.mode === id));
+      tab.append(icon(iconName), el('span', null, `${label} (${count})`));
+      if (staged) tab.append(el('span', 'h3cp-dot'));
+      tab.addEventListener('click', () => { this.mode = id; this.render(); });
+      modes.append(tab);
+    }
+
+    const searchWrap = el('div', 'h3cp-search-wrap');
+    searchWrap.append(icon('search'));
+    const search = el('input', 'h3cp-search');
+    search.type = 'text';
+    search.value = this.query;
+    search.placeholder = 'Search framing, angles, lenses, moves…';
+    search.setAttribute('aria-label', 'Search camera presets');
+    search.addEventListener('input', () => {
+      this.query = search.value;
+      this._renderGridAndCats();
+    });
+    searchWrap.append(search);
+    const clearSearch = el('button', 'h3cp-search-clear');
+    clearSearch.type = 'button';
+    clearSearch.setAttribute('aria-label', 'Clear search');
+    clearSearch.hidden = !this.query.trim();
+    clearSearch.append(icon('close'));
+    clearSearch.addEventListener('click', () => {
+      this.query = '';
+      search.value = '';
+      this._renderGridAndCats();
+    });
+    searchWrap.append(clearSearch);
+    this._clearSearchBtn = clearSearch;
+
+    modeRow.append(modes, searchWrap);
+    this._catsEl = el('div', 'h3cp-cats');
+    toolbar.append(modeRow, this._catsEl);
+
+    // Body
+    this._bodyEl = el('div', 'h3cp-body');
+
+    // Craft note strip
+    const craft = el('div', 'h3cp-craft');
+    this._craftLabel = el('strong');
+    this._craftText = el('span');
+    craft.append(this._craftLabel, this._craftText);
+
+    // Footer
+    const footer = el('div', 'h3cp-footer');
+    this._footerEl = footer;
+
+    dialog.append(head, toolbar, this._bodyEl, craft, footer);
+    this.root.replaceChildren(dialog);
+    this._renderGridAndCats();
+    this._updateCraft();
+    this._renderFooter();
+  }
+
+  _renderGridAndCats() {
+    const q = this.query.trim();
+    if (this._clearSearchBtn) this._clearSearchBtn.hidden = !q;
+    const isFraming = this.mode === 'framing';
+    const visible = this._visibleItems();
+
+    // Category pills
+    const activeCat = isFraming ? this.framingCat : this.movementCat;
+    const tabs = isFraming
+      ? [
+        {id: 'all', label: `All (${CAMERA_CATALOG.framing.length})`},
+        ...CAMERA_CATALOG.framingTabs.map((t) => ({
+          id: t.id,
+          label: `${t.label} (${t.id === 'angle-roll'
+            ? CAMERA_CATALOG.framing.filter((p) => p.tab === 'angle-roll' || ANGLE_CROSS_LIST.has(p.id)).length
+            : CAMERA_CATALOG.framing.filter((p) => p.tab === t.id).length})`,
+        })),
+      ]
+      : [
+        {id: 'all', label: `All (${CAMERA_CATALOG.movements.length})`},
+        ...CAMERA_CATALOG.movementTabs.map((t) => ({
+          id: t.id,
+          label: `${t.label} (${CAMERA_CATALOG.movements.filter((m) => m.tab === t.id).length})`,
+        })),
+      ];
+    this._catsEl.replaceChildren(...tabs.map((t) => {
+      const btn = el('button', 'h3cp-cat', t.label);
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(!q && activeCat === t.id));
+      btn.addEventListener('click', () => {
+        if (isFraming) this.framingCat = t.id;
+        else this.movementCat = t.id;
+        this.query = '';
+        this.render();
+      });
+      return btn;
+    }));
+    if (q) this._catsEl.append(el('span', 'h3cp-match', `${visible.length} match${visible.length === 1 ? '' : 'es'}`));
+
+    // Card sections
+    if (!visible.length) {
+      this._bodyEl.replaceChildren(el('div', 'h3cp-empty', `No camera presets match “${q}”. Clear search or switch tabs.`));
+      return;
+    }
+    const sections = [];
+    if (!q && activeCat === 'all') {
+      const quickIds = isFraming ? CAMERA_CATALOG.quickFramingIds : CAMERA_CATALOG.quickMovementIds;
+      const lookup = isFraming ? FRAMING_BY_ID : MOVEMENT_BY_ID;
+      sections.push({title: 'Quick Picks', items: quickIds.map((id) => lookup.get(id)).filter(Boolean)});
+      sections.push({title: isFraming ? `All Framing Presets (${CAMERA_CATALOG.framing.length})` : `All Movement & Creative Shots (${CAMERA_CATALOG.movements.length})`, items: visible});
+    } else {
+      sections.push({title: q ? `Search results for “${q}”` : tabs.find((t) => t.id === activeCat)?.label ?? 'Presets', items: visible});
+    }
+    this._bodyEl.replaceChildren(...sections.map((sec) => {
+      const wrap = el('div');
+      wrap.append(el('h3', 'h3cp-sec-title', sec.title));
+      const grid = el('div', 'h3cp-grid');
+      grid.append(...sec.items.map((item) => this._cardNode(item, isFraming)));
+      wrap.append(grid);
+      return wrap;
+    }));
+  }
+
+  _renderFooter() {
+    const nodes = [];
+    const move = this.stagedMovementId ? MOVEMENT_BY_ID.get(this.stagedMovementId) : null;
+    const variant = variantOf(move, this.stagedVariantId);
+
+    if (move && move.variants.length > 1) {
+      const vRow = el('div', 'h3cp-vrow');
+      vRow.append(el('span', 'h3cp-vlabel', 'Direction / variant:'));
+      for (const opt of move.variants) {
+        const chip = el('button', 'h3cp-vchip', opt.label);
+        chip.type = 'button';
+        chip.setAttribute('aria-pressed', String(variant?.id === opt.id));
+        chip.disabled = this.readOnly;
+        chip.addEventListener('click', () => {
+          this.stagedVariantId = opt.id;
+          this._renderFooter();
+        });
+        vRow.append(chip);
+      }
+      nodes.push(vRow);
+    }
+
+    if (this._hasRigConflict() && variant?.rigPosition) {
+      const overlap = el('label', 'h3cp-overlap');
+      const chk = el('input');
+      chk.type = 'checkbox';
+      chk.checked = this.includeRigPosition;
+      chk.disabled = this.readOnly;
+      chk.setAttribute('aria-label', 'Also update Camera position for rig');
+      chk.addEventListener('change', () => {
+        this.includeRigPosition = chk.checked;
+        this.rigTouched = true;
+        this._renderFooter();
+      });
+      overlap.append(
+        chk,
+        el('strong', null, 'Also update Camera position for rig'),
+        el('span', 'h3cp-overlap-hint', `(${variant.rigPosition})`),
+      );
+      nodes.push(overlap);
+    }
+
+    // Collapsible live H3 cue preview
+    const patch = this._currentPatch();
+    const keys = Object.keys(patch);
+    const details = el('details', 'h3cp-cue-details');
+    details.open = this.detailsOpen && keys.length > 0;
+    const summary = el('summary', 'h3cp-cue-summary');
+    const sumKeys = el('span', null, keys.length
+      ? `Writes ${keys.length} H3 cue${keys.length === 1 ? '' : 's'}: ${keys.map((k) => CUE_LABELS[k] ?? k).join(' · ')}`
+      : 'Select a framing thumbnail and/or camera movement above to preview H3 cues.');
+    const sumToggle = el('span', 'h3cp-cue-toggle', keys.length ? (details.open ? 'Hide details' : 'Inspect cues') : '');
+    summary.append(sumKeys, sumToggle);
+    details.append(summary);
+    if (keys.length) {
+      const list = el('div', 'h3cp-cue-list');
+      for (const k of keys) {
+        const line = el('span', 'h3cp-cue-line');
+        line.append(
+          el('span', 'h3cp-cue-k', `${CUE_LABELS[k] ?? k}:`),
+          el('span', 'h3cp-cue-v', patch[k] === '' ? '(clears stale direction)' : patch[k]),
+        );
+        list.append(line);
+      }
+      details.append(list);
+      details.addEventListener('toggle', () => {
+        this.detailsOpen = details.open;
+        sumToggle.textContent = details.open ? 'Hide details' : 'Inspect cues';
+      });
+    }
+    nodes.push(details);
+
+    this._errorEl = el('p', 'h3cp-error', this.errorMessage);
+    this._errorEl.setAttribute('role', 'alert');
+    this._errorEl.hidden = !this.errorMessage;
+    nodes.push(this._errorEl);
+
+    // Bottom staged pills + Cancel / Apply
+    const bottom = el('div', 'h3cp-bottom');
+    const staged = el('div', 'h3cp-staged');
+    const framing = this.stagedFramingId ? FRAMING_BY_ID.get(this.stagedFramingId) : null;
+    if (framing) {
+      const pill = el('span', 'h3cp-pill');
+      const rm = el('button', null, '×');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', 'Unstage framing');
+      rm.addEventListener('click', () => { this.stagedFramingId = null; this.render(); });
+      pill.append(el('span', null, `Framing: ${framing.label}`), rm);
+      staged.append(pill);
+    }
+    if (move && variant) {
+      const pill = el('span', 'h3cp-pill');
+      const rm = el('button', null, '×');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', 'Unstage movement');
+      rm.addEventListener('click', () => { this.stagedMovementId = null; this.stagedVariantId = null; this.render(); });
+      pill.append(el('span', null, `Move: ${variant.label}`), rm);
+      staged.append(pill);
+    }
+    if (!framing && !move) staged.append(el('span', 'h3cp-hint', 'Nothing staged'));
+
+    const actions = el('div', 'h3cp-actions');
+    const cancel = el('button', 'h3ct-button', 'Cancel');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => this.close());
+    const apply = el('button', 'h3ct-button h3ct-primary', `Apply to Shot ${this.shotNumber}`);
+    apply.type = 'button';
+    apply.disabled = this.readOnly || !keys.length;
+    apply.addEventListener('click', () => this._commit());
+    actions.append(cancel, apply);
+    bottom.append(staged, actions);
+    nodes.push(bottom);
+
+    this._footerEl.replaceChildren(...nodes);
+  }
+}
