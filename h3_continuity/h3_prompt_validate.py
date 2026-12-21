@@ -722,7 +722,7 @@ _SCENE_SECTION = re.compile(
 _DIALOGUE_TAG = re.compile(r"<d>[\s\S]*?(?:</d>|\Z)")
 _SHOT_MARKER = re.compile(r"(?m)^[ \t]*\[Shot [1-9]\d*\](?=\s|$)")
 _FRAMING_OPEN_TIERS = (
-    (0, re.compile(r"\b(?:extreme\s+wide|wide\s+(?:shot|view|frame|framing|angle|establishing|environment\s+plate)|"
+    (0, re.compile(r"\b(?:extreme\s+wide|(?<!medium\s)wide\s+(?:shot|view|frame|framing|angle|establishing|environment\s+plate)|"
                    r"establishing\s+shot|long\s+shot|full\s+wide)\b", re.I)),
     (1, re.compile(r"\b(?:medium\s+(?:shot|wide|close-?up)|full\s+shot|two-?shot|waist-?up|chest-?up)\b", re.I)),
     (2, re.compile(r"(?<!medium\s)\b(?:extreme\s+close-?up|tight\s+close-?up|close-?up|macro\s+shot|"

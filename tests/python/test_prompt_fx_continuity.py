@@ -267,8 +267,17 @@ class PromptCompilerAndLintTest(unittest.TestCase):
             "Macro shot (detail insert)": 2,
         }
         for label, tier in expected.items():
-            got, _ = validate._framing_tier(f"[Shot 1]\nShot size: {label}")
-            self.assertEqual(got, tier, f"Expected tier {tier} for {label!r}, got {got!r}")
+            for first in (True, False):
+                got, _ = validate._framing_tier(f"[Shot 1]\nShot size: {label}", first=first)
+                self.assertEqual(
+                    got, tier, f"Expected tier {tier} for {label!r} (first={first}), got {got!r}"
+                )
+        mws_prev = "detailed_description:\n[Shot 1] Hallway.\nShot size: Medium wide shot"
+        cu_next = "detailed_description:\n[Shot 1] Hallway.\nShot size: Close-up"
+        self.assertEqual(
+            validate.lint_continuation_pair(mws_prev, cu_next, same_scene=True, continuous=True),
+            [],
+        )
 
 
 if __name__ == "__main__":

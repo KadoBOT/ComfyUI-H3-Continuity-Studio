@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=fd175ad79526';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=3eb8fd2591c0';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=fd175ad79526';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=3eb8fd2591c0';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -2112,7 +2112,7 @@ const VISUAL_CUTOFF = /^[ \t]*(?:overall_soundscape|non_diegetic_music)\s*:/im;
 const SCENE_SECTION = /^[ \t]*(?:detailed_description|integrated_multimodal_description)\s*:\s*([\s\S]*?)(?=^[ \t]*(?:overall_soundscape|non_diegetic_music|subject_definitions|summary|retention_analysis)\s*:|(?![\s\S]))/im;
 const SHOT_MARKER = /^[ \t]*\[Shot [1-9]\d*\](?=\s|$)/gm;
 const FRAMING_OPEN_TIERS = [
-  [0, /\b(?:extreme\s+wide|wide\s+(?:shot|view|frame|framing|angle|establishing|environment\s+plate)|establishing\s+shot|long\s+shot|full\s+wide)\b/gi],
+  [0, /\b(?:extreme\s+wide|(?<!medium\s)wide\s+(?:shot|view|frame|framing|angle|establishing|environment\s+plate)|establishing\s+shot|long\s+shot|full\s+wide)\b/gi],
   [1, /\b(?:medium\s+(?:shot|wide|close-?up)|full\s+shot|two-?shot|waist-?up|chest-?up)\b/gi],
   [2, /(?<!medium\s)\b(?:extreme\s+close-?up|tight\s+close-?up|close-?up|macro\s+shot|tight\s+(?:[\w-]+\s+){0,2}fram(?:e|ing)|tight\s+on)\b/gi],
 ];

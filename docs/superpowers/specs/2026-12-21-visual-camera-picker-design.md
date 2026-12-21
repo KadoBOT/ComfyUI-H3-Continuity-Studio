@@ -1,7 +1,7 @@
 # Visual Camera Framing & Movement Picker — Design Spec
 
-**Date:** 2026-12-21  
-**Status:** Approved (mockup reviewed, 24 Flow GIFs audited & verified)  
+**Date:** 2026-12-21
+**Status:** Approved (mockup reviewed, 24 Flow GIFs audited & verified)
 **Scope:** Rich visual camera framing (55 static presets reused from sibling `shows`) and creative camera movement / shot-rig (24 animated GIF archetypes with direction chips) picker inside H3 Continuity Studio's clip prompt editor (`web/`), backed by a single shared catalog synced to Python AI assist and Story Writer (`h3_continuity/`).
 
 ---

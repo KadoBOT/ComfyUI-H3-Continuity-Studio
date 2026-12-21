@@ -207,7 +207,7 @@ class CameraCatalogTest(unittest.TestCase):
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `node --test tests/js/camera_catalog.test.mjs` and `python -m unittest tests/python/test_camera_catalog.py -v`  
+Run: `node --test tests/js/camera_catalog.test.mjs` and `python -m unittest tests/python/test_camera_catalog.py -v`
 Expected: FAIL (`Cannot find module '.../web/h3c_camera_catalog.mjs'` and `ImportError: cannot import name 'camera_catalog'`).
 
 - [ ] **Step 3: Copy the 55 framing `.webp` assets and 24 optimized movement `.gif` assets**
@@ -334,7 +334,7 @@ Test cases (all running under `node --test` + `tests/web/fake_dom.mjs`):
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --test tests/web/camera_picker.test.mjs`  
+Run: `node --test tests/web/camera_picker.test.mjs`
 Expected: FAIL (`Cannot find module '../../web/h3c_camera_picker.mjs'`).
 
 - [ ] **Step 3: Implement `web/h3c_camera_picker.mjs`**
@@ -386,7 +386,7 @@ Add tests pinning:
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --test tests/web/prompt_form.test.mjs`  
+Run: `node --test tests/web/prompt_form.test.mjs`
 Expected: FAIL (`Pick camera for Shot 1` button not found).
 
 - [ ] **Step 3: Integrate `CameraPickerModal` into `web/h3c_prompt_form.mjs`**
@@ -447,7 +447,7 @@ Expected: Every command exits 0 with 0 failures, 0 warnings, and 0 stale module 
 
 - [ ] **Step 3: Verify repo cleanliness (no Flow prompt docs or temp scripts tracked)**
 
-Run: `git status -sb`  
+Run: `git status -sb`
 Confirm zero Google Flow prompt markdown docs, zero MP4 files, and zero conversion scripts exist inside the repository.
 
 - [ ] **Step 4: Commit docs & roadmap checkpoint**

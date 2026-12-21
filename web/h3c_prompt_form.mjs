@@ -1,11 +1,11 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=20b26397e4c2';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {MentionLayer} from './h3c_mentions.mjs?v=fe118f1dfcd8';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=51f0a3ec9076';
+import {MentionLayer} from './h3c_mentions.mjs?v=afe0720e7d59';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=98daa0533cbc';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=0c0da5324f9e';
-import {CAMERA_CUE_KEYS,CameraPickerModal,summarizeShotCamera} from './h3c_camera_picker.mjs?v=5799f5c36c0c';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=f413704f3460';
+import {CAMERA_CUE_KEYS,CameraPickerModal,summarizeShotCamera} from './h3c_camera_picker.mjs?v=8f54591364c7';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',integrated_multimodal_description:'shots',
@@ -61,7 +61,7 @@ export class PromptFormPanel {
     this.section=null;this.controls=new Map();this.serial=++ids;this.message='';this.sectionStash=new Map();
     this.advanced=false;this.advancedPins=new Map();this.advancedKept=new Map();this.customRelationships=new Set();
     this.effectSlots=new Map();this.actionSlots=new Map();this.assist=new FieldAssistController(this);this._aiStatusRequested=false;
-    this.cameraPicker=null;
+    this.cameraPicker=null;this._pickerCtx=null;
   }
   // As the Studio's Story Advanced: on while the clip has advanced details or after the user turns it on; off removes
   // them from the prompt, kept until it comes back on. A read-only Timeline only shows or hides them.
@@ -106,6 +106,7 @@ export class PromptFormPanel {
   tags(){return this.editor.pickedInfo?.().tags??[];}
   hasDrafts(){return this.drafts.size>0||this.assist.blocksLeave();}
   canLeave(){
+    this.cameraPicker?.close?.();
     this.assist.closeTransient();
     if(this.assist.blocksLeave()){this.message=LEAVE_ASSIST_MESSAGE;this.render();return false;}
     if(!this.drafts.size)return true;
@@ -410,7 +411,26 @@ export class PromptFormPanel {
     }
     return cues;
   }
-  applyCameraPatch(section,shot,patch,{pinAdvanced=true}={}) {
+  applyCameraPatch(section,shot,patch,{pinAdvanced=true,ctx=null}={}) {
+    const video=this.editor.video?.();
+    if(!video||this.editor.readOnly?.length)return {ok:false,error:'This prompt is read-only or changed.'};
+    if(ctx&&(video.id!==ctx.videoId||video.prompt!==ctx.openedSource)) {
+      return {ok:false,error:'The prompt changed. Close and reopen the camera picker before applying.'};
+    }
+    const parsed=readPromptFields(video.prompt,{tags:this.tags()});
+    const secKey=parsed.sections.find(s=>s.key===section)?.key
+      ??parsed.sections.find(s=>s.key==='detailed_description'||s.key==='integrated_multimodal_description')?.key
+      ??section;
+    const shotExisting=parsed.sections.filter(s=>s.key===secKey).flatMap(s=>s.entries)
+      .filter(e=>e.shot===shot&&e.kind==='existing').map(e=>e.value.text);
+    const duplicates=[];
+    for(const cueKey of Object.keys(patch)) {
+      const field=SHOT_FIELDS.find(f=>f.key===cueKey);
+      if(field&&shotExisting.some(text=>text.startsWith(field.prefix+':')))duplicates.push(field.prefix);
+    }
+    if(duplicates.length) {
+      return {ok:false,error:`${duplicates.join(', ')} is written more than once in Shot ${shot}; edit it as Existing text on the Shots tab first.`};
+    }
     const current=this._shotCameraCues(section,shot);
     const descriptors=[],proposals=new Map();
     for(const [cueKey,value] of Object.entries(patch)) {
@@ -421,17 +441,19 @@ export class PromptFormPanel {
     return this.applyBlockFields(descriptors,proposals,{pinAdvanced});
   }
   openCameraPicker(section,shot,initialMode='framing') {
-    if(this.editor.readOnly?.length)return;
+    const video=this.editor.video?.();
+    if(!video||this.editor.readOnly?.length)return;
     if(!this.canLeave())return;
     const currentCues=this._shotCameraCues(section,shot);
     this.cameraPicker??=new CameraPickerModal({
-      onApply:patch=>this.applyCameraPatch(this._pickerCtx.section,this._pickerCtx.shot,patch,{pinAdvanced:true}),
+      onApply:patch=>this.applyCameraPatch(this._pickerCtx?.section,this._pickerCtx?.shot,patch,{pinAdvanced:true,ctx:this._pickerCtx}),
       onClear:()=>{
         const clearPatch=Object.fromEntries(CAMERA_CUE_KEYS.map(k=>[k,'']));
-        return this.applyCameraPatch(this._pickerCtx.section,this._pickerCtx.shot,clearPatch,{pinAdvanced:false});
+        return this.applyCameraPatch(this._pickerCtx?.section,this._pickerCtx?.shot,clearPatch,{pinAdvanced:false,ctx:this._pickerCtx});
       },
+      onClose:()=>{this._pickerCtx=null;},
     });
-    this._pickerCtx={section,shot};
+    this._pickerCtx={section,shot,videoId:video.id,openedSource:video.prompt};
     this.cameraPicker.open({shotNumber:shot,initialMode,currentCues,readOnly:Boolean(this.editor.readOnly?.length)});
   }
   cueField(parent,section,shot,field,cues,texts,entries,{index=null,pinAdvanced=false,assistScope=section,collector=null}={}) {
@@ -686,7 +708,8 @@ export class PromptFormPanel {
     if(kind!=='narrative'&&kind!=='definition')row.append(button('Remove entry',()=>edit(null)));
   }
   render() {
-    this.destroy();const video=this.editor.video?.();if(!video){this.assist.reset();return;}
+    this.destroy();const video=this.editor.video?.();if(!video){this.cameraPicker?.close?.();this.assist.reset();return;}
+    if(this.cameraPicker?.isOpen?.()&&(video.id!==this._pickerCtx?.videoId||this.editor.readOnly?.length)){this.cameraPicker.close();}
     if(!this._aiStatusRequested&&this.editor.host?.refreshTextAiStatus&&!this.editor.host?.aiSettingsChecked?.()){
       this._aiStatusRequested=true;this.editor.host.refreshTextAiStatus();
     }

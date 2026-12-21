@@ -367,11 +367,11 @@ test('Shot card Pick camera applies framing + movement atomically in one undo st
   const modal=h.panel.cameraPicker;
   assert.ok(modal?.isOpen());
   // Stage Low Over-the-Shoulder framing
-  findAll(modal.root,n=>n.classList?.contains('h3cp-card')&&n.dataset.id==='comp-ots-low')[0].click();
+  findAll(modal.root,n=>n.classList?.contains('h3cam-card')&&n.dataset.id==='comp-ots-low')[0].click();
   // Switch to Movement tab, pick 180° Arc -> Arc Left
   findAll(modal.root,n=>n.getAttribute?.('role')==='tab'&&/Movement/.test(n.textContent))[0].click();
-  findAll(modal.root,n=>n.classList?.contains('h3cp-card')&&n.dataset.id==='move-arc-180')[0].click();
-  findAll(modal.root,n=>n.classList?.contains('h3cp-vchip')&&n.textContent==='Arc Left')[0].click();
+  findAll(modal.root,n=>n.classList?.contains('h3cam-card')&&n.dataset.id==='move-arc-180')[0].click();
+  findAll(modal.root,n=>n.classList?.contains('h3cam-vchip')&&n.textContent==='Arc Left')[0].click();
   buttonNamed(modal.root,'Apply to Shot 1').click();
 
   assert.equal(modal.isOpen(),false);
@@ -397,7 +397,7 @@ test('Advanced Camera browse buttons open matching tab, Static Shot clears stale
   browseMove.click();
   const modal=h.panel.cameraPicker;
   assert.equal(modal.mode,'movement');
-  findAll(modal.root,n=>n.classList?.contains('h3cp-card')&&n.dataset.id==='move-static')[0].click();
+  findAll(modal.root,n=>n.classList?.contains('h3cam-card')&&n.dataset.id==='move-static')[0].click();
   buttonNamed(modal.root,'Apply to Shot 1').click();
 
   let prompt=h.stored().boxes[0].prompt;
@@ -430,7 +430,7 @@ test('Camera picker respects read-only mode, unsaved drafts, stale prompt confli
   findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0].click();
   const modal=h.panel.cameraPicker;
   assert.equal(modal.isOpen(),true);
-  findAll(modal.root,n=>n.classList?.contains('h3cp-card')&&n.dataset.id==='size-ws')[0].click();
+  findAll(modal.root,n=>n.classList?.contains('h3cam-card')&&n.dataset.id==='size-ws')[0].click();
   h.editor.video().prompt=base+'\nLighting: Backlight';
   buttonNamed(modal.root,'Apply to Shot 1').click();
   assert.equal(modal.isOpen(),true);
@@ -447,4 +447,63 @@ test('Camera picker respects read-only mode, unsaved drafts, stale prompt confli
   ro.panel.render();
   const roTrigger=findAll(ro.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0];
   assert.equal(roTrigger.disabled,true);
+});
+
+test('Camera picker guards stale source across render(), closes on clip switch/readOnly/canLeave, and rejects duplicate camera cues',()=>{
+  const baseA='integrated_multimodal_description:\n[Shot 1] Clip A room.';
+  const baseB='integrated_multimodal_description:\n[Shot 1] Clip B street.';
+  const h=formHarness({prompt:baseA});
+  h.editor.state.boxes.push({...h.editor.state.boxes[0],id:'b',prompt:baseB});
+
+  // 1. Mutating prompt AND re-rendering panel while modal is open must STILL block Apply via openedSource guard
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0].click();
+  const modal=h.panel.cameraPicker;
+  assert.equal(modal.isOpen(),true);
+  findAll(modal.root,n=>n.dataset?.id==='size-ws')[0].click();
+  h.editor.video().prompt=baseA+'\nLighting: Warm dusk';
+  h.panel.render();
+  buttonNamed(modal.root,'Apply to Shot 1').click();
+  assert.equal(modal.isOpen(),true);
+  assert.match(modal.root.textContent,/prompt changed/i);
+  assert.doesNotMatch(h.editor.video().prompt,/Shot size:/);
+  modal.close();
+
+  // 2. Switching selected clip and rendering closes the open camera picker so it cannot write to the wrong clip
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0].click();
+  assert.equal(modal.isOpen(),true);
+  const staleCtx=h.panel._pickerCtx;
+  h.editor.selected=1;
+  h.panel.render();
+  assert.equal(modal.isOpen(),false);
+  const directRes=h.panel.applyCameraPatch('integrated_multimodal_description',1,{shot_size:'Wide shot'},{ctx:staleCtx});
+  assert.equal(directRes.ok,false);
+  assert.doesNotMatch(h.editor.state.boxes[1].prompt,/Shot size:/);
+
+  // 3. canLeave() closes an open camera picker
+  h.editor.selected=0;
+  h.panel.render();
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0].click();
+  assert.equal(modal.isOpen(),true);
+  assert.equal(h.panel.canLeave(),true);
+  assert.equal(modal.isOpen(),false);
+
+  // 4. Flipping readOnly on and rendering closes an open camera picker
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0].click();
+  assert.equal(modal.isOpen(),true);
+  Object.defineProperty(h.editor,'readOnly',{value:['locked'],configurable:true});
+  h.panel.render();
+  assert.equal(modal.isOpen(),false);
+
+  // 5. Duplicate existing camera cue lines reject applyCameraPatch cleanly instead of appending a 3rd line
+  const dup=formHarness({
+    prompt:'integrated_multimodal_description:\n[Shot 1] Hallway.\nComposition: Left frame\nComposition: Right frame',
+  });
+  findAll(dup.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0].click();
+  const dupModal=dup.panel.cameraPicker;
+  findAll(dupModal.root,n=>n.dataset?.id==='size-ws')[0].click();
+  buttonNamed(dupModal.root,'Apply to Shot 1').click();
+  assert.equal(dupModal.isOpen(),true);
+  assert.match(dupModal.root.textContent,/more than once|Existing text/i);
+  assert.equal((dup.editor.video().prompt.match(/^Composition:/gm)??[]).length,2);
+  dup.panel.dispose();
 });

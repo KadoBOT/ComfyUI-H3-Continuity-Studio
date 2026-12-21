@@ -62,73 +62,73 @@ export function summarizeShotCamera(cues = {}) {
 }
 
 function injectStyle() {
-  if (document.getElementById('h3cp-style')) return;
+  if (document.getElementById('h3cam-style')) return;
   const node = el('style');
-  node.id = 'h3cp-style';
+  node.id = 'h3cam-style';
   node.textContent = `
-.h3cp{position:fixed;inset:0;z-index:10060;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(7,9,14,.72);color:#e6ecf5;font:13px/1.45 system-ui,-apple-system,sans-serif}
-.h3cp [hidden]{display:none!important}.h3cp *{box-sizing:border-box}
-.h3cp-dialog{width:min(960px,100%);max-height:min(88vh,860px);background:#161920;border:1px solid #323948;border-radius:10px;box-shadow:0 22px 54px rgba(0,0,0,.6);display:flex;flex-direction:column;overflow:hidden}
-.h3cp-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid #272d39;background:#181c24;flex:none}
-.h3cp-title{margin:0;font-size:15px;font-weight:600;color:#eef3fc}.h3cp-sub{margin:2px 0 0;font-size:12px;color:#93a0b4}
-.h3cp-head-actions{display:flex;align-items:center;gap:6px;flex:none}
-.h3cp-toolbar{padding:10px 16px;border-bottom:1px solid #272d39;background:#14171e;display:flex;flex-direction:column;gap:9px;flex:none}
-.h3cp-mode-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
-.h3cp-modes{display:inline-flex;background:#101319;border:1px solid #2d3442;border-radius:6px;padding:3px;gap:3px}
-.h3cp-mode-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:0;border-radius:4px;background:transparent;color:#9aa6b8;font:inherit;font-weight:500;cursor:pointer}
-.h3cp-mode-btn:hover{color:#e6ecf5}.h3cp-mode-btn[aria-selected=true]{background:#293545;color:#f3f7ff;box-shadow:inset 0 0 0 1px #5b8fe8}
-.h3cp-mode-btn svg{width:14px;height:14px}.h3cp-dot{width:7px;height:7px;border-radius:50%;background:#6ea5ff}
-.h3cp-search-wrap{position:relative;flex:1 1 220px;max-width:340px;display:flex;align-items:center}
-.h3cp-search-wrap>svg{position:absolute;left:9px;width:14px;height:14px;color:#8492a8;pointer-events:none}
-.h3cp-search{width:100%;height:34px;padding:0 30px 0 30px;background:#101319;border:1px solid #303746;border-radius:6px;color:#e6ecf5;font:inherit}
-.h3cp-search:focus{border-color:#5b8fe8;outline:none;box-shadow:0 0 0 1px #5b8fe8}
-.h3cp-search-clear{position:absolute;right:5px;width:22px;height:22px;border:0;border-radius:4px;background:transparent;color:#93a0b4;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
-.h3cp-search-clear:hover{background:#262c38;color:#eef3fc}.h3cp-search-clear svg{width:13px;height:13px}
-.h3cp-cats{display:flex;align-items:center;gap:6px;overflow-x:auto;padding-bottom:2px}
-.h3cp-cat{padding:4px 10px;border-radius:999px;border:1px solid #2e3543;background:#1a1e27;color:#a9b5c7;font:12px/1.3 inherit;font-weight:500;white-space:nowrap;cursor:pointer}
-.h3cp-cat:hover{background:#232936;color:#edf2fa}.h3cp-cat[aria-pressed=true]{background:#293545;border-color:#7ea3da;color:#f3f7ff}
-.h3cp-match{margin-left:auto;font-size:12px;color:#8f9cb0;white-space:nowrap}
-.h3cp-body{flex:1 1 auto;overflow-y:auto;padding:14px 16px 16px;display:flex;flex-direction:column;gap:14px;min-height:220px}
-.h3cp-sec-title{margin:0 0 8px;font-size:12px;font-weight:600;color:#9aa6b8}
-.h3cp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:10px}
-.h3cp-card{display:flex;flex-direction:column;padding:0;text-align:left;background:#1b2029;border:1px solid #2c3342;border-radius:8px;overflow:hidden;cursor:pointer;color:inherit;font:inherit}
-.h3cp-card:hover{border-color:#546682;background:#202633}
-.h3cp-card[aria-pressed=true]{border-color:#6ea5ff;background:#212e42;box-shadow:0 0 0 1px #6ea5ff}
-.h3cp-thumb{position:relative;width:100%;aspect-ratio:3/2;background:#101319;overflow:hidden;border-bottom:1px solid #262c38}
-.h3cp-thumb img{width:100%;height:100%;object-fit:cover;display:block}
-.h3cp-fallback{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:8px;background:#141821;color:#93a1b7}
-.h3cp-fallback svg{width:22px;height:22px;color:#6f83a6}
-.h3cp-fallback-tag{font-size:12px;padding:2px 7px;border-radius:4px;background:#1e2430;border:1px dashed #3e485c;color:#a9b7cc}
-.h3cp-code{position:absolute;top:6px;left:6px;padding:2px 6px;border-radius:4px;background:rgba(16,19,25,.88);border:1px solid rgba(130,148,178,.35);color:#e6ecf5;font-size:12px;font-weight:600;line-height:1.2}
-.h3cp-vbadge{position:absolute;top:6px;right:6px;padding:2px 6px;border-radius:4px;background:rgba(20,26,38,.9);border:1px solid rgba(91,143,232,.45);color:#bed6ff;font-size:12px;font-weight:500;line-height:1.2}
-.h3cp-check{position:absolute;bottom:6px;right:6px;width:22px;height:22px;border-radius:999px;background:#4e86e4;color:#fff;display:inline-flex;align-items:center;justify-content:center}
-.h3cp-check svg{width:13px;height:13px}
-.h3cp-meta{padding:7px 9px 8px;display:flex;flex-direction:column;gap:2px;min-width:0}
-.h3cp-label{font-size:12px;font-weight:600;color:#e6ecf5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.h3cp-hint{font-size:12px;color:#8f9cb0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.h3cp-craft{padding:7px 16px;border-top:1px solid #262c38;background:#13161d;display:flex;align-items:baseline;gap:8px;min-height:34px;font-size:12px;color:#9aa6b8;flex:none}
-.h3cp-craft strong{color:#e6ecf5;white-space:nowrap}.h3cp-craft span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.h3cp-footer{padding:10px 16px 12px;border-top:1px solid #2b3240;background:#181c24;display:flex;flex-direction:column;gap:8px;flex:none}
-.h3cp-vrow{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.h3cp-vlabel{font-size:12px;font-weight:600;color:#aab6c9;margin-right:4px}
-.h3cp-vchip{padding:4px 10px;border-radius:999px;border:1px solid #384152;background:#1e232e;color:#cdd7e6;font:12px/1.3 inherit;font-weight:500;cursor:pointer}
-.h3cp-vchip:hover{background:#272e3d;color:#f3f7ff}.h3cp-vchip[aria-pressed=true]{background:#263c5e;border-color:#6ea5ff;color:#f3f8ff}
-.h3cp-overlap{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;background:#1e2330;border:1px solid #343d50;font-size:12px;color:#cdd7e6}
-.h3cp-overlap input{width:15px;height:15px;margin:0;accent-color:#5b8fe8}.h3cp-overlap-hint{color:#8f9db3}
-.h3cp-cue-details{background:#11141b;border:1px solid #2a3140;border-radius:6px;font-size:12px}
-.h3cp-cue-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;cursor:pointer;list-style:none;color:#c5d3e8}
-.h3cp-cue-summary::-webkit-details-marker{display:none}.h3cp-cue-toggle{color:#7da6e8;font-weight:500;white-space:nowrap}
-.h3cp-cue-list{display:flex;flex-wrap:wrap;gap:5px;padding:7px 10px 8px;border-top:1px solid #222836}
-.h3cp-cue-line{display:inline-flex;align-items:baseline;gap:5px;padding:2px 7px;border-radius:4px;background:#1a202c;border:1px solid #2e3748;color:#dce6f5;max-width:100%}
-.h3cp-cue-k{color:#89a8d8;font-weight:600;white-space:nowrap}.h3cp-cue-v{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.h3cp-error{margin:0;color:#ffc2bb;font-size:12px}
-.h3cp-bottom{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
-.h3cp-staged{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
-.h3cp-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:4px;background:#233046;border:1px solid #486492;font-size:12px;color:#e6f0ff}
-.h3cp-pill button{border:0;background:transparent;color:#a9c4ee;cursor:pointer;padding:0 2px;font:inherit}
-.h3cp-pill button:hover{color:#fff}
-.h3cp-actions{display:flex;align-items:center;gap:8px;margin-left:auto}
-.h3cp-empty{padding:32px 16px;text-align:center;color:#8f9cb0;border:1px dashed #2e3646;border-radius:8px}
-.h3cp :is(button,input):focus-visible{outline:2px solid #8fbcff;outline-offset:2px}
+.h3cam{position:fixed;inset:0;z-index:10060;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(7,9,14,.72);color:#e6ecf5;font:13px/1.45 system-ui,-apple-system,sans-serif}
+.h3cam [hidden]{display:none!important}.h3cam *{box-sizing:border-box}
+.h3cam-dialog{width:min(960px,100%);max-height:min(88vh,860px);background:#161920;border:1px solid #323948;border-radius:10px;box-shadow:0 22px 54px rgba(0,0,0,.6);display:flex;flex-direction:column;overflow:hidden}
+.h3cam-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid #272d39;background:#181c24;flex:none}
+.h3cam-title{margin:0;font-size:15px;font-weight:600;color:#eef3fc}.h3cam-sub{margin:2px 0 0;font-size:12px;color:#93a0b4}
+.h3cam-head-actions{display:flex;align-items:center;gap:6px;flex:none}
+.h3cam-toolbar{padding:10px 16px;border-bottom:1px solid #272d39;background:#14171e;display:flex;flex-direction:column;gap:9px;flex:none}
+.h3cam-mode-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.h3cam-modes{display:inline-flex;background:#101319;border:1px solid #2d3442;border-radius:6px;padding:3px;gap:3px}
+.h3cam-mode-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:0;border-radius:4px;background:transparent;color:#9aa6b8;font:inherit;font-weight:500;cursor:pointer}
+.h3cam-mode-btn:hover{color:#e6ecf5}.h3cam-mode-btn[aria-selected=true]{background:#293545;color:#f3f7ff;box-shadow:inset 0 0 0 1px #5b8fe8}
+.h3cam-mode-btn svg{width:14px;height:14px}.h3cam-dot{width:7px;height:7px;border-radius:50%;background:#6ea5ff}
+.h3cam-search-wrap{position:relative;flex:1 1 220px;max-width:340px;display:flex;align-items:center}
+.h3cam-search-wrap>svg{position:absolute;left:9px;width:14px;height:14px;color:#8492a8;pointer-events:none}
+.h3cam-search{width:100%;height:34px;padding:0 30px 0 30px;background:#101319;border:1px solid #303746;border-radius:6px;color:#e6ecf5;font:inherit}
+.h3cam-search:focus{border-color:#5b8fe8;outline:none;box-shadow:0 0 0 1px #5b8fe8}
+.h3cam-search-clear{position:absolute;right:5px;width:22px;height:22px;border:0;border-radius:4px;background:transparent;color:#93a0b4;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.h3cam-search-clear:hover{background:#262c38;color:#eef3fc}.h3cam-search-clear svg{width:13px;height:13px}
+.h3cam-cats{display:flex;align-items:center;gap:6px;overflow-x:auto;padding-bottom:2px}
+.h3cam-cat{padding:4px 10px;border-radius:999px;border:1px solid #2e3543;background:#1a1e27;color:#a9b5c7;font:12px/1.3 inherit;font-weight:500;white-space:nowrap;cursor:pointer}
+.h3cam-cat:hover{background:#232936;color:#edf2fa}.h3cam-cat[aria-pressed=true]{background:#293545;border-color:#7ea3da;color:#f3f7ff}
+.h3cam-match{margin-left:auto;font-size:12px;color:#8f9cb0;white-space:nowrap}
+.h3cam-body{flex:1 1 auto;overflow-y:auto;padding:14px 16px 16px;display:flex;flex-direction:column;gap:14px;min-height:220px}
+.h3cam-sec-title{margin:0 0 8px;font-size:12px;font-weight:600;color:#9aa6b8}
+.h3cam-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:10px}
+.h3cam-card{display:flex;flex-direction:column;padding:0;text-align:left;background:#1b2029;border:1px solid #2c3342;border-radius:8px;overflow:hidden;cursor:pointer;color:inherit;font:inherit}
+.h3cam-card:hover{border-color:#546682;background:#202633}
+.h3cam-card[aria-pressed=true]{border-color:#6ea5ff;background:#212e42;box-shadow:0 0 0 1px #6ea5ff}
+.h3cam-thumb{position:relative;width:100%;aspect-ratio:3/2;background:#101319;overflow:hidden;border-bottom:1px solid #262c38}
+.h3cam-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.h3cam-fallback{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:8px;background:#141821;color:#93a1b7}
+.h3cam-fallback svg{width:22px;height:22px;color:#6f83a6}
+.h3cam-fallback-tag{font-size:12px;padding:2px 7px;border-radius:4px;background:#1e2430;border:1px dashed #3e485c;color:#a9b7cc}
+.h3cam-code{position:absolute;top:6px;left:6px;padding:2px 6px;border-radius:4px;background:rgba(16,19,25,.88);border:1px solid rgba(130,148,178,.35);color:#e6ecf5;font-size:12px;font-weight:600;line-height:1.2}
+.h3cam-vbadge{position:absolute;top:6px;right:6px;padding:2px 6px;border-radius:4px;background:rgba(20,26,38,.9);border:1px solid rgba(91,143,232,.45);color:#bed6ff;font-size:12px;font-weight:500;line-height:1.2}
+.h3cam-check{position:absolute;bottom:6px;right:6px;width:22px;height:22px;border-radius:999px;background:#4e86e4;color:#fff;display:inline-flex;align-items:center;justify-content:center}
+.h3cam-check svg{width:13px;height:13px}
+.h3cam-meta{padding:7px 9px 8px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.h3cam-label{font-size:12px;font-weight:600;color:#e6ecf5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.h3cam-hint{font-size:12px;color:#8f9cb0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.h3cam-craft{padding:7px 16px;border-top:1px solid #262c38;background:#13161d;display:flex;align-items:baseline;gap:8px;min-height:34px;font-size:12px;color:#9aa6b8;flex:none}
+.h3cam-craft strong{color:#e6ecf5;white-space:nowrap}.h3cam-craft span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.h3cam-footer{padding:10px 16px 12px;border-top:1px solid #2b3240;background:#181c24;display:flex;flex-direction:column;gap:8px;flex:none}
+.h3cam-vrow{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.h3cam-vlabel{font-size:12px;font-weight:600;color:#aab6c9;margin-right:4px}
+.h3cam-vchip{padding:4px 10px;border-radius:999px;border:1px solid #384152;background:#1e232e;color:#cdd7e6;font:12px/1.3 inherit;font-weight:500;cursor:pointer}
+.h3cam-vchip:hover{background:#272e3d;color:#f3f7ff}.h3cam-vchip[aria-pressed=true]{background:#263c5e;border-color:#6ea5ff;color:#f3f8ff}
+.h3cam-overlap{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;background:#1e2330;border:1px solid #343d50;font-size:12px;color:#cdd7e6}
+.h3cam-overlap input{width:15px;height:15px;margin:0;accent-color:#5b8fe8}.h3cam-overlap-hint{color:#8f9db3}
+.h3cam-cue-details{background:#11141b;border:1px solid #2a3140;border-radius:6px;font-size:12px}
+.h3cam-cue-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;cursor:pointer;list-style:none;color:#c5d3e8}
+.h3cam-cue-summary::-webkit-details-marker{display:none}.h3cam-cue-toggle{color:#7da6e8;font-weight:500;white-space:nowrap}
+.h3cam-cue-list{display:flex;flex-wrap:wrap;gap:5px;padding:7px 10px 8px;border-top:1px solid #222836}
+.h3cam-cue-line{display:inline-flex;align-items:baseline;gap:5px;padding:2px 7px;border-radius:4px;background:#1a202c;border:1px solid #2e3748;color:#dce6f5;max-width:100%}
+.h3cam-cue-k{color:#89a8d8;font-weight:600;white-space:nowrap}.h3cam-cue-v{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.h3cam-error{margin:0;color:#ffc2bb;font-size:12px}
+.h3cam-bottom{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.h3cam-staged{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.h3cam-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:4px;background:#233046;border:1px solid #486492;font-size:12px;color:#e6f0ff}
+.h3cam-pill button{border:0;background:transparent;color:#a9c4ee;cursor:pointer;padding:0 2px;font:inherit}
+.h3cam-pill button:hover{color:#fff}
+.h3cam-actions{display:flex;align-items:center;gap:8px;margin-left:auto}
+.h3cam-empty{padding:32px 16px;text-align:center;color:#8f9cb0;border:1px dashed #2e3646;border-radius:8px}
+.h3cam :is(button,input):focus-visible{outline:2px solid #8fbcff;outline-offset:2px}
 `;
   document.head.append(node);
 }
@@ -143,8 +143,13 @@ export class CameraPickerModal {
     this.root = null;
     this._open = false;
     this._onKeyDown = (event) => this._handleKeyDown(event);
+    this._handledEvents = new WeakSet();
     this._restoreFocus = null;
     this._brokenAssets = new Set();
+    this._dialogEl = null;
+    this._searchEl = null;
+    this._modeTabs = new Map();
+    this._cardEntries = [];
     this._resetState();
   }
 
@@ -169,6 +174,7 @@ export class CameraPickerModal {
   isOpen() { return this._open; }
 
   open({shotNumber = 1, initialMode = 'framing', currentCues = {}, readOnly = false} = {}) {
+    injectStyle();
     this._resetState();
     this.shotNumber = shotNumber;
     this.mode = initialMode === 'movement' ? 'movement' : 'framing';
@@ -178,7 +184,7 @@ export class CameraPickerModal {
     this._open = true;
 
     if (!this.root) {
-      this.root = el('div', 'h3cp');
+      this.root = el('div', 'h3cam');
       this.root.addEventListener('click', (event) => {
         if (event.target === this.root) this.close();
       });
@@ -188,6 +194,7 @@ export class CameraPickerModal {
     if (this.root.parentNode !== host) host.append(this.root);
     globalThis.addEventListener?.('keydown', this._onKeyDown);
     this.render();
+    (this._searchEl ?? this._dialogEl)?.focus?.();
   }
 
   close() {
@@ -212,17 +219,71 @@ export class CameraPickerModal {
   destroy() {
     this.close();
     this.root = null;
+    this._dialogEl = null;
+    this._searchEl = null;
+    this._modeTabs.clear();
+    this._cardEntries = [];
+  }
+
+  _focusables() {
+    if (!this._dialogEl) return [];
+    const out = [];
+    const walk = (node) => {
+      if (!node || node.hidden) return;
+      const tag = node.tagName;
+      if ((tag === 'BUTTON' || tag === 'INPUT' || tag === 'SUMMARY' || tag === 'SELECT' || tag === 'TEXTAREA') && !node.disabled) {
+        out.push(node);
+      }
+      if (tag === 'DETAILS' && !node.open) {
+        for (const child of node.children ?? []) {
+          if (child.tagName === 'SUMMARY') walk(child);
+        }
+        return;
+      }
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(this._dialogEl);
+    return out;
   }
 
   _handleKeyDown(event) {
-    if (!this._open) return;
+    if (!this._open || !event) return;
+    if (this._handledEvents.has(event)) return;
+    this._handledEvents.add(event);
+
     if (event.key === 'Escape') {
       event.preventDefault?.();
+      event.stopPropagation?.();
       this.close();
-    } else if (event.key === 'Enter' && event.target?.tagName !== 'BUTTON' && event.target?.tagName !== 'SUMMARY') {
+      return;
+    }
+    if (event.key === 'Tab' && this._dialogEl) {
+      const focusables = this._focusables();
+      if (focusables.length) {
+        const first = focusables[0];
+        const last = focusables.at(-1);
+        const active = document.activeElement;
+        if (event.shiftKey && (active === first || !this._dialogEl.contains(active))) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          last.focus?.();
+        } else if (!event.shiftKey && (active === last || !this._dialogEl.contains(active))) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          first.focus?.();
+        }
+      }
+      return;
+    }
+    if (event.key === 'Enter'
+      && event.target !== this._searchEl
+      && !event.target?.classList?.contains?.('h3cam-search')
+      && event.target?.tagName !== 'BUTTON'
+      && event.target?.tagName !== 'SUMMARY') {
       const patch = this._currentPatch();
       if (Object.keys(patch).length && !this.readOnly) {
         event.preventDefault?.();
+        event.stopPropagation?.();
         this._commit();
       }
     }
@@ -243,6 +304,55 @@ export class CameraPickerModal {
       includeRigPosition: this._hasRigConflict() ? this.includeRigPosition : null,
       existingCameraPosition: this.currentCues.camera_position ?? '',
     });
+  }
+
+  _stageFraming(id, {toggle = true} = {}) {
+    this.errorMessage = '';
+    this.stagedFramingId = (toggle && this.stagedFramingId === id) ? null : id;
+    if (this.stagedFramingId && !this.rigTouched) this.includeRigPosition = false;
+  }
+
+  _stageMovement(item, {toggle = true} = {}) {
+    this.errorMessage = '';
+    if (toggle && this.stagedMovementId === item.id) {
+      this.stagedMovementId = null;
+      this.stagedVariantId = null;
+    } else {
+      const changed = this.stagedMovementId !== item.id;
+      this.stagedMovementId = item.id;
+      if (changed || !this.stagedVariantId) this.stagedVariantId = item.defaultVariant;
+      if (changed) {
+        this.rigTouched = false;
+        this.includeRigPosition = !(this.stagedFramingId || String(this.currentCues.camera_position ?? '').trim());
+      }
+    }
+  }
+
+  _syncSelectionUI() {
+    for (const {card, thumb, item, isFraming} of this._cardEntries) {
+      const selected = isFraming ? this.stagedFramingId === item.id : this.stagedMovementId === item.id;
+      card.setAttribute('aria-pressed', String(selected));
+      const badge = [...(thumb.children ?? [])].find((c) => c.classList?.contains('h3cam-check'));
+      if (selected && !badge) {
+        const nextBadge = el('span', 'h3cam-check');
+        nextBadge.append(icon('check'));
+        thumb.append(nextBadge);
+      } else if (!selected && badge) {
+        badge.remove();
+      }
+    }
+    for (const [id, staged] of [
+      ['framing', Boolean(this.stagedFramingId)],
+      ['movement', Boolean(this.stagedMovementId)],
+    ]) {
+      const tab = this._modeTabs.get(id);
+      if (!tab) continue;
+      const dot = [...(tab.children ?? [])].find((c) => c.classList?.contains('h3cam-dot'));
+      if (staged && !dot) tab.append(el('span', 'h3cam-dot'));
+      else if (!staged && dot) dot.remove();
+    }
+    this._updateCraft();
+    this._renderFooter();
   }
 
   _commit() {
@@ -281,23 +391,24 @@ export class CameraPickerModal {
     return CAMERA_CATALOG.movements.filter((m) => m.tab === this.movementCat);
   }
 
-  _fallbackTile(move) {
-    const box = el('div', 'h3cp-fallback');
-    box.append(icon('camera'), el('span', 'h3cp-fallback-tag', `GIF pending · ${move.shortCode}`));
+  _fallbackTile(item, isFraming) {
+    const box = el('div', 'h3cam-fallback');
+    const prefix = isFraming ? 'Preview unavailable' : 'GIF pending';
+    box.append(icon('camera'), el('span', 'h3cam-fallback-tag', `${prefix} · ${item.shortCode}`));
     return box;
   }
 
   _cardNode(item, isFraming) {
     const selected = isFraming ? this.stagedFramingId === item.id : this.stagedMovementId === item.id;
-    const card = el('button', 'h3cp-card');
+    const card = el('button', 'h3cam-card');
     card.type = 'button';
     card.dataset.id = item.id;
     card.setAttribute('aria-pressed', String(selected));
 
-    const thumb = el('div', 'h3cp-thumb');
+    const thumb = el('div', 'h3cam-thumb');
     const brokenKey = `${isFraming ? 'f' : 'm'}:${item.id}`;
-    if (!isFraming && this._brokenAssets.has(brokenKey)) {
-      thumb.append(this._fallbackTile(item));
+    if (this._brokenAssets.has(brokenKey)) {
+      thumb.append(this._fallbackTile(item, isFraming));
     } else {
       const img = el('img');
       img.src = assetUrl(isFraming ? 'camera-framing' : 'camera-moves', item.asset);
@@ -305,23 +416,23 @@ export class CameraPickerModal {
       img.loading = 'lazy';
       img.addEventListener('error', () => {
         this._brokenAssets.add(brokenKey);
-        if (img.parentNode === thumb) thumb.replaceChild(this._fallbackTile(item), img);
+        if (img.parentNode === thumb) thumb.replaceChild(this._fallbackTile(item, isFraming), img);
       });
       thumb.append(img);
     }
-    thumb.append(el('span', 'h3cp-code', item.shortCode));
+    thumb.append(el('span', 'h3cam-code', item.shortCode));
     if (!isFraming && item.variants.length > 1) {
-      thumb.append(el('span', 'h3cp-vbadge', `${item.variants.length} dirs`));
+      thumb.append(el('span', 'h3cam-vbadge', `${item.variants.length} dirs`));
     }
     if (selected) {
-      const badge = el('span', 'h3cp-check');
+      const badge = el('span', 'h3cam-check');
       badge.append(icon('check'));
       thumb.append(badge);
     }
-    const meta = el('div', 'h3cp-meta');
+    const meta = el('div', 'h3cam-meta');
     meta.append(
-      el('span', 'h3cp-label', item.label),
-      el('span', 'h3cp-hint', isFraming ? item.says : item.variants.map((v) => v.label).join(' · ')),
+      el('span', 'h3cam-label', item.label),
+      el('span', 'h3cam-hint', isFraming ? item.says : item.variants.map((v) => v.label).join(' · ')),
     );
     card.append(thumb, meta);
 
@@ -329,31 +440,18 @@ export class CameraPickerModal {
     card.addEventListener('mouseleave', () => { this.hovered = null; this._updateCraft(); });
     card.addEventListener('click', () => {
       if (this.readOnly) return;
-      this.errorMessage = '';
-      if (isFraming) {
-        this.stagedFramingId = this.stagedFramingId === item.id ? null : item.id;
-        if (this.stagedFramingId && !this.rigTouched) this.includeRigPosition = false;
-      } else if (this.stagedMovementId === item.id) {
-        this.stagedMovementId = null;
-        this.stagedVariantId = null;
-      } else {
-        this.stagedMovementId = item.id;
-        this.stagedVariantId = item.defaultVariant;
-        this.rigTouched = false;
-        this.includeRigPosition = !(this.stagedFramingId || String(this.currentCues.camera_position ?? '').trim());
-      }
-      this.render();
+      if (isFraming) this._stageFraming(item.id, {toggle: true});
+      else this._stageMovement(item, {toggle: true});
+      this._syncSelectionUI();
     });
     card.addEventListener('dblclick', () => {
       if (this.readOnly) return;
-      this.errorMessage = '';
-      if (isFraming) this.stagedFramingId = item.id;
-      else {
-        this.stagedMovementId = item.id;
-        this.stagedVariantId = item.defaultVariant;
-      }
+      if (isFraming) this._stageFraming(item.id, {toggle: false});
+      else this._stageMovement(item, {toggle: false});
+      this._syncSelectionUI();
       this._commit();
     });
+    this._cardEntries.push({card, thumb, item, isFraming});
     return card;
   }
 
@@ -374,19 +472,21 @@ export class CameraPickerModal {
 
   render() {
     if (!this.root || !this._open) return;
-    const dialog = el('div', 'h3cp-dialog');
+    const dialog = el('div', 'h3cam-dialog');
+    dialog.tabIndex = -1;
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-label', `Camera Picker — Shot ${this.shotNumber}`);
+    this._dialogEl = dialog;
 
     // Header
-    const head = el('div', 'h3cp-head');
+    const head = el('div', 'h3cam-head');
     const titleWrap = el('div');
     titleWrap.append(
-      el('h2', 'h3cp-title', `Camera Picker · Shot ${this.shotNumber}`),
-      el('p', 'h3cp-sub', 'Pair a framing shot and camera movement in one visit; all H3 prompt fields stay editable.'),
+      el('h2', 'h3cam-title', `Camera Picker · Shot ${this.shotNumber}`),
+      el('p', 'h3cam-sub', 'Pair a framing shot and camera movement in one visit; all H3 prompt fields stay editable.'),
     );
-    const headActions = el('div', 'h3cp-head-actions');
+    const headActions = el('div', 'h3cam-head-actions');
     if (this.onClear) {
       const clearBtn = el('button', 'h3ct-button', 'Clear camera');
       clearBtn.type = 'button';
@@ -408,29 +508,31 @@ export class CameraPickerModal {
     head.append(titleWrap, headActions);
 
     // Toolbar
-    const toolbar = el('div', 'h3cp-toolbar');
-    const modeRow = el('div', 'h3cp-mode-row');
-    const modes = el('div', 'h3cp-modes');
+    const toolbar = el('div', 'h3cam-toolbar');
+    const modeRow = el('div', 'h3cam-mode-row');
+    const modes = el('div', 'h3cam-modes');
     modes.setAttribute('role', 'tablist');
     modes.setAttribute('aria-label', 'Camera picker mode');
+    this._modeTabs = new Map();
 
     for (const [id, label, count, iconName, staged] of [
       ['framing', 'Framing', CAMERA_CATALOG.framing.length, 'camera', Boolean(this.stagedFramingId)],
       ['movement', 'Movement & Shots', CAMERA_CATALOG.movements.length, 'motion', Boolean(this.stagedMovementId)],
     ]) {
-      const tab = el('button', 'h3cp-mode-btn');
+      const tab = el('button', 'h3cam-mode-btn');
       tab.type = 'button';
       tab.setAttribute('role', 'tab');
       tab.setAttribute('aria-selected', String(this.mode === id));
       tab.append(icon(iconName), el('span', null, `${label} (${count})`));
-      if (staged) tab.append(el('span', 'h3cp-dot'));
+      if (staged) tab.append(el('span', 'h3cam-dot'));
       tab.addEventListener('click', () => { this.mode = id; this.render(); });
+      this._modeTabs.set(id, tab);
       modes.append(tab);
     }
 
-    const searchWrap = el('div', 'h3cp-search-wrap');
+    const searchWrap = el('div', 'h3cam-search-wrap');
     searchWrap.append(icon('search'));
-    const search = el('input', 'h3cp-search');
+    const search = el('input', 'h3cam-search');
     search.type = 'text';
     search.value = this.query;
     search.placeholder = 'Search framing, angles, lenses, moves…';
@@ -439,8 +541,9 @@ export class CameraPickerModal {
       this.query = search.value;
       this._renderGridAndCats();
     });
+    this._searchEl = search;
     searchWrap.append(search);
-    const clearSearch = el('button', 'h3cp-search-clear');
+    const clearSearch = el('button', 'h3cam-search-clear');
     clearSearch.type = 'button';
     clearSearch.setAttribute('aria-label', 'Clear search');
     clearSearch.hidden = !this.query.trim();
@@ -454,20 +557,20 @@ export class CameraPickerModal {
     this._clearSearchBtn = clearSearch;
 
     modeRow.append(modes, searchWrap);
-    this._catsEl = el('div', 'h3cp-cats');
+    this._catsEl = el('div', 'h3cam-cats');
     toolbar.append(modeRow, this._catsEl);
 
     // Body
-    this._bodyEl = el('div', 'h3cp-body');
+    this._bodyEl = el('div', 'h3cam-body');
 
     // Craft note strip
-    const craft = el('div', 'h3cp-craft');
+    const craft = el('div', 'h3cam-craft');
     this._craftLabel = el('strong');
     this._craftText = el('span');
     craft.append(this._craftLabel, this._craftText);
 
     // Footer
-    const footer = el('div', 'h3cp-footer');
+    const footer = el('div', 'h3cam-footer');
     this._footerEl = footer;
 
     dialog.append(head, toolbar, this._bodyEl, craft, footer);
@@ -482,6 +585,7 @@ export class CameraPickerModal {
     if (this._clearSearchBtn) this._clearSearchBtn.hidden = !q;
     const isFraming = this.mode === 'framing';
     const visible = this._visibleItems();
+    this._cardEntries = [];
 
     // Category pills
     const activeCat = isFraming ? this.framingCat : this.movementCat;
@@ -503,22 +607,23 @@ export class CameraPickerModal {
         })),
       ];
     this._catsEl.replaceChildren(...tabs.map((t) => {
-      const btn = el('button', 'h3cp-cat', t.label);
+      const btn = el('button', 'h3cam-cat', t.label);
       btn.type = 'button';
       btn.setAttribute('aria-pressed', String(!q && activeCat === t.id));
       btn.addEventListener('click', () => {
         if (isFraming) this.framingCat = t.id;
         else this.movementCat = t.id;
         this.query = '';
-        this.render();
+        if (this._searchEl) this._searchEl.value = '';
+        this._renderGridAndCats();
       });
       return btn;
     }));
-    if (q) this._catsEl.append(el('span', 'h3cp-match', `${visible.length} match${visible.length === 1 ? '' : 'es'}`));
+    if (q) this._catsEl.append(el('span', 'h3cam-match', `${visible.length} match${visible.length === 1 ? '' : 'es'}`));
 
     // Card sections
     if (!visible.length) {
-      this._bodyEl.replaceChildren(el('div', 'h3cp-empty', `No camera presets match “${q}”. Clear search or switch tabs.`));
+      this._bodyEl.replaceChildren(el('div', 'h3cam-empty', `No camera presets match “${q}”. Clear search or switch tabs.`));
       return;
     }
     const sections = [];
@@ -532,8 +637,8 @@ export class CameraPickerModal {
     }
     this._bodyEl.replaceChildren(...sections.map((sec) => {
       const wrap = el('div');
-      wrap.append(el('h3', 'h3cp-sec-title', sec.title));
-      const grid = el('div', 'h3cp-grid');
+      wrap.append(el('h3', 'h3cam-sec-title', sec.title));
+      const grid = el('div', 'h3cam-grid');
       grid.append(...sec.items.map((item) => this._cardNode(item, isFraming)));
       wrap.append(grid);
       return wrap;
@@ -546,10 +651,10 @@ export class CameraPickerModal {
     const variant = variantOf(move, this.stagedVariantId);
 
     if (move && move.variants.length > 1) {
-      const vRow = el('div', 'h3cp-vrow');
-      vRow.append(el('span', 'h3cp-vlabel', 'Direction / variant:'));
+      const vRow = el('div', 'h3cam-vrow');
+      vRow.append(el('span', 'h3cam-vlabel', 'Direction / variant:'));
       for (const opt of move.variants) {
-        const chip = el('button', 'h3cp-vchip', opt.label);
+        const chip = el('button', 'h3cam-vchip', opt.label);
         chip.type = 'button';
         chip.setAttribute('aria-pressed', String(variant?.id === opt.id));
         chip.disabled = this.readOnly;
@@ -563,7 +668,7 @@ export class CameraPickerModal {
     }
 
     if (this._hasRigConflict() && variant?.rigPosition) {
-      const overlap = el('label', 'h3cp-overlap');
+      const overlap = el('label', 'h3cam-overlap');
       const chk = el('input');
       chk.type = 'checkbox';
       chk.checked = this.includeRigPosition;
@@ -577,7 +682,7 @@ export class CameraPickerModal {
       overlap.append(
         chk,
         el('strong', null, 'Also update Camera position for rig'),
-        el('span', 'h3cp-overlap-hint', `(${variant.rigPosition})`),
+        el('span', 'h3cam-overlap-hint', `(${variant.rigPosition})`),
       );
       nodes.push(overlap);
     }
@@ -585,22 +690,22 @@ export class CameraPickerModal {
     // Collapsible live H3 cue preview
     const patch = this._currentPatch();
     const keys = Object.keys(patch);
-    const details = el('details', 'h3cp-cue-details');
+    const details = el('details', 'h3cam-cue-details');
     details.open = this.detailsOpen && keys.length > 0;
-    const summary = el('summary', 'h3cp-cue-summary');
+    const summary = el('summary', 'h3cam-cue-summary');
     const sumKeys = el('span', null, keys.length
       ? `Writes ${keys.length} H3 cue${keys.length === 1 ? '' : 's'}: ${keys.map((k) => CUE_LABELS[k] ?? k).join(' · ')}`
       : 'Select a framing thumbnail and/or camera movement above to preview H3 cues.');
-    const sumToggle = el('span', 'h3cp-cue-toggle', keys.length ? (details.open ? 'Hide details' : 'Inspect cues') : '');
+    const sumToggle = el('span', 'h3cam-cue-toggle', keys.length ? (details.open ? 'Hide details' : 'Inspect cues') : '');
     summary.append(sumKeys, sumToggle);
     details.append(summary);
     if (keys.length) {
-      const list = el('div', 'h3cp-cue-list');
+      const list = el('div', 'h3cam-cue-list');
       for (const k of keys) {
-        const line = el('span', 'h3cp-cue-line');
+        const line = el('span', 'h3cam-cue-line');
         line.append(
-          el('span', 'h3cp-cue-k', `${CUE_LABELS[k] ?? k}:`),
-          el('span', 'h3cp-cue-v', patch[k] === '' ? '(clears stale direction)' : patch[k]),
+          el('span', 'h3cam-cue-k', `${CUE_LABELS[k] ?? k}:`),
+          el('span', 'h3cam-cue-v', patch[k] === '' ? '(clears stale direction)' : patch[k]),
         );
         list.append(line);
       }
@@ -612,36 +717,36 @@ export class CameraPickerModal {
     }
     nodes.push(details);
 
-    this._errorEl = el('p', 'h3cp-error', this.errorMessage);
+    this._errorEl = el('p', 'h3cam-error', this.errorMessage);
     this._errorEl.setAttribute('role', 'alert');
     this._errorEl.hidden = !this.errorMessage;
     nodes.push(this._errorEl);
 
     // Bottom staged pills + Cancel / Apply
-    const bottom = el('div', 'h3cp-bottom');
-    const staged = el('div', 'h3cp-staged');
+    const bottom = el('div', 'h3cam-bottom');
+    const staged = el('div', 'h3cam-staged');
     const framing = this.stagedFramingId ? FRAMING_BY_ID.get(this.stagedFramingId) : null;
     if (framing) {
-      const pill = el('span', 'h3cp-pill');
+      const pill = el('span', 'h3cam-pill');
       const rm = el('button', null, '×');
       rm.type = 'button';
       rm.setAttribute('aria-label', 'Unstage framing');
-      rm.addEventListener('click', () => { this.stagedFramingId = null; this.render(); });
+      rm.addEventListener('click', () => { this.stagedFramingId = null; this._syncSelectionUI(); });
       pill.append(el('span', null, `Framing: ${framing.label}`), rm);
       staged.append(pill);
     }
     if (move && variant) {
-      const pill = el('span', 'h3cp-pill');
+      const pill = el('span', 'h3cam-pill');
       const rm = el('button', null, '×');
       rm.type = 'button';
       rm.setAttribute('aria-label', 'Unstage movement');
-      rm.addEventListener('click', () => { this.stagedMovementId = null; this.stagedVariantId = null; this.render(); });
+      rm.addEventListener('click', () => { this.stagedMovementId = null; this.stagedVariantId = null; this._syncSelectionUI(); });
       pill.append(el('span', null, `Move: ${variant.label}`), rm);
       staged.append(pill);
     }
-    if (!framing && !move) staged.append(el('span', 'h3cp-hint', 'Nothing staged'));
+    if (!framing && !move) staged.append(el('span', 'h3cam-hint', 'Nothing staged'));
 
-    const actions = el('div', 'h3cp-actions');
+    const actions = el('div', 'h3cam-actions');
     const cancel = el('button', 'h3ct-button', 'Cancel');
     cancel.type = 'button';
     cancel.addEventListener('click', () => this.close());

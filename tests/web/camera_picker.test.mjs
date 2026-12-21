@@ -79,13 +79,13 @@ test('CameraPickerModal supports search, category + angle cross-list, mode switc
   modal.open({shotNumber: 2, initialMode: 'framing', currentCues: {}});
 
   // All 55 framing cards rendered (plus 9 quick picks when on All)
-  const framingCards = findAll(modal.root, (n) => n.classList?.contains('h3cp-card'));
+  const framingCards = findAll(modal.root, (n) => n.classList?.contains('h3cam-card'));
   assert.equal(framingCards.length, 55 + 9);
 
   // Angle & Roll includes 11 own + 6 cross-listed = 17
-  const anglePill = findAll(modal.root, (n) => n.classList?.contains('h3cp-cat') && /Angle & Roll/.test(n.textContent))[0];
+  const anglePill = findAll(modal.root, (n) => n.classList?.contains('h3cam-cat') && /Angle & Roll/.test(n.textContent))[0];
   anglePill.click();
-  const angleCards = findAll(modal.root, (n) => n.classList?.contains('h3cp-card'));
+  const angleCards = findAll(modal.root, (n) => n.classList?.contains('h3cam-card'));
   assert.equal(angleCards.length, 17);
   assert.ok(angleCards.some((c) => c.dataset.id === 'comp-ots-low'));
 
@@ -98,7 +98,7 @@ test('CameraPickerModal supports search, category + angle cross-list, mode switc
   const search = findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Search camera presets')[0];
   search.value = 'snorricam';
   search.fire('input');
-  const foundMoves = findAll(modal.root, (n) => n.classList?.contains('h3cp-card'));
+  const foundMoves = findAll(modal.root, (n) => n.classList?.contains('h3cam-card'));
   assert.equal(foundMoves.length, 1);
   assert.equal(foundMoves[0].dataset.id, 'move-mount-rig');
   foundMoves[0].click();
@@ -111,9 +111,9 @@ test('CameraPickerModal supports search, category + angle cross-list, mode switc
   // Clear search, switch to 180° Arc and choose Arc Right variant
   search.value = '';
   search.fire('input');
-  const arcCard = findAll(modal.root, (n) => n.classList?.contains('h3cp-card') && n.dataset.id === 'move-arc-180')[0];
+  const arcCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'move-arc-180')[0];
   arcCard.click();
-  const arcRightChip = findAll(modal.root, (n) => n.classList?.contains('h3cp-vchip') && n.textContent === 'Arc Right')[0];
+  const arcRightChip = findAll(modal.root, (n) => n.classList?.contains('h3cam-vchip') && n.textContent === 'Arc Right')[0];
   arcRightChip.click();
 
   buttonNamed(modal.root, 'Apply to Shot 2').click();
@@ -130,11 +130,11 @@ test('CameraPickerModal replaces broken movement GIF with fallback tile and keep
   const modal = new CameraPickerModal({onApply: (patch) => { applied.push(patch); return {ok: true}; }});
   modal.open({shotNumber: 1, initialMode: 'movement', currentCues: {}});
 
-  const fpvCard = findAll(modal.root, (n) => n.classList?.contains('h3cp-card') && n.dataset.id === 'move-fpv')[0];
+  const fpvCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'move-fpv')[0];
   const img = findAll(fpvCard, (n) => n.tagName === 'IMG')[0];
   assert.ok(img);
   img.fire('error');
-  assert.equal(findAll(fpvCard, (n) => n.classList?.contains('h3cp-fallback')).length, 1);
+  assert.equal(findAll(fpvCard, (n) => n.classList?.contains('h3cam-fallback')).length, 1);
   assert.match(fpvCard.textContent, /GIF pending/);
 
   fpvCard.click();
@@ -155,7 +155,7 @@ test('CameraPickerModal supports double-click apply, Escape close, inline errors
     },
   });
   modal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});
-  const wsCard = findAll(modal.root, (n) => n.classList?.contains('h3cp-card') && n.dataset.id === 'size-ws')[0];
+  const wsCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'size-ws')[0];
   wsCard.fire('dblclick');
   assert.equal(modal.isOpen(), true);
   assert.match(modal.root.textContent, /Prompt changed outside modal\./);
@@ -171,5 +171,177 @@ test('CameraPickerModal supports double-click apply, Escape close, inline errors
   assert.equal(applyBtn.disabled, true);
   modal.root.dispatchEvent({type: 'keydown', key: 'Escape', bubbles: true, preventDefault() {}});
   assert.equal(modal.isOpen(), false);
+  modal.destroy();
+});
+
+test('CameraPickerModal uses isolated #h3cam-style and .h3cam-* classes even when #h3cp-style already exists', () => {
+  const existing = document.createElement('style');
+  existing.id = 'h3cp-style';
+  existing.textContent = '.h3cp-thumb{width:22px;height:22px}';
+  document.head.append(existing);
+
+  const modal = new CameraPickerModal({onApply: () => ({ok: true})});
+  modal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});
+
+  const camStyle = document.getElementById('h3cam-style');
+  assert.ok(camStyle, 'CameraPickerModal must inject its own #h3cam-style');
+  assert.match(camStyle.textContent, /\.h3cam-dialog/);
+  assert.equal(modal.root.className, 'h3cam');
+  const h3cpNodes = findAll(modal.root, (n) => /\bh3cp(?:-|\b)/.test(n.className || ''));
+  assert.equal(h3cpNodes.length, 0, 'Modal must not emit any .h3cp / .h3cp-* classes');
+  assert.ok(findAll(modal.root, (n) => n.classList?.contains('h3cam-card')).length > 0);
+  modal.destroy();
+});
+
+test('CameraPickerModal updates card selection in place, reconciles rig overlap on dblclick, and syncs UI on failed dblclick', () => {
+  let failNext = false;
+  const applied = [];
+  const modal = new CameraPickerModal({
+    onApply: (patch) => {
+      if (failNext) return {ok: false, error: 'Rejected'};
+      applied.push(patch);
+      return {ok: true};
+    },
+  });
+  modal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});
+
+  // Clicking a card preserves exact dialog, body, and card DOM nodes (preserves scroll, GIFs, and browser dblclick)
+  const dialogBefore = modal.root.firstElementChild;
+  const wsCardBefore = findAll(modal.root, (n) => n.dataset?.id === 'size-ws')[0];
+  wsCardBefore.click();
+  assert.equal(modal.root.firstElementChild, dialogBefore, 'Dialog must not be replaced on card click');
+  const wsCardAfter = findAll(modal.root, (n) => n.dataset?.id === 'size-ws')[0];
+  assert.equal(wsCardAfter, wsCardBefore, 'Clicked card node must stay mounted in place');
+  assert.equal(wsCardAfter.getAttribute('aria-pressed'), 'true');
+  assert.ok(findAll(wsCardAfter, (n) => n.classList?.contains('h3cam-check')).length === 1);
+
+  // Clicking again unstages in place
+  wsCardAfter.click();
+  assert.equal(wsCardAfter.getAttribute('aria-pressed'), 'false');
+  assert.equal(findAll(wsCardAfter, (n) => n.classList?.contains('h3cam-check')).length, 0);
+
+  // Staging rig movement alone (empty camera_position) then dblclick on framing must NOT overwrite framing camera_position
+  const moveTab = findAll(modal.root, (n) => n.getAttribute?.('role') === 'tab' && /Movement/.test(n.textContent))[0];
+  moveTab.click();
+  findAll(modal.root, (n) => n.dataset?.id === 'move-selfie')[0].click();
+  const framingTab = findAll(modal.root, (n) => n.getAttribute?.('role') === 'tab' && /Framing/.test(n.textContent))[0];
+  framingTab.click();
+  findAll(modal.root, (n) => n.dataset?.id === 'size-ws')[0].fire('dblclick');
+  assert.equal(applied.length, 1);
+  assert.match(applied[0].camera_position, /eye-level/i);
+  assert.doesNotMatch(applied[0].camera_position, /front-facing handheld/i);
+
+  // Failed dblclick leaves card visibly selected and Apply button enabled
+  failNext = true;
+  modal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});
+  const ecuCard = findAll(modal.root, (n) => n.dataset?.id === 'size-ecu')[0];
+  ecuCard.fire('dblclick');
+  assert.equal(modal.isOpen(), true);
+  assert.equal(ecuCard.getAttribute('aria-pressed'), 'true');
+  assert.equal(buttonNamed(modal.root, 'Apply to Shot 1').disabled, false);
+  assert.match(modal.root.textContent, /Extreme Close-Up/);
+  modal.destroy();
+});
+
+test('CameraPickerModal handles single keydown with stopPropagation, ignores Enter in search, and traps focus', () => {
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.focus ??= function focus() { document.activeElement = this; };
+
+  const winListeners = [];
+  const origAdd = globalThis.addEventListener;
+  const origRemove = globalThis.removeEventListener;
+  globalThis.addEventListener = (type, fn) => { if (type === 'keydown') winListeners.push(fn); };
+  globalThis.removeEventListener = (type, fn) => {
+    const idx = winListeners.indexOf(fn);
+    if (idx >= 0) winListeners.splice(idx, 1);
+  };
+  const dispatchBubblingKey = (target, key, extra = {}) => {
+    let stopped = false;
+    let prevented = false;
+    const ev = {
+      type: 'keydown', key, target, bubbles: true, ...extra,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+    };
+    target.dispatchEvent(ev);
+    if (!stopped) {
+      for (const fn of [...winListeners]) fn(ev);
+    }
+    return {stopped, prevented};
+  };
+
+  try {
+    let applyCalls = 0;
+    const modal = new CameraPickerModal({
+      onApply: () => {
+        applyCalls += 1;
+        return {ok: false, error: 'Blocked'};
+      },
+    });
+    const trigger = document.createElement('button');
+    trigger.focus();
+    modal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});
+
+    // Initial focus moves inside modal (to search input)
+    const search = findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Search camera presets')[0];
+    assert.equal(document.activeElement, search, 'Opening modal must move focus into the dialog');
+
+    // Stage framing preset, then press Enter while typing in search -> must NOT commit
+    findAll(modal.root, (n) => n.dataset?.id === 'size-ws')[0].click();
+    search.focus();
+    dispatchBubblingKey(search, 'Enter');
+    assert.equal(applyCalls, 0, 'Enter inside search input must not commit staged selection');
+
+    // Press Enter on dialog (non-button, non-search) with failing onApply -> must fire ONCE, not twice via window bubbling
+    const dialog = modal.root.firstElementChild;
+    const enterRes = dispatchBubblingKey(dialog, 'Enter');
+    assert.equal(applyCalls, 1, 'Failed Enter commit must invoke onApply exactly once');
+    assert.equal(enterRes.stopped, true);
+
+    // Tab wraps from last focusable element back to first, and Shift+Tab wraps backwards
+    const focusables = findAll(dialog, (n) =>
+      (n.tagName === 'BUTTON' || n.tagName === 'INPUT' || n.tagName === 'SUMMARY')
+      && !n.disabled && !n.hidden);
+    const first = focusables[0];
+    const last = focusables.at(-1);
+    last.focus();
+    const tabFwd = dispatchBubblingKey(last, 'Tab');
+    assert.equal(tabFwd.prevented, true);
+    assert.equal(document.activeElement, first);
+    const tabBack = dispatchBubblingKey(first, 'Tab', {shiftKey: true});
+    assert.equal(tabBack.prevented, true);
+    assert.equal(document.activeElement, last);
+
+    // Escape stops propagation so Studio shortcuts don't fire, closes modal, and restores focus
+    const escRes = dispatchBubblingKey(dialog, 'Escape');
+    assert.equal(escRes.stopped, true);
+    assert.equal(modal.isOpen(), false);
+    assert.equal(document.activeElement, trigger);
+    modal.destroy();
+  } finally {
+    globalThis.addEventListener = origAdd;
+    globalThis.removeEventListener = origRemove;
+  }
+});
+
+test('CameraPickerModal shows Preview unavailable fallback for broken framing webp and caches it across renders', () => {
+  const modal = new CameraPickerModal({onApply: () => ({ok: true})});
+  modal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});
+
+  const wsCard = findAll(modal.root, (n) => n.dataset?.id === 'size-ws')[0];
+  const img = findAll(wsCard, (n) => n.tagName === 'IMG')[0];
+  assert.ok(img);
+  img.fire('error');
+  assert.match(wsCard.textContent, /Preview unavailable/);
+  assert.doesNotMatch(wsCard.textContent, /GIF pending/);
+
+  // Re-render via tab switch and back: broken asset cache must skip creating a new <img>
+  const moveTab = findAll(modal.root, (n) => n.getAttribute?.('role') === 'tab' && /Movement/.test(n.textContent))[0];
+  moveTab.click();
+  const framingTab = findAll(modal.root, (n) => n.getAttribute?.('role') === 'tab' && /Framing/.test(n.textContent))[0];
+  framingTab.click();
+  const wsCardAfter = findAll(modal.root, (n) => n.dataset?.id === 'size-ws')[0];
+  assert.equal(findAll(wsCardAfter, (n) => n.tagName === 'IMG').length, 0);
+  assert.match(wsCardAfter.textContent, /Preview unavailable/);
   modal.destroy();
 });
