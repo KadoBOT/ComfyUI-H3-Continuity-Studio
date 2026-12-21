@@ -343,5 +343,182 @@ class DualScaleFlatMaskAndFramingMatcherTest(unittest.TestCase):
             self.assertEqual(anc_cut.shape[2], 27)
 
 
+def _latent_from_rgb_map(rgb_map):
+    """Build a [1, 24, T, H, W] latent whose linear RGB projection equals `rgb_map` ([1, 3, T, H, W])."""
+    a = protection._H3_LATENT_RGB_FACTORS  # [24, 3]
+    bias = protection._H3_LATENT_RGB_BIAS.view(1, 3, 1, 1, 1)
+    pinv_exact = torch.linalg.pinv(a)  # [3, 24], satisfies pinv_exact @ a == I_3
+    return torch.einsum('bdthw,dc->bcthw', rgb_map - bias, pinv_exact)
+
+
+class PhotometricSubspaceTest(unittest.TestCase):
+    def test_photometric_anchor_leaves_21_orthogonal_channels_strictly_untouched(self):
+        torch.manual_seed(301)
+        u_full, _, _ = torch.linalg.svd(protection._H3_LATENT_RGB_FACTORS, full_matrices=True)
+        u_perp = u_full[:, 3:]  # [24, 21] orthonormal basis for ker(A^T)
+
+        # Build latent with bright + dark halves plus rich 21D orthogonal geometry content.
+        rgb = torch.zeros(1, 3, 4, 8, 8)
+        rgb[:, :, :, :4, :] = -0.85  # crushed dark half (y < -0.50)
+        rgb[:, :, :, 4:, :] = 0.40   # bright half
+        x_base = _latent_from_rgb_map(rgb)
+        ortho_noise = torch.einsum('bthwk,ck->bcthw', torch.randn(1, 4, 8, 8, 21) * 0.6, u_perp)
+        x = x_base + ortho_noise
+
+        root_p95 = torch.tensor([0.52, 0.52, 0.52])
+        root_y15 = torch.tensor([-0.60])
+        out = protection._apply_rgb_photometric_anchor(x, root_p95, root_y15, alpha=0.8)
+
+        # RGB subspace actually shifted, while all 21 orthogonal channels changed by 0.0 (< 1e-5).
+        delta = out - x
+        self.assertGreater(delta.abs().max().item(), 0.05)
+        ortho_delta = torch.einsum('bcthw,ck->bthwk', delta, u_perp)
+        self.assertLess(ortho_delta.abs().max().item(), 1e-5)
+
+        # bfloat16 dtype preserved through _stabilize_video(..., photometric=True).
+        anc_rgb = torch.zeros(1, 3, 10, 8, 8)
+        anc_rgb[:, :, :, :4, :] = -0.60
+        anc_rgb[:, :, :, 4:, :] = 0.52
+        anc = _latent_from_rgb_map(anc_rgb) + torch.randn(1, 24, 10, 8, 8) * 0.05
+        stats = protection.compute_phase_stats(anc, abs_offset=0)
+        x_bf16 = x.to(torch.bfloat16)
+        out_bf16 = protection._stabilize_video(x_bf16, stats, abs_offset=0, strength=0.70,
+                                               match_mean=False, photometric=True)
+        self.assertEqual(out_bf16.dtype, torch.bfloat16)
+
+    def test_p95_highlight_lift_post_step5_shadow_floor_and_no_double_lift(self):
+        # Root spans -0.65 (dark half) to +0.55 (bright half).
+        root_rgb = torch.zeros(1, 3, 4, 8, 8)
+        root_rgb[:, :, :, :4, :] = -0.65
+        root_rgb[:, :, :, 4:, :] = 0.55
+        root_lat = _latent_from_rgb_map(root_rgb)
+        root_p95, root_y15, _ = protection._compute_rgb_photometric_stats(root_lat)
+
+        # Case A: uniform darkening by -0.06 (<= max_rgb_step=0.12) at alpha=1.0:
+        # Step 5 restores both p95 and y_p15 back to root, so Step 6 MUST NOT double-lift!
+        dark_uniform = _latent_from_rgb_map(root_rgb - 0.06)
+        out_with_y15 = protection._apply_rgb_photometric_anchor(dark_uniform, root_p95, root_y15, alpha=1.0)
+        out_no_y15 = protection._apply_rgb_photometric_anchor(dark_uniform, root_p95, None, alpha=1.0)
+        self.assertTrue(torch.allclose(out_with_y15, out_no_y15, atol=1e-5))
+        p95_after, _, _ = protection._compute_rgb_photometric_stats(out_with_y15)
+        self.assertGreater(p95_after.mean().item(), 0.52)
+
+        # Case B: true shadow crush (highlights stay at +0.55, dark half sinks to -0.90 < -0.50):
+        # Step 6 lifts dark half while leaving bright half (y >= -0.50) strictly untouched!
+        crushed_rgb = root_rgb.clone()
+        crushed_rgb[:, :, :, :4, :] = -0.90
+        crushed_lat = _latent_from_rgb_map(crushed_rgb)
+        out_crushed = protection._apply_rgb_photometric_anchor(crushed_lat, root_p95, root_y15, alpha=0.8)
+        self.assertTrue(torch.allclose(out_crushed[:, :, :, 4:, :], crushed_lat[:, :, :, 4:, :], atol=1e-5))
+        _, y15_before, _ = protection._compute_rgb_photometric_stats(crushed_lat)
+        _, y15_after, _ = protection._compute_rgb_photometric_stats(out_crushed)
+        self.assertGreater(y15_after.item(), y15_before.item() + 0.01)
+
+        # Case C: brighter dark-to-bright pan (shadows are brighter than root): shadow floor never pulls down.
+        bright_rgb = root_rgb.clone()
+        bright_rgb[:, :, :, :4, :] = -0.35
+        bright_lat = _latent_from_rgb_map(bright_rgb)
+        out_bright = protection._apply_rgb_photometric_anchor(bright_lat, root_p95, root_y15, alpha=0.8)
+        self.assertTrue(torch.allclose(out_bright, bright_lat, atol=1e-5))
+
+    def test_scene_cut_gate_and_flat_frame_bypass(self):
+        base_rgb = torch.zeros(1, 3, 2, 8, 8)
+        base_rgb[:, :, :, :4, :] = -0.40
+        base_rgb[:, :, :, 4:, :] = 0.30
+        x = _latent_from_rgb_map(base_rgb)
+        curr_p95, _, _ = protection._compute_rgb_photometric_stats(x)
+
+        # ||d_rgb|| = 0.15 (<= 0.22) -> gate = 1.0
+        d_small = torch.tensor([0.15, 0.0, 0.0])
+        out_small = protection._apply_rgb_photometric_anchor(x, curr_p95 + d_small, None, alpha=1.0)
+        # ||d_rgb|| = 0.32 (midpoint of [0.22, 0.42]) -> gate = 0.5; step is clamped to 0.12 * 0.5 = 0.06
+        d_mid = torch.tensor([0.32, 0.0, 0.0])
+        out_mid = protection._apply_rgb_photometric_anchor(x, curr_p95 + d_mid, None, alpha=1.0)
+        shift_small = (out_small - x).norm().item()
+        shift_mid = (out_mid - x).norm().item()
+        self.assertGreater(shift_small, 0.05)
+        self.assertAlmostEqual(shift_mid / shift_small, 0.5, places=2)
+
+        # ||d_rgb|| = 0.50 (>= 0.42) -> strict no-op
+        d_cut = torch.tensor([0.50, 0.0, 0.0])
+        out_cut = protection._apply_rgb_photometric_anchor(x, curr_p95 + d_cut, None, alpha=1.0)
+        self.assertTrue(torch.equal(out_cut, x))
+
+        # Flat degenerate tensor (rgb_std < 0.10) -> strict no-op
+        flat_x = _latent_from_rgb_map(torch.full((1, 3, 2, 8, 8), 0.1))
+        out_flat = protection._apply_rgb_photometric_anchor(flat_x, curr_p95 + d_small, None, alpha=1.0)
+        self.assertTrue(torch.equal(out_flat, flat_x))
+
+    def test_photometric_mode_end_to_end_continuation_post_cut_cut_memory_and_ending_fade(self):
+        torch.manual_seed(304)
+        latent, segment, front = carried(ending=True)
+        prepared, originals = protection.prepare_latent(latent, segment, front)
+        anc_rgb = torch.zeros(1, 3, 12, 4, 4)
+        anc_rgb[:, :, :, :2, :] = -0.50
+        anc_rgb[:, :, :, 2:, :] = 0.45
+        anchor = _latent_from_rgb_map(anc_rgb)
+
+        # (a) same_shot=True continuation with ending_video + cond_video_latents visual-memory ref
+        kf_t = torch.randn(1, 24, 1, 4, 4)
+        user_t = torch.randn(1, 24, 5, 4, 4)
+        mem_rgb = torch.zeros(1, 3, 5, 4, 4)
+        mem_rgb[:, :, :, :2, :] = -0.60
+        mem_rgb[:, :, :, 2:, :] = 0.35
+        mem_t = _latent_from_rgb_map(mem_rgb)
+        payload = {
+            'keyframes': [{'latent': kf_t}],
+            'refs': [
+                {'kind': 'video', 'latent': user_t},
+                {'kind': 'video', 'latent': mem_t, 'h3c_memory': True},
+            ],
+            'cond_video_latents': [kf_t, user_t, mem_t],
+        }
+        base = patcher()
+        with mock.patch.object(protection, '_current_source'):
+            model, receipt = protection.patch_model(
+                base, prepared, segment, originals, None,
+                dict(method=protection.METHOD, source_stamp=[1, 2]),
+                anchor_video=anchor, anchor_offset=0, strength=0.70, mode='photometric')
+            outputs, guider = run(model, prepared, steps=3, payload=payload)
+        self.assertTrue(receipt.complete)
+        self.assertEqual(receipt.descriptor['protection_mode'], 'photometric')
+        for out in outputs:
+            self.assertTrue(torch.equal(out['samples'].tensors[0][:, :, :12], originals))
+            self.assertTrue(torch.equal(out['samples'].tensors[0][:, :, -7:], segment.ending_video))
+        seen = guider.seen_payloads[0]['cond_video_latents']
+        self.assertTrue(torch.equal(seen[0], kf_t))
+        self.assertTrue(torch.equal(seen[1], user_t))
+        self.assertFalse(torch.equal(seen[2], mem_t))
+
+        # (b) same_shot=False post-cut continuation uses tail_stats photometric target (not distant root).
+        tail_rgb = torch.zeros(1, 3, 12, 4, 4)
+        tail_rgb[:, :, :, :2, :] = -0.30
+        tail_rgb[:, :, :, 2:, :] = 0.25
+        tail_stats = protection.compute_carried_tail_stats(_latent_from_rgb_map(tail_rgb))
+        root_stats = protection.compute_phase_stats(_latent_from_rgb_map(anc_rgb + 0.15), abs_offset=0)
+        gen = _latent_from_rgb_map(tail_rgb - 0.08)
+        out_post_cut = protection._stabilize_video(
+            gen, root_stats, abs_offset=12, strength=1.0, match_mean=False, photometric=True,
+            tail_stats=tail_stats, same_shot=False)
+        p95_post_cut, _, _ = protection._compute_rgb_photometric_stats(out_post_cut)
+        self.assertLess(abs(p95_post_cut.mean().item() - 0.25), 0.04)
+
+        # (c) cut_memory (originals is None) completes cleanly in photometric mode.
+        tokens = timing.tokens_for_frames(90)
+        cm_latent = dict(samples=NestedTensor((torch.randn(1, 24, tokens, 4, 4),
+                                               torch.randn(1, 32, 2, timing.ticks_for_frames(90)))))
+        cm_plan = nodes.SegmentPlan(None, 0, 0, 90, (4, 4), None, None,
+                                    protection_source=dict(status='ready', mode='cut_memory', context_noise=False))
+        cm_prep, cm_orig = protection.prepare_latent(cm_latent, cm_plan)
+        with mock.patch.object(protection, '_current_source'):
+            cm_model, cm_receipt = protection.patch_model(
+                base, cm_prep, cm_plan, cm_orig, None,
+                dict(method=protection.METHOD, mode='cut_memory', source_stamp=[1, 2]),
+                anchor_video=anchor, anchor_offset=0, strength=0.70, mode='photometric')
+            run(cm_model, cm_prep, steps=2)
+        self.assertTrue(cm_receipt.complete)
+        self.assertEqual(cm_receipt.descriptor['protection_mode'], 'photometric')
+
+
 if __name__ == '__main__':
     unittest.main()

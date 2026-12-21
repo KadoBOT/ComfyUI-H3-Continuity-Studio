@@ -38,7 +38,16 @@ HF5_OVERSHOOT_RATIO = 1.02
 HF5_SOFT_KNEE_HEADROOM = 0.08
 FRAMING_TAIL_TIEBREAK = 0.02
 PHOTO_RIDGE_LAMBDA = 0.015
-MODES = ('full', 'contrast_only')
+PHOTO_MAX_RGB_STEP = 0.12
+PHOTO_GATE_FULL = 0.22
+PHOTO_GATE_ZERO = 0.42
+PHOTO_MIN_RGB_STD = 0.10
+PHOTO_SHADOW_ALPHA = 0.35
+PHOTO_SHADOW_MARGIN = 0.04
+PHOTO_SHADOW_MAX_DY = 0.06
+PHOTO_SHADOW_Y_MID = -0.50
+PHOTO_SHADOW_MIN_GATE = 0.25
+MODES = ('full', 'photometric', 'contrast_only')
 
 # Exact 24ch -> 3D linear RGB projection matching comfy/latent_formats.py MiniMaxH3Video ([-1, +1] range).
 _H3_LATENT_RGB_FACTORS = torch.tensor([
@@ -485,6 +494,52 @@ def _compute_rgb_photometric_stats(z):
     return rgb_p95, y_p15, rgb_std
 
 
+def _apply_rgb_photometric_anchor(x_sub, root_p95, root_y_p15, alpha, *,
+                                  ramp_sub=None, shadow_alpha=PHOTO_SHADOW_ALPHA):
+    """Anchor 3D linear RGB subspace ([-1, +1]) to root p95 highlight and post-lift y_p15 shadow floor.
+
+    Uses the Tikhonov ridge pseudoinverse so all 21 orthogonal geometry/texture/motion channels remain
+    strictly untouched, and gates smoothly to 0 across genuine scene/lighting shifts [0.22, 0.42].
+    """
+    if (root_p95 is None or alpha <= 1e-5 or x_sub.ndim != 5
+            or int(x_sub.shape[1]) != 24 or x_sub.shape[2] == 0):
+        return x_sub
+    curr_p95, _, rgb_std = _compute_rgb_photometric_stats(x_sub)
+    if curr_p95 is None or rgb_std < PHOTO_MIN_RGB_STD:
+        return x_sub
+    target_p95 = root_p95.to(device=x_sub.device, dtype=torch.float32).flatten()[:3]
+    d_rgb = target_p95 - curr_p95
+    norm_d = float(d_rgb.norm().item())
+    if norm_d >= PHOTO_GATE_ZERO:
+        return x_sub
+    gate = (1.0 if norm_d <= PHOTO_GATE_FULL
+            else max(0.0, 1.0 - (norm_d - PHOTO_GATE_FULL) / max(1e-5, PHOTO_GATE_ZERO - PHOTO_GATE_FULL)))
+    eff_alpha = float(alpha) * gate
+    pinv = _H3_RGB_RIDGE_PINV.to(device=x_sub.device, dtype=torch.float32)
+
+    out = x_sub
+    if norm_d >= 1e-4 and eff_alpha > 1e-5:
+        d_clamped = d_rgb.clamp(-PHOTO_MAX_RGB_STEP, PHOTO_MAX_RGB_STEP) * eff_alpha
+        dz = (d_clamped @ pinv).view(1, 24, 1, 1, 1)
+        out = out + (dz * ramp_sub if ramp_sub is not None else dz)
+
+    if root_y_p15 is not None and shadow_alpha > 1e-4 and gate > PHOTO_SHADOW_MIN_GATE:
+        a = _H3_LATENT_RGB_FACTORS.to(device=out.device, dtype=torch.float32)
+        bias = _H3_LATENT_RGB_BIAS.to(device=out.device, dtype=torch.float32)
+        rgb_map = torch.einsum('bcthw,cd->bdthw', out.float(), a) + bias.view(1, 3, 1, 1, 1)
+        y_map = 0.299 * rgb_map[:, 0:1] + 0.587 * rgb_map[:, 1:2] + 0.114 * rgb_map[:, 2:3]
+        post_y_p15 = float(torch.quantile(y_map.flatten(), 0.15).item())
+        r_y15 = float(root_y_p15.flatten()[0].item())
+        crush = r_y15 - post_y_p15 - PHOTO_SHADOW_MARGIN
+        if crush > 0.0:
+            dy = min(PHOTO_SHADOW_MAX_DY, crush * float(shadow_alpha) * gate)
+            w_dark = ((PHOTO_SHADOW_Y_MID - y_map) / max(0.50, PHOTO_SHADOW_Y_MID - post_y_p15)).clamp(0.0, 1.0)
+            dz_gray = (torch.tensor([dy, dy, dy], device=out.device, dtype=torch.float32) @ pinv).view(1, 24, 1, 1, 1)
+            delta_dark = dz_gray * w_dark
+            out = out + (delta_dark * ramp_sub if ramp_sub is not None else delta_dark)
+    return out
+
+
 def _weighted_hf_rms(high, flat_mask):
     w_den = flat_mask.sum(dim=(2, 3, 4), keepdim=True).clamp_min(1e-6)
     return torch.sqrt(((high * high) * flat_mask).sum(dim=(2, 3, 4), keepdim=True) / w_den).clamp_min(1e-5)
@@ -583,14 +638,14 @@ def _soft_clamp_delta(delta, cap):
 def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=True,
                      mean_strength=None, tail_stats=None, same_shot=True,
                      seam_feather=0, seam_ramp=0, end_ramp=0,
-                     local_mean=False, phase1_std_headroom=1.0):
-    """Phase-aware per-channel upper-clamped std, seam-feathered mean alignment, and 3x3 HF damping."""
+                     local_mean=False, phase1_std_headroom=1.0, photometric=False):
+    """Phase-aware per-channel upper-clamped std, seam-feathered mean/photometric anchor, and dual-scale HF damping."""
     orig_dtype = video.dtype
     z = video.float()
     t = z.shape[2]
     detail_w = float(strength)
     mean_w = detail_w if mean_strength is None else float(mean_strength)
-    if detail_w <= 0.0 and (not match_mean or mean_w <= 0.0):
+    if detail_w <= 0.0 and ((not match_mean and not photometric) or mean_w <= 0.0):
         return video
     p0 = [k for k in range(t) if (abs_offset + k) % 5 == 0]
     p1 = [k for k in range(t) if (abs_offset + k) % 5 != 0]
@@ -660,7 +715,16 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
         else:
             mean_out = cur_mean
 
-        out[:, :, idx] = centered_out + mean_out
+        phase_out = centered_out + mean_out
+        if photometric and mean_w > 0.0 and int(z.shape[1]) == 24:
+            target_ph = tail_stats[phase] if (tail_stats is not None and not same_shot) else ph_stats
+            t_p95 = target_ph[4] if len(target_ph) > 4 else None
+            t_y15 = target_ph[5] if len(target_ph) > 5 else None
+            phase_out = _apply_rgb_photometric_anchor(
+                phase_out, t_p95, t_y15, alpha=mean_w, ramp_sub=detail_ramp,
+                shadow_alpha=PHOTO_SHADOW_ALPHA * min(1.0, mean_w))
+
+        out[:, :, idx] = phase_out
 
     return out.to(dtype=orig_dtype)
 
@@ -851,6 +915,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     if not math.isfinite(feature_guard) or not 0.0 <= feature_guard <= 1.0:
         raise ValueError(f'{WHO}: feature_guard must be between 0.0 and 1.0.')
     match_mean = (mode == 'full')
+    photometric = (mode == 'photometric')
 
     m = model.clone()
     m.model_options['h3c_protection'] = True
@@ -931,7 +996,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         step_idx = min(range(n_steps), key=lambda k: abs(sched[k] - sigma))
         u = step_idx / max(1, n_steps - 1) if n_steps > 1 else 0.0
         mean_w, detail_w = _schedule_weights(strength, u)
-        if detail_w <= 0 and (not match_mean or mean_w <= 0):
+        if detail_w <= 0 and ((not match_mean and not photometric) or mean_w <= 0):
             return packed
         if shapes is None or len(shapes) != 2:
             raise ValueError(f'{WHO}: missing native packed AV shapes for stabilization.')
@@ -951,6 +1016,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
                 end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
                 local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
+                photometric=photometric,
             )
             parts = ([video_x0[:, :, :ctx_tok]] if ctx_tok > 0 else []) + [gen] + (
                 [video_x0[:, :, gen_end:]] if end_tok > 0 else [])
@@ -1015,6 +1081,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                                     ref_in, dev_st, abs_offset=0,
                                     strength=eff_ref_w, mean_strength=ref_mean_w, match_mean=match_mean,
                                     phase1_std_headroom=PHASE1_STD_HEADROOM,
+                                    photometric=photometric,
                                 )
                                 new_cond_lats[idx] = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
                         ref_cache[cache_key] = new_cond_lats

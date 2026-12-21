@@ -113,7 +113,7 @@ class ProtectionSaveTest(unittest.TestCase):
         self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'strength').default, 0.70)
         mode_in = next(v for v in schema.inputs if v.id == 'mode')
         self.assertEqual(mode_in.default, 'full')
-        self.assertEqual(list(mode_in.options), ['full', 'contrast_only'])
+        self.assertEqual(list(mode_in.options), ['full', 'photometric', 'contrast_only'])
         self.assertEqual(next(v for v in schema.inputs if v.id == 'attention_balance').default, 1.0)
         self.assertEqual([v.io_type for v in schema.outputs],['MODEL','LATENT','H3C_SEGMENT','STRING'])
         self.assertIn(cls,asyncio.run(extension.H3ContinuityExtension().get_node_list()))
