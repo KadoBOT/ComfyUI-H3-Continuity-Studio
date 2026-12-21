@@ -25,6 +25,7 @@ from . import audio_halo, latents, media, store, timing
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 
 EXPORT_AUDIO_NORMALIZE_MODES = ("raw", "film_std5")
+CONTEXT_VIDEO_OUTPUT_MODES = ("full_clip", "new_frames_only")
 _SUFFIX_SAFE_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
@@ -731,3 +732,220 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             loop_trim=loop_trim,
         )
         return io.NodeOutput(video_path, info, ui=ui.PreviewText(info))
+
+
+def decode_context_av(
+    samples: dict,
+    vae,
+    *,
+    audio_vae=None,
+    segment=None,
+    audio_normalize: str = "raw",
+    halo_ticks: int = audio_halo.DEFAULT_HALO_TICKS,
+    core_ticks: int = audio_halo.DEFAULT_CORE_TICKS,
+    video_output: str = "full_clip",
+) -> tuple[torch.Tensor, dict | None, str]:
+    """Decode one MiniMax H3 AV latent with Halo audio lookback and optional 1-chunk-warmed `new_frames_only` crop."""
+    if video_output not in CONTEXT_VIDEO_OUTPUT_MODES:
+        raise ValueError(
+            f"H3 Context AV Decode: video_output must be one of {CONTEXT_VIDEO_OUTPUT_MODES}, got {video_output!r}."
+        )
+    if audio_normalize not in audio_halo.AUDIO_NORMALIZE_MODES:
+        raise ValueError(
+            f"H3 Context AV Decode: audio_normalize must be one of {audio_halo.AUDIO_NORMALIZE_MODES}, got {audio_normalize!r}."
+        )
+
+    video, audio_latent = latents.split_h3_latent(samples, "H3 Context AV Decode")
+    video, audio_latent = video[:1], audio_latent[:1]
+    total_frames = timing.frames_for_tokens(int(video.shape[2]))
+
+    context_frames = int(getattr(segment, "context_frames", 0) or 0) if segment is not None else 0
+    seq = getattr(segment, "sequence", None) if segment is not None else None
+    prev_video = getattr(seq, "video", None) if seq is not None else None
+    prev_audio = getattr(seq, "audio", None) if seq is not None else None
+    prev_frames = 0
+    if prev_video is not None and getattr(prev_video, "ndim", 0) == 5:
+        prev_frames = timing.frames_for_tokens(int(prev_video.shape[2]))
+    elif seq is not None and isinstance(getattr(seq, "base", None), dict):
+        prev_frames = int(seq.base.get("frames") or 0)
+
+    is_noncausal = bool(getattr(getattr(vae, "first_stage_model", None), "noncausal", False))
+    skipped_chunks = 0
+    video_note = ""
+
+    if video_output == "full_clip" or context_frames <= 0:
+        if (
+            context_frames == 5
+            and not is_noncausal
+            and prev_video is not None
+            and int(prev_video.shape[2]) >= 7
+            and tuple(prev_video.shape[3:]) == tuple(video.shape[3:])
+        ):
+            pre_v = prev_video[:1, :, -7:-2].to(device=video.device, dtype=video.dtype)
+            warmed_v = torch.cat([pre_v, video], dim=2)
+            dec_mode, chunks = iter_video_vae_chunks(vae, warmed_v)
+            images = torch.cat(list(chunks), dim=0)[17 : 17 + total_frames]
+            video_note = f"{dec_mode} (5-token seam warm-up)"
+        else:
+            dec_mode, chunks = iter_video_vae_chunks(vae, video)
+            images = torch.cat(list(chunks), dim=0)[:total_frames]
+            video_note = dec_mode
+    else:
+        # Lightweight `new_frames_only` mode
+        if is_noncausal:
+            dec_mode, chunks = iter_video_vae_chunks(vae, video)
+            images = torch.cat(list(chunks), dim=0)[context_frames:total_frames]
+            video_note = f"{dec_mode} (noncausal cropped to new frames)"
+        else:
+            ctx_tokens = timing.tokens_for_frames(context_frames)
+            if ctx_tokens >= 7:
+                start_tok = ctx_tokens - 7
+                skipped_chunks = start_tok // 5
+                dec_mode, chunks = iter_video_vae_chunks(vae, video[:, :, start_tok:])
+                warmup_frames = timing.frames_for_tokens(7)  # 22
+                images = torch.cat(list(chunks), dim=0)[warmup_frames:]
+                video_note = f"{dec_mode} (skipped {skipped_chunks} carried {'chunk' if skipped_chunks == 1 else 'chunks'})"
+            elif (
+                prev_video is not None
+                and int(prev_video.shape[2]) >= 7
+                and tuple(prev_video.shape[3:]) == tuple(video.shape[3:])
+            ):
+                pre_v = prev_video[:1, :, -7:-2].to(device=video.device, dtype=video.dtype)
+                warmed_v = torch.cat([pre_v, video], dim=2)
+                dec_mode, chunks = iter_video_vae_chunks(vae, warmed_v)
+                warmup_frames = timing.frames_for_tokens(7)  # 22
+                images = torch.cat(list(chunks), dim=0)[warmup_frames:]
+                video_note = f"{dec_mode} (5-token prev warm-up)"
+            else:
+                dec_mode, chunks = iter_video_vae_chunks(vae, video)
+                images = torch.cat(list(chunks), dim=0)[context_frames:total_frames]
+                video_note = dec_mode
+
+    audio_out = None
+    audio_note = "no audio_vae"
+    if audio_vae is not None:
+        sr = audio_halo._resolve_sample_rate(audio_vae)
+        hop = audio_halo._resolve_hop(audio_vae, sr)
+        tail_start = (
+            timing.audio_tail_start(prev_frames, int(prev_audio.shape[-1]), context_frames)
+            if (context_frames > 0 and prev_audio is not None and prev_frames >= context_frames)
+            else None
+        )
+        if video_output == "full_clip" or context_frames <= 0:
+            prepend_audio = (
+                prev_audio[:1, ..., max(0, tail_start - int(halo_ticks)) : tail_start]
+                if (tail_start is not None and tail_start > 0 and int(halo_ticks) > 0)
+                else None
+            )
+            wave, sr = audio_halo.decode_audio_halo(
+                audio_vae,
+                audio_latent,
+                core_ticks=int(core_ticks),
+                halo_ticks=int(halo_ticks),
+                prepend_latent=prepend_audio,
+                normalize=audio_normalize,
+            )
+            pre_used = min(int(halo_ticks), int(prepend_audio.shape[-1])) if prepend_audio is not None else 0
+            audio_out = {"waveform": wave.unsqueeze(0), "sample_rate": sr}
+            audio_note = f"halo={int(halo_ticks)} (prev_lookback={pre_used}), gain={audio_normalize}"
+        else:
+            start_sample = timing.sample_at_frame(context_frames, sr)
+            want_samples = max(0, timing.sample_at_frame(total_frames, sr) - start_sample)
+            start_tick = min(start_sample // hop, max(0, int(audio_latent.shape[-1]) - 1))
+            local_offset = max(0, start_sample - start_tick * hop)
+
+            cur_pre = audio_latent[:1, ..., max(0, start_tick - int(halo_ticks)) : start_tick]
+            if start_tick < int(halo_ticks) and tail_start is not None and tail_start > 0:
+                need_prev = int(halo_ticks) - start_tick
+                prev_pre = prev_audio[:1, ..., max(0, tail_start - need_prev) : tail_start].to(
+                    device=audio_latent.device, dtype=audio_latent.dtype
+                )
+                prepend_audio = torch.cat([prev_pre, cur_pre], dim=-1) if cur_pre.shape[-1] > 0 else prev_pre
+            else:
+                prepend_audio = cur_pre if cur_pre.shape[-1] > 0 else None
+
+            raw_wave, sr = audio_halo.decode_audio_halo(
+                audio_vae,
+                audio_latent[..., start_tick:],
+                core_ticks=int(core_ticks),
+                halo_ticks=int(halo_ticks),
+                prepend_latent=prepend_audio,
+                normalize="raw",
+            )
+            sliced = raw_wave[:, local_offset : local_offset + want_samples]
+            wave = audio_halo.fit_audio_samples(sliced, want_samples, sr, tolerance_samples=max(hop, 800))
+            if audio_normalize == "std5":
+                wave = audio_halo.apply_std5_normalization(wave)
+            pre_used = min(int(halo_ticks), int(prepend_audio.shape[-1])) if prepend_audio is not None else 0
+            audio_out = {"waveform": wave.unsqueeze(0), "sample_rate": sr}
+            audio_note = f"halo={int(halo_ticks)} (lookback={pre_used}), gain={audio_normalize}"
+
+    info = (
+        f"H3 Context AV Decode ({video_output}): {int(images.shape[0])} frames "
+        f"({timing.seconds(int(images.shape[0])):.2f} s), video={video_note}, audio={audio_note}."
+    )
+    return images, audio_out, info
+
+
+class H3C_ContextAVDecode(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3C_ContextAVDecode",
+            display_name="H3 Context AV Decode",
+            category=CATEGORY,
+            description="Decode one MiniMax H3 AV latent with chunked BigVGAN Halo audio lookback and native raw gain "
+                        "(matching H3 Export Continuous Latent without per-clip VAEDecodeAudio loudness jumps). "
+                        "Use video_output='full_clip' (default) as a drop-in replacement for SeparateAVLatent + VAEDecode + "
+                        "VAEDecodeAudio wired into H3 Save Segment, or 'new_frames_only' for lightweight preview.",
+            inputs=[
+                io.Latent.Input("samples", tooltip="MiniMax H3 sampler output nested AV latent."),
+                io.Vae.Input("vae", tooltip="MiniMax H3 Video VAE."),
+                io.Vae.Input("audio_vae", optional=True, tooltip="MiniMax H3 Audio VAE (BigVGAN)."),
+                SegmentType.Input("segment", optional=True,
+                                  tooltip="From H3 Timeline or H3 Continue: supplies context_frames and previous audio/video halo."),
+                io.Combo.Input("audio_normalize", options=list(audio_halo.AUDIO_NORMALIZE_MODES), default="raw",
+                               optional=True,
+                               tooltip="raw (default): native BigVGAN [-1, 1] gain matching continuous export. "
+                                       "std5: ComfyUI VAEDecodeAudio per-clip max(1, std*5) normalization."),
+                io.Int.Input("halo_ticks", default=audio_halo.DEFAULT_HALO_TICKS, min=0, max=128, step=8,
+                             optional=True, advanced=True,
+                             tooltip="Overlap-discard audio halo ticks per side (40 = 1.0 s; >= 32 covers BigVGAN's ~30.5-tick half-RF)."),
+                io.Int.Input("core_ticks", default=audio_halo.DEFAULT_CORE_TICKS, min=32, max=1024, step=32,
+                             optional=True, advanced=True,
+                             tooltip="Core 40 Hz ticks per BigVGAN chunk (256 = 6.4 s)."),
+                io.Combo.Input("video_output", options=list(CONTEXT_VIDEO_OUTPUT_MODES), default="full_clip",
+                               optional=True, advanced=True,
+                               tooltip="full_clip: full segment length for H3 Save Segment / RIFE / upscalers; "
+                                       "new_frames_only: lightweight 1-chunk-warmed decode of only new frames for fast preview."),
+            ],
+            outputs=[
+                io.Image.Output(display_name="images"),
+                io.Audio.Output(display_name="audio"),
+                io.String.Output(display_name="info"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        samples,
+        vae,
+        audio_vae=None,
+        segment=None,
+        audio_normalize="raw",
+        halo_ticks=audio_halo.DEFAULT_HALO_TICKS,
+        core_ticks=audio_halo.DEFAULT_CORE_TICKS,
+        video_output="full_clip",
+    ) -> io.NodeOutput:
+        images, audio_out, info = decode_context_av(
+            samples,
+            vae,
+            audio_vae=audio_vae,
+            segment=segment,
+            audio_normalize=audio_normalize,
+            halo_ticks=halo_ticks,
+            core_ticks=core_ticks,
+            video_output=video_output,
+        )
+        return io.NodeOutput(images, audio_out, info)

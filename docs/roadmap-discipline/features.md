@@ -1,6 +1,6 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) merged and released as `v2.10.0`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) active on `feat/continuous-latent-decode-audio` at `CL4` (`CL0`–`CL3` passing).
+**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) merged and released as `v2.10.0`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) active on `feat/continuous-latent-decode-audio` at `CL5` (`CL0`–`CL4` passing).
 **Current Phase:** Phase 29: Continuous Latent Decode & Halo Audio Continuation
 
 ## Phase Ledgers
@@ -67,37 +67,37 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 288,
+  "revision": 289,
   "phase": "Phase 29: Continuous Latent Decode & Halo Audio Continuation",
   "active_features": [
-    "CL4"
+    "CL5"
   ],
-  "focus_feature": "CL4",
+  "focus_feature": "CL5",
   "goal": "Implement and verify Phase 29 (Continuous Latent Decode & Halo Audio Continuation, CL1-CL5) on feat/continuous-latent-decode-audio before final PR/merge/release.",
-  "done_when": "CL4 lightweight context-warmed single-clip AV decoder H3C_ContextAVDecode implemented and verified via test_context_av_decode.py.",
-  "last_completed": "CL3 streaming scene-aware continuous latent master exporter H3C_ExportContinuousLatent (test_continuous_latent_export 5/5 + test_mcp_coverage_guardrail PASS).",
-  "in_progress": "Implementing CL4 (decode_context_av + H3C_ContextAVDecode + extension.py/coverage.json) with TDD.",
+  "done_when": "CL5 MCP/docs/skills/MIT attribution parity, isolated 8189 GPU benchmarks, full verification suites, and fresh whole-branch review all pass.",
+  "last_completed": "CL4 context-warmed single-clip AV decoder H3C_ContextAVDecode (test_context_av_decode 5/5 + test_mcp_coverage_guardrail PASS).",
+  "in_progress": "Executing CL5 Part 1 (docs/MCP.md, guide/*, skills/*, THIRD_PARTY_NOTICES.md parity) followed by CL5 Part 2 (isolated 8189 GPU verification + whole-branch review).",
   "next": {
-    "action": "Write failing tests in tests/python/test_context_av_decode.py, implement CL4, verify pass, and proceed to CL5 parity + GPU benchmarks.",
-    "reason": "CL1-CL3 are passing; CL4 completes the single-clip context-warmed decoder pair matching H3C_ExportContinuousLatent."
+    "action": "Update MCP docs, user guide, shipped skills, and THIRD_PARTY_NOTICES.md, run full CPU/MCP/MkDocs suites, then run isolated 8189 GPU Fixture 1 & 2 verification and whole-branch review.",
+    "reason": "CL1-CL4 are all implemented and CPU-verified; CL5 closes documentation parity, GPU proof, and final review."
   },
   "files": [
     "h3_continuity/continuous_decode.py",
     "h3_continuity/extension.py",
     "h3_continuity/agent_api/coverage.json",
-    "tests/python/test_continuous_latent_export.py"
+    "tests/python/test_context_av_decode.py"
   ],
   "repository": {
     "branch": "feat/continuous-latent-decode-audio",
-    "head": "7bba9d7",
+    "head": "07bc123",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
-    "required": "COMFY_ROOT=C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe -m unittest discover -s tests/python -t . -p \"test_context_av_decode.py\" -v",
-    "last_run": "test_continuous_latent_export 5/5 + test_mcp_coverage_guardrail PASS",
+    "required": "node tests/run.mjs; uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v; uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site; git diff --check",
+    "last_run": "test_context_av_decode 5/5 + test_mcp_coverage_guardrail 5/5 PASS",
     "status": "passed",
-    "detail": "CL3 verified cleanly on CPU; starting CL4."
+    "detail": "CL4 verified cleanly on CPU; starting CL5."
   },
   "blockers": [],
   "reload": [
