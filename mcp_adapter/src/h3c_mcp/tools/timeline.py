@@ -15,8 +15,12 @@ from ..context import (
     parse_uint64_seed,
 )
 from ..jobs import (
+    _box_visible_frames,
+    _is_fresh,
+    _is_loop_closing,
     _is_loop_disallowed_box,
     _last_clip_index,
+    _previous_index,
     _tracks_enabled,
 )
 from ..transport import StudioError, encoded
@@ -50,6 +54,8 @@ class TimelineOperation(BaseModel):
         'set_box_cast',
         'set_box_schedule',
         'set_story',
+        'upsert_bridge',
+        'remove_bridge',
     ]
     # Common targeting fields
     box_id: str | None = None
@@ -102,6 +108,17 @@ class TimelineOperation(BaseModel):
     schedule: dict[str, Any] | None = None
     # story
     story_patch: dict[str, Any] | None = None
+    # bridges
+    bridge: dict[str, Any] | None = None
+    bridge_mode: Literal['insert', 'flf2va', 'edit'] | None = None
+    bridge_frames: StrictInt | None = None
+    left_frames: StrictInt | None = None
+    right_frames: StrictInt | None = None
+    bridge_prompt: str | None = None
+    bridge_camera: dict[str, Any] | None = None
+    seam_mode: Literal['auto', 'motion_blur', 'rack_focus', 'foreground_pass'] | None = None
+    bridge_audio_mode: Literal['keep_original', 'regenerate'] | None = None
+    bypass: bool | None = None
 
 
 _AUDIO_MENTION_RE = re.compile(r'(?<![\w@])@(audio\d+)(?!\w)', re.IGNORECASE)
@@ -129,6 +146,22 @@ _STORY_PATCH_FIELDS = _STORY_PATCH_STR_FIELDS | frozenset({
     'prompt_detail',
     'idea_images',
 })
+_BRIDGE_MODES = frozenset({'insert', 'flf2va', 'edit'})
+_INSERT_BRIDGE_FRAMES = frozenset({12, 29, 46})
+_BRIDGE_MIN_FRAMES = 10
+_BRIDGE_MAX_FRAMES = 120
+_BRIDGE_SEAM_MODES = frozenset({'auto', 'motion_blur', 'rack_focus', 'foreground_pass'})
+_BRIDGE_AUDIO_MODES = frozenset({'keep_original', 'regenerate'})
+_BRIDGE_FIELDS = frozenset({
+    'before', 'mode', 'frames', 'left', 'right', 'seed', 'prompt',
+    'camera', 'seam_mode', 'audio_mode', 'bypass',
+})
+_BRIDGE_CAMERA_FIELDS = frozenset({
+    'movement_id', 'variant_id', 'movement', 'direction', 'speed', 'amplitude',
+})
+_BRIDGE_CAMERA_SPEEDS = frozenset({'', 'slow', 'normal', 'fast'})
+_BRIDGE_CAMERA_AMPLITUDES = frozenset({'', 'small', 'normal', 'large'})
+_JOIN_BRIDGES_FEATURE = 'join-bridges-1'
 
 
 def _free_audio_slot(tl: dict[str, Any]) -> str:
@@ -335,6 +368,80 @@ def _validate_story_patch(patch: dict[str, Any]) -> dict[str, Any]:
                 raise StudioError('story.idea_images must be a list of JSON objects.', code='invalid_arguments')
             cleaned[key] = copy.deepcopy(value)
     return cleaned
+
+
+def _validate_bridge_camera(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise StudioError('bridge_camera must be a JSON object.', code='invalid_arguments')
+    unknown = sorted(set(raw.keys()) - _BRIDGE_CAMERA_FIELDS)
+    if unknown:
+        raise StudioError(f"Unknown bridge camera field(s): {', '.join(unknown)}.", code='invalid_arguments')
+    cleaned: dict[str, str] = {}
+    for key, value in raw.items():
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise StudioError(f'bridge camera.{key} must be a string.', code='invalid_arguments')
+        cleaned[key] = value
+    speed = cleaned.get('speed', '')
+    if speed not in _BRIDGE_CAMERA_SPEEDS:
+        raise StudioError('bridge camera.speed must be "", "slow", "normal", or "fast".', code='invalid_arguments')
+    amplitude = cleaned.get('amplitude', '')
+    if amplitude not in _BRIDGE_CAMERA_AMPLITUDES:
+        raise StudioError('bridge camera.amplitude must be "", "small", "normal", or "large".', code='invalid_arguments')
+    if not cleaned.get('movement', '').strip() and not cleaned.get('movement_id', '').strip():
+        raise StudioError('bridge_camera requires a non-empty movement or movement_id.', code='invalid_arguments')
+    return cleaned
+
+
+def _bridge_needs_join_bridges_feature(bridge: dict[str, Any]) -> bool:
+    if not isinstance(bridge, dict):
+        return False
+    mode = bridge.get('mode', 'insert')
+    if mode in ('flf2va', 'edit'):
+        return True
+    return bool(
+        bridge.get('camera')
+        or bridge.get('bypass') is True
+        or 'seam_mode' in bridge
+        or 'audio_mode' in bridge
+    )
+
+
+def _sync_join_bridges_requires(tl: dict[str, Any]) -> None:
+    bridges = tl.get('bridges') or []
+    needed = any(_bridge_needs_join_bridges_feature(b) for b in bridges)
+    if needed:
+        _ensure_requires(tl, _JOIN_BRIDGES_FEATURE)
+    else:
+        reqs = tl.get('requires')
+        if isinstance(reqs, list) and _JOIN_BRIDGES_FEATURE in reqs:
+            reqs[:] = [r for r in reqs if r != _JOIN_BRIDGES_FEATURE]
+            if not reqs:
+                tl.pop('requires', None)
+
+
+def _resolve_bridge_target(tl: dict[str, Any], item: TimelineOperation, payload_before: Any = None) -> tuple[int, dict[str, Any]]:
+    boxes = tl.get('boxes') or []
+    if payload_before is not None and (not isinstance(payload_before, str) or not payload_before.strip()):
+        raise StudioError('bridge.before must be a non-empty box id string.', code='invalid_arguments')
+    if item.box_id is not None:
+        if not isinstance(item.box_id, str) or not item.box_id.strip():
+            raise StudioError('box_id must be a non-empty string.', code='invalid_arguments')
+        if payload_before is not None and payload_before != item.box_id:
+            raise StudioError('box_id and bridge.before must match when both are provided.', code='invalid_arguments')
+        return _find_box(tl, item.box_id)
+    if payload_before is not None:
+        return _find_box(tl, payload_before)
+    explicit_idx = item.box_index if item.box_index is not None else item.index
+    if explicit_idx is not None:
+        if type(explicit_idx) is not int or not 0 <= explicit_idx < len(boxes):
+            raise StudioError(f'Timeline box index {explicit_idx!r} out of range.', code='invalid_arguments')
+        box = boxes[explicit_idx]
+        if not isinstance(box, dict) or not isinstance(box.get('id'), str) or not box['id']:
+            raise StudioError(f'Timeline box at index {explicit_idx} has no valid id.', code='invalid_arguments')
+        return explicit_idx, box
+    raise StudioError('upsert_bridge requires box_id, box_index, or bridge.before.', code='invalid_arguments')
 
 
 def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
@@ -855,6 +962,216 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             story.update(validated_story)
             applied.append('set_story')
 
+        elif op == 'upsert_bridge':
+            raw_bridge: dict[str, Any] = {}
+            if item.bridge is not None:
+                if not isinstance(item.bridge, dict):
+                    raise StudioError('bridge must be a JSON object.', code='invalid_arguments')
+                unknown = sorted(set(item.bridge.keys()) - _BRIDGE_FIELDS)
+                if unknown:
+                    raise StudioError(f"Unknown bridge field(s): {', '.join(unknown)}.", code='invalid_arguments')
+                raw_bridge = copy.deepcopy(item.bridge)
+            idx, box = _resolve_bridge_target(tl, item, raw_bridge.get('before'))
+            box_id = box['id']
+            prev_idx = _previous_index(tl, idx, adjacent=True)
+            if prev_idx is None:
+                raise StudioError(
+                    f'Bridge before box {box_id!r} requires an immediately preceding clip on the same track.',
+                    code='invalid_arguments',
+                )
+            if not _is_fresh(tl, idx):
+                raise StudioError(
+                    f'Bridge before box {box_id!r} requires a clip starting with cut=True (not continuing the previous clip).',
+                    code='invalid_arguments',
+                )
+            bridges = tl.get('bridges')
+            if not isinstance(bridges, list):
+                bridges = []
+                tl['bridges'] = bridges
+            existing_idx = next((i for i, b in enumerate(bridges) if isinstance(b, dict) and b.get('before') == box_id), None)
+            existing = bridges[existing_idx] if existing_idx is not None else None
+            existing_mode = existing.get('mode', 'insert') if existing is not None else None
+            if item.bridge_mode is not None:
+                mode = item.bridge_mode
+            elif 'mode' in raw_bridge and raw_bridge['mode'] is not None:
+                mode = raw_bridge['mode']
+            elif existing_mode in _BRIDGE_MODES:
+                mode = existing_mode
+            else:
+                mode = 'insert'
+            if not isinstance(mode, str) or mode not in _BRIDGE_MODES:
+                raise StudioError('bridge_mode must be insert, flf2va, or edit.', code='invalid_arguments')
+            same_mode = existing is not None and existing_mode == mode
+
+            entry: dict[str, Any] = {'before': box_id, 'mode': mode}
+            if mode == 'edit':
+                if item.bridge_frames is not None or 'frames' in raw_bridge:
+                    raise StudioError(
+                        'edit bridge uses left_frames/right_frames (left/right), not bridge_frames (frames).',
+                        code='invalid_arguments',
+                    )
+                left = (
+                    item.left_frames if item.left_frames is not None
+                    else raw_bridge.get('left', existing.get('left') if same_mode else None)
+                )
+                right = (
+                    item.right_frames if item.right_frames is not None
+                    else raw_bridge.get('right', existing.get('right') if same_mode else None)
+                )
+                if left is None and right is None:
+                    left, right = 18, 19
+                elif left is None or right is None:
+                    raise StudioError(
+                        'edit bridge requires both left_frames and right_frames (or omit both to default to 18 and 19).',
+                        code='invalid_arguments',
+                    )
+                if type(left) is not int or type(right) is not int:
+                    raise StudioError('edit bridge left_frames and right_frames must be integers.', code='invalid_arguments')
+                if left < 1 or right < 1:
+                    raise StudioError('edit bridge left_frames and right_frames must each be >= 1.', code='invalid_arguments')
+                total_edit = left + right
+                if not _BRIDGE_MIN_FRAMES <= total_edit <= _BRIDGE_MAX_FRAMES:
+                    raise StudioError(
+                        f'edit bridge left_frames + right_frames must be between {_BRIDGE_MIN_FRAMES} and {_BRIDGE_MAX_FRAMES}.',
+                        code='invalid_arguments',
+                    )
+                before_vis = _box_visible_frames(tl['boxes'][prev_idx])
+                after_vis = _box_visible_frames(box)
+                if before_vis > 0 and before_vis - left < 1:
+                    raise StudioError(
+                        f'edit bridge left_frames ({left}) must leave at least 1 surviving frame in preceding box ({before_vis} visible).',
+                        code='invalid_arguments',
+                    )
+                min_after = 2 if _is_loop_closing(tl, idx) else 1
+                if after_vis > 0 and after_vis - right < min_after:
+                    raise StudioError(
+                        f'edit bridge right_frames ({right}) must leave at least {min_after} surviving frame(s) in box {box_id!r} ({after_vis} visible).',
+                        code='invalid_arguments',
+                    )
+                entry['left'] = left
+                entry['right'] = right
+            else:
+                if item.left_frames is not None or item.right_frames is not None or 'left' in raw_bridge or 'right' in raw_bridge:
+                    raise StudioError(
+                        f'{mode} bridge uses bridge_frames (frames), not left_frames/right_frames.',
+                        code='invalid_arguments',
+                    )
+                frames = (
+                    item.bridge_frames if item.bridge_frames is not None
+                    else raw_bridge.get('frames', existing.get('frames') if same_mode else (29 if mode == 'insert' else 37))
+                )
+                if type(frames) is not int:
+                    raise StudioError(f'{mode} bridge_frames must be an integer.', code='invalid_arguments')
+                if mode == 'insert' and frames not in _INSERT_BRIDGE_FRAMES:
+                    raise StudioError('insert bridge_frames must be 12, 29, or 46.', code='invalid_arguments')
+                if mode == 'flf2va' and not _BRIDGE_MIN_FRAMES <= frames <= _BRIDGE_MAX_FRAMES:
+                    raise StudioError(
+                        f'flf2va bridge_frames must be between {_BRIDGE_MIN_FRAMES} and {_BRIDGE_MAX_FRAMES}.',
+                        code='invalid_arguments',
+                    )
+                entry['frames'] = frames
+
+            raw_seam = item.seam_mode if item.seam_mode is not None else raw_bridge.get('seam_mode')
+            if mode == 'insert':
+                if raw_seam is not None:
+                    raise StudioError('seam_mode is only supported on flf2va and edit bridges, not insert.', code='invalid_arguments')
+            else:
+                seam = (
+                    raw_seam if raw_seam is not None
+                    else (existing.get('seam_mode') if existing and existing_mode in ('flf2va', 'edit') and existing.get('seam_mode') is not None else 'auto')
+                )
+                if not isinstance(seam, str) or seam not in _BRIDGE_SEAM_MODES:
+                    raise StudioError('seam_mode must be auto, motion_blur, rack_focus, or foreground_pass.', code='invalid_arguments')
+                entry['seam_mode'] = seam
+
+            raw_audio = item.bridge_audio_mode if item.bridge_audio_mode is not None else raw_bridge.get('audio_mode')
+            if mode == 'edit':
+                audio_mode = (
+                    raw_audio if raw_audio is not None
+                    else (existing.get('audio_mode') if existing and existing_mode == 'edit' and existing.get('audio_mode') is not None else 'keep_original')
+                )
+                if not isinstance(audio_mode, str) or audio_mode not in _BRIDGE_AUDIO_MODES:
+                    raise StudioError('bridge_audio_mode must be keep_original or regenerate.', code='invalid_arguments')
+                entry['audio_mode'] = audio_mode
+            else:
+                if raw_audio is not None and raw_audio != 'regenerate':
+                    raise StudioError(
+                        f'bridge_audio_mode={raw_audio!r} is only supported on edit bridges; {mode} bridges always regenerate audio.',
+                        code='invalid_arguments',
+                    )
+
+            raw_seed = (
+                item.seed if item.seed is not None
+                else (raw_bridge['seed'] if 'seed' in raw_bridge else (existing.get('seed') if existing else None))
+            )
+            if raw_seed is not None:
+                entry['seed'] = parse_uint64_seed(raw_seed)
+
+            raw_prompt = (
+                item.bridge_prompt if item.bridge_prompt is not None
+                else (raw_bridge['prompt'] if 'prompt' in raw_bridge else (existing.get('prompt', '') if existing else ''))
+            )
+            if raw_prompt is None:
+                raw_prompt = ''
+            if not isinstance(raw_prompt, str):
+                raise StudioError('bridge_prompt must be a string.', code='invalid_arguments')
+            entry['prompt'] = raw_prompt
+
+            if item.bridge_camera is not None:
+                entry['camera'] = _validate_bridge_camera(item.bridge_camera)
+            elif 'camera' in raw_bridge:
+                if raw_bridge['camera'] is not None:
+                    entry['camera'] = _validate_bridge_camera(raw_bridge['camera'])
+            elif existing and existing.get('camera') is not None:
+                entry['camera'] = copy.deepcopy(existing['camera'])
+
+            if item.bypass is not None:
+                raw_bypass = item.bypass
+            elif 'bypass' in raw_bridge:
+                raw_bypass = raw_bridge['bypass']
+            elif existing and 'bypass' in existing:
+                raw_bypass = existing['bypass']
+            else:
+                raw_bypass = None
+            if raw_bypass is not None:
+                if not isinstance(raw_bypass, bool):
+                    raise StudioError('bypass must be a boolean.', code='invalid_arguments')
+                if raw_bypass is True:
+                    entry['bypass'] = True
+                elif mode in ('flf2va', 'edit'):
+                    entry['bypass'] = False
+
+            if existing_idx is not None:
+                bridges[existing_idx] = entry
+            else:
+                bridges.append(entry)
+            _sync_join_bridges_requires(tl)
+            applied.append(f'upsert_bridge:{box_id}')
+
+        elif op == 'remove_bridge':
+            if item.box_id is not None:
+                if not isinstance(item.box_id, str) or not item.box_id.strip():
+                    raise StudioError('remove_bridge requires a non-empty box_id or box_index.', code='invalid_arguments')
+                target_before = item.box_id
+            else:
+                explicit_idx = item.box_index if item.box_index is not None else item.index
+                if explicit_idx is None:
+                    raise StudioError('remove_bridge requires box_id or box_index.', code='invalid_arguments')
+                boxes = tl.get('boxes') or []
+                if type(explicit_idx) is not int or not 0 <= explicit_idx < len(boxes):
+                    raise StudioError(f'Timeline box index {explicit_idx!r} out of range.', code='invalid_arguments')
+                box_obj = boxes[explicit_idx]
+                if not isinstance(box_obj, dict) or not isinstance(box_obj.get('id'), str) or not box_obj['id']:
+                    raise StudioError(f'Timeline box at index {explicit_idx} has no valid id.', code='invalid_arguments')
+                target_before = box_obj['id']
+            bridges = tl.get('bridges') or []
+            remaining = [b for b in bridges if not (isinstance(b, dict) and b.get('before') == target_before)]
+            if len(remaining) == len(bridges):
+                raise StudioError(f'Bridge before box {target_before!r} not found.', code='invalid_arguments')
+            tl['bridges'] = remaining
+            _sync_join_bridges_requires(tl)
+            applied.append(f'remove_bridge:{target_before}')
+
     return applied
 
 
@@ -929,7 +1246,7 @@ class TimelineTools(ToolGroup):
         expected_revision: dict[str, StrictInt],
         operations: list[TimelineOperation],
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Cast/Bible & Story editor: boxes, seamless loop, trims, splits, freezes, patches, markers, layers, audio, scene maps, Cast entities/style/links/schedules, and timeline.story."""
+        """Revision-checked, uint64-safe NLE, Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit), audio, scene maps, Cast entities/style/links/schedules, and timeline.story."""
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
             expected_num = managed_revision(expected_revision)

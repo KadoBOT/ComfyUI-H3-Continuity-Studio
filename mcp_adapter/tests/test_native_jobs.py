@@ -204,3 +204,65 @@ class NativeJobsTest(unittest.TestCase):
         self.plan()
         request = next(r for r in self.host.requests if r['path'] == '/h3c/timeline/prepare')
         self.assertEqual(json.loads(request['body'])['assets'], assets)
+
+    def test_prepare_selects_insert_flf2va_edit_skips_replace_and_respects_bypass(self):
+        self.line = dict(
+            version=1,
+            requires=['join-bridges-1'],
+            boxes=[
+                dict(id='a', frames=68, seed=1, prompt='A'),
+                dict(id='b', frames=68, seed=2, cut=True, prompt='B'),
+                dict(id='c', frames=68, seed=3, cut=True, prompt='C'),
+                dict(id='d', frames=68, seed=4, cut=True, prompt='D'),
+                dict(id='e', frames=68, seed=5, cut=True, prompt='E'),
+                dict(id='f', frames=68, seed=6, cut=True, prompt='F'),
+            ],
+            bridges=[
+                dict(before='b', mode='replace', left=14, right=15, seed=10, prompt='Legacy replace'),
+                dict(before='c', mode='edit', left=18, right=19, seed=11, prompt='Bypassed edit', bypass=True),
+                dict(before='d', mode='flf2va', frames=37, seed=12, prompt='FLF2VA insert'),
+                dict(before='e', mode='edit', left=18, right=19, seed=13, prompt='Active edit'),
+                dict(before='f', mode='insert', frames=29, seed=14, prompt='Bypassed via timeline only', bypass=True),
+            ],
+        )
+        self.context['timeline'] = self.line
+        self.context['native_status'] = {
+            'boxes': [dict(id=box['id'], status='done', index=i + 1) for i, box in enumerate(self.line['boxes'])],
+            'bridges': [
+                dict(box='b', mode='replace', status='missing'),
+                dict(box='c', mode='edit', bypass=True, status='missing'),
+                dict(box='d', mode='flf2va', bypass=False, status='missing'),
+                dict(box='e', mode='edit', bypass=False, status='missing'),
+                dict(box='f', mode='insert', status='missing'),
+            ],
+        }
+
+        # kind='all' skips legacy replace (b) and bypassed edit (c), picking flf2va (d) first.
+        plan1 = self.plan({'kind': 'all'})
+        self.assertEqual(plan1['plan']['unit'], {'kind': 'bridge', 'id': 'd'})
+
+        # Once flf2va (d) is done, kind='all' picks active edit (e).
+        self.context['native_status']['bridges'][2]['status'] = 'done'
+        plan2 = self.plan({'kind': 'all'})
+        self.assertEqual(plan2['plan']['unit'], {'kind': 'bridge', 'id': 'e'})
+
+        # Once active edit (e) is done, kind='all' skips both bypassed bridges (c, f) and legacy replace (b).
+        self.context['native_status']['bridges'][3]['status'] = 'done'
+        plan3 = self.plan({'kind': 'all'})
+        self.assertIsNone(plan3['plan']['unit'])
+
+        # Explicit kind='bridges' STILL renders a bypassed bridge on demand.
+        plan_bypassed = self.plan({'kind': 'bridges', 'ids': ['c']})
+        self.assertEqual(plan_bypassed['plan']['unit'], {'kind': 'bridge', 'id': 'c'})
+        res = self.render(key='render-bypassed-edit', selection={'kind': 'bridges', 'ids': ['c']})
+        self.assertEqual(res['state'], 'accepted')
+        submitted_tl = json.loads(self.submitted['prompt']['2']['inputs']['timeline'])
+        self.assertEqual(submitted_tl['render_bridge'], 'c')
+
+        # Explicit kind='bridges' on timeline-bypassed insert bridge (f) also works.
+        plan_f = self.plan({'kind': 'bridges', 'ids': ['f']})
+        self.assertEqual(plan_f['plan']['unit'], {'kind': 'bridge', 'id': 'f'})
+
+        # Explicit kind='bridges' on legacy replace (b) stays skipped (unit=None).
+        plan_replace = self.plan({'kind': 'bridges', 'ids': ['b']})
+        self.assertIsNone(plan_replace['plan']['unit'])

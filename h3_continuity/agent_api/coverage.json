@@ -767,6 +767,25 @@
       ],
       "source": "docs/research/2026-11-08-mcp-capability-audit.md"
     },
+    "join_bridges": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-joins"
+      ],
+      "tools": [
+        "h3_get_project",
+        "h3_save_project",
+        "h3_timeline_edit",
+        "h3_story_draft",
+        "h3_timeline_status",
+        "h3_plan_video",
+        "h3_render_video",
+        "h3_timeline_build_video",
+        "h3_takes_list",
+        "h3_takes_use"
+      ],
+      "source": "guide/continuity/joins-and-bridges.md"
+    },
     "long_chains_and_continuity_protection": {
       "exposure": "graph",
       "skills": [

@@ -437,11 +437,26 @@ class NativeJobs:
                     unit = dict(kind='box', id=box['id'], index=index + 1)
                     break
         if unit is None and kind in ('all', 'bridges'):
+            bridge_by_before = {
+                b.get('before'): b
+                for b in (line.get('bridges') or [])
+                if isinstance(b, dict) and isinstance(b.get('before'), str)
+            }
             for row in status.get('bridges', []):
                 identity = row.get('box', row.get('before'))
-                if row.get('mode', 'insert') == 'replace':
+                bridge_def = bridge_by_before.get(identity) or {}
+                mode = row.get('mode') or bridge_def.get('mode') or 'insert'
+                if mode not in ('insert', 'flf2va', 'edit'):
                     continue
-                if (kind == 'bridges' and identity in ids) or (kind == 'all' and row.get('status') != 'done'):
+                is_bypassed = (
+                    row.get('bypass') is True
+                    or (row.get('bypass') is None and bridge_def.get('bypass') is True)
+                    or row.get('status') == 'bypassed'
+                )
+                if kind == 'bridges' and identity in ids:
+                    unit = dict(kind='bridge', id=identity)
+                    break
+                if kind == 'all' and not is_bypassed and row.get('status') != 'done':
                     unit = dict(kind='bridge', id=identity)
                     break
         if unit is None and kind == 'layers':
