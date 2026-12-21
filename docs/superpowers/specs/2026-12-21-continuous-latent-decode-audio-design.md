@@ -71,7 +71,7 @@ Phase 28 (`v2.10.0`) stabilized long-chain MiniMax H3 video generation inside th
 
 | Module / File | Responsibility | Phase Item |
 |---|---|---|
-| `h3_continuity/audio_halo.py` *(new)* | Chunked overlap-discard BigVGAN audio decoder (`decode_audio_halo`), gain normalization (`raw` / `std5` / `film_std5`), and chunked 16-tap Hann-windowed sinc A/V rate matcher (`fit_audio_samples`) | `CL1`, `CL3`, `CL4` |
+| `h3_continuity/audio_halo.py` *(new)* | Chunked overlap-discard BigVGAN audio decoder (`decode_audio_halo`), gain normalization (`raw` / `std5` / `film_std5`), and chunked 24-tap Kaiser-windowed sinc A/V rate matcher (`fit_audio_samples`) | `CL1`, `CL3`, `CL4` |
 | `h3_continuity/latents.py` | `audio_continuation="guide"` path in `build_continuation` & `build_ending`, `inject_audio_guide`, `drop_guides_before` audio-guide preservation, `stitch_audio_latents` (adaptive 4-tick cosine crossfade), `stitch_scene_latents`, upgraded `join_chain` | `CL2`, `CL3` |
 | `h3_continuity/timeline.py` | `AUDIO_CONTINUATION_MODES`, `Timeline.audio_continuation`, `parse()` validation, `layout_key()` sparse hash inclusion | `CL2` |
 | `h3_continuity/nodes.py` | Delegate `decode_raw_audio_latent` to `audio_halo.decode_audio_halo`; wire `audio_continuation` through `prepare_segment` & `SegmentPlan` & `H3C_SaveSegment` metadata (`entry["audio_continuation"]`) | `CL1`, `CL2` |
@@ -151,7 +151,7 @@ def fit_audio_samples(
 
 - When `L_actual == target_samples`: return `waveform`.
 - When `abs(L_actual - target_samples) <= tolerance_samples` (<= 1 tick = 25 ms, which covers all 1–3 clip chains and ALL chains of any length where `new_frames % 3 == 0` such as `90f`/`141f` with `39f` context or `73f`/`124f` with `22f` context): exact trim (if longer) or zero-pad with `media._taper_tail` 2 ms raised-cosine tail fade-out (if shorter) — zero resampling.
-- When `abs(L_actual - target_samples) > tolerance_samples` (long non-multiple-of-3 single-scene chains, typically `0.1%–0.5%` duration mismatch): apply chunked 16-tap (`half_width = 8`) Hann-windowed sinc resampling in pure PyTorch float32 over 65,536-sample output blocks (`O(1)` RAM, > 90 dB stopband attenuation, zero extra dependencies, < 4 cents pitch shift — inaudible while keeping every word across 60s–300s scenes `< 1 ms` aligned to 24 fps video).
+- When `abs(L_actual - target_samples) > tolerance_samples` (long non-multiple-of-3 single-scene chains, typically `0.1%–0.5%` duration mismatch): apply chunked 24-tap (`half_width = 12`, `beta = 9.0`) Kaiser-windowed sinc resampling in pure PyTorch float32 over 65,536-sample output blocks (`O(1)` RAM, > 90 dB stopband attenuation, zero extra dependencies, < 4 cents pitch shift — inaudible while keeping every word across 60s–300s scenes `< 1 ms` aligned to 24 fps video).
 
 ---
 
