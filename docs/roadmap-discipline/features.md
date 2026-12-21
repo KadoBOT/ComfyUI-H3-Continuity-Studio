@@ -1,7 +1,7 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) merged and released as `v2.10.0`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) active on `feat/continuous-latent-decode-audio` at `CL5` (`CL0`–`CL4` passing).
-**Current Phase:** Phase 29: Continuous Latent Decode & Halo Audio Continuation
+**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) merged and released as `v2.10.0`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) COMPLETE (`CL0`–`CL5` all passing on `feat/continuous-latent-decode-audio`, ready for PR / merge / release).
+**Current Phase:** Phase 29: Continuous Latent Decode & Halo Audio Continuation (Complete — awaiting branch integration)
 
 ## Phase Ledgers
 
@@ -67,37 +67,44 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 289,
+  "revision": 290,
   "phase": "Phase 29: Continuous Latent Decode & Halo Audio Continuation",
-  "active_features": [
-    "CL5"
-  ],
-  "focus_feature": "CL5",
-  "goal": "Implement and verify Phase 29 (Continuous Latent Decode & Halo Audio Continuation, CL1-CL5) on feat/continuous-latent-decode-audio before final PR/merge/release.",
-  "done_when": "CL5 MCP/docs/skills/MIT attribution parity, isolated 8189 GPU benchmarks, full verification suites, and fresh whole-branch review all pass.",
-  "last_completed": "CL4 context-warmed single-clip AV decoder H3C_ContextAVDecode (test_context_av_decode 5/5 + test_mcp_coverage_guardrail PASS).",
-  "in_progress": "Executing CL5 Part 1 (docs/MCP.md, guide/*, skills/*, THIRD_PARTY_NOTICES.md parity) followed by CL5 Part 2 (isolated 8189 GPU verification + whole-branch review).",
+  "active_features": [],
+  "focus_feature": "None",
+  "goal": "Complete Phase 29 (Continuous Latent Decode & Halo Audio Continuation, CL0-CL5) on feat/continuous-latent-decode-audio and hand off branch integration (PR / merge / release).",
+  "done_when": "User chooses branch integration option (merge to main, PR, tagged release, or keep branch).",
+  "last_completed": "CL5 isolated GPU benchmarks (BigVGAN Halo, Fixture 1A/1B on ViT3DDecoder & Sol-H3-VAE, Stage B live ComfyUI :8189 Singularity V3 + audio_continuation=guide), MCP/docs/skills/MIT attribution parity, fresh whole-branch pro code review + TDD fixes (3635f89), and final full verification suites.",
+  "in_progress": "None (all Phase 29 features CL0-CL5 are passing).",
   "next": {
-    "action": "Update MCP docs, user guide, shipped skills, and THIRD_PARTY_NOTICES.md, run full CPU/MCP/MkDocs suites, then run isolated 8189 GPU Fixture 1 & 2 verification and whole-branch review.",
-    "reason": "CL1-CL4 are all implemented and CPU-verified; CL5 closes documentation parity, GPU proof, and final review."
+    "action": "Present finishing-a-development-branch integration options (PR, merge to main, tagged release) to user.",
+    "reason": "All of Phase 28 (v2.10.0) and Phase 29 (CL0-CL5) are implemented, GPU-verified, reviewed, and green across JS/Python/MCP/MkDocs."
   },
   "files": [
+    "h3_continuity/audio_halo.py",
     "h3_continuity/continuous_decode.py",
+    "h3_continuity/latents.py",
+    "h3_continuity/nodes.py",
+    "h3_continuity/timeline.py",
+    "h3_continuity/timeline_node.py",
+    "h3_continuity/timeline_api/contracts.py",
     "h3_continuity/extension.py",
     "h3_continuity/agent_api/coverage.json",
-    "tests/python/test_context_av_decode.py"
+    "web/h3c_chain_settings.mjs",
+    "web/h3c_timeline_model.mjs",
+    "mcp_adapter/src/h3c_mcp/tools/timeline.py",
+    "docs/research/2026-12-21-continuous-latent-decode-audio-results.md"
   ],
   "repository": {
     "branch": "feat/continuous-latent-decode-audio",
-    "head": "07bc123",
+    "head": "3635f89",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
-    "required": "node tests/run.mjs; uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v; uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site; git diff --check",
-    "last_run": "test_context_av_decode 5/5 + test_mcp_coverage_guardrail 5/5 PASS",
+    "required": "node tests/run.mjs; uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v; uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site; git diff --check main..HEAD; roadmap.mjs check --strict",
+    "last_run": "JS 739/739 PASS; Python host 1274/1280 PASS (6 pre-existing untouched PromptExecutor.success errors); MCP 93/93 PASS; mkdocs --strict PASS; git diff --check clean",
     "status": "passed",
-    "detail": "CL4 verified cleanly on CPU; starting CL5."
+    "detail": "All Phase 29 features CL0-CL5 passing after final whole-branch review fixes (3635f89)."
   },
   "blockers": [],
   "reload": [
