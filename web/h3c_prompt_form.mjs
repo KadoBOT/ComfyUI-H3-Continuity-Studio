@@ -5,7 +5,7 @@ import {MentionLayer} from './h3c_mentions.mjs?v=afe0720e7d59';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=98daa0533cbc';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
 import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=f413704f3460';
-import {CAMERA_CUE_KEYS,CameraPickerModal,summarizeShotCamera} from './h3c_camera_picker.mjs?v=17181ee17d71';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=d94236326524';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',integrated_multimodal_description:'shots',
@@ -60,12 +60,14 @@ const style=()=>{
 .h3pf-cam-pills{display:flex;flex-wrap:wrap;gap:5px}
 .h3pf-cam-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:4px;font-size:12px;background:#222938;border:1px solid #384359;color:#dce6f5;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .h3pf-cam-pill.muted{background:transparent;border-style:dashed;border-color:#323948;color:#8896ab}
-.h3pf-pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}
-.h3pf-pill{display:inline-flex;align-items:center;gap:4px;min-height:24px;padding:2px 8px;border-radius:4px;border:1px solid #343d4e;background:#1b2029;color:#b8c3d4;font:12px/1.3 inherit;font-weight:500;cursor:pointer;max-width:100%}
-.h3pf-pill:hover:not(:disabled){color:#edf3fc;border-color:#536685;background:#232a36}
-.h3pf-pill[aria-pressed=true]{background:#263c5e;border-color:#6ea5ff;color:#eef5ff}
-.h3pf-pill:disabled{opacity:.4;cursor:default}
-.h3pf-pill-sub{color:#8fa0b8;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px}
+.h3pf-ac-menu{position:absolute;top:calc(100% + 2px);left:0;right:0;z-index:40;max-height:220px;overflow-y:auto;padding:4px;border-radius:6px;background:#181c24;border:1px solid #3c4659;box-shadow:0 10px 26px rgba(0,0,0,.55);display:flex;flex-direction:column;gap:2px}
+.h3pf-ac-group{padding:4px 7px 2px;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:#8796ad}
+.h3pf-ac-note{padding:5px 7px;font-size:11px;line-height:1.35;color:#d6b87c;background:rgba(214,184,124,.09);border:1px solid rgba(214,184,124,.25);border-radius:4px;margin:2px 2px 4px}
+.h3pf-ac-opt{display:flex;flex-direction:column;gap:1px;padding:5px 8px;border-radius:4px;cursor:pointer;text-align:left;color:#dce5f5;font-size:12px;line-height:1.3}
+.h3pf-ac-opt:hover,.h3pf-ac-opt[aria-selected=true]{background:#263c5e;color:#f3f8ff}
+.h3pf-ac-label{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.h3pf-ac-hint{font-size:11px;color:#93a2b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.h3pf-ac-opt[aria-selected=true] .h3pf-ac-hint{color:#c4d8f8}
 `;document.head.append(node);
 };
 
@@ -75,7 +77,7 @@ export class PromptFormPanel {
     this.section=null;this.controls=new Map();this.serial=++ids;this.message='';this.sectionStash=new Map();
     this.advanced=false;this.advancedPins=new Map();this.advancedKept=new Map();this.customRelationships=new Set();
     this.effectSlots=new Map();this.actionSlots=new Map();this.assist=new FieldAssistController(this);this._aiStatusRequested=false;
-    this.cameraPicker=null;this._pickerCtx=null;this._tabsScrollLeft=0;this._tabsResizeObserver=null;
+    this.cameraPicker=null;this._pickerCtx=null;this._tabsScrollLeft=0;this._tabsResizeObserver=null;this._suppressAcFocusKey=null;
   }
   // As the Studio's Story Advanced: on while the clip has advanced details or after the user turns it on; off removes
   // them from the prompt, kept until it comes back on. A read-only Timeline only shows or hides them.
@@ -492,6 +494,102 @@ export class PromptFormPanel {
     }
     return out;
   }
+  _attachAutocomplete(inp,inputWrap,{getState,onPick,allowAppend=false}) {
+    if(!inputWrap)return;
+    inp.removeAttribute('list');
+    inp.setAttribute('role','combobox');
+    inp.setAttribute('aria-autocomplete','list');
+    inp.setAttribute('aria-expanded','false');
+    inp.setAttribute('autocomplete','off');
+    const menu=el('div','h3pf-ac-menu');
+    menu.setAttribute('role','listbox');
+    menu.hidden=true;
+    inputWrap.append(menu);
+
+    let visibleOpts=[];
+    let activeIdx=-1;
+    let isOpen=false;
+
+    const close=()=>{
+      isOpen=false;
+      activeIdx=-1;
+      menu.hidden=true;
+      inp.setAttribute('aria-expanded','false');
+    };
+    const highlight=(idx)=>{
+      activeIdx=idx;
+      const nodes=[...menu.children].filter(n=>n.getAttribute?.('role')==='option');
+      nodes.forEach((n,i)=>n.setAttribute('aria-selected',String(i===activeIdx)));
+    };
+    const pick=(opt)=>{
+      if(!opt)return;
+      const raw=String(inp.value??'');
+      const next=allowAppend&&/\s$/.test(raw)&&opt.target?raw+opt.value:opt.value;
+      close();
+      this._suppressAcFocusKey=inp.dataset?.key??null;
+      inp.value=next;
+      onPick(next);
+    };
+    const renderMenu=()=>{
+      if(this.editor.readOnly?.length){close();return;}
+      const {options=[],note=''}=getState();
+      const raw=String(inp.value??'');
+      const trimmed=raw.trim();
+      const exactMatch=options.some(o=>o.value.toLowerCase()===trimmed.toLowerCase());
+      const query=(allowAppend&&/\s$/.test(raw))||exactMatch?'':trimmed.toLowerCase();
+      visibleOpts=query
+        ?options.filter(o=>o.value.toLowerCase().includes(query)||o.label.toLowerCase().includes(query)||(o.hint??'').toLowerCase().includes(query))
+        :options;
+      if(!visibleOpts.length&&!note){close();return;}
+      const nodes=[];
+      if(note)nodes.push(el('div','h3pf-ac-note',note));
+      let lastGroup=null;
+      visibleOpts.forEach((opt,i)=>{
+        if(opt.group&&opt.group!==lastGroup){lastGroup=opt.group;nodes.push(el('div','h3pf-ac-group',opt.group));}
+        const row=el('div','h3pf-ac-opt');
+        row.setAttribute('role','option');
+        row.dataset.value=opt.value;
+        row.setAttribute('aria-selected',String(i===activeIdx));
+        row.append(el('span','h3pf-ac-label',opt.label));
+        if(opt.hint)row.append(el('span','h3pf-ac-hint',opt.hint));
+        row.addEventListener('mouseenter',()=>highlight(i));
+        row.addEventListener('mousedown',(event)=>{event.preventDefault?.();event.stopPropagation?.();pick(opt);});
+        nodes.push(row);
+      });
+      menu.replaceChildren(...nodes);
+      isOpen=true;
+      menu.hidden=false;
+      inp.setAttribute('aria-expanded','true');
+    };
+
+    inp.addEventListener('focus',()=>{
+      if(this._suppressAcFocusKey&&this._suppressAcFocusKey===inp.dataset?.key){
+        this._suppressAcFocusKey=null;
+        return;
+      }
+      renderMenu();
+    });
+    inp.addEventListener('click',()=>{if(!isOpen)renderMenu();});
+    inp.addEventListener('input',()=>{activeIdx=-1;renderMenu();});
+    inp.addEventListener('blur',()=>close());
+    inp.addEventListener('keydown',(event)=>{
+      if(event.key==='ArrowDown'){
+        event.preventDefault?.();event.stopPropagation?.();
+        if(!isOpen)renderMenu();
+        if(visibleOpts.length)highlight((activeIdx+1)%visibleOpts.length);
+      } else if(event.key==='ArrowUp'){
+        event.preventDefault?.();event.stopPropagation?.();
+        if(!isOpen)renderMenu();
+        if(visibleOpts.length)highlight((activeIdx-1+visibleOpts.length)%visibleOpts.length);
+      } else if(event.key==='Enter'&&isOpen&&activeIdx>=0&&visibleOpts[activeIdx]){
+        event.preventDefault?.();event.stopPropagation?.();
+        pick(visibleOpts[activeIdx]);
+      } else if(event.key==='Escape'&&isOpen){
+        event.preventDefault?.();event.stopPropagation?.();
+        close();
+      }
+    });
+  }
   cueField(parent,section,shot,field,cues,texts,entries,{index=null,pinAdvanced=false,assistScope=section,collector=null}={}) {
     const id=this.editor.video().id;
     const prefix=field.prefix.includes(' N')?field.prefix.replace(' N',' '+index):field.repeatable&&index?`${field.prefix} ${index}`:field.prefix;
@@ -510,79 +608,52 @@ export class PromptFormPanel {
         Boolean(this.editor.readOnly?.length),
       )];
     }
-    let syncPills=null;
+    const isAutocomplete=field.key==='camera_speed'||field.key==='camera_amplitude'||field.key==='camera_subject';
     const commitCue=(text,{structural=false}={})=>{
       if(pinAdvanced)this.advancedPins.set(id,true);
       this.edit(section,at,key,'cue',{...value,text},shot,{structural});
     };
-    const inp=this.field(parent,label,this.drafts.get(key)?.value?.text??value.text,text=>{
-      syncPills?.(text);
-      commitCue(text);
-    },{area:!sug,suggestions:sug,actions,
+    const inp=this.field(parent,label,this.drafts.get(key)?.value?.text??value.text,text=>commitCue(text),{
+      area:!sug&&field.key!=='camera_subject',
+      suggestions:isAutocomplete?null:sug,
+      actions,
       assist:{id:fieldId,fieldKey:field.key,label,
         shotNumber:shot,itemIndex:index,itemLabel:'',suggestions:sug,
-        onAccept:text=>{syncPills?.(text);commitCue(text,{structural:true});}}});
-    let fieldWrap=inp.parentNode;
-    while(fieldWrap&&!fieldWrap.classList?.contains?.('h3pf-field'))fieldWrap=fieldWrap.parentNode;
-    if(fieldWrap&&(field.key==='camera_speed'||field.key==='camera_amplitude')&&sug?.length) {
-      const pillRow=el('div','h3pf-pills');
-      const pills=[];
-      const refresh=(cur)=>{
-        const norm=String(cur??'').trim().toLowerCase();
-        for(const {btn,opt} of pills)btn.setAttribute('aria-pressed',String(norm===opt.toLowerCase()));
+        onAccept:text=>commitCue(text,{structural:true})},
+    });
+    const inputWrap=inp.parentNode;
+    if(field.key==='camera_speed'&&sug?.length) {
+      const hints={Slow:'Unrushed, gradual camera motion',Normal:'Natural steady pace',Fast:'Brisk, urgent movement'};
+      this._attachAutocomplete(inp,inputWrap,{
+        getState:()=>({options:sug.map(opt=>({value:opt,label:opt,hint:hints[opt]??''}))}),
+        onPick:text=>commitCue(text,{structural:true}),
+      });
+    } else if(field.key==='camera_amplitude'&&sug?.length) {
+      const hints={Small:'Subtle shift or tight travel',Normal:'Standard travel distance',Large:'Wide sweeping camera traverse'};
+      this._attachAutocomplete(inp,inputWrap,{
+        getState:()=>({options:sug.map(opt=>({value:opt,label:opt,hint:hints[opt]??''}))}),
+        onPick:text=>commitCue(text,{structural:true}),
+      });
+    } else if(field.key==='camera_subject') {
+      const getRec=()=>recommendCameraSubjects(this._shotCameraCues(section,shot),this._definedSubjects());
+      const syncPlaceholder=()=>{
+        const rec=getRec();
+        if(rec.recommendedCount>=2)inp.placeholder=`Recommended: ${rec.recommendedCount} subjects for ${rec.label}…`;
+        else if(rec.options.length)inp.placeholder='Pick <Subject N> or describe prop / reveal…';
       };
-      for(const opt of sug) {
-        const p=el('button','h3pf-pill',opt);
-        p.type='button';
-        p.setAttribute('aria-label',`${label}: ${opt}`);
-        p.disabled=Boolean(this.editor.readOnly?.length);
-        p.addEventListener('click',()=>{
-          const next=inp.value.trim().toLowerCase()===opt.toLowerCase()?'':opt;
-          inp.value=next;
-          refresh(next);
-          commitCue(next,{structural:true});
-        });
-        pills.push({btn:p,opt});
-        pillRow.append(p);
-      }
-      refresh(inp.value);
-      syncPills=refresh;
-      fieldWrap.append(pillRow);
-    } else if(fieldWrap&&field.key==='camera_subject') {
-      const subjects=this._definedSubjects();
-      if(subjects.length) {
-        const pillRow=el('div','h3pf-pills');
-        const pills=[];
-        const refresh=(cur)=>{
-          const text=String(cur??'').trim();
-          for(const {btn,target} of pills)btn.setAttribute('aria-pressed',String(text===target||text.includes(target)));
-        };
-        for(const {target,name,description} of subjects) {
-          const p=el('button','h3pf-pill');
-          p.type='button';
-          p.setAttribute('aria-label',`${label}: ${target}`);
-          p.title=description?`${target}${name?` (${name})`:''}: ${description}`:`${target}${name?` · ${name}`:''}`;
-          p.disabled=Boolean(this.editor.readOnly?.length);
-          p.append(el('span',null,target));
-          if(name)p.append(el('span','h3pf-pill-sub',name));
-          p.addEventListener('click',()=>{
-            const cur=inp.value.trim();
-            let next;
-            if(cur===target)next='';
-            else if(!cur||/^<Subject \d+>$/.test(cur))next=target;
-            else if(cur.includes(target))next=cur.replace(target,'').replace(/\s{2,}/g,' ').trim();
-            else next=`${cur} ${target}`;
-            inp.value=next;
-            refresh(next);
-            commitCue(next,{structural:true});
-          });
-          pills.push({btn:p,target});
-          pillRow.append(p);
-        }
-        refresh(inp.value);
-        syncPills=refresh;
-        fieldWrap.append(pillRow);
-      }
+      syncPlaceholder();
+      this._attachAutocomplete(inp,inputWrap,{
+        allowAppend:true,
+        getState:()=>{
+          const rec=getRec();
+          syncPlaceholder();
+          const note=rec.needsMoreSubjects
+            ?`${rec.hint}. Add another subject in Subjects & references or type a character/prop.`
+            :(rec.recommendedCount>=2&&!rec.options.length?rec.hint:'');
+          return {options:rec.options,note};
+        },
+        onPick:text=>commitCue(text,{structural:true}),
+      });
     }
     if(collector)collector.push({id:fieldId,fieldKey:field.key,label,shotNumber:shot,itemIndex:index,itemLabel:'',clearable:true,
       suggestions:sug,getValue:()=>inp.value,kind:'cue',section,cueKey:field.key,cueIndex:index});
@@ -813,6 +884,8 @@ export class PromptFormPanel {
     this.assist.beginRender(video.id);
     const active=document.activeElement,key=this.root.contains(active)?active.dataset?.key:null;
     const selection=key&&typeof active.selectionStart==='number'?[active.selectionStart,active.selectionEnd]:null;
+    const savedScroll=[];
+    for(let p=this.root.parentNode;p;p=p.parentNode)if((p.scrollTop||0)>0)savedScroll.push([p,p.scrollTop]);
     this.source=video.prompt;this.root.disabled=!!this.editor.readOnly?.length;this.controls.clear();this.root.replaceChildren();
     const parsed=readPromptFields(this.source,{tags:this.tags()});
     const cues=parsed.sections.flatMap(s=>s.entries.map(entry=>({section:s.key,entry})))
@@ -879,12 +952,21 @@ export class PromptFormPanel {
     advanced.body.hidden=true;advanced.head.dataset.key='Advanced';this.controls.set('Advanced',advanced.head);
     advanced.set(this.advanced,{state:!this.advanced&&cues.length?`${cues.length} hidden`:''});
     legend.append(advanced.root,tabsWrap);this.root.append(legend);
+    const keepActiveTabVisible=()=>{
+      if(!activeTabEl||!(tabs.clientWidth||0))return;
+      const tabLeft=activeTabEl.offsetLeft||0;
+      const tabRight=tabLeft+(activeTabEl.offsetWidth||0);
+      const viewLeft=tabs.scrollLeft||0;
+      const viewRight=viewLeft+tabs.clientWidth;
+      if(tabLeft<viewLeft)tabs.scrollLeft=tabLeft;
+      else if(tabRight>viewRight)tabs.scrollLeft=tabRight-tabs.clientWidth;
+    };
     if(this._tabsScrollLeft)tabs.scrollLeft=this._tabsScrollLeft;
     syncTabScroll();
     if(typeof globalThis.requestAnimationFrame==='function') {
       globalThis.requestAnimationFrame(()=>{
         if(this._tabsScrollLeft)tabs.scrollLeft=this._tabsScrollLeft;
-        activeTabEl?.scrollIntoView?.({block:'nearest',inline:'nearest'});
+        keepActiveTabVisible();
         syncTabScroll();
       });
     }
@@ -896,7 +978,13 @@ export class PromptFormPanel {
     this.discardButton=button('Discard draft',()=>this.discardDrafts());this.discardButton.hidden=!this.hasDrafts();this.root.append(this.discardButton);
     const panel=el('div');panel.setAttribute('role','tabpanel');panel.setAttribute('aria-label',titleOf(this.section));this.root.append(panel);
     let body=panel;
-    const finish=()=>{this.assist.endRender();const restored=this.controls.get(key);if(restored){restored.focus?.();if(selection)restored.setSelectionRange?.(...selection);}};
+    const finish=()=>{
+      this.assist.endRender();
+      for(const [node,top] of savedScroll)node.scrollTop=top;
+      const restored=this.controls.get(key);
+      if(restored){restored.focus?.({preventScroll:true});if(selection)restored.setSelectionRange?.(...selection);}
+      this._suppressAcFocusKey=null;
+    };
     const detail=DETAIL_TABS.find(t=>t.key===this.section);
     if(detail) {
       this.detailTab(body,detail,visual,shotEntries);

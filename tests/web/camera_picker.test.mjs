@@ -4,6 +4,8 @@ import {installDom, findAll, buttonNamed} from './fake_dom.mjs';
 import {
   CameraPickerModal,
   computeCameraCuePatch,
+  matchCameraSelection,
+  recommendCameraSubjects,
   summarizeShotCamera,
 } from '../../web/h3c_camera_picker.mjs';
 
@@ -389,5 +391,95 @@ test('CameraPickerModal supports optional Speed and Amplitude pills for non-stat
   assert.equal(applied[0].camera_movement, '180° Arc');
   assert.equal(applied[0].camera_speed, 'Slow');
   assert.equal(applied[0].camera_amplitude, 'Large');
+  modal.destroy();
+});
+
+test('recommendCameraSubjects recommends tailored 2-subject combinations for OTS, Two-Shot, Face-Off, and Split-Depth', () => {
+  const subjects = [
+    {target: '<Subject 1>', name: 'Mara', description: 'Woman in coat'},
+    {target: '<Subject 2>', name: 'Sato', description: 'Detective'},
+  ];
+
+  const ots = recommendCameraSubjects({composition: 'Over-the-Shoulder (OTS), balanced two-shot staging'}, subjects);
+  assert.equal(ots.recommendedCount, 2);
+  assert.equal(ots.kind, 'ots');
+  assert.equal(ots.needsMoreSubjects, false);
+  assert.equal(ots.options[0].value, "Over <Subject 1>'s shoulder onto <Subject 2>");
+  assert.equal(ots.options[0].recommended, true);
+  assert.equal(ots.options[1].value, "Over <Subject 2>'s shoulder onto <Subject 1>");
+  assert.ok(ots.options.some((o) => o.value === '<Subject 1>' && /Mara/.test(o.hint)));
+
+  const faceoff = recommendCameraSubjects({composition: 'Profile Face-Off, opposing side-profile face-off'}, subjects);
+  assert.equal(faceoff.recommendedCount, 2);
+  assert.equal(faceoff.options[0].value, '<Subject 1> facing <Subject 2>');
+
+  const split = recommendCameraSubjects({composition: 'Foreground / Background Split, deep split-depth'}, subjects);
+  assert.equal(split.recommendedCount, 2);
+  assert.equal(split.options[0].value, '<Subject 1> in foreground and <Subject 2> in background');
+
+  const twoShot = recommendCameraSubjects({composition: 'Two-Shot Balanced, balanced two-shot staging'}, subjects);
+  assert.equal(twoShot.recommendedCount, 2);
+  assert.equal(twoShot.options[0].value, '<Subject 1> and <Subject 2>');
+
+  const single = recommendCameraSubjects({composition: 'Wide Shot, rule-of-thirds'}, subjects);
+  assert.equal(single.recommendedCount, 1);
+  assert.equal(single.options[0].value, '<Subject 1>');
+  assert.ok(single.options.some((o) => o.value === '<Subject 1> and <Subject 2>'));
+
+  const otsOneSubject = recommendCameraSubjects({composition: 'Low Over-the-Shoulder'}, [subjects[0]]);
+  assert.equal(otsOneSubject.recommendedCount, 2);
+  assert.equal(otsOneSubject.needsMoreSubjects, true);
+  assert.equal(otsOneSubject.options[0].value, '<Subject 1>');
+
+  // Modal surfaces 2-subject badge on OTS framing card
+  const modal = new CameraPickerModal({onApply: () => ({ok: true})});
+  modal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});
+  const otsCard = findAll(modal.root, (n) => n.dataset?.id === 'comp-ots')[0];
+  assert.match(otsCard.textContent, /2 subj/);
+  modal.destroy();
+});
+
+test('CameraPickerModal remembers previous framing, movement variant, speed, amplitude, and rig override when reopened', () => {
+  const firstPatch = computeCameraCuePatch({
+    framingId: 'comp-ots-low',
+    movementId: 'move-arc-180',
+    variantId: 'arc-left',
+    cameraSpeed: 'Slow',
+    cameraAmplitude: 'Large',
+  });
+  const matched = matchCameraSelection(firstPatch);
+  assert.equal(matched.framingId, 'comp-ots-low');
+  assert.equal(matched.movementId, 'move-arc-180');
+  assert.equal(matched.variantId, 'arc-left');
+  assert.equal(matched.cameraSpeed, 'Slow');
+  assert.equal(matched.cameraAmplitude, 'Large');
+
+  // Reopening modal with currentCues pre-selects card, variant, speed, and amplitude
+  const applied = [];
+  const modal = new CameraPickerModal({onApply: (patch) => { applied.push(patch); return {ok: true}; }});
+  modal.open({shotNumber: 1, initialMode: 'framing', currentCues: firstPatch});
+  const otsCard = findAll(modal.root, (n) => n.dataset?.id === 'comp-ots-low')[0];
+  assert.equal(otsCard.getAttribute('aria-pressed'), 'true');
+  assert.equal(findAll(modal.root, (n) => n.classList?.contains('h3cam-vchip') && n.textContent === 'Arc Left')[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera speed Slow')[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera amplitude Large')[0].getAttribute('aria-pressed'), 'true');
+
+  // Toggling previously-remembered Slow speed off clears camera_speed on Apply
+  findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera speed Slow')[0].click();
+  buttonNamed(modal.root, 'Apply to Shot 1').click();
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].camera_speed, '');
+  assert.equal(applied[0].camera_amplitude, 'Large');
+
+  // Rig override is also remembered when reopening with framing + rig override applied
+  const rigPatch = computeCameraCuePatch({
+    framingId: 'size-ws',
+    movementId: 'move-selfie',
+    includeRigPosition: true,
+  });
+  modal.open({shotNumber: 1, initialMode: 'movement', currentCues: rigPatch});
+  const rigChk = findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Also update Camera position for rig')[0];
+  assert.ok(rigChk);
+  assert.equal(rigChk.checked, true);
   modal.destroy();
 });

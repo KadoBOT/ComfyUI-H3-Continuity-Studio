@@ -385,6 +385,14 @@ test('Shot card Pick camera applies framing + movement atomically in one undo st
   assert.match(prompt,/Camera direction: Curved arc circling left around the subject/);
   assert.match(h.panel.root.textContent,/Medium close-up/);
   assert.match(h.panel.root.textContent,/Arc Shot/);
+
+  // Re-opening the camera picker on the same shot remembers the selected framing and movement variant
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0].click();
+  assert.equal(modal.isOpen(),true);
+  assert.equal(modal.stagedFramingId,'comp-ots-low');
+  assert.equal(modal.stagedMovementId,'move-arc-180');
+  assert.equal(modal.stagedVariantId,'arc-left');
+  modal.close();
 });
 
 test('Advanced Camera browse buttons open matching tab, Static Shot clears stale direction, and Clear camera removes camera cues',()=>{
@@ -555,37 +563,66 @@ test('Camera triggers use consistent Studio ghost icon buttons, section tabs scr
     assert.equal(btn.childNodes[0].tagName.toLowerCase(),'svg');
   }
 
-  // 4. Camera speed and Camera amplitude quick-pick pills toggle cues cleanly while keeping input editable
-  const fastPill=findAll(h.panel.root,n=>n.classList?.contains('h3pf-pill')&&n.getAttribute?.('aria-label')==='Shot 1 Camera speed: Fast')[0];
-  const largePill=findAll(h.panel.root,n=>n.classList?.contains('h3pf-pill')&&n.getAttribute?.('aria-label')==='Shot 1 Camera amplitude: Large')[0];
-  assert.ok(fastPill&&largePill);
-  fastPill.click();
-  assert.match(h.stored().boxes[0].prompt,/Camera speed: Fast/);
-  assert.equal(findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera speed: Fast')[0].getAttribute('aria-pressed'),'true');
-  // Clicking active pill clears it
-  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera speed: Fast')[0].click();
-  assert.doesNotMatch(h.stored().boxes[0].prompt,/Camera speed:/);
-  largePill.click();
-  assert.match(h.stored().boxes[0].prompt,/Camera amplitude: Large/);
+  // 4. Camera speed and Camera amplitude use scalable Studio autocomplete inputs (no pill buttons below inputs) and preserve parent scroll
+  assert.equal(findAll(h.panel.root,n=>n.classList?.contains('h3pf-pill')).length,0,'Must not render unscalable pill buttons below inputs');
+  const scrollHost=document.createElement('div');
+  scrollHost.append(h.panel.root);
+  scrollHost.scrollTop=320;
 
-  // 5. Hybrid Camera subject chips show <Subject N> (+ Cast name) and work alongside free text
-  const s1Chip=findAll(h.panel.root,n=>n.classList?.contains('h3pf-pill')&&n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 1>')[0];
-  const s2Chip=findAll(h.panel.root,n=>n.classList?.contains('h3pf-pill')&&n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 2>')[0];
-  assert.ok(s1Chip&&s2Chip);
-  assert.ok(s1Chip.parentNode.parentNode.classList.contains('h3pf-field'),'Pills must mount in .h3pf-field, outside .h3pf-input-wrap');
-  assert.match(s1Chip.textContent,/Mara/);
-  s1Chip.click();
-  assert.match(h.stored().boxes[0].prompt,/Camera subject: <Subject 1>/);
-  // Switching single subject to <Subject 2>
-  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 2>')[0].click();
-  assert.match(h.stored().boxes[0].prompt,/Camera subject: <Subject 2>/);
-  // Clicking active chip clears it
-  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 2>')[0].click();
-  assert.doesNotMatch(h.stored().boxes[0].prompt,/Camera subject:/);
-  // Free text + subject chip appends and toggles cleanly
-  h.input('Shot 1 Camera subject','the brass key held by');
-  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 1>')[0].click();
+  const speedInp=formField(h,'Shot 1 Camera speed');
+  assert.equal(speedInp.getAttribute('role'),'combobox');
+  assert.equal(speedInp.getAttribute('list'),null,'Custom autocomplete replaces native datalist');
+  speedInp.fire('focus');
+  const speedMenu=findAll(h.panel.root,n=>n.getAttribute?.('role')==='listbox'&&!n.hidden)[0];
+  assert.ok(speedMenu,'Focusing Camera speed opens autocomplete listbox');
+  const fastOpt=findAll(speedMenu,n=>n.getAttribute?.('role')==='option'&&n.dataset?.value==='Fast')[0];
+  assert.ok(fastOpt);
+  fastOpt.dispatchEvent({type:'mousedown',bubbles:true,preventDefault(){},stopPropagation(){}});
+  assert.match(h.stored().boxes[0].prompt,/Camera speed: Fast/);
+  assert.equal(scrollHost.scrollTop,320,'Selecting autocomplete option must NOT reset vertical scroll to top');
+
+  // Keyboard navigation (ArrowDown + Enter) works on Camera amplitude
+  const ampInp=formField(h,'Shot 1 Camera amplitude');
+  ampInp.value='la';
+  ampInp.fire('input');
+  ampInp.dispatchEvent({type:'keydown',key:'ArrowDown',bubbles:true,preventDefault(){},stopPropagation(){}});
+  ampInp.dispatchEvent({type:'keydown',key:'Enter',bubbles:true,preventDefault(){},stopPropagation(){}});
+  assert.match(h.stored().boxes[0].prompt,/Camera amplitude: Large/);
+  assert.equal(scrollHost.scrollTop,320);
+
+  // 5. Camera subject autocomplete recommends 2 subjects when OTS framing is set, supports Cast filtering and custom free-text append
+  h.input('Shot 1 Composition','Over-the-Shoulder (OTS), balanced two-shot staging');
+  const subjInp=formField(h,'Shot 1 Camera subject');
+  assert.equal(subjInp.tagName,'INPUT');
+  assert.equal(subjInp.getAttribute('role'),'combobox');
+  assert.match(subjInp.placeholder,/2 subjects|Over-the-Shoulder/i);
+  subjInp.fire('focus');
+  const subjMenu=findAll(h.panel.root,n=>n.getAttribute?.('role')==='listbox'&&!n.hidden)[0];
+  assert.ok(subjMenu);
+  const subjOpts=findAll(subjMenu,n=>n.getAttribute?.('role')==='option');
+  assert.equal(subjOpts[0].dataset.value,"Over <Subject 1>'s shoulder onto <Subject 2>");
+  assert.equal(subjOpts[1].dataset.value,"Over <Subject 2>'s shoulder onto <Subject 1>");
+  assert.match(subjMenu.textContent,/Mara/);
+  subjOpts[0].dispatchEvent({type:'mousedown',bubbles:true,preventDefault(){},stopPropagation(){}});
+  assert.match(h.stored().boxes[0].prompt,/Camera subject: Over <Subject 1>'s shoulder onto <Subject 2>/);
+  assert.equal(scrollHost.scrollTop,320);
+
+  // Custom free text with trailing space appends selected <Subject N> cleanly
+  const subjInp2=formField(h,'Shot 1 Camera subject');
+  subjInp2.value='the brass key held by ';
+  subjInp2.fire('input');
+  const s1Opt=findAll(h.panel.root,n=>n.getAttribute?.('role')==='option'&&n.dataset?.value==='<Subject 1>')[0];
+  assert.ok(s1Opt);
+  s1Opt.dispatchEvent({type:'mousedown',bubbles:true,preventDefault(){},stopPropagation(){}});
   assert.match(h.stored().boxes[0].prompt,/Camera subject: the brass key held by <Subject 1>/);
-  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Shot 1 Camera subject: <Subject 1>')[0].click();
-  assert.match(h.stored().boxes[0].prompt,/Camera subject: the brass key held by(?:\n|$)/);
+
+  // When only 1 subject is defined on an OTS shot, autocomplete shows a 2-subject recommendation tip
+  const oneSubj=formHarness({
+    prompt:'subject_definitions:\n<Subject 1> is a woman.\n\ndetailed_description:\n[Shot 1] Hallway.\nComposition: Over-the-Shoulder (OTS), balanced two-shot staging',
+  });
+  openTab(oneSubj,'Camera');
+  const oneInp=formField(oneSubj,'Shot 1 Camera subject');
+  oneInp.fire('focus');
+  const oneMenu=findAll(oneSubj.panel.root,n=>n.getAttribute?.('role')==='listbox'&&!n.hidden)[0];
+  assert.match(oneMenu.textContent,/recommends 2 subjects/i);
 });

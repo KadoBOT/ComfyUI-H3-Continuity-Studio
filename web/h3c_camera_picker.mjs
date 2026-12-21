@@ -73,6 +73,191 @@ export function summarizeShotCamera(cues = {}) {
   return {framing, movement, count};
 }
 
+export function recommendCameraSubjects(cues = {}, subjects = []) {
+  const text = `${cues?.composition ?? ''} ${cues?.camera_position ?? ''}`.trim();
+  const defs = (Array.isArray(subjects) ? subjects : [])
+    .filter((s) => s && String(s.target ?? '').trim())
+    .map((s) => ({
+      target: String(s.target).trim(),
+      name: String(s.name ?? '').trim(),
+      description: String(s.description ?? '').trim(),
+    }));
+
+  let stage = {
+    kind: 'single',
+    recommendedCount: 1,
+    label: '',
+    hint: '',
+    asymmetric: false,
+    formatPair: (a, b) => `${a.target} and ${b.target}`,
+    pairHint: (a, b) => `${a.name || a.target} + ${b.name || b.target}`,
+  };
+  if (/over-the-shoulder|\bots\b/i.test(text)) {
+    stage = {
+      kind: 'ots',
+      recommendedCount: 2,
+      label: 'Over-the-Shoulder',
+      hint: 'Over-the-Shoulder recommends 2 subjects (foreground shoulder + framed subject)',
+      asymmetric: true,
+      formatPair: (a, b) => `Over ${a.target}'s shoulder onto ${b.target}`,
+      pairHint: (a, b) => `${a.name || a.target} shoulder → ${b.name || b.target}`,
+    };
+  } else if (/face-?off/i.test(text)) {
+    stage = {
+      kind: 'faceoff',
+      recommendedCount: 2,
+      label: 'Profile Face-Off',
+      hint: 'Profile Face-Off recommends 2 opposing subjects',
+      asymmetric: false,
+      formatPair: (a, b) => `${a.target} facing ${b.target}`,
+      pairHint: (a, b) => `${a.name || a.target} ↔ ${b.name || b.target}`,
+    };
+  } else if (/split-depth|foreground\s*(?:\/|and)\s*background/i.test(text)) {
+    stage = {
+      kind: 'split-depth',
+      recommendedCount: 2,
+      label: 'Foreground / Background Split',
+      hint: 'Split-Depth recommends 2 subjects (foreground + background)',
+      asymmetric: true,
+      formatPair: (a, b) => `${a.target} in foreground and ${b.target} in background`,
+      pairHint: (a, b) => `${a.name || a.target} (FG) + ${b.name || b.target} (BG)`,
+    };
+  } else if (/two-?shot/i.test(text)) {
+    stage = {
+      kind: 'two-shot',
+      recommendedCount: 2,
+      label: 'Two-Shot',
+      hint: 'Two-Shot recommends 2 subjects',
+      asymmetric: false,
+      formatPair: (a, b) => `${a.target} and ${b.target}`,
+      pairHint: (a, b) => `${a.name || a.target} + ${b.name || b.target}`,
+    };
+  }
+
+  const options = [];
+  const pushPairs = (group, recommended, cap) => {
+    let added = 0;
+    for (let i = 0; i < defs.length && added < cap; i++) {
+      for (let j = stage.asymmetric ? 0 : i + 1; j < defs.length && added < cap; j++) {
+        if (i === j) continue;
+        const a = defs[i], b = defs[j];
+        const value = stage.formatPair(a, b);
+        options.push({
+          value,
+          label: value,
+          hint: stage.pairHint(a, b),
+          group,
+          recommended,
+        });
+        added += 1;
+      }
+    }
+  };
+
+  if (stage.recommendedCount >= 2 && defs.length >= 2) {
+    pushPairs(`Recommended for ${stage.label} (${stage.recommendedCount} subjects)`, true, 12);
+  }
+  for (const s of defs) {
+    const desc = s.description.length > 48 ? `${s.description.slice(0, 47)}…` : s.description;
+    options.push({
+      value: s.target,
+      label: s.target,
+      hint: s.name ? (desc ? `${s.name} · ${desc}` : s.name) : desc,
+      group: 'Subjects',
+      target: s.target,
+      recommended: false,
+    });
+  }
+  if (stage.recommendedCount === 1 && defs.length >= 2) {
+    pushPairs('Multi-subject', false, 6);
+  }
+
+  return {
+    kind: stage.kind,
+    recommendedCount: stage.recommendedCount,
+    label: stage.label,
+    hint: stage.hint,
+    needsMoreSubjects: stage.recommendedCount > defs.length,
+    options,
+  };
+}
+
+export function matchCameraSelection(cues = {}) {
+  const norm = (v) => String(v ?? '').trim().toLowerCase();
+  const comp = norm(cues.composition);
+  const size = norm(cues.shot_size);
+  const pos = norm(cues.camera_position);
+  const moveText = norm(cues.camera_movement);
+  const dirText = norm(cues.camera_direction);
+  const speedText = norm(cues.camera_speed);
+  const ampText = norm(cues.camera_amplitude);
+
+  let framing = null;
+  if (comp) {
+    framing = CAMERA_CATALOG.framing.find((p) => norm(p.cues.composition) === comp)
+      ?? CAMERA_CATALOG.framing.find((p) => comp.startsWith(norm(p.label)) && (!size || norm(p.cues.shot_size) === size))
+      ?? null;
+  }
+
+  let movement = null;
+  let variant = null;
+  if (moveText) {
+    outer: for (const m of CAMERA_CATALOG.movements) {
+      for (const v of m.variants) {
+        if (norm(v.cues.camera_movement) === moveText && norm(v.cues.camera_direction) === dirText) {
+          movement = m;
+          variant = v;
+          break outer;
+        }
+      }
+    }
+    if (!movement) {
+      for (const m of CAMERA_CATALOG.movements) {
+        const def = variantOf(m, m.defaultVariant);
+        if (def && norm(def.cues.camera_movement) === moveText) {
+          movement = m;
+          variant = def;
+          break;
+        }
+        const any = m.variants.find((v) => norm(v.cues.camera_movement) === moveText);
+        if (any) {
+          movement = m;
+          variant = any;
+          break;
+        }
+      }
+    }
+  }
+
+  const cameraSpeed = CAMERA_SPEED_OPTIONS.find((s) => norm(s) === speedText) ?? null;
+  const cameraAmplitude = CAMERA_AMPLITUDE_OPTIONS.find((a) => norm(a) === ampText) ?? null;
+
+  let includeRigPosition = false;
+  let rigTouched = false;
+  if (variant?.rigPosition) {
+    const rigMatch = pos && pos === norm(variant.rigPosition);
+    if (framing) {
+      includeRigPosition = Boolean(rigMatch && norm(framing.cues.camera_position) !== pos);
+      rigTouched = includeRigPosition;
+    } else if (pos) {
+      includeRigPosition = Boolean(rigMatch);
+      rigTouched = includeRigPosition;
+    } else {
+      includeRigPosition = true;
+    }
+  }
+
+  return {
+    framingId: framing?.id ?? null,
+    movementId: movement?.id ?? null,
+    variantId: variant?.id ?? null,
+    cameraSpeed: movement?.id === 'move-static' ? null : cameraSpeed,
+    cameraAmplitude: movement?.id === 'move-static' ? null : cameraAmplitude,
+    includeRigPosition,
+    rigTouched,
+  };
+}
+
 function injectStyle() {
   if (document.getElementById('h3cam-style')) return;
   const node = el('style');
@@ -178,6 +363,8 @@ export class CameraPickerModal {
     this.stagedVariantId = null;
     this.stagedSpeed = null;
     this.stagedAmplitude = null;
+    this._initialSpeed = null;
+    this._initialAmplitude = null;
     this.includeRigPosition = false;
     this.rigTouched = false;
     this.hovered = null;
@@ -194,6 +381,16 @@ export class CameraPickerModal {
     this.mode = initialMode === 'movement' ? 'movement' : 'framing';
     this.currentCues = {...currentCues};
     this.readOnly = Boolean(readOnly);
+    const matched = matchCameraSelection(this.currentCues);
+    this.stagedFramingId = matched.framingId;
+    this.stagedMovementId = matched.movementId;
+    this.stagedVariantId = matched.variantId;
+    this.stagedSpeed = matched.cameraSpeed;
+    this.stagedAmplitude = matched.cameraAmplitude;
+    this._initialSpeed = matched.cameraSpeed;
+    this._initialAmplitude = matched.cameraAmplitude;
+    this.includeRigPosition = matched.includeRigPosition;
+    this.rigTouched = matched.rigTouched;
     this._restoreFocus = document.activeElement ?? null;
     this._open = true;
 
@@ -208,6 +405,9 @@ export class CameraPickerModal {
     if (this.root.parentNode !== host) host.append(this.root);
     globalThis.addEventListener?.('keydown', this._onKeyDown);
     this.render();
+    const activeSel = this._cardEntries.find((e) =>
+      e.isFraming ? e.item.id === this.stagedFramingId : e.item.id === this.stagedMovementId);
+    activeSel?.card?.scrollIntoView?.({block: 'nearest'});
     (this._searchEl ?? this._dialogEl)?.focus?.();
   }
 
@@ -311,7 +511,7 @@ export class CameraPickerModal {
   }
 
   _currentPatch() {
-    return computeCameraCuePatch({
+    const patch = computeCameraCuePatch({
       framingId: this.stagedFramingId,
       movementId: this.stagedMovementId,
       variantId: this.stagedVariantId,
@@ -320,6 +520,11 @@ export class CameraPickerModal {
       cameraSpeed: this.stagedSpeed,
       cameraAmplitude: this.stagedAmplitude,
     });
+    if (this.stagedMovementId) {
+      if (this._initialSpeed && !this.stagedSpeed) patch.camera_speed = '';
+      if (this._initialAmplitude && !this.stagedAmplitude) patch.camera_amplitude = '';
+    }
+    return patch;
   }
 
   _stageFraming(id, {toggle = true} = {}) {
@@ -443,7 +648,9 @@ export class CameraPickerModal {
       thumb.append(img);
     }
     thumb.append(el('span', 'h3cam-code', item.shortCode));
-    if (!isFraming && item.variants.length > 1) {
+    if (isFraming && recommendCameraSubjects(item.cues, []).recommendedCount >= 2) {
+      thumb.append(el('span', 'h3cam-vbadge', '2 subj'));
+    } else if (!isFraming && item.variants.length > 1) {
       thumb.append(el('span', 'h3cam-vbadge', `${item.variants.length} dirs`));
     }
     if (selected) {
@@ -488,8 +695,10 @@ export class CameraPickerModal {
       this._craftText.textContent = 'Click a card to stage it, switch tabs to combine Framing + Movement, or double-click to apply.';
       return;
     }
+    const multiNote = item.cues && recommendCameraSubjects(item.cues, []).recommendedCount >= 2
+      ? ' · Recommends 2 subjects' : '';
     this._craftLabel.textContent = item.label;
-    this._craftText.textContent = `${item.says} Best for: ${item.use}`;
+    this._craftText.textContent = `${item.says} Best for: ${item.use}${multiNote}`;
   }
 
   render() {
