@@ -709,3 +709,224 @@ class TimelineEditTest(unittest.TestCase):
                 with self.assertRaises(StudioError) as err:
                     self.tools.h3_timeline_edit(self.target, copy.deepcopy(self.rev), [bad_op])
                 self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_set_patch_and_detach_prompt_spec_manage_requires_flag(self):
+        self.doc['timeline']['boxes'][0]['layers'] = [{'id': 'l2', 'seed': 7, 'prompt': 'Alt compiled'}]
+        spec = {
+            'version': 1,
+            'advanced': True,
+            'mode': 'auto',
+            'summary': '<Subject 1> crosses the rain-slicked alley.',
+            'shots': [
+                {
+                    'number': 1,
+                    'start_ms': 0,
+                    'composition': {'framing_id': 'comp-low-3-4', 'shot_size': 'Medium wide shot', 'framing': 'Low framing'},
+                    'camera_chain': {
+                        'movement_id': 'move-side-track',
+                        'variant_id': 'side-track',
+                        'position': 'Low near wet asphalt',
+                        'movement': 'Side tracking',
+                        'speed': 'normal',
+                        'amplitude': 'normal',
+                    },
+                    'action_chain': {'primary_action': '<Subject 1> sprints across the alley'},
+                },
+            ],
+        }
+        layer_spec = {
+            'version': 1,
+            'advanced': False,
+            'shots': [{'number': 1, 'action_chain': {'primary_action': 'Alternate angle'}}],
+        }
+
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [
+                TimelineOperation(op='set_prompt_spec', box_id='b1', prompt_spec=spec),
+                TimelineOperation(op='set_prompt_spec', box_id='b1', layer_id='l2', prompt_spec=layer_spec),
+            ],
+        )
+        self.assertEqual(res1['applied_operations'], ['set_prompt_spec:b1', 'set_prompt_spec:b1/l2'])
+        saved1 = json.loads(res1['document_json'])
+        self.assertIn('structured-prompts-1', saved1['timeline']['requires'])
+        self.assertEqual(saved1['timeline']['boxes'][0]['seed'], 18446744073709551615)
+        self.assertEqual(saved1['timeline']['boxes'][0]['prompt_spec']['summary'], spec['summary'])
+        self.assertEqual(saved1['timeline']['boxes'][0]['layers'][0]['prompt_spec']['version'], 1)
+
+        # patch_prompt_spec deep-merges nested camera_chain without clobbering untouched sibling keys, and can add Shot 2.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [
+                TimelineOperation(
+                    op='patch_prompt_spec',
+                    box_id='b1',
+                    prompt_spec_patch={
+                        'advanced': False,
+                        'shots': [
+                            {'number': 1, 'camera_chain': {'speed': 'fast', 'amplitude': 'large'}},
+                            {'number': 2, 'start_ms': 2500, 'transition': 'cut', 'action_chain': {'primary_action': 'Turns back'}},
+                        ],
+                    },
+                ),
+            ],
+        )
+        self.assertEqual(res2['applied_operations'], ['patch_prompt_spec:b1'])
+        saved2 = json.loads(res2['document_json'])
+        patched_spec = saved2['timeline']['boxes'][0]['prompt_spec']
+        self.assertIs(patched_spec['advanced'], False)
+        self.assertEqual(patched_spec['shots'][0]['camera_chain']['position'], 'Low near wet asphalt')
+        self.assertEqual(patched_spec['shots'][0]['camera_chain']['movement_id'], 'move-side-track')
+        self.assertEqual(patched_spec['shots'][0]['camera_chain']['speed'], 'fast')
+        self.assertEqual(patched_spec['shots'][0]['camera_chain']['amplitude'], 'large')
+        self.assertEqual(patched_spec['shots'][0]['composition']['framing_id'], 'comp-low-3-4')
+        self.assertEqual(len(patched_spec['shots']), 2)
+        self.assertEqual(patched_spec['shots'][1]['start_ms'], 2500)
+        self.assertEqual(patched_spec['shots'][1]['transition'], 'cut')
+
+        # Detaching b1 keeps compiled prompt and keeps structured-prompts-1 while layer l2 still has prompt_spec.
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='detach_prompt_spec', box_id='b1')],
+        )
+        self.assertEqual(res3['applied_operations'], ['detach_prompt_spec:b1'])
+        saved3 = json.loads(res3['document_json'])
+        self.assertNotIn('prompt_spec', saved3['timeline']['boxes'][0])
+        self.assertEqual(saved3['timeline']['boxes'][0]['prompt'], 'Opening')
+        self.assertIn('structured-prompts-1', saved3['timeline']['requires'])
+
+        # Detaching l2 removes the last prompt_spec and prunes structured-prompts-1 cleanly.
+        res4 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='detach_prompt_spec', box_id='b1', layer_id='l2')],
+        )
+        self.assertEqual(res4['applied_operations'], ['detach_prompt_spec:b1/l2'])
+        saved4 = json.loads(res4['document_json'])
+        self.assertNotIn('prompt_spec', saved4['timeline']['boxes'][0]['layers'][0])
+        self.assertEqual(saved4['timeline']['boxes'][0]['layers'][0]['prompt'], 'Alt compiled')
+        self.assertNotIn('structured-prompts-1', saved4['timeline'].get('requires', []))
+
+    def test_upsert_box_and_layer_reject_conflicting_raw_prompt_on_prompt_spec(self):
+        box_spec = {
+            'version': 1,
+            'advanced': False,
+            'shots': [{'number': 1, 'action_chain': {'primary_action': 'Walks forward'}}],
+        }
+        layer_spec = {
+            'version': 1,
+            'advanced': False,
+            'shots': [{'number': 1, 'action_chain': {'primary_action': 'Close-up reaction'}}],
+        }
+        self.doc['timeline']['requires'] = ['structured-prompts-1', 'video-layers-1']
+        self.doc['timeline']['boxes'][0]['prompt'] = 'Compiled box prompt.'
+        self.doc['timeline']['boxes'][0]['prompt_spec'] = copy.deepcopy(box_spec)
+        self.doc['timeline']['boxes'][0]['layers'] = [
+            {'id': 'l2', 'seed': 9, 'prompt': 'Compiled layer prompt.', 'prompt_spec': copy.deepcopy(layer_spec)},
+        ]
+
+        # Differing raw prompt on box (with prompt_spec omitted OR unchanged) MUST fail with 400 / invalid_arguments.
+        for bad_box_payload in (
+            {'prompt': 'Hand-edited stale raw text'},
+            {'prompt': 'Hand-edited stale raw text', 'prompt_spec': copy.deepcopy(box_spec)},
+        ):
+            with self.assertRaises(StudioError) as err:
+                self.tools.h3_timeline_edit(
+                    self.target,
+                    copy.deepcopy(self.rev),
+                    [TimelineOperation(op='upsert_box', box_id='b1', box=bad_box_payload)],
+                )
+            self.assertEqual(err.exception.code, 'invalid_arguments')
+            self.assertEqual(err.exception.status, 400)
+
+        # Differing raw prompt on layer (with prompt_spec omitted OR unchanged) MUST fail with 400 / invalid_arguments.
+        for bad_layer_payload in (
+            {'prompt': 'Hand-edited stale layer text'},
+            {'prompt': 'Hand-edited stale layer text', 'prompt_spec': copy.deepcopy(layer_spec)},
+        ):
+            with self.assertRaises(StudioError) as err:
+                self.tools.h3_timeline_edit(
+                    self.target,
+                    copy.deepcopy(self.rev),
+                    [TimelineOperation(op='upsert_layer', box_id='b1', layer_id='l2', layer=bad_layer_payload)],
+                )
+            self.assertEqual(err.exception.code, 'invalid_arguments')
+            self.assertEqual(err.exception.status, 400)
+
+        # Exact-match compiled prompt passes idempotently for both box and layer!
+        res_ok = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(op='upsert_box', box_id='b1', box={'prompt': 'Compiled box prompt.', 'frames': 73}),
+                TimelineOperation(op='upsert_layer', box_id='b1', layer_id='l2', layer={'prompt': 'Compiled layer prompt.', 'seed': 10}),
+            ],
+        )
+        saved_ok = json.loads(res_ok['document_json'])
+        self.assertEqual(saved_ok['timeline']['boxes'][0]['frames'], 73)
+        self.assertEqual(saved_ok['timeline']['boxes'][0]['layers'][0]['seed'], 10)
+
+        # Updating prompt_spec OR explicitly detaching (prompt_spec=None) succeeds cleanly.
+        updated_box_spec = copy.deepcopy(box_spec)
+        updated_box_spec['summary'] = 'Updated summary.'
+        res_detach = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(op='upsert_box', box_id='b1', box={'prompt_spec': updated_box_spec}),
+                TimelineOperation(op='upsert_layer', box_id='b1', layer_id='l2', layer={'prompt_spec': None, 'prompt': 'Detached layer raw'}),
+            ],
+        )
+        saved_detach = json.loads(res_detach['document_json'])
+        self.assertEqual(saved_detach['timeline']['boxes'][0]['prompt_spec']['summary'], 'Updated summary.')
+        self.assertNotIn('prompt_spec', saved_detach['timeline']['boxes'][0]['layers'][0])
+        self.assertEqual(saved_detach['timeline']['boxes'][0]['layers'][0]['prompt'], 'Detached layer raw')
+
+    def test_patch_prompt_spec_deep_merges_shot_camera_chain_and_rejects_raw_only_box(self):
+        # Raw-only box rejects patch_prompt_spec with 400 / invalid_arguments.
+        with self.assertRaises(StudioError) as raw_err:
+            self.tools.h3_timeline_edit(
+                self.target,
+                copy.deepcopy(self.rev),
+                [TimelineOperation(op='patch_prompt_spec', box_id='b1', prompt_spec_patch={'summary': 'New'})],
+            )
+        self.assertEqual(raw_err.exception.code, 'invalid_arguments')
+        self.assertEqual(raw_err.exception.status, 400)
+
+        # Validation errors on set_prompt_spec / patch_prompt_spec / detach_prompt_spec.
+        bad_ops = [
+            TimelineOperation(op='set_prompt_spec', box_id='b1', prompt_spec={'version': 2, 'shots': [{'number': 1}]}),
+            TimelineOperation(op='set_prompt_spec', box_id='b1', prompt_spec={'version': 1, 'shots': []}),
+            TimelineOperation(op='set_prompt_spec', box_id='b1'),
+            TimelineOperation(op='detach_prompt_spec'),
+        ]
+        for bad_op in bad_ops:
+            with self.subTest(op=bad_op.op):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(self.target, copy.deepcopy(self.rev), [bad_op])
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+
+        # Unknown patch keys or non-object nested patches fail cleanly on a structured box.
+        self.doc['timeline']['boxes'][0]['prompt_spec'] = {
+            'version': 1,
+            'advanced': True,
+            'shots': [{'number': 1, 'camera_chain': {'position': 'Low', 'movement': 'Orbit'}}],
+        }
+        for bad_patch in (
+            {},
+            {'bogus_top_key': True},
+            {'shots': [{'number': 1, 'description': 'Forbidden redundant narrative'}]},
+            {'shots': [{'number': 1, 'camera_chain': 'not-a-dict'}]},
+            {'shots': [{'number': 0, 'style': 'Bad shot number'}]},
+        ):
+            with self.subTest(bad_patch=bad_patch):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(
+                        self.target,
+                        copy.deepcopy(self.rev),
+                        [TimelineOperation(op='patch_prompt_spec', box_id='b1', prompt_spec_patch=bad_patch)],
+                    )
+                self.assertEqual(err.exception.code, 'invalid_arguments')

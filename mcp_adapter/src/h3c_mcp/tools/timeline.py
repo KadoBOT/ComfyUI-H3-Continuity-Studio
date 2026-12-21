@@ -56,6 +56,9 @@ class TimelineOperation(BaseModel):
         'set_story',
         'upsert_bridge',
         'remove_bridge',
+        'set_prompt_spec',
+        'patch_prompt_spec',
+        'detach_prompt_spec',
     ]
     # Common targeting fields
     box_id: str | None = None
@@ -119,6 +122,9 @@ class TimelineOperation(BaseModel):
     seam_mode: Literal['auto', 'motion_blur', 'rack_focus', 'foreground_pass'] | None = None
     bridge_audio_mode: Literal['keep_original', 'regenerate'] | None = None
     bypass: bool | None = None
+    # structured prompt_spec
+    prompt_spec: dict[str, Any] | None = None
+    prompt_spec_patch: dict[str, Any] | None = None
 
 
 _AUDIO_MENTION_RE = re.compile(r'(?<![\w@])@(audio\d+)(?!\w)', re.IGNORECASE)
@@ -162,6 +168,17 @@ _BRIDGE_CAMERA_FIELDS = frozenset({
 _BRIDGE_CAMERA_SPEEDS = frozenset({'', 'slow', 'normal', 'fast'})
 _BRIDGE_CAMERA_AMPLITUDES = frozenset({'', 'small', 'normal', 'large'})
 _JOIN_BRIDGES_FEATURE = 'join-bridges-1'
+_STRUCTURED_PROMPTS_FEATURE = 'structured-prompts-1'
+_PROMPT_SPEC_TOP_PATCH_KEYS = frozenset({
+    'advanced', 'mode', 'task_types', 'subject_definitions', 'summary',
+    'retention_analysis', 'alignment', 'style', 'overall_soundscape', 'non_diegetic_music',
+})
+_PROMPT_SPEC_SHOT_SCALARS = frozenset({'start_ms', 'transition', 'style', 'scene_sound', 'dialogue'})
+_PROMPT_SPEC_SHOT_NESTED = frozenset({
+    'composition', 'subject_state', 'action_chain', 'camera_chain',
+    'environment_feedback', 'lighting', 'continuity',
+})
+_PROMPT_SPEC_SHOT_KEYS = frozenset({'number'}) | _PROMPT_SPEC_SHOT_SCALARS | _PROMPT_SPEC_SHOT_NESTED
 
 
 def _free_audio_slot(tl: dict[str, Any]) -> str:
@@ -446,6 +463,132 @@ def _resolve_bridge_target(tl: dict[str, Any], item: TimelineOperation, payload_
     raise StudioError('upsert_bridge requires box_id, box_index, or bridge.before.', code='invalid_arguments')
 
 
+def _sync_structured_prompts_requires(tl: dict[str, Any]) -> None:
+    any_structured = False
+    for box in tl.get('boxes') or ():
+        if not isinstance(box, dict):
+            continue
+        if box.get('prompt_spec') is not None:
+            any_structured = True
+            break
+        for layer in box.get('layers') or ():
+            if isinstance(layer, dict) and layer.get('prompt_spec') is not None:
+                any_structured = True
+                break
+        if any_structured:
+            break
+    if any_structured:
+        _ensure_requires(tl, _STRUCTURED_PROMPTS_FEATURE)
+    else:
+        reqs = tl.get('requires')
+        if isinstance(reqs, list) and _STRUCTURED_PROMPTS_FEATURE in reqs:
+            reqs[:] = [r for r in reqs if r != _STRUCTURED_PROMPTS_FEATURE]
+            if not reqs:
+                tl.pop('requires', None)
+
+
+def _resolve_prompt_spec_target(
+    tl: dict[str, Any],
+    box_id: str | None,
+    layer_id: str | None,
+    op_name: str,
+) -> tuple[dict[str, Any], str]:
+    if not isinstance(box_id, str) or not box_id.strip():
+        raise StudioError(f'{op_name} requires box_id.', code='invalid_arguments', status=400)
+    _, box = _find_box(tl, box_id)
+    if layer_id is None:
+        return box, box_id
+    if not isinstance(layer_id, str) or not layer_id.strip():
+        raise StudioError(f'{op_name} layer_id must be a non-empty string when provided.', code='invalid_arguments', status=400)
+    layers = box.get('layers') or []
+    layer = next((l for l in layers if isinstance(l, dict) and l.get('id') == layer_id), None)
+    if layer is None:
+        raise StudioError(f'Layer {layer_id!r} not found on box {box_id!r}.', code='invalid_arguments', status=400)
+    return layer, f'{box_id}/{layer_id}'
+
+
+def _validate_basic_prompt_spec(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise StudioError('prompt_spec must be a JSON object.', code='invalid_arguments', status=400)
+    version = raw.get('version')
+    if type(version) is not int or version != 1:
+        raise StudioError('prompt_spec.version must be integer 1.', code='invalid_arguments', status=400)
+    shots = raw.get('shots')
+    if not isinstance(shots, list) or not shots:
+        raise StudioError('prompt_spec.shots must be a non-empty list.', code='invalid_arguments', status=400)
+    return copy.deepcopy(raw)
+
+
+def _merge_prompt_spec_patch(existing: dict[str, Any], patch: Any) -> dict[str, Any]:
+    if not isinstance(patch, dict) or not patch:
+        raise StudioError('patch_prompt_spec requires a non-empty prompt_spec_patch object.', code='invalid_arguments', status=400)
+    unknown_top = sorted(set(patch.keys()) - (_PROMPT_SPEC_TOP_PATCH_KEYS | {'shots'}))
+    if unknown_top:
+        raise StudioError(f"Unknown prompt_spec_patch field(s): {', '.join(unknown_top)}.", code='invalid_arguments', status=400)
+    working = copy.deepcopy(existing)
+    for key in _PROMPT_SPEC_TOP_PATCH_KEYS:
+        if key in patch:
+            working[key] = copy.deepcopy(patch[key])
+    if 'shots' in patch:
+        raw_shots = patch['shots']
+        if not isinstance(raw_shots, list):
+            raise StudioError('prompt_spec_patch.shots must be a list.', code='invalid_arguments', status=400)
+        shots = working.get('shots')
+        if not isinstance(shots, list):
+            shots = []
+            working['shots'] = shots
+        by_num = {s['number']: s for s in shots if isinstance(s, dict) and type(s.get('number')) is int}
+        for sp in raw_shots:
+            if not isinstance(sp, dict):
+                raise StudioError('Each shot patch must be a JSON object.', code='invalid_arguments', status=400)
+            unknown_shot = sorted(set(sp.keys()) - _PROMPT_SPEC_SHOT_KEYS)
+            if unknown_shot:
+                raise StudioError(f"Unknown shot patch field(s): {', '.join(unknown_shot)}.", code='invalid_arguments', status=400)
+            num = sp.get('number')
+            if type(num) is not int or num < 1:
+                raise StudioError("Each shot patch requires a positive integer 'number'.", code='invalid_arguments', status=400)
+            target = by_num.get(num)
+            if target is None:
+                target = {'number': num}
+                shots.append(target)
+                by_num[num] = target
+            for scalar in _PROMPT_SPEC_SHOT_SCALARS:
+                if scalar in sp:
+                    target[scalar] = copy.deepcopy(sp[scalar])
+            for nested in _PROMPT_SPEC_SHOT_NESTED:
+                if nested in sp:
+                    if not isinstance(sp[nested], dict):
+                        raise StudioError(f'Shot {num} {nested} patch must be a JSON object.', code='invalid_arguments', status=400)
+                    sub = target.get(nested)
+                    if not isinstance(sub, dict):
+                        sub = {}
+                        target[nested] = sub
+                    for sub_k, sub_v in sp[nested].items():
+                        sub[sub_k] = copy.deepcopy(sub_v)
+        shots.sort(key=lambda s: s.get('number', 0) if isinstance(s, dict) else 0)
+    return _validate_basic_prompt_spec(working)
+
+
+def _check_prompt_spec_write_conflict(existing: dict[str, Any], payload: dict[str, Any], target_label: str) -> None:
+    """Reject raw `prompt` overwrite on a `prompt_spec`-governed box/layer unless `prompt_spec` changes or detaches."""
+    existing_spec = existing.get('prompt_spec')
+    if existing_spec is None:
+        return
+    if 'prompt_spec' in payload:
+        incoming_spec = payload['prompt_spec']
+        if incoming_spec is None:
+            return
+        if incoming_spec != existing_spec:
+            return
+    if 'prompt' in payload and isinstance(payload['prompt'], str) and payload['prompt'] != existing.get('prompt'):
+        raise StudioError(
+            f'Target {target_label!r} is governed by prompt_spec; refusing raw prompt overwrite. '
+            'Use set_prompt_spec, patch_prompt_spec, or detach_prompt_spec instead.',
+            code='invalid_arguments',
+            status=400,
+        )
+
+
 def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -520,13 +663,26 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             existing_idx = next((i for i, b in enumerate(boxes) if isinstance(b, dict) and b.get('id') == box_id), None)
             if existing_idx is not None:
                 existing = boxes[existing_idx]
+                _check_prompt_spec_write_conflict(existing, payload, f'box:{box_id}')
+                detaching_spec = 'prompt_spec' in payload and payload['prompt_spec'] is None
+                if detaching_spec:
+                    payload.pop('prompt_spec', None)
+                elif 'prompt_spec' in payload:
+                    payload['prompt_spec'] = _validate_basic_prompt_spec(payload['prompt_spec'])
                 existing.update(payload)
+                if detaching_spec:
+                    existing.pop('prompt_spec', None)
                 if requested_loop is False:
                     existing.pop('loop_to_start', None)
                 elif requested_loop is True:
                     existing['loop_to_start'] = True
                 target_idx = existing_idx
             else:
+                if 'prompt_spec' in payload:
+                    if payload['prompt_spec'] is None:
+                        payload.pop('prompt_spec', None)
+                    else:
+                        payload['prompt_spec'] = _validate_basic_prompt_spec(payload['prompt_spec'])
                 if requested_loop is True:
                     payload['loop_to_start'] = True
                 insert_idx = item.index if item.index is not None else item.box_index
@@ -539,6 +695,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             if requested_loop is True:
                 _validate_loop_target(tl, target_idx)
             _cleanup_loop_flags(tl)
+            _sync_structured_prompts_requires(tl)
             applied.append(f'upsert_box:{box_id}')
 
         elif op == 'delete_box':
@@ -549,6 +706,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             if isinstance(tl.get('bridges'), list):
                 tl['bridges'] = [b for b in tl['bridges'] if not (isinstance(b, dict) and b.get('before') == item.box_id)]
             _cleanup_loop_flags(tl)
+            _sync_structured_prompts_requires(tl)
             applied.append(f'delete_box:{item.box_id}')
 
         elif op == 'trim_box':
@@ -701,13 +859,27 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             layers = box.setdefault('layers', [])
             existing = next((l for l in layers if isinstance(l, dict) and l.get('id') == lid), None)
             if existing is not None:
+                _check_prompt_spec_write_conflict(existing, layer, f'layer:{item.box_id}/{lid}')
+                detaching_spec = 'prompt_spec' in layer and layer['prompt_spec'] is None
+                if detaching_spec:
+                    layer.pop('prompt_spec', None)
+                elif 'prompt_spec' in layer:
+                    layer['prompt_spec'] = _validate_basic_prompt_spec(layer['prompt_spec'])
                 existing.update(layer)
+                if detaching_spec:
+                    existing.pop('prompt_spec', None)
             else:
+                if 'prompt_spec' in layer:
+                    if layer['prompt_spec'] is None:
+                        layer.pop('prompt_spec', None)
+                    else:
+                        layer['prompt_spec'] = _validate_basic_prompt_spec(layer['prompt_spec'])
                 layers.append(layer)
             if item.switch is not None:
                 box['switch'] = copy.deepcopy(item.switch)
             box.pop('loop_to_start', None)
             _ensure_requires(tl, 'video-layers-1')
+            _sync_structured_prompts_requires(tl)
             applied.append(f'upsert_layer:{item.box_id}/{lid}')
 
         elif op == 'remove_layer':
@@ -723,6 +895,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             else:
                 box.pop('layers', None)
                 box.pop('switch', None)
+            _sync_structured_prompts_requires(tl)
             applied.append(f'remove_layer:{item.box_id}/{item.layer_id}')
 
         elif op == 'upsert_audio_clip':
@@ -1174,6 +1347,31 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _sync_join_bridges_requires(tl)
             applied.append(f'remove_bridge:{target_before}')
 
+        elif op == 'set_prompt_spec':
+            target_video, label = _resolve_prompt_spec_target(tl, item.box_id, item.layer_id, 'set_prompt_spec')
+            target_video['prompt_spec'] = _validate_basic_prompt_spec(item.prompt_spec)
+            _sync_structured_prompts_requires(tl)
+            applied.append(f'set_prompt_spec:{label}')
+
+        elif op == 'patch_prompt_spec':
+            target_video, label = _resolve_prompt_spec_target(tl, item.box_id, item.layer_id, 'patch_prompt_spec')
+            existing_spec = target_video.get('prompt_spec')
+            if existing_spec is None:
+                raise StudioError(
+                    f'Target {label!r} is raw-only (no prompt_spec); convert with h3_prompt_convert and save via set_prompt_spec first.',
+                    code='invalid_arguments',
+                    status=400,
+                )
+            target_video['prompt_spec'] = _merge_prompt_spec_patch(existing_spec, item.prompt_spec_patch)
+            _sync_structured_prompts_requires(tl)
+            applied.append(f'patch_prompt_spec:{label}')
+
+        elif op == 'detach_prompt_spec':
+            target_video, label = _resolve_prompt_spec_target(tl, item.box_id, item.layer_id, 'detach_prompt_spec')
+            target_video.pop('prompt_spec', None)
+            _sync_structured_prompts_requires(tl)
+            applied.append(f'detach_prompt_spec:{label}')
+
     return applied
 
 
@@ -1248,7 +1446,7 @@ class TimelineTools(ToolGroup):
         expected_revision: dict[str, StrictInt],
         operations: list[TimelineOperation],
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit), audio, scene maps, Cast entities/style/links/schedules, and timeline.story."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit), prompt_spec (set/patch/detach), audio, scene maps, Cast entities/style/links/schedules, and timeline.story."""
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
             expected_num = managed_revision(expected_revision)

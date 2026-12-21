@@ -387,6 +387,12 @@
         "h3_prompt_assist"
       ]
     },
+    "POST /h3c/prompts/convert": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_prompt_convert"
+      ]
+    },
     "POST /h3c/prompts/fields": {
       "status": "mcp_covered",
       "tools": [
@@ -671,9 +677,29 @@
         "h3_get_project",
         "h3_save_project",
         "h3_timeline_edit",
-        "h3_prompt_fields"
+        "h3_prompt_fields",
+        "h3_prompt_convert"
       ],
       "source": "docs/MCP.md"
+    },
+    "structured_prompts": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-video",
+        "h3-continuity-story",
+        "h3-continuity-api"
+      ],
+      "tools": [
+        "h3_get_project",
+        "h3_save_project",
+        "h3_timeline_edit",
+        "h3_prompt_fields",
+        "h3_prompt_convert",
+        "h3_prompt_assist",
+        "h3_story_run",
+        "h3_story_bible_update"
+      ],
+      "source": "guide/build/prompts.md"
     },
     "clip_edits_and_flatten": {
       "exposure": "tools",

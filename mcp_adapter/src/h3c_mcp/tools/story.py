@@ -5,7 +5,7 @@ from urllib.parse import urlencode
 from pydantic import Field, StrictInt
 
 from ..context import Target
-from ..transport import StudioError, parse
+from ..transport import StudioError, encoded, parse
 from .registry import ToolGroup, studio_tool
 
 
@@ -333,7 +333,7 @@ class StoryTools(ToolGroup):
         box: str | None = None,
         entity: str | None = None,
     ) -> dict[str, Any]:
-        """Validate/apply Cast registry updates (`apply` returns delta `{ok, bible, casts}` with optional `links`: `{box_id: {label: entity_id | None | "new"}}`) or insert one Cast `<Subject N>` into a clip (`assign` returns delta `{ok, prompts, casts, schedules, subject, changed}`). Neither persists automatically; splice deltas via `h3_save_project`, or use `h3_timeline_edit` (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`) for direct persisted Cast edits."""
+        """Validate/apply Cast registry updates (`apply` returns delta `{ok, bible, casts}` with optional `links`: `{box_id: {label: entity_id | None | "new"}}`) or insert one Cast `<Subject N>` into a clip (`assign` returns delta `{ok, prompts, prompt_specs, casts, schedules, subject, changed}`). Neither persists automatically; splice deltas via `h3_save_project`, or use `h3_timeline_edit` (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`) for direct persisted Cast edits."""
         args: dict[str, Any] = {'action': action}
         if action == 'apply':
             if not isinstance(bible, dict):
@@ -361,18 +361,29 @@ class StoryTools(ToolGroup):
     def h3_prompt_fields(
         self,
         prompt: str | None = None,
+        prompt_spec: dict[str, Any] | None = None,
         target: Target | None = None,
         expected_revision: dict[str, StrictInt] | None = None,
         box: str | None = None,
         layer: str | None = None,
         tags: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Parse an H3 prompt into typed Sections/Details fields and summary counts (pass either `prompt` or saved `target` + `box`)."""
-        if (prompt is not None) == (box is not None):
-            raise StudioError('Supply either a raw `prompt` or a saved `box` (with target and expected_revision).',
-                              code='invalid_arguments')
+        """Inspect and lint a raw H3 prompt, structured `prompt_spec` v1 JSON, or saved `target` + `box` (returns `{mode, prompt_spec, compiled_prompt, warnings, sections, summary}`)."""
+        provided = sum(x is not None for x in (prompt, prompt_spec, box))
+        if provided != 1:
+            raise StudioError(
+                'Supply exactly one of raw `prompt`, structured `prompt_spec`, or saved `box` (with target and expected_revision).',
+                code='invalid_arguments',
+            )
         if prompt is not None:
             payload: dict[str, Any] = {'prompt': prompt}
+            if tags is not None:
+                payload['tags'] = tags
+            return self.post('/h3c/prompts/fields', payload)
+        if prompt_spec is not None:
+            if not isinstance(prompt_spec, dict):
+                raise StudioError('prompt_spec must be a JSON object.', code='invalid_arguments')
+            payload = {'prompt_spec': prompt_spec}
             if tags is not None:
                 payload['tags'] = tags
             return self.post('/h3c/prompts/fields', payload)
@@ -389,6 +400,78 @@ class StoryTools(ToolGroup):
         return self.post('/h3c/prompts/fields', payload)
 
     @studio_tool(
+        'h3_prompt_convert',
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=True,
+        routes=('POST /h3c/prompts/convert',),
+    )
+    def h3_prompt_convert(
+        self,
+        mode: Literal['deterministic', 'ai'] = 'deterministic',
+        prompt: str | None = None,
+        target: Target | None = None,
+        expected_revision: dict[str, StrictInt] | None = None,
+        box_id: str | None = None,
+        layer_id: str | None = None,
+        advanced: bool | None = None,
+        tags: list[dict[str, Any]] | None = None,
+        carry_ms: StrictInt | None = None,
+    ) -> dict[str, Any]:
+        """Convert a raw H3 prompt or saved clip/layer into structured `prompt_spec` v1 JSON via `/h3c/prompts/convert` (`deterministic` instant parser or `ai` prose decomposition; read-only preview — save via `h3_timeline_edit` `set_prompt_spec`)."""
+        if (prompt is not None) == (box_id is not None):
+            raise StudioError(
+                'Supply either a raw `prompt` or a saved `box_id` (with target and expected_revision).',
+                code='invalid_arguments',
+            )
+        if carry_ms is not None and carry_ms < 0:
+            raise StudioError('carry_ms must be >= 0.', code='invalid_arguments')
+        payload: dict[str, Any] = {'mode': mode}
+        if advanced is not None:
+            payload['advanced'] = advanced
+        if tags is not None:
+            payload['tags'] = tags
+        if carry_ms is not None:
+            payload['carry_ms'] = carry_ms
+        if prompt is not None:
+            payload['prompt'] = prompt
+            if target is not None and target.kind == 'native':
+                payload['project_id'] = target.project_id
+                payload['timeline_id'] = target.timeline_node
+                if expected_revision is not None:
+                    try:
+                        ctx = self.ctx.context(target, expected_revision, 'domain')
+                    except StudioError as error:
+                        if error.code != 'execution_snapshot_required':
+                            raise
+                        ctx = self.ctx.context(target, expected_revision, 'saved')
+                    payload.setdefault('sequence', ctx['name'])
+                    if ctx.get('prompt'):
+                        payload.setdefault('snapshot', ctx['prompt'])
+            return self.post('/h3c/prompts/convert', payload, timeout=self.client.long_timeout)
+        if target is None or expected_revision is None:
+            raise StudioError('Converting a saved box/layer requires target and expected_revision.', code='invalid_arguments')
+        if target.kind != 'native':
+            raise StudioError('Converting a saved box/layer by target requires a native target.', code='unsupported_target_operation')
+        try:
+            ctx = self.ctx.context(target, expected_revision, 'domain')
+        except StudioError as error:
+            if error.code != 'execution_snapshot_required':
+                raise
+            ctx = self.ctx.context(target, expected_revision, 'saved')
+        payload['project_id'] = target.project_id
+        payload['timeline_id'] = target.timeline_node
+        payload['sequence'] = ctx['name']
+        payload['timeline'] = encoded(ctx['timeline']).decode()
+        payload['box'] = box_id
+        if layer_id is not None:
+            payload['layer'] = layer_id
+        if ctx.get('prompt'):
+            payload['snapshot'] = ctx['prompt']
+        return self.post('/h3c/prompts/convert', payload, timeout=self.client.long_timeout)
+
+    @studio_tool(
         'h3_prompt_assist',
         read_only=False,
         destructive=False,
@@ -402,21 +485,24 @@ class StoryTools(ToolGroup):
         mode: Literal['generate', 'enhance'],
         style: Literal['short', 'detailed', 'elaborate'] = 'short',
         field_key: str | None = None,
+        field_path: str | None = None,
         current_value: str = '',
         block_key: str | None = None,
         scope: Literal['shot', 'tab'] | None = None,
         shot_number: int | None = None,
         current_fields: dict[str, str] | None = None,
+        prompt_spec: dict[str, Any] | None = None,
         feedback: str = '',
         context: dict[str, Any] | None = None,
         target: Target | None = None,
         expected_revision: dict[str, StrictInt] | None = None,
         box_id: str | None = None,
     ) -> dict[str, Any]:
-        """AI-generate or enhance one prompt field (/h3c/prompt/field-assist) or whole block (/h3c/prompt/block-assist)."""
+        """AI-generate or enhance one prompt field (/h3c/prompt/field-assist) or whole block (/h3c/prompt/block-assist), forwarding optional `prompt_spec` and `field_path` (auto-hydrated from target `box_id` when omitted)."""
         body: dict[str, Any] = {'mode': mode, 'style': style, 'feedback': feedback}
         if context is not None:
             body['context'] = context
+        ctx: dict[str, Any] | None = None
         if target is not None and target.kind == 'native':
             body['project_id'] = target.project_id
             body['timeline_id'] = target.timeline_node
@@ -433,10 +519,23 @@ class StoryTools(ToolGroup):
                     body.setdefault('snapshot', ctx['prompt'])
         if box_id is not None:
             body['box_id'] = box_id
+        resolved_spec = prompt_spec
+        if resolved_spec is None and box_id and isinstance(ctx, dict) and isinstance(ctx.get('timeline'), dict):
+            box_match = next(
+                (b for b in (ctx['timeline'].get('boxes') or ()) if isinstance(b, dict) and b.get('id') == box_id),
+                None,
+            )
+            if isinstance(box_match, dict) and isinstance(box_match.get('prompt_spec'), dict):
+                resolved_spec = box_match['prompt_spec']
+        if resolved_spec is not None:
+            body['prompt_spec'] = resolved_spec
+        if field_path is not None:
+            body['field_path'] = field_path
         if kind == 'field':
-            if not field_key:
-                raise StudioError('field assist requires field_key.', code='invalid_arguments')
-            body['field_key'] = field_key
+            if not field_key and not field_path:
+                raise StudioError('field assist requires field_key (or field_path).', code='invalid_arguments')
+            if field_key is not None:
+                body['field_key'] = field_key
             body['current_value'] = current_value
             return self.post('/h3c/prompt/field-assist', body, timeout=self.client.long_timeout)
         if not block_key or scope is None:
