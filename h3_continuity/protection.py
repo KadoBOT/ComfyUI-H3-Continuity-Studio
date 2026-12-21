@@ -342,14 +342,18 @@ def _is_spatially_flat_rgb8(rgb8):
     return float(rgb8.std(dim=(-2, -1), unbiased=False).max().item()) < 1e-3
 
 
-def _select_framing_window(full_anc, carried_video, tail_tokens):
+def _select_framing_window(full_anc, carried_video, tail_tokens, *, seam_map=None):
     """Return best starting relative offset inside `full_anc` matching `carried_video`'s seam framing."""
     total = int(full_anc.shape[2])
     tail_rel = max(0, total - tail_tokens)
-    if total <= tail_tokens or carried_video is None or carried_video.ndim != 5 or int(carried_video.shape[1]) != 24:
+    if total <= tail_tokens:
         return tail_rel
-    seam_map = _framing_signature_rgb8(carried_video[:1, :, -1:])  # [1, 3, 8, 8]
-    if _is_spatially_flat_rgb8(seam_map):
+    if seam_map is None:
+        if (carried_video is None or carried_video.ndim != 5
+                or int(carried_video.shape[1]) != 24 or int(carried_video.shape[2]) <= 0):
+            return tail_rel
+        seam_map = _framing_signature_rgb8(carried_video[:1, :, -1:])  # [1, 3, 8, 8]
+    if seam_map.numel() == 0 or _is_spatially_flat_rgb8(seam_map):
         return tail_rel
     seam_sig = seam_map.reshape(-1)  # [192]
     seam_norm = seam_sig.norm().clamp_min(1e-6)
@@ -393,12 +397,13 @@ def load_anchor_clip(segment, descriptor=None):
         tail_start = end_tok - tail_tokens
         carried = getattr(segment, 'carried_video', None)
         can_match = (end_tok - anc_start > tail_tokens and carried is not None
-                     and carried.ndim == 5 and int(carried.shape[1]) == 24)
-        if can_match and not _is_spatially_flat_rgb8(_framing_signature_rgb8(carried[:1, :, -1:])):
+                     and carried.ndim == 5 and int(carried.shape[1]) == 24 and int(carried.shape[2]) > 0)
+        seam_map = _framing_signature_rgb8(carried[:1, :, -1:]) if can_match else None
+        if seam_map is not None and not _is_spatially_flat_rgb8(seam_map):
             full_anc = store.load_video_window(folder, source, anc_start, end_tok - anc_start)
             if full_anc.ndim != 5 or full_anc.shape[:2] != (1, 24) or tuple(full_anc.shape[3:]) != segment.latent_size:
                 raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
-            best_rel = _select_framing_window(full_anc, carried, tail_tokens)
+            best_rel = _select_framing_window(full_anc, carried, tail_tokens, seam_map=seam_map)
             return full_anc[:, :, best_rel:best_rel + tail_tokens], anc_start + best_rel
         anc_start = tail_start
     anc_video = store.load_video_window(folder, source, anc_start, end_tok - anc_start)

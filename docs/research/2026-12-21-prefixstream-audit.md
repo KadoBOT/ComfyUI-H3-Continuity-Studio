@@ -1,8 +1,8 @@
 # Technical Audit: `ComfyUI-MiniMaxH3-PrefixStream` (v2.5.0)
 
-**Date:** 2026-12-21  
-**Target repository:** [knoic/ComfyUI-MiniMaxH3-PrefixStream](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream) (v2.5.0, **MIT License**, Copyright (c) 2026 knoic)  
-**Comparison baseline:** `ComfyUI-H3-Continuity-Studio` (`main` @ `f0599a6`, v2.9.0) — `h3_continuity/protection.py`, `latents.py`, `media.py`, `windows.py`, `nodes.py`, `visual_memory.py`, `imported_videos.py`, and [2026-11-25-overtime-degradation-fix.md](2026-11-25-overtime-degradation-fix.md)  
+**Date:** 2026-12-21
+**Target repository:** [knoic/ComfyUI-MiniMaxH3-PrefixStream](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream) (v2.5.0, **MIT License**, Copyright (c) 2026 knoic)
+**Comparison baseline:** `ComfyUI-H3-Continuity-Studio` (`main` @ `f0599a6`, v2.9.0) — `h3_continuity/protection.py`, `latents.py`, `media.py`, `windows.py`, `nodes.py`, `visual_memory.py`, `imported_videos.py`, and [2026-11-25-overtime-degradation-fix.md](2026-11-25-overtime-degradation-fix.md)
 **Core verification target:** Installed ComfyUI `comfy/ldm/minimax/model.py`, `vae.py`, `audio_vae.py`, `comfy/latent_formats.py`, and `Veda-on-ComfyUI/comfy_patch.py`.
 
 ---

@@ -1,8 +1,8 @@
 # Phase 28 (`LP5`) — Long-Chain Anti-Degradation v2 GPU A/B Verification
 
-**Date:** 2026-12-21  
-**Branch:** `feat/long-chain-protection-v2` (worktree `.worktrees/feat-long-chain-protection-v2`)  
-**Spec:** [`docs/superpowers/specs/2026-12-21-long-chain-protection-v2-design.md`](../superpowers/specs/2026-12-21-long-chain-protection-v2-design.md)  
+**Date:** 2026-12-21
+**Branch:** `feat/long-chain-protection-v2` (worktree `.worktrees/feat-long-chain-protection-v2`)
+**Spec:** [`docs/superpowers/specs/2026-12-21-long-chain-protection-v2-design.md`](../superpowers/specs/2026-12-21-long-chain-protection-v2-design.md)
 **Test Host:** Isolated ComfyUI instance on `127.0.0.1:8189` (RTX 5090 Laptop 24 GB; `--base-directory .tmp/lp5/comfy_base`, `--output-directory .tmp/lp5/output`; shared `8188` and installed `custom_nodes/` untouched)
 
 ---
@@ -24,7 +24,7 @@ GPU coordination used `/gpu` tickets `5ba13e8e-48dc-46e5-a4da-18eb82d04990` (Fix
 
 ## 2. Fixture A — Stellar Jett 5-Clip Veda Chain (`b001`–`b005`)
 
-**Stack:** `minimax_h3_ref2va_pruned_int8_convrot.safetensors` + `minimax_h3_ref2v_turbo_fusion_8step_v1.0_pruned_comfyui.safetensors` (1.0) + `VedaSparseAttention` (`minimax_h3_r2va_veda_preview_fp8.safetensors`, sparsity `32`/`32`) + `MiniMaxH3SigmaShift(12.0, 3.0)` + `euler` / `BetaSamplingScheduler(8, 0.5, 0.7)` + `minimax_h3_mt_video_vae_int8_convrot.safetensors`, `1152×640`, `context_frames=39`.  
+**Stack:** `minimax_h3_ref2va_pruned_int8_convrot.safetensors` + `minimax_h3_ref2v_turbo_fusion_8step_v1.0_pruned_comfyui.safetensors` (1.0) + `VedaSparseAttention` (`minimax_h3_r2va_veda_preview_fp8.safetensors`, sparsity `32`/`32`) + `MiniMaxH3SigmaShift(12.0, 3.0)` + `euler` / `BetaSamplingScheduler(8, 0.5, 0.7)` + `minimax_h3_mt_video_vae_int8_convrot.safetensors`, `1152×640`, `context_frames=39`.
 **Anchor (`b001`):** `L*=35.80, a*=+0.32, b*=+1.37, sat=0.190, crush16=10.5%, crk=5.05×10⁻³, flow=0.79`.
 
 ### 2.1 Arm Summary (`b002`–`b005`; `b002`–`b004` continuations, `b005` `ctx=0` `cut_memory`)
@@ -77,7 +77,7 @@ GPU coordination used `/gpu` tickets `5ba13e8e-48dc-46e5-a4da-18eb82d04990` (Fix
 
 ## 4. Fixture C — Observatory Clip 2 (`orbit_01 -> orbit_02`, Native Dense Singularity V3)
 
-**Stack (user-directed replacement for `10Eros`):** `Minimax-h3_Singularity_ref2va_v3_pruned_int8.safetensors` + `minimax_h3_ref2v_turbo_fusion_8step_v1.0_pruned_comfyui.safetensors` (1.0) + `MiniMaxH3SigmaShift(12.0, 3.0)` + `euler` / `BetaSamplingScheduler(8, 0.5, 0.7)` (native dense attention, `minimax_h3_sol_vae_int8_convrot.safetensors`).  
+**Stack (user-directed replacement for `10Eros`):** `Minimax-h3_Singularity_ref2va_v3_pruned_int8.safetensors` + `minimax_h3_ref2v_turbo_fusion_8step_v1.0_pruned_comfyui.safetensors` (1.0) + `MiniMaxH3SigmaShift(12.0, 3.0)` + `euler` / `BetaSamplingScheduler(8, 0.5, 0.7)` (native dense attention, `minimax_h3_sol_vae_int8_convrot.safetensors`).
 **Wall registration:** Exact DP2 SIFT homography from `orbit_01` frame 48 quad `(190,40)–(370,140)` (reference wall luma `78.0`) across **31 common valid frames** present in all 4 arms.
 
 | Arm | Settings (`strength=0.70`) | Common `wall_luma` | Common `wall_dE` | Whole-clip `L*` / `dE76` | `crk×10³` | `crush16` | `flow` | `bMAE` / `bLStep` / `pop` | `carryErr` | `exec_sec` |

@@ -1,9 +1,9 @@
 # Long-Chain Anti-Degradation v2 (`H3 Continuity Protection` v2)
 
-**Date:** 2026-12-21  
-**Roadmap Phase:** Phase 28 (`LP0`–`LP6`) — [Phase 28 Ledger](../../roadmap-discipline/phases/2026-12-21-long-chain-protection-v2.md)  
-**Research Audit:** [2026-12-21-prefixstream-audit.md](../../research/2026-12-21-prefixstream-audit.md)  
-**Prior Verified Baseline:** [2026-11-25-overtime-degradation-fix.md](../../research/2026-11-25-overtime-degradation-fix.md) (`DP5`, PR #94)  
+**Date:** 2026-12-21
+**Roadmap Phase:** Phase 28 (`LP0`–`LP6`) — [Phase 28 Ledger](../../roadmap-discipline/phases/2026-12-21-long-chain-protection-v2.md)
+**Research Audit:** [2026-12-21-prefixstream-audit.md](../../research/2026-12-21-prefixstream-audit.md)
+**Prior Verified Baseline:** [2026-11-25-overtime-degradation-fix.md](../../research/2026-11-25-overtime-degradation-fix.md) (`DP5`, PR #94)
 **Status:** Approved by user on 2026-12-21 ("LGTM") — implementing under `docs/superpowers/plans/2026-12-21-long-chain-protection-v2.md`
 
 ---

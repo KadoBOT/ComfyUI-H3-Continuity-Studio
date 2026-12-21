@@ -342,6 +342,13 @@ class DualScaleFlatMaskAndFramingMatcherTest(unittest.TestCase):
             self.assertEqual(off_cut, 0)
             self.assertEqual(anc_cut.shape[2], 27)
 
+            # Case E: malformed 5D carried_video with T == 0 -> safe fallback to exit tail (never RuntimeError).
+            seg_empty = nodes.SegmentPlan(seq, 39, 0, 124, (8, 8), torch.zeros(1, 24, 0, 8, 8), None,
+                                          protection_source=info_cont)
+            anc_empty, off_empty = protection.load_anchor_clip(seg_empty)
+            self.assertEqual(off_empty, 27 - protection.TAIL_ANCHOR_TOKENS)
+            self.assertEqual(anc_empty.shape[2], protection.TAIL_ANCHOR_TOKENS)
+
 
 def _latent_from_rgb_map(rgb_map):
     """Build a [1, 24, T, H, W] latent whose linear RGB projection equals `rgb_map` ([1, 3, T, H, W])."""
@@ -642,14 +649,44 @@ class TailNoiseAugTest(unittest.TestCase):
         _, _, _, _, seen99, _, _ = run_with_tiny_model(99)
         self.assertFalse(torch.allclose(seen99[0][1][:, :, :12], vx0_a[:, :, :12], atol=1e-3))
 
-        # bfloat16 preserves dtype cleanly in _apply_tail_noise_aug without upcasting video_x.
+        # bfloat16 preserves dtype cleanly in _apply_tail_noise_aug (both video_x and denoise_mask).
         vx_bf16 = orig42.to(torch.bfloat16)
-        mask_bf16 = torch.zeros((1, 1, 12, 4, 4), dtype=torch.float32)
+        mask_bf16 = torch.zeros((1, 1, 12, 4, 4), dtype=torch.bfloat16)
         v_mod_bf16, m_mod_bf16, applied_bf16 = protection._apply_tail_noise_aug(
             vx_bf16, mask_bf16, orig42.float(), 12, 0.5, 0.10, 42, {})
         self.assertTrue(applied_bf16)
         self.assertEqual(v_mod_bf16.dtype, torch.bfloat16)
-        self.assertEqual(m_mod_bf16.dtype, torch.float32)
+        self.assertEqual(m_mod_bf16.dtype, torch.bfloat16)
+
+        # Odd latent spatial dims (5x7, padded internally to 6x8 by MiniMaxH3Model._forward) stay safe across LP1/LP2/LP3/LP4.
+        g_odd = torch.Generator().manual_seed(77)
+        odd_lat = torch.randn((1, 24, 15, 5, 7), generator=g_odd)
+        odd_stats = protection.compute_phase_stats(odd_lat, abs_offset=0)
+        odd_out_full = protection._stabilize_video(odd_lat + 0.3, odd_stats, abs_offset=0, strength=0.70, match_mean=True, photometric=False)
+        odd_out_photo = protection._stabilize_video(odd_lat + 0.3, odd_stats, abs_offset=0, strength=0.70, match_mean=False, photometric=True)
+        self.assertEqual(tuple(odd_out_full.shape), (1, 24, 15, 5, 7))
+        self.assertEqual(tuple(odd_out_photo.shape), (1, 24, 15, 5, 7))
+        self.assertTrue(bool(torch.isfinite(odd_out_full).all()))
+        self.assertTrue(bool(torch.isfinite(odd_out_photo).all()))
+
+        odd_mask = torch.zeros((1, 1, 15, 5, 7), dtype=torch.float32)
+        odd_mask[:, :, 6:] = 1.0
+        v_odd_mod, m_odd_mod, odd_applied = protection._apply_tail_noise_aug(
+            odd_lat.clone(), odd_mask, odd_lat[:, :, :6], 6, 0.5, 0.10, 42, {})
+        self.assertTrue(odd_applied)
+        self.assertEqual(tuple(v_odd_mod.shape), (1, 24, 15, 5, 7))
+        self.assertEqual(tuple(m_odd_mod.shape), (1, 1, 15, 5, 7))
+
+        # bfloat16 21-dim orthogonal subspace invariance (< 1e-3) on _apply_rgb_photometric_anchor.
+        A = protection._H3_LATENT_RGB_FACTORS
+        q_full, _ = torch.linalg.qr(A, mode='complete')
+        u_perp = q_full[:, 3:]
+        bf_in = (torch.randn((1, 24, 6, 8, 8), generator=torch.Generator().manual_seed(123)) * 1.2).to(torch.bfloat16)
+        root_p95, root_yp15, _ = protection._compute_rgb_photometric_stats(bf_in.float() + 0.4)
+        bf_out = protection._apply_rgb_photometric_anchor(bf_in, root_p95, root_yp15, 0.70)
+        self.assertEqual(bf_out.dtype, torch.bfloat16)
+        bf_delta = (bf_out.float() - bf_in.float()).permute(0, 2, 3, 4, 1).reshape(-1, 24)
+        self.assertLess(float((bf_delta @ u_perp).abs().max().item()), 1e-3)
 
     def test_tail_noise_validation_cut_memory_skip_ending_and_failure_cleanup(self):
         latent, segment, front = carried(ending=True)
