@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 28 (`VC1`–`VC5`, Visual Camera Framing & Movement Picker) complete on isolated worktree branch `feat/visual-camera-picker` (`.worktrees/feat-visual-camera-picker`); awaiting user branch integration choice.
-**Current Phase:** Phase 28: Visual Camera Framing & Movement Picker
+**Status:** Phase 29 (`JB1`–`JB5`, Join Bridges: FLF2VA & Zero-Time In-Place Replace) complete on isolated worktree branch `feat/join-bridges` (`.worktrees/feat-join-bridges`, stacked on `feat/visual-camera-picker` @ `8290b98`); awaiting user validation / integration choice.
+**Current Phase:** Phase 29: Join Bridges (FLF2VA & Zero-Time In-Place Replace)
 
 ## Phase Ledgers
+
+- [Join Bridges (FLF2VA & Zero-Time In-Place Replace)](phases/2026-12-21-join-bridges.md)
 
 - [Visual Camera Framing & Movement Picker](phases/2026-12-21-visual-camera-picker.md)
 
@@ -65,37 +67,37 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 281,
-  "phase": "Phase 28: Visual Camera Framing & Movement Picker",
+  "revision": 282,
+  "phase": "Phase 29: Join Bridges (FLF2VA & Zero-Time In-Place Replace)",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Implement Visual Camera Framing & Movement Picker (VC1-VC5) on feat/visual-camera-picker.",
-  "done_when": "VC1-VC5 pass all targeted and full verification gates.",
-  "last_completed": "VC5 complete: fresh whole-branch review fixes committed (all 9 Critical/Important findings RED->GREEN) and full verification gates passed.",
+  "goal": "Implement unified Join Bridges (insert, flf2va, and zero-time in-place edit) on feat/join-bridges (JB1-JB5).",
+  "done_when": "JB1-JB5 pass all targeted, parity, docs, and full repository verification gates.",
+  "last_completed": "JB5 complete on c5b9b1f: all 11 whole-branch review findings plus finish() kwarg regression resolved via TDD and all fresh verification gates passed.",
   "in_progress": "None",
   "next": {
-    "action": "Await user branch integration choice (merge locally, push/PR, or keep branch).",
-    "reason": "Phase 28 (VC1-VC5) is complete and verified on feat/visual-camera-picker."
+    "action": "Await user validation / integration choice (Draft PR, live ComfyUI Studio validation, or optional RTX 5090 edit+pin_target_audio smoke test).",
+    "reason": "Phase 29 (JB1-JB5) is complete and verified on feat/join-bridges."
   },
   "files": [],
   "repository": {
-    "branch": "feat/visual-camera-picker",
-    "head": "3bef4f232ba4",
+    "branch": "feat/join-bridges",
+    "head": "c5b9b1f",
     "dirty": [],
-    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
+    "dirty_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check",
-    "last_run": "node tools/module_versions.mjs --check && node --test tests/js/*.test.mjs tests/web/*.test.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check f0599a6..HEAD",
+    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check 8290b98..HEAD",
+    "last_run": "node tools/module_versions.mjs --check && node tests/run.mjs && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check 8290b98..HEAD",
     "status": "passed",
-    "detail": "756/756 JS/Web, 71/71 targeted Python, 92/92 MCP adapter, strict MkDocs PASS, module_versions clean, git diff --check exit 0; node tests/run.mjs 1229/1245 (16 pre-existing upstream ComfyUI PromptExecutor.success errors identical to main f0599a6)."
+    "detail": "c5b9b1f: 772/772 JS/Web PASS, 1250/1266 Host Python PASS (0 failures, 16 pre-existing upstream ComfyUI PromptExecutor.success errors matching main f0599a6), 5/5 test_mcp_coverage_guardrail PASS, 4/4 test_skill_pack PASS (SKILL.md 11092B), 96/96 MCP adapter PASS, strict MkDocs PASS (0.62s), module_versions clean, git diff --check exit 0."
   },
   "blockers": [],
   "reload": [
     "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-12-21-visual-camera-picker.md",
-    "docs/superpowers/specs/2026-12-21-visual-camera-picker-design.md",
-    "docs/superpowers/plans/2026-12-21-visual-camera-picker.md"
+    "docs/roadmap-discipline/phases/2026-12-21-join-bridges.md",
+    "docs/superpowers/specs/2026-12-21-join-bridges-design.md",
+    "docs/superpowers/plans/2026-12-21-join-bridges.md"
   ]
 }
 ```
