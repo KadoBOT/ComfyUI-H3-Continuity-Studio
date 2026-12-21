@@ -2,7 +2,9 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [3.0.0-rc.1] - 2026-12-21
+
+> Pre-release candidate built from `feat/canvas-on-board` (#153, #154, #155 and #156, stacked; not yet merged to `main`). Canvas, a second view of the film beside the Classic Studio, on a film core both views share; a recording that can play on through inserted bridges; and an inserted bridge that no longer takes the sound of the clip after it.
 
 ### Added
 - **Canvas, a second view of the film beside the Classic Studio.** **Open Studio** now opens a new film in Canvas: the clips are cards in a line, the label between two cards says how one follows the other (**Extend**, **Cut**, **New scene**; Extend is Classic's Continue), and characters, places, pictures and sounds are cards wired to the clips that use them. One button at the top right names the next step (write, describe, generate, update, add what happens next). Selecting a clip opens its tools above it and its words below it: the text, length, remembering, takes (**Keep**, **Try again**, **Use take N**) and Classic's Sections form, with the seed, the join, what is plugged in and the start and end pictures behind **More**; a character or place card edits its name, description and picture. The film bar plays the film and **Export video** builds and downloads it. Below 900 px the board is a list. Keyboard: arrows select, Alt+arrows move, Enter selects, Delete deletes, Esc steps out.
