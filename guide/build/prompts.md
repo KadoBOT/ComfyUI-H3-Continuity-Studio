@@ -14,6 +14,14 @@ In **Reference retention**, **Relationship** offers the H3 markers: for pictures
 
 Shot 1 has no timestamp. Later shots accept playback seconds and format the native timestamp automatically. Starts must increase and fit the clip. Continuing clips also show their replay offset. A changed start applies on leaving the field, pressing Enter or **Apply start**; invalid input stays unsaved until corrected or discarded. A timing change that would move an accepted guide is refused until you remove or reassign that guide.
 
+## Visual camera framing & movement picker
+
+Each shot card on **Shots** includes a compact **Camera** summary bar with **Pick camera** (and **Advanced → Camera** exposes **Visual picker**, **Browse framing**, and **Browse moves** directly beside **Composition** and **Camera movement**):
+
+- **Framing (55 presets):** Browse 55 monochrome storyboard thumbnails across **Shot Size**, **Angle & Roll**, **Lens / Perspective**, **Camera Height**, and **Composition** (plus **Quick Picks** and live search). Picking a framing card fills `Shot size`, `Composition`, and `Camera position` (and `Depth of field` when lens-defining) as clean, editable MiniMax-H3 prompt lines—avoiding unsolicited `35mm`/`16mm` analog screen-FX triggers.
+- **Movement & Shots (24 animated archetypes):** Browse looping GIF previews across **Core**, **Tracking & Aerial**, **Arcs & Kinetic**, and **Rigs & Optical**—covering both classic moves and expressive shot rigs (`Vertical Arc`, `180° Arc`, `360° Orbit`, `Pendulum Swing`, `Crane`, `Drone Aerial`, `FPV Flythrough`, `Low-Angle Chase`, `Side Tracking`, `Backward Tracking`, `Selfie Handheld`, `First-Person / Rider POV`, `Mount Rig / SnorriCam`, and `Dolly Zoom`), with one-click **Direction / variant** chips.
+- **Single-visit pairing & non-destructive overlap:** Switch between **Framing** and **Movement & Shots** inside the same modal to stage both, inspect the exact cues under **Inspect cues**, and apply in one undo step (automatically turning **Advanced** on). When a rig move implies a `Camera position` (such as `Selfie Handheld`, `Drone Aerial`, `FPV Flythrough`, or `Mount Rig`) and framing is already set, **Also update Camera position for rig** stays unchecked by default so your framing isn't overwritten unexpectedly. Choosing **Static Shot** automatically clears any stale `Camera direction`.
+
 ## ComboField curated presets
 
 Curated creative fields (**Style**, **Composition**, **Camera movement**, **Lighting**, **Shot size**, **Camera position**, **Camera speed**, **Camera amplitude**, **Effect**, **Atmosphere**, **Soundscape**, **Background music**, **Dialogue delivery**, **Reference role or scope**, **Join cue**, **Story format**, and **Visual style**) use Studio's **ComboField** picker:

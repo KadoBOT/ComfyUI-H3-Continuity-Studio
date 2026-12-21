@@ -65,34 +65,46 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 275,
-  "phase": "Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload",
-  "active_features": [],
-  "focus_feature": "None",
-  "goal": "Implement Phase 27 Smart Local AI VRAM Retention & Auto-Fit Unload (SV1-SV4) on feat/smart-local-vram.",
-  "done_when": "SV1-SV4 pass all targeted and full regression tests (node tests/run.mjs), module_versions has 0 drift, git diff --check is clean, and whole-branch review passes.",
-  "last_completed": "Phase 27 (SV1-SV4, Smart Local AI VRAM Retention & Auto-Fit Unload) implemented and independently verified on feat/smart-local-vram (3df17f5, 6ccf774, 222dc0f, 5df08b4).",
-  "in_progress": "None — Phase 27 complete and clean.",
+  "revision": 280,
+  "phase": "Phase 28: Visual Camera Framing & Movement Picker",
+  "active_features": [
+    "VC5"
+  ],
+  "focus_feature": "VC5",
+  "goal": "Implement Visual Camera Framing & Movement Picker (VC1-VC5) on feat/visual-camera-picker.",
+  "done_when": "VC1-VC5 pass all targeted and full verification gates.",
+  "last_completed": "VC4 (Task 4) committed (f8720ad): PromptFormPanel integration verified (39/39 targeted, 479/479 web).",
+  "in_progress": "VC5 (Task 5) running: updated guide/build/prompts.md, auditing skills, running full verification gates and fresh whole-branch review.",
   "next": {
-    "action": "Await user choice: open PR into feat/h3-story-rewrite-magnetic-cut and publish v2.0.0-rc.5 pre-release, or keep on feat/smart-local-vram.",
-    "reason": "All Phase 27 features (SV1-SV4) passed 1,602/1,602 full-suite tests with 0 regressions."
+    "action": "Run full verification suite (tests/run.mjs, MCP guardrail + adapter, mkdocs strict) and dispatch fresh whole-branch code reviewer.",
+    "reason": "VC5 is the final verification and documentation phase."
   },
   "files": [],
   "repository": {
-    "branch": "feat/smart-local-vram",
-    "head": "5df08b488412",
-    "dirty": [],
-    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
+    "branch": "feat/visual-camera-picker",
+    "head": "f8720ada10b6",
+    "dirty": [
+      "guide/build/prompts.md",
+      "tests/js/continuity_keys.test.mjs",
+      "tests/js/emit_shot_split.mjs",
+      "tests/js/history.test.mjs",
+      "tests/js/shot_split.test.mjs",
+      "tests/js/take_marks.test.mjs"
+    ],
+    "dirty_hash": "df486df0eb3f8f1b60920b8df109e91d18222ef9b95cdc49d74d8662f47d0e2f"
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check; node tests/run.mjs; git diff --check",
-    "last_run": "none (pre-implementation)",
-    "status": "passed",
+    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check",
+    "last_run": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check",
+    "status": "not_run",
     "detail": "1,602/1,602 passed (577/577 JS + 1,025/1,025 Python, 0 errors, 0 tracebacks); module_versions current; git diff clean."
   },
   "blockers": [],
   "reload": [
-    "docs/roadmap-discipline/phases/2026-12-03-smart-local-ai-vram.md"
+    "docs/roadmap-discipline/features.md",
+    "docs/roadmap-discipline/phases/2026-12-21-visual-camera-picker.md",
+    "docs/superpowers/specs/2026-12-21-visual-camera-picker-design.md",
+    "docs/superpowers/plans/2026-12-21-visual-camera-picker.md"
   ]
 }
 ```
