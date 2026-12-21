@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=be453683cbc2';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=53fe3e600f59';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=3eb8fd2591c0';
-import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=3eb8fd2591c0';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8879f06baf9f';
+import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=54feb4d97176';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8879f06baf9f';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -19,6 +19,13 @@ export const DEFAULT_GENERATED = 192;
 export const MAX_REF_IMAGES = 9;
 export const MAX_REF_AUDIOS = 3;
 export const BRIDGE_FRAMES = [12, 29, 46];
+export const FLF2VA_BRIDGE_PRESETS = [20, 37, 54, 71, 88];
+export const EDIT_BRIDGE_PRESETS = [20, 37, 54, 71, 88, 105];
+export const BRIDGE_MIN_FRAMES = 10;
+export const BRIDGE_MAX_FRAMES = 120;
+export const BRIDGE_MODES = ['insert', 'flf2va', 'edit', 'replace'];
+export const BRIDGE_SEAM_MODES = ['auto', 'motion_blur', 'rack_focus', 'foreground_pass'];
+export const BRIDGE_AUDIO_MODES = ['keep_original', 'regenerate'];
 export const PATCH_KINDS = ['ai_chunk', 'take', 'audio_patch', 'keyframe_chunk'];
 export const EXIT_MODES = ['keep_ending', 'continue_to_end'];
 export const VISUAL_AUDIO_MODES = ['keep_original', 'regenerate'];
@@ -985,8 +992,9 @@ export function serialize(state) {
 export const LAYERS_FEATURE = 'video-layers-1';
 export const CLIP_EDITS_FEATURE = 'clip-edits-1';
 export const IMPORTED_VIDEOS_FEATURE = 'imported-videos-1';
+export const JOIN_BRIDGES_FEATURE = 'join-bridges-1';
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
-export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', AUDIO_WINDOWS_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
+export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
   SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE];
 
 export function hasClipEdits(state) {
@@ -1007,6 +1015,7 @@ export function requiredFeatures(state) {
   if (state.dialogue?.cues?.length || state.dialogue?.observed?.length
     || (state.audio_clips ?? []).some((clip) => clip.locked === true)) own.push('dialogue-cues-1');
   if (keptBridges(state).some(isReplacement)) own.push('replacement-bridges-1');
+  if (keptBridges(state).some(bridgeNeedsJoinFeature)) own.push(JOIN_BRIDGES_FEATURE);
   if (hasLayers(state)) own.push(LAYERS_FEATURE);
   if (state.boxes.some(box => box.scene_map?.on)) own.push(SCENE_MAP_FEATURE);
   if (hasClipEdits(state)) own.push(CLIP_EDITS_FEATURE);
@@ -1091,8 +1100,46 @@ export function bridgeOf(state, index) {
   return keptBridges(state).find((bridge) => bridge.before === state.boxes[index]?.id);
 }
 
+export function bridgeMode(bridge) {
+  return bridge?.mode || 'insert';
+}
+
 export function isReplacement(bridge) {
   return bridge?.mode === 'replace';
+}
+
+export function isEditBridge(bridge) {
+  return bridge?.mode === 'edit';
+}
+
+export function isFlf2vaBridge(bridge) {
+  return bridge?.mode === 'flf2va';
+}
+
+export function isZeroTimeBridge(bridge) {
+  return isEditBridge(bridge) || isReplacement(bridge);
+}
+
+export function isBypassedBridge(bridge) {
+  return bridge?.bypass === true;
+}
+
+export function bridgeNeedsJoinFeature(bridge) {
+  if (!bridge || isReplacement(bridge)) return false;
+  return isFlf2vaBridge(bridge) || isEditBridge(bridge)
+    || Boolean(bridge.camera)
+    || bridge.seam_mode != null
+    || bridge.audio_mode != null
+    || bridge.bypass === true;
+}
+
+function snapLegacyBridgeFrames(frames) {
+  return BRIDGE_FRAMES.reduce((best, item) => Math.abs(item - frames) < Math.abs(best - frames) ? item : best);
+}
+
+function clampJoinBridgeFrames(frames, fallback = 37) {
+  const n = Math.round(Number(frames));
+  return Number.isFinite(n) ? Math.min(BRIDGE_MAX_FRAMES, Math.max(BRIDGE_MIN_FRAMES, n)) : fallback;
 }
 
 // The uploaded, enabled clips locked to the sequence clock, as dialogue.locked_clips reads them.
@@ -1100,12 +1147,65 @@ export function lockedClips(state) {
   return (state.audio_clips ?? []).filter((clip) => clip.locked === true && clip.file && referenceEnabled(state, clip.slot));
 }
 
-// A new bridge into box `index` lasts 29 frames from the box's prompt, kept in the order of the boxes. It inserts
-// time, or with a locked recording replaces 14 frames before the cut and 15 after.
-export function insertBridge(state, index, mode = lockedClips(state).length ? 'replace' : 'insert') {
-  const before = state.boxes[index].id, seed = newSeed(), prompt = state.boxes[index].prompt;
-  const bridge = mode === 'replace' ? { before, mode: 'replace', left: 14, right: 15, seed, prompt }
-    : { before, frames: 29, seed, prompt };
+// `totalFrames` (clamped 10..120) replaced in-place across the cut, `leftFrames` in [1..total-1] before the cut.
+export function setEditCoverage(bridge, totalFrames, leftFrames) {
+  const total = clampJoinBridgeFrames(totalFrames, 37);
+  const rawLeft = Math.round(Number(leftFrames));
+  const left = Number.isFinite(rawLeft) ? Math.min(total - 1, Math.max(1, rawLeft)) : Math.floor(total / 2);
+  bridge.left = left;
+  bridge.right = total - left;
+  return bridge;
+}
+
+// A new bridge into box `index`: 'insert' (29f legacy T2VA), 'flf2va' (37f FLF2VA insert), 'edit' (37f 18/19 zero-time
+// FLF2VA replace), or legacy 'replace' (14/15). Kept in box order.
+export function insertBridge(state, index, mode = lockedClips(state).length ? 'replace' : 'insert', opts = {}) {
+  const before = state.boxes[index].id;
+  const seed = opts.seed ?? newSeed();
+  const boxPrompt = state.boxes[index].prompt;
+  let bridge;
+  if (mode === 'replace') {
+    bridge = { before, mode: 'replace', left: 14, right: 15, seed, prompt: opts.prompt ?? boxPrompt };
+  } else if (mode === 'edit') {
+    const hasSplit = opts.left != null || opts.right != null;
+    const total = hasSplit
+      ? clampJoinBridgeFrames((Number(opts.left) || 1) + (Number(opts.right) || 1), 37)
+      : clampJoinBridgeFrames(opts.frames ?? 37, 37);
+    const left = opts.left != null ? Number(opts.left) : Math.floor(total / 2);
+    bridge = {
+      before,
+      mode: 'edit',
+      left: 18,
+      right: 19,
+      seed,
+      prompt: opts.prompt ?? '',
+      seam_mode: BRIDGE_SEAM_MODES.includes(opts.seam_mode) ? opts.seam_mode : 'auto',
+      audio_mode: BRIDGE_AUDIO_MODES.includes(opts.audio_mode) ? opts.audio_mode : 'keep_original',
+    };
+    setEditCoverage(bridge, total, left);
+    if (opts.camera) bridge.camera = structuredClone(opts.camera);
+    if (opts.bypass === true) bridge.bypass = true;
+  } else if (mode === 'flf2va') {
+    bridge = {
+      before,
+      mode: 'flf2va',
+      frames: clampJoinBridgeFrames(opts.frames ?? 37, 37),
+      seed,
+      prompt: opts.prompt ?? '',
+      seam_mode: BRIDGE_SEAM_MODES.includes(opts.seam_mode) ? opts.seam_mode : 'auto',
+    };
+    if (opts.camera) bridge.camera = structuredClone(opts.camera);
+    if (opts.bypass === true) bridge.bypass = true;
+  } else {
+    bridge = {
+      before,
+      frames: opts.frames != null ? snapLegacyBridgeFrames(opts.frames) : 29,
+      seed,
+      prompt: opts.prompt ?? boxPrompt,
+    };
+    if (opts.camera) bridge.camera = structuredClone(opts.camera);
+    if (opts.bypass === true) bridge.bypass = true;
+  }
   const position = (item) => state.boxes.findIndex((box) => box.id === item.before);
   state.bridges = [...keptBridges(state).filter((item) => item.before !== bridge.before), bridge]
     .sort((one, other) => position(one) - position(other));
@@ -1116,17 +1216,39 @@ export function removeBridge(state, index) {
   state.bridges = keptBridges(state).filter((bridge) => bridge.before !== state.boxes[index].id);
 }
 
-// The bridge into box `index` in `mode`, keeping its length; an insertion has no region to review or select.
+// Switch the bridge into box `index` to `mode`, preserving compatible length/camera/bypass and stripping fields
+// that the target mode does not accept.
 export function setBridgeMode(state, index, mode) {
   const bridge = bridgeOf(state, index);
   if (!bridge) return undefined;
-  if (mode === 'replace' && !isReplacement(bridge)) {
-    const frames = bridge.frames;
-    delete bridge.frames;
+  const currentMode = bridgeMode(bridge);
+  if (mode === currentMode) return bridge;
+  const currentLen = isZeroTimeBridge(bridge)
+    ? ((Number(bridge.left) || 0) + (Number(bridge.right) || 0))
+    : (Number(bridge.frames) || 29);
+
+  if (mode === 'replace') {
+    const frames = snapLegacyBridgeFrames(currentLen || 29);
+    for (const key of ['frames', 'camera', 'seam_mode', 'audio_mode', 'bypass']) delete bridge[key];
     Object.assign(bridge, { mode: 'replace', left: Math.floor(frames / 2), right: frames - Math.floor(frames / 2) });
-  } else if (mode === 'insert' && isReplacement(bridge)) {
-    bridge.frames = bridge.left + bridge.right;
-    for (const key of ['mode', 'left', 'right', 'review', 'selected']) delete bridge[key];
+  } else if (mode === 'insert') {
+    bridge.frames = snapLegacyBridgeFrames(currentLen || 29);
+    for (const key of ['mode', 'left', 'right', 'review', 'selected', 'seam_mode', 'audio_mode']) delete bridge[key];
+  } else if (mode === 'flf2va') {
+    const frames = clampJoinBridgeFrames(currentLen || 37, 37);
+    for (const key of ['left', 'right', 'review', 'selected', 'audio_mode']) delete bridge[key];
+    bridge.mode = 'flf2va';
+    bridge.frames = frames;
+    if (!BRIDGE_SEAM_MODES.includes(bridge.seam_mode)) bridge.seam_mode = 'auto';
+  } else if (mode === 'edit') {
+    const total = clampJoinBridgeFrames(currentLen || 37, 37);
+    const prevLeft = Number.isInteger(bridge.left) && bridge.left >= 1 && bridge.left < total
+      ? bridge.left : Math.floor(total / 2);
+    for (const key of ['frames', 'review', 'selected']) delete bridge[key];
+    bridge.mode = 'edit';
+    setEditCoverage(bridge, total, prevLeft);
+    if (!BRIDGE_SEAM_MODES.includes(bridge.seam_mode)) bridge.seam_mode = 'auto';
+    if (!BRIDGE_AUDIO_MODES.includes(bridge.audio_mode)) bridge.audio_mode = 'keep_original';
   }
   return bridge;
 }
@@ -1151,9 +1273,11 @@ export function useOriginalCut(bridge) {
   delete bridge.selected;
 }
 
-// The frames bridges add to the full video: replacements add none.
+// The frames active inserting bridges add to the full video: edit, legacy replace, and bypassed bridges add none.
 export function insertedFrames(state) {
-  return keptBridges(state).filter((bridge) => !isReplacement(bridge)).reduce((sum, bridge) => sum + bridge.frames, 0);
+  return keptBridges(state)
+    .filter((bridge) => !isZeroTimeBridge(bridge) && bridge.bypass !== true)
+    .reduce((sum, bridge) => sum + (Number(bridge.frames) || 0), 0);
 }
 
 export function setBoxDialogue(state, index, mode) {
@@ -1161,26 +1285,132 @@ export function setBoxDialogue(state, index, mode) {
   else delete state.boxes[index].dialogue;
 }
 
-// Why the bridge into box `index` can't render, as bridges.problem words it: insertion bridges only require
-// at least 5 visible frames on both sides and a non-empty prompt (dropped frames, trims, patches, and layers are allowed).
-export function bridgeProblem(state, index) {
-  const existing = bridgeOf(state, index);
-  const replacing = existing ? isReplacement(existing) : lockedClips(state).length > 0;
-  const before = tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
-  if (!replacing && before !== null) {
-    const beforeVis = visibleFrames(state, before);
-    if (beforeVis < 5) {
-      return `Box ${before + 1} plays only ${beforeVis} visible ${beforeVis === 1 ? 'frame' : 'frames'}; `
-        + `the bridge before box ${index + 1} needs at least 5 frames before the cut.`;
-    }
-    const afterVis = visibleFrames(state, index);
-    if (afterVis < 5) {
-      return `Box ${index + 1} plays only ${afterVis} visible ${afterVis === 1 ? 'frame' : 'frames'}; `
-        + `the bridge before box ${index + 1} needs at least 5 frames after the cut.`;
+// Frames of clip `clipIndex` consumed on its left/right edges by active (non-bypassed) adjacent `edit` bridges.
+export function adjacentEditMargins(state, clipIndex, excludeBeforeId = null) {
+  let leftTaken = 0;
+  let rightTaken = 0;
+  const selfBridge = bridgeOf(state, clipIndex);
+  if (selfBridge && isEditBridge(selfBridge) && selfBridge.bypass !== true && selfBridge.before !== excludeBeforeId) {
+    leftTaken = Number(selfBridge.right) || 0;
+  }
+  const following = tracks.followingIndex(state, clipIndex);
+  if (following !== null) {
+    const nextBridge = bridgeOf(state, following);
+    if (nextBridge && isEditBridge(nextBridge) && nextBridge.bypass !== true && nextBridge.before !== excludeBeforeId) {
+      rightTaken = Number(nextBridge.left) || 0;
     }
   }
-  if (existing && !state.prompt.trim() && !String(existing.prompt ?? '').trim()) {
-    return `The bridge before box ${index + 1} has no prompt.`;
+  return { leftTaken, rightTaken };
+}
+
+// Why the bridge into box `index` can't render, mirroring bridges.problem() across insert, flf2va, edit, and replace.
+export function bridgeProblem(state, index, candidateMode = null) {
+  const existing = bridgeOf(state, index);
+  const mode = candidateMode ?? (existing ? bridgeMode(existing) : (lockedClips(state).length > 0 ? 'replace' : 'insert'));
+  const before = tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
+  const selfId = state.boxes[index]?.id ?? null;
+
+  if (before !== null && mode !== 'replace') {
+    const beforeVis = visibleFrames(state, before);
+    const afterVis = visibleFrames(state, index);
+    const prevBridge = bridgeOf(state, before);
+    const prevActive = prevBridge && prevBridge.bypass !== true && prevBridge.before !== selfId ? prevBridge : null;
+    const prevEditRight = prevActive && isEditBridge(prevActive) ? (Number(prevActive.right) || 0) : 0;
+    const following = tracks.followingIndex(state, index);
+    const nextBridge = following !== null ? bridgeOf(state, following) : null;
+    const nextActive = nextBridge && nextBridge.bypass !== true && nextBridge.before !== selfId ? nextBridge : null;
+    const nextEditLeft = nextActive && isEditBridge(nextActive) ? (Number(nextActive.left) || 0) : 0;
+    const loopClosing = isLoopClosing(state, index);
+    const minAfterSurvive = loopClosing ? 2 : 1;
+
+    if (mode === 'insert') {
+      if (beforeVis < 5) {
+        return `Box ${before + 1} plays only ${beforeVis} visible ${beforeVis === 1 ? 'frame' : 'frames'}; `
+          + `the bridge before box ${index + 1} needs at least 5 frames before the cut.`;
+      }
+      if (afterVis < 5) {
+        return `Box ${index + 1} plays only ${afterVis} visible ${afterVis === 1 ? 'frame' : 'frames'}; `
+          + `the bridge before box ${index + 1} needs at least 5 frames after the cut.`;
+      }
+      if (prevEditRight > 0 && beforeVis - prevEditRight < 5) {
+        return `Box ${before + 1} has only ${Math.max(0, beforeVis - prevEditRight)} unreplaced frames after its preceding edit bridge; `
+          + `the insert bridge before box ${index + 1} needs at least 5 surviving frames.`;
+      }
+      if (nextEditLeft > 0 && afterVis - nextEditLeft < 5) {
+        return `Box ${index + 1} has only ${Math.max(0, afterVis - nextEditLeft)} unreplaced frames before its following edit bridge; `
+          + `the insert bridge before box ${index + 1} needs at least 5 surviving frames.`;
+      }
+    } else if (mode === 'flf2va') {
+      if (beforeVis < 1) {
+        return `Box ${before + 1} has no visible frames before the cut.`;
+      }
+      if (afterVis < 1) {
+        return `Box ${index + 1} has no visible frames after the cut.`;
+      }
+      if (prevEditRight > 0 && beforeVis - prevEditRight < 1) {
+        return `Box ${before + 1} has no unreplaced surviving frame left after its preceding edit bridge.`;
+      }
+      if (nextEditLeft > 0 && afterVis - nextEditLeft < 1) {
+        return `Box ${index + 1} has no unreplaced surviving frame left before its following edit bridge.`;
+      }
+      if (existing && isFlf2vaBridge(existing)) {
+        const frames = Number(existing.frames);
+        if (!Number.isInteger(frames) || frames < BRIDGE_MIN_FRAMES || frames > BRIDGE_MAX_FRAMES) {
+          return `FLF2VA bridge length must be between ${BRIDGE_MIN_FRAMES} and ${BRIDGE_MAX_FRAMES} frames.`;
+        }
+      }
+    } else if (mode === 'edit') {
+      if (existing && isEditBridge(existing)) {
+        const left = Number(existing.left);
+        const right = Number(existing.right);
+        const total = left + right;
+        if (!Number.isInteger(left) || left < 1 || !Number.isInteger(right) || right < 1) {
+          return `In-place bridge before box ${index + 1} needs at least 1 frame on each side of the cut.`;
+        }
+        if (total < BRIDGE_MIN_FRAMES || total > BRIDGE_MAX_FRAMES) {
+          return `In-place bridge length must be between ${BRIDGE_MIN_FRAMES} and ${BRIDGE_MAX_FRAMES} frames.`;
+        }
+        if (beforeVis - left < 1) {
+          return `Box ${before + 1} plays only ${beforeVis} visible frames; replacing ${left} before the cut leaves no surviving frame.`;
+        }
+        if (afterVis - right < minAfterSurvive) {
+          return loopClosing
+            ? `Box ${index + 1} has Loop to start enabled and needs at least ${right + 2} visible frames (2 surviving frames after the edit).`
+            : `Box ${index + 1} plays only ${afterVis} visible frames; replacing ${right} after the cut leaves no surviving frame.`;
+        }
+        if (prevEditRight > 0 && beforeVis - prevEditRight - left < 1) {
+          return `In-place bridge before box ${index + 1} overlaps the preceding edit bridge on box ${before + 1} (needs at least 1 surviving frame between them).`;
+        }
+        if (prevActive && bridgeMode(prevActive) === 'insert' && beforeVis - left < 5) {
+          return `Box ${before + 1} needs at least 5 surviving frames for its preceding insert bridge.`;
+        }
+        if (nextEditLeft > 0 && afterVis - right - nextEditLeft < minAfterSurvive) {
+          return `In-place bridge before box ${index + 1} overlaps the following edit bridge on box ${index + 1} (needs at least ${minAfterSurvive} surviving ${minAfterSurvive === 1 ? 'frame' : 'frames'} between them).`;
+        }
+        if (nextActive && bridgeMode(nextActive) === 'insert' && afterVis - right < 5) {
+          return `Box ${index + 1} needs at least 5 surviving frames for its following insert bridge.`;
+        }
+      } else {
+        const maxLeft = beforeVis - 1 - prevEditRight;
+        const maxRight = afterVis - minAfterSurvive - nextEditLeft;
+        if (maxLeft < 1 || maxRight < 1 || maxLeft + maxRight < BRIDGE_MIN_FRAMES) {
+          return `Boxes ${before + 1} and ${index + 1} need at least ${BRIDGE_MIN_FRAMES} replaceable frames across the cut while keeping surviving boundary frames.`;
+        }
+      }
+    }
+  }
+
+  if (existing && (!candidateMode || candidateMode === bridgeMode(existing))) {
+    const hasPrompt = Boolean(String(existing.prompt ?? '').trim());
+    const hasCamera = Boolean(String(existing.camera?.movement ?? '').trim() || String(existing.camera?.movement_id ?? '').trim());
+    const hasSeamCue = (mode === 'flf2va' || mode === 'edit') && Boolean(existing.seam_mode && existing.seam_mode !== 'auto');
+    if (mode === 'flf2va' || mode === 'edit') {
+      if (!state.prompt.trim() && !hasPrompt && !hasCamera && !hasSeamCue) {
+        return `The bridge before box ${index + 1} needs a prompt, camera movement, or seam cue.`;
+      }
+    } else if (!state.prompt.trim() && !hasPrompt && !hasCamera) {
+      return `The bridge before box ${index + 1} has no prompt.`;
+    }
   }
   return '';
 }

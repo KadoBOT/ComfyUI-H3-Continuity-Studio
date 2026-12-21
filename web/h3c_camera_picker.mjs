@@ -331,12 +331,34 @@ function injectStyle() {
 }
 
 export class CameraPickerModal {
-  constructor({onApply = () => ({ok: true}), onClear = null, onClose = null, mount = null} = {}) {
+  constructor({
+    onApply = () => ({ok: true}),
+    onClear = null,
+    onClose = null,
+    mount = null,
+    modes = ['framing', 'movement'],
+    showRigPosition = true,
+    title = null,
+    subtitle = null,
+    applyLabel = null,
+    quickMovementIds = null,
+    showCueDetails = true,
+  } = {}) {
     injectStyle();
     this.onApply = onApply;
     this.onClear = onClear;
     this.onClose = onClose;
     this.mount = mount;
+    const validModes = Array.isArray(modes) ? modes.filter((m) => m === 'framing' || m === 'movement') : [];
+    this.modes = validModes.length ? [...new Set(validModes)] : ['framing', 'movement'];
+    this.showRigPosition = showRigPosition !== false;
+    this.defaultTitle = title;
+    this.defaultSubtitle = subtitle;
+    this.defaultApplyLabel = applyLabel;
+    this.quickMovementIds = Array.isArray(quickMovementIds)
+      ? quickMovementIds.filter((id) => MOVEMENT_BY_ID.has(id))
+      : null;
+    this.showCueDetails = showCueDetails !== false;
     this.root = null;
     this._open = false;
     this._onKeyDown = (event) => this._handleKeyDown(event);
@@ -350,9 +372,16 @@ export class CameraPickerModal {
     this._resetState();
   }
 
+  _movementOnly() {
+    return this.modes.length === 1 && this.modes[0] === 'movement';
+  }
+
   _resetState() {
     this.shotNumber = 1;
-    this.mode = 'framing';
+    this.mode = this.modes[0] ?? 'framing';
+    this._activeTitle = this.defaultTitle;
+    this._activeSubtitle = this.defaultSubtitle;
+    this._activeApplyLabel = this.defaultApplyLabel;
     this.framingCat = 'all';
     this.movementCat = 'all';
     this.query = '';
@@ -374,23 +403,62 @@ export class CameraPickerModal {
 
   isOpen() { return this._open; }
 
-  open({shotNumber = 1, initialMode = 'framing', currentCues = {}, readOnly = false} = {}) {
+  open({
+    shotNumber = 1,
+    initialMode = 'framing',
+    currentCues = {},
+    initialSelection = null,
+    readOnly = false,
+    title = null,
+    subtitle = null,
+    applyLabel = null,
+  } = {}) {
     injectStyle();
     this._resetState();
     this.shotNumber = shotNumber;
-    this.mode = initialMode === 'movement' ? 'movement' : 'framing';
+    this._activeTitle = title ?? this.defaultTitle;
+    this._activeSubtitle = subtitle ?? this.defaultSubtitle;
+    this._activeApplyLabel = applyLabel ?? this.defaultApplyLabel;
+    this.mode = this.modes.includes(initialMode) ? initialMode : this.modes[0];
     this.currentCues = {...currentCues};
     this.readOnly = Boolean(readOnly);
-    const matched = matchCameraSelection(this.currentCues);
-    this.stagedFramingId = matched.framingId;
-    this.stagedMovementId = matched.movementId;
-    this.stagedVariantId = matched.variantId;
-    this.stagedSpeed = matched.cameraSpeed;
-    this.stagedAmplitude = matched.cameraAmplitude;
-    this._initialSpeed = matched.cameraSpeed;
-    this._initialAmplitude = matched.cameraAmplitude;
-    this.includeRigPosition = matched.includeRigPosition;
-    this.rigTouched = matched.rigTouched;
+    const norm = (v) => String(v ?? '').trim().toLowerCase();
+    const selCues = initialSelection && !initialSelection.movementId && initialSelection.movement
+      ? {
+        camera_movement: initialSelection.movement,
+        camera_direction: initialSelection.direction ?? '',
+        camera_speed: initialSelection.cameraSpeed ?? initialSelection.speed ?? '',
+        camera_amplitude: initialSelection.cameraAmplitude ?? initialSelection.amplitude ?? '',
+      }
+      : null;
+    const matched = matchCameraSelection(selCues ? {...selCues, ...this.currentCues} : this.currentCues);
+    this.stagedFramingId = this.modes.includes('framing') ? matched.framingId : null;
+    const initMove = initialSelection?.movementId && MOVEMENT_BY_ID.has(initialSelection.movementId)
+      ? MOVEMENT_BY_ID.get(initialSelection.movementId) : null;
+    if (initMove && this.modes.includes('movement')) {
+      this.stagedMovementId = initMove.id;
+      this.stagedVariantId = variantOf(initMove, initialSelection.variantId)?.id ?? initMove.defaultVariant;
+    } else if (this.modes.includes('movement')) {
+      this.stagedMovementId = matched.movementId;
+      this.stagedVariantId = matched.variantId;
+    } else {
+      this.stagedMovementId = null;
+      this.stagedVariantId = null;
+    }
+    const rawSpeed = initialSelection && (initialSelection.cameraSpeed != null || initialSelection.speed != null)
+      ? (initialSelection.cameraSpeed ?? initialSelection.speed)
+      : matched.cameraSpeed;
+    const rawAmp = initialSelection && (initialSelection.cameraAmplitude != null || initialSelection.amplitude != null)
+      ? (initialSelection.cameraAmplitude ?? initialSelection.amplitude)
+      : matched.cameraAmplitude;
+    const resolvedSpeed = CAMERA_SPEED_OPTIONS.find((s) => norm(s) === norm(rawSpeed)) ?? null;
+    const resolvedAmp = CAMERA_AMPLITUDE_OPTIONS.find((a) => norm(a) === norm(rawAmp)) ?? null;
+    this.stagedSpeed = this.stagedMovementId === 'move-static' ? null : resolvedSpeed;
+    this.stagedAmplitude = this.stagedMovementId === 'move-static' ? null : resolvedAmp;
+    this._initialSpeed = this.stagedSpeed;
+    this._initialAmplitude = this.stagedAmplitude;
+    this.includeRigPosition = this.showRigPosition ? matched.includeRigPosition : false;
+    this.rigTouched = this.showRigPosition ? matched.rigTouched : false;
     this._restoreFocus = document.activeElement ?? null;
     this._open = true;
 
@@ -504,6 +572,7 @@ export class CameraPickerModal {
   }
 
   _hasRigConflict() {
+    if (!this.showRigPosition) return false;
     const move = this.stagedMovementId ? MOVEMENT_BY_ID.get(this.stagedMovementId) : null;
     const variant = variantOf(move, this.stagedVariantId);
     if (!variant?.rigPosition) return false;
@@ -512,10 +581,10 @@ export class CameraPickerModal {
 
   _currentPatch() {
     const patch = computeCameraCuePatch({
-      framingId: this.stagedFramingId,
-      movementId: this.stagedMovementId,
+      framingId: this.modes.includes('framing') ? this.stagedFramingId : null,
+      movementId: this.modes.includes('movement') ? this.stagedMovementId : null,
       variantId: this.stagedVariantId,
-      includeRigPosition: this._hasRigConflict() ? this.includeRigPosition : null,
+      includeRigPosition: !this.showRigPosition ? false : (this._hasRigConflict() ? this.includeRigPosition : null),
       existingCameraPosition: this.currentCues.camera_position ?? '',
       cameraSpeed: this.stagedSpeed,
       cameraAmplitude: this.stagedAmplitude,
@@ -525,6 +594,20 @@ export class CameraPickerModal {
       if (this._initialAmplitude && !this.stagedAmplitude) patch.camera_amplitude = '';
     }
     return patch;
+  }
+
+  _currentSelection() {
+    const movement = this.stagedMovementId ? (MOVEMENT_BY_ID.get(this.stagedMovementId) ?? null) : null;
+    const variant = variantOf(movement, this.stagedVariantId);
+    return {
+      framingId: this.modes.includes('framing') ? this.stagedFramingId : null,
+      movementId: movement?.id ?? null,
+      variantId: variant?.id ?? null,
+      movement,
+      variant,
+      cameraSpeed: movement?.id === 'move-static' ? null : this.stagedSpeed,
+      cameraAmplitude: movement?.id === 'move-static' ? null : this.stagedAmplitude,
+    };
   }
 
   _stageFraming(id, {toggle = true} = {}) {
@@ -586,7 +669,7 @@ export class CameraPickerModal {
     if (this.readOnly) return;
     const patch = this._currentPatch();
     if (!Object.keys(patch).length) return;
-    const result = this.onApply(patch);
+    const result = this.onApply(patch, this._currentSelection());
     if (result && result.ok === false) {
       this.showError(result.error || 'Could not apply camera selection.');
       return;
@@ -692,7 +775,9 @@ export class CameraPickerModal {
       ?? MOVEMENT_BY_ID.get(this.stagedMovementId);
     if (!item) {
       this._craftLabel.textContent = 'Tip';
-      this._craftText.textContent = 'Click a card to stage it, switch tabs to combine Framing + Movement, or double-click to apply.';
+      this._craftText.textContent = this._movementOnly()
+        ? 'Click a card to stage a camera movement, refine direction/speed/amplitude below, or double-click to apply.'
+        : 'Click a card to stage it, switch tabs to combine Framing + Movement, or double-click to apply.';
       return;
     }
     const multiNote = item.cues && recommendCameraSubjects(item.cues, []).recommendedCount >= 2
@@ -707,15 +792,19 @@ export class CameraPickerModal {
     dialog.tabIndex = -1;
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
-    dialog.setAttribute('aria-label', `Camera Picker — Shot ${this.shotNumber}`);
+    const dialogTitle = this._activeTitle ?? (this._movementOnly() ? 'Pick camera movement' : `Camera Picker · Shot ${this.shotNumber}`);
+    const dialogSub = this._activeSubtitle ?? (this._movementOnly()
+      ? 'Choose a camera movement, direction, speed, and amplitude.'
+      : 'Pair a framing shot and camera movement in one visit; all H3 prompt fields stay editable.');
+    dialog.setAttribute('aria-label', this._activeTitle ?? `Camera Picker — Shot ${this.shotNumber}`);
     this._dialogEl = dialog;
 
     // Header
     const head = el('div', 'h3cam-head');
     const titleWrap = el('div');
     titleWrap.append(
-      el('h2', 'h3cam-title', `Camera Picker · Shot ${this.shotNumber}`),
-      el('p', 'h3cam-sub', 'Pair a framing shot and camera movement in one visit; all H3 prompt fields stay editable.'),
+      el('h2', 'h3cam-title', dialogTitle),
+      el('p', 'h3cam-sub', dialogSub),
     );
     const headActions = el('div', 'h3cam-head-actions');
     if (this.onClear) {
@@ -741,24 +830,28 @@ export class CameraPickerModal {
     // Toolbar
     const toolbar = el('div', 'h3cam-toolbar');
     const modeRow = el('div', 'h3cam-mode-row');
-    const modes = el('div', 'h3cam-modes');
-    modes.setAttribute('role', 'tablist');
-    modes.setAttribute('aria-label', 'Camera picker mode');
     this._modeTabs = new Map();
 
-    for (const [id, label, count, iconName, staged] of [
-      ['framing', 'Framing', CAMERA_CATALOG.framing.length, 'camera', Boolean(this.stagedFramingId)],
-      ['movement', 'Movement & Shots', CAMERA_CATALOG.movements.length, 'motion', Boolean(this.stagedMovementId)],
-    ]) {
-      const tab = el('button', 'h3cam-mode-btn');
-      tab.type = 'button';
-      tab.setAttribute('role', 'tab');
-      tab.setAttribute('aria-selected', String(this.mode === id));
-      tab.append(icon(iconName), el('span', null, `${label} (${count})`));
-      if (staged) tab.append(el('span', 'h3cam-dot'));
-      tab.addEventListener('click', () => { this.mode = id; this.render(); });
-      this._modeTabs.set(id, tab);
-      modes.append(tab);
+    if (this.modes.length > 1) {
+      const modes = el('div', 'h3cam-modes');
+      modes.setAttribute('role', 'tablist');
+      modes.setAttribute('aria-label', 'Camera picker mode');
+      for (const [id, label, count, iconName, staged] of [
+        ['framing', 'Framing', CAMERA_CATALOG.framing.length, 'camera', Boolean(this.stagedFramingId)],
+        ['movement', 'Movement & Shots', CAMERA_CATALOG.movements.length, 'motion', Boolean(this.stagedMovementId)],
+      ]) {
+        if (!this.modes.includes(id)) continue;
+        const tab = el('button', 'h3cam-mode-btn');
+        tab.type = 'button';
+        tab.setAttribute('role', 'tab');
+        tab.setAttribute('aria-selected', String(this.mode === id));
+        tab.append(icon(iconName), el('span', null, `${label} (${count})`));
+        if (staged) tab.append(el('span', 'h3cam-dot'));
+        tab.addEventListener('click', () => { this.mode = id; this.render(); });
+        this._modeTabs.set(id, tab);
+        modes.append(tab);
+      }
+      modeRow.append(modes);
     }
 
     const searchWrap = el('div', 'h3cam-search-wrap');
@@ -766,7 +859,9 @@ export class CameraPickerModal {
     const search = el('input', 'h3cam-search');
     search.type = 'text';
     search.value = this.query;
-    search.placeholder = 'Search framing, angles, lenses, moves…';
+    search.placeholder = this._movementOnly()
+      ? 'Search camera movements, directions…'
+      : 'Search framing, angles, lenses, moves…';
     search.setAttribute('aria-label', 'Search camera presets');
     search.addEventListener('input', () => {
       this.query = search.value;
@@ -787,7 +882,7 @@ export class CameraPickerModal {
     searchWrap.append(clearSearch);
     this._clearSearchBtn = clearSearch;
 
-    modeRow.append(modes, searchWrap);
+    modeRow.append(searchWrap);
     this._catsEl = el('div', 'h3cam-cats');
     toolbar.append(modeRow, this._catsEl);
 
@@ -859,7 +954,9 @@ export class CameraPickerModal {
     }
     const sections = [];
     if (!q && activeCat === 'all') {
-      const quickIds = isFraming ? CAMERA_CATALOG.quickFramingIds : CAMERA_CATALOG.quickMovementIds;
+      const quickIds = isFraming
+        ? CAMERA_CATALOG.quickFramingIds
+        : (this.quickMovementIds?.length ? this.quickMovementIds : CAMERA_CATALOG.quickMovementIds);
       const lookup = isFraming ? FRAMING_BY_ID : MOVEMENT_BY_ID;
       sections.push({title: 'Quick Picks', items: quickIds.map((id) => lookup.get(id)).filter(Boolean)});
       sections.push({title: isFraming ? `All Framing Presets (${CAMERA_CATALOG.framing.length})` : `All Movement & Creative Shots (${CAMERA_CATALOG.movements.length})`, items: visible});
@@ -952,32 +1049,36 @@ export class CameraPickerModal {
     // Collapsible live H3 cue preview
     const patch = this._currentPatch();
     const keys = Object.keys(patch);
-    const details = el('details', 'h3cam-cue-details');
-    details.open = this.detailsOpen && keys.length > 0;
-    const summary = el('summary', 'h3cam-cue-summary');
-    const sumKeys = el('span', null, keys.length
-      ? `Writes ${keys.length} H3 cue${keys.length === 1 ? '' : 's'}: ${keys.map((k) => CUE_LABELS[k] ?? k).join(' · ')}`
-      : 'Select a framing thumbnail and/or camera movement above to preview H3 cues.');
-    const sumToggle = el('span', 'h3cam-cue-toggle', keys.length ? (details.open ? 'Hide details' : 'Inspect cues') : '');
-    summary.append(sumKeys, sumToggle);
-    details.append(summary);
-    if (keys.length) {
-      const list = el('div', 'h3cam-cue-list');
-      for (const k of keys) {
-        const line = el('span', 'h3cam-cue-line');
-        line.append(
-          el('span', 'h3cam-cue-k', `${CUE_LABELS[k] ?? k}:`),
-          el('span', 'h3cam-cue-v', patch[k] === '' ? '(clears stale direction)' : patch[k]),
-        );
-        list.append(line);
+    if (this.showCueDetails) {
+      const details = el('details', 'h3cam-cue-details');
+      details.open = this.detailsOpen && keys.length > 0;
+      const summary = el('summary', 'h3cam-cue-summary');
+      const sumKeys = el('span', null, keys.length
+        ? `Writes ${keys.length} H3 cue${keys.length === 1 ? '' : 's'}: ${keys.map((k) => CUE_LABELS[k] ?? k).join(' · ')}`
+        : (this._movementOnly()
+          ? 'Select a camera movement above to preview cues.'
+          : 'Select a framing thumbnail and/or camera movement above to preview H3 cues.'));
+      const sumToggle = el('span', 'h3cam-cue-toggle', keys.length ? (details.open ? 'Hide details' : 'Inspect cues') : '');
+      summary.append(sumKeys, sumToggle);
+      details.append(summary);
+      if (keys.length) {
+        const list = el('div', 'h3cam-cue-list');
+        for (const k of keys) {
+          const line = el('span', 'h3cam-cue-line');
+          line.append(
+            el('span', 'h3cam-cue-k', `${CUE_LABELS[k] ?? k}:`),
+            el('span', 'h3cam-cue-v', patch[k] === '' ? '(clears stale direction)' : patch[k]),
+          );
+          list.append(line);
+        }
+        details.append(list);
+        details.addEventListener('toggle', () => {
+          this.detailsOpen = details.open;
+          sumToggle.textContent = details.open ? 'Hide details' : 'Inspect cues';
+        });
       }
-      details.append(list);
-      details.addEventListener('toggle', () => {
-        this.detailsOpen = details.open;
-        sumToggle.textContent = details.open ? 'Hide details' : 'Inspect cues';
-      });
+      nodes.push(details);
     }
-    nodes.push(details);
 
     this._errorEl = el('p', 'h3cam-error', this.errorMessage);
     this._errorEl.setAttribute('role', 'alert');
@@ -1019,7 +1120,8 @@ export class CameraPickerModal {
     const cancel = el('button', 'h3ct-button', 'Cancel');
     cancel.type = 'button';
     cancel.addEventListener('click', () => this.close());
-    const apply = el('button', 'h3ct-button h3ct-primary', `Apply to Shot ${this.shotNumber}`);
+    const applyText = this._activeApplyLabel ?? (this._movementOnly() ? 'Apply movement' : `Apply to Shot ${this.shotNumber}`);
+    const apply = el('button', 'h3ct-button h3ct-primary', applyText);
     apply.type = 'button';
     apply.disabled = this.readOnly || !keys.length;
     apply.addEventListener('click', () => this._commit());

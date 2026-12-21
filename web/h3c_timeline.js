@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=2139b1950bdb';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=ec76556a5751';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
@@ -12,18 +12,18 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=f51b8ba9b070';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=1c54faab27cc';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=bd7566af2481';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=3eb8fd2591c0';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=1ac4672ed39c';
-import { pictureRefs } from './h3c_pictures.mjs?v=a2a47393e679';
-import { voiceRefs } from './h3c_voices.mjs?v=de8195730ad9';
+import { studio } from './h3c_studio.mjs?v=2b79a7a4ee9a';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=68137a7466e5';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=c46f6d1fd89e';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=8879f06baf9f';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=35813e794155';
+import { pictureRefs } from './h3c_pictures.mjs?v=c0d932150170';
+import { voiceRefs } from './h3c_voices.mjs?v=543bb5534509';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=366d5a3be9d3';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=958a4d348651';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=5949982fabdc';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=caa1f545b059';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=001385a4bad4';
-import { TakesClient } from './h3c_takes.mjs?v=74f97906f7b3';
+import { TakesClient } from './h3c_takes.mjs?v=63ab8161e075';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=fb76ed21f9c4';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -1617,7 +1617,18 @@ export class TimelineHost {
     );
   }
 
-  async draftBridge({ beforeBoxId, afterBoxId, bridgeFrames, instruction = '' } = {}) {
+  async draftBridge({
+    beforeBoxId,
+    afterBoxId,
+    bridgeFrames,
+    bridgeMode = null,
+    leftFrames = null,
+    rightFrames = null,
+    camera = null,
+    seamMode = null,
+    audioMode = null,
+    instruction = '',
+  } = {}) {
     await this.saved.flush();
     const { snapshot, timelineId } = await this.captureSnapshotForStory();
     const timeline = parseJSON(this.widget.value || '{}');
@@ -1627,7 +1638,13 @@ export class TimelineHost {
       sequence: this.sequenceName(),
       before_box_id: beforeBoxId,
       after_box_id: afterBoxId,
+      ...(bridgeMode ? { bridge_mode: bridgeMode } : {}),
       ...(Number.isInteger(bridgeFrames) && bridgeFrames > 0 ? { bridge_frames: bridgeFrames } : {}),
+      ...(Number.isInteger(leftFrames) && leftFrames > 0 ? { left_frames: leftFrames } : {}),
+      ...(Number.isInteger(rightFrames) && rightFrames > 0 ? { right_frames: rightFrames } : {}),
+      ...(camera && typeof camera === 'object' ? { camera } : {}),
+      ...(seamMode ? { seam_mode: seamMode } : {}),
+      ...(audioMode ? { audio_mode: audioMode } : {}),
       ...(cleanInstruction ? { instruction: cleanInstruction } : {}),
       snapshot,
       timeline_id: timelineId,

@@ -483,3 +483,83 @@ test('CameraPickerModal remembers previous framing, movement variant, speed, amp
   assert.equal(rigChk.checked, true);
   modal.destroy();
 });
+
+test('CameraPickerModal supports movement-only mode, custom copy/quickMovementIds, showRigPosition:false, (patch, selection), and initialSelection recall', () => {
+  const calls = [];
+  const customQuick = [
+    'move-whip-pan', 'move-push-pull', 'move-zoom', 'move-side-track',
+    'move-pan', 'move-orbit-360', 'move-crane', 'move-handheld',
+  ];
+  const modal = new CameraPickerModal({
+    modes: ['movement'],
+    showRigPosition: false,
+    title: 'Pick bridge camera movement',
+    subtitle: 'Choose a camera move to carry the shot across the cut',
+    applyLabel: 'Apply movement',
+    quickMovementIds: customQuick,
+    onApply: (patch, selection) => {
+      calls.push({patch, selection});
+      return {ok: true};
+    },
+    onClear: () => ({ok: true}),
+  });
+
+  modal.open({currentCues: {}});
+
+  // Hides framing/movement mode tablist and renders custom header & apply label
+  assert.equal(findAll(modal.root, (n) => n.classList?.contains('h3cam-modes')).length, 0);
+  assert.equal(findAll(modal.root, (n) => n.getAttribute?.('role') === 'tab').length, 0);
+  assert.match(modal.root.textContent, /Pick bridge camera movement/);
+  assert.match(modal.root.textContent, /Choose a camera move to carry the shot across the cut/);
+  assert.ok(buttonNamed(modal.root, 'Apply movement'));
+
+  // Shows only movement cards: 8 quick picks + 24 movements = 32 cards, zero framing cards
+  const cards = findAll(modal.root, (n) => n.classList?.contains('h3cam-card'));
+  assert.equal(cards.length, 8 + 24);
+  assert.equal(cards.some((c) => c.dataset.id.startsWith('size-') || c.dataset.id.startsWith('comp-')), false);
+  assert.equal(cards[0].dataset.id, 'move-whip-pan');
+
+  // Rig movement hides rig-position control and omits camera_position from patch when showRigPosition: false
+  findAll(modal.root, (n) => n.dataset?.id === 'move-selfie')[0].click();
+  assert.equal(findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Also update Camera position for rig').length, 0);
+  buttonNamed(modal.root, 'Apply movement').click();
+  assert.equal(calls.length, 1);
+  assert.equal('camera_position' in calls[0].patch, false);
+  assert.equal(calls[0].selection.movementId, 'move-selfie');
+
+  // Pick Whip-pan -> Whip-pan Right -> Fast -> Large and verify (patch, selection)
+  modal.open({currentCues: {}});
+  findAll(modal.root, (n) => n.dataset?.id === 'move-whip-pan')[0].click();
+  findAll(modal.root, (n) => n.classList?.contains('h3cam-vchip') && n.textContent === 'Whip-pan Right')[0].click();
+  findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera speed Fast')[0].click();
+  findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera amplitude Large')[0].click();
+  buttonNamed(modal.root, 'Apply movement').click();
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].patch.camera_movement, 'Whip-pan');
+  assert.match(calls[1].patch.camera_direction, /right/i);
+  assert.equal(calls[1].patch.camera_speed, 'Fast');
+  assert.equal(calls[1].patch.camera_amplitude, 'Large');
+  assert.equal(calls[1].selection.movementId, 'move-whip-pan');
+  assert.equal(calls[1].selection.variantId, 'whip-right');
+  assert.equal(calls[1].selection.movement.id, 'move-whip-pan');
+  assert.equal(calls[1].selection.variant.id, 'whip-right');
+  assert.equal(calls[1].selection.cameraSpeed, 'Fast');
+  assert.equal(calls[1].selection.cameraAmplitude, 'Large');
+
+  // Reopen with initialSelection (including lowercase speed/amplitude from bridge schema) recalls staged pills
+  modal.open({
+    initialSelection: {
+      movementId: 'move-whip-pan',
+      variantId: 'whip-right',
+      cameraSpeed: 'fast',
+      cameraAmplitude: 'large',
+    },
+  });
+  const whipCard = findAll(modal.root, (n) => n.dataset?.id === 'move-whip-pan')[0];
+  assert.equal(whipCard.getAttribute('aria-pressed'), 'true');
+  assert.equal(findAll(modal.root, (n) => n.classList?.contains('h3cam-vchip') && n.textContent === 'Whip-pan Right')[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera speed Fast')[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Camera amplitude Large')[0].getAttribute('aria-pressed'), 'true');
+  modal.destroy();
+});

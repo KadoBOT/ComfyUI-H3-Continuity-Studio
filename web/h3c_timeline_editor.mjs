@@ -1,34 +1,34 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {TrackEditor} from './h3c_track_editor.mjs?v=a116335090cb';
+import {TrackEditor} from './h3c_track_editor.mjs?v=3d37a491f251';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=46f3c3538a2b';
-import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6bb58b9c6070';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=afe0720e7d59';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=9ac2b4e38a14';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=836f509b8103';
-import * as model from './h3c_timeline_model.mjs?v=3eb8fd2591c0';
-import * as videoLayers from './h3c_layers.mjs?v=3eb8fd2591c0';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=a9f0e231dc51';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=3eb8fd2591c0';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=958a4d348651';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=366d5a3be9d3';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=83fb10fae0f1';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=cbf5af6f132e';
+import * as model from './h3c_timeline_model.mjs?v=8879f06baf9f';
+import * as videoLayers from './h3c_layers.mjs?v=8879f06baf9f';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=2b1e81106225';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=8879f06baf9f';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=caa1f545b059';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=5949982fabdc';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=9db2a5a6db85';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=55015a3ca0fa';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=768957666e11';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=14b38f6f5e10';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
-import { CastPage } from './h3c_cast.mjs?v=e438133c9a41';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=a2a47393e679';
+import { CastPage } from './h3c_cast.mjs?v=769121d7bf72';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=c0d932150170';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=ceb4a1643c5d';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=fde5cc973616';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=3e8dfea85be6';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=347bb0429d00';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
-import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=0c2d86c2805c';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=74f97906f7b3';
+import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=df5832e04d6d';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=63ab8161e075';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=63cc551d47a9';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=fbefc4ed7d40';
 
 export { MAX_TAKES };
 
@@ -362,15 +362,22 @@ const CSS = `
 .h3ct-handle:hover { background: rgba(255,255,255,.3); }
 .h3ct-bridge-mark { position: absolute; top: calc(50% - 7px); z-index: 3; width: 14px; height: 14px; margin-left: -7px; padding: 0;
   transform: rotate(45deg); cursor: pointer; background: #7aa2f7; border: 1px solid #c9d6f5; border-radius: 2px; }
+.h3ct-bridge-mark.insert { background: #5aa9b8; border-color: #b7e6ef; }
+.h3ct-bridge-mark.flf2va { background: #9d7cf3; border-color: #d6c8ff; }
+.h3ct-bridge-mark.edit { background: #4db89c; border-color: #b4eedd; }
 .h3ct-bridge-mark.done { background: #66bc90; border-color: #b9e5cc; }
 .h3ct-bridge-mark.next { background: #c49a3a; border-color: #f0d79a; }
 .h3ct-bridge-mark.pending, .h3ct-bridge-mark.waiting { background: #2c3342; border: 1px dashed #aab1bd; }
+.h3ct-bridge-mark.stale { background: #c49a3a; border-color: #f6d586; }
 .h3ct-bridge-mark.problem { background: #e0605a; border: 1px solid #ffb3ad; }
 .h3ct-bridge-mark.review { background: #2c3342; border: 1px dashed #f0d79a; }
+.h3ct-bridge-mark.bypassed { opacity: .48; background: #1d212b; border: 1px dashed #9aa6b8; }
 .h3ct-replace-region { position: absolute; top: 4px; bottom: 4px; z-index: 2; pointer-events: none; border-radius: 3px;
   border: 1px dashed rgba(122,162,247,.7);
   background: repeating-linear-gradient(135deg, rgba(122,162,247,.22) 0 4px, transparent 4px 8px); }
 .h3ct-replace-region.plays { border: 1px solid #66bc90; background: rgba(102,188,144,.22); }
+.h3ct-replace-region.stale { border: 1px dashed #d9a04a; background: rgba(217,160,74,.2); }
+.h3ct-replace-region.bypassed { opacity: .42; border: 1px dashed #8a95a8; background: repeating-linear-gradient(135deg, rgba(138,149,168,.16) 0 4px, transparent 4px 8px); }
 .h3ct-bridge-mark:focus-visible { outline: 2px solid #8fbcff; outline-offset: 2px; }
 .h3ct-draft { position: absolute; top: 6px; bottom: 6px; padding: 3px 6px; font-size: 11px; pointer-events: none;
   background: rgba(122,162,247,.14); border: 1px dashed #7aa2f7; border-radius: 4px; }
@@ -1396,6 +1403,7 @@ export class TimelineEditor {
     for (const marks of [...this.sectionMarks, this.promptMarks, this.sharedMarks]) marks.destroy();
     this.card.hide();
     this.cast.destroy();
+    this.bridges?.destroy?.();
   }
 
   connectedSets(connected = typeof this.host.connected === 'function' ? this.host.connected() : {images: [], audios: []}) {
@@ -2277,15 +2285,52 @@ export class TimelineEditor {
       this.select(cls.afterIndex);
       this.setTab('box');
       if (afterBox?.cut) {
-        if (!this.readOnly.length && !model.bridgeOf(this.state, cls.afterIndex) && !model.bridgeProblem(this.state, cls.afterIndex)) {
-          this.host.undoStep?.();
-          model.insertBridge(this.state, cls.afterIndex);
-          this.commit();
-          this.host.undoStep?.();
+        if (!this.readOnly.length) {
+          const beforeVis = model.visibleFrames(this.state, cls.beforeIndex);
+          const afterVis = model.visibleFrames(this.state, cls.afterIndex);
+          const minAfterSurvive = model.isLoopClosing(this.state, cls.afterIndex) ? 2 : 1;
+          const maxLeft = Math.max(1, beforeVis - 1);
+          const maxRight = Math.max(1, afterVis - minAfterSurvive);
+          let left = Math.min(maxLeft, Math.max(1, cls.seamFrame - range.inFrame));
+          let right = Math.min(maxRight, Math.max(1, range.outFrame - cls.seamFrame));
+          let total = left + right;
+          if (total < model.BRIDGE_MIN_FRAMES) {
+            const target = Math.min(maxLeft + maxRight, model.EDIT_BRIDGE_PRESETS[0] ?? model.BRIDGE_MIN_FRAMES);
+            const need = Math.max(0, target - total);
+            const addLeft = Math.min(maxLeft - left, Math.floor(need / 2));
+            left += addLeft;
+            const addRight = Math.min(maxRight - right, need - addLeft);
+            right += addRight;
+            const rem = target - (left + right);
+            if (rem > 0) left = Math.min(maxLeft, left + rem);
+            total = left + right;
+          } else if (total > model.BRIDGE_MAX_FRAMES) {
+            const scale = model.BRIDGE_MAX_FRAMES / total;
+            left = Math.min(maxLeft, Math.max(1, Math.round(left * scale)));
+            right = Math.min(maxRight, Math.max(1, model.BRIDGE_MAX_FRAMES - left));
+            total = left + right;
+          }
+          const existing = model.bridgeOf(this.state, cls.afterIndex);
+          if (!existing && total >= model.BRIDGE_MIN_FRAMES) {
+            this.host.undoStep?.();
+            model.insertBridge(this.state, cls.afterIndex, 'edit', { left, right });
+            this.commit();
+            this.host.undoStep?.();
+          } else if (existing && model.isEditBridge(existing) && total >= model.BRIDGE_MIN_FRAMES) {
+            this.host.undoStep?.();
+            model.setEditCoverage(existing, total, left);
+            this.commit();
+            this.host.undoStep?.();
+          } else if (!existing && !model.bridgeProblem(this.state, cls.afterIndex, 'flf2va')) {
+            this.host.undoStep?.();
+            model.insertBridge(this.state, cls.afterIndex, 'flf2va');
+            this.commit();
+            this.host.undoStep?.();
+          }
         }
         this.bridgeDetails.open = true;
       } else {
-        this.followNote = `Range crosses seam between Clip ${cls.beforeIndex + 1} and continuing Clip ${cls.afterIndex + 1}. Switch Join to Cut to insert a Bridge.`;
+        this.followNote = `Range crosses seam between Clip ${cls.beforeIndex + 1} and continuing Clip ${cls.afterIndex + 1}. Switch Join to Cut to add a Bridge.`;
         this.renderHint();
       }
       this.inspect({ kind: 'clip', box: afterBox?.id ?? null });
@@ -2805,14 +2850,18 @@ export class TimelineEditor {
     return true;
   }
 
-  insertBridgeAtSeam(clipIndex) {
+  insertBridgeAtSeam(clipIndex, mode = null) {
     if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
     const box = this.state.boxes[clipIndex];
     if (!box) return false;
     this.host.undoStep?.();
     if (!box.cut) model.setCut(this.state, clipIndex, true, this.host.context?.() ?? 39);
-    if (!model.bridgeOf(this.state, clipIndex) && !model.bridgeProblem(this.state, clipIndex)) {
-      model.insertBridge(this.state, clipIndex);
+    const chosenMode = mode ?? (model.lockedClips(this.state).length ? 'edit' : 'flf2va');
+    const existing = model.bridgeOf(this.state, clipIndex);
+    if (!existing && !model.bridgeProblem(this.state, clipIndex, chosenMode)) {
+      model.insertBridge(this.state, clipIndex, chosenMode);
+    } else if (existing && mode && model.bridgeMode(existing) !== mode) {
+      model.setBridgeMode(this.state, clipIndex, mode);
     }
     this.selected = clipIndex;
     this.selectionAnchor = clipIndex;
@@ -2906,11 +2955,13 @@ export class TimelineEditor {
       } else {
         const keepBtn = button('Keep as Cut', `Flip clip ${clipNum} to a Cut (undoable)`, () => this.keepSeamAsCut(idx));
         keepBtn.disabled = locked;
-        const bridgeBtn = button('Insert Bridge', `Convert seam before clip ${clipNum} to a Cut and draft an insertion Bridge`, () => this.insertBridgeAtSeam(idx));
+        const editBridgeBtn = button('In-Place Replace (0s)', `Convert seam before clip ${clipNum} to a Cut and add a zero-time in-place Join Bridge`, () => this.insertBridgeAtSeam(idx, 'edit'));
+        editBridgeBtn.disabled = locked;
+        const bridgeBtn = button('Insert Bridge', `Convert seam before clip ${clipNum} to a Cut and draft an insertion Bridge`, () => this.insertBridgeAtSeam(idx, model.lockedClips(this.state).length ? 'edit' : 'flf2va'));
         bridgeBtn.disabled = locked;
         const rerenderBtn = button(`Re-render from clip ${clipNum}`, `Re-render clip ${clipNum} carrying from the updated preceding tail`, () => this.rerenderFromClip(idx), 'h3ct-primary');
         rerenderBtn.disabled = locked || this.queuing || this.host.hasVideo?.() === false;
-        actions.append(keepBtn, bridgeBtn, rerenderBtn);
+        actions.append(keepBtn, editBridgeBtn, bridgeBtn, rerenderBtn);
       }
       row.append(text, actions);
       return row;
@@ -3830,6 +3881,83 @@ export class TimelineEditor {
     this.renderRefmods();
   }
 
+  openBridgeFor(index) {
+    const box = this.state.boxes[index];
+    if (!box) return;
+    this.setTab('box');
+    this.bridgeDetails.open = true;
+    const hostEl = this.laneEl?.isConnected ? this.laneEl : (this.trackEl?.isConnected ? this.trackEl : this.root);
+    hostEl.dispatchEvent(new CustomEvent('h3c-show-page', { bubbles: true, detail: { page: 'box' } }));
+    this.select(index);
+    this.inspect({ kind: 'clip', box: box.id });
+  }
+
+  buildBridgeOverlayNodes(span, { trackId = null, trackIndex = null } = {}) {
+    if (!(span > 0)) return [];
+    const ti = trackIndex ?? tracks.buildIndex(this.state);
+    const out = [];
+    for (const bridge of model.keptBridges(this.state)) {
+      const index = ti.indexById.get(bridge.before) ?? -1;
+      if (index < 0) continue;
+      const box = this.state.boxes[index];
+      if (trackId && box?.track !== trackId) continue;
+      const cutFrame = ti.startById.get(bridge.before) ?? 0;
+      const status = this.bridgeStatusOf(bridge.before);
+      const mode = model.bridgeMode(bridge);
+      const zeroTime = model.isZeroTimeBridge(bridge);
+      const bypassed = bridge.bypass === true;
+      const stale = Boolean(status?.edge_stale) || (status?.status !== 'done' && /edge changed/i.test(status?.note ?? ''));
+      const line = bridgeLine(status, model.bridgeProblem(this.state, index), bridge);
+
+      if (zeroTime) {
+        const region = el('div', `h3ct-replace-region ${mode}`);
+        const plays = !bypassed && (mode === 'edit' ? status?.status === 'done' : Boolean(status?.plays));
+        region.classList.toggle('plays', plays);
+        region.classList.toggle('bypassed', bypassed);
+        region.classList.toggle('stale', stale && !bypassed);
+        region.dataset.bridgeBox = bridge.before;
+        region.dataset.bridgeMode = mode;
+        region.dataset.bypass = bypassed ? '1' : '0';
+        region.style.left = percent(Math.max(0, cutFrame - (Number(bridge.left) || 0)) / span);
+        region.style.width = percent(((Number(bridge.left) || 0) + (Number(bridge.right) || 0)) / span);
+        region.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          this.openBridgeFor(index);
+        });
+        out.push(region);
+      }
+
+      const mark = el('button', `h3ct-bridge-mark ${mode}`);
+      mark.type = 'button';
+      if (status?.status) mark.classList.add(status.status);
+      mark.classList.toggle('problem', line.problem);
+      mark.classList.toggle('bypassed', bypassed);
+      mark.classList.toggle('stale', stale && !bypassed);
+      mark.dataset.bridgeBox = bridge.before;
+      mark.dataset.bridgeMode = mode;
+      mark.dataset.bypass = bypassed ? '1' : '0';
+      mark.setAttribute('aria-label', `Bridge before clip ${index + 1}`);
+      const what = mode === 'edit'
+        ? `replaces ${bridge.left}f + ${bridge.right}f in place across the cut (0s duration change)`
+        : mode === 'flf2va'
+          ? `inserts ${bridge.frames}f FLF2VA frames across the cut`
+          : mode === 'replace'
+            ? `replaces ${bridge.left + bridge.right} frames across the cut, keeping the Timeline's time`
+            : `${bridge.frames} frames, outside the Timeline's time`;
+      mark.title = `Bridge before clip ${index + 1} (${mode}${bypassed ? ' · bypassed' : ''}): ${what}\n${line.text}`;
+      mark.style.left = percent(cutFrame / span);
+      mark.addEventListener('pointerdown', (event) => event.stopPropagation());
+      mark.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openBridgeFor(index);
+      });
+      out.push(mark);
+    }
+    return out;
+  }
+
   buildRangeOverlayNodes(span, { trackId = null } = {}) {
     const range = this.activeRange();
     if (!range || !(span > 0)) return [];
@@ -4050,40 +4178,7 @@ export class TimelineEditor {
       });
       nodes.push(seam);
     }
-    for (const bridge of model.keptBridges(this.state)) {
-      const index = trackIndex.indexById.get(bridge.before) ?? -1;
-      const status = this.bridgeStatusOf(bridge.before);
-      const replacing = model.isReplacement(bridge);
-      const line = bridgeLine(status, model.bridgeProblem(this.state, index));
-      if (replacing) {
-        const region = el('div', 'h3ct-replace-region');
-        region.classList.toggle('plays', !!status?.plays);
-        region.style.left = percent(Math.max(0, starts[index] - bridge.left) / span);
-        region.style.width = percent((bridge.left + bridge.right) / span);
-        nodes.push(region);
-      }
-      const mark = el('button', 'h3ct-bridge-mark');
-      mark.type = 'button';
-      if (status) mark.classList.add(status.status);
-      mark.classList.toggle('problem', line.problem);
-      mark.setAttribute('aria-label', `Bridge before clip ${index + 1}`);
-      const what = replacing
-        ? `replaces ${bridge.left + bridge.right} frames across the cut, keeping the Timeline's time`
-        : `${bridge.frames} frames, outside the Timeline's time`;
-      mark.title = `Bridge before clip ${index + 1}: ${what}\n${line.text}`;
-      mark.style.left = percent(starts[index] / span);
-      mark.addEventListener('pointerdown', (event) => event.stopPropagation());
-      mark.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.setTab('box');
-        this.bridgeDetails.open = true;
-        // From the track, which stays in the page when select() draws new marks.
-        this.trackEl.dispatchEvent(new CustomEvent('h3c-show-page', {bubbles: true, detail: {page: 'box'}}));
-        this.select(index);
-      });
-      nodes.push(mark);
-    }
+    nodes.push(...this.buildBridgeOverlayNodes(span, { trackIndex }));
     nodes.push(...this.buildRangeOverlayNodes(span));
     const canImport = !this.readOnly.length && typeof this.host.importVideo === 'function';
     if (this.draft != null) {
@@ -4153,6 +4248,9 @@ export class TimelineEditor {
       node.dataset?.loop ?? '',
       node.dataset?.seamLeft ?? '',
       node.dataset?.seamRight ?? '',
+      node.dataset?.bridgeBox ?? '',
+      node.dataset?.bridgeMode ?? '',
+      node.dataset?.bypass ?? '',
       node.dataset?.dropSlot ?? '',
       node.dataset?.tailStart ?? '',
     ].join('|'));
@@ -4828,11 +4926,13 @@ export class TimelineEditor {
     this.host.undoStep?.();
   }
 
-  // On inserts time when it can, else a replacement around the cut; off takes the bridge out.
+  // On adds an In-Place Replace (0s), FLF2VA Insert, or Latent Insert bridge when available; off removes it.
   toggleBridge(on) {
     if (!on) model.removeBridge(this.state, this.selected);
     else {
-      const mode = !this.bridges.blocked('insert') ? 'insert'
+      const mode = !this.bridges.blocked('edit') ? 'edit'
+        : !this.bridges.blocked('flf2va') ? 'flf2va'
+        : !this.bridges.blocked('insert') ? 'insert'
         : !this.bridges.unavailable() && !this.bridges.blocked('replace') ? 'replace' : null;
       if (!mode) return;
       model.insertBridge(this.state, this.selected, mode);
@@ -4845,11 +4945,20 @@ export class TimelineEditor {
     this.bridgeDetails.hidden = !fresh;
     if (!fresh) return;
     const bridge = model.bridgeOf(this.state, index);
+    const edit = this.bridges.blocked('edit');
+    const flf = this.bridges.blocked('flf2va');
     const insert = this.bridges.blocked('insert');
     const replace = this.bridges.unavailable() || this.bridges.blocked('replace');
-    const why = bridge ? '' : insert && replace ? insert : '';
-    this.bridgeDetails.set(!!bridge, {disabled: this.readOnly.length > 0 || !!why, title: why,
-      state: bridge ? (model.isReplacement(bridge) ? 'Replacing around the cut' : `${bridge.frames} frames inserted`) : why});
+    const why = bridge ? '' : (edit && flf && insert && replace ? edit : '');
+    let stateText = why;
+    if (bridge) {
+      if (bridge.bypass === true) stateText = 'Bypassed';
+      else if (model.isEditBridge(bridge)) stateText = `${bridge.left + bridge.right}f replaced (0s)`;
+      else if (model.isFlf2vaBridge(bridge)) stateText = `${bridge.frames}f FLF2VA inserted`;
+      else if (model.isReplacement(bridge)) stateText = 'Replacing around the cut';
+      else stateText = `${bridge.frames} frames inserted`;
+    }
+    this.bridgeDetails.set(!!bridge, {disabled: this.readOnly.length > 0 || !!why, title: why, state: stateText});
   }
 
   renderFeedback() {

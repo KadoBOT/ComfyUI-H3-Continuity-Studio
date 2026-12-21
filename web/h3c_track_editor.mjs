@@ -1,11 +1,11 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=7acd87f3c774';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=85ecdae36e7e';
 import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
-import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import * as model from './h3c_timeline_model.mjs?v=3eb8fd2591c0';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=3eb8fd2591c0';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import * as model from './h3c_timeline_model.mjs?v=8879f06baf9f';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=8879f06baf9f';
 import {icon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
 import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=63cc551d47a9';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=fbefc4ed7d40';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -290,6 +290,7 @@ export class TrackEditor {
   const masterTrack=videoTracks.find(t=>t.id===this.selectedTrack)??videoTracks[0]??null;
   this.attachVideoDrop(master.body,masterTrack?.id??null);
   for(const p of visibleSpans(state,trackIndex))if(p.id)this.clip(master.body,trackIndex.indexById.get(p.id)??-1,p.start,p.end,false,ctx);
+  if(this.editor.buildBridgeOverlayNodes)master.body.append(...this.editor.buildBridgeOverlayNodes(this.span,{trackIndex}));
   if(this.editor.buildRangeOverlayNodes)master.body.append(...this.editor.buildRangeOverlayNodes(this.span));
   if(!this.expanded&&canImport&&masterTrack){
    const masterTail=trackIndex.durationFrames;
@@ -335,6 +336,7 @@ export class TrackEditor {
     });
     row.body.append(seam);
    }
+   if(this.editor.buildBridgeOverlayNodes)row.body.append(...this.editor.buildBridgeOverlayNodes(this.span,{trackId:track.id,trackIndex}));
    if(this.editor.buildRangeOverlayNodes)row.body.append(...this.editor.buildRangeOverlayNodes(this.span,{trackId:track.id}));
    const tailStart=trackBoxes.length?placements[trackBoxes[trackBoxes.length-1]].end:0;
    if(!trackBoxes.length){

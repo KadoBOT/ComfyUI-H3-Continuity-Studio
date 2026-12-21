@@ -127,7 +127,7 @@ function visibleBoxFrames(box) {
 
 export function timelineAudioParts(state) {
   return state.boxes.flatMap((box,index)=>{
-    const bridge=index>0 && box.cut ? (state.bridges??[]).find(b=>b.before===box.id && b.mode!=='replace') : null;
+    const bridge=index>0 && box.cut ? (state.bridges??[]).find(b=>b.before===box.id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true) : null;
     const vis = visibleBoxFrames(box);
     const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     return [...(bridge?[{frames:bridge.frames,coverage:[]}]:[]),{frames:vis,coverage:[{box:box.id,first:tIn,frames:vis}]}];
@@ -176,7 +176,7 @@ export function lockEligibility(state, clip) {
     conflicts.push('Box-bound audio cannot use an aliased audio RefMod; restore or switch its source before locking.');
   }
   if(clip.in_full_video && !equivalentWindows(outputWindows(clip,resolveWindows(clip,boxes),parts),outputWindows(candidate,resolveWindows(candidate,boxes),parts))) {
-    for(let index=1;index<state.boxes.length;index++)if((state.bridges??[]).some(b=>b.before===state.boxes[index].id && b.mode!=='replace')) {
+    for(let index=1;index<state.boxes.length;index++)if((state.bridges??[]).some(b=>b.before===state.boxes[index].id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true)) {
       conflicts.push(`Resolve the inserted bridge before box ${index+1} before locking: locking would change this soundtrack's playback.`);
     }
   }

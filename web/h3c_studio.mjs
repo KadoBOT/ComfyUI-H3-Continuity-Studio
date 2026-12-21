@@ -8,16 +8,16 @@ import { liveBadge, progressText } from './h3c_render_watch.mjs?v=273020090d55';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=faca18d5529a';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=3eb8fd2591c0';
-import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8879f06baf9f';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 
-import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=0c2d86c2805c';
+import { draftBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=df5832e04d6d';
 import {historyShortcut} from './h3c_history.mjs?v=fb76ed21f9c4';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=c44da67058c1';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=844e76a03fdd';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=63cc551d47a9';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=79bd932d33fd';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=fbefc4ed7d40';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -4142,7 +4142,15 @@ export class Studio {
     const index = editor.state.boxes.findIndex((box) => box.id === video.dataset.box);
     if (index < 0 || !['take', 'chosen', 'bridge'].includes(view)) return null;
     const start = boxStart(editor.state, index);
-    if (view === 'bridge') return start;
+    if (view === 'bridge') {
+      const bridge = editor.state.bridges?.find((item) => item.before === video.dataset.box);
+      if (bridge?.mode === 'edit' && Number.isFinite(bridge.left)) {
+        const span = Math.max(0, (Number(bridge.left) || 0) + (Number(bridge.right) || 0));
+        const local = Math.max(0, Math.min(span, time * FPS));
+        return Math.max(0, (start - bridge.left) + local);
+      }
+      return start;
+    }
     const box = editor.state.boxes[index];
     const visible = visibleFrames(editor.state, index);
     return takeTimelineFrame(start, visible, box.trim_in ?? 0, time, { trimmed: video.dataset.stacked === '1', fps: FPS });
