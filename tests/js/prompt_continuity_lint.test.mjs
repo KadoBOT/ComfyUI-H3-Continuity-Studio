@@ -6,7 +6,7 @@ import {
   lintContinuationPair,
   lintScreenFx,
   setCut,
-} from '../../web/h3c_timeline_model.mjs?v=67b19e516cf1';
+} from '../../web/h3c_timeline_model.mjs?v=e08443a76da6';
 
 test('lintScreenFx flags unsolicited overlays and honors negations, diegetic crackle and shared context', () => {
   const hits = lintScreenFx('A corridor shot on 35mm with subtle film grain and vignette.');

@@ -143,11 +143,19 @@ Routes continuing clips (and bridges) to a different model, for a LoRA trained f
 | --- | --- | --- |
 | **Context noise** | `context_noise` | off |
 | **Guide from the last frame** | `continuation_guide` | on |
+| **Audio continuation** | `audio_continuation` | `freeze` |
 | **Audio feather**, in ticks of 25 ms | `audio_feather` | 0 |
 | **Split @video1 across clips**, one per reference video | `video_slices` | off; see [References](../build/references.md) |
 
-They apply to every continuing clip; a split video applies to every clip that mentions it. Changing **Context noise**, **Guide from the last frame** or **Audio feather** marks those clips as changed until they render again. A split changes only the video frames and sound those clips receive, which the Studio cannot see before a run: clips already rendered still show as rendered, and **Run** in the graph renders them again, one clip per run.
+They apply to every continuing clip; a split video applies to every clip that mentions it. Changing **Context noise**, **Guide from the last frame**, **Audio continuation**, or **Audio feather** marks those clips as changed until they render again. A split changes only the video frames and sound those clips receive, which the Studio cannot see before a run: clips already rendered still show as rendered, and **Run** in the graph renders them again, one clip per run.
 
-**Audio feather** lets the end of the carried audio regenerate: over that many ticks (up to 16, which is 0.4 s), the carried sound fades from frozen to free, which can soften an audible seam at the join. At 0 the carried audio stays frozen.
+**Audio continuation** defaults to **`freeze`** (the carried audio stays frozen in the target latent; **Audio feather** lets its last 0–16 ticks regenerate smoothly). Switch to **`guide`** (`"audio_continuation": "guide"`) when continuing clips introduce external `@audio*` references, voice clips, or uploaded audio lanes: video carry stays frozen (`carryErr = 0.0`), while target audio stays free (`audio_mask = 1.0`) and is conditioned via H3's native `cond_audio` keyframe so new voices/music do not collide with a frozen audio prefix. **Audio feather** is ignored in `guide` mode.
 
-H3 Sigmas Tail is a node in your graph, so it has no control here.
+## Continuous latent export & Halo AV decode
+
+ComfyUI's stock `VAEDecodeAudio` normalizes every clip independently by `max(1.0, std * 5.0)`, causing clip-to-clip loudness shifts and BigVGAN tick-0 boundary pops, while decoding each clip's video separately forces pixel-space seam blending. Two opt-in graph nodes solve both without modifying your saved segment takes or bundled workflows:
+
+- **H3 Context AV Decode (`H3C_ContextAVDecode`):** Drop-in single-clip decoder for `H3 Save Segment` (`video_output = "full_clip"`, default) that decodes audio with chunked overlap-discard BigVGAN Halo (`core_ticks = 256`, `halo_ticks = 40` = 1.0 s lookback from the previous saved clip) and native **`raw`** BigVGAN gain so live single-clip renders have zero boundary pops and match continuous master export loudness. Switch `video_output = "new_frames_only"` for lightweight previews that skip dead carried `ViT3DDecoder` chunks (`1` chunk on `39f`, `4` on `90f`, `7` on `141f`).
+- **H3 Export Continuous Latent (`H3C_ExportContinuousLatent`):** Partitions saved native segments into contiguous same-scene runs at `cut` / lineage / resolution boundaries, stitches video (`5k+2`) and audio (`40 Hz` with adaptive 4-tick raised-cosine crossfade whenever overlaps diverge), streams Video VAE chunks directly into PyAV H.264/HEVC MP4 in **O(1) RAM** (supporting both standard `ViT3DDecoder` and `Sol-H3-VAE` `NonCausalViT3DDecoder` with automatic VRAM-bounded super-window fallback), decodes audio via chunked BigVGAN Halo with A/V clock rate-matching (`raw` default or single film-wide `film_std5`), and joins scene cuts with 0-frame video cuts and zero-latency audio de-click. Writes `<name>_continuous.mp4` without touching `manifest.json` or `<name>_full.mp4`. Use Studio's standard pixel export when you need upscaling, 48/72 fps interpolation, HDR 10-bit, multi-track compositing, or unflattened layers/bridges/patches.
+
+H3 Sigmas Tail, H3 Context AV Decode, and H3 Export Continuous Latent are graph nodes, so they have no toggle here.

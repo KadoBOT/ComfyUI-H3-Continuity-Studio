@@ -89,7 +89,42 @@ Experimental (`H3C_SigmasTail`). Raises the last few noise levels before zero (`
 
 ## H3 Context Windows, H3 Join Chain
 
-For [long clips](../build/long-clips.md). **H3 Context Windows** (`H3C_ContextWindows`) wraps ComfyUI's MiniMax H3 Context Windows (model → model); **H3 Join Chain** (`H3C_JoinChain`) joins saved continuing segments into one latent for refinement.
+For [long clips](../build/long-clips.md). **H3 Context Windows** (`H3C_ContextWindows`) wraps ComfyUI's MiniMax H3 Context Windows (model → model); **H3 Join Chain** (`H3C_JoinChain`) joins saved continuing segments into one latent for refinement (applying an adaptive 4-tick raised-cosine audio crossfade automatically whenever overlaps diverge, and bit-exact slicing otherwise).
+
+## H3 Context AV Decode
+
+Opt-in context-warmed single-clip audio+video decoder (`H3C_ContextAVDecode`). Decodes MiniMax H3 audio with chunked overlap-discard BigVGAN Halo (`core_ticks = 256`, `halo_ticks = 40` = 1.0 s lookback from the previous saved clip when `segment` is connected) and native **`raw`** BigVGAN gain by default so clips avoid `VAEDecodeAudio`'s per-clip `std * 5.0` loudness shifts and match **H3 Export Continuous Latent**.
+
+| Input | Type | Notes |
+| --- | --- | --- |
+| `samples` | LATENT | Sampler output MiniMax H3 nested AV latent. |
+| `vae` | VAE | MiniMax H3 Video VAE (`ViT3DDecoder` or `Sol-H3-VAE`). |
+| `audio_vae` | VAE, optional | MiniMax H3 Audio VAE (BigVGAN). Unconnected returns `audio = None`. |
+| `segment` | H3C_SEGMENT, optional | From H3 Timeline or H3 Continue; supplies `context_frames` and previous audio/video halo. |
+| `audio_normalize` | combo, optional | `raw` (default, native BigVGAN gain) or `std5` (per-clip `max(1, std * 5)`). |
+| `halo_ticks` | int, advanced | `0`–`128` step `8`, default `40` (1.0 s; `>= 32` covers BigVGAN's ~30.5-tick half-RF). |
+| `core_ticks` | int, advanced | `32`–`1024` step `32`, default `256` (6.4 s core per BigVGAN chunk). |
+| `video_output` | combo, advanced | `full_clip` (default; drop-in for `H3 Save Segment`, `guide_frames`, `save_memory_frames`, RIFE/upscalers) or `new_frames_only` (1-chunk-warmed lightweight preview skipping dead carried `ViT3DDecoder` chunks). |
+
+Outputs: `images` (`IMAGE`), `audio` (`AUDIO`), `info` (`STRING`).
+
+## H3 Export Continuous Latent
+
+Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLatent`, output node). Partitions saved native segments into contiguous same-scene runs at `cut` / lineage / resolution boundaries, stitches latents per scene, streams Video VAE chunks directly into PyAV in O(1) RAM (standard `ViT3DDecoder`, `Sol-H3-VAE` `NonCausalViT3DDecoder` with automatic VRAM-bounded super-window fallback, or generic `VAE.decode`), decodes scene audio via chunked BigVGAN Halo with bandlimited sinc A/V clock rate-matching, and joins scene cuts with 0-frame video cuts and zero-latency audio de-click. Writes `<name><output_suffix>.mp4` without modifying `manifest.json` or saved takes.
+
+| Input | Type | Notes |
+| --- | --- | --- |
+| `name` | string | Sequence folder under `output/h3_sequences` (default `"timeline"`). |
+| `vae` | VAE | MiniMax H3 Video VAE. |
+| `audio_vae` | VAE, optional | MiniMax H3 Audio VAE. Unconnected reuses saved segment waveforms (skipping `film_std5` to avoid double normalization). |
+| `crf`, `codec` | int, combo | Quality (`0`–`51`, default `16`) and codec (`H.264` or `HEVC`). |
+| `audio_normalize` | combo | `raw` (default, matches `H3C_ContextAVDecode`) or `film_std5` (single film-wide `max(1, std * 5)`). |
+| `first_segment`, `last_segment` | int, optional | Inclusive segment range (`last_segment = 0` exports through the last saved segment). |
+| `output_suffix` | string, optional | Sanitized filename suffix inside the sequence folder (default `"_continuous"`). |
+| `audio_core_ticks`, `audio_halo_ticks` | int, advanced | BigVGAN Halo chunking (`256` core / `40` halo default). |
+| `loop_trim` | bool, advanced | Trim 1 wrap frame on the final scene and apply cyclic loop audio crossfade. |
+
+Outputs: `video_path` (`STRING`), `info` (`STRING`). See [Long continuing chains](../continuity/long-chains.md#continuous-latent-export-halo-av-decode).
 
 ## H3 Scene Map
 

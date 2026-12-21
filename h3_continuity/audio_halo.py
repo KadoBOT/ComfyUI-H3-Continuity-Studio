@@ -123,6 +123,15 @@ def decode_audio_halo(
     core_start = pre_ticks
     core_end = pre_ticks + total_core
 
+    # Single-chunk fast path with no external halo: preserve exact decoded length directly.
+    if pre_ticks == 0 and full_ticks == total_core and total_core <= core_ticks:
+        with torch.no_grad():
+            decoded = audio_vae.decode(core)
+        out = _normalize_decoded_chunk(decoded, total_core * hop)
+        if normalize == "std5":
+            out = apply_std5_normalization(out)
+        return out, sr
+
     out: torch.Tensor | None = None
     with torch.no_grad():
         c0 = core_start

@@ -167,7 +167,8 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `target`, `expected_revision`, `operations` (non-empty list of typed `TimelineOperation` objects)
 - **Routes**: `POST /h3c/agent/projects/read`, `POST /h3c/agent/projects/save`, `GET /h3c/api/v1/projects/{project_id}`, `PUT /h3c/api/v1/projects/{project_id}`
 - **Behavior**: Revision-checked, `uint64`-seed-safe NLE, Cast/Bible, Story, and settings editor that preserves unknown metadata and automatically manages required `timeline.requires` feature flags (`clip-edits-1`, `video-layers-1`, `scene-map-1`). Supported `operations[].op` values:
-  - `set_settings` (`settings`, including `pin_target_audio` and chain settings)
+  - `set_settings` (`settings`, including `pin_target_audio` and Timeline node settings)
+  - `set_chain_settings` (`chain_settings`, sparse Timeline-level long-chain keys: `context_noise`, `continuation_guide` [`true | false | "auto"`], `audio_feather` [`0..16`], `audio_continuation` [`"freeze" | "guide"`], `video_slices` [`["video1", ...]`]; setting a default or `null` omits the key)
   - `set_loop` (`loop` boolean, optional `box_id` or `box_index` defaulting to the last clip — sets/clears `loop_to_start` on the last clip only, rejecting non-last, imported, freeze-frame, or multi-layer last clips, and omitting `loop_to_start` when `false`)
   - `upsert_box` (`box_id`, `box` including optional last-clip `loop_to_start`, `seed?`, `index?`), `delete_box` (`box_id`) — automatically strips `loop_to_start` from any box that ceases to be the last clip
   - `trim_box` (`box_id`, `trim_in?`, `trim_out?`, `clear_trim_out?`)

@@ -631,7 +631,7 @@ class H3C_SaveSegment(io.ComfyNode):
             }
             if segment.carried_audio_start:
                 entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
-            if segment.audio_continuation != "freeze" and segment.carried_ticks > 0:
+            if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
                 entry['audio_continuation'] = segment.audio_continuation
             if segment.carried_video is not None and (sequence.base or {}).get("created"):
                 # the render this box continued, for takes and lineage
@@ -742,7 +742,7 @@ class H3C_SaveSegment(io.ComfyNode):
             }
             if segment.carried_audio_start:
                 entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
-            if segment.audio_continuation != "freeze" and segment.carried_ticks > 0:
+            if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
                 entry['audio_continuation'] = segment.audio_continuation
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
@@ -1471,7 +1471,7 @@ class H3C_SaveSegment(io.ComfyNode):
             }
             if segment.carried_audio_start:
                 entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
-            if segment.audio_continuation != "freeze" and segment.carried_ticks > 0:
+            if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
                 entry['audio_continuation'] = segment.audio_continuation
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
