@@ -252,6 +252,7 @@ class SegmentPlan:
     protection_receipt: object | None = None
     audio_vae: object = None
     patch_meta: dict | None = None
+    audio_continuation: str = "freeze"
 
     def get(self, key: str, default=None):
         """Read optional runtime/patch metadata from timeline, patch_meta, or dataclass attributes."""
@@ -270,11 +271,11 @@ def _plural(count, word):
 
 
 def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None, negative=None, node="H3 Continue", *, audio_context_frames=0,
-                    noise_vae=None, audio_feather=0):
+                    noise_vae=None, audio_feather=0, audio_continuation="freeze"):
     """Carries the end of the previous segment into `latent`. Returns the latent, the conditionings
     without guides inside the carried frames, the SegmentPlan for H3 Save Segment and the number of
     removed guides. Without a previous latent nothing is carried and `latent` is returned as is."""
-    video, _ = latents.split_h3_latent(latent, node)
+    video, audio = latents.split_h3_latent(latent, node)
     frames = timing.frames_for_tokens(video.shape[2])
     size = tuple(video.shape[3:])
     if sequence.video is None:
@@ -282,10 +283,17 @@ def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None
     context = int(context_frames)
     out, carried_video, carried_audio, ticks = latents.build_continuation(
         latent, sequence.video, sequence.audio, context, carry_audio, node=node, audio_context_frames=audio_context_frames,
-        noise_vae=noise_vae, audio_feather=audio_feather)
+        noise_vae=noise_vae, audio_feather=audio_feather, audio_continuation=audio_continuation)
     positive, removed_positive = latents.drop_guides_before(positive, context)
     negative, removed_negative = latents.drop_guides_before(negative, context)
-    plan = SegmentPlan(sequence, context, ticks, frames, size, carried_video, carried_audio)
+    if carry_audio and audio_continuation == "guide" and sequence.audio is not None and positive is not None:
+        source_frames = timing.frames_for_tokens(sequence.video.shape[2])
+        guide_audio, target_start, _ = latents.extract_audio_guide(
+            source_frames, sequence.audio, context, audio_context_frames
+        )
+        positive = latents.inject_audio_guide(positive, guide_audio, target_start, max_ticks=int(audio.shape[-1]))
+    plan = SegmentPlan(sequence, context, ticks, frames, size, carried_video, carried_audio,
+                       audio_continuation=audio_continuation if carry_audio else "freeze")
     plan.carried_audio_start = timing.ticks_for_frames(context) - ticks if ticks else 0
     return out, positive, negative, plan, max(removed_positive, removed_negative)
 
@@ -384,6 +392,8 @@ class H3C_Continue(io.ComfyNode):
                 io.Conditioning.Input("negative", optional=True),
                 io.Int.Input('audio_context_frames', optional=True, default=0, min=0,
                              tooltip='Incoming audio context in 24 fps frames; 0 follows video. Longer requests are bounded to the video context. Ending pins stay full length.'),
+                io.Combo.Input('audio_continuation', options=['freeze', 'guide'], default='freeze', optional=True,
+                               tooltip='freeze: freeze carried audio in the target latent. guide: keep target audio free (audio_mask=1.0) and condition via native cond_audio keyframe.'),
             ],
             outputs=[
                 io.Latent.Output(display_name="latent"),
@@ -395,9 +405,11 @@ class H3C_Continue(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, sequence, latent, context_frames, carry_audio, positive=None, negative=None, audio_context_frames=0) -> io.NodeOutput:
+    def execute(cls, sequence, latent, context_frames, carry_audio, positive=None, negative=None,
+                audio_context_frames=0, audio_continuation="freeze") -> io.NodeOutput:
         out, positive, negative, plan, removed = prepare_segment(
-            sequence, latent, context_frames, carry_audio, positive, negative, audio_context_frames=audio_context_frames)
+            sequence, latent, context_frames, carry_audio, positive, negative,
+            audio_context_frames=audio_context_frames, audio_continuation=audio_continuation)
         frames = plan.frames
         if sequence.video is None:
             info = (f"Segment {sequence.index}: first segment, nothing carried; "
@@ -619,6 +631,8 @@ class H3C_SaveSegment(io.ComfyNode):
             }
             if segment.carried_audio_start:
                 entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+            if segment.audio_continuation != "freeze" and segment.carried_ticks > 0:
+                entry['audio_continuation'] = segment.audio_continuation
             if segment.carried_video is not None and (sequence.base or {}).get("created"):
                 # the render this box continued, for takes and lineage
                 entry["carried_from"] = sequence.base["created"]
@@ -728,6 +742,8 @@ class H3C_SaveSegment(io.ComfyNode):
             }
             if segment.carried_audio_start:
                 entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+            if segment.audio_continuation != "freeze" and segment.carried_ticks > 0:
+                entry['audio_continuation'] = segment.audio_continuation
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
                              run_record.of(cls, segment))
@@ -1455,6 +1471,8 @@ class H3C_SaveSegment(io.ComfyNode):
             }
             if segment.carried_audio_start:
                 entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+            if segment.audio_continuation != "freeze" and segment.carried_ticks > 0:
+                entry['audio_continuation'] = segment.audio_continuation
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
                              run_record.of(cls, segment))

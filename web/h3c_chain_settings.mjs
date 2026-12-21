@@ -1,5 +1,5 @@
 // Timeline-wide settings for long continuing chains: the Timeline keys context_noise, continuation_guide,
-// audio_feather and video_slices, as h3_continuity/timeline.py reads them. A default is never written.
+// audio_feather, audio_continuation and video_slices, as h3_continuity/timeline.py reads them. A default is never written.
 const MAX_FEATHER = 16;
 const slotNumber = (slot) => Number(slot.slice('video'.length));
 
@@ -46,6 +46,10 @@ export class ChainSettings {
       ['auto', 'Auto (moving Ref2VA exits unguided)'],
       ['off', 'Off'],
     ], (mode) => this.set('continuation_guide', mode === 'auto' ? 'auto' : mode === 'off' ? false : undefined));
+    this.audioContinuationInput = select([
+      ['freeze', 'Freeze carried audio (default)'],
+      ['guide', 'Guide via cond_audio (free audio with refs/voice)'],
+    ], (mode) => this.set('audio_continuation', mode === 'guide' ? 'guide' : undefined));
     this.featherInput = el('input', 'h3ct-number');
     Object.assign(this.featherInput, {type: 'number', min: '0', max: String(MAX_FEATHER), step: '1'});
     // On change, not input: a redraw while typing would put 0 back into a field just cleared.
@@ -65,8 +69,11 @@ export class ChainSettings {
       field('Guide from the last frame', "Guides a continuing clip's first new frame with the previous clip's last "
         + 'frame so the opening frame keeps sharp contrast and pose. On is recommended; Auto skips moving Ref2VA exits.',
       this.guideInput),
+      field('Audio continuation', 'Freeze keeps carried audio locked in the latent (default). Guide leaves target '
+        + 'audio free and conditions via H3 native cond_audio so external @audio refs or voices do not fight a frozen prefix.',
+      this.audioContinuationInput),
       field('Audio feather', 'The last carried audio regenerates over this many ticks of 25 ms, rising from frozen to '
-        + 'free. 0 keeps all carried audio frozen.', this.featherInput, el('span', 'h3ct-hint', 'ticks of 25 ms, 0–16')),
+        + 'free. 0 keeps all carried audio frozen (freeze mode only).', this.featherInput, el('span', 'h3ct-hint', 'ticks of 25 ms, 0–16')),
       this.slicesEl);
   }
 
@@ -87,6 +94,8 @@ export class ChainSettings {
     const state = this.editor.state;
     this.noiseInput.checked = state.context_noise === true;
     this.guideInput.value = state.continuation_guide === 'auto' ? 'auto' : state.continuation_guide === false ? 'off' : 'on';
+    this.audioContinuationInput.value = state.audio_continuation === 'guide' ? 'guide' : 'freeze';
+    this.featherInput.disabled = state.audio_continuation === 'guide';
     if (document.activeElement !== this.featherInput) this.featherInput.value = String(state.audio_feather ?? 0);
     const listed = state.video_slices ?? [];
     const connected = (this.editor.host.connected().videos ?? []).filter((ref) => !ref.problem).map((ref) => ref.name);

@@ -1,6 +1,6 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) merged and released as `v2.10.0`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) active on `feat/continuous-latent-decode-audio` at `CL2` (`CL0`–`CL1` passing).
+**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) merged and released as `v2.10.0`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) active on `feat/continuous-latent-decode-audio` at `CL3` (`CL0`–`CL2` passing).
 **Current Phase:** Phase 29: Continuous Latent Decode & Halo Audio Continuation
 
 ## Phase Ledgers
@@ -67,36 +67,41 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 286,
+  "revision": 287,
   "phase": "Phase 29: Continuous Latent Decode & Halo Audio Continuation",
   "active_features": [
-    "CL2"
+    "CL3"
   ],
-  "focus_feature": "CL2",
+  "focus_feature": "CL3",
   "goal": "Implement and verify Phase 29 (Continuous Latent Decode & Halo Audio Continuation, CL1-CL5) on feat/continuous-latent-decode-audio before final PR/merge/release.",
-  "done_when": "CL2 Native Audio Guide (cond_audio), adaptive 4-tick audio latent crossfade, Studio UI, and MCP set_chain_settings implemented and verified.",
-  "last_completed": "CL1 chunked BigVGAN Halo audio decoder (h3_continuity/audio_halo.py) and nodes.decode_raw_audio_latent delegation (test_audio_halo_decode.py 6/6 + *patch*.py 42/42 PASS).",
-  "in_progress": "Implementing CL2 (Native Audio Guide cond_audio + adaptive 4-tick audio latent crossfade + Studio UI + MCP set_chain_settings) with TDD.",
+  "done_when": "CL3 streaming scene-aware continuous latent master exporter H3C_ExportContinuousLatent implemented and verified via test_continuous_latent_export.py.",
+  "last_completed": "CL2 Native Audio Guide (cond_audio), adaptive 4-tick audio latent crossfade, Studio ChainSettings UI, and MCP set_chain_settings (test_audio_native_guide 6/6, JS 8/8, MCP test_timeline_edit 10/10, protection 63/63 PASS).",
+  "in_progress": "Implementing CL3 (h3_continuity/continuous_decode.py + H3C_ExportContinuousLatent + extension.py/coverage.json) with TDD.",
   "next": {
-    "action": "Write failing CL2 tests across Python, JS, and MCP, implement CL2 changes, verify pass, and proceed to CL3.",
-    "reason": "CL1 is passing and committed; CL2 provides stitch_scene_latents and audio_continuation='guide' required by CL3 and CL5."
+    "action": "Write failing tests in tests/python/test_continuous_latent_export.py, implement CL3 streaming scene-aware PyAV latent export, verify pass, and proceed to CL4.",
+    "reason": "CL1 and CL2 are passing and committed; CL3 builds H3C_ExportContinuousLatent on top of audio_halo and stitch_scene_latents."
   },
   "files": [
-    "h3_continuity/audio_halo.py",
+    "h3_continuity/latents.py",
+    "h3_continuity/timeline.py",
     "h3_continuity/nodes.py",
-    "tests/python/test_audio_halo_decode.py"
+    "h3_continuity/timeline_node.py",
+    "h3_continuity/timeline_api/contracts.py",
+    "web/h3c_chain_settings.mjs",
+    "web/h3c_timeline_model.mjs",
+    "mcp_adapter/src/h3c_mcp/tools/timeline.py"
   ],
   "repository": {
     "branch": "feat/continuous-latent-decode-audio",
-    "head": "3e2278d",
+    "head": "a233c1e",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
-    "required": "COMFY_ROOT=C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe -m unittest discover -s tests/python -t . -p \"test_audio_*guide*.py\" -v",
-    "last_run": "test_audio_halo_decode.py 6/6 + *patch*.py 42/42 PASS",
+    "required": "COMFY_ROOT=C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe -m unittest discover -s tests/python -t . -p \"test_continuous_latent_export.py\" -v",
+    "last_run": "test_audio_native_guide 6/6 + JS 8/8 + MCP test_timeline_edit 10/10 + protection 63/63 PASS",
     "status": "passed",
-    "detail": "CL1 verified cleanly on CPU; starting CL2."
+    "detail": "CL2 verified cleanly across Python, JS, and MCP; starting CL3."
   },
   "blockers": [],
   "reload": [
