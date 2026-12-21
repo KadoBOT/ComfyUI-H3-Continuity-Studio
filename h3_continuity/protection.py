@@ -21,6 +21,11 @@ FEATURE_GUARD_RATE = 0.045
 FEATURE_GUARD_MIN_RETAIN = 0.85
 FEATURE_GUARD_SEAM_TAPER = 0.65
 DEFAULT_FEATURE_GUARD = 0.0
+DEFAULT_TAIL_NOISE_AUG = 0.0
+MAX_TAIL_NOISE_AUG = 0.30
+TAIL_NOISE_STEP_CAP = 0.45
+TAIL_NOISE_OLDEST_MULT = 1.80
+TAIL_NOISE_SEAM_MULT = 0.20
 DEFAULT_STRENGTH = 0.70
 REF_STRENGTH_MULTIPLIER = 1.5
 SHORT_REF_TOKENS = 2
@@ -767,6 +772,62 @@ class ProtectionReceipt:
         self.balanced = 0
         self.balanced_blocks = set()
         self.feature_guard_calls = 0
+        self.tail_noise_calls = 0
+
+
+def tail_noise_aug_schedule(p_steps, tail_noise_aug, *, device=None, dtype=torch.float32):
+    """Cosine taper from 1.80x oldest prefix step down to 0.20x seam-adjacent step (mean=1.0, capped at 0.45)."""
+    n = max(1, int(p_steps))
+    nom = max(0.0, float(tail_noise_aug))
+    if n == 1:
+        weights = torch.ones(1, device=device, dtype=dtype)
+    else:
+        u = torch.linspace(0.0, 1.0, steps=n, device=device, dtype=dtype)
+        span_mult = TAIL_NOISE_OLDEST_MULT - TAIL_NOISE_SEAM_MULT
+        weights = TAIL_NOISE_SEAM_MULT + span_mult * 0.5 * (1.0 + torch.cos(math.pi * u))
+    return (weights * nom).clamp(max=TAIL_NOISE_STEP_CAP)
+
+
+def _apply_tail_noise_aug(video_x, denoise_mask, clean_prefix, prefix_steps, sigma_v,
+                          tail_noise_aug, seed, noise_cache):
+    """Apply tapered Flow-Matching noise augmentation to carried prefix tokens with honest denoise_mask timestep."""
+    if tail_noise_aug <= 0.0 or prefix_steps <= 0 or denoise_mask is None or sigma_v <= 1e-5:
+        return video_x, denoise_mask, False
+    span = min(int(prefix_steps), int(video_x.shape[2]), int(clean_prefix.shape[2]))
+    if span <= 0:
+        return video_x, denoise_mask, False
+    per_step_sigma = tail_noise_aug_schedule(span, tail_noise_aug, device=video_x.device, dtype=torch.float32)
+    eff_sigma_t = per_step_sigma.clamp(max=float(sigma_v)).view(1, 1, span, 1, 1)
+    if float(eff_sigma_t.max().item()) <= 1e-4:
+        return video_x, denoise_mask, False
+
+    prefix_mask = denoise_mask[:, :, :span]
+    eff_m_t = (eff_sigma_t / float(sigma_v)).clamp(max=1.0).to(device=prefix_mask.device, dtype=prefix_mask.dtype)
+    needs_aug = (prefix_mask < 0.5) & (prefix_mask < (eff_m_t - 1e-4))
+    if not bool(needs_aug.any()):
+        return video_x, denoise_mask, False
+
+    clean_slice = clean_prefix[:, :, :span].to(device=video_x.device, dtype=torch.float32)
+    step_salt = int(round(float(sigma_v) * 10000.0))
+    seed_val = int(seed or 0)
+    cache_key = (seed_val, step_salt, tuple(clean_slice.shape))
+    eps_cpu = noise_cache.get(cache_key)
+    if eps_cpu is None:
+        gen = torch.Generator('cpu').manual_seed((seed_val * 1000003 + 1337 + step_salt * 9973) & 0x7FFFFFFF)
+        eps_cpu = torch.randn(clean_slice.shape, generator=gen, dtype=torch.float32)
+        if len(noise_cache) >= 32:
+            noise_cache.clear()
+        noise_cache[cache_key] = eps_cpu
+    eps = eps_cpu.to(device=video_x.device, dtype=torch.float32)
+
+    aug_prefix = ((1.0 - eff_sigma_t) * clean_slice + eff_sigma_t * eps).to(video_x.dtype)
+    video_mod = video_x.clone()
+    aug_v = needs_aug.to(device=video_x.device).expand_as(video_mod[:, :, :span])
+    video_mod[:, :, :span] = torch.where(aug_v, aug_prefix.expand_as(video_mod[:, :, :span]), video_mod[:, :, :span])
+
+    eff_mask = denoise_mask.clone()
+    eff_mask[:, :, :span] = torch.where(needs_aug, torch.maximum(prefix_mask, eff_m_t.expand_as(prefix_mask)), prefix_mask)
+    return video_mod, eff_mask, True
 
 
 def _damp_context_tokens_hf(h, layout, prefix_steps, strength):
@@ -892,7 +953,8 @@ def _sample_digest(value, shapes):
 
 def patch_model(model, prepared, segment, originals, capstone, descriptor, balance=1.0, blocks=frozenset(),
                 *, anchor_video=None, anchor_offset=0, strength=DEFAULT_STRENGTH, mode='full',
-                feature_guard=DEFAULT_FEATURE_GUARD, feature_guard_blocks=FEATURE_GUARD_BLOCKS):
+                feature_guard=DEFAULT_FEATURE_GUARD, feature_guard_blocks=FEATURE_GUARD_BLOCKS,
+                tail_noise_aug=DEFAULT_TAIL_NOISE_AUG):
     import comfy.model_base
     import comfy.patcher_extension as pe
     import comfy.utils
@@ -914,6 +976,9 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     feature_guard = float(feature_guard)
     if not math.isfinite(feature_guard) or not 0.0 <= feature_guard <= 1.0:
         raise ValueError(f'{WHO}: feature_guard must be between 0.0 and 1.0.')
+    tail_noise_aug = float(tail_noise_aug)
+    if not math.isfinite(tail_noise_aug) or not 0.0 <= tail_noise_aug <= MAX_TAIL_NOISE_AUG:
+        raise ValueError(f'{WHO}: tail_noise_aug must be between 0.0 and {MAX_TAIL_NOISE_AUG:g}.')
     match_mean = (mode == 'full')
     photometric = (mode == 'photometric')
 
@@ -976,8 +1041,14 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     dev_stats_cache = {}
     dev_tail_cache = {}
     ref_cache = {}
+    noise_cache = {}
     use_post_cfg = hasattr(m, 'set_model_sampler_post_cfg_function')
     active_shapes = [None]
+    active_seed = [None]
+    clean_prefix_cpu = (
+        core.latent_format.process_in(originals[:1].float()).detach().cpu().contiguous()
+        if (tail_noise_aug > 0.0 and originals is not None) else None
+    )
 
     def call_model(apply_model, args):
         receipt.balanced_blocks.clear()
@@ -1102,9 +1173,11 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         if not receipt.lock.acquire(blocking=False):
             raise ValueError(f'{WHO}: this prepared model is already sampling.')
         receipt.complete, receipt.accepted, receipt.descriptor = False, set(), None
-        receipt.calls = receipt.post_cfg_calls = receipt.balanced = receipt.feature_guard_calls = 0
+        receipt.calls = receipt.post_cfg_calls = receipt.balanced = 0
+        receipt.feature_guard_calls = receipt.tail_noise_calls = 0
         receipt.schedule = None
         ref_cache.clear()
+        noise_cache.clear()
         try:
             if getattr(executor.class_obj, 'model_options', {}).get('context_handler') is not None:
                 raise ValueError(f'{WHO}: Context Windows are not supported.')
@@ -1124,6 +1197,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             _current_source(segment, descriptor)
             receipt.schedule = schedule
             active_shapes[0] = latent_shapes
+            active_seed[0] = int(seed) if seed is not None else 0
             last_x0 = None
 
             def restored_callback(step, x0, x, total):
@@ -1150,14 +1224,41 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                                       attention_balance=float(balance) if balancing else None,
                                       attention_blocks=sorted(blocks) if balancing else None,
                                       feature_guard=float(feature_guard) if receipt.feature_guard_calls > 0 else 0.0,
-                                      feature_guard_blocks=list(active_fg_blocks) if receipt.feature_guard_calls > 0 else None)
+                                      feature_guard_blocks=list(active_fg_blocks) if receipt.feature_guard_calls > 0 else None,
+                                      tail_noise_aug=float(tail_noise_aug) if receipt.tail_noise_calls > 0 else 0.0)
             receipt.complete = True
             return result
         finally:
             active_shapes[0] = None
+            active_seed[0] = None
             receipt.schedule = None
             ref_cache.clear()
+            noise_cache.clear()
             receipt.lock.release()
+
+    if clean_prefix_cpu is not None:
+        prefix_steps = int(originals.shape[2])
+
+        def diffusion_wrapper(executor, x, timestep, context, transformer_options={},
+                              minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kwargs):
+            eff_x = x
+            eff_mask = denoise_mask
+            if (receipt.schedule is not None and denoise_mask is not None
+                    and isinstance(x, (list, tuple)) and len(x) >= 2):
+                sigma_v = float(timestep.detach().float().flatten()[0].item()) / 1000.0
+                v_mod, m_mod, applied = _apply_tail_noise_aug(
+                    x[0], denoise_mask, clean_prefix_cpu, prefix_steps, sigma_v,
+                    tail_noise_aug, active_seed[0], noise_cache)
+                if applied:
+                    receipt.tail_noise_calls += 1
+                    eff_x = [v_mod, *x[1:]]
+                    eff_mask = m_mod
+            return executor(eff_x, timestep, context, transformer_options,
+                            minimax_payload=minimax_payload, denoise_mask=eff_mask,
+                            audio_denoise_mask=audio_denoise_mask, **kwargs)
+
+        pe.add_wrapper_with_key(pe.WrappersMP.DIFFUSION_MODEL, METHOD, diffusion_wrapper,
+                                m.model_options, is_model_options=True)
 
     m.set_model_unet_function_wrapper(evaluate)
     if use_post_cfg:
@@ -1198,21 +1299,30 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                                 tooltip='Stabilization strength toward the clean scene anchor across '
                                                         'sampling steps (default 0.70; 0 disables latent stabilization).'),
                                  io.Combo.Input('mode', options=list(MODES), default='full', optional=True,
-                                                tooltip="'full' (default) prevents darkening, color cast, contrast creep "
-                                                        "and edge halos across multi-hop chains and visual-memory cuts. "
-                                                        "'contrast_only' caps contrast/halo overshoot without pulling mean "
-                                                        'exposure, useful when a continuation pans from dark into bright lighting.'),
+                                                tooltip="'full' (default) aligns 24-channel mean, contrast, and dual-scale HF. "
+                                                        "'photometric' anchors only the 3D linear RGB highlight/shadow subspace "
+                                                        "(leaving 21 geometry/motion channels untouched, auto-gating on scene shifts). "
+                                                        "'contrast_only' caps contrast/HF overshoot without pulling exposure."),
                                  io.Float.Input('attention_balance', default=1.0, min=0.0, max=1000.0, step=0.1,
                                                 optional=True,
                                                 tooltip='Experimental (native attention only). 1 = unchanged.'),
                                  io.String.Input('attention_blocks', default=LIGHTING_BLOCKS, optional=True,
-                                                 tooltip='Transformer blocks (0-49) attention_balance applies to.')],
+                                                 tooltip='Transformer blocks (0-49) attention_balance applies to.'),
+                                 io.Float.Input('feature_guard', default=DEFAULT_FEATURE_GUARD, min=0.0, max=1.0,
+                                                step=0.05, optional=True,
+                                                tooltip='Veda-compatible DiT mid-late double_block spatial HF damping on '
+                                                        'carried prefix hidden tokens only (0 = off).'),
+                                 io.Float.Input('tail_noise_aug', default=DEFAULT_TAIL_NOISE_AUG, min=0.0,
+                                                max=MAX_TAIL_NOISE_AUG, step=0.01, optional=True,
+                                                tooltip='Opt-in zero-VAE in-loop tapered Flow-Matching noise augmentation '
+                                                        'on carried prefix tokens (0 = off; try 0.04-0.10 on long chains).')],
                          outputs=[io.Model.Output(display_name='model'), io.Latent.Output(display_name='latent'),
                                   SegmentType.Output(display_name='segment'), io.String.Output(display_name='info')])
 
     @classmethod
     def execute(cls, model, latent, segment, enabled=True, strength=DEFAULT_STRENGTH, mode='full',
-                attention_balance=1.0, attention_blocks=LIGHTING_BLOCKS):
+                attention_balance=1.0, attention_blocks=LIGHTING_BLOCKS,
+                feature_guard=DEFAULT_FEATURE_GUARD, tail_noise_aug=DEFAULT_TAIL_NOISE_AUG):
         reason = 'Disabled.' if not enabled else passthrough_reason(segment)
         if reason:
             return io.NodeOutput(model, latent, segment, f'{WHO}: passed through. {reason}')
@@ -1229,7 +1339,8 @@ class H3C_ContinuityProtection(io.ComfyNode):
             model, prepared, owned, originals, capstone, descriptor,
             attention_balance, blocks,
             anchor_video=anchor_video, anchor_offset=anchor_offset,
-            strength=strength, mode=mode)
+            strength=strength, mode=mode,
+            feature_guard=feature_guard, tail_noise_aug=tail_noise_aug)
         prepared[RECEIPT_KEY] = owned.protection_receipt
         mode_note = 'cut memory' if descriptor.get('mode') == 'cut_memory' else 'continuation'
         source_label = descriptor.get('source_index')
@@ -1238,6 +1349,13 @@ class H3C_ContinuityProtection(io.ComfyNode):
         message = (f'{WHO}: prepared ({mode_note}, anchor box {source_label}, '
                    f'mode {mode}, strength {float(strength):.2f}); sampler-level stabilization active. '
                    f'Disk sampling cache bypassed.')
-        if hasattr(model.model_options.get('transformer_options', {}).get('optimized_attention_override'), 'h3c_balance'):
+        t_opts = model.model_options.get('transformer_options', {})
+        if hasattr(t_opts.get('optimized_attention_override'), 'h3c_balance'):
             message += f' Attention balance {attention_balance:g} on {len(blocks)} blocks.'
+        dit_patches = (t_opts.get('patches_replace') or {}).get('dit') or {}
+        fg_count = sum(1 for p in dit_patches.values() if getattr(p, '_h3c_feature_guard', False))
+        if fg_count > 0:
+            message += f' Feature guard {float(feature_guard):.2f} on {fg_count} blocks.'
+        if (t_opts.get('wrappers') or {}).get('diffusion_model', {}).get(METHOD):
+            message += f' Tail noise aug {float(tail_noise_aug):.2f}.'
         return io.NodeOutput(model, prepared, owned, message)

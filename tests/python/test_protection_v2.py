@@ -520,5 +520,187 @@ class PhotometricSubspaceTest(unittest.TestCase):
         self.assertEqual(cm_receipt.descriptor['protection_mode'], 'photometric')
 
 
+class TailNoiseAugTest(unittest.TestCase):
+    def test_tail_noise_aug_schedule_taper_mean_cap_and_single_step(self):
+        sched = protection.tail_noise_aug_schedule(12, 0.08)
+        self.assertEqual(tuple(sched.shape), (12,))
+        self.assertAlmostEqual(sched[0].item(), 0.08 * 1.80, places=5)
+        self.assertAlmostEqual(sched[-1].item(), 0.08 * 0.20, places=5)
+        self.assertAlmostEqual(sched.mean().item(), 0.08, places=5)
+        for i in range(11):
+            self.assertGreater(sched[i].item(), sched[i + 1].item())
+
+        capped = protection.tail_noise_aug_schedule(12, 0.30)
+        self.assertAlmostEqual(capped[0].item(), protection.TAIL_NOISE_STEP_CAP, places=5)
+
+        single = protection.tail_noise_aug_schedule(1, 0.08)
+        self.assertEqual(tuple(single.shape), (1,))
+        self.assertAlmostEqual(single[0].item(), 0.08, places=5)
+
+    def test_diffusion_model_wrapper_honest_mask_real_seed_cfg_reuse_and_zero_carry_err(self):
+        import comfy.utils
+        from comfy_extras.nodes_custom_sampler import SamplerCustomAdvanced
+        from tests.python.test_protection_sampling import CpuGuider
+
+        def run_with_tiny_model(seed_val, dtype=torch.float32):
+            torch.manual_seed(401)
+            latent, segment, front = carried(ending=True, dtype=dtype)
+            prepared, originals = protection.prepare_latent(latent, segment, front)
+            base = tiny_patcher()
+            dm = base.model.diffusion_model
+            dm_dtype = next(dm.parameters()).dtype
+            if dtype != dm_dtype:
+                dm.to(dtype=dtype)
+            seen_inside = []
+            outer_vels = []
+
+            orig_inner = dm._forward
+
+            def spy_inner(x, timestep, context, transformer_options={}, minimax_payload=None,
+                          denoise_mask=None, audio_denoise_mask=None, **kwargs):
+                seen_inside.append((
+                    float(timestep.flatten()[0].item()) / 1000.0,
+                    x[0].detach().clone(),
+                    denoise_mask.detach().clone() if denoise_mask is not None else None,
+                    audio_denoise_mask.detach().clone() if audio_denoise_mask is not None else None,
+                ))
+                return orig_inner(x, timestep, context, transformer_options, minimax_payload=minimax_payload,
+                                  denoise_mask=denoise_mask, audio_denoise_mask=audio_denoise_mask, **kwargs)
+
+            with mock.patch.object(protection, '_current_source'):
+                model, receipt = protection.patch_model(
+                    base, prepared, segment, originals, None,
+                    dict(method=protection.METHOD, source_stamp=[1, 2]),
+                    tail_noise_aug=0.10)
+
+            text = torch.randn(1, 5, 64, dtype=dtype)
+            sigmas = torch.tensor([1.0, 0.5, 0.25, 0.0])
+
+            def custom_predict(xx, tt, **c):
+                v, a = comfy.utils.unpack_latents(xx, c['latent_shapes'])
+                topts = dict(model.model_options.get('transformer_options') or {})
+                topts.update(c.get('transformer_options') or {})
+                audio_m = torch.ones((1, 1, 2, a.shape[-1]), dtype=torch.float32)
+                out_v, out_a = dm.forward(
+                    [v.to(dtype), a.to(dtype)], tt * 1000.0, text,
+                    transformer_options=topts, denoise_mask=c.get('denoise_mask'),
+                    audio_denoise_mask=audio_m)
+                outer_vels.append(out_v.detach().clone())
+                return comfy.utils.pack_latents((out_v.to(v.dtype), out_a.to(a.dtype)))[0]
+
+            guider = CpuGuider(model)
+            guider.set_cfg(1.0)
+            guider.custom_predict = custom_predict
+            noise = types.SimpleNamespace(
+                seed=seed_val,
+                generate_noise=lambda lat: NestedTensor([torch.zeros_like(t) for t in lat['samples'].tensors]))
+
+            with mock.patch.object(dm, '_forward', side_effect=spy_inner), \
+                    mock.patch.object(protection, '_current_source'), \
+                    mock.patch('latent_preview.prepare_callback', side_effect=lambda m, st, out: None):
+                result = SamplerCustomAdvanced.execute(noise, guider, object(), sigmas, prepared)
+            return result.args, receipt, originals, segment, seen_inside, outer_vels, base
+
+        outputs42, receipt42, orig42, seg42, seen42, vels42, base42 = run_with_tiny_model(42)
+        self.assertTrue(receipt42.complete)
+        self.assertGreater(receipt42.tail_noise_calls, 0)
+        self.assertEqual(receipt42.descriptor['tail_noise_aug'], 0.10)
+        # Base model never mutated.
+        self.assertNotIn('wrappers', base42.model_options.get('transformer_options', {}))
+        self.assertEqual(base42.wrappers, {})
+
+        # Outer MiniMaxH3Model.forward zeroes velocity on carried prefix [:12] via outer denoise_mask.
+        for vel in vels42:
+            self.assertTrue(bool((vel[:, :, :12] == 0).all()))
+        # Final normal & denoised outputs preserve carried prefix and frozen ending bit-identically.
+        for out in outputs42:
+            self.assertTrue(torch.equal(out['samples'].tensors[0][:, :, :12], orig42))
+            self.assertTrue(torch.equal(out['samples'].tensors[0][:, :, -7:], seg42.ending_video))
+
+        # Inside _forward at step 0 (CpuGuider calls predict twice per sigma -> same noise for CFG pair!):
+        sigma0, vx0_a, mask0_a, amask0_a = seen42[0]
+        sigma0_b, vx0_b, mask0_b, _ = seen42[1]
+        self.assertAlmostEqual(sigma0, 1.0, places=4)
+        self.assertAlmostEqual(sigma0_b, 1.0, places=4)
+        self.assertTrue(torch.equal(vx0_a[:, :, :12], vx0_b[:, :, :12]))  # same seed + sigma -> identical CFG noise
+        self.assertFalse(torch.equal(vx0_a[:, :, :12], orig42))           # prefix actually augmented
+        self.assertTrue(torch.equal(vx0_a[:, :, -7:], seg42.ending_video))  # ending untouched
+        self.assertTrue(bool((amask0_a == 1.0).all()))                    # audio mask untouched
+
+        # Honest per-row denoise_mask inside _forward equals eff_sigma_t / sigma_v.
+        expected_sigma = protection.tail_noise_aug_schedule(12, 0.10).clamp(max=sigma0)
+        expected_mask = (expected_sigma / sigma0).clamp(max=1.0).view(1, 1, 12, 1, 1).expand_as(mask0_a[:, :, :12])
+        self.assertTrue(torch.allclose(mask0_a[:, :, :12], expected_mask, atol=1e-5))
+        self.assertTrue(bool((mask0_a[:, :, -7:] == 0.0).all()))
+
+        # Step 1 (sigma=0.5) receives independent noise from step 0 (sigma=1.0).
+        sigma1, vx1, _, _ = seen42[2]
+        self.assertAlmostEqual(sigma1, 0.5, places=4)
+        self.assertFalse(torch.allclose(vx1[:, :, :12], vx0_a[:, :, :12], atol=1e-3))
+
+        # Different sampler seed (99 vs 42) produces different prefix noise at identical sigma.
+        _, _, _, _, seen99, _, _ = run_with_tiny_model(99)
+        self.assertFalse(torch.allclose(seen99[0][1][:, :, :12], vx0_a[:, :, :12], atol=1e-3))
+
+        # bfloat16 preserves dtype cleanly in _apply_tail_noise_aug without upcasting video_x.
+        vx_bf16 = orig42.to(torch.bfloat16)
+        mask_bf16 = torch.zeros((1, 1, 12, 4, 4), dtype=torch.float32)
+        v_mod_bf16, m_mod_bf16, applied_bf16 = protection._apply_tail_noise_aug(
+            vx_bf16, mask_bf16, orig42.float(), 12, 0.5, 0.10, 42, {})
+        self.assertTrue(applied_bf16)
+        self.assertEqual(v_mod_bf16.dtype, torch.bfloat16)
+        self.assertEqual(m_mod_bf16.dtype, torch.float32)
+
+    def test_tail_noise_validation_cut_memory_skip_ending_and_failure_cleanup(self):
+        latent, segment, front = carried(ending=True)
+        prepared, originals = protection.prepare_latent(latent, segment, front)
+        base = patcher()
+
+        for bad in (-0.01, 0.35, float('nan'), float('inf')):
+            with self.assertRaisesRegex(ValueError, 'tail_noise_aug'):
+                protection.patch_model(base, prepared, segment, originals, front,
+                                       dict(method=protection.METHOD, source_stamp=[1, 2]),
+                                       tail_noise_aug=bad)
+
+        # Synthetic CpuGuider bypasses DIFFUSION_MODEL wrapper -> succeeds and truthfully records 0.0.
+        with mock.patch.object(protection, '_current_source'):
+            model, receipt = protection.patch_model(
+                base, prepared, segment, originals, None,
+                dict(method=protection.METHOD, source_stamp=[1, 2]),
+                tail_noise_aug=0.08)
+            outputs, _ = run(model, prepared, steps=3)
+        self.assertTrue(receipt.complete)
+        self.assertEqual(receipt.tail_noise_calls, 0)
+        self.assertEqual(receipt.descriptor['tail_noise_aug'], 0.0)
+        for out in outputs:
+            self.assertTrue(torch.equal(out['samples'].tensors[0][:, :, :12], originals))
+            self.assertTrue(torch.equal(out['samples'].tensors[0][:, :, -7:], segment.ending_video))
+
+        # Reroll after failure resets tail_noise_calls cleanly.
+        receipt.tail_noise_calls = 7
+        with mock.patch.object(protection, '_current_source'):
+            with self.assertRaises(RuntimeError):
+                run(model, prepared, steps=2, fail=True)
+        self.assertFalse(receipt.complete)
+        self.assertEqual(receipt.tail_noise_calls, 0)
+
+        # cut_memory (originals is None) attaches zero DIFFUSION_MODEL wrappers.
+        tokens = timing.tokens_for_frames(90)
+        cm_latent = dict(samples=NestedTensor((torch.randn(1, 24, tokens, 4, 4),
+                                               torch.randn(1, 32, 2, timing.ticks_for_frames(90)))))
+        cm_plan = nodes.SegmentPlan(None, 0, 0, 90, (4, 4), None, None,
+                                    protection_source=dict(status='ready', mode='cut_memory', context_noise=False))
+        cm_prep, cm_orig = protection.prepare_latent(cm_latent, cm_plan)
+        with mock.patch.object(protection, '_current_source'):
+            cm_model, cm_receipt = protection.patch_model(
+                base, cm_prep, cm_plan, cm_orig, None,
+                dict(method=protection.METHOD, mode='cut_memory', source_stamp=[1, 2]),
+                tail_noise_aug=0.08)
+            run(cm_model, cm_prep, steps=2)
+        dm_wrappers = (cm_model.model_options.get('transformer_options') or {}).get('wrappers', {}).get('diffusion_model', {})
+        self.assertFalse(dm_wrappers)
+        self.assertEqual(cm_receipt.descriptor['tail_noise_aug'], 0.0)
+
+
 if __name__ == '__main__':
     unittest.main()
