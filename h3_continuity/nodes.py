@@ -286,7 +286,9 @@ def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None
         noise_vae=noise_vae, audio_feather=audio_feather, audio_continuation=audio_continuation)
     positive, removed_positive = latents.drop_guides_before(positive, context)
     negative, removed_negative = latents.drop_guides_before(negative, context)
-    if carry_audio and audio_continuation == "guide" and sequence.audio is not None and positive is not None:
+    if carry_audio and audio_continuation == "guide" and sequence.audio is not None:
+        if positive is None:
+            raise ValueError(f"{node}: audio_continuation='guide' requires a connected positive conditioning.")
         source_frames = timing.frames_for_tokens(sequence.video.shape[2])
         guide_audio, target_start, _ = latents.extract_audio_guide(
             source_frames, sequence.audio, context, audio_context_frames

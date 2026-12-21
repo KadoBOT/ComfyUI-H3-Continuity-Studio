@@ -228,6 +228,14 @@ class AudioNativeGuideTest(unittest.TestCase):
         self.assertEqual(stats4["crossfaded_seams"], 0)
         self.assertEqual(sv4.shape[2], 37 + 3 * (37 - 12))
 
+    def test_prepare_segment_guide_requires_positive_conditioning(self):
+        lat, v_prev, a_prev = _empty_av_latent(124, seed=110)
+        seq = nodes.SequenceRef("seq", "/tmp/seq", 2, {"index": 1, "frames": 124}, v_prev, a_prev)
+        with self.assertRaises(ValueError):
+            nodes.prepare_segment(
+                seq, lat, 39, carry_audio=True, positive=None, negative=None, audio_continuation="guide"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

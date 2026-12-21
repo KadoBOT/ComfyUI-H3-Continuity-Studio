@@ -61,7 +61,7 @@ export class ChainSettings {
     this.slicesEl = el('div');
     this.root.append(el('summary', null, 'Long continuing chains'),
       el('p', 'h3ct-hint', 'These apply to every continuing clip; a split video, to every clip that mentions it. '
-        + 'Changing noise, guide or feather marks those clips as changed until they render again. A split changes only '
+        + 'Changing noise, guide, audio continuation or feather marks those clips as changed until they render again. A split changes only '
         + 'the video they receive, which the Studio cannot see: rendered clips still show as rendered, and Run in the '
         + 'graph renders them again.'),
       field('Context noise', 'Adds fading noise to the frames each continuing clip carries, so fine texture builds up '

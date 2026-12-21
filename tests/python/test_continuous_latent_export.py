@@ -426,6 +426,106 @@ class ContinuousLatentExportTest(unittest.TestCase):
                 manifest_after = mf.read()
             self.assertEqual(manifest_before, manifest_after)
 
+    def test_noncausal_windowed_streams_blocks_incrementally_without_buffering_full_window(self):
+        from h3_continuity import continuous_decode
+
+        class _TrackingNonCausalDecoder(_MockNonCausalDecoder):
+            def __init__(self):
+                super().__init__()
+                self.emitted_blocks = 0
+
+            def iter_decode(self, z):
+                for f0, part in super().iter_decode(z):
+                    self.emitted_blocks += 1
+                    yield f0, part
+
+        gen = torch.Generator().manual_seed(88)
+        z = torch.randn((1, 24, 52, 3, 4), generator=gen)  # 52 tokens = 10 full blocks + 2 tail tokens
+        vae_tight = _MockNonCausalVAE(free_vram=500 * 1024**2, bytes_per_token=10 * 1024**2)
+        tracker = _TrackingNonCausalDecoder()
+        vae_tight.first_stage_model.decoder = tracker
+
+        mode, chunks_iter = continuous_decode.iter_video_vae_chunks(vae_tight, z)
+        self.assertEqual(mode, "noncausal_windowed")
+        first_chunk = next(chunks_iter)
+        self.assertEqual(first_chunk.shape[0], 17)
+        # Window has 7 blocks (35 tokens); true O(1) 2-block sliding queue yields block 0 on the 3rd decoded block!
+        self.assertLessEqual(tracker.emitted_blocks, 3)
+        rest = list(chunks_iter)
+        all_frames = torch.cat([first_chunk] + rest, dim=0)
+        self.assertEqual(all_frames.shape[0], timing.frames_for_tokens(52))
+
+    def test_export_mono_audio_vae_reserved_suffix_and_drifting_loop_trim(self):
+        from unittest import mock
+        from h3_continuity import continuous_decode, media
+
+        class _MonoAudioVAE:
+            audio_sample_rate = 32000
+            upscale_ratio = 800
+
+            def decode(self, z):
+                b, _, _, t = z.shape
+                amp = z[:, 0, :1, :].float().clamp(-0.9, 0.9)
+                phase = torch.sin(torch.linspace(0.0, 4.0 * math.pi, 800)).view(1, 1, 1, 800)
+                return (amp.unsqueeze(-1) * phase).reshape(b, 1, t * 800).movedim(1, -1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "mono_loop")
+            os.makedirs(folder, exist_ok=True)
+            gen = torch.Generator().manual_seed(91)
+            # 4 clips of 90f with ctx=22 -> new=68f per continuation (68 % 3 == 2 -> negative tick drift: raw_wave shorter than want_s!)
+            entries = []
+            prev_v = None
+            prev_created = None
+            for idx in range(1, 5):
+                ctx = 0 if idx == 1 else 22
+                v = torch.randn((1, 24, timing.tokens_for_frames(90), 3, 4), generator=gen)
+                if prev_v is not None:
+                    v[:, :, : timing.tokens_for_frames(22)] = prev_v[:, :, -timing.tokens_for_frames(22) :]
+                a = torch.full((1, 32, 2, timing.ticks_for_frames(90)), 0.25)
+                created = f"2026-12-21T10:00:0{idx}"
+                entry = {
+                    "index": idx, "stem": f"seg_000{idx}", "frames": 90, "context_frames": ctx,
+                    "carried_audio": idx > 1, "latent_width": 64, "latent_height": 48,
+                    "audio_sample_rate": 32000, "created": created,
+                }
+                if prev_created is not None:
+                    entry["carried_from"] = prev_created
+                store.save_segment(folder, entry, v, a, None)
+                entries.append(entry)
+                prev_v, prev_created = v, created
+            store.write_manifest(folder, {"segments": entries})
+
+            vae = _MockTemporalVAE()
+            mono_vae = _MonoAudioVAE()
+
+            # 1. Reserved Studio suffixes must be rejected so {name}_full.mp4 is never overwritten
+            for bad_suffix in ("_full", "full", "_draft", "_preview", "_partial"):
+                with self.assertRaises(ValueError):
+                    continuous_decode.export_continuous_latent(
+                        folder, "mono_loop", vae, audio_vae=mono_vae, output_suffix=bad_suffix
+                    )
+
+            # 2. Mono audio_vae + drifting loop_trim=True must mux cleanly and supply a non-None resampled extra_tail
+            captured_tails = []
+            orig_loop_xfade = media.apply_loop_audio_crossfade
+
+            def _spy_loop(wave, sr, extra_tail=None, **kw):
+                captured_tails.append(extra_tail)
+                return orig_loop_xfade(wave, sr, extra_tail=extra_tail, **kw)
+
+            with mock.patch.object(media, "apply_loop_audio_crossfade", side_effect=_spy_loop):
+                out_path, _ = continuous_decode.export_continuous_latent(
+                    folder, "mono_loop", vae, audio_vae=mono_vae, output_suffix="_mono_loop", loop_trim=True
+                )
+            self.assertTrue(os.path.isfile(out_path))
+            self.assertEqual(len(captured_tails), 1)
+            self.assertIsNotNone(captured_tails[0])
+            self.assertGreaterEqual(captured_tails[0].shape[1], 1000)
+            with av.open(out_path) as c:
+                self.assertEqual(sum(1 for _ in c.decode(video=0)), 90 + 3 * 68 - 1)
+                self.assertEqual(len(c.streams.audio), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

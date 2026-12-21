@@ -212,6 +212,40 @@ class ContextAVDecodeTest(unittest.TestCase):
         self.assertEqual(imgs_fresh.shape[0], 73)
         self.assertIsNone(audio_fresh)
 
+    def test_prev_audio_halo_skipped_when_audio_not_carried_or_offset(self):
+        from h3_continuity import continuous_decode
+
+        audio_vae = _FiniteRFConvAudioVAE(channels_last=True, half_rf=31)
+        vae = _MockTemporalVAE()
+        prev_v = torch.zeros((1, 24, timing.tokens_for_frames(73), 3, 4))
+        prev_a = torch.ones((1, 32, 2, timing.ticks_for_frames(73)))  # loud unrelated audio
+        cur_v = torch.zeros((1, 24, timing.tokens_for_frames(73), 3, 4))
+        cur_a = torch.zeros((1, 32, 2, timing.ticks_for_frames(73)))  # silent Clip 2
+        samples = {"samples": comfy.nested_tensor.NestedTensor((cur_v, cur_a))}
+        seq = nodes.SequenceRef("seq", "/tmp/seq", 2, {"index": 1, "frames": 73}, prev_v, prev_a)
+
+        # Case 1: carry_audio=False or pin_target_audio=True -> carried_ticks == 0 -> NO prev_audio bleed!
+        seg_no_audio = nodes.SegmentPlan(seq, 5, 0, 73, (3, 4), cur_v[:, :, :2], None)
+        _, aud_full, info_full = continuous_decode.decode_context_av(
+            samples, vae, audio_vae=audio_vae, segment=seg_no_audio, halo_ticks=40, video_output="full_clip"
+        )
+        self.assertIn("prev_lookback=0", info_full)
+        self.assertLess(float(aud_full["waveform"].abs().max()), 1e-5)
+
+        _, aud_new, info_new = continuous_decode.decode_context_av(
+            samples, vae, audio_vae=audio_vae, segment=seg_no_audio, halo_ticks=40, video_output="new_frames_only"
+        )
+        self.assertLess(float(aud_new["waveform"].abs().max()), 1e-5)
+
+        # Case 2: audio_context_frames < context_frames -> carried_audio_start > 0 -> NO prev_audio prepend at tick 0!
+        seg_offset = nodes.SegmentPlan(seq, 39, timing.ticks_for_frames(22), 73, (3, 4), cur_v[:, :, :12], cur_a[..., :37])
+        seg_offset.carried_audio_start = timing.ticks_for_frames(39) - timing.ticks_for_frames(22)
+        _, aud_off, info_off = continuous_decode.decode_context_av(
+            samples, vae, audio_vae=audio_vae, segment=seg_offset, halo_ticks=40, video_output="full_clip"
+        )
+        self.assertIn("prev_lookback=0", info_off)
+        self.assertLess(float(aud_off["waveform"].abs().max()), 1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()

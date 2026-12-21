@@ -2712,8 +2712,12 @@ class H3C_Timeline(io.ComfyNode):
                 if effective_carry_audio and parsed.audio_continuation == "guide" and next_audio is not None:
                     _, cur_audio = latents.split_h3_latent(latent, "H3 Timeline")
                     end_ticks = timing.ticks_for_frames(ending)
+                    if next_audio.shape[-1] < end_ticks:
+                        raise ValueError(
+                            f"H3 Timeline: following clip audio is shorter than the {ending}-frame overlap."
+                        )
                     end_start = timing.audio_tail_start(segment.frames, int(cur_audio.shape[-1]), ending)
-                    if next_audio.shape[-1] >= end_ticks and end_start >= timing.ticks_for_frames(segment.context_frames):
+                    if end_start >= timing.ticks_for_frames(segment.context_frames):
                         positive = latents.inject_audio_guide(
                             positive, next_audio[:1, ..., :end_ticks], end_start, max_ticks=int(cur_audio.shape[-1])
                         )

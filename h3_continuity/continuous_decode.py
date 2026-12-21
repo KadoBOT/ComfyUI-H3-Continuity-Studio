@@ -27,6 +27,7 @@ from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 EXPORT_AUDIO_NORMALIZE_MODES = ("raw", "film_std5")
 CONTEXT_VIDEO_OUTPUT_MODES = ("full_clip", "new_frames_only")
 _SUFFIX_SAFE_RE = re.compile(r"[^A-Za-z0-9_-]+")
+_RESERVED_OUTPUT_SUFFIXES = frozenset({"_full", "_draft", "_preview", "_partial"})
 
 
 @dataclass
@@ -42,7 +43,13 @@ def _sanitize_suffix(suffix: str) -> str:
     cleaned = _SUFFIX_SAFE_RE.sub("", str(suffix or ""))
     if not cleaned:
         return "_continuous"
-    return cleaned if cleaned.startswith(("_", "-")) else "_" + cleaned
+    normalized = cleaned if cleaned.startswith(("_", "-")) else "_" + cleaned
+    if normalized.lower() in _RESERVED_OUTPUT_SUFFIXES:
+        raise ValueError(
+            f"H3 Export Continuous Latent: output_suffix {suffix!r} is reserved for Studio's own exports "
+            f"({', '.join(sorted(_RESERVED_OUTPUT_SUFFIXES))}); choose another suffix such as '_continuous'."
+        )
+    return normalized
 
 
 def _linear_blend_frames(a: torch.Tensor, b: torch.Tensor, overlap: int) -> torch.Tensor:
@@ -251,29 +258,30 @@ def _iter_noncausal_windowed(vae, fsm, z: torch.Tensor, w_blocks: int, block: in
                 vae.prepare_decode(tuple(sub.shape), memory_required=est)
             sub_denorm = sub.to(device=device, dtype=dtype) * latents_std + latents_mean
 
-            blocks_out: list[torch.Tensor] = []
+            # Stream blocks immediately with a 2-block sliding queue so CPU RAM stays O(1) (~2 blocks).
+            pending: list[torch.Tensor] = []
+            blk_idx = 0
             for _f0, part in fsm.decoder.iter_decode(fsm.post_quant_conv(sub_denorm)):
                 px = fsm._finalize_pixels(part)[0, :3].permute(1, 2, 3, 0).detach().float().cpu().contiguous()
-                blocks_out.append(px)
+                if not is_first and blk_idx == 0:
+                    blk_idx += 1
+                    continue
+                if not is_first and blk_idx == 1 and overlap_tail is not None:
+                    px = _linear_blend_frames(overlap_tail, px, int(px.shape[0]))
+                    overlap_tail = None
+                if is_last:
+                    yield px
+                else:
+                    pending.append(px)
+                    if len(pending) > 2:
+                        yield pending.pop(0)
+                blk_idx += 1
             del sub_denorm
 
-            start_blk = 0 if is_first else 1
-            if not is_first and overlap_tail is not None and start_blk < len(blocks_out):
-                blended = _linear_blend_frames(overlap_tail, blocks_out[start_blk], int(blocks_out[start_blk].shape[0]))
-                blocks_out[start_blk] = blended
-                overlap_tail = None
-
-            if is_last:
-                for blk in blocks_out[start_blk:]:
-                    yield blk
-            else:
-                # Hold penultimate block (index -2), discard noisy outer trailing block (index -1).
-                emit_end = max(start_blk, len(blocks_out) - 2)
-                for blk in blocks_out[start_blk:emit_end]:
-                    yield blk
-                if len(blocks_out) >= 2:
-                    overlap_tail = blocks_out[-2]
-            del blocks_out
+            if not is_last:
+                # Hold penultimate block (pending[0]), discard noisy outer trailing block (pending[-1]).
+                overlap_tail = pending[0] if len(pending) >= 2 else None
+                pending.clear()
 
 
 def _iter_generic_vae_chunked(vae, z: torch.Tensor) -> Iterator[torch.Tensor]:
@@ -516,9 +524,10 @@ def export_continuous_latent(
                 container, timing.FPS, out_width, out_height, int(crf), color_space="sRGB", codec=codec
             )
             audio_stream = None
+            stream_audio_channels = 2
             if will_mux_audio:
-                audio_channels = fallback_audio[0].shape[0] if fallback_audio is not None else 2
-                audio_stream = container.add_stream("aac", rate=sr, layout=media._layout(audio_channels))
+                stream_audio_channels = min(2, max(1, int(fallback_audio[0].shape[0]))) if fallback_audio is not None else 2
+                audio_stream = container.add_stream("aac", rate=sr, layout=media._layout(stream_audio_channels))
                 audio_stream.bit_rate = media.AUDIO_BIT_RATE
 
             for s_idx, scene in enumerate(scenes):
@@ -545,33 +554,39 @@ def export_continuous_latent(
                     decoder_modes.append(dec_mode)
 
                 cursor = 0
-                for chunk in chunk_iter:
-                    c_len = int(chunk.shape[0])
-                    c_start = cursor
-                    c_end = cursor + c_len
-                    cursor = c_end
-                    lo = max(c_start, drop_head)
-                    hi = min(c_end, end_frame)
-                    if hi <= lo:
-                        del chunk
-                        continue
-                    sub = chunk[lo - c_start : hi - c_start]
-                    for img in sub:
-                        arr = (img[..., :3].float().clamp(0.0, 1.0) * 255.0).round().numpy().astype(np.uint8)
-                        h_img, w_img = arr.shape[0], arr.shape[1]
-                        if (h_img % 2) or (w_img % 2):
-                            arr = np.pad(arr, ((0, h_img % 2), (0, w_img % 2), (0, 0)), mode="edge")
-                        frame = av.VideoFrame.from_ndarray(arr, format="rgb24")
-                        frame = frame.reformat(
-                            width=out_width,
-                            height=out_height,
-                            format=video_stream.pix_fmt,
-                            dst_colorspace=video_stream.codec_context.colorspace,
-                        )
-                        set_video_color_properties(frame, "sRGB")
-                        container.mux(video_stream.encode(frame))
-                        total_written_frames += 1
-                    del chunk, sub
+                try:
+                    for chunk in chunk_iter:
+                        c_len = int(chunk.shape[0])
+                        c_start = cursor
+                        c_end = cursor + c_len
+                        cursor = c_end
+                        if c_start >= end_frame:
+                            del chunk
+                            break
+                        lo = max(c_start, drop_head)
+                        hi = min(c_end, end_frame)
+                        if hi <= lo:
+                            del chunk
+                            continue
+                        sub = chunk[lo - c_start : hi - c_start]
+                        for img in sub:
+                            arr = (img[..., :3].float().clamp(0.0, 1.0) * 255.0).round().numpy().astype(np.uint8)
+                            h_img, w_img = arr.shape[0], arr.shape[1]
+                            if (h_img % 2) or (w_img % 2):
+                                arr = np.pad(arr, ((0, h_img % 2), (0, w_img % 2), (0, 0)), mode="edge")
+                            frame = av.VideoFrame.from_ndarray(arr, format="rgb24")
+                            frame = frame.reformat(
+                                width=out_width,
+                                height=out_height,
+                                format=video_stream.pix_fmt,
+                                dst_colorspace=video_stream.codec_context.colorspace,
+                            )
+                            set_video_color_properties(frame, "sRGB")
+                            container.mux(video_stream.encode(frame))
+                            total_written_frames += 1
+                        del chunk, sub
+                finally:
+                    chunk_iter.close()
 
                 if has_latent_audio and scene_audio is not None:
                     raw_wave, wave_sr = audio_halo.decode_audio_halo(
@@ -582,16 +597,23 @@ def export_continuous_latent(
                         normalize="raw",
                     )
                     sr = wave_sr
+                    hop = audio_halo._resolve_hop(audio_vae, sr)
+                    tol = max(hop, 800)
                     skip_s = timing.sample_at_frame(drop_head, sr)
                     if skip_s > 0:
                         raw_wave = raw_wave[:, skip_s:]
                     want_s = timing.sample_at_frame(keep_frames, sr)
-                    if loop_trim and is_last_scene and raw_wave.shape[1] > want_s:
+                    if loop_trim and is_last_scene and scene.played_frames > keep_frames:
+                        full_want_s = timing.sample_at_frame(scene.played_frames, sr)
+                        fitted_full = audio_halo.fit_audio_samples(raw_wave, full_want_s, sr, tolerance_samples=tol)
+                        fitted = fitted_full[:, :want_s]
                         extra_want = max(timing.sample_at_frame(1, sr), round(media.LOOP_AUDIO_CROSSFADE_SECONDS * sr))
-                        tail_slice = raw_wave[:, want_s : want_s + extra_want]
+                        tail_slice = fitted_full[:, want_s : want_s + extra_want]
                         if tail_slice.shape[1] >= 2:
                             loop_extra_tail = tail_slice.clone()
-                    fitted = audio_halo.fit_audio_samples(raw_wave, want_s, sr)
+                        del fitted_full
+                    else:
+                        fitted = audio_halo.fit_audio_samples(raw_wave, want_s, sr, tolerance_samples=tol)
                     scene_waves.append(fitted)
                     del raw_wave
 
@@ -601,7 +623,7 @@ def export_continuous_latent(
 
             if audio_stream is not None:
                 if has_latent_audio and scene_waves:
-                    max_ch = min(2, max(w.shape[0] for w in scene_waves))
+                    max_ch = stream_audio_channels
                     norm_waves = [
                         w[:max_ch] if w.shape[0] >= max_ch else w.repeat(max_ch, 1)[:max_ch]
                         for w in scene_waves
@@ -826,9 +848,18 @@ def decode_context_av(
     if audio_vae is not None:
         sr = audio_halo._resolve_sample_rate(audio_vae)
         hop = audio_halo._resolve_hop(audio_vae, sr)
+        carried_ticks = int(getattr(segment, "carried_ticks", 0) or 0) if segment is not None else 0
+        carried_audio_start = int(getattr(segment, "carried_audio_start", 0) or 0) if segment is not None else 0
+        allow_prev_audio_halo = (
+            context_frames > 0
+            and carried_ticks > 0
+            and carried_audio_start == 0
+            and prev_audio is not None
+            and prev_frames >= context_frames
+        )
         tail_start = (
             timing.audio_tail_start(prev_frames, int(prev_audio.shape[-1]), context_frames)
-            if (context_frames > 0 and prev_audio is not None and prev_frames >= context_frames)
+            if allow_prev_audio_halo
             else None
         )
         if video_output == "full_clip" or context_frames <= 0:
