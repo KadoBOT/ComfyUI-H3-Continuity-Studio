@@ -20,6 +20,7 @@ import folder_paths
 from PIL import Image
 
 from . import (
+    camera_catalog,
     media,
     nodes,
     patches,
@@ -479,14 +480,14 @@ STRUCTURED_PROMPT_INSTRUCTIONS = """Structured MiniMax H3 JSON output (following
 - `non_diegetic_music`: audience-only background music description (instrumentation, tempo, dynamics), or `"N/A"` if none.
 - `ending_summary`: a concrete visual snapshot of the EXACT final frame at `t = duration` seconds (after the clip's action and camera movement complete) — specify final subject locations, completed poses/expressions, updated prop/object states, final camera framing/position, and visible physical consequences. Whenever action or camera motion occurs, make `ending_summary` clearly visually distinct from the opening frame (never merely restate the beat or opening pose)."""
 
-ADVANCED_PROMPT_INSTRUCTIONS = """Advanced prompt mode is ON — apply the MiniMax H3 Singularity enhanced writing structure on top of the official MiniMax H3 sections.
+ADVANCED_PROMPT_INSTRUCTIONS = f"""Advanced prompt mode is ON — apply the MiniMax H3 Singularity enhanced writing structure on top of the official MiniMax H3 sections.
 Every per-shot field is optional (leave truly inapplicable fields as `""` or `[]`), so omit anything that does not apply to the shot, but actively populate many meaningful fields across `action`, `camera`, `lighting`, `acting`, and `continuity` inside each shot object (never leave all advanced categories blank):
 
 1. Reference & subject discipline (Singularity §§3-4): keep persistent appearance, environment, and prop definitions in `subject_definitions` (no time-axis actions there); do not treat every reference image as an automatic first frame, and never redefine a `<Subject N>` inconsistently across shots.
 2. Summary progression (Singularity §5): write `summary.text` as the main visual action, its progression, and the reached state — not merely a plot premise.
 3. Shot narrative flow (Singularity §§7 & 20, in `shot.description`): open with framing/subject placement, move from starting state through continuous causal action and camera relationship to physical/lighting feedback and closing state using explicit temporal links (initially, then, as the action continues, at contact, finally). Do not pack too many simultaneous actions into one shot, and keep cue labels (`Lighting:`, `Breathing:`, `Sound:`, etc.) out of `description`.
 4. Action chain — processes, not bare verbs (`action`, Singularity §§8 & 20): follow `initial_state -> trigger -> actions` (use mechanical verbs like shift weight, brace, draw back, accelerate, recoil, recover, settle; keep distant/background motion explicitly continuous) `-> contact -> reaction -> physical_response` (cloth, hair, dust, water, recoil, momentum).
-5. Camera chain — 5 concrete elements bound to action (`camera`, Singularity §9): specify `composition` (Wide shot / Medium shot / Close-up / Extreme close-up), `shot_size` (Wide / Medium / Close-up / Extreme close-up), `camera_position`, `camera_movement` (e.g. Static Shot, Push In, Pull Out, Pan Left, Pan Right, Truck Left, Truck Right, Tilt Up, Tilt Down, Tracking Shot, Arc Shot, Orbit, Swoop, Whip-pan, Dive, Barrel roll, Handheld, POV, Shake Slightly), `camera_direction`, `camera_speed` (Slow / Normal / Fast), `camera_amplitude` (Small / Normal / Large), `camera_subject`, `focus`, and `depth_of_field`. Never write vague "dynamic camera" or "cinematic camera".
+5. Camera chain — 5 concrete elements bound to action (`camera`, Singularity §9): specify `composition` ({', '.join(camera_catalog.framing_composition_suggestions())}), `shot_size` ({' / '.join(camera_catalog.framing_shot_size_suggestions())}), `camera_position`, `camera_movement` (e.g. {', '.join(camera_catalog.camera_movement_suggestions())}), `camera_direction`, `camera_speed` (Slow / Normal / Fast), `camera_amplitude` (Small / Normal / Large), `camera_subject`, `focus`, and `depth_of_field`. Never write vague "dynamic camera" or "cinematic camera".
 6. VFX & physical feedback (`effects`, Singularity §10): follow `trigger -> effect form -> motion/trajectory -> environmental/subject response` (Sparks, Smoke, Dust, Debris, Water, Energy, Explosion, Lightning). Include entries ONLY when a real visual/physical effect happens; otherwise `[]`.
 7. Lighting & materials (`lighting`, Singularity §11): replace generic quality words ("cinematic", "epic", "high quality") with concrete controls — `lighting` (e.g. Natural daylight, Warm tungsten, Cool overcast, Side light, Backlight, Soft even key), `light_direction`, `colour_contrast`, `reflections`, `atmosphere`, and tactile `materials` (skin, metal, fabric, glass, stone, wood). Apply motion blur only when justified by rapid movement.
 8. Character acting via observable micro-actions (`acting`, Singularity §13): convert abstract emotions into visible mechanics instead of emotion labels — `gaze` (direction, tracking, blinking), `expression` (brows, lips, jaw), `breathing` (chest/shoulders, exertion recovery), `posture` (spine, shoulders, weight), and `hands` (grip tension, fingers, hesitation).
@@ -3244,7 +3245,7 @@ def _clip_json_example(
             },
             "camera": {
                 "composition": "Medium shot",
-                "shot_size": "Medium",
+                "shot_size": "Medium shot",
                 "camera_position": "...",
                 "camera_movement": "Static Shot",
                 "camera_direction": "",

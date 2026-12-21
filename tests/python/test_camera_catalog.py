@@ -62,6 +62,15 @@ class CameraCatalogTest(unittest.TestCase):
         self.assertEqual(tuple(js_map["shot_size"]), camera_catalog.framing_shot_size_suggestions())
         self.assertEqual(tuple(js_map["camera_movement"]), camera_catalog.camera_movement_suggestions())
 
+    def test_story_writer_advanced_instructions_surface_expanded_camera_vocabulary(self):
+        from tests.continuity_support import enable_comfy_cpu
+        enable_comfy_cpu()
+        from h3_continuity import story_writer
+        text = story_writer.ADVANCED_PROMPT_INSTRUCTIONS
+        for term in ("Vertical Arc", "Pendulum Swing", "FPV Flythrough", "Dolly Zoom", "Mount Rig", "Selfie Handheld", "Medium close-up"):
+            self.assertIn(term, text, f"Missing {term!r} in ADVANCED_PROMPT_INSTRUCTIONS")
+        self.assertIn('Never write vague "dynamic camera" or "cinematic camera"', text)
+
 
 if __name__ == "__main__":
     unittest.main()
