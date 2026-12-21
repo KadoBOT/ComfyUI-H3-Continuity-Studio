@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 27 (`SV1`–`SV4`, Smart Local AI VRAM Retention & Auto-Fit Unload) complete and independently verified (1,602/1,602 tests passing) on isolated branch `feat/smart-local-vram`; awaiting user decision on PR into `feat/h3-story-rewrite-magnetic-cut` and `v2.0.0-rc.5` pre-release.
-**Current Phase:** Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload
+**Status:** Phase 28 (`VC1`–`VC5`, Visual Camera Framing & Movement Picker) active on isolated worktree branch `feat/visual-camera-picker` (`.worktrees/feat-visual-camera-picker`).
+**Current Phase:** Phase 28: Visual Camera Framing & Movement Picker
 
 ## Phase Ledgers
+
+- [Visual Camera Framing & Movement Picker](phases/2026-12-21-visual-camera-picker.md)
 
 - [Smart Local AI VRAM Retention & Auto-Fit Unload](phases/2026-12-03-smart-local-ai-vram.md)
 
