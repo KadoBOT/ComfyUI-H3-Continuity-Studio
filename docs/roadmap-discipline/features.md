@@ -1,6 +1,6 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) merged and released as `v2.10.0`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) active on `feat/continuous-latent-decode-audio` at `CL1` (CL0 approved).
+**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) merged and released as `v2.10.0`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) active on `feat/continuous-latent-decode-audio` at `CL2` (`CL0`–`CL1` passing).
 **Current Phase:** Phase 29: Continuous Latent Decode & Halo Audio Continuation
 
 ## Phase Ledgers
@@ -67,35 +67,36 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 285,
+  "revision": 286,
   "phase": "Phase 29: Continuous Latent Decode & Halo Audio Continuation",
   "active_features": [
-    "CL1"
+    "CL2"
   ],
-  "focus_feature": "CL1",
+  "focus_feature": "CL2",
   "goal": "Implement and verify Phase 29 (Continuous Latent Decode & Halo Audio Continuation, CL1-CL5) on feat/continuous-latent-decode-audio before final PR/merge/release.",
-  "done_when": "CL1 chunked BigVGAN Halo audio decoder + sinc A/V rate matcher implemented and verified via test_audio_halo_decode.py.",
-  "last_completed": "CL0 design spec (Builder-reviewed) and 6-task TDD implementation plan approved by user ('LGTM. Lets go native').",
-  "in_progress": "Implementing CL1 (h3_continuity/audio_halo.py + nodes.decode_raw_audio_latent delegation) with TDD.",
+  "done_when": "CL2 Native Audio Guide (cond_audio), adaptive 4-tick audio latent crossfade, Studio UI, and MCP set_chain_settings implemented and verified.",
+  "last_completed": "CL1 chunked BigVGAN Halo audio decoder (h3_continuity/audio_halo.py) and nodes.decode_raw_audio_latent delegation (test_audio_halo_decode.py 6/6 + *patch*.py 42/42 PASS).",
+  "in_progress": "Implementing CL2 (Native Audio Guide cond_audio + adaptive 4-tick audio latent crossfade + Studio UI + MCP set_chain_settings) with TDD.",
   "next": {
-    "action": "Write failing tests in tests/python/test_audio_halo_decode.py, implement h3_continuity/audio_halo.py, verify pass, and proceed to CL2.",
-    "reason": "CL0 design and plan gates are approved; CL1 provides the shared Halo audio decoder and sinc rate matcher consumed by CL3 and CL4."
+    "action": "Write failing CL2 tests across Python, JS, and MCP, implement CL2 changes, verify pass, and proceed to CL3.",
+    "reason": "CL1 is passing and committed; CL2 provides stitch_scene_latents and audio_continuation='guide' required by CL3 and CL5."
   },
   "files": [
-    "docs/superpowers/specs/2026-12-21-continuous-latent-decode-audio-design.md",
-    "docs/superpowers/plans/2026-12-21-continuous-latent-decode-audio.md"
+    "h3_continuity/audio_halo.py",
+    "h3_continuity/nodes.py",
+    "tests/python/test_audio_halo_decode.py"
   ],
   "repository": {
     "branch": "feat/continuous-latent-decode-audio",
-    "head": "f94cffb",
+    "head": "3e2278d",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
-    "required": "COMFY_ROOT=C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe -m unittest discover -s tests/python -t . -p \"test_audio_halo_decode.py\" -v",
-    "last_run": "CL0 spec & plan approved by user on 2026-12-21",
+    "required": "COMFY_ROOT=C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\ComfyUI C:\\Users\\ricar\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe -m unittest discover -s tests/python -t . -p \"test_audio_*guide*.py\" -v",
+    "last_run": "test_audio_halo_decode.py 6/6 + *patch*.py 42/42 PASS",
     "status": "passed",
-    "detail": "CL0 complete; ready to execute CL1-CL5 natively."
+    "detail": "CL1 verified cleanly on CPU; starting CL2."
   },
   "blockers": [],
   "reload": [

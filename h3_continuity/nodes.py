@@ -202,17 +202,12 @@ def patch_stem(patch_id: str) -> str:
 
 
 def decode_raw_audio_latent(audio_vae, audio_latent: torch.Tensor) -> tuple[torch.Tensor, int]:
-    """Decode an H3 audio latent directly via `audio_vae.decode`, intentionally bypassing
-    ComfyUI `VAEDecodeAudio`'s global `std * 5.0` limiter so unedited clip loudness never drifts."""
+    """Decode an H3 audio latent via chunked Halo decoding, bypassing ComfyUI `VAEDecodeAudio`'s
+    global `std * 5.0` limiter so unedited clip loudness never drifts and long patches stay VRAM-bounded."""
     if audio_vae is None or not hasattr(audio_vae, "decode"):
         raise ValueError("H3 Save Segment: audio_vae with decode() is required for raw audio decoding.")
-    with torch.no_grad():
-        waveform = audio_vae.decode(audio_latent[:1]).movedim(-1, 1)[0, :2].detach().float().cpu()
-    raw_sr = getattr(audio_vae, "audio_sample_rate_output", None)
-    if not raw_sr:
-        raw_sr = getattr(audio_vae, "audio_sample_rate", None)
-    sr = int(raw_sr) if raw_sr else 32000
-    return waveform, sr
+    from . import audio_halo
+    return audio_halo.decode_audio_halo(audio_vae, audio_latent, normalize="raw")
 
 
 def sequences_root():
