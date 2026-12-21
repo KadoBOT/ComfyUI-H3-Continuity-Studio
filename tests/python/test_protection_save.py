@@ -108,15 +108,27 @@ class ProtectionSaveTest(unittest.TestCase):
         schema=cls.define_schema()
         self.assertEqual(schema.node_id,'H3C_ContinuityProtection')
         self.assertEqual([v.id for v in schema.inputs],
-                         ['model','latent','segment','enabled','strength','mode','attention_balance','attention_blocks'])
+                         ['model','latent','segment','enabled','strength','mode',
+                          'attention_balance','attention_blocks','feature_guard','tail_noise_aug'])
         self.assertIs(next(v for v in schema.inputs if v.id == 'enabled').default, True)
         self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'strength').default, 0.70)
         mode_in = next(v for v in schema.inputs if v.id == 'mode')
         self.assertEqual(mode_in.default, 'full')
-        self.assertEqual(list(mode_in.options), ['full', 'contrast_only'])
+        self.assertEqual(list(mode_in.options), ['full', 'photometric', 'contrast_only'])
         self.assertEqual(next(v for v in schema.inputs if v.id == 'attention_balance').default, 1.0)
+        self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'feature_guard').default, 0.55)
+        self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'tail_noise_aug').default, 0.0)
         self.assertEqual([v.io_type for v in schema.outputs],['MODEL','LATENT','H3C_SEGMENT','STRING'])
         self.assertIn(cls,asyncio.run(extension.H3ContinuityExtension().get_node_list()))
+
+        latent, segment, front = carried()
+        base = patcher()
+        base.model.diffusion_model.blocks = range(48)
+        descriptor = dict(method=protection.METHOD, source_box='a', source_stamp=[1, 2])
+        with mock.patch.object(protection, 'load_anchors', return_value=(front, front, descriptor)):
+            _, _, _, info = cls.execute(base, latent, segment, feature_guard=0.55, tail_noise_aug=0.06).args
+        self.assertIn('Feature guard 0.55 on 8 blocks.', info)
+        self.assertIn('Tail noise aug 0.06.', info)
 
     def test_save_segment_notifies_after_manifest_write_on_all_four_paths(self):
         import sys

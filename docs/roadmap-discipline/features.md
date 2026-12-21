@@ -1,9 +1,13 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 27 (`SV1`–`SV4`, Smart Local AI VRAM Retention & Auto-Fit Unload) complete and independently verified (1,602/1,602 tests passing) on isolated branch `feat/smart-local-vram`; awaiting user decision on PR into `feat/h3-story-rewrite-magnetic-cut` and `v2.0.0-rc.5` pre-release.
-**Current Phase:** Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload
+**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) complete and verified on branch `feat/long-chain-protection-v2`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) active at `CL0` (design gate).
+**Current Phase:** Phase 29: Continuous Latent Decode & Halo Audio Continuation
 
 ## Phase Ledgers
+
+- [Long-Chain Anti-Degradation v2](phases/2026-12-21-long-chain-protection-v2.md)
+
+- [Continuous Latent Decode & Halo Audio Continuation](phases/2026-12-21-continuous-latent-decode-audio.md)
 
 - [Smart Local AI VRAM Retention & Auto-Fit Unload](phases/2026-12-03-smart-local-ai-vram.md)
 
@@ -63,34 +67,38 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 275,
-  "phase": "Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload",
-  "active_features": [],
-  "focus_feature": "None",
-  "goal": "Implement Phase 27 Smart Local AI VRAM Retention & Auto-Fit Unload (SV1-SV4) on feat/smart-local-vram.",
-  "done_when": "SV1-SV4 pass all targeted and full regression tests (node tests/run.mjs), module_versions has 0 drift, git diff --check is clean, and whole-branch review passes.",
-  "last_completed": "Phase 27 (SV1-SV4, Smart Local AI VRAM Retention & Auto-Fit Unload) implemented and independently verified on feat/smart-local-vram (3df17f5, 6ccf774, 222dc0f, 5df08b4).",
-  "in_progress": "None — Phase 27 complete and clean.",
+  "revision": 284,
+  "phase": "Phase 29: Continuous Latent Decode & Halo Audio Continuation",
+  "active_features": [
+    "CL0"
+  ],
+  "focus_feature": "CL0",
+  "goal": "Complete Phase 28 (LP0-LP6) integration and design/execute Phase 29 (Continuous Latent Decode & Halo Audio Continuation, CL0-CL5).",
+  "done_when": "CL0 design spec and implementation plan written, reviewed, and approved by user.",
+  "last_completed": "Phase 28 LP0-LP6 complete and whole-branch reviewed on feat/long-chain-protection-v2 (DEFAULT_FEATURE_GUARD=0.55 promoted on LP5 Fixtures A-D GPU evidence; 738/738 JS, 1248/1254 Python [6 pre-existing upstream PromptExecutor.success errors], 107/107 targeted, 92/92 mcp_adapter, mkdocs --strict, git diff --check clean).",
+  "in_progress": "Awaiting user integration choice on feat/long-chain-protection-v2 (merge/PR/keep), then ready to start Phase 29 CL0 brainstorming.",
   "next": {
-    "action": "Await user choice: open PR into feat/h3-story-rewrite-magnetic-cut and publish v2.0.0-rc.5 pre-release, or keep on feat/smart-local-vram.",
-    "reason": "All Phase 27 features (SV1-SV4) passed 1,602/1,602 full-suite tests with 0 regressions."
+    "action": "Finish feat/long-chain-protection-v2 branch integration per user choice, then start Phase 29 CL0 design spec for chunked BigVGAN Halo audio decoding, Native Audio Guide, and streaming continuous latent master export.",
+    "reason": "Phase 28 (LP0-LP6) passed all CPU, GPU (Fixtures A-D), MCP parity, strict docs, and whole-branch review gates."
   },
   "files": [],
   "repository": {
-    "branch": "feat/smart-local-vram",
-    "head": "5df08b488412",
+    "branch": "feat/long-chain-protection-v2",
+    "head": "718c20349174",
     "dirty": [],
     "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check; node tests/run.mjs; git diff --check",
-    "last_run": "none (pre-implementation)",
+    "required": "docs/superpowers/specs/2026-12-21-continuous-latent-decode-audio-design.md and docs/superpowers/plans/2026-12-21-continuous-latent-decode-audio.md written, reviewed, and approved by user",
+    "last_run": "targeted 107/107 + JS 738/738 + Python 1248/1254 + mcp_adapter 92/92 + mkdocs --strict + git diff --check f0599a6..HEAD",
     "status": "passed",
-    "detail": "1,602/1,602 passed (577/577 JS + 1,025/1,025 Python, 0 errors, 0 tracebacks); module_versions current; git diff clean."
+    "detail": "All Phase 28 tests, MCP/docs parity, and whole-branch review fixes pass; 6 pre-existing upstream ComfyUI PromptExecutor.success errors remain in unrelated test_minimax_image_still.py and test_ph3_image_lazy.py."
   },
   "blockers": [],
   "reload": [
-    "docs/roadmap-discipline/phases/2026-12-03-smart-local-ai-vram.md"
+    "docs/superpowers/plans/2026-12-21-long-chain-protection-v2.md",
+    "docs/roadmap-discipline/phases/2026-12-21-long-chain-protection-v2.md",
+    "docs/roadmap-discipline/phases/2026-12-21-continuous-latent-decode-audio.md"
   ]
 }
 ```
