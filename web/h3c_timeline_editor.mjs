@@ -7,7 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=fe118f1dfcd8';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=e3a978194426';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=6fc6dd399a7c';
 import * as model from './h3c_timeline_model.mjs?v=fd175ad79526';
 import * as videoLayers from './h3c_layers.mjs?v=fd175ad79526';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=7afc79ca287c';

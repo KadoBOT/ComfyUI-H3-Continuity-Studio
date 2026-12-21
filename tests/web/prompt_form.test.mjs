@@ -357,3 +357,94 @@ test('isPromptAdvanced tracks Advanced toggle, existing advanced cues, and per-c
   h.editor.selected=1;
   assert.equal(h.editor.isPromptAdvanced(),true);
 });
+
+test('Shot card Pick camera applies framing + movement atomically in one undo step and auto-pins Advanced',()=>{
+  const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] Mara enters the hall.'});
+  const beforeHistory=h.history.entries.length;
+  const trigger=findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0];
+  assert.ok(trigger);
+  trigger.click();
+  const modal=h.panel.cameraPicker;
+  assert.ok(modal?.isOpen());
+  // Stage Low Over-the-Shoulder framing
+  findAll(modal.root,n=>n.classList?.contains('h3cp-card')&&n.dataset.id==='comp-ots-low')[0].click();
+  // Switch to Movement tab, pick 180° Arc -> Arc Left
+  findAll(modal.root,n=>n.getAttribute?.('role')==='tab'&&/Movement/.test(n.textContent))[0].click();
+  findAll(modal.root,n=>n.classList?.contains('h3cp-card')&&n.dataset.id==='move-arc-180')[0].click();
+  findAll(modal.root,n=>n.classList?.contains('h3cp-vchip')&&n.textContent==='Arc Left')[0].click();
+  buttonNamed(modal.root,'Apply to Shot 1').click();
+
+  assert.equal(modal.isOpen(),false);
+  assert.equal(h.history.entries.length,beforeHistory+1);
+  assert.equal(advancedSwitch(h).getAttribute('aria-checked'),'true');
+  const prompt=h.stored().boxes[0].prompt;
+  assert.match(prompt,/Shot size: Medium close-up/);
+  assert.match(prompt,/Composition: Low Over-the-Shoulder/);
+  assert.match(prompt,/Camera position: Low angle/);
+  assert.match(prompt,/Camera movement: Arc Shot/);
+  assert.match(prompt,/Camera direction: Curved arc circling left around the subject/);
+  assert.match(h.panel.root.textContent,/Medium close-up/);
+  assert.match(h.panel.root.textContent,/Arc Shot/);
+});
+
+test('Advanced Camera browse buttons open matching tab, Static Shot clears stale direction, and Clear camera removes camera cues',()=>{
+  const h=formHarness({
+    prompt:'integrated_multimodal_description:\n[Shot 1] A corridor.\nShot size: Wide shot\nCamera movement: Pan Left\nCamera direction: Horizontal pivot left\nLighting: Cool overcast',
+  });
+  openTab(h,'Camera');
+  const browseMove=findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Browse camera movement for Shot 1')[0];
+  assert.ok(browseMove);
+  browseMove.click();
+  const modal=h.panel.cameraPicker;
+  assert.equal(modal.mode,'movement');
+  findAll(modal.root,n=>n.classList?.contains('h3cp-card')&&n.dataset.id==='move-static')[0].click();
+  buttonNamed(modal.root,'Apply to Shot 1').click();
+
+  let prompt=h.stored().boxes[0].prompt;
+  assert.match(prompt,/Camera movement: Static Shot/);
+  assert.doesNotMatch(prompt,/Camera direction:/);
+  assert.match(prompt,/Lighting: Cool overcast/);
+
+  const browseFraming=findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Browse framing for Shot 1')[0];
+  assert.ok(browseFraming);
+  browseFraming.click();
+  assert.equal(modal.mode,'framing');
+  buttonNamed(modal.root,'Clear camera').click();
+  prompt=h.stored().boxes[0].prompt;
+  assert.doesNotMatch(prompt,/Shot size:/);
+  assert.doesNotMatch(prompt,/Camera movement:/);
+  assert.match(prompt,/Lighting: Cool overcast/);
+});
+
+test('Camera picker respects read-only mode, unsaved drafts, stale prompt conflict, and dispose cleanup',()=>{
+  const base='integrated_multimodal_description:\n[Shot 1] Room.\n[Shot 2] At 00:02.000, cut to door.';
+  const h=formHarness({prompt:base});
+  // Unsaved invalid shot start blocks opening picker
+  h.input('Shot 2 start (seconds)','-1');
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0].click();
+  assert.equal(Boolean(h.panel.cameraPicker?.isOpen()),false);
+  assert.match(h.panel.root.textContent,/unsaved field/i);
+  h.panel.discardDrafts();
+
+  // Mutating prompt while modal is open fails Apply cleanly with inline error
+  findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0].click();
+  const modal=h.panel.cameraPicker;
+  assert.equal(modal.isOpen(),true);
+  findAll(modal.root,n=>n.classList?.contains('h3cp-card')&&n.dataset.id==='size-ws')[0].click();
+  h.editor.video().prompt=base+'\nLighting: Backlight';
+  buttonNamed(modal.root,'Apply to Shot 1').click();
+  assert.equal(modal.isOpen(),true);
+  assert.match(modal.root.textContent,/prompt changed/i);
+  assert.doesNotMatch(h.editor.video().prompt,/Shot size:/);
+
+  // Dispose closes open modal
+  h.panel.dispose();
+  assert.equal(modal.isOpen(),false);
+
+  // Read-only disables picker trigger
+  const ro=formHarness({prompt:base});
+  Object.defineProperty(ro.editor,'readOnly',{value:['locked']});
+  ro.panel.render();
+  const roTrigger=findAll(ro.panel.root,n=>n.getAttribute?.('aria-label')==='Pick camera for Shot 1')[0];
+  assert.equal(roTrigger.disabled,true);
+});
