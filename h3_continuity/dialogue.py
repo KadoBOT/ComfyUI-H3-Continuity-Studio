@@ -328,9 +328,8 @@ def locked_clips(timeline):
 
 def lock_conflicts(timeline):
     """Why a locked recording and the picture would not stay together in the full video; [] when they do."""
-    from . import replacement, timeline as rules
-    advice = ("remove the bridge, so the join plays as a cut" if replacement.UNAVAILABLE
-              else "replace within the existing duration, or remove the bridge")
+    from . import timeline as rules
+    advice = "switch this bridge to In-Place Replace (0s) to keep recordings in sync, bypass it, or remove the bridge"
     messages = []
     positions = {box.id: index for index, box in enumerate(timeline.boxes)}
     for clip in locked_clips(timeline):
@@ -346,6 +345,8 @@ def lock_conflicts(timeline):
         else:
             start, end = clip['start'], clip['start'] + clip['duration']
         for bridge in timeline.bridges:
+            if bridge.get("mode", "insert") in ("edit", "replace") or bridge.get("bypass") is True:
+                continue
             index = positions[bridge["before"]]
             join = rules.box_start(timeline, index)
             if start < join < end:

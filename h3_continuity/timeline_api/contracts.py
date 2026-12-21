@@ -159,15 +159,36 @@ def _schemas():
                    "dialogue": {"enum": ["cues", "manual"]}, "layers": _array(layer, maxItems=3), "switch": switch},
                   extra=True)
     box["anyOf"] = [{"required": ["frames"]}, {"required": ["seconds"]}]
+    bridge_camera = _object(
+        {"movement_id": TEXT, "variant_id": TEXT, "movement": TEXT, "direction": TEXT,
+         "speed": {"enum": ["", "slow", "normal", "fast"]},
+         "amplitude": {"enum": ["", "small", "normal", "large"]}},
+    )
+    seam_mode = {"enum": ["auto", "motion_blur", "rack_focus", "foreground_pass"]}
+    bridge_audio_mode = {"enum": ["keep_original", "regenerate"]}
     insertion = _object({"before": ID, "mode": {"const": "insert"}, "frames": {"type": "integer", "enum": [12, 29, 46]},
-                         "seed": SEED, "prompt": TEXT}, ("before", "frames"), extra=True)
-    # Native preparation checks that left + right is 12, 29 or 46.
+                         "seed": SEED, "prompt": TEXT, "camera": bridge_camera, "bypass": BOOL},
+                        ("before", "frames"), extra=True)
+    insertion["not"] = {"anyOf": [{"required": ["left"]}, {"required": ["right"]}, {"required": ["seam_mode"]}]}
+    flf2va_bridge = _object({"before": ID, "mode": {"const": "flf2va"},
+                             "frames": {"type": "integer", "minimum": 10, "maximum": 120},
+                             "seed": SEED, "prompt": TEXT, "camera": bridge_camera,
+                             "seam_mode": seam_mode, "bypass": BOOL},
+                            ("before", "mode", "frames"), extra=True)
+    flf2va_bridge["not"] = {"anyOf": [{"required": ["left"]}, {"required": ["right"]}]}
+    edit_span = {"type": "integer", "minimum": 1, "maximum": 119}
+    edit_bridge = _object({"before": ID, "mode": {"const": "edit"}, "left": edit_span, "right": edit_span,
+                           "seed": SEED, "prompt": TEXT, "camera": bridge_camera,
+                           "seam_mode": seam_mode, "audio_mode": bridge_audio_mode, "bypass": BOOL},
+                          ("before", "mode", "left", "right"), extra=True)
+    edit_bridge["not"] = {"required": ["frames"]}
+    # Native preparation checks that legacy replace left + right is 12, 29 or 46.
     coverage = {"type": "integer", "minimum": 0, "maximum": 46}
     replacing = _object({"before": ID, "mode": {"const": "replace"}, "left": coverage, "right": coverage,
                          "seed": SEED, "prompt": TEXT, "review": TEXT, "selected": TEXT},
                         ("before", "mode", "left", "right"), extra=True)
     replacing["not"] = {"required": ["frames"]}
-    bridge = {"oneOf": [insertion, replacing]}
+    bridge = {"oneOf": [insertion, flf2va_bridge, edit_bridge, replacing]}
     audio_window = _object({'offset': NONNEGATIVE, 'source_start': NONNEGATIVE, 'duration': POSITIVE},
                            ('offset', 'source_start', 'duration'))
     box_windows = _object({'version': {'const': 1, 'type': 'integer'}, 'source': {'type': 'object'},
@@ -228,7 +249,9 @@ def _schemas():
         _object({"kind": {"const": "all"}}, ("kind",)),
         _object({"kind": {"const": "boxes"}, "ids": _array(ID, minItems=1, uniqueItems=True), "rerender": BOOL,
                  "rebuild_continuity": _object({"box": ID, "fingerprint": SHA, "rebuild": {"const": True}},
-                                               ("box", "fingerprint"))}, ("kind", "ids"))]}
+                                               ("box", "fingerprint"))}, ("kind", "ids")),
+        _object({"kind": {"const": "bridges"}, "ids": _array(ID, minItems=1, uniqueItems=True), "rerender": BOOL},
+                ("kind", "ids"))]}
     version = {"api_version": {"type": "integer", "const": 1}}
     responses = {
         "asset": _object({**version, "id": ID, "sha256": SHA, "kind": TEXT, "kinds": _array(TEXT), "size": FRAME,

@@ -36,7 +36,7 @@ class RecordTest(unittest.TestCase):
         boxes = [box("a", 107), box("b", 107, cut=True)]
         for record, fragment in ((swap("b", 15, 15), "12, 29 or 46"), (swap("b", -1, 30), "whole number"),
                                  ({**swap("b", 14, 15), "frames": 29}, "not frames"),
-                                 ({"before": "b", "mode": "stretch"}, "insert or replace"),
+                                 ({"before": "b", "mode": "stretch"}, "insert, flf2va, edit or replace"),
                                  ({"before": "b"}, "frames must be"),
                                  (swap("b", 14, 15, review=3), "review")):
             with self.assertRaises(ValueError, msg=record) as caught:
