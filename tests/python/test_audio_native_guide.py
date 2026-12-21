@@ -209,6 +209,25 @@ class AudioNativeGuideTest(unittest.TestCase):
         self.assertEqual(jv.shape[2], v1.shape[2] + v2.shape[2] - timing.tokens_for_frames(39))
         self.assertTrue(torch.equal(ja, stitched_div))
 
+        # 5. Multi-clip (4+ segments) stitch_scene_latents preserves full cumulative audio length (no truncation on clip 3+)
+        _, v3, _ = _empty_av_latent(124, seed=104)
+        _, v4, _ = _empty_av_latent(124, seed=105)
+        a3_frozen = a2_frozen.clone()
+        a3_frozen[..., :ov] = a2_frozen[..., -ov:]
+        a4_frozen = a3_frozen.clone()
+        a4_frozen[..., :ov] = a3_frozen[..., -ov:]
+        sv4, sa4, stats4 = latents.stitch_scene_latents([
+            (v1, a1, 0),
+            (v2, a2_frozen, 39),
+            (v3, a3_frozen, 39),
+            (v4, a4_frozen, 39),
+        ])
+        expected_ticks_4 = 207 + 3 * (207 - 65)  # 633 ticks
+        self.assertEqual(sa4.shape[-1], expected_ticks_4)
+        self.assertEqual(stats4["exact_seams"], 3)
+        self.assertEqual(stats4["crossfaded_seams"], 0)
+        self.assertEqual(sv4.shape[2], 37 + 3 * (37 - 12))
+
 
 if __name__ == "__main__":
     unittest.main()

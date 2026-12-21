@@ -354,8 +354,13 @@ def stitch_audio_latents(
     *,
     crossfade_ticks: int = AUDIO_LATENT_CROSSFADE_TICKS,
     tolerance: float = AUDIO_LATENT_EXACT_TOLERANCE,
+    prev_clip_ticks: int | None = None,
 ) -> tuple[torch.Tensor, bool]:
     """Join two continuing audio latents `[B, 32, 2, T]` on H3's 40 Hz grid with adaptive cosine crossfade.
+
+    `prev_audio` may be an already-stitched cumulative scene latent; when it spans multiple clips, pass
+    `prev_clip_ticks` (the tick length of the immediately preceding clip) so `audio_tail_start` trims
+    only any stray trailing tick of that last clip without truncating earlier clips.
 
     Returns `(stitched_audio, crossfaded)`. When the carried overlap matches within `tolerance` (standard
     frozen carry), concatenates bit-exact without modifying any tick. When overlaps diverge (`guide` mode,
@@ -369,9 +374,11 @@ def stitch_audio_latents(
     ov = ticks_for_frames(context_frames)
     if ov <= 0:
         return torch.cat([prev, cur], dim=-1), False
-    tail_start = audio_tail_start(prev_frames, prev.shape[-1], context_frames)
-    prev_head_end = min(int(prev.shape[-1]), tail_start + ov)
-    eff_ov = min(ov, prev_head_end - tail_start, int(cur.shape[-1]))
+    last_clip_ticks = int(prev.shape[-1]) if prev_clip_ticks is None else int(prev_clip_ticks)
+    local_tail_start = audio_tail_start(prev_frames, last_clip_ticks, context_frames)
+    drop_tail = max(0, last_clip_ticks - (local_tail_start + ov))
+    prev_head_end = max(0, int(prev.shape[-1]) - drop_tail)
+    eff_ov = min(ov, prev_head_end, int(cur.shape[-1]))
     if eff_ov <= 0:
         return torch.cat([prev[..., :prev_head_end], cur], dim=-1), False
 
@@ -412,6 +419,7 @@ def stitch_scene_latents(
     videos = []
     stitched_audio = None
     prev_frames = 0
+    prev_audio_ticks = 0
     crossfaded_seams = 0
     exact_seams = 0
     for position, (video, audio, context) in enumerate(parts):
@@ -432,11 +440,13 @@ def stitch_scene_latents(
                     context,
                     crossfade_ticks=crossfade_ticks,
                     tolerance=tolerance,
+                    prev_clip_ticks=prev_audio_ticks,
                 )
                 if faded:
                     crossfaded_seams += 1
                 else:
                     exact_seams += 1
+            prev_audio_ticks = int(audio.shape[-1])
         prev_frames = frames_for_tokens(video.shape[2])
     return torch.cat(videos, dim=2), stitched_audio, {
         "crossfaded_seams": crossfaded_seams,
