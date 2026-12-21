@@ -269,13 +269,15 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wra
         entry, first, count, played, wave, sr, break_seam = item[:7]
         continues_prev = bool(item[7]) if len(item) > 7 else (not break_seam)
         context = int(entry.get("context_frames") or 0) if entry is not None else 0
+        trim_start = int(entry.get("trim_start_frames") or 0) if entry is not None else 0
+        front = context + trim_start
         contiguous = (continues_prev and prev_entry is not None and not break_seam and not prev_break
                       and entry is not None and first == 0 and prev_played is not None
                       and prev_first + prev_count == prev_played)
         local = (carried_local_sample(prev_entry, prev_end_sample, entry, first, sr)
                  if contiguous and wave is not None else None)
         if wave is not None and sr:
-            this_local = local if local is not None else sample_at_frame(context + first, sr)
+            this_local = local if local is not None else sample_at_frame(front + first, sr)
             span_samples = sample_at_frame(cursor + count, sr) - sample_at_frame(cursor, sr)
             prev_end_sample = this_local + span_samples
             last_wave, last_sr, last_end_sample = wave, sr, prev_end_sample
@@ -284,7 +286,7 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wra
             last_wave, last_sr, last_end_sample = None, None, None
         cursor += count
         prev_entry, prev_first, prev_count, prev_played, prev_break = entry, first, count, played, break_seam
-        parts.append((context + first + count, context + first, wave, sr, local))
+        parts.append((front + first + count, front + first, wave, sr, local))
     assembled = assemble_audio(parts, crossfade_seconds=crossfade_seconds)
     if assembled is None or not loop_wrap:
         return assembled

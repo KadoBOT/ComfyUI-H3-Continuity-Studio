@@ -133,7 +133,7 @@ def video_clock(parsed, ordered):
 
 def _clock(parsed, joined, bridges_played, replaced, *, loop_trim=False):
     try:
-        return video_clock(parsed, continuity.ordered_parts(joined, bridges_played, replaced, loop_trim=loop_trim))
+        return video_clock(parsed, continuity.ordered_parts(joined, bridges_played, replaced, timeline=parsed, loop_trim=loop_trim))
     except (ValueError, KeyError):
         return None
 
@@ -143,7 +143,7 @@ def _manifest_needs_master(folder, parsed, joined, spliced, replaced, track_mode
     if has_draft or track_mode or replaced:
         return True
     try:
-        ordered = continuity.ordered_parts(joined, spliced, replaced, loop_trim=loop_trim)
+        ordered = continuity.ordered_parts(joined, spliced, replaced, timeline=parsed, loop_trim=loop_trim)
     except ValueError:
         return True
     if any(item is not None for item in continuity._video_seams(folder, ordered)):
@@ -190,7 +190,7 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
         try:
             note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, inside, soundtrack,
                                                  managed_owner=managed_owner, replaced=kept, background=True,
-                                                 kind="preview", restack=restack)
+                                                 kind="preview", restack=restack, timeline=parsed)
         except (OSError, ValueError) as error:
             note = f"Video so far could not be saved: {error}"
         building = continuity.full_video_state(folder, "preview")["building"]
@@ -333,7 +333,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
                                                              managed_owner=managed_owner, replaced=replaced,
                                                              background=background_video, kind="full", restack=restack,
-                                                             loop_trim=loop_trim)
+                                                             loop_trim=loop_trim, timeline=parsed)
                     except (OSError, ValueError) as error:
                         note = f"Full video could not be saved: {error}"
                     if not continuity.full_video_state(folder, "full")["building"] and note != continuity.BUILDING:
@@ -784,7 +784,16 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
 
 
 def _bridge_item(name, state):
-    item = {"box": state.bridge["before"], "mode": "insert", "status": state.status}
+    mode = bridges.bridge_mode(state.bridge)
+    item = {"box": state.bridge["before"], "mode": mode, "status": state.status}
+    if state.bridge.get("bypass") is True:
+        item["bypass"] = True
+    if mode == "edit":
+        item["left"] = int(state.bridge["left"])
+        item["right"] = int(state.bridge["right"])
+        item["audio_mode"] = state.bridge.get("audio_mode", "keep_original")
+    if state.dialogue_warnings:
+        item["dialogue_warnings"] = list(state.dialogue_warnings)
     if state.note:
         item["note"] = state.note
     if state.edited_edges:
@@ -1774,6 +1783,325 @@ def _resolve_bridge_edge(
     return edge_v, edge_a, True
 
 
+def _extract_visible_frame_srgb(folder, parsed, manifest, clip_index, visible_frame_index, width, height):
+    """Extract clip `clip_index`'s visible frame `visible_frame_index` (24 fps timeline clock) as `[1, H, W, 3]`
+    float32 sRGB `[0, 1]`, stretched (`crop='disabled'`) via `media._frame_to_rgb` to match full-video exports."""
+    from fractions import Fraction
+    import av
+    import numpy as np
+    import torch
+    from . import color as color_mod, media as media_mod
+
+    clip_id = parsed.boxes[clip_index].id
+    base_pair = bridges._resolve_side(folder, parsed, manifest, clip_index)
+    if base_pair is None:
+        raise ValueError(f"H3 Timeline: clip {clip_index + 1} has no resolvable footage for bridge endpoint")
+    base_dir, base_entry = base_pair
+    trim_in, trim_end, _ = stacks._box_trim(parsed, clip_index)
+    visible = max(1, trim_end - trim_in)
+    vis_idx = max(0, min(visible - 1, int(visible_frame_index)))
+
+    has_layers = bool(clip_id in parsed.layers and parsed.layers[clip_id])
+    freeze = stacks._box_freeze(parsed, clip_index)
+    active_patches = stacks._active_patches(folder, parsed, manifest, clip_index, base_entry)
+    has_visual_patches = any(
+        p.get("kind") in ("ai_chunk", "keyframe_chunk", "take") and pe is not None
+        for p, _, pe in active_patches
+    )
+
+    video_path = None
+    target_24 = trim_in + vis_idx
+    if has_layers or freeze is not None or has_visual_patches:
+        stack_entry = stacks.ensure_clip_stack(folder, parsed, manifest, clip_index, crf=FULL_VIDEO_CRF)
+        if stack_entry is not None and isinstance(stack_entry.get("video"), dict) and stack_entry["video"].get("file"):
+            cand = os.path.join(folder, stack_entry["video"]["file"])
+            if os.path.isfile(cand):
+                video_path = cand
+                target_24 = vis_idx
+
+    if video_path is None:
+        video_meta = base_entry.get("video") if isinstance(base_entry, dict) else None
+        if not isinstance(video_meta, dict) or not video_meta.get("file"):
+            raise ValueError(f"H3 Timeline: clip {clip_index + 1} has no video file for bridge endpoint")
+        video_path = os.path.join(base_dir, video_meta["file"])
+        if not os.path.isfile(video_path):
+            raise ValueError(f"H3 Timeline: clip {clip_index + 1} video file is missing for bridge endpoint")
+
+    _, _, _, _, src_rate, src_space = media_mod._signature(video_path)
+    src_count = media_mod._source_frames(video_path, 0, None)
+    picks, _ = media_mod._picks(0, src_count, src_rate, Fraction(timing.FPS), Fraction(0))
+    if not picks:
+        raise ValueError(f"H3 Timeline: {os.path.basename(video_path)} has no decodable frames for bridge")
+    pick = picks[min(target_24, len(picks) - 1)]
+    rgb = None
+    with av.open(video_path) as container:
+        for number, frame in enumerate(container.decode(video=0)):
+            if number < pick:
+                continue
+            rgb = media_mod._frame_to_rgb(frame, src_space, "sRGB", width, height, color_mod)
+            break
+    if rgb is None:
+        raise ValueError(f"H3 Timeline: could not decode frame {pick} from {os.path.basename(video_path)}")
+    return torch.from_numpy(rgb).unsqueeze(0).float().clamp(0.0, 1.0)
+
+
+def _resolve_edit_audio_pin(folder, parsed, manifest, bridge, before_idx, after_idx, generated_frames, audios=None, *,
+                            pin_target_audio=False):
+    """Resolve `({"waveform": [1, 2, S], "sample_rate": sr}, pinned_audio_digest)` for `edit` + `keep_original`
+    over `[cut - left - 1, cut - left - 1 + generated_frames)` using strict 3-tier precedence:
+      1) Active `pin_target_audio=True` lane / wired `audio1..3`
+      2) Overlapping `locked: true, in_full_video: true` audio track(s)
+      3) Fallback spliced `A`/`B` clip waveforms (20 ms raised-cosine crossfade at cut; digest=None)."""
+    import torch
+    from . import audio_windows, media as media_mod
+
+    cut_frame = round(rules.box_start(parsed, after_idx) * timing.FPS)
+    left = int(bridge["left"])
+    right = int(bridge["right"])
+    run_start_frame = cut_frame - left - 1
+    win_start = (cut_frame - left) / timing.FPS
+    win_end = (cut_frame + right) / timing.FPS
+    run_start_sec = run_start_frame / timing.FPS
+    run_end_sec = (run_start_frame + int(generated_frames)) / timing.FPS
+    spans = rules.audio_box_spans(parsed)
+    audios = audios or {}
+
+    def _clip_windows(clip_item):
+        if "box_windows" in clip_item:
+            return audio_windows.resolve(clip_item, spans)
+        return [{"start": clip_item["start"], "source_start": clip_item["source_start"], "duration": clip_item["duration"]}]
+
+    def _overlaps(windows):
+        return any(w["start"] < win_end - 1e-6 and (w["start"] + w["duration"]) > win_start + 1e-6 for w in windows)
+
+    def _load_clip_source(clip_item):
+        slot = clip_item["slot"]
+        if slot in audios:
+            return audios[slot]
+        file_ref = reference_replacements.file_for(parsed, slot)
+        if file_ref is None:
+            snap = ((manifest or {}).get("reference_audio") or {}).get(slot) or {}
+            file_ref = snap.get("file")
+        if file_ref is not None:
+            return audio_tracks.read(file_ref)
+        return None
+
+    enabled = [
+        clip_item
+        for clip_item in sorted(parsed.audio_clips, key=lambda c: rules.slot_number(c["slot"]))
+        if clip_item["slot"] not in parsed.disabled_refs
+        and not any(ref["slot"] == clip_item["slot"] and ref.get("strength", 1) > 0 for ref in parsed.refmods)
+    ]
+
+    # Priority 1: Active pin_target_audio lane or wired audio1..3
+    if pin_target_audio:
+        for clip_item in enabled:
+            wins = _clip_windows(clip_item)
+            if _overlaps(wins):
+                src = _load_clip_source(clip_item)
+                if src is not None:
+                    sr = int(src["sample_rate"])
+                    first_s, last_s = round(run_start_sec * sr), round(run_end_sec * sr)
+                    chunk = audio_tracks.samples(src, wins, first_s, last_s,
+                                                 (clip_item.get("box_windows") or {}).get("placement"))
+                    digest = bridges.pinned_audio_digest(parsed, bridge, manifest=manifest, pin_target_audio=True)
+                    return {"waveform": chunk, "sample_rate": sr}, digest
+        for slot in ("audio1", "audio2", "audio3"):
+            if slot in audios:
+                src = audios[slot]
+                sr = int(src["sample_rate"])
+                first_s, last_s = round(run_start_sec * sr), round(run_end_sec * sr)
+                wave = src["waveform"].detach().float().cpu()
+                if wave.ndim == 2:
+                    wave = wave.unsqueeze(0)
+                want = max(1, last_s - first_s)
+                chunk = wave.new_zeros((*wave.shape[:-1], want))
+                lo = max(0, first_s)
+                hi = min(wave.shape[-1], last_s)
+                if hi > lo:
+                    chunk[..., lo - first_s : hi - first_s] = wave[..., lo:hi]
+                digest = bridges.pinned_audio_digest(parsed, bridge, manifest=manifest, pin_target_audio=True)
+                return {"waveform": chunk, "sample_rate": sr}, digest
+
+    # Priority 2: Overlapping locked in_full_video audio tracks
+    locked_matches = []
+    for clip_item in enabled:
+        if clip_item.get("locked") is True and clip_item.get("in_full_video") is True:
+            wins = _clip_windows(clip_item)
+            if _overlaps(wins):
+                src = _load_clip_source(clip_item)
+                if src is not None:
+                    locked_matches.append((clip_item, wins, src))
+    if locked_matches:
+        out_sr = max(int(src["sample_rate"]) for _, _, src in locked_matches)
+        first_s, last_s = round(run_start_sec * out_sr), round(run_end_sec * out_sr)
+        want = max(1, last_s - first_s)
+        mixed = None
+        for clip_item, wins, src in locked_matches:
+            sr = int(src["sample_rate"])
+            c_first, c_last = round(run_start_sec * sr), round(run_end_sec * sr)
+            chunk = audio_tracks.samples(src, wins, c_first, c_last,
+                                         (clip_item.get("box_windows") or {}).get("placement")).detach().float().cpu()
+            if chunk.ndim == 3:
+                chunk = chunk[0]
+            if sr != out_sr:
+                import comfy.audio
+                chunk = comfy.audio.resample(chunk, sr, out_sr)
+            chunk = chunk[:2] if chunk.shape[0] >= 2 else chunk.repeat(2, 1)
+            if chunk.shape[1] < want:
+                chunk = torch.nn.functional.pad(chunk, (0, want - chunk.shape[1]))
+            elif chunk.shape[1] > want:
+                chunk = chunk[:, :want]
+            mixed = chunk if mixed is None else (mixed + chunk)
+        digest = bridges.pinned_audio_digest(parsed, bridge, manifest=manifest, pin_target_audio=False)
+        return {"waveform": mixed.unsqueeze(0), "sample_rate": out_sr}, digest
+
+    # Priority 3: Fallback spliced A/B clip waveforms (digest=None so BGM/fallback never invalidates bridges)
+    def _resolve_clip_audio(c_idx):
+        pair = bridges._resolve_side(folder, parsed, manifest, c_idx)
+        if pair is None:
+            return None, None, None, 0
+        c_dir, c_entry = pair
+        c_id = parsed.boxes[c_idx].id
+        t_in, t_end, _ = stacks._box_trim(parsed, c_idx)
+        vis = max(1, t_end - t_in)
+        active_p = stacks._active_patches(folder, parsed, manifest, c_idx, c_entry)
+        has_audio_edits = (
+            (c_id in parsed.layers and bool(parsed.layers[c_id]))
+            or stacks._box_freeze(parsed, c_idx) is not None
+            or any(stacks.normalize_audio_mode(p.get("audio_mode")) != "keep_original" for p, _, _ in active_p)
+        )
+        if has_audio_edits:
+            st = stacks.ensure_clip_stack(folder, parsed, manifest, c_idx, crf=FULL_VIDEO_CRF)
+            if st is not None and st.get("audio_sample_rate"):
+                w = store.load_waveform(folder, st)
+                if w is not None:
+                    return st, w, int(st["audio_sample_rate"]), 0
+        sr = c_entry.get("audio_sample_rate")
+        w = store.load_waveform(c_dir, c_entry) if sr else None
+        if w is not None and sr:
+            return c_entry, w, int(sr), (0 if "stack" in c_entry else t_in)
+        return c_entry, None, None, 0
+
+    v_a = rules.visible_frames(parsed, before_idx)
+    v_b = rules.visible_frames(parsed, after_idx)
+    a_entry, a_wave, a_sr, a_base = _resolve_clip_audio(before_idx)
+    b_entry, b_wave, b_sr, b_base = _resolve_clip_audio(after_idx)
+    if a_wave is None and b_wave is None:
+        return None, None
+
+    a_count = left + 1
+    a_first = a_base + max(0, v_a - a_count)
+    b_want = max(0, int(generated_frames) - a_count)
+    b_count = min(v_b, b_want)
+    items = []
+    if a_count > 0:
+        items.append((a_entry, a_first, a_count, store.played_frames(a_entry) if a_entry else a_count, a_wave, a_sr, False, False))
+    if b_count > 0:
+        items.append((b_entry, b_base, b_count, store.played_frames(b_entry) if b_entry else b_count, b_wave, b_sr, False, False))
+    assembled = media_mod.assemble_entry_audio(items)
+    if assembled is None:
+        return None, None
+    wave, out_sr = assembled
+    want_samples = timing.sample_at_frame(int(generated_frames), out_sr)
+    if wave.shape[1] < want_samples:
+        wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
+    elif wave.shape[1] > want_samples:
+        wave = wave[:, :want_samples]
+    return {"waveform": wave.unsqueeze(0), "sample_rate": out_sr}, None
+
+
+def _render_flf2va_bridge(state, parsed, name, folder, manifest, by_index, is_done, known, complete,
+                          clip, vae, audio_vae, ref_image_size, negative, *,
+                          before_idx, after_idx, before_dir, before, after_dir, after,
+                          bridge_spec, plan, effective_seed, audios=None, pin_target_audio=False,
+                          defer_full_video=False):
+    """Shared FLF2VA engine for both `mode == 'flf2va'` (Insert) and `mode == 'edit'` (Zero-Time Replace)."""
+    width, height = known["width"], known["height"]
+    mode = bridges.bridge_mode(bridge_spec)
+    target_frames = bridges.bridge_frames(bridge_spec)
+    v_a = rules.visible_frames(parsed, before_idx)
+
+    if mode == "flf2va":
+        first_vis_idx = v_a - 1
+        last_vis_idx = 0
+        audio_pin, pin_digest = None, None
+    else:
+        left = int(bridge_spec["left"])
+        right = int(bridge_spec["right"])
+        first_vis_idx = v_a - left - 1
+        last_vis_idx = right
+        if bridge_spec.get("audio_mode", "keep_original") == "keep_original":
+            audio_pin, pin_digest = _resolve_edit_audio_pin(
+                folder, parsed, manifest, bridge_spec, before_idx, after_idx, plan.generated,
+                audios=audios, pin_target_audio=pin_target_audio,
+            )
+        else:
+            audio_pin, pin_digest = None, None
+
+    first_srgb = _extract_visible_frame_srgb(folder, parsed, manifest, before_idx, first_vis_idx, width, height)
+    last_srgb = _extract_visible_frame_srgb(folder, parsed, manifest, after_idx, last_vis_idx, width, height)
+    positive, latent = conditioning.encode(
+        plan, clip, vae, audio_vae, width, height, ref_image_size, {}, {},
+        endpoint_images={"first": first_srgb, "last": last_srgb},
+    )
+    if audio_pin is not None and audio_vae is not None:
+        latent = latents.pin_target_audio(latent, audio_pin, audio_vae, node="H3 Timeline")
+
+    run_video, _ = latents.split_h3_latent(latent, "H3 Timeline")
+    before_edited = bridges._is_edited_side(folder, parsed, manifest, before_idx, before)
+    after_edited = bridges._is_edited_side(folder, parsed, manifest, after_idx, after)
+    sequence = continuity.SequenceRef(name, folder, state.index + 1, before, None, None)
+    segment = continuity.SegmentPlan(
+        sequence=sequence,
+        context_frames=0,
+        carried_ticks=0,
+        frames=plan.generated,
+        latent_size=tuple(run_video.shape[3:]),
+        carried_video=None,
+        carried_audio=None,
+        description=plan.prompt,
+        preserve_following=True,
+        timeline_complete=complete,
+        carried_audio_start=0,
+        box_order=[item.id for item in parsed.boxes],
+        restack=(stacks.restacker(parsed, len(parsed.boxes))
+                 if (parsed.layers or parsed.tracks is not None
+                     or any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))))
+                 else None),
+        audio_vae=audio_vae,
+    )
+    segment.timeline = bridges.record(
+        folder, parsed, bridge_spec, plan, before, after, known, manifest=manifest,
+        before_index=before_idx, after_index=after_idx,
+        before_dir=before_dir, after_dir=after_dir,
+        used_edited_edge=before_edited or after_edited,
+        trim_start_frames=1,
+        pinned_audio_digest_value=pin_digest,
+        pin_target_audio=pin_target_audio,
+    )
+    segment.bridge_splicer = bridges.splicer(parsed, known, pin_target_audio=pin_target_audio)
+    if defer_full_video:
+        segment.timeline["defer_full_video"] = True
+    if parsed.replacements:
+        segment.timeline["replace"] = selections(folder, parsed, manifest, by_index, is_done, known)
+    attach_soundtrack(segment.timeline, parsed, manifest)
+
+    n = after_idx + 1
+    prev_n = before_idx + 1
+    if mode == "edit":
+        info = (f"In-place edit bridge before box {n}: {target_frames} frames ({bridge_spec['left']}f before + "
+                f"{bridge_spec['right']}f after, 0s delta) via FLF2VA ({plan.generated}f trimmed 1f/end). Seed {effective_seed}.")
+    else:
+        info = (f"FLF2VA bridge before box {n}: {target_frames} inserted frames from box {prev_n}'s last frame to "
+                f"box {n}'s first frame ({plan.generated}f trimmed 1f/end). Seed {effective_seed}.")
+    if state.entry is not None:
+        info += " Saving it moves its earlier take to takes/."
+    status = _status(name, folder, parsed, manifest, is_done, known=known)
+    return io.NodeOutput(positive, negative, latent, segment, effective_seed, plan.prompt, info,
+                         ui={"h3c_timeline": [status]})
+
+
 def status_test(parsed, folder, entries, known, context, *, stale_cache=None, manifest=None):
     """(is_done(index, entry), reasons): the status's test for a saved box, kept per index, and why each isn't done."""
     checked, reasons = {}, {}
@@ -2040,7 +2368,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                     if saved_target is None:
                         note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
                                                              managed_owner=managed_owner, replaced=replaced, background=True,
-                                                             kind=kind, restack=restack, loop_trim=loop_trim)
+                                                             kind=kind, restack=restack, loop_trim=loop_trim, timeline=parsed)
                         if not continuity.full_video_state(folder, kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
                             sync_error = note
             elif parsed.video_slices and manifest.get("source"):
@@ -2506,7 +2834,7 @@ class H3C_Timeline(io.ComfyNode):
         replacing = parsed.render_bridge in {item["before"] for item in parsed.replacements}
         if (parsed.render_bridge is not None and not replacing) or (next_index is None and parsed.bridges):
             done = {i for i in range(len(parsed.boxes)) if i + 1 in by_index and is_done(i, by_index[i + 1])}
-            found = bridges.states(folder, parsed, manifest, done | taken, known)
+            found = bridges.states(folder, parsed, manifest, done | taken, known, pin_target_audio=pin_target_audio)
             if parsed.render_bridge is not None:
                 chosen = next(state for state in found if state.bridge["before"] == parsed.render_bridge)
                 if chosen.status in ("problem", "waiting"):
@@ -2517,7 +2845,8 @@ class H3C_Timeline(io.ComfyNode):
                 complete = len(taken) == len(parsed.boxes) and layers_taken(folder, parsed, manifest)
                 return cls.bridge(chosen, parsed, name, folder, manifest, by_index, is_done, known, complete,
                                   clip, vae, audio_vae, ref_image_size, negative,
-                                  render_seed=render_seed, defer_full_video=defer_full_video)
+                                  render_seed=render_seed, defer_full_video=defer_full_video,
+                                  audios={**source_audios, **audios}, pin_target_audio=pin_target_audio)
         if replacing or (next_index is None and parsed.replacements):
             done = {i for i in range(len(parsed.boxes)) if i + 1 in by_index and is_done(i, by_index[i + 1])}
             found = replacement_candidates.states(folder, parsed, manifest, done, known, context)
@@ -3546,7 +3875,8 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def bridge(cls, state, parsed, name, folder, manifest, by_index, is_done, known, complete,
-               clip, vae, audio_vae, ref_image_size, negative, *, render_seed=None, defer_full_video=False):
+               clip, vae, audio_vae, ref_image_size, negative, *, render_seed=None, defer_full_video=False,
+               audios=None, pin_target_audio=False):
         """Renders the bridge of `state` between the effective visible edges of its two boxes."""
         before_idx = rules.previous_index(parsed, state.index)
         after_idx = state.index
@@ -3560,6 +3890,15 @@ class H3C_Timeline(io.ComfyNode):
         bridge_spec = state.bridge if effective_seed == state.bridge["seed"] else {**state.bridge, "seed": effective_seed}
         plan = bridges.plan(parsed, bridge_spec, context, carry_audio, width, height, before, after,
                             audio_context_frames=audio_context_frames)
+        if bridges.bridge_mode(bridge_spec) in ("flf2va", "edit"):
+            return _render_flf2va_bridge(
+                state, parsed, name, folder, manifest, by_index, is_done, known, complete,
+                clip, vae, audio_vae, ref_image_size, negative,
+                before_idx=before_idx, after_idx=after_idx,
+                before_dir=before_dir, before=before, after_dir=after_dir, after=after,
+                bridge_spec=bridge_spec, plan=plan, effective_seed=effective_seed,
+                audios=audios, pin_target_audio=pin_target_audio, defer_full_video=defer_full_video,
+            )
         c_frames = plan.carried
         e_frames = plan.generated - plan.carried - plan.frames
         video, audio, before_edited = _resolve_bridge_edge(

@@ -731,6 +731,9 @@ class H3C_SaveSegment(io.ComfyNode):
                 "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
                 "timeline": {key: value for key, value in record.items() if key not in UNSAVED}, "played": record["played"],
             }
+            trim_start = int(record.get("trim_start_frames") or 0)
+            if trim_start > 0:
+                entry["trim_start_frames"] = trim_start
             if segment.carried_audio_start:
                 entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
             if images is not None:
@@ -1497,7 +1500,8 @@ def guide_frame(frames, entry):
         raise ValueError(f"H3 Save Segment: guide_frames has {frames.shape[0]} frames, but this run's latent decodes to "
                          f"{entry['frames']}. Connect the sampler's latent decoded as is, before any interpolation.")
     played = entry.get("played")
-    return frames[entry["context_frames"] + played - 1 if played is not None else entry["frames"] - 1]
+    front = int(entry["context_frames"]) + int(entry.get("trim_start_frames") or 0)
+    return frames[front + played - 1 if played is not None else entry["frames"] - 1]
 
 
 def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space="sRGB", codec="H.264",
@@ -1505,12 +1509,15 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
     """Writes the video of the entry's new frames, without the carried ones, its last frame, and (for continuing
     segments) the trailing decoded overlap frames right before `trim` for seamless full-video blending. `run`
     (a `run_record.Run`) puts the run's workflow in the video and its models and LoRAs in the entry."""
-    context, frames, played = entry["context_frames"], entry["frames"], entry.get("played")
-    trim = timing.frames_at_fps(context, fps)
+    context = int(entry["context_frames"])
+    trim_start = int(entry.get("trim_start_frames") or 0)
+    front = context + trim_start
+    frames, played = entry["frames"], entry.get("played")
+    trim = timing.frames_at_fps(front, fps)
     if images.shape[0] <= trim:
         raise ValueError(f"H3 Save Segment: got {images.shape[0]} images, but the first {trim} repeat the "
                          "previous segment. Connect all frames of this run.")
-    expected = timing.frames_at_fps(frames - context, fps)
+    expected = timing.frames_at_fps(frames - front, fps)
     raw_new_images = images[trim:]
     new_images = raw_new_images
     if new_images.shape[0] != expected:
@@ -1526,11 +1533,11 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
         tail_source = raw_new_images[:expected]
         last_image = new_images[-1]
         if waveform is not None:
-            end_sample = timing.sample_at_frame(context + played, sample_rate)
+            end_sample = timing.sample_at_frame(front + played, sample_rate)
     entry["exit_motion"] = round(media.exit_motion_score(tail_source, fps=fps), 4)
     segment_audio = None
     if waveform is not None:
-        segment_audio = (waveform[:, timing.sample_at_frame(context, sample_rate):end_sample], sample_rate)
+        segment_audio = (waveform[:, timing.sample_at_frame(front, sample_rate):end_sample], sample_rate)
     file = entry["stem"] + ".mp4"
     encoded = media.write_segment_video(os.path.join(folder, file), new_images, fps, crf, segment_audio,
                                         color_space=color_space, codec=codec, metadata=run and run.metadata)
@@ -1583,24 +1590,43 @@ def _not_rebuilt(error):
     return f"Full video not rebuilt: {str(error).removeprefix('H3 Timeline: ').rstrip('.')}."
 
 
+def _prev_segment_for(segments, by_box, after, timeline=None, box_indices=None):
+    if after is None:
+        return None
+    if timeline is not None and box_indices is not None:
+        from . import timeline as rules
+        after_box = (after.get("timeline") or {}).get("box")
+        if after_box in box_indices:
+            prev_idx = rules.previous_index(timeline, box_indices[after_box])
+            if prev_idx is not None:
+                found = by_box.get(timeline.boxes[prev_idx].id)
+                if found is not None:
+                    return found
+    return next((entry for entry in segments if entry["index"] == after["index"] - 1), None)
+
+
 def ordered_parts(manifest, spliced=(), replaced=(), *, timeline=None, loop_trim=False):
     """The full video's parts in order, each (entry, first frame, frames, inserts time): every saved segment, each
-    `spliced` bridge before the segment of its box, and each `replaced` candidate at its box's join in place of the
-    frames it covers on both sides. When `timeline` is provided, raw (unstacked) segments are sliced to their
-    non-destructive `[trim_in : trim_out]` visible range without double-trimming already-sliced stacks.
-    When `loop_trim=True`, trims 1 duplicate wrap frame from the final part so the loop repeats seamlessly."""
+    inserting (`insert`/`flf2va`) bridge before the segment of its box, and each zero-time `edit` bridge or legacy
+    `replaced` candidate at its box's join in place of the frames it covers on both sides. When `timeline` is provided,
+    raw (unstacked) segments are sliced to their non-destructive `[trim_in : trim_out]` visible range without
+    double-trimming already-sliced stacks. When `loop_trim=True`, trims 1 duplicate wrap frame from the final part so
+    the loop repeats seamlessly."""
     segments = manifest["segments"]
     by_box = {(entry.get("timeline") or {}).get("box"): entry for entry in segments}
-    leading = {entry["box"]: entry for entry in spliced}
-    candidates = {entry["box"]: entry for entry in replaced}
+    inserting = [entry for entry in spliced if (entry.get("timeline") or {}).get("mode", "insert") != "edit"]
+    editing = [entry for entry in spliced if (entry.get("timeline") or {}).get("mode") == "edit"]
+    leading = {entry["box"]: entry for entry in inserting}
+    all_replacing = [*editing, *replaced]
+    candidates = {entry["box"]: entry for entry in all_replacing}
     box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)} if timeline is not None else {}
     cuts = {}
-    for candidate in replaced:
+    for candidate in all_replacing:
         after = by_box.get(candidate["box"])
-        before = next((entry for entry in segments if after and entry["index"] == after["index"] - 1), None)
+        before = _prev_segment_for(segments, by_box, after, timeline=timeline, box_indices=box_indices)
         if before is None:
-            raise ValueError(f"H3 Timeline: replacement candidate {candidate.get('candidate')} has no saved boxes "
-                             "on both sides")
+            label = candidate.get("candidate") or candidate.get("box")
+            raise ValueError(f"H3 Timeline: replacement {label} has no saved boxes on both sides")
         record = candidate["timeline"]
         cuts[after["index"]] = (record["right"], cuts.get(after["index"], (0, 0))[1])
         cuts[before["index"]] = (cuts.get(before["index"], (0, 0))[0], record["left"])
@@ -1637,40 +1663,112 @@ def ordered_parts(manifest, spliced=(), replaced=(), *, timeline=None, loop_trim
     return parts
 
 
-def audio_parts(manifest, ordered):
-    """Delivered box ownership of every assembled frame, including replacement regions and trimmed stacks."""
-    segments = manifest['segments']
+def _entry_trim_bounds(entry, box_id, timeline=None, box_indices=None):
+    """(base_in, visible_frames) for `entry` in its clip's local frame coordinates."""
+    if "stack" in entry:
+        return int(entry.get("trim_in") or 0), store.played_frames(entry)
+    total_played = store.played_frames(entry)
+    if timeline is not None and box_indices is not None and box_id in box_indices:
+        b_idx = box_indices[box_id]
+        ti_list = getattr(timeline, "trim_in", None) or []
+        to_list = getattr(timeline, "trim_out", None) or []
+        trim_in = int(ti_list[b_idx] or 0) if b_idx < len(ti_list) else 0
+        trim_end = (
+            min(total_played, int(to_list[b_idx]))
+            if (b_idx < len(to_list) and to_list[b_idx] is not None)
+            else total_played
+        )
+        return trim_in, max(0, trim_end - trim_in)
+    return 0, total_played
+
+
+def audio_parts(manifest, ordered, *, timeline=None):
+    """Delivered box ownership of every assembled frame, including zero-time `edit` bridges, legacy replacement
+    regions, and trimmed stacks."""
+    segments = manifest["segments"]
+    by_box = {(e.get("timeline") or {}).get("box"): e for e in segments}
+    box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)} if timeline is not None else {}
     result = []
     for entry, first, count, inserted in ordered:
         coverage = []
-        record = entry.get('timeline') or {}
+        record = entry.get("timeline") or {}
         if not inserted:
-            if entry.get('candidate') and 'left' in record and 'right' in record:
-                after = next(e for e in segments if (e.get('timeline') or {}).get('box') == entry['box'])
-                before = next(e for e in segments if e['index'] == after['index']-1)
-                original = [dict(box=before['timeline']['box'],first=store.played_frames(before)-record['left'],frames=record['left']),
-                            dict(box=after['timeline']['box'],first=0,frames=record['right'])]
+            is_edit = (record.get("mode") == "edit" or bool(entry.get("candidate"))) and "left" in record and "right" in record
+            if is_edit:
+                after = by_box.get(entry["box"])
+                before = _prev_segment_for(segments, by_box, after, timeline=timeline, box_indices=box_indices)
+                before_box = (before.get("timeline") or {}).get("box")
+                after_box = (after.get("timeline") or {}).get("box")
+                before_base, before_vis = _entry_trim_bounds(before, before_box, timeline, box_indices)
+                after_base, _ = _entry_trim_bounds(after, after_box, timeline, box_indices)
+                left_n, right_n = int(record["left"]), int(record["right"])
+                original = [
+                    dict(box=before_box, first=before_base + before_vis - left_n, frames=left_n),
+                    dict(box=after_box, first=after_base, frames=right_n),
+                ]
             else:
-                base_offset = int(entry.get('trim_in') or 0) if 'stack' in entry else 0
-                original = [dict(box=record.get('box'),first=base_offset,frames=store.played_frames(entry))]
+                base_offset = int(entry.get("trim_in") or 0) if "stack" in entry else 0
+                original = [dict(box=record.get("box"), first=base_offset, frames=store.played_frames(entry))]
             cursor = 0
             for span in original:
-                left,right=max(first,cursor),min(first+count,cursor+span['frames'])
-                if right>left: coverage.append(dict(box=span['box'],first=span['first']+left-cursor,frames=right-left))
-                cursor += span['frames']
-        result.append(dict(frames=count,coverage=coverage))
+                left, right = max(first, cursor), min(first + count, cursor + span["frames"])
+                if right > left:
+                    coverage.append(dict(box=span["box"], first=span["first"] + left - cursor, frames=right - left))
+                cursor += span["frames"]
+        result.append(dict(frames=count, coverage=coverage))
     return result
 
 
-def _generated_audio(folder, parts, *, loop_wrap=False):
-    """The parts' own audio, each window from its saved waveform, tick-aligned across carried seams."""
+def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=None):
+    """The parts' own audio, each window from its saved waveform, tick-aligned across carried seams.
+    Zero-time `edit` bridges with `audio_mode == 'keep_original'` expand into the untouched original audio
+    of their `before` tail and `after` head (zero Audio-VAE generational loss)."""
     items = []
-    for part in parts:
+    segments = (manifest or {}).get("segments") or []
+    by_box = {(e.get("timeline") or {}).get("box"): e for e in segments}
+    box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)} if timeline is not None else {}
+    for idx, part in enumerate(parts):
         e, first, count = part[:3]
         inserted = bool(part[3]) if len(part) > 3 else False
+        rec = e.get("timeline") or {}
+        is_edit = (rec.get("mode") == "edit" and "left" in rec and "right" in rec)
+        if is_edit and rec.get("audio_mode", "keep_original") == "keep_original":
+            left_n, right_n = int(rec["left"]), int(rec["right"])
+            before_entry = after_entry = None
+            before_cut_first = after_base_first = 0
+            if idx > 0 and "box" not in parts[idx - 1][0]:
+                before_entry, b_first, b_count = parts[idx - 1][:3]
+                before_cut_first = b_first + b_count
+            if idx + 1 < len(parts) and "box" not in parts[idx + 1][0]:
+                after_entry, a_first, _ = parts[idx + 1][:3]
+                after_base_first = max(0, a_first - right_n)
+            if (before_entry is None or after_entry is None) and segments:
+                after_seg = after_entry or by_box.get(e["box"])
+                before_seg = before_entry or _prev_segment_for(segments, by_box, after_seg, timeline=timeline, box_indices=box_indices)
+                if before_entry is None and before_seg is not None:
+                    before_entry = before_seg
+                    b_base, b_vis = _entry_trim_bounds(before_seg, (before_seg.get("timeline") or {}).get("box"), timeline, box_indices)
+                    before_cut_first = (b_vis - left_n) if "stack" in before_seg else (b_base + b_vis - left_n)
+                if after_entry is None and after_seg is not None:
+                    after_entry = after_seg
+                    a_base, _ = _entry_trim_bounds(after_seg, (after_seg.get("timeline") or {}).get("box"), timeline, box_indices)
+                    after_base_first = 0 if "stack" in after_seg else a_base
+            if before_entry is not None and after_entry is not None:
+                sub_spans = [(before_entry, before_cut_first, left_n), (after_entry, after_base_first, right_n)]
+                cursor = 0
+                for sub_e, sub_base, sub_len in sub_spans:
+                    lo = max(first, cursor)
+                    hi = min(first + count, cursor + sub_len)
+                    if hi > lo:
+                        sub_sr = sub_e.get("audio_sample_rate")
+                        sub_wave = store.load_waveform(folder, sub_e) if sub_sr else None
+                        items.append((sub_e, sub_base + lo - cursor, hi - lo, store.played_frames(sub_e), sub_wave, sub_sr, False, False))
+                    cursor += sub_len
+                continue
         sr = e.get("audio_sample_rate")
         wave = store.load_waveform(folder, e) if sr else None
-        items.append((e, first, count, store.played_frames(e), wave, sr, inserted))
+        break_seam = bool(inserted or is_edit)
+        items.append((e, first, count, store.played_frames(e), wave, sr, break_seam))
     return media.assemble_entry_audio(items, loop_wrap=loop_wrap)
 
 
@@ -1743,7 +1841,8 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 
 
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
-                       background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False):
+                       background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False,
+                       timeline=None):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it plays them instead of the
     segments' audio, on the Timeline's clock: only spliced bridges add time.
@@ -1786,11 +1885,11 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
         if background:
             plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                                           defer_audio=True, blend_seams=blend_seams, preset=preset,
-                                          loop_trim=effective_loop_trim)
+                                          loop_trim=effective_loop_trim, timeline=timeline)
         else:
             plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                                           blend_seams=blend_seams, preset=preset,
-                                          loop_trim=effective_loop_trim)
+                                          loop_trim=effective_loop_trim, timeline=timeline)
         if plan is not None:
             plan["kind"] = kind
             plan["restack"] = restack
@@ -1883,7 +1982,7 @@ def _notify(name):
 
 
 def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, *, defer_audio=False,
-                     blend_seams=True, preset="medium", loop_trim=False):
+                     blend_seams=True, preset="medium", loop_trim=False, timeline=None):
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
     segments = manifest["segments"]
     if not segments:
@@ -1906,7 +2005,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                           else store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources,
                                                             blend_seams=True, loop_trim=loop_trim))
     try:
-        ordered = ordered_parts(manifest, spliced, replaced, loop_trim=loop_trim)
+        ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
     except ValueError as error:
         return None, _not_rebuilt(error)
     raw_seams = _video_seams(folder, ordered)
@@ -1914,15 +2013,16 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
     deferred_audio = None
     if defer_audio:
         audio = None
-        deferred_audio = (list(soundtrack), audio_parts(manifest, ordered) if soundtrack else None,
+        deferred_audio = (list(soundtrack), audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None,
                           copy.deepcopy(ordered))
     elif soundtrack:
         try:
-            audio = audio_tracks.soundtrack_audio(soundtrack, audio_parts(manifest, ordered), loop_wrap=loop_trim)
+            audio = audio_tracks.soundtrack_audio(soundtrack, audio_parts(manifest, ordered, timeline=timeline),
+                                                  loop_wrap=loop_trim)
         except ValueError as error:
             return None, _not_rebuilt(error)
     else:
-        audio = _generated_audio(folder, ordered, loop_wrap=loop_trim)
+        audio = _generated_audio(folder, ordered, loop_wrap=loop_trim, manifest=manifest, timeline=timeline)
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,

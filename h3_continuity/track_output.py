@@ -33,8 +33,32 @@ def _trim_offset(parsed, entries, box_id):
 def edit_list(parsed, manifest, available=None, *, loop_trim=False):
     data = tracks.document(parsed)
     placements = tracks.placements(data)
+    placement_by_id = {p['id']: p for p in placements}
+    box_idx_by_id = {b.id: i for i, b in enumerate(parsed.boxes)}
     entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
     priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
+    edit_bridges = []
+    for br in parsed.bridges:
+        if br.get('mode', 'insert') != 'edit' or br.get('bypass') is True:
+            continue
+        bid = br['before']
+        if ('bridge:' + bid) not in entries:
+            continue
+        after_p = placement_by_id.get(bid)
+        after_idx = box_idx_by_id.get(bid)
+        before_idx = rules.previous_index(parsed, after_idx) if after_idx is not None else None
+        if after_p is None or before_idx is None:
+            continue
+        before_id = parsed.boxes[before_idx].id
+        cut = after_p['start']
+        edit_bridges.append((
+            after_p['track'],
+            before_id,
+            bid,
+            cut - int(br['left']),
+            cut + int(br['right']),
+            br.get('audio_mode', 'keep_original'),
+        ))
     result = []
 
     def append(start, end, output, sources, sound=None, bridge=None):
@@ -60,11 +84,12 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False):
             continue
         for frame in range(span['start'], span['end']):
             active = sorted((p for p in placements if p['start'] <= frame < p['end']), key=lambda p: priority[p['track']])
-            sources, sound = [], None
+            sources, sound, frame_bridge = [], None, None
             if active:
                 top = active[-1]
                 sources = [dict(id=top['id'], first=_trim_offset(parsed, entries, top['id'])+frame-top['start'], weight=1)]
                 sound = top['id']
+                switched = False
                 for switch in parsed.overlap_switches:
                     a = next((p for p in active if p['id'] == switch['from']), None)
                     b = next((p for p in active if p['id'] == switch['to']), None)
@@ -75,8 +100,16 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False):
                                dict(id=b['id'], first=_trim_offset(parsed, entries, b['id'])+frame-b['start'], weight=weight)]
                     sources = [s for s in sources if s['weight'] > 0]
                     sound = switch['sound'] if switch['sound'] != 'screen' else (b['id'] if frame >= switch['at'] else a['id'])
+                    switched = True
                     break
-            append(frame, frame+1, span['outputStart']+frame-span['start'], sources, sound)
+                if not switched and edit_bridges:
+                    for eb_track, eb_before, eb_after, eb_start, eb_end, eb_audio_mode in edit_bridges:
+                        if top['track'] == eb_track and top['id'] in (eb_before, eb_after) and eb_start <= frame < eb_end:
+                            sources = [dict(id='bridge:' + eb_after, first=frame - eb_start, weight=1)]
+                            sound = ('bridge:' + eb_after) if eb_audio_mode == 'regenerate' else top['id']
+                            frame_bridge = eb_after
+                            break
+            append(frame, frame+1, span['outputStart']+frame-span['start'], sources, sound, frame_bridge)
     if loop_trim and result:
         last = result[-1]
         span_len = last['outputEnd'] - last['outputStart']
@@ -236,12 +269,18 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
         entry = entries.get(row['sound'])
         wave = store.load_waveform(folder, entry) if entry and entry.get('audio_sample_rate') else None
         p = parsed.placements.get(row['sound'])
-        first = _trim_offset(parsed, entries, row['sound']) + row['start']-p['start'] if p else 0
-        rate=entry.get('audio_sample_rate') if wave is not None else None
+        if p:
+            first = _trim_offset(parsed, entries, row['sound']) + row['start'] - p['start']
+        elif row['sources'] and row['sources'][0]['id'] == row['sound']:
+            first = row['sources'][0]['first']
+        else:
+            first = 0
+        rate = entry.get('audio_sample_rate') if wave is not None else None
         is_source = row['sound']=='source' and source_sound
         if is_source:
             wave,rate=source_sound;first=row['start']
-        break_seam = bool(row.get('bridgeId') or is_source or entry is None)
+        is_bridge_sound = bool(row['sound'] and str(row['sound']).startswith('bridge:'))
+        break_seam = bool(is_bridge_sound or is_source or entry is None)
         continues_prev = (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
                           and not parsed.boxes[box_index[row['sound']]].cut
                           and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id])
@@ -251,10 +290,39 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
     sound = media.assemble_entry_audio(sound_items, loop_wrap=loop_trim)
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
     if soundtrack:
-        coverage = [dict(frames=row['outputEnd']-row['outputStart'], coverage=[] if row['bridgeId'] else
-                         [dict(box=s['id'], first=s['first'] + (int((entries.get(s['id']) or {}).get('trim_in') or 0)
-                                                                if 'stack' in (entries.get(s['id']) or {}) else 0),
-                               frames=row['outputEnd']-row['outputStart']) for s in row['sources'][:1]]) for row in rows]
+        inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(tracks.document(parsed)) if s['bridgeId']}
+        priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
+        coverage = []
+        for row in rows:
+            cnt = row['outputEnd'] - row['outputStart']
+            if row['bridgeId'] in inserting_bridges:
+                cov = []
+            elif row['bridgeId']:
+                owner_id = row['sound'] if row['sound'] in parsed.placements else None
+                if owner_id is None:
+                    active_p = sorted(
+                        (pl for pl in parsed.placements.values() if pl['start'] <= row['start'] < pl['end']),
+                        key=lambda pl: priority[pl['track']],
+                    )
+                    owner_id = active_p[-1]['id'] if active_p else None
+                owner_p = parsed.placements.get(owner_id) if owner_id else None
+                if owner_p is not None:
+                    owner_entry = entries.get(owner_id) or {}
+                    owner_trim = int(owner_entry.get('trim_in') or 0) if 'stack' in owner_entry else _trim_offset(parsed, entries, owner_id)
+                    cov = [dict(box=owner_id, first=owner_trim + row['start'] - owner_p['start'], frames=cnt)]
+                else:
+                    cov = []
+            else:
+                cov = [
+                    dict(
+                        box=s['id'],
+                        first=s['first'] + (int((entries.get(s['id']) or {}).get('trim_in') or 0)
+                                            if 'stack' in (entries.get(s['id']) or {}) else 0),
+                        frames=cnt,
+                    )
+                    for s in row['sources'][:1]
+                ]
+            coverage.append(dict(frames=cnt, coverage=cov))
         sound = audio_tracks.soundtrack_audio(soundtrack, coverage, loop_wrap=loop_trim)
     filename = f'tracks@{key}.mp4'
     path = os.path.join(folder, filename)
