@@ -9,7 +9,7 @@ import copy
 import json
 import re
 
-from . import h3_prompt_compile as compiler, timeline as rules
+from . import h3_prompt_compile as compiler, prompt_spec as ps_mod, timeline as rules
 
 DEFINITION = re.compile(r"(?m)^(<Subject [1-9]\d*>)\s+is\s+(.+?)\s*$")
 
@@ -323,10 +323,12 @@ def assign(timeline, box_id, entity_id):
     if index is None or entity_id not in known:
         raise ValueError('Choose an existing clip and Cast entity.')
     box, entity = items[index], known[entity_id]
-    found = subject_lines(box['prompt'])
+    existing_spec = box.get('prompt_spec') if isinstance(box.get('prompt_spec'), dict) else None
+    compiled_source = ps_mod.compile_prompt_spec(existing_spec) if existing_spec is not None else box['prompt']
+    found = subject_lines(compiled_source)
     for label, target in (box.get('cast') or {}).items():
         if target == entity_id and label in found:
-            return {'prompts': {}, 'casts': {}, 'schedules': {}, 'subject': label, 'changed': False}
+            return {'prompts': {}, 'prompt_specs': {}, 'casts': {}, 'schedules': {}, 'subject': label, 'changed': False}
     ids = [item['id'] for item in items]
     pictures = pictures_at(entity, ids, index)
     if any(slot in timeline.get('disabled_refs', []) for slot in pictures):
@@ -334,27 +336,49 @@ def assign(timeline, box_id, entity_id):
     description = wording(entity, ids, index).strip()
     if not description and not pictures:
         raise ValueError('Add a description or picture to this entry in Cast first.')
-    text = box['prompt']
-    headers = list(HEADER.finditer(text))
-    keys = [h[1] for h in headers]
-    if len(keys) != len(set(keys)) or ('detailed_description' in keys and 'integrated_multimodal_description' in keys):
-        raise ValueError('Resolve duplicate prompt sections in Raw text before adding Cast.')
-    used = ' '.join([timeline.get('prompt', ''), text, *(box.get('cast') or {})])
-    number = max([int(n) for n in re.findall(r'<Subject ([1-9]\d*)>', used)] or [0]) + 1
-    label = f'<Subject {number}>'
-    definition = line(label, description or entity['name'], pictures)
-    if 'subject_definitions' in keys:
-        header = headers[keys.index('subject_definitions')]
-        end = headers[keys.index('subject_definitions') + 1].start() if keys.index('subject_definitions') + 1 < len(headers) else len(text)
-        at = len(text[:end].rstrip())
-        text = text[:at] + '\n' + definition + text[at:]
+
+    updated_spec = None
+    if existing_spec is not None:
+        spec = ps_mod.normalize_prompt_spec(existing_spec)
+        used = ' '.join([timeline.get('prompt', ''), compiled_source, *(box.get('cast') or {})])
+        number = max([int(n) for n in re.findall(r'<Subject ([1-9]\d*)>', used)] or [0]) + 1
+        label = f'<Subject {number}>'
+        desc_text = re.sub(r'\s*\n\s*', ' ', description or entity['name']).strip()
+        has_inline_img = any(kind == 'image' for kind, _ in rules.mentions(desc_text))
+        sources = [] if has_inline_img else [{'slot': slot, 'role': 'appearance'} for slot in pictures]
+        spec['subject_definitions'].append({'target': label, 'description': desc_text, 'sources': sources})
+        if pictures and not any(r.get('target') == label for r in spec['retention_analysis']):
+            spec['retention_analysis'].append({
+                'target': label,
+                'shots': [s['number'] for s in spec['shots']],
+                'scope': '',
+                'relationship': 'fully_preserved',
+                'detail': desc_text,
+            })
+        updated_spec = ps_mod.validate_prompt_spec(spec)
+        text = ps_mod.compile_prompt_spec(updated_spec)
     else:
-        if 'integrated_multimodal_description' in keys:
-            header = headers[keys.index('integrated_multimodal_description')]
-            text = text[:header.start(1)] + 'detailed_description' + text[header.end(1):]
-        elif not headers and text.strip():
-            text = 'detailed_description:\n' + text
-        text = 'subject_definitions:\n' + definition + ('\n\n' + text if text else '')
+        text = box['prompt']
+        headers = list(HEADER.finditer(text))
+        keys = [h[1] for h in headers]
+        if len(keys) != len(set(keys)) or ('detailed_description' in keys and 'integrated_multimodal_description' in keys):
+            raise ValueError('Resolve duplicate prompt sections in Raw text before adding Cast.')
+        used = ' '.join([timeline.get('prompt', ''), text, *(box.get('cast') or {})])
+        number = max([int(n) for n in re.findall(r'<Subject ([1-9]\d*)>', used)] or [0]) + 1
+        label = f'<Subject {number}>'
+        definition = line(label, description or entity['name'], pictures)
+        if 'subject_definitions' in keys:
+            header = headers[keys.index('subject_definitions')]
+            end = headers[keys.index('subject_definitions') + 1].start() if keys.index('subject_definitions') + 1 < len(headers) else len(text)
+            at = len(text[:end].rstrip())
+            text = text[:at] + '\n' + definition + text[at:]
+        else:
+            if 'integrated_multimodal_description' in keys:
+                header = headers[keys.index('integrated_multimodal_description')]
+                text = text[:header.start(1)] + 'detailed_description' + text[header.end(1):]
+            elif not headers and text.strip():
+                text = 'detailed_description:\n' + text
+            text = 'subject_definitions:\n' + definition + ('\n\n' + text if text else '')
     cast = {**(box.get('cast') or {}), label: entity_id}
     if box.get('schedule'):
         schedule = copy.deepcopy(box['schedule'])
@@ -368,12 +392,19 @@ def assign(timeline, box_id, entity_id):
         schedule['entities'].append(entity_id)
     trial = copy.deepcopy(timeline)
     trial['boxes'][index]['prompt'] = text
+    if updated_spec is not None:
+        trial['boxes'][index]['prompt_spec'] = updated_spec
+        reqs = list(trial.get('requires') or ())
+        if ps_mod.FEATURE not in reqs:
+            reqs.append(ps_mod.FEATURE)
+        trial['requires'] = reqs
     slots = rules.box_slots(rules.parse(json.dumps(trial)), index)
     if ((slots.mode == 'ref2va' and len(slots.image_inputs) > rules.MAX_REF_IMAGES)
             or len(slots.audio_inputs) > rules.MAX_REF_AUDIOS or len(slots.video_inputs) > rules.MAX_REF_VIDEOS):
         raise ValueError('Adding this Cast entry exceeds H3’s reference limit.')
-    return {'prompts': {box_id: text}, 'casts': {box_id: cast}, 'schedules': {box_id: schedule},
-            'subject': label, 'changed': True}
+    prompt_specs = {box_id: updated_spec} if updated_spec is not None else {}
+    return {'prompts': {box_id: text}, 'prompt_specs': prompt_specs, 'casts': {box_id: cast},
+            'schedules': {box_id: schedule}, 'subject': label, 'changed': True}
 
 
 def handle(body):

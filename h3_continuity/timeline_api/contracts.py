@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from jsonschema import Draft202012Validator
 
-from .. import h3_prompt_schema, timing
+from .. import h3_prompt_schema, prompt_spec, timing
 
 API_VERSION = 1
 
@@ -145,13 +145,15 @@ def _schemas():
     moment = _object({"box": ID, "frame": FRAME, "label": TEXT}, ("box", "frame"), extra=True)
     endpoint = {"anyOf": [IMAGE, {"const": ""}]}
     # A clip's other videos: up to three more H3 generations of its time. Native parsing checks the swaps.
-    layer = _object({"id": ID, "seed": SEED, "prompt": TEXT, "first": endpoint, "last": endpoint,
+    ps_schema = prompt_spec.prompt_spec_json_schema(advanced=True)
+    layer = _object({"id": ID, "seed": SEED, "prompt": TEXT, "prompt_spec": ps_schema, "first": endpoint, "last": endpoint,
                      "previews": _array(preview), "memory": {"enum": ["off", "scene", "scene_tail", "selected", "cast"]},
                      "memories": _array(moment, maxItems=3), "dialogue": {"enum": ["cues", "manual"]}}, ("id",))
     switch = _object({"cuts": _array(_object({"at": FRAME, "to": ID}, ("at", "to")), minItems=1),
                       "fade": {"type": "integer", "minimum": 0, "maximum": 12}, "sound": ID,
                       "align": {"type": "object"}}, ("cuts", "fade", "sound"))
     box = _object({"track": ID, "start": FRAME, "id": ID, "frames": POSITIVE, "seconds": POSITIVE, "seed": SEED, "prompt": TEXT,
+                   "prompt_spec": ps_schema,
                    "cut": BOOL, "new_scene": BOOL, "exact": BOOL, "loop_to_start": BOOL, "first": {"anyOf": [IMAGE, {"const": ""}]},
                    "last": {"anyOf": [IMAGE, {"const": ""}]}, "previews": _array(preview),
                    "plate_changes": _array(change), "memory": {"enum": ["off", "scene", "scene_tail", "selected", "cast"]},

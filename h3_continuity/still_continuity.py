@@ -855,8 +855,16 @@ _INLINE_OPENING_CUE_RE = re.compile(r"(?:^|\s)(?:Initial state|Trigger):\s*[^\n]
 _STRUCTURED_STYLE_HEADER_RE = re.compile(r"^\s*(?:subject_definitions|summary|retention_analysis|detailed_description|integrated_multimodal_description)\s*:\s*$", re.IGNORECASE)
 
 
-def extract_closing_end_state(prompt, *, shot_number=None):
-    """Extract the `End state:` cue text from the closing (or requested) shot of an H3 prompt, or ''."""
+def extract_closing_end_state(prompt, *, shot_number=None, prompt_spec=None):
+    """Extract the closing (or requested) shot's end state from `prompt_spec.action_chain.final_state` or legacy `End state:` cue."""
+    if isinstance(prompt_spec, dict) and isinstance(prompt_spec.get("shots"), list) and prompt_spec["shots"]:
+        from . import prompt_spec as ps_mod
+        norm = ps_mod.normalize_prompt_spec(prompt_spec)
+        shots = norm["shots"]
+        chosen = next((s for s in shots if s["number"] == shot_number), shots[-1]) if shot_number is not None else shots[-1]
+        final_state = str((chosen.get("action_chain") or {}).get("final_state") or "").strip()
+        if final_state:
+            return final_state
     if not isinstance(prompt, str) or not prompt.strip():
         return ""
     parsed_fields = prompt_fields.read(prompt)
@@ -889,6 +897,7 @@ def project_last_frame_prompt(
     frame=None,
     played=None,
     carried=0,
+    prompt_spec=None,
 ):
     """Project a clip's video prompt into a focused final-frame still prompt representing the scene after N seconds.
 
@@ -896,6 +905,102 @@ def project_last_frame_prompt(
     discovery and native `<Picture N>` rewriting stay intact, while foregrounding the completed end state Y
     and suppressing opening-only `Initial state:` / earlier shots / audio sections.
     """
+    if isinstance(prompt_spec, dict) and isinstance(prompt_spec.get("shots"), list) and prompt_spec["shots"]:
+        from . import prompt_spec as ps_mod
+        norm = ps_mod.normalize_prompt_spec(prompt_spec)
+        shots_spec = norm["shots"]
+        chosen_num = shots_spec[-1]["number"]
+        if len(shots_spec) > 1 and frame is not None and played is not None:
+            last_frame = max(0, int(played) - (0 if carried else 1))
+            carry_ms = round(int(carried or 0) * 1000 / rules.FPS) if carried else 0
+            compiled_for_timing = ps_mod.compile_prompt_spec(norm, carry_ms=carry_ms)
+            shot_frames = rules._shot_frames(compiled_for_timing, int(carried or 0), last_frame)
+            timed = [s for s in shots_spec if s["number"] in shot_frames and shot_frames[s["number"]] <= int(frame)]
+            if timed:
+                chosen_num = timed[-1]["number"]
+        selected_spec = next((s for s in shots_spec if s["number"] == chosen_num), shots_spec[-1])
+        end_state = str((selected_spec.get("action_chain") or {}).get("final_state") or "").strip()
+        clean_ending = str(ending_summary or "").strip()
+        has_explicit_end = bool(end_state or clean_ending)
+
+        # Keep closing visual context only — explicitly omitting initial_state, trigger, earlier shots, and audio.
+        ctx_parts = []
+        comp = selected_spec.get("composition") or {}
+        if comp.get("shot_size"):
+            ctx_parts.append(ps_mod.sentence(comp["shot_size"]))
+        if comp.get("framing"):
+            ctx_parts.append(ps_mod.sentence(comp["framing"]))
+        cam = selected_spec.get("camera_chain") or {}
+        if cam.get("depth_of_field"):
+            ctx_parts.append(ps_mod.sentence(cam["depth_of_field"]))
+        env = selected_spec.get("environment_feedback") or {}
+        if env.get("physical_response"):
+            ctx_parts.append(ps_mod.sentence(env["physical_response"]))
+        light = selected_spec.get("lighting") or {}
+        for k in ("lighting", "light_direction", "colour_contrast", "reflections", "atmosphere", "materials"):
+            if light.get(k):
+                ctx_parts.append(ps_mod.sentence(light[k]))
+        cont = selected_spec.get("continuity") or {}
+        if cont.get("continuity"):
+            ctx_parts.append(ps_mod.sentence(cont["continuity"]))
+        if not has_explicit_end:
+            act = selected_spec.get("action_chain") or {}
+            if act.get("primary_action"):
+                ctx_parts.append(ps_mod.sentence(act["primary_action"]))
+            if act.get("contact_or_reaction"):
+                ctx_parts.append(ps_mod.sentence(act["contact_or_reaction"]))
+        shot_context = " ".join(ctx_parts).strip()
+
+        closing_blob = "\n".join(filter(None, [end_state, clean_ending, shot_context]))
+        labels = set(re.findall(r"<Subject [1-9]\d*>", closing_blob))
+        def_lines = []
+        for item in norm["subject_definitions"]:
+            tgt = item.get("target") or ""
+            desc = item.get("description") or ""
+            if not (tgt and desc):
+                continue
+            if labels and tgt not in labels and len(shots_spec) > 1:
+                continue
+            src_parts = [
+                f"; {s['role']} reference: @{s['slot']}" if s.get("role") else f"; reference: @{s['slot']}"
+                for s in (item.get("sources") or ()) if s.get("slot")
+            ]
+            def_lines.append(f"{tgt} is {desc}{''.join(src_parts)}")
+
+        clean_style = "\n".join(filter(None, [norm.get("style") or "", selected_spec.get("style") or ""])).strip()
+        dur_label = f"{duration_s:g} seconds" if isinstance(duration_s, (int, float)) and duration_s > 0 else "the full clip duration"
+        parts = []
+        if has_explicit_end:
+            end_pieces = []
+            if end_state:
+                end_pieces.append(end_state.rstrip(". ") + ".")
+            if clean_ending and clean_ending.casefold().rstrip(". ") not in end_state.casefold():
+                end_pieces.append(clean_ending.rstrip(". ") + ".")
+            parts.append(
+                f"Single still frame at the END of a {dur_label} shot (t = {dur_label}, after {dur_label} have elapsed). "
+                f"Depict ONLY this completed final state: {' '.join(end_pieces)} "
+                f"Do NOT depict the opening pose, starting positions, or initial framing."
+            )
+        else:
+            parts.append(
+                f"Single still frame at the END of a {dur_label} shot (t = {dur_label}, after all described action, "
+                f"movement, and camera motion have completely finished). Depict ONLY the final reached end state of the "
+                f"scene after {dur_label} have elapsed, NOT the opening pose, starting positions, or initial framing."
+            )
+        if def_lines:
+            parts.append("\n".join(def_lines))
+        if clean_style:
+            parts.append(clean_style)
+        if shot_context:
+            if has_explicit_end:
+                parts.append(
+                    f"Clip context (the {dur_label} of action that just completed — render ONLY the final state above, "
+                    f"not the starting state):\n{shot_context}"
+                )
+            else:
+                parts.append(shot_context)
+        return "\n\n".join(parts).strip()
+
     if not isinstance(prompt, str) or not prompt.strip():
         return ""
     from .still_prompt_preparation import _shots
