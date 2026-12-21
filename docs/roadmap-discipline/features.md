@@ -1,7 +1,7 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) complete and verified on branch `feat/long-chain-protection-v2`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) active at `CL0` (design gate).
-**Current Phase:** Phase 29: Continuous Latent Decode & Halo Audio Continuation
+**Status:** Phase 28 (`LP0`–`LP6`, Long-Chain Anti-Degradation v2) merged and released as `v2.10.0`; Phase 29 (`CL0`–`CL5`, Continuous Latent Decode & Halo Audio Continuation) COMPLETE (`CL0`–`CL5` all passing on `feat/continuous-latent-decode-audio`, ready for PR / merge / release).
+**Current Phase:** Phase 29: Continuous Latent Decode & Halo Audio Continuation (Complete — awaiting branch integration)
 
 ## Phase Ledgers
 
@@ -67,37 +67,49 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 284,
+  "revision": 290,
   "phase": "Phase 29: Continuous Latent Decode & Halo Audio Continuation",
-  "active_features": [
-    "CL0"
-  ],
-  "focus_feature": "CL0",
-  "goal": "Complete Phase 28 (LP0-LP6) integration and design/execute Phase 29 (Continuous Latent Decode & Halo Audio Continuation, CL0-CL5).",
-  "done_when": "CL0 design spec and implementation plan written, reviewed, and approved by user.",
-  "last_completed": "Phase 28 LP0-LP6 complete and whole-branch reviewed on feat/long-chain-protection-v2 (DEFAULT_FEATURE_GUARD=0.55 promoted on LP5 Fixtures A-D GPU evidence; 738/738 JS, 1248/1254 Python [6 pre-existing upstream PromptExecutor.success errors], 107/107 targeted, 92/92 mcp_adapter, mkdocs --strict, git diff --check clean).",
-  "in_progress": "Awaiting user integration choice on feat/long-chain-protection-v2 (merge/PR/keep), then ready to start Phase 29 CL0 brainstorming.",
+  "active_features": [],
+  "focus_feature": "None",
+  "goal": "Complete Phase 29 (Continuous Latent Decode & Halo Audio Continuation, CL0-CL5) on feat/continuous-latent-decode-audio and hand off branch integration (PR / merge / release).",
+  "done_when": "User chooses branch integration option (merge to main, PR, tagged release, or keep branch).",
+  "last_completed": "CL5 isolated GPU benchmarks (BigVGAN Halo, Fixture 1A/1B on ViT3DDecoder & Sol-H3-VAE, Stage B live ComfyUI :8189 Singularity V3 + audio_continuation=guide), MCP/docs/skills/MIT attribution parity, fresh whole-branch pro code review + TDD fixes (3635f89), and final full verification suites.",
+  "in_progress": "None (all Phase 29 features CL0-CL5 are passing).",
   "next": {
-    "action": "Finish feat/long-chain-protection-v2 branch integration per user choice, then start Phase 29 CL0 design spec for chunked BigVGAN Halo audio decoding, Native Audio Guide, and streaming continuous latent master export.",
-    "reason": "Phase 28 (LP0-LP6) passed all CPU, GPU (Fixtures A-D), MCP parity, strict docs, and whole-branch review gates."
+    "action": "Present finishing-a-development-branch integration options (PR, merge to main, tagged release) to user.",
+    "reason": "All of Phase 28 (v2.10.0) and Phase 29 (CL0-CL5) are implemented, GPU-verified, reviewed, and green across JS/Python/MCP/MkDocs."
   },
-  "files": [],
+  "files": [
+    "h3_continuity/audio_halo.py",
+    "h3_continuity/continuous_decode.py",
+    "h3_continuity/latents.py",
+    "h3_continuity/nodes.py",
+    "h3_continuity/timeline.py",
+    "h3_continuity/timeline_node.py",
+    "h3_continuity/timeline_api/contracts.py",
+    "h3_continuity/extension.py",
+    "h3_continuity/agent_api/coverage.json",
+    "web/h3c_chain_settings.mjs",
+    "web/h3c_timeline_model.mjs",
+    "mcp_adapter/src/h3c_mcp/tools/timeline.py",
+    "docs/research/2026-12-21-continuous-latent-decode-audio-results.md"
+  ],
   "repository": {
-    "branch": "feat/long-chain-protection-v2",
-    "head": "718c20349174",
+    "branch": "feat/continuous-latent-decode-audio",
+    "head": "3635f89",
     "dirty": [],
-    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
+    "dirty_hash": ""
   },
   "verification": {
-    "required": "docs/superpowers/specs/2026-12-21-continuous-latent-decode-audio-design.md and docs/superpowers/plans/2026-12-21-continuous-latent-decode-audio.md written, reviewed, and approved by user",
-    "last_run": "targeted 107/107 + JS 738/738 + Python 1248/1254 + mcp_adapter 92/92 + mkdocs --strict + git diff --check f0599a6..HEAD",
+    "required": "node tests/run.mjs; uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v; uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site; git diff --check main..HEAD; roadmap.mjs check --strict",
+    "last_run": "JS 739/739 PASS; Python host 1274/1280 PASS (6 pre-existing untouched PromptExecutor.success errors); MCP 93/93 PASS; mkdocs --strict PASS; git diff --check clean",
     "status": "passed",
-    "detail": "All Phase 28 tests, MCP/docs parity, and whole-branch review fixes pass; 6 pre-existing upstream ComfyUI PromptExecutor.success errors remain in unrelated test_minimax_image_still.py and test_ph3_image_lazy.py."
+    "detail": "All Phase 29 features CL0-CL5 passing after final whole-branch review fixes (3635f89)."
   },
   "blockers": [],
   "reload": [
-    "docs/superpowers/plans/2026-12-21-long-chain-protection-v2.md",
-    "docs/roadmap-discipline/phases/2026-12-21-long-chain-protection-v2.md",
+    "docs/superpowers/specs/2026-12-21-continuous-latent-decode-audio-design.md",
+    "docs/superpowers/plans/2026-12-21-continuous-latent-decode-audio.md",
     "docs/roadmap-discipline/phases/2026-12-21-continuous-latent-decode-audio.md"
   ]
 }
