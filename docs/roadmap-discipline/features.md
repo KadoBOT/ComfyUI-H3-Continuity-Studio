@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 29 (`JB1`–`JB5`, Join Bridges: FLF2VA & Zero-Time In-Place Replace) complete on isolated worktree branch `feat/join-bridges` (`.worktrees/feat-join-bridges`, stacked on `feat/visual-camera-picker` @ `8290b98`); awaiting user validation / integration choice.
-**Current Phase:** Phase 29: Join Bridges (FLF2VA & Zero-Time In-Place Replace)
+**Status:** Phase 30 (`SPJ1`–`SPJ6`, Structured Prompt JSON Schema `prompt_spec` v1) complete on isolated worktree branch `feat/structured-prompt-json` (`.worktrees/feat-structured-prompt-json`, stacked on `feat/join-bridges` @ `c3b48e8`); awaiting user validation / integration choice.
+**Current Phase:** Phase 30: Structured Prompt JSON Schema (prompt_spec v1)
 
 ## Phase Ledgers
+
+- [Structured Prompt JSON Schema (prompt_spec v1)](phases/2026-12-21-structured-prompt-json.md)
 
 - [Join Bridges (FLF2VA & Zero-Time In-Place Replace)](phases/2026-12-21-join-bridges.md)
 
@@ -67,37 +69,37 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 282,
-  "phase": "Phase 29: Join Bridges (FLF2VA & Zero-Time In-Place Replace)",
+  "revision": 283,
+  "phase": "Phase 30: Structured Prompt JSON Schema (prompt_spec v1)",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Implement unified Join Bridges (insert, flf2va, and zero-time in-place edit) on feat/join-bridges (JB1-JB5).",
-  "done_when": "JB1-JB5 pass all targeted, parity, docs, and full repository verification gates.",
-  "last_completed": "JB5 complete on c5b9b1f: all 11 whole-branch review findings plus finish() kwarg regression resolved via TDD and all fresh verification gates passed.",
+  "goal": "Persist typed prompt_spec v1 JSON as authoritative structured shot source of truth with deterministic Python/JS compilation, AI Writer/Field Assist/Cast/UI binding, and full MCP/docs/skills parity on feat/structured-prompt-json (SPJ1-SPJ6).",
+  "done_when": "SPJ1-SPJ6 pass all targeted, parity, docs, and full repository verification gates.",
+  "last_completed": "SPJ6 complete on 84e6671: all 12 whole-branch review findings (#1-#12) resolved via TDD and all fresh verification gates passed with zero remaining findings.",
   "in_progress": "None",
   "next": {
-    "action": "Await user validation / integration choice (Draft PR, live ComfyUI Studio validation, or optional RTX 5090 edit+pin_target_audio smoke test).",
-    "reason": "Phase 29 (JB1-JB5) is complete and verified on feat/join-bridges."
+    "action": "Await user validation / integration choice (Draft PR stacked on PR #160, sync ComfyUI Studio node to feat/structured-prompt-json, or integrate branches).",
+    "reason": "Phase 30 (SPJ1-SPJ6) is complete and verified on feat/structured-prompt-json."
   },
   "files": [],
   "repository": {
-    "branch": "feat/join-bridges",
-    "head": "c5b9b1f",
+    "branch": "feat/structured-prompt-json",
+    "head": "84e6671",
     "dirty": [],
     "dirty_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check 8290b98..HEAD",
-    "last_run": "node tools/module_versions.mjs --check && node tests/run.mjs && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check 8290b98..HEAD",
+    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check c3b48e8..HEAD",
+    "last_run": "node tools/module_versions.mjs --check && node tests/run.mjs && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check c3b48e8..HEAD",
     "status": "passed",
-    "detail": "c5b9b1f: 772/772 JS/Web PASS, 1250/1266 Host Python PASS (0 failures, 16 pre-existing upstream ComfyUI PromptExecutor.success errors matching main f0599a6), 5/5 test_mcp_coverage_guardrail PASS, 4/4 test_skill_pack PASS (SKILL.md 11092B), 96/96 MCP adapter PASS, strict MkDocs PASS (0.62s), module_versions clean, git diff --check exit 0."
+    "detail": "84e6671: 796/796 JS/Web PASS (0 fail), 1286/1302 Host Python PASS (0 failures, 16 pre-existing upstream ComfyUI PromptExecutor.success errors matching main f0599a6), 5/5 test_mcp_coverage_guardrail PASS, 4/4 test_skill_pack PASS (all SKILL.md <= 11154B), 103/103 MCP adapter PASS, strict MkDocs PASS (0 warnings, 0.61s), module_versions clean, git diff --check c3b48e8..HEAD exit 0."
   },
   "blockers": [],
   "reload": [
     "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-12-21-join-bridges.md",
-    "docs/superpowers/specs/2026-12-21-join-bridges-design.md",
-    "docs/superpowers/plans/2026-12-21-join-bridges.md"
+    "docs/roadmap-discipline/phases/2026-12-21-structured-prompt-json.md",
+    "docs/superpowers/specs/2026-12-21-structured-prompt-json-design.md",
+    "docs/superpowers/plans/2026-12-21-structured-prompt-json.md"
   ]
 }
 ```
