@@ -15,6 +15,11 @@ WHO = 'H3 Continuity Protection'
 RECEIPT_KEY = '_h3c_protection_receipt'
 # H3 blocks that Geiru Context Suite reports as carrying brightness; its finding, not our measurement.
 LIGHTING_BLOCKS = '31-33, 36-44, 47'
+FEATURE_GUARD_BLOCKS = (26, 29, 32, 35, 38, 41, 44, 47)
+FEATURE_GUARD_RATE = 0.045
+FEATURE_GUARD_MIN_RETAIN = 0.85
+FEATURE_GUARD_SEAM_TAPER = 0.65
+DEFAULT_FEATURE_GUARD = 0.0
 DEFAULT_STRENGTH = 0.70
 REF_STRENGTH_MULTIPLIER = 1.5
 SHORT_REF_TOKENS = 2
@@ -535,6 +540,87 @@ class ProtectionReceipt:
         self.post_cfg_calls = 0
         self.balanced = 0
         self.balanced_blocks = set()
+        self.feature_guard_calls = 0
+
+
+def _damp_context_tokens_hf(h, layout, prefix_steps, strength):
+    """Gentle 3x3 spatial HF damping on inherited prefix hidden tokens inside mid-late DiT blocks.
+
+    Preserves exact per-frame spatial mean and leaves text, audio, generated video, and ending tokens untouched.
+    """
+    if h is None or not torch.is_tensor(h) or h.ndim != 2 or strength <= 0.0 or prefix_steps <= 0:
+        return h, False
+    sig = getattr(layout, 'signature', None)
+    segs = getattr(layout, 'segments', None)
+    if not sig or len(sig) < 4 or not segs:
+        return h, False
+    latent_t, lat_h, lat_w = int(sig[1]), int(sig[2]), int(sig[3])
+    hp, wp = lat_h // 2, lat_w // 2
+    frame_tokens = hp * wp
+    if frame_tokens <= 0 or hp < 2 or wp < 2:
+        return h, False
+    video_seg = next((s for s in segs if s[2] == 'video'), None)
+    if video_seg is None:
+        return h, False
+    va, vb, _ = video_seg
+    if vb - va != latent_t * frame_tokens:
+        return h, False
+    span = min(int(prefix_steps), latent_t)
+    if span <= 0:
+        return h, False
+    s0 = va
+    s1 = va + span * frame_tokens
+    if s1 > h.shape[0]:
+        return h, False
+
+    with torch.no_grad():
+        d_dim = int(h.shape[1])
+        ctx = h[s0:s1].float().reshape(span, hp, wp, d_dim).permute(0, 3, 1, 2).contiguous()
+        smooth = F.avg_pool2d(F.pad(ctx, (1, 1, 1, 1), mode='replicate'), kernel_size=3, stride=1)
+        fine = ctx - smooth
+        if span == 1:
+            taper = torch.tensor([0.5], device=h.device, dtype=torch.float32)
+        else:
+            u = torch.linspace(0.0, 1.0, steps=span, device=h.device, dtype=torch.float32)
+            taper = 1.0 - FEATURE_GUARD_SEAM_TAPER * u
+        hf_retain = (1.0 - (FEATURE_GUARD_RATE * float(strength)) * taper).clamp(FEATURE_GUARD_MIN_RETAIN, 1.0)
+        hf_retain = hf_retain.view(span, 1, 1, 1)
+        delta = fine * (hf_retain - 1.0)
+        updated = (ctx + delta - delta.mean(dim=(2, 3), keepdim=True)).permute(0, 2, 3, 1).reshape(span * frame_tokens, d_dim)
+        if h.requires_grad:
+            out = h.clone()
+            out[s0:s1] = updated.to(h.dtype)
+            return out, True
+        h[s0:s1].copy_(updated.to(h.dtype))
+        return h, True
+
+
+class _FeatureGuardBlockPatch:
+    """ComfyUI double_block replace patch for Veda-compatible prefix hidden-token HF damping."""
+    _h3c_feature_guard = True
+
+    def __init__(self, block_index, prefix_steps, strength, receipt, previous=None):
+        self.block_index = int(block_index)
+        self.prefix_steps = int(prefix_steps)
+        self.strength = float(strength)
+        self.receipt = receipt
+        self.previous = previous
+
+    def __call__(self, args, extra_args):
+        topts = args.get('transformer_options') or {}
+        if (self.receipt.schedule is not None and self.strength > 0.0
+                and topts.get('context_window') is None):
+            h_in = args.get('img')
+            layout = args.get('layout')
+            if layout is not None and torch.is_tensor(h_in):
+                h_out, applied = _damp_context_tokens_hf(h_in, layout, self.prefix_steps, self.strength)
+                if applied:
+                    self.receipt.feature_guard_calls += 1
+                    if h_out is not h_in:
+                        args = dict(args, img=h_out)
+        if self.previous is not None:
+            return self.previous(args, extra_args)
+        return extra_args['original_block'](args)
 
 
 def _streams(value, shapes):
@@ -579,7 +665,8 @@ def _sample_digest(value, shapes):
 
 
 def patch_model(model, prepared, segment, originals, capstone, descriptor, balance=1.0, blocks=frozenset(),
-                *, anchor_video=None, anchor_offset=0, strength=DEFAULT_STRENGTH, mode='full'):
+                *, anchor_video=None, anchor_offset=0, strength=DEFAULT_STRENGTH, mode='full',
+                feature_guard=DEFAULT_FEATURE_GUARD, feature_guard_blocks=FEATURE_GUARD_BLOCKS):
     import comfy.model_base
     import comfy.patcher_extension as pe
     import comfy.utils
@@ -598,6 +685,9 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     strength = float(strength)
     if not math.isfinite(strength) or not 0.0 <= strength <= 1.0:
         raise ValueError(f'{WHO}: strength must be between 0.0 and 1.0.')
+    feature_guard = float(feature_guard)
+    if not math.isfinite(feature_guard) or not 0.0 <= feature_guard <= 1.0:
+        raise ValueError(f'{WHO}: feature_guard must be between 0.0 and 1.0.')
     match_mean = (mode == 'full')
 
     m = model.clone()
@@ -622,6 +712,20 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         t_opts['optimized_attention_override'] = attention_override(
             t_opts.get('optimized_attention_override'), receipt, prepared['samples'].tensors[0].shape[2],
             held, float(balance), blocks)
+
+    active_fg_blocks = ()
+    if feature_guard > 0.0 and originals is not None:
+        dm_blocks = getattr(core.diffusion_model, 'blocks', None)
+        block_count = len(dm_blocks) if hasattr(dm_blocks, '__len__') else 0
+        active_fg_blocks = tuple(sorted({int(b) for b in (feature_guard_blocks or ()) if 0 <= int(b) < block_count}))
+        if active_fg_blocks:
+            dit_existing = (m.model_options.get('transformer_options') or {}).get('patches_replace', {}).get('dit', {})
+            for b_idx in active_fg_blocks:
+                prev = dit_existing.get(('double_block', b_idx))
+                while prev is not None and getattr(prev, '_h3c_feature_guard', False):
+                    prev = getattr(prev, 'previous', None)
+                patch = _FeatureGuardBlockPatch(b_idx, originals.shape[2], feature_guard, receipt, previous=prev)
+                m.set_model_patch_replace(patch, 'dit', 'double_block', b_idx)
 
     expected_samples, expected_shapes = comfy.utils.pack_latents(prepared['samples'].tensors)
     expected_input = _sample_digest(expected_samples, expected_shapes)
@@ -769,7 +873,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         if not receipt.lock.acquire(blocking=False):
             raise ValueError(f'{WHO}: this prepared model is already sampling.')
         receipt.complete, receipt.accepted, receipt.descriptor = False, set(), None
-        receipt.calls = receipt.post_cfg_calls = receipt.balanced = 0
+        receipt.calls = receipt.post_cfg_calls = receipt.balanced = receipt.feature_guard_calls = 0
         receipt.schedule = None
         ref_cache.clear()
         try:
@@ -814,7 +918,9 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             receipt.descriptor = dict(descriptor, strength=strength, protection_mode=mode,
                                       sampling_steps=len(schedule) - 1,
                                       attention_balance=float(balance) if balancing else None,
-                                      attention_blocks=sorted(blocks) if balancing else None)
+                                      attention_blocks=sorted(blocks) if balancing else None,
+                                      feature_guard=float(feature_guard) if receipt.feature_guard_calls > 0 else 0.0,
+                                      feature_guard_blocks=list(active_fg_blocks) if receipt.feature_guard_calls > 0 else None)
             receipt.complete = True
             return result
         finally:
