@@ -1,3 +1,4 @@
+import ast
 import copy
 import json
 import tempfile
@@ -6,6 +7,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from h3c_mcp.tools import StudioTools, Target, TimelineOperation
+from h3c_mcp.tools import timeline as timeline_mod
 from h3c_mcp.transport import StudioClient, StudioError
 from tests.support import FixtureStudio
 
@@ -989,3 +991,264 @@ class TimelineEditTest(unittest.TestCase):
         )
         saved2 = json.loads(res2['document_json'])
         self.assertEqual(saved2['timeline']['boxes'][1]['prompt'], b2['prompt'])
+
+    def test_upsert_bridge_accepts_compatible_two_axis_camera_and_preserves_fields(self):
+        self.doc['timeline']['boxes'].append({
+            'id': 'b2', 'frames': 90, 'seed': 18446744073709551614, 'cut': True, 'prompt': 'Second clip',
+        })
+        cam = {
+            'movement_id': 'move-orbit-360',
+            'variant_id': 'orbit-cw',
+            'movement': 'Orbit',
+            'direction': 'Full 360-degree clockwise rotation circling the subject',
+            'speed': 'slow',
+            'amplitude': 'large',
+            'secondary_movement_id': 'move-crane',
+            'secondary_variant_id': 'crane-up',
+            'secondary_movement': 'Crane Up',
+            'secondary_direction': 'Sweeping ascent lifting away from subject to reveal scale',
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(
+                op='upsert_bridge',
+                box_id='b2',
+                bridge_mode='flf2va',
+                bridge_frames=37,
+                bridge_camera=cam,
+            )],
+        )
+        self.assertEqual(res['applied_operations'], ['upsert_bridge:b2'])
+        saved = json.loads(res['document_json'])
+        self.assertIn('join-bridges-1', saved['timeline']['requires'])
+        br = saved['timeline']['bridges'][0]
+        self.assertEqual(br['camera'], cam)
+
+        # Updating bridge_camera with empty secondary strings omits secondary keys cleanly.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(
+                op='upsert_bridge',
+                box_id='b2',
+                bridge_camera={
+                    'movement_id': 'move-orbit-360',
+                    'variant_id': 'orbit-cw',
+                    'movement': 'Orbit',
+                    'secondary_movement_id': '  ',
+                    'secondary_variant_id': '',
+                    'secondary_movement': '',
+                    'secondary_direction': '',
+                },
+            )],
+        )
+        saved2 = json.loads(res2['document_json'])
+        br2 = saved2['timeline']['bridges'][0]
+        for key in ('secondary_movement_id', 'secondary_variant_id', 'secondary_movement', 'secondary_direction'):
+            self.assertNotIn(key, br2['camera'])
+
+    def test_upsert_bridge_rejects_orphan_secondary_direction_and_axis_clash(self):
+        self.doc['timeline']['boxes'].append({
+            'id': 'b2', 'frames': 90, 'seed': 18446744073709551614, 'cut': True, 'prompt': 'Second clip',
+        })
+        cases = [
+            (
+                'orphan_secondary_direction',
+                {'movement_id': 'move-orbit-360', 'movement': 'Orbit', 'secondary_direction': 'Lifting upward'},
+                'requires camera.secondary_movement',
+            ),
+            (
+                'secondary_variant_without_id',
+                {'movement_id': 'move-orbit-360', 'movement': 'Orbit', 'secondary_variant_id': 'crane-up', 'secondary_movement': 'Crane Up'},
+                'requires camera.secondary_movement_id',
+            ),
+            (
+                'secondary_without_primary',
+                {'secondary_movement_id': 'move-crane', 'secondary_movement': 'Crane Up'},
+                'requires a non-empty movement or movement_id',
+            ),
+            (
+                'static_plus_motion',
+                {'movement_id': 'move-static', 'movement': 'Static Shot', 'secondary_movement_id': 'move-pan', 'secondary_movement': 'Pan Left'},
+                'Static lock cannot combine with motion',
+            ),
+            (
+                'orbit_plus_side_track',
+                {'movement_id': 'move-orbit-360', 'movement': 'Orbit', 'secondary_movement_id': 'move-side-track', 'secondary_movement': 'Side Tracking'},
+                'Both moves slide or orbit laterally',
+            ),
+            (
+                'mount_rig_plus_drone',
+                {'movement_id': 'move-mount-rig', 'movement': 'Mount Rig', 'secondary_movement_id': 'move-drone', 'secondary_movement': 'Drone Aerial'},
+                'Attached rig cannot fly independently',
+            ),
+            (
+                'name_only_clash_without_ids',
+                {'movement': 'Orbit', 'secondary_movement': 'Side Tracking'},
+                'Both moves slide or orbit laterally',
+            ),
+            (
+                'same_movement_twice',
+                {'movement_id': 'move-push-pull', 'secondary_movement_id': 'move-push-pull'},
+                'Already selected as primary move',
+            ),
+        ]
+        for label, bad_cam, expected_substr in cases:
+            with self.subTest(case=label):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(
+                        self.target,
+                        copy.deepcopy(self.rev),
+                        [TimelineOperation(op='upsert_bridge', box_id='b2', bridge_mode='flf2va', bridge_camera=bad_cam)],
+                    )
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+                self.assertIn(expected_substr, str(err.exception))
+
+    def test_patch_and_set_prompt_spec_secondary_camera_roundtrip(self):
+        spec = {
+            'version': 1,
+            'advanced': True,
+            'shots': [{
+                'number': 1,
+                'action_chain': {'primary_action': '<Subject 1> strides into frame'},
+                'camera_chain': {
+                    'movement_id': 'move-orbit-360',
+                    'variant_id': 'orbit-cw',
+                    'movement': 'Orbit',
+                    'direction': 'Full 360-degree clockwise rotation circling the subject',
+                    'speed': 'slow',
+                    'amplitude': 'large',
+                    'secondary_movement_id': 'move-crane',
+                    'secondary_variant_id': 'crane-up',
+                    'secondary_movement': 'Crane Up',
+                    'secondary_direction': 'Sweeping ascent lifting away from subject to reveal scale',
+                },
+            }],
+        }
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='set_prompt_spec', box_id='b1', prompt_spec=spec)],
+        )
+        saved1 = json.loads(res1['document_json'])
+        cam1 = saved1['timeline']['boxes'][0]['prompt_spec']['shots'][0]['camera_chain']
+        self.assertEqual(cam1['secondary_movement_id'], 'move-crane')
+        self.assertEqual(cam1['secondary_variant_id'], 'crane-up')
+        self.assertEqual(cam1['secondary_movement'], 'Crane Up')
+        self.assertEqual(cam1['secondary_direction'], 'Sweeping ascent lifting away from subject to reveal scale')
+
+        # Patch secondary camera fields to Roll Clockwise without clobbering primary fields.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(
+                op='patch_prompt_spec',
+                box_id='b1',
+                prompt_spec_patch={
+                    'shots': [{
+                        'number': 1,
+                        'camera_chain': {
+                            'secondary_movement_id': 'move-roll',
+                            'secondary_variant_id': 'roll-cw',
+                            'secondary_movement': 'Roll Clockwise',
+                            'secondary_direction': 'Slow clockwise horizon tilt',
+                        },
+                    }],
+                },
+            )],
+        )
+        saved2 = json.loads(res2['document_json'])
+        cam2 = saved2['timeline']['boxes'][0]['prompt_spec']['shots'][0]['camera_chain']
+        self.assertEqual(cam2['movement_id'], 'move-orbit-360')
+        self.assertEqual(cam2['secondary_movement_id'], 'move-roll')
+        self.assertEqual(cam2['secondary_movement'], 'Roll Clockwise')
+
+        # Clear secondary camera fields back to "".
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(
+                op='patch_prompt_spec',
+                box_id='b1',
+                prompt_spec_patch={
+                    'shots': [{
+                        'number': 1,
+                        'camera_chain': {
+                            'secondary_movement_id': '',
+                            'secondary_variant_id': '',
+                            'secondary_movement': '',
+                            'secondary_direction': '',
+                        },
+                    }],
+                },
+            )],
+        )
+        saved3 = json.loads(res3['document_json'])
+        cam3 = saved3['timeline']['boxes'][0]['prompt_spec']['shots'][0]['camera_chain']
+        self.assertEqual(cam3['movement_id'], 'move-orbit-360')
+        self.assertEqual(cam3['secondary_movement_id'], '')
+        self.assertEqual(cam3['secondary_variant_id'], '')
+        self.assertEqual(cam3['secondary_movement'], '')
+        self.assertEqual(cam3['secondary_direction'], '')
+
+    def test_mcp_movement_axes_matches_camera_catalog_and_rejects_clashes(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        raw = (repo_root / 'web' / 'h3c_camera_catalog.mjs').read_text(encoding='utf-8').strip()
+        prefix = 'export default '
+        self.assertTrue(raw.startswith(prefix))
+        body = raw[len(prefix):].rstrip()
+        if body.endswith(';'):
+            body = body[:-1].rstrip()
+        catalog = json.loads(body)
+
+        expected_axes = {m['id']: tuple(m['axes']) for m in catalog['movements']}
+        self.assertEqual(len(expected_axes), 30)
+        self.assertEqual(timeline_mod._MOVEMENT_AXES, expected_axes)
+
+        # Every catalog camera_movement string resolves back to its movement id.
+        for move in catalog['movements']:
+            for variant in move['variants']:
+                cname = variant['cues']['camera_movement'].strip().lower()
+                self.assertEqual(timeline_mod._MOVEMENT_NAME_TO_ID.get(cname), move['id'], msg=f'Unmapped {cname!r}')
+
+        # All 12 comboRecipes are verified compatible by the isolated MCP helper.
+        recipes = catalog['comboRecipes']
+        self.assertEqual(len(recipes), 12)
+        for recipe in recipes:
+            ok, reason = timeline_mod._can_combine_movements(
+                recipe['primary']['movementId'],
+                recipe['secondary']['movementId'],
+            )
+            self.assertTrue(ok, msg=f"Recipe {recipe['id']} failed: {reason}")
+            self.assertEqual(reason, '')
+
+        # Key physical clash rules return the exact plain-English reason strings.
+        clashes = [
+            ('move-orbit-360', 'move-orbit-360', 'Already selected as primary move'),
+            ('move-static', 'move-pan', 'Static lock cannot combine with motion'),
+            ('move-pov', 'move-mount-rig', 'Only one body-mounted rig allowed'),
+            ('move-mount-rig', 'move-drone', 'Attached rig cannot fly independently'),
+            ('move-push-pull', 'move-ground-skim', 'Both moves travel forward/back'),
+            ('move-orbit-360', 'move-side-track', 'Both moves slide or orbit laterally'),
+            ('move-crane', 'move-pedestal', 'Both moves change camera height'),
+            ('move-pan', 'move-whip-pan', 'Both moves rotate horizontally'),
+            ('move-tilt', 'move-vertical-arc', 'Both moves tilt up/down'),
+            ('move-zoom', 'move-dolly-zoom', 'Both moves change optical zoom'),
+            ('move-selfie', 'move-handheld', 'Already has handheld camera feel'),
+        ]
+        for a, b, expected_reason in clashes:
+            ok, reason = timeline_mod._can_combine_movements(a, b)
+            self.assertFalse(ok, msg=f'Expected clash for {a} + {b}')
+            self.assertEqual(reason, expected_reason)
+
+        # Adapter isolation: zero forbidden imports anywhere under mcp_adapter/src/.
+        forbidden = {'h3_continuity', 'torch', 'av', 'folder_paths', 'comfy'}
+        for py_path in sorted((repo_root / 'mcp_adapter' / 'src').rglob('*.py')):
+            tree = ast.parse(py_path.read_text(encoding='utf-8'), filename=str(py_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        self.assertNotIn(alias.name.split('.')[0], forbidden, msg=str(py_path))
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    self.assertNotIn(node.module.split('.')[0], forbidden, msg=str(py_path))

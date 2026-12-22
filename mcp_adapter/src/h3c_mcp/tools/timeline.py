@@ -166,9 +166,118 @@ _BRIDGE_FIELDS = frozenset({
 })
 _BRIDGE_CAMERA_FIELDS = frozenset({
     'movement_id', 'variant_id', 'movement', 'direction', 'speed', 'amplitude',
+    'secondary_movement_id', 'secondary_variant_id', 'secondary_movement', 'secondary_direction',
+})
+_BRIDGE_CAMERA_SECONDARY_FIELDS = frozenset({
+    'secondary_movement_id', 'secondary_variant_id', 'secondary_movement', 'secondary_direction',
 })
 _BRIDGE_CAMERA_SPEEDS = frozenset({'', 'slow', 'normal', 'fast'})
 _BRIDGE_CAMERA_AMPLITUDES = frozenset({'', 'small', 'normal', 'large'})
+# Isolated 1-to-1 mirror of web/h3c_camera_catalog.mjs movements[].axes (zero h3_continuity imports).
+_MOVEMENT_AXES: dict[str, tuple[str, ...]] = {
+    'move-static': ('lock',),
+    'move-push-pull': ('z_depth',),
+    'move-backward-track': ('z_depth',),
+    'move-ground-skim': ('z_depth',),
+    'move-push-past': ('z_depth',),
+    'move-side-track': ('x_lateral',),
+    'move-lateral-reveal': ('x_lateral',),
+    'move-counter-motion': ('x_lateral', 'z_depth'),
+    'move-pedestal': ('y_vertical',),
+    'move-crane': ('y_vertical',),
+    'move-vertical-arc': ('y_vertical', 'pitch'),
+    'move-dive-swoop': ('y_vertical', 'z_depth'),
+    'move-drone': ('x_lateral', 'y_vertical', 'z_depth'),
+    'move-fpv': ('x_lateral', 'y_vertical', 'z_depth'),
+    'move-arc-180': ('x_lateral', 'yaw'),
+    'move-orbit-360': ('x_lateral', 'yaw'),
+    'move-bullet-time': ('x_lateral', 'yaw'),
+    'move-s-curve': ('x_lateral', 'z_depth'),
+    'move-pendulum': ('x_lateral', 'y_vertical'),
+    'move-low-chase': ('x_lateral', 'z_depth'),
+    'move-pan': ('yaw',),
+    'move-whip-pan': ('yaw',),
+    'move-tilt': ('pitch',),
+    'move-roll': ('roll',),
+    'move-zoom': ('zoom',),
+    'move-dolly-zoom': ('z_depth', 'zoom'),
+    'move-handheld': ('feel',),
+    'move-pov': ('rig_attached',),
+    'move-selfie': ('rig_attached', 'feel'),
+    'move-mount-rig': ('rig_attached',),
+}
+_MOVEMENT_NAME_TO_ID: dict[str, str] = {
+    'static': 'move-static',
+    'static shot': 'move-static',
+    'fixed': 'move-static',
+    'locked-off': 'move-static',
+    'locked off': 'move-static',
+    'push in': 'move-push-pull',
+    'pull out': 'move-push-pull',
+    'dolly in': 'move-push-pull',
+    'dolly out': 'move-push-pull',
+    'backward tracking': 'move-backward-track',
+    'follow tracking': 'move-backward-track',
+    'ground skim forward': 'move-ground-skim',
+    'ground skim backward': 'move-ground-skim',
+    'push past': 'move-push-past',
+    'push through': 'move-push-past',
+    'side tracking': 'move-side-track',
+    'truck left': 'move-side-track',
+    'truck right': 'move-side-track',
+    'tracking shot': 'move-side-track',
+    'lateral reveal left': 'move-lateral-reveal',
+    'lateral reveal right': 'move-lateral-reveal',
+    'counter-motion': 'move-counter-motion',
+    'pedestal up': 'move-pedestal',
+    'pedestal down': 'move-pedestal',
+    'crane down': 'move-crane',
+    'crane up': 'move-crane',
+    'vertical arc': 'move-vertical-arc',
+    'swoop': 'move-dive-swoop',
+    'dive': 'move-dive-swoop',
+    'drone aerial': 'move-drone',
+    'fpv flythrough': 'move-fpv',
+    '180° arc': 'move-arc-180',
+    'arc shot': 'move-arc-180',
+    'orbit': 'move-orbit-360',
+    'reverse orbit': 'move-orbit-360',
+    'bullet time': 'move-bullet-time',
+    's-curve glide': 'move-s-curve',
+    'pendulum swing': 'move-pendulum',
+    'low-angle chase': 'move-low-chase',
+    'pan left': 'move-pan',
+    'pan right': 'move-pan',
+    'whip-pan': 'move-whip-pan',
+    'tilt up': 'move-tilt',
+    'tilt down': 'move-tilt',
+    'roll clockwise': 'move-roll',
+    'roll counterclockwise': 'move-roll',
+    'barrel roll': 'move-roll',
+    'zoom in': 'move-zoom',
+    'zoom out': 'move-zoom',
+    'crash zoom': 'move-zoom',
+    'snap zoom': 'move-zoom',
+    'dolly zoom': 'move-dolly-zoom',
+    'handheld': 'move-handheld',
+    'shake slightly': 'move-handheld',
+    'shake strongly': 'move-handheld',
+    'pov': 'move-pov',
+    'selfie handheld': 'move-selfie',
+    'wide selfie handheld': 'move-selfie',
+    'mount rig': 'move-mount-rig',
+}
+_TRANSLATION_AXES = frozenset({'z_depth', 'x_lateral', 'y_vertical'})
+_AXIS_CLASH_REASONS = (
+    ('z_depth', 'Both moves travel forward/back'),
+    ('x_lateral', 'Both moves slide or orbit laterally'),
+    ('y_vertical', 'Both moves change camera height'),
+    ('yaw', 'Both moves rotate horizontally'),
+    ('pitch', 'Both moves tilt up/down'),
+    ('roll', 'Both moves roll the horizon'),
+    ('zoom', 'Both moves change optical zoom'),
+    ('feel', 'Already has handheld camera feel'),
+)
 _JOIN_BRIDGES_FEATURE = 'join-bridges-1'
 _STRUCTURED_PROMPTS_FEATURE = 'structured-prompts-1'
 _PROMPT_SPEC_TOP_PATCH_KEYS = frozenset({
@@ -389,6 +498,44 @@ def _validate_story_patch(patch: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _resolve_movement_id(move: Any) -> str:
+    if isinstance(move, dict):
+        mid = str(move.get('id') or move.get('movement_id') or '').strip()
+        if mid:
+            return mid
+        move = move.get('movement') or ''
+    text = str(move or '').strip()
+    if not text:
+        return ''
+    if text in _MOVEMENT_AXES:
+        return text
+    return _MOVEMENT_NAME_TO_ID.get(text.lower(), '')
+
+
+def _can_combine_movements(move_a: Any, move_b: Any) -> tuple[bool, str]:
+    id_a = _resolve_movement_id(move_a)
+    id_b = _resolve_movement_id(move_b)
+    if id_a and id_b and id_a == id_b:
+        return False, 'Already selected as primary move'
+    axes_a = set(_MOVEMENT_AXES.get(id_a, ()))
+    axes_b = set(_MOVEMENT_AXES.get(id_b, ()))
+    if not axes_a or not axes_b:
+        return True, ''
+    if 'lock' in axes_a or 'lock' in axes_b:
+        return False, 'Static lock cannot combine with motion'
+    if 'rig_attached' in axes_a and 'rig_attached' in axes_b:
+        return False, 'Only one body-mounted rig allowed'
+    if ('rig_attached' in axes_a and (axes_b & _TRANSLATION_AXES)) or (
+        'rig_attached' in axes_b and (axes_a & _TRANSLATION_AXES)
+    ):
+        return False, 'Attached rig cannot fly independently'
+    shared = axes_a & axes_b
+    for axis, reason in _AXIS_CLASH_REASONS:
+        if axis in shared:
+            return False, reason
+    return True, ''
+
+
 def _validate_bridge_camera(raw: Any) -> dict[str, str]:
     if not isinstance(raw, dict):
         raise StudioError('bridge_camera must be a JSON object.', code='invalid_arguments')
@@ -401,7 +548,10 @@ def _validate_bridge_camera(raw: Any) -> dict[str, str]:
             continue
         if not isinstance(value, str):
             raise StudioError(f'bridge camera.{key} must be a string.', code='invalid_arguments')
-        cleaned[key] = value.strip()
+        trimmed = value.strip()
+        if key in _BRIDGE_CAMERA_SECONDARY_FIELDS and not trimmed:
+            continue
+        cleaned[key] = trimmed
     speed = cleaned.get('speed', '')
     if speed not in _BRIDGE_CAMERA_SPEEDS:
         raise StudioError('bridge camera.speed must be "", "slow", "normal", or "fast".', code='invalid_arguments')
@@ -412,6 +562,23 @@ def _validate_bridge_camera(raw: Any) -> dict[str, str]:
         raise StudioError('bridge camera.variant_id requires camera.movement_id.', code='invalid_arguments')
     if not cleaned.get('movement') and not cleaned.get('movement_id'):
         raise StudioError('bridge_camera requires a non-empty movement or movement_id.', code='invalid_arguments')
+    if cleaned.get('secondary_variant_id') and not cleaned.get('secondary_movement_id'):
+        raise StudioError('bridge camera.secondary_variant_id requires camera.secondary_movement_id.', code='invalid_arguments')
+    if cleaned.get('secondary_direction') and not (cleaned.get('secondary_movement') or cleaned.get('secondary_movement_id')):
+        raise StudioError(
+            'bridge camera.secondary_direction requires camera.secondary_movement or camera.secondary_movement_id.',
+            code='invalid_arguments',
+        )
+    if cleaned.get('secondary_movement_id') or cleaned.get('secondary_movement'):
+        ok, reason = _can_combine_movements(
+            {'movement_id': cleaned.get('movement_id', ''), 'movement': cleaned.get('movement', '')},
+            {'movement_id': cleaned.get('secondary_movement_id', ''), 'movement': cleaned.get('secondary_movement', '')},
+        )
+        if not ok:
+            raise StudioError(
+                f'bridge camera secondary movement conflicts with primary: {reason}.',
+                code='invalid_arguments',
+            )
     return cleaned
 
 
@@ -1464,7 +1631,7 @@ class TimelineTools(ToolGroup):
         expected_revision: dict[str, StrictInt],
         operations: list[TimelineOperation],
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit), prompt_spec (set/patch/detach), audio, scene maps, Cast entities/style/links/schedules, and timeline.story."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_*), audio, scene maps, Cast entities/style/links/schedules, and timeline.story."""
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
             expected_num = managed_revision(expected_revision)
