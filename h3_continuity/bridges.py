@@ -12,7 +12,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from . import store, timing
+from . import prompt_spec, store, timing
 from . import timeline as rules
 
 EDGE_WINDOW = int(timing.CONTEXT_OPTIONS[-1])
@@ -113,6 +113,18 @@ def _camera_clause(camera) -> str:
     direction = str(camera.get("direction") or "").strip()
     speed = str(camera.get("speed") or "").strip()
     amplitude = str(camera.get("amplitude") or "").strip()
+    sec_move = str(camera.get("secondary_movement") or "").strip()
+    sec_dir = str(camera.get("secondary_direction") or "").strip()
+
+    sec_lc = sec_move.lower()
+    if not sec_move or sec_lc in prompt_spec.STATIC_MOVEMENTS or movement.lower() in prompt_spec.STATIC_MOVEMENTS:
+        sec_move, sec_dir, sec_lc = "", "", ""
+
+    # Feel-as-Primary + Spatial/Optical-as-Secondary auto-canonicalization (matches prompt_spec Rule 4)
+    if sec_move and movement.lower() in prompt_spec.FEEL_MOVEMENTS and sec_lc not in prompt_spec.FEEL_MOVEMENTS:
+        movement, direction, sec_move, sec_dir = sec_move, sec_dir, movement, direction
+        sec_lc = sec_move.lower()
+
     mods = []
     if speed and speed != "normal":
         mods.append(speed)
@@ -128,7 +140,20 @@ def _camera_clause(camera) -> str:
     prefix = ", ".join(mods)
     phrase = f"{prefix} {move_desc}".strip() if prefix else move_desc
     article = "an" if phrase[:1] in "aeiou" else "a"
-    return f"Execute {article} {phrase} across the transition."
+
+    if not sec_move:
+        return f"Execute {article} {phrase} across the transition."
+
+    sec_dir_low = prompt_spec.strip_end_punct(sec_dir).lower() if sec_dir else ""
+    if sec_lc in prompt_spec.FEEL_MOVEMENTS:
+        participle = prompt_spec.CAMERA_PARTICIPLE_MAP.get(sec_lc, f"with {sec_lc}")
+        feel_body = participle[5:] if participle.startswith("with ") else participle
+        return f"Execute {article} {phrase} across the transition, with {sec_dir_low or feel_body}."
+
+    sec_participle = prompt_spec.CAMERA_PARTICIPLE_MAP.get(sec_lc) or f"while adding {sec_lc}"
+    if sec_dir_low:
+        return f"Execute {article} {phrase} {sec_participle}, {sec_dir_low} across the transition."
+    return f"Execute {article} {phrase} {sec_participle} across the transition."
 
 
 def _join_many(*parts: str) -> str:

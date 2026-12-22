@@ -512,6 +512,79 @@ class PromptSpecStoryWriterTest(unittest.TestCase):
         self.assertIn("detailed_description:", compiled)
         self.assertNotIn("integrated_multimodal_description:", compiled)
 
+    def test_story_writer_secondary_camera_schema_instructions_and_bridge_draft(self):
+        for adv in (False, True):
+            schema = story_writer._build_clip_structured_format("test_sec", advanced=adv)["json_schema"]["schema"]
+            cam_schema = schema["properties"]["shots"]["items"]["properties"]["camera_chain"]
+            self.assertIn("secondary_movement", cam_schema["properties"])
+            self.assertIn("secondary_direction", cam_schema["properties"])
+            self.assertIn("secondary_movement", cam_schema["required"])
+            self.assertIn("secondary_direction", cam_schema["required"])
+            example = json.loads(
+                story_writer._clip_json_example(advanced=adv, revision=False, update_premise=False, update_cast=False)
+            )
+            self.assertIn("secondary_movement", example["shots"][0]["camera_chain"])
+            self.assertIn("secondary_direction", example["shots"][0]["camera_chain"])
+
+        self.assertIn("Bullet Time", story_writer.ADVANCED_PROMPT_INSTRUCTIONS)
+        self.assertIn("S-Curve Glide", story_writer.ADVANCED_PROMPT_INSTRUCTIONS)
+        self.assertIn("secondary_movement", story_writer.ADVANCED_PROMPT_INSTRUCTIONS)
+        self.assertIn("secondary_direction", story_writer.ADVANCED_PROMPT_INSTRUCTIONS)
+        self.assertIn("orthogonal", story_writer.ADVANCED_PROMPT_INSTRUCTIONS.lower())
+
+        # draft_bridge_prompt forwards compound bridge camera fields in LLM context
+        tl = {
+            "version": 1,
+            "requires": ["join-bridges-1"],
+            "prompt": "Moody dusk street.",
+            "boxes": [
+                {"id": "a", "frames": 90, "exact": True, "seed": 1, "beat": "Hero enters.", "prompt": "Hero steps out."},
+                {"id": "b", "frames": 90, "exact": True, "seed": 2, "cut": True, "beat": "Rooftop reveal.", "prompt": "Wide rooftop."},
+            ],
+            "bridges": [{
+                "before": "b",
+                "mode": "flf2va",
+                "frames": 37,
+                "seed": 5,
+                "prompt": "",
+                "camera": {
+                    "movement_id": "move-orbit-360",
+                    "variant_id": "orbit-cw",
+                    "movement": "Orbit",
+                    "direction": "Full 360-degree clockwise rotation circling the subject",
+                    "secondary_movement_id": "move-crane",
+                    "secondary_variant_id": "crane-up",
+                    "secondary_movement": "Crane Up",
+                    "secondary_direction": "Sweeping ascent lifting away from subject to reveal scale",
+                    "speed": "slow",
+                    "amplitude": "large",
+                },
+                "seam_mode": "auto",
+            }],
+        }
+        seen_users = []
+
+        async def fake_bridge_llm(system, user, images, **kwargs):
+            seen_users.append(user)
+            return json.dumps({"prompt": "Slow rising spiral sweep around the hero.", "note": "Spiral ascent."})
+
+        res = asyncio.run(
+            story_writer.draft_bridge_prompt(
+                tl,
+                "a",
+                "b",
+                bridge_mode="flf2va",
+                backend_ctx={"generate_text": fake_bridge_llm},
+            )
+        )
+        self.assertTrue(res["prompt"])
+        self.assertEqual(len(seen_users), 1)
+        user_msg = seen_users[0]
+        self.assertIn("secondary_movement=Crane Up", user_msg)
+        self.assertIn("secondary_direction=Sweeping ascent lifting away from subject to reveal scale", user_msg)
+        self.assertIn("secondary_movement_id=move-crane", user_msg)
+        self.assertIn("secondary_variant_id=crane-up", user_msg)
+
 
 class PromptSpecFieldAssistTest(unittest.TestCase):
     def test_field_assist_accepts_prompt_spec_and_field_path_for_displacement_and_legacy_aliases(self):
@@ -668,6 +741,112 @@ class PromptSpecFieldAssistTest(unittest.TestCase):
         self.assertIn("small, normal, large", sys_prompt)
         self.assertIn("prompt_spec", sys_prompt)
         self.assertIn("ZERO 'Key: Value' cue prefixes", sys_prompt)
+
+    def test_field_assist_secondary_camera_fields_paths_context_and_prefix_cleanup(self):
+        # Preserve legacy 48-key FIELD_INSTRUCTIONS freeze
+        self.assertEqual(len(field_assist.FIELD_INSTRUCTIONS), 48)
+        self.assertNotIn("camera_secondary_movement", field_assist.FIELD_INSTRUCTIONS)
+        self.assertNotIn("camera_secondary_direction", field_assist.FIELD_INSTRUCTIONS)
+
+        # Aliases and dotted prompt_spec paths resolve cleanly
+        self.assertEqual(field_assist._resolve_field_key("camera_secondary_movement"), "camera_secondary_movement")
+        self.assertEqual(field_assist._resolve_field_key("secondary_movement"), "camera_secondary_movement")
+        self.assertEqual(field_assist._resolve_field_key("camera_secondary_direction"), "camera_secondary_direction")
+        self.assertEqual(field_assist._resolve_field_key("secondary_direction"), "camera_secondary_direction")
+        self.assertEqual(
+            field_assist._infer_from_field_path("shots[0].camera_chain.secondary_movement"),
+            ("camera_secondary_movement", 1, None),
+        )
+        self.assertEqual(
+            field_assist._infer_from_field_path("shots[0].camera_chain.secondary_direction"),
+            ("camera_secondary_direction", 1, None),
+        )
+
+        # Prefix cleanup strips echoed secondary labels
+        self.assertEqual(
+            field_assist.clean_field_output("Secondary movement: Crane Up", "camera_secondary_movement"),
+            "Crane Up",
+        )
+        self.assertEqual(
+            field_assist.clean_field_output("Secondary direction: Sweeping ascent", "camera_secondary_direction"),
+            "Sweeping ascent",
+        )
+
+        # build_prompts includes clash-prevention guidance and camera_chain secondary rows
+        spec = _sample_v1_spec(advanced=True)
+        spec["shots"][0]["camera_chain"]["secondary_movement"] = "Crane Up"
+        spec["shots"][0]["camera_chain"]["secondary_direction"] = "Sweeping ascent lifting away from subject"
+
+        sys_m, usr_m = field_assist.build_prompts(
+            "camera_secondary_movement",
+            "generate",
+            shot_number=1,
+            context={"prompt": ""},
+            prompt_spec=spec,
+            field_path="shots[0].camera_chain.secondary_movement",
+        )
+        self.assertIn("orthogonal", sys_m.lower())
+        self.assertIn("Static Shot", sys_m)
+        self.assertIn("Structured Camera Chain Context (Shot 1)", usr_m)
+        self.assertIn("Secondary movement: Crane Up <<< TARGET >>>", usr_m)
+        self.assertIn("Secondary direction: Sweeping ascent lifting away from subject", usr_m)
+
+        sys_d, usr_d = field_assist.build_prompts(
+            "camera_secondary_direction",
+            "enhance",
+            current_value="Sweeping ascent",
+            shot_number=1,
+            context={"prompt": ""},
+            prompt_spec=spec,
+            field_path="shots[0].camera_chain.secondary_direction",
+        )
+        self.assertIn("Secondary direction", sys_d)
+        self.assertIn("Secondary direction: Sweeping ascent lifting away from subject <<< TARGET >>>", usr_d)
+
+        # Path-only assist_field & detail_camera block assist work end-to-end
+        async def fake_gen(system, user, images=(), **kwargs):
+            if kwargs.get("response_format"):
+                return json.dumps({
+                    "fields": {
+                        "camera_movement": "Orbit",
+                        "camera_secondary_movement": "Secondary movement: Crane Up",
+                        "camera_secondary_direction": "Secondary direction: Sweeping ascent lifting away",
+                    }
+                })
+            return "Secondary movement: Crane Up"
+
+        with mock.patch.object(story_backend, "load_ai_settings", return_value={"backend": "openai_compatible"}), \
+             mock.patch.object(story_backend, "resolve_backend", return_value="openai_compatible"), \
+             mock.patch.object(story_backend, "generate_text", side_effect=fake_gen):
+            res_field = asyncio.run(
+                field_assist.assist_field({
+                    "field_path": "shots[0].camera_chain.secondary_movement",
+                    "prompt_spec": spec,
+                    "mode": "generate",
+                    "style": "short",
+                })
+            )
+            self.assertTrue(res_field["ok"])
+            self.assertEqual(res_field["text"], "Crane Up")
+
+            res_block = asyncio.run(
+                field_assist.assist_block({
+                    "block_key": "detail_camera",
+                    "scope": "shot",
+                    "shot_number": 1,
+                    "mode": "generate",
+                    "style": "short",
+                    "prompt_spec": spec,
+                    "fields": [
+                        {"id": "f_m1", "field_path": "shots[0].camera_chain.movement", "current_value": ""},
+                        {"id": "f_m2", "field_path": "shots[0].camera_chain.secondary_movement", "current_value": ""},
+                        {"id": "f_d2", "field_path": "shots[0].camera_chain.secondary_direction", "current_value": ""},
+                    ],
+                })
+            )
+            self.assertTrue(res_block["ok"])
+            self.assertEqual(res_block["fields"]["f_m2"], "Crane Up")
+            self.assertEqual(res_block["fields"]["f_d2"], "Sweeping ascent lifting away")
 
 
 class PromptConvertRouteTest(unittest.TestCase):

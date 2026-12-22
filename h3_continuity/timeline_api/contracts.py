@@ -163,6 +163,8 @@ def _schemas():
     box["anyOf"] = [{"required": ["frames"]}, {"required": ["seconds"]}]
     bridge_camera = _object(
         {"movement_id": TEXT, "variant_id": TEXT, "movement": TEXT, "direction": TEXT,
+         "secondary_movement_id": TEXT, "secondary_variant_id": TEXT,
+         "secondary_movement": TEXT, "secondary_direction": TEXT,
          "speed": {"enum": ["", "slow", "normal", "fast"]},
          "amplitude": {"enum": ["", "small", "normal", "large"]}},
     )

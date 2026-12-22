@@ -378,6 +378,8 @@ def _build_clip_structured_format(
             "position": {"type": "string"},
             "movement": {"type": "string"},
             "direction": {"type": "string"},
+            "secondary_movement": {"type": "string"},
+            "secondary_direction": {"type": "string"},
             "speed": {"type": "string", "enum": list(prompt_spec.SPEED_ENUM)},
             "amplitude": {"type": "string", "enum": list(prompt_spec.AMPLITUDE_ENUM)},
             "subject_followed": {"type": "string"},
@@ -504,7 +506,7 @@ Every per-shot subfield is optional (leave truly inapplicable strings `""` or li
 1. Reference & subject discipline (Singularity §§3-4): keep persistent appearance, environment, and prop definitions in `subject_definitions` (no time-axis actions there); do not treat every reference image as an automatic first frame, and never redefine a `<Subject N>` inconsistently across shots.
 2. Camera-free summary progression (Singularity §5): write `summary` as the main visual event, its progression, and reached outcome using `<Subject N>` labels — strictly camera-free (zero framing, angle, or camera motion words).
 3. Action chain — 6 causal steps, processes not bare verbs (`action_chain`, Singularity §§8 & 20): follow `initial_state -> trigger -> primary_action` (+ optional `additional_actions`) `-> displacement` (trajectory, weight shift, stride/momentum) `-> contact_or_reaction` (impact point, recoil, immediate response) `-> final_state` (exact settled end state at the end of the shot). Use crisp, label-free natural sentences without duplicating adjacent steps.
-4. Camera chain — physically consistent composition & motion (`camera_chain` + `composition`, Singularity §9): specify `composition.shot_size` ({' / '.join(camera_catalog.framing_shot_size_suggestions())}), `composition.framing` ({', '.join(camera_catalog.framing_composition_suggestions())}), `camera_chain.position` (MUST match framing height — never pair low framing with aerial/overhead position), `camera_chain.movement` (e.g. {', '.join(camera_catalog.camera_movement_suggestions())}), `direction`, lowercase `speed` (`""`, `"slow"`, `"normal"`, `"fast"`), lowercase `amplitude` (`""`, `"small"`, `"normal"`, `"large"`), `subject_followed`, `focus`, and `depth_of_field` (never pair deep focus with rack/shallow bokeh focus; leave direction/speed/amplitude `""` when `movement` is `"Static Shot"`). Never write vague "dynamic camera" or "cinematic camera".
+4. Camera chain — physically consistent composition & motion (`camera_chain` + `composition`, Singularity §9): specify `composition.shot_size` ({' / '.join(camera_catalog.framing_shot_size_suggestions())}), `composition.framing` ({', '.join(camera_catalog.framing_composition_suggestions())}), `camera_chain.position` (MUST match framing height — never pair low framing with aerial/overhead position), `camera_chain.movement` (e.g. {', '.join(camera_catalog.camera_movement_suggestions())}), `direction`, optional `secondary_movement` and `secondary_direction` (leave `""` for single-axis shots; you may combine at most 2 orthogonal physical axes such as Orbit + Crane Up or Pull Out + Pan Left, or layer a handheld Feel move onto a spatial/optical move, but NEVER combine `"Static Shot"` with motion or pair two moves competing on the same physical axis), lowercase `speed` (`""`, `"slow"`, `"normal"`, `"fast"`), lowercase `amplitude` (`""`, `"small"`, `"normal"`, `"large"`), `subject_followed`, `focus`, and `depth_of_field` (never pair deep focus with rack/shallow bokeh focus; leave direction/secondary_movement/secondary_direction/speed/amplitude `""` when `movement` is `"Static Shot"`). Never write vague "dynamic camera" or "cinematic camera".
 5. Environment & physical feedback (`environment_feedback`, Singularity §10): put cloth/hair/water/dust follow-through in `physical_response`, and populate `effects[]` (`trigger -> effect -> motion -> response`) ONLY when a real visual/physical effect happens (Sparks, Smoke, Dust, Debris, Water, Energy, Explosion, Lightning); otherwise `[]`.
 6. Lighting & materials (`lighting`, Singularity §11): replace generic quality words ("cinematic", "epic", "high quality") with concrete controls — `lighting` (e.g. Natural daylight, Warm tungsten, Cool overcast, Side light, Backlight, Soft even key), `light_direction`, `colour_contrast`, `reflections`, `atmosphere`, and tactile `materials` (skin, metal, fabric, glass, stone, wood).
 7. Character acting via observable micro-actions (`subject_state`, Singularity §13): open with `summary` (subject stance/placement) and convert abstract emotions into visible mechanics — `gaze` (direction, tracking, blinking), `expression` (brows, lips, jaw), `breathing` (chest/shoulders, exertion recovery), `posture` (spine, shoulders, weight), and `hands` (grip tension, fingers, hesitation).
@@ -3609,6 +3611,8 @@ def _clip_json_example(
             "position": "...",
             "movement": "Static Shot",
             "direction": "",
+            "secondary_movement": "",
+            "secondary_direction": "",
             "speed": "",
             "amplitude": "",
             "subject_followed": "...",
@@ -3672,7 +3676,7 @@ def _advanced_spec_field_count(spec: dict | None) -> int:
             if str(act.get(k) or "").strip():
                 count += 1
         cam = shot.get("camera_chain") or {}
-        for k in ("position", "movement", "direction", "speed", "amplitude", "subject_followed", "focus", "depth_of_field"):
+        for k in ("position", "movement", "direction", "secondary_movement", "secondary_direction", "speed", "amplitude", "subject_followed", "focus", "depth_of_field"):
             if str(cam.get(k) or "").strip():
                 count += 1
         env = shot.get("environment_feedback") or {}
@@ -5832,7 +5836,13 @@ async def draft_bridge_prompt(
     if eff_camera:
         cam_bits = [
             f"{k}={eff_camera[k]}"
-            for k in ("movement", "direction", "speed", "amplitude", "movement_id", "variant_id")
+            for k in (
+                "movement", "direction",
+                "secondary_movement", "secondary_direction",
+                "speed", "amplitude",
+                "movement_id", "variant_id",
+                "secondary_movement_id", "secondary_variant_id",
+            )
             if eff_camera.get(k)
         ]
         if cam_bits:

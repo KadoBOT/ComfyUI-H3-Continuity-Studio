@@ -44,7 +44,10 @@ BRIDGE_MAX_FRAMES = 120
 BRIDGE_MODES = ("insert", "flf2va", "edit", "replace")
 BRIDGE_SEAM_MODES = ("auto", "motion_blur", "rack_focus", "foreground_pass")
 BRIDGE_AUDIO_MODES = ("keep_original", "regenerate")
-BRIDGE_CAMERA_KEYS = frozenset(("movement_id", "variant_id", "movement", "direction", "speed", "amplitude"))
+BRIDGE_CAMERA_KEYS = frozenset((
+    "movement_id", "variant_id", "movement", "direction", "speed", "amplitude",
+    "secondary_movement_id", "secondary_variant_id", "secondary_movement", "secondary_direction",
+))
 BRIDGE_CAMERA_SPEEDS = ("", "slow", "normal", "fast")
 BRIDGE_CAMERA_AMPLITUDES = ("", "small", "normal", "large")
 MENTION = re.compile(r"(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)", re.IGNORECASE)
@@ -809,6 +812,13 @@ def _bridge_camera(raw, index):
             if not isinstance(raw[key], str):
                 raise BridgeError(index, f"bridge {n} camera.{key} must be text")
             out[key] = raw[key].strip()
+    for key in ("secondary_movement_id", "secondary_variant_id", "secondary_movement", "secondary_direction"):
+        if key in raw and raw[key] is not None:
+            if not isinstance(raw[key], str):
+                raise BridgeError(index, f"bridge {n} camera.{key} must be text")
+            val = raw[key].strip()
+            if val:
+                out[key] = val
     if out.get("speed", "") not in BRIDGE_CAMERA_SPEEDS:
         raise BridgeError(index, f"bridge {n} camera.speed must be slow, normal or fast")
     if out.get("amplitude", "") not in BRIDGE_CAMERA_AMPLITUDES:
@@ -817,9 +827,25 @@ def _bridge_camera(raw, index):
     variant_id = out.get("variant_id") or ""
     if variant_id and not movement_id:
         raise BridgeError(index, f"bridge {n} camera.variant_id requires camera.movement_id")
-    if movement_id:
+    sec_move_id = out.get("secondary_movement_id") or ""
+    sec_var_id = out.get("secondary_variant_id") or ""
+    sec_move = out.get("secondary_movement") or ""
+    sec_dir = out.get("secondary_direction") or ""
+    has_secondary = bool(sec_move_id or sec_var_id or sec_move or sec_dir)
+    if sec_var_id and not sec_move_id:
+        raise BridgeError(index, f"bridge {n} camera.secondary_variant_id requires camera.secondary_movement_id")
+    if sec_dir and not (sec_move or sec_move_id):
+        raise BridgeError(
+            index,
+            f"bridge {n} camera.secondary_direction requires camera.secondary_movement or camera.secondary_movement_id",
+        )
+    if has_secondary and not (out.get("movement") or movement_id):
+        raise BridgeError(index, f"bridge {n} camera secondary movement requires a primary movement")
+    movements = None
+    if movement_id or sec_move_id:
         from . import camera_catalog
         movements = camera_catalog.load_camera_catalog().get("movements", [])
+    if movement_id:
         move = next((m for m in movements if m.get("id") == movement_id), None)
         if move is None:
             raise BridgeError(index, f"bridge {n} camera.movement_id {movement_id!r} is not in the camera catalog")
@@ -843,6 +869,39 @@ def _bridge_camera(raw, index):
             out["direction"] = str(cues["camera_direction"]).strip()
     if not out.get("movement"):
         raise BridgeError(index, f"bridge {n} camera needs a nonempty movement")
+    if sec_move_id:
+        sec_move_obj = next((m for m in movements if m.get("id") == sec_move_id), None)
+        if sec_move_obj is None:
+            raise BridgeError(
+                index,
+                f"bridge {n} camera.secondary_movement_id {sec_move_id!r} is not in the camera catalog",
+            )
+        sec_variants = sec_move_obj.get("variants") or []
+        chosen_sec = None
+        if sec_var_id:
+            chosen_sec = next((v for v in sec_variants if v.get("id") == sec_var_id), None)
+            if chosen_sec is None:
+                raise BridgeError(
+                    index,
+                    f"bridge {n} camera.secondary_variant_id {sec_var_id!r} does not belong to movement {sec_move_id!r}",
+                )
+        elif sec_move_obj.get("defaultVariant"):
+            chosen_sec = next((v for v in sec_variants if v.get("id") == sec_move_obj["defaultVariant"]), None)
+        if chosen_sec is None and sec_variants:
+            chosen_sec = sec_variants[0]
+        sec_cues = (chosen_sec or {}).get("cues") or {}
+        if not out.get("secondary_movement"):
+            out["secondary_movement"] = str(sec_cues.get("camera_movement") or sec_move_obj.get("label") or "").strip()
+        if not out.get("secondary_direction") and sec_cues.get("camera_direction"):
+            out["secondary_direction"] = str(sec_cues["camera_direction"]).strip()
+    if out.get("secondary_movement_id") or out.get("secondary_movement"):
+        from . import camera_catalog
+        ok, reason = camera_catalog.can_combine_movements(
+            {"movement_id": out.get("movement_id") or "", "movement": out.get("movement") or ""},
+            {"movement_id": out.get("secondary_movement_id") or "", "movement": out.get("secondary_movement") or ""},
+        )
+        if not ok:
+            raise BridgeError(index, f"bridge {n} camera secondary movement conflicts with primary: {reason}")
     return out
 
 
