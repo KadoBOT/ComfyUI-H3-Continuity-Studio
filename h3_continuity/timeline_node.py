@@ -3010,7 +3010,8 @@ class H3C_Timeline(io.ComfyNode):
         positive = shot_preview.add_guides(positive, latent, vae, internal_guides)
         latent, positive, negative, segment, _ = continuity.prepare_segment(
             sequence, latent, context, effective_carry_audio, positive, negative, node="H3 Timeline", audio_context_frames=audio_context_frames,
-            noise_vae=vae if parsed.context_noise else None, audio_feather=parsed.audio_feather)
+            noise_vae=vae if parsed.context_noise else None, audio_feather=parsed.audio_feather,
+            audio_continuation=parsed.audio_continuation)
         segment.preserve_following = True
         segment.regeneration = recovery
         following_index = rules.following_index(parsed,next_index)
@@ -3052,10 +3053,23 @@ class H3C_Timeline(io.ComfyNode):
                 ending = following["context_frames"]
                 next_video, next_audio = store.load_segment_latents(folder, following)
                 latent, segment.ending_video, segment.ending_audio = latents.build_ending(
-                    latent, next_video, next_audio, ending, effective_carry_audio, segment.context_frames)
+                    latent, next_video, next_audio, ending, effective_carry_audio, segment.context_frames,
+                    audio_continuation=parsed.audio_continuation)
                 end_frame = segment.frames - ending
                 positive, _ = latents.drop_guides_before(positive, 0, end_frame)
                 negative, _ = latents.drop_guides_before(negative, 0, end_frame)
+                if effective_carry_audio and parsed.audio_continuation == "guide" and next_audio is not None:
+                    _, cur_audio = latents.split_h3_latent(latent, "H3 Timeline")
+                    end_ticks = timing.ticks_for_frames(ending)
+                    if next_audio.shape[-1] < end_ticks:
+                        raise ValueError(
+                            f"H3 Timeline: following clip audio is shorter than the {ending}-frame overlap."
+                        )
+                    end_start = timing.audio_tail_start(segment.frames, int(cur_audio.shape[-1]), ending)
+                    if end_start >= timing.ticks_for_frames(segment.context_frames):
+                        positive = latents.inject_audio_guide(
+                            positive, next_audio[:1, ..., :end_ticks], end_start, max_ticks=int(cur_audio.shape[-1])
+                        )
                 segment.preserve_following = True
             elif same_box and cut:
                 segment.preserve_following = True

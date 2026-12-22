@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=0d5867757174';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=c4303436d152';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=54feb4d97176';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=0d5867757174';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=c4303436d152';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec} from './h3c_prompt_spec.mjs?v=f6f3e0c24d0b';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -874,6 +874,7 @@ export function parseState(text) {
     ...(data.context_noise === true ? {context_noise: true} : {}),
     ...(data.continuation_guide === false || data.continuation_guide === 'auto' ? {continuation_guide: data.continuation_guide} : {}),
     ...(Number.isInteger(data.audio_feather) && data.audio_feather > 0 ? {audio_feather: data.audio_feather} : {}),
+    ...(data.audio_continuation === 'guide' ? {audio_continuation: 'guide'} : {}),
     ...(videoSlices.length ? {video_slices: videoSlices} : {}),
     ...(Array.isArray(data.disabled_refs) ? { disabled_refs: data.disabled_refs.filter((item) => typeof item === 'string') } : {}),
     ...(Array.isArray(data.refmods) ? { refmods: structuredClone(data.refmods).filter(record) } : {}),
@@ -952,6 +953,7 @@ export function serialize(state) {
     ...(state.context_noise === true ? {context_noise: true} : {}),
     ...(state.continuation_guide === false || state.continuation_guide === 'auto' ? {continuation_guide: state.continuation_guide} : {}),
     ...(state.audio_feather > 0 ? {audio_feather: state.audio_feather} : {}),
+    ...(state.audio_continuation === 'guide' ? {audio_continuation: 'guide'} : {}),
     ...(state.video_slices?.length ? {video_slices: state.video_slices} : {}),
     ...(state.disabled_refs ? { disabled_refs: state.disabled_refs } : {}),
     ...(state.refmods ? { refmods: state.refmods } : {}),

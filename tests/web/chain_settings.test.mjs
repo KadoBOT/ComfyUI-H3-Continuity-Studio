@@ -16,7 +16,7 @@ function editor(extra = {}, videos = []) {
 
 const video = (name, extra = {}) => ({name, title: `${name}.mp4`, ...extra});
 const slices = (panel) => findAll(panel.slicesEl, (node) => node.tagName === 'INPUT');
-const KEYS = ['context_noise', 'continuation_guide', 'audio_feather', 'video_slices'];
+const KEYS = ['context_noise', 'continuation_guide', 'audio_feather', 'audio_continuation', 'video_slices'];
 
 test('a Timeline without the keys shows the defaults and saves none of them', () => {
   const target = editor();
@@ -26,6 +26,8 @@ test('a Timeline without the keys shows the defaults and saves none of them', ()
   assert.equal(panel.guideInput.value, 'on');
   assert.deepEqual(panel.guideInput.options.map((opt) => opt.value), ['on', 'auto', 'off']);
   assert.equal(panel.featherInput.value, '0');
+  assert.equal(panel.audioContinuationInput.value, 'freeze');
+  assert.equal(panel.featherInput.disabled, false);
   assert.deepEqual(slices(panel), []);
   assert.match(panel.slicesEl.textContent, /Connect a video/);
   assert.deepEqual(KEYS.filter((key) => key in target.saved()), []);
@@ -43,6 +45,11 @@ test('saved values are drawn', () => {
   const autoMode = new ChainSettings(editor({continuation_guide: 'auto'}));
   autoMode.render();
   assert.equal(autoMode.guideInput.value, 'auto');
+
+  const guideMode = new ChainSettings(editor({audio_continuation: 'guide', audio_feather: 6}));
+  guideMode.render();
+  assert.equal(guideMode.audioContinuationInput.value, 'guide');
+  assert.equal(guideMode.featherInput.disabled, true);
 });
 
 test('context noise and the last-frame guide write their key only when not the default', () => {
@@ -93,4 +100,20 @@ test('the split lists connected videos and listed ones, and saves the ticked slo
   assert.deepEqual(target.saved().video_slices, ['video1', 'video2', 'video3']);
   for (const input of slices(panel)) { input.checked = false; input.fire('change'); }
   assert.equal('video_slices' in target.saved(), false);
+});
+
+test('audio continuation writes guide only when active and disables audio feather in guide mode', () => {
+  const target = editor();
+  const panel = new ChainSettings(target);
+  panel.render();
+  panel.audioContinuationInput.value = 'guide';
+  panel.audioContinuationInput.fire('change');
+  panel.render();
+  assert.equal(target.saved().audio_continuation, 'guide');
+  assert.equal(panel.featherInput.disabled, true);
+  panel.audioContinuationInput.value = 'freeze';
+  panel.audioContinuationInput.fire('change');
+  panel.render();
+  assert.equal('audio_continuation' in target.saved(), false);
+  assert.equal(panel.featherInput.disabled, false);
 });

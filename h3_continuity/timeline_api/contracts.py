@@ -226,6 +226,7 @@ def _schemas():
                     "timed_text": {"type": ["object", "null"]}, "bible": {},
                     "context_noise": BOOL, "continuation_guide": {"anyOf": [BOOL, {"const": "auto"}]},
                     "audio_feather": {"type": "integer", "minimum": 0, "maximum": 16},
+                    "audio_continuation": {"enum": ["freeze", "guide"]},
                     "video_slices": _array({"type": "string", "pattern": "^video[1-9][0-9]*$"}, uniqueItems=True)},
                    ("boxes",), extra=True)
     line["not"] = {"anyOf": [{"required": ["render_box"]}, {"required": ["render_bridge"]},
