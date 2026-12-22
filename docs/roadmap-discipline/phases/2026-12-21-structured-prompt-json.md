@@ -1,4 +1,4 @@
-### Phase 30: Structured Prompt JSON Schema (prompt_spec v1)
+### Phase 32: Structured Prompt JSON Schema (prompt_spec v1)
 
 Approved spec: `docs/superpowers/specs/2026-12-21-structured-prompt-json-design.md` (Model 1 read-only compiled preview + Detach/Convert + persisted Advanced toggle).
 Implementation plan: `docs/superpowers/plans/2026-12-21-structured-prompt-json.md`.

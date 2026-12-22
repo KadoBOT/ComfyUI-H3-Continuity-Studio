@@ -1,4 +1,4 @@
-### Phase 29: Join Bridges (FLF2VA & Zero-Time In-Place Replace)
+### Phase 31: Join Bridges (FLF2VA & Zero-Time In-Place Replace)
 
 Approved spec: `docs/superpowers/specs/2026-12-21-join-bridges-design.md` (Approach A + RTX 5090 Spike Option 1).
 Implementation plan: `docs/superpowers/plans/2026-12-21-join-bridges.md`.

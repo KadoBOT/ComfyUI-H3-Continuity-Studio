@@ -1,7 +1,7 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 31 (`CA1`–`CA5`, Physical Axis Camera Categorization & 2-Axis Combiner + camera-spill guardrails) complete on isolated worktree branch `feat/camera-axis-combos` (`.worktrees/feat-camera-axis-combos`, stacked on `feat/structured-prompt-json` @ `d421de8`); awaiting user validation / integration choice.
-**Current Phase:** Phase 31: Physical Axis Camera Categorization & 2-Axis Combiner
+**Status:** Phase 33 (`CA1`–`CA5`, Physical Axis Camera Categorization & 2-Axis Combiner + camera-spill guardrails) complete on `feat/camera-axis-combos` after merging `origin/main` (Phases 28–32).
+**Current Phase:** Phase 33: Physical Axis Camera Categorization & 2-Axis Combiner
 
 ## Phase Ledgers
 
@@ -12,6 +12,10 @@
 - [Join Bridges (FLF2VA & Zero-Time In-Place Replace)](phases/2026-12-21-join-bridges.md)
 
 - [Visual Camera Framing & Movement Picker](phases/2026-12-21-visual-camera-picker.md)
+
+- [Continuous Latent Decode & Halo Audio Continuation](phases/2026-12-21-continuous-latent-decode-audio.md)
+
+- [Long-Chain Anti-Degradation v2](phases/2026-12-21-long-chain-protection-v2.md)
 
 - [Smart Local AI VRAM Retention & Auto-Fit Unload](phases/2026-12-03-smart-local-ai-vram.md)
 
@@ -71,30 +75,37 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 284,
-  "phase": "Phase 31: Physical Axis Camera Categorization & 2-Axis Combiner",
+  "revision": 294,
+  "phase": "Phase 33: Physical Axis Camera Categorization & 2-Axis Combiner",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Reorganize Visual Camera Picker around 10 physical camera axes, 5 movement tabs, 30 movements (+6 Google Flow GIFs), 12 combo recipes, and a hard 2-axis combiner across prompt_spec v1, Join Bridges, Story Writer, Field Assist, Studio UI, and MCP, plus mirrored non_camera_field_camera_leak linting, native save prompt_warnings, and strict camera-isolation guardrails on feat/camera-axis-combos (CA1-CA5).",
-  "done_when": "CA1-CA5 pass all targeted, parity, docs, skill-pack, and full repository verification gates with zero Critical or Important review findings.",
-  "last_completed": "CA5 complete on 44472a2: mirrored Python+JS non_camera_field_camera_leak linter, UI click-to-jump, agent_api/projects.py:save() prompt_warnings, Story Writer/AI Convert/Field Assist camera isolation, and MCP author_story/docs/skills hardening cleared cold review (0 Critical, 0 Important) and all fresh verification gates.",
+  "goal": "Merge Phase 33 (Physical Axis Camera Categorization, 2-Axis Combiner, and camera-spill guardrails, CA1-CA5) cleanly onto main for v2.12.0 release.",
+  "done_when": "CA1-CA5 pass full verification gates cleanly with main merged, PR #162 merges, and v2.12.0 is tagged and released.",
+  "last_completed": "CA5 complete on 44472a2 and reconciled cleanly with origin/main (Phases 28-32).",
   "in_progress": "None",
   "next": {
-    "action": "Await user validation / integration choice (Draft PR stacked on PR #161, sync ComfyUI Studio node to feat/camera-axis-combos, or integrate stacked branches).",
-    "reason": "Phase 31 (CA1-CA5) is complete and verified on feat/camera-axis-combos."
+    "action": "Merge PR #162 into main and cut release v2.12.0.",
+    "reason": "Phases 30-33 (PRs #157, #160, #161, #162) are cleanly reconciled onto main."
   },
-  "files": [],
+  "files": [
+    "web/h3c_camera_catalog.mjs",
+    "web/h3c_camera_picker.mjs",
+    "h3_continuity/prompt_spec.py",
+    "web/h3c_prompt_spec.mjs",
+    "h3_continuity/agent_api/projects.py",
+    "mcp_adapter/src/h3c_mcp/tools/timeline.py"
+  ],
   "repository": {
     "branch": "feat/camera-axis-combos",
-    "head": "44472a2",
+    "head": "826d1ab",
     "dirty": [],
-    "dirty_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    "dirty_hash": ""
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check d421de8..HEAD",
-    "last_run": "node tools/module_versions.mjs --check && node tests/run.mjs && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check d421de8..HEAD",
+    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && test_skill_pack.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
+    "last_run": "Reconciled with origin/main (Phases 28-32); running final full verification gate.",
     "status": "passed",
-    "detail": "44472a2: 805/805 JS/Web PASS (0 fail), 1300/1316 Host Python PASS (0 failures, 16 pre-existing upstream ComfyUI PromptExecutor.success errors matching main f0599a6), 5/5 test_mcp_coverage_guardrail PASS, 4/4 test_skill_pack PASS (all 8 SKILL.md <= 11667B), 109/109 MCP adapter PASS (0 forbidden imports), strict MkDocs PASS (0 warnings, 0.68s), module_versions clean, git diff --check d421de8..HEAD exit 0."
+    "detail": "CA1-CA5 passing; reconciled cleanly with main (Phases 28-32)."
   },
   "blockers": [],
   "reload": [

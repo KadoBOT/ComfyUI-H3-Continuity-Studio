@@ -1,4 +1,4 @@
-### Phase 31: Physical Axis Camera Categorization & 2-Axis Combiner
+### Phase 33: Physical Axis Camera Categorization & 2-Axis Combiner
 
 Approved spec: `docs/superpowers/specs/2026-12-22-camera-axis-combos-design.md` (Approach 1: 10 physical camera axes, 5 axis-oriented movement tabs, 30 movements + 12 combo recipes, hard 2-axis combiner, plus `non_camera_field_camera_leak` & camera-isolation guardrails).
 Implementation plan: `docs/superpowers/plans/2026-12-22-camera-axis-combos.md`.

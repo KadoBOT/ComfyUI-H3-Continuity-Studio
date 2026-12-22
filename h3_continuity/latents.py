@@ -1,11 +1,16 @@
 """Operations on MiniMax H3 audio+video latents."""
 
+import math
+
 import torch
 
 import comfy.nested_tensor
 
 from .timing import (AUDIO_TICKS_PER_SECOND, FPS, GRID_STEP, audio_context_window, audio_tail_start,
                      frames_for_tokens, sample_at_frame, ticks_for_frames, tokens_for_frames)
+
+AUDIO_LATENT_CROSSFADE_TICKS = 4
+AUDIO_LATENT_EXACT_TOLERANCE = 1e-5
 
 
 def split_h3_latent(latent, node):
@@ -43,15 +48,59 @@ def context_noise_delta(vae, source_video, context_frames, amplitude=0.4, seed=0
     return delta
 
 
+def extract_audio_guide(source_frames: int, source_audio: torch.Tensor, context_frames: int,
+                        audio_context_frames: int = 0) -> tuple[torch.Tensor, int, int]:
+    """Slice carried audio ticks for native `cond_audio` keyframe guidance: `(guide_audio, target_start_tick, ticks)`."""
+    start, target_start, ticks = audio_context_window(
+        source_frames, source_audio.shape[-1], context_frames, audio_context_frames
+    )
+    guide_audio = source_audio[:1, ..., start:start + ticks]
+    if guide_audio.shape[-1] != ticks:
+        raise ValueError(f"H3 Timeline: the previous segment has only {source_audio.shape[-1]} audio ticks")
+    return guide_audio.clone(), target_start, ticks
+
+
+def inject_audio_guide(conditioning, audio_latent: torch.Tensor, target_start_tick: int = 0, *,
+                       max_ticks: int | None = None):
+    """Attach an audio-only `cond_audio` keyframe to `conditioning` without mutating caller dicts.
+
+    `target_start_tick` is placed on H3's shared 40 Hz audio axis via `resolved_frame_index = target_start_tick * 24/40`
+    so `MiniMaxH3Model`'s `FRAME_RESCALE * resolved_frame_index == target_start_tick`.
+    """
+    if conditioning is None or audio_latent is None or audio_latent.shape[-1] < 1:
+        return conditioning
+    clip_audio = audio_latent[:1].clone()
+    if max_ticks is not None:
+        avail = int(max_ticks) - int(target_start_tick)
+        if avail < 1:
+            return conditioning
+        if clip_audio.shape[-1] > avail:
+            clip_audio = clip_audio[..., :avail].clone()
+    resolved_frame_index = 0 if target_start_tick == 0 else target_start_tick * (FPS / AUDIO_TICKS_PER_SECOND)
+    keyframe = {"resolved_frame_index": resolved_frame_index, "audio_latent": clip_audio}
+    out = []
+    for embedding, meta in conditioning:
+        new_meta = dict(meta)
+        keyframes = list(meta.get("minimax_keyframes", []))
+        keyframes.append(keyframe)
+        new_meta["minimax_keyframes"] = keyframes
+        out.append([embedding, new_meta])
+    return out
+
+
 def build_continuation(latent, source_video, source_audio, context_frames, carry_audio, node="H3 Continue", *, audio_context_frames=0,
-                       noise_vae=None, audio_feather=0):
+                       noise_vae=None, audio_feather=0, audio_continuation="freeze"):
     """Write the source's last `context_frames` frames into the start of `latent` and freeze them.
 
     Returns (latent, carried_video, carried_audio, carried_ticks); carried_audio is None and
-    carried_ticks is 0 when `carry_audio` is off. With `noise_vae`, the carried video gets the paired context noise.
-    `audio_feather` lets the last carried audio ticks regenerate, rising by cosine to fully free; the returned
-    carried_audio then holds only the frozen ticks.
+    carried_ticks is 0 when `carry_audio` is off. When `audio_continuation == 'guide'`, video carry
+    stays frozen while target audio stays free (`audio_mask = 1.0`, `carried_audio = None`, `carried_ticks = ticks`)
+    for native `cond_audio` keyframe guidance. With `noise_vae`, the carried video gets the paired context noise.
+    `audio_feather` lets the last carried audio ticks regenerate in freeze mode, rising by cosine to fully free;
+    the returned carried_audio then holds only the frozen ticks.
     """
+    if audio_continuation not in ("freeze", "guide"):
+        raise ValueError(f"{node}: audio_continuation must be 'freeze' or 'guide', got {audio_continuation!r}")
     video, audio = split_h3_latent(latent, node)
     if "noise_mask" in latent:
         raise ValueError(f"{node}: the incoming latent already has a noise mask; combining masks is not supported")
@@ -82,17 +131,21 @@ def build_continuation(latent, source_video, source_audio, context_frames, carry
         end = target_start + ticks
         if audio.shape[-1] < end:
             raise ValueError(f"{node}: this latent has {audio.shape[-1]} audio ticks, fewer than the {end} to carry")
-        carried_audio = source_audio[:1, ..., start:start + ticks].to(device=audio.device, dtype=audio.dtype)
-        if carried_audio.shape[-1] != ticks:
-            raise ValueError(f"{node}: the previous segment has only {source_audio.shape[-1]} audio ticks")
-        audio = audio.clone()
-        audio[..., target_start:end] = carried_audio
-        audio_mask[..., target_start:end] = 0
-        feather = min(int(audio_feather), ticks)
-        if feather:
-            ramp = torch.arange(1, feather + 1, device=audio_mask.device, dtype=audio_mask.dtype)
-            audio_mask[..., end - feather:end] = 0.5 - 0.5 * torch.cos(torch.pi * ramp / feather)
-            carried_audio = carried_audio[..., :ticks - feather]
+        if audio_continuation == "freeze":
+            carried_audio = source_audio[:1, ..., start:start + ticks].to(device=audio.device, dtype=audio.dtype)
+            if carried_audio.shape[-1] != ticks:
+                raise ValueError(f"{node}: the previous segment has only {source_audio.shape[-1]} audio ticks")
+            audio = audio.clone()
+            audio[..., target_start:end] = carried_audio
+            audio_mask[..., target_start:end] = 0
+            feather = min(int(audio_feather), ticks)
+            if feather:
+                ramp = torch.arange(1, feather + 1, device=audio_mask.device, dtype=audio_mask.dtype)
+                audio_mask[..., end - feather:end] = 0.5 - 0.5 * torch.cos(torch.pi * ramp / feather)
+                carried_audio = carried_audio[..., :ticks - feather]
+        else:
+            if source_audio.shape[-1] < start + ticks:
+                raise ValueError(f"{node}: the previous segment has only {source_audio.shape[-1]} audio ticks")
 
     out = dict(latent)
     out["samples"] = comfy.nested_tensor.NestedTensor((video, audio))
@@ -100,9 +153,12 @@ def build_continuation(latent, source_video, source_audio, context_frames, carry
     return out, carried_video, carried_audio, ticks
 
 
-def build_ending(latent, source_video, source_audio, context_frames, carry_audio, start_frames=0):
+def build_ending(latent, source_video, source_audio, context_frames, carry_audio, start_frames=0, *,
+                 audio_continuation="freeze"):
     """Freeze the next segment's opening overlap at this segment's end, keeping its start mask."""
     node = "H3 Timeline"
+    if audio_continuation not in ("freeze", "guide"):
+        raise ValueError(f"{node}: audio_continuation must be 'freeze' or 'guide', got {audio_continuation!r}")
     video, audio = split_h3_latent(latent, node)
     if source_video.shape[3:] != video.shape[3:]:
         raise ValueError(f"{node}: the next box has a different resolution; render it at this resolution first")
@@ -123,7 +179,7 @@ def build_ending(latent, source_video, source_audio, context_frames, carry_audio
     video[:, :, -tokens:] = ending_video
     video_mask[:, :, -tokens:] = 0
     ending_audio = None
-    if carry_audio:
+    if carry_audio and audio_continuation == "freeze":
         ticks = ticks_for_frames(context_frames)
         start = audio_tail_start(frames_for_tokens(video.shape[2]), audio.shape[-1], context_frames)
         if source_audio.shape[-1] < ticks or audio.shape[-1] < ticks:
@@ -251,15 +307,20 @@ def window(video, audio, start, frames, vae=None):
 
 
 def drop_guides_before(conditioning, frame, end_frame=None):
-    """Remove guides in frozen start/end frames; returns (conditioning, count removed)."""
+    """Remove video guides in frozen start/end frames; preserves audio-only `cond_audio` guides.
+    Returns (conditioning, count removed)."""
     if conditioning is None:
         return None, 0
     out, removed = [], 0
     for embedding, meta in conditioning:
         keyframes = meta.get("minimax_keyframes")
         if keyframes:
-            kept = [kf for kf in keyframes if kf["resolved_frame_index"] >= frame
-                    and (end_frame is None or kf["resolved_frame_index"] < end_frame)]
+            kept = [
+                kf for kf in keyframes
+                if (kf.get("latent") is None and kf.get("audio_latent") is not None)
+                or (kf["resolved_frame_index"] >= frame
+                    and (end_frame is None or kf["resolved_frame_index"] < end_frame))
+            ]
             removed = max(removed, len(keyframes) - len(kept))
             # the model treats any keyframe list as present, so an empty one must go entirely
             meta = {k: v for k, v in meta.items() if k != "minimax_keyframes"}
@@ -285,22 +346,121 @@ def carried_difference(video, audio, carried_video, carried_audio, at_end=False,
     return diff
 
 
-def join_chain(parts):
-    """One H3 audio+video latent for a run of continuing segments: `parts` are (video, audio, context_frames) in
-    order. Each segment after the first loses the leading latents it carried, so the result is the movie once, on
-    the 5k+2 latent grid that windowed sampling needs."""
+def stitch_audio_latents(
+    prev_audio: torch.Tensor,
+    cur_audio: torch.Tensor,
+    prev_frames: int,
+    context_frames: int,
+    *,
+    crossfade_ticks: int = AUDIO_LATENT_CROSSFADE_TICKS,
+    tolerance: float = AUDIO_LATENT_EXACT_TOLERANCE,
+    prev_clip_ticks: int | None = None,
+) -> tuple[torch.Tensor, bool]:
+    """Join two continuing audio latents `[B, 32, 2, T]` on H3's 40 Hz grid with adaptive cosine crossfade.
+
+    `prev_audio` may be an already-stitched cumulative scene latent; when it spans multiple clips, pass
+    `prev_clip_ticks` (the tick length of the immediately preceding clip) so `audio_tail_start` trims
+    only any stray trailing tick of that last clip without truncating earlier clips.
+
+    Returns `(stitched_audio, crossfaded)`. When the carried overlap matches within `tolerance` (standard
+    frozen carry), concatenates bit-exact without modifying any tick. When overlaps diverge (`guide` mode,
+    `audio_feather > 0`, or `carry_audio=False`), applies a symmetric raised-cosine blend across up to
+    `crossfade_ticks` ticks right before the seam.
+    """
+    prev = prev_audio[:1]
+    cur = cur_audio[:1].to(device=prev.device, dtype=prev.dtype)
+    if context_frames <= 0:
+        return torch.cat([prev, cur], dim=-1), False
+    ov = ticks_for_frames(context_frames)
+    if ov <= 0:
+        return torch.cat([prev, cur], dim=-1), False
+    last_clip_ticks = int(prev.shape[-1]) if prev_clip_ticks is None else int(prev_clip_ticks)
+    local_tail_start = audio_tail_start(prev_frames, last_clip_ticks, context_frames)
+    drop_tail = max(0, last_clip_ticks - (local_tail_start + ov))
+    prev_head_end = max(0, int(prev.shape[-1]) - drop_tail)
+    eff_ov = min(ov, prev_head_end, int(cur.shape[-1]))
+    if eff_ov <= 0:
+        return torch.cat([prev[..., :prev_head_end], cur], dim=-1), False
+
+    prev_ov = prev[..., prev_head_end - eff_ov : prev_head_end]
+    cur_ov = cur[..., :eff_ov]
+    max_diff = float((prev_ov.float() - cur_ov.float()).abs().max())
+    if max_diff <= tolerance:
+        return torch.cat([prev[..., :prev_head_end], cur[..., eff_ov:]], dim=-1), False
+
+    b = min(max(0, int(crossfade_ticks)), eff_ov)
+    if b <= 0:
+        return torch.cat([prev[..., :prev_head_end], cur[..., eff_ov:]], dim=-1), False
+    t = (torch.arange(b, device=prev.device, dtype=torch.float32) + 0.5) / b
+    w = (0.5 * (1.0 - torch.cos(math.pi * t))).view(1, 1, 1, b)
+    blended = (
+        (1.0 - w) * prev[..., prev_head_end - b : prev_head_end].float()
+        + w * cur[..., eff_ov - b : eff_ov].float()
+    ).to(prev.dtype)
+    stitched = torch.cat([prev[..., : prev_head_end - b], blended, cur[..., eff_ov:]], dim=-1)
+    return stitched, True
+
+
+def stitch_scene_latents(
+    parts,
+    *,
+    crossfade_ticks: int = AUDIO_LATENT_CROSSFADE_TICKS,
+    tolerance: float = AUDIO_LATENT_EXACT_TOLERANCE,
+) -> tuple[torch.Tensor, torch.Tensor | None, dict]:
+    """Stitch one contiguous same-scene chain of `(video, audio, context_frames)` segments.
+
+    Returns `(stitched_video, stitched_audio_or_none, stats)` where `stats` records `crossfaded_seams`
+    and `exact_seams`. Unlike `join_chain`, allows `parts[0]` to carry a non-zero leading `context_frames`
+    (for mid-chain exports or stale-lineage scene starts) while still requiring `context_frames > 0` for
+    every continuation after `parts[0]`.
+    """
     if not parts:
         raise ValueError("a chain needs at least one segment")
-    videos, audios = [], []
+    videos = []
+    stitched_audio = None
+    prev_frames = 0
+    prev_audio_ticks = 0
+    crossfaded_seams = 0
+    exact_seams = 0
     for position, (video, audio, context) in enumerate(parts):
         if position and not context:
             raise ValueError(f"segment {position + 1} is a cut, not a continuation; only continuing segments join")
-        if position == 0 and context:
-            raise ValueError("the first segment of a chain must start fresh")
-        tokens = tokens_for_frames(context) if context else 0
-        ticks = ticks_for_frames(context)
         if video.shape[3:] != parts[0][0].shape[3:]:
             raise ValueError("resolution changed inside the chain")
+        tokens = tokens_for_frames(context) if (position and context) else 0
         videos.append(video[:1, :, tokens:])
-        audios.append(audio[:1, ..., ticks:])
-    return comfy.nested_tensor.NestedTensor((torch.cat(videos, dim=2), torch.cat(audios, dim=-1)))
+        if audio is not None:
+            if stitched_audio is None:
+                stitched_audio = audio[:1]
+            else:
+                stitched_audio, faded = stitch_audio_latents(
+                    stitched_audio,
+                    audio[:1],
+                    prev_frames,
+                    context,
+                    crossfade_ticks=crossfade_ticks,
+                    tolerance=tolerance,
+                    prev_clip_ticks=prev_audio_ticks,
+                )
+                if faded:
+                    crossfaded_seams += 1
+                else:
+                    exact_seams += 1
+            prev_audio_ticks = int(audio.shape[-1])
+        prev_frames = frames_for_tokens(video.shape[2])
+    return torch.cat(videos, dim=2), stitched_audio, {
+        "crossfaded_seams": crossfaded_seams,
+        "exact_seams": exact_seams,
+    }
+
+
+def join_chain(parts):
+    """One H3 audio+video latent for a run of continuing segments: `parts` are (video, audio, context_frames) in
+    order. Each segment after the first loses the leading latents it carried, so the result is the movie once, on
+    the 5k+2 latent grid that windowed sampling needs, with adaptive 4-tick audio crossfade on diverged overlaps."""
+    if not parts:
+        raise ValueError("a chain needs at least one segment")
+    if parts[0][2]:
+        raise ValueError("the first segment of a chain must start fresh")
+    video, audio, _ = stitch_scene_latents(parts)
+    return comfy.nested_tensor.NestedTensor((video, audio))
