@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 30 (`SPJ1`–`SPJ6`, Structured Prompt JSON Schema `prompt_spec` v1) complete on isolated worktree branch `feat/structured-prompt-json` (`.worktrees/feat-structured-prompt-json`, stacked on `feat/join-bridges` @ `c3b48e8`); awaiting user validation / integration choice.
-**Current Phase:** Phase 30: Structured Prompt JSON Schema (prompt_spec v1)
+**Status:** Phase 31 (`CA1`–`CA5`, Physical Axis Camera Categorization & 2-Axis Combiner + camera-spill guardrails) complete on isolated worktree branch `feat/camera-axis-combos` (`.worktrees/feat-camera-axis-combos`, stacked on `feat/structured-prompt-json` @ `d421de8`); awaiting user validation / integration choice.
+**Current Phase:** Phase 31: Physical Axis Camera Categorization & 2-Axis Combiner
 
 ## Phase Ledgers
+
+- [Physical Axis Camera Categorization & 2-Axis Combiner](phases/2026-12-22-camera-axis-combos.md)
 
 - [Structured Prompt JSON Schema (prompt_spec v1)](phases/2026-12-21-structured-prompt-json.md)
 
@@ -69,37 +71,37 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 283,
-  "phase": "Phase 30: Structured Prompt JSON Schema (prompt_spec v1)",
+  "revision": 284,
+  "phase": "Phase 31: Physical Axis Camera Categorization & 2-Axis Combiner",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Persist typed prompt_spec v1 JSON as authoritative structured shot source of truth with deterministic Python/JS compilation, AI Writer/Field Assist/Cast/UI binding, and full MCP/docs/skills parity on feat/structured-prompt-json (SPJ1-SPJ6).",
-  "done_when": "SPJ1-SPJ6 pass all targeted, parity, docs, and full repository verification gates.",
-  "last_completed": "SPJ6 complete on 84e6671: all 12 whole-branch review findings (#1-#12) resolved via TDD and all fresh verification gates passed with zero remaining findings.",
+  "goal": "Reorganize Visual Camera Picker around 10 physical camera axes, 5 movement tabs, 30 movements (+6 Google Flow GIFs), 12 combo recipes, and a hard 2-axis combiner across prompt_spec v1, Join Bridges, Story Writer, Field Assist, Studio UI, and MCP, plus mirrored non_camera_field_camera_leak linting, native save prompt_warnings, and strict camera-isolation guardrails on feat/camera-axis-combos (CA1-CA5).",
+  "done_when": "CA1-CA5 pass all targeted, parity, docs, skill-pack, and full repository verification gates with zero Critical or Important review findings.",
+  "last_completed": "CA5 complete on 44472a2: mirrored Python+JS non_camera_field_camera_leak linter, UI click-to-jump, agent_api/projects.py:save() prompt_warnings, Story Writer/AI Convert/Field Assist camera isolation, and MCP author_story/docs/skills hardening cleared cold review (0 Critical, 0 Important) and all fresh verification gates.",
   "in_progress": "None",
   "next": {
-    "action": "Await user validation / integration choice (Draft PR stacked on PR #160, sync ComfyUI Studio node to feat/structured-prompt-json, or integrate branches).",
-    "reason": "Phase 30 (SPJ1-SPJ6) is complete and verified on feat/structured-prompt-json."
+    "action": "Await user validation / integration choice (Draft PR stacked on PR #161, sync ComfyUI Studio node to feat/camera-axis-combos, or integrate stacked branches).",
+    "reason": "Phase 31 (CA1-CA5) is complete and verified on feat/camera-axis-combos."
   },
   "files": [],
   "repository": {
-    "branch": "feat/structured-prompt-json",
-    "head": "84e6671",
+    "branch": "feat/camera-axis-combos",
+    "head": "44472a2",
     "dirty": [],
     "dirty_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check c3b48e8..HEAD",
-    "last_run": "node tools/module_versions.mjs --check && node tests/run.mjs && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check c3b48e8..HEAD",
+    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check d421de8..HEAD",
+    "last_run": "node tools/module_versions.mjs --check && node tests/run.mjs && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check d421de8..HEAD",
     "status": "passed",
-    "detail": "84e6671: 796/796 JS/Web PASS (0 fail), 1286/1302 Host Python PASS (0 failures, 16 pre-existing upstream ComfyUI PromptExecutor.success errors matching main f0599a6), 5/5 test_mcp_coverage_guardrail PASS, 4/4 test_skill_pack PASS (all SKILL.md <= 11154B), 103/103 MCP adapter PASS, strict MkDocs PASS (0 warnings, 0.61s), module_versions clean, git diff --check c3b48e8..HEAD exit 0."
+    "detail": "44472a2: 805/805 JS/Web PASS (0 fail), 1300/1316 Host Python PASS (0 failures, 16 pre-existing upstream ComfyUI PromptExecutor.success errors matching main f0599a6), 5/5 test_mcp_coverage_guardrail PASS, 4/4 test_skill_pack PASS (all 8 SKILL.md <= 11667B), 109/109 MCP adapter PASS (0 forbidden imports), strict MkDocs PASS (0 warnings, 0.68s), module_versions clean, git diff --check d421de8..HEAD exit 0."
   },
   "blockers": [],
   "reload": [
     "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-12-21-structured-prompt-json.md",
-    "docs/superpowers/specs/2026-12-21-structured-prompt-json-design.md",
-    "docs/superpowers/plans/2026-12-21-structured-prompt-json.md"
+    "docs/roadmap-discipline/phases/2026-12-22-camera-axis-combos.md",
+    "docs/superpowers/specs/2026-12-22-camera-axis-combos-design.md",
+    "docs/superpowers/plans/2026-12-22-camera-axis-combos.md"
   ]
 }
 ```
