@@ -1252,3 +1252,43 @@ class TimelineEditTest(unittest.TestCase):
                         self.assertNotIn(alias.name.split('.')[0], forbidden, msg=str(py_path))
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     self.assertNotIn(node.module.split('.')[0], forbidden, msg=str(py_path))
+
+    def test_h3_timeline_edit_passes_through_prompt_warnings_from_save(self):
+        expected_warnings = [{
+            'box_id': 'b1',
+            'code': 'non_camera_field_camera_leak',
+            'severity': 'warning',
+            'shot': 1,
+            'path': 'shots[0].action_chain.primary_action',
+            'message': "Shot 1 action_chain.primary_action mentions camera wording ('dolly in'); move camera framing/motion/lens/focus into composition or camera_chain.",
+        }]
+        base_save = self.host.routes[('POST', '/h3c/agent/projects/save')]
+
+        def save_with_warnings(request):
+            status, payload = base_save(request)
+            if status == 200:
+                payload = {**payload, 'prompt_warnings': expected_warnings}
+            return status, payload
+
+        self.host.routes[('POST', '/h3c/agent/projects/save')] = save_with_warnings
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(
+                op='set_prompt_spec',
+                box_id='b1',
+                prompt_spec={
+                    'version': 1,
+                    'advanced': True,
+                    'shots': [{'number': 1, 'action_chain': {'primary_action': 'Quick dolly in as she turns'}}],
+                },
+            )],
+        )
+        self.assertEqual(res['applied_operations'], ['set_prompt_spec:b1'])
+        self.assertEqual(res.get('prompt_warnings'), expected_warnings)
+
+        # Tool docstrings direct agents toward prompt_spec v1 camera isolation and lint checks.
+        self.assertIn('prompt_warnings', self.tools.h3_timeline_edit.__doc__ or '')
+        self.assertIn('camera_chain', self.tools.h3_timeline_edit.__doc__ or '')
+        self.assertIn('non_camera_field_camera_leak', self.tools.h3_prompt_fields.__doc__ or '')
+        self.assertIn('prompt_spec', self.tools.h3_story_run.__doc__ or '')

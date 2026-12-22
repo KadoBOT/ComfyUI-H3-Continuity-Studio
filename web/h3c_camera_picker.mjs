@@ -1,6 +1,6 @@
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import {icon} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {canCombineMovements} from './h3c_prompt_spec.mjs?v=bf90713523a1';
+import {canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
 const FRAMING_BY_ID = new Map(CAMERA_CATALOG.framing.map((p) => [p.id, p]));
 const MOVEMENT_BY_ID = new Map(CAMERA_CATALOG.movements.map((m) => [m.id, m]));

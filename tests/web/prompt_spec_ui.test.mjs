@@ -743,3 +743,44 @@ test('PromptFormPanel renders secondary camera fields, compound summary bar, and
   assert.match(rawModal.root.textContent, /Structured JSON/i);
   rawModal.close();
 });
+
+test('PromptFormPanel renders non_camera_field_camera_leak pills and jumps to subject_definitions, retention_analysis, shots style, and detail tabs', () => {
+  const spec = createEmptyPromptSpec({ advanced: true });
+  spec.subject_definitions = [
+    { target: '<Subject 1>', description: 'Nadia framed in a tight close-up', sources: [{ slot: 'image1', role: 'appearance' }] },
+  ];
+  spec.retention_analysis = [
+    { target: '<Subject 1>', shots: [1], scope: '', relationship: 'fully_preserved', detail: 'keep rack focus locked on her face' },
+  ];
+  spec.shots[0].style = 'Low-angle noir style';
+  spec.shots[0].lighting.atmosphere = 'Mist softens into dreamy bokeh';
+  spec.shots[0].action_chain.primary_action = '<Subject 1> sprints as the camera dollies in';
+
+  const h = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 192, exact: true, seed: 1, cut: true, prompt: '', prompt_spec: spec }],
+  });
+
+  const leakPills = findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === 'non_camera_field_camera_leak');
+  assert.equal(leakPills.length, 5);
+
+  const clickMatching = (needle) => {
+    const pill = findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === 'non_camera_field_camera_leak' && n.textContent.includes(needle))[0];
+    assert.ok(pill, `Expected non_camera_field_camera_leak pill mentioning ${needle}`);
+    pill.click();
+  };
+
+  clickMatching('subject_definitions[0].description');
+  assert.equal(h.panel.section, 'subject_definitions');
+
+  clickMatching('retention_analysis[0].detail');
+  assert.equal(h.panel.section, 'retention_analysis');
+
+  clickMatching('shots[0].style');
+  assert.equal(h.panel.section, 'shots');
+
+  clickMatching('shots[0].lighting.atmosphere');
+  assert.equal(h.panel.section, 'detail_lighting');
+
+  clickMatching('shots[0].action_chain.primary_action');
+  assert.equal(h.panel.section, 'detail_action');
+});

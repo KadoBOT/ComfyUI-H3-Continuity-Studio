@@ -425,6 +425,31 @@ _SUMMARY_CAMERA_RE = re.compile(
     r"bird'?s[- ]eye|worm'?s[- ]eye|over[- ]the[- ]shoulder|\bPOV\b|rack\s+focus|depth\s+of\s+field|bokeh)\b",
     re.I,
 )
+_NON_CAMERA_FIELD_CAMERA_RE = re.compile(
+    r"\b(?:"
+    r"camera\s+(?:moves?|glides?|tracks?|doll(?:y|ies)|trucks?|pans?|tilts?|orbits?|pushes?|pulls?|rises?|descends?|swoops?|dives?|skims?|sweeps?|circles?|arcs?|rolls?|zooms?|holds?|locks?|stays?\s+static|vantage|angle|position|height|placement|movement|motion|framing)|"
+    r"(?:static|locked[- ]off|fixed|handheld|aerial|overhead|low[- ]angle|high[- ]angle|tracking|dolly|crane|drone|fpv|pov|selfie)\s+camera|"
+    r"extreme\s+(?:wide|long|close[- ]?up)(?:\s+shot)?|"
+    r"(?:wide|long|full|medium|cowboy|two|three|group|establishing|master|aerial|overhead|tracking|static|dolly|crane|drone|arc|orbit|pov|handheld)\s+shot|"
+    r"close[- ]up|low[- ]angle|high[- ]angle|dutch\s+angle|bird'?s[- ]eye|worm'?s[- ]eye|over[- ]the[- ]shoulder|"
+    r"OTS\s+(?:shot|framing|angle|view)|point[- ]of[- ]view|POV|"
+    r"top[- ]down\s+(?:view|angle|shot|framing|perspective)|eye[- ]level\s+(?:shot|angle|framing|camera)|"
+    r"dolly(?:\s+in|\s+out|\s+zoom)?|truck(?:s|ing)?\s+(?:left|right)|pedestal(?:s|ing)?\s+(?:up|down)|"
+    r"pan(?:s|ning)?\s+(?:left|right)|whip[- ]pan|"
+    r"(?:slow|fast|smooth|gentle|vertical|camera|shot|lens)\s+tilt(?:s|ing)?\s+(?:up|down)|"
+    r"crane\s+(?:up|down)|zoom(?:s|ing)?\s+(?:in|out)|crash\s+zoom|snap\s+zoom|"
+    r"side\s+tracking|backward\s+tracking|follow\s+tracking|ground\s+skim|s[- ]curve\s+glide|"
+    r"bullet\s+time|barrel\s+roll|fpv\s+flythrough|"
+    r"drone\s+(?:aerial|shot|overview|flyover)|aerial\s+(?:overview|shot|view|glide|flyover)|"
+    r"handheld\s+(?:shot|camera|drift|shake)|(?:360(?:°|\s*deg(?:ree)?s?)?|reverse)\s+orbit|"
+    r"fisheye|(?:8|12|14|16|18|24|28|35|50|85|105|135|200)\s*mm\s+lens|"
+    r"wide[- ]angle\s+lens|telephoto\s+lens|macro\s+lens|"
+    r"rack\s+focus|pull(?:s|ing)?\s+focus|depth\s+of\s+field|shallow\s+focus|deep\s+focus|"
+    r"soft[- ]focus|out[- ]of[- ]focus|(?:sharp\s+)?(?:foreground|background|midground)\s+focus|"
+    r"bokeh|defocused\s+(?:foreground|background)|(?:foreground|background)\s+blur"
+    r")\b",
+    re.I,
+)
 
 # Screen-FX regexes mirrored identically from h3_continuity/h3_prompt_validate.py:675-716
 _SCREEN_FX_PATTERNS = (
@@ -1359,6 +1384,42 @@ def _iter_leaf_strings(spec: dict):
             yield shot_num, f"{prefix}.dialogue[{j}].text", dlg.get("text") or ""
 
 
+def _iter_non_camera_strings(spec: dict):
+    yield None, "style", spec.get("style") or ""
+    for i, item in enumerate(spec.get("subject_definitions") or ()):
+        yield None, f"subject_definitions[{i}].description", item.get("description") or ""
+    for i, item in enumerate(spec.get("retention_analysis") or ()):
+        yield None, f"retention_analysis[{i}].detail", item.get("detail") or ""
+    yield None, "overall_soundscape", spec.get("overall_soundscape") or ""
+    yield None, "non_diegetic_music", spec.get("non_diegetic_music") or ""
+    for i, shot in enumerate(spec.get("shots") or ()):
+        shot_num = i + 1
+        prefix = f"shots[{i}]"
+        yield shot_num, f"{prefix}.style", shot.get("style") or ""
+        state = shot.get("subject_state") or {}
+        for key in ("summary", "gaze", "expression", "breathing", "posture", "hands"):
+            yield shot_num, f"{prefix}.subject_state.{key}", state.get(key) or ""
+        act = shot.get("action_chain") or {}
+        for key in ("initial_state", "trigger", "primary_action"):
+            yield shot_num, f"{prefix}.action_chain.{key}", act.get(key) or ""
+        for j, extra in enumerate(act.get("additional_actions") or ()):
+            yield shot_num, f"{prefix}.action_chain.additional_actions[{j}]", extra or ""
+        for key in ("displacement", "contact_or_reaction", "final_state"):
+            yield shot_num, f"{prefix}.action_chain.{key}", act.get(key) or ""
+        env = shot.get("environment_feedback") or {}
+        yield shot_num, f"{prefix}.environment_feedback.physical_response", env.get("physical_response") or ""
+        for j, eff in enumerate(env.get("effects") or ()):
+            for key in ("trigger", "effect", "motion", "response"):
+                yield shot_num, f"{prefix}.environment_feedback.effects[{j}].{key}", eff.get(key) or ""
+        light = shot.get("lighting") or {}
+        for key in ("lighting", "light_direction", "colour_contrast", "reflections", "atmosphere", "materials"):
+            yield shot_num, f"{prefix}.lighting.{key}", light.get(key) or ""
+        cont = shot.get("continuity") or {}
+        for key in ("continuity", "recovery"):
+            yield shot_num, f"{prefix}.continuity.{key}", cont.get(key) or ""
+        yield shot_num, f"{prefix}.scene_sound", shot.get("scene_sound") or ""
+
+
 def lint_prompt_spec(spec: dict, *, allowed_context: str = "", shared_prompt: str = "") -> list[dict]:
     norm = normalize_prompt_spec(spec)
     warnings = []
@@ -1496,6 +1557,25 @@ def lint_prompt_spec(spec: dict, *, allowed_context: str = "", shared_prompt: st
                     "subject": tag,
                     "message": f"{tag} referenced at {path} is not defined in subject_definitions or shared timeline prompt.",
                 })
+
+    # 7. Non-camera field camera leak (at most 1 warning per path; skips summary, composition, camera_chain, dialogue)
+    seen_camera_leak = set()
+    for shot_num, path, text in _iter_non_camera_strings(norm):
+        if not text or path in seen_camera_leak:
+            continue
+        m = _NON_CAMERA_FIELD_CAMERA_RE.search(text)
+        if not m:
+            continue
+        seen_camera_leak.add(path)
+        matched = m.group(0)
+        warnings.append({
+            "code": "non_camera_field_camera_leak",
+            "severity": "warning",
+            "shot": shot_num,
+            "path": path,
+            "match": matched,
+            "message": f"Non-camera field {path} contains camera/framing/lens phrasing ('{matched}'); move camera, lens, and focus wording into composition or camera_chain so camera edits never contradict this field.",
+        })
 
     return warnings
 

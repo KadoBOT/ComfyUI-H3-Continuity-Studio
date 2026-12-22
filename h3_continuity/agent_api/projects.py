@@ -393,6 +393,59 @@ def _sync_controls(snapshot, ui, api):
             node['widgets_values_named'][port] = value
 
 
+def _lint_timeline_prompt_specs(line):
+    if not isinstance(line, dict):
+        return []
+    shared_prompt = line.get('prompt') if isinstance(line.get('prompt'), str) else ''
+    bible = line.get('bible') if isinstance(line.get('bible'), dict) else {}
+    bible_style = bible.get('style')
+    if isinstance(bible_style, dict):
+        look = bible_style.get('look') if isinstance(bible_style.get('look'), str) else ''
+    elif isinstance(bible_style, str):
+        look = bible_style
+    else:
+        look = ''
+    allowed_context = '\n'.join(part for part in (shared_prompt, look) if part)
+    warnings = []
+    for box in line.get('boxes') or ():
+        if not isinstance(box, dict):
+            continue
+        box_id = box.get('id')
+        if box.get('prompt_spec') is not None:
+            for item in prompt_spec.lint_prompt_spec(
+                box['prompt_spec'],
+                allowed_context=allowed_context,
+                shared_prompt=shared_prompt,
+            ):
+                warnings.append({
+                    'box_id': box_id,
+                    'code': item['code'],
+                    'severity': item['severity'],
+                    'shot': item['shot'],
+                    'path': item['path'],
+                    'message': item['message'],
+                })
+        for layer in box.get('layers') or ():
+            if not isinstance(layer, dict) or layer.get('prompt_spec') is None:
+                continue
+            layer_id = layer.get('id')
+            for item in prompt_spec.lint_prompt_spec(
+                layer['prompt_spec'],
+                allowed_context=allowed_context,
+                shared_prompt=shared_prompt,
+            ):
+                warnings.append({
+                    'box_id': box_id,
+                    'layer_id': layer_id,
+                    'code': item['code'],
+                    'severity': item['severity'],
+                    'shot': item['shot'],
+                    'path': item['path'],
+                    'message': item['message'],
+                })
+    return warnings
+
+
 def save(target, expected_revision, document):
     with nodes.SEQUENCE_LOCK, project_store.LOCK:
         target, current, snapshot, ui, revision = _current(target)
@@ -410,6 +463,7 @@ def save(target, expected_revision, document):
         except ValueError as error:
             raise APIError('invalid_document', str(error), status=400) from error
         timeline.parse(_json(document['timeline']))
+        prompt_warnings = _lint_timeline_prompt_specs(document['timeline'])
         title = document.get('title') if isinstance(document.get('title'), str) else ((current or {}).get('title') or 'Untitled project')
         sequence = document.get('sequence') if isinstance(document.get('sequence'), str) and document['sequence'].strip() else (existing_seq or 'timeline')
         sequence = _guard_sequence(sequence) or 'timeline'
@@ -444,7 +498,10 @@ def save(target, expected_revision, document):
             project_store.save_workflow_snapshot(pid, updated_ui, api, extra=extra)
         else:
             project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings)
-        return read(target)
+        result = read(target)
+        if prompt_warnings:
+            result['prompt_warnings'] = prompt_warnings
+        return result
 
 
 def context(target, expected_revision, operation):

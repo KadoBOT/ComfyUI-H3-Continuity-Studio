@@ -9,6 +9,25 @@ FIELD_ASSIST_LOCK = asyncio.Lock()
 MAX_FEEDBACK_CHARS = 2000
 MAX_BLOCK_FIELDS = 80
 NON_CLEARABLE_FIELDS: frozenset[str] = frozenset({"subject_description", "shot_description", "dialogue_words"})
+_CAMERA_FIELD_KEYS: frozenset[str] = frozenset({
+    "shot_size",
+    "composition",
+    "camera_position",
+    "camera_movement",
+    "camera_direction",
+    "camera_secondary_movement",
+    "camera_secondary_direction",
+    "camera_speed",
+    "camera_amplitude",
+    "camera_subject",
+    "focus",
+    "depth_of_field",
+})
+_NON_CAMERA_ISOLATION_RULE = (
+    "Camera-isolation rule: Keep camera framing, shot size, camera angle, lens choice, camera movement, "
+    "focus pulls, bokeh, and depth-of-field wording strictly out of this non-camera text — those controls "
+    "live exclusively inside `shots[].composition` and `shots[].camera_chain` so future camera edits never contradict it."
+)
 BUSY_MESSAGE = "Another AI prompt request is already running. Wait or cancel it first."
 EMPTY_OUTPUT_MESSAGE = "The AI returned an empty suggestion. Try again."
 NO_BLOCK_CHANGES_MESSAGE = "The AI returned no usable changes for this block. Try again."
@@ -835,8 +854,21 @@ def build_prompts(
     if resolved_key == "summary" or clean_fp == "summary":
         sys_parts.append(
             "Summary rule: Keep summary strictly camera-free—describe story/subject intent and visual outcome only; "
-            "never mention camera angles, shot sizes, framing, lenses, or camera movements so future camera edits never contradict it."
+            "never mention camera angles, shot sizes, framing, lenses, focus pulls, bokeh, depth of field, or camera "
+            "movements so future camera edits never contradict it."
         )
+    else:
+        is_camera_field = (
+            resolved_key in _CAMERA_FIELD_KEYS
+            or ".composition." in clean_fp
+            or ".camera_chain." in clean_fp
+        )
+        if (
+            not is_camera_field
+            and resolved_key not in ("dialogue_words", "dialogue_delivery")
+            and (effective_spec is not None or resolved_key != "shot_description")
+        ):
+            sys_parts.append(_NON_CAMERA_ISOLATION_RULE)
     if effective_spec is not None:
         sys_parts.append(
             "Structured JSON prompt rule: This clip uses `prompt_spec` v1 compiled into clean natural prose. "
@@ -1733,6 +1765,14 @@ def build_block_prompts(
             "neighboring chain steps. Use canonical lowercase enum tokens for camera_speed (slow, normal, fast) "
             "and camera_amplitude (small, normal, large)."
         )
+    has_non_camera_slots = any(
+        item["field_key"] not in _CAMERA_FIELD_KEYS
+        and item["field_key"] not in ("dialogue_words", "dialogue_delivery")
+        and (is_structured or item["field_key"] != "shot_description")
+        for _, item in slot_entries
+    )
+    if block_key != "detail_camera" and has_non_camera_slots:
+        sys_parts.append(_NON_CAMERA_ISOLATION_RULE)
     if "dialogue_words" in distinct_keys:
         sys_parts.append(
             "Duration limit: Playable shot duration strictly overrides and caps the writing style's word/sentence "

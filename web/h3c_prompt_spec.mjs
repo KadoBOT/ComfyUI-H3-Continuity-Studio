@@ -388,6 +388,7 @@ const SHALLOW_FOCUS_RE = /\b(?:rack\s+focus|pull\s+focus|shallow(?:\s+depth)?|bo
 const SHALLOW_DOF_RE = /\b(?:shallow\s+depth\s+of\s+field|heavy\s+bokeh|razor[- ]thin\s+(?:depth|focus))\b/i;
 const DEEP_FOCUS_RE = /\b(?:everything\s+in\s+sharp\s+focus|deep\s+focus|front[- ]to[- ]back\s+sharp)\b/i;
 const SUMMARY_CAMERA_RE = /\b(?:dolly(?:\s+in|\s+out|\s+zoom)?|pan(?:s|ning)?\s+(?:left|right)|tilt(?:s|ing)?\s+(?:up|down)|orbit(?:s|ing)?|tracking\s+shot|side\s+tracking|crane\s+(?:up|down)|drone\s+(?:aerial|shot|overview)|aerial\s+(?:overview|shot|view|glide)|handheld\s+(?:shot|camera|drift)|zoom(?:s|ing)?\s+(?:in|out)|crash\s+zoom|whip[- ]pan|fisheye|wide\s+shot|medium\s+shot|close[- ]up|low[- ]angle|high[- ]angle|bird'?s[- ]eye|worm'?s[- ]eye|over[- ]the[- ]shoulder|POV|rack\s+focus|depth\s+of\s+field|bokeh)\b/i;
+const NON_CAMERA_FIELD_CAMERA_RE = /\b(?:camera\s+(?:moves?|glides?|tracks?|doll(?:y|ies)|trucks?|pans?|tilts?|orbits?|pushes?|pulls?|rises?|descends?|swoops?|dives?|skims?|sweeps?|circles?|arcs?|rolls?|zooms?|holds?|locks?|stays?\s+static|vantage|angle|position|height|placement|movement|motion|framing)|(?:static|locked[- ]off|fixed|handheld|aerial|overhead|low[- ]angle|high[- ]angle|tracking|dolly|crane|drone|fpv|pov|selfie)\s+camera|extreme\s+(?:wide|long|close[- ]?up)(?:\s+shot)?|(?:wide|long|full|medium|cowboy|two|three|group|establishing|master|aerial|overhead|tracking|static|dolly|crane|drone|arc|orbit|pov|handheld)\s+shot|close[- ]up|low[- ]angle|high[- ]angle|dutch\s+angle|bird'?s[- ]eye|worm'?s[- ]eye|over[- ]the[- ]shoulder|OTS\s+(?:shot|framing|angle|view)|point[- ]of[- ]view|POV|top[- ]down\s+(?:view|angle|shot|framing|perspective)|eye[- ]level\s+(?:shot|angle|framing|camera)|dolly(?:\s+in|\s+out|\s+zoom)?|truck(?:s|ing)?\s+(?:left|right)|pedestal(?:s|ing)?\s+(?:up|down)|pan(?:s|ning)?\s+(?:left|right)|whip[- ]pan|(?:slow|fast|smooth|gentle|vertical|camera|shot|lens)\s+tilt(?:s|ing)?\s+(?:up|down)|crane\s+(?:up|down)|zoom(?:s|ing)?\s+(?:in|out)|crash\s+zoom|snap\s+zoom|side\s+tracking|backward\s+tracking|follow\s+tracking|ground\s+skim|s[- ]curve\s+glide|bullet\s+time|barrel\s+roll|fpv\s+flythrough|drone\s+(?:aerial|shot|overview|flyover)|aerial\s+(?:overview|shot|view|glide|flyover)|handheld\s+(?:shot|camera|drift|shake)|(?:360(?:°|\s*deg(?:ree)?s?)?|reverse)\s+orbit|fisheye|(?:8|12|14|16|18|24|28|35|50|85|105|135|200)\s*mm\s+lens|wide[- ]angle\s+lens|telephoto\s+lens|macro\s+lens|rack\s+focus|pull(?:s|ing)?\s+focus|depth\s+of\s+field|shallow\s+focus|deep\s+focus|soft[- ]focus|out[- ]of[- ]focus|(?:sharp\s+)?(?:foreground|background|midground)\s+focus|bokeh|defocused\s+(?:foreground|background)|(?:foreground|background)\s+blur)\b/i;
 
 const SCREEN_FX_PATTERNS = [
   ['vignette', /\bvignett(?:e|ed|ing)\b/gi],
@@ -1257,6 +1258,54 @@ function iterLeafStrings(spec) {
   return out;
 }
 
+function iterNonCameraStrings(spec) {
+  const out = [[null, 'style', spec.style || '']];
+  (spec.subject_definitions ?? []).forEach((item, i) => {
+    out.push([null, `subject_definitions[${i}].description`, item?.description || '']);
+  });
+  (spec.retention_analysis ?? []).forEach((item, i) => {
+    out.push([null, `retention_analysis[${i}].detail`, item?.detail || '']);
+  });
+  out.push([null, 'overall_soundscape', spec.overall_soundscape || '']);
+  out.push([null, 'non_diegetic_music', spec.non_diegetic_music || '']);
+  (spec.shots ?? []).forEach((shot, i) => {
+    const shotNum = i + 1;
+    const prefix = `shots[${i}]`;
+    out.push([shotNum, `${prefix}.style`, shot.style || '']);
+    const state = shot.subject_state ?? {};
+    for (const k of ['summary', 'gaze', 'expression', 'breathing', 'posture', 'hands']) {
+      out.push([shotNum, `${prefix}.subject_state.${k}`, state[k] || '']);
+    }
+    const act = shot.action_chain ?? {};
+    for (const k of ['initial_state', 'trigger', 'primary_action']) {
+      out.push([shotNum, `${prefix}.action_chain.${k}`, act[k] || '']);
+    }
+    (act.additional_actions ?? []).forEach((extra, j) => {
+      out.push([shotNum, `${prefix}.action_chain.additional_actions[${j}]`, extra || '']);
+    });
+    for (const k of ['displacement', 'contact_or_reaction', 'final_state']) {
+      out.push([shotNum, `${prefix}.action_chain.${k}`, act[k] || '']);
+    }
+    const env = shot.environment_feedback ?? {};
+    out.push([shotNum, `${prefix}.environment_feedback.physical_response`, env.physical_response || '']);
+    (env.effects ?? []).forEach((eff, j) => {
+      for (const k of ['trigger', 'effect', 'motion', 'response']) {
+        out.push([shotNum, `${prefix}.environment_feedback.effects[${j}].${k}`, eff[k] || '']);
+      }
+    });
+    const light = shot.lighting ?? {};
+    for (const k of ['lighting', 'light_direction', 'colour_contrast', 'reflections', 'atmosphere', 'materials']) {
+      out.push([shotNum, `${prefix}.lighting.${k}`, light[k] || '']);
+    }
+    const cont = shot.continuity ?? {};
+    for (const k of ['continuity', 'recovery']) {
+      out.push([shotNum, `${prefix}.continuity.${k}`, cont[k] || '']);
+    }
+    out.push([shotNum, `${prefix}.scene_sound`, shot.scene_sound || '']);
+  });
+  return out;
+}
+
 export function lintPromptSpec(spec, { allowedContext = '', sharedPrompt = '' } = {}) {
   const norm = normalizePromptSpec(spec);
   const warnings = [];
@@ -1400,6 +1449,23 @@ export function lintPromptSpec(spec, { allowedContext = '', sharedPrompt = '' } 
         });
       }
     }
+  }
+
+  const seenCameraLeak = new Set();
+  for (const [shotNum, path, text] of iterNonCameraStrings(norm)) {
+    if (!text || seenCameraLeak.has(path)) continue;
+    const m = NON_CAMERA_FIELD_CAMERA_RE.exec(text);
+    if (!m) continue;
+    seenCameraLeak.add(path);
+    const matched = m[0];
+    warnings.push({
+      code: 'non_camera_field_camera_leak',
+      severity: 'warning',
+      shot: shotNum,
+      path,
+      match: matched,
+      message: `Non-camera field ${path} contains camera/framing/lens phrasing ('${matched}'); move camera, lens, and focus wording into composition or camera_chain so camera edits never contradict this field.`,
+    });
   }
 
   return warnings;

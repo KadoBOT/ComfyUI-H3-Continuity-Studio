@@ -134,7 +134,7 @@ class StoryTools(ToolGroup):
         source: dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Start an async native Story/Cast/continuity job (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`). For `outline`/`write`, `replace_existing` is tri-state: omitted/`None` (`auto`) adapts unrendered clip structure to `total_seconds`/`clip_count` while preserving rendered clips, `True` replaces unrendered clips, and `False` keeps existing clip structure. Poll via `h3_job_status`; save proposals explicitly."""
+        """Start an async native Story/Cast/continuity job (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`). For `write`/`expand`/`ripple`, passing `advanced=True` emits structured `prompt_spec` v1 JSON with camera/framing/lens/focus/bokeh isolated inside `composition` + `camera_chain`. For `outline`/`write`, `replace_existing` is tri-state: omitted/`None` (`auto`) adapts unrendered clip structure to `total_seconds`/`clip_count` while preserving rendered clips, `True` replaces unrendered clips, and `False` keeps existing clip structure. Poll via `h3_job_status`; save proposals explicitly."""
         if total_seconds is not None and (isinstance(total_seconds, bool) or total_seconds < 0):
             raise StudioError('total_seconds must be a non-negative number.', code='invalid_arguments')
         if clip_count is not None and (isinstance(clip_count, bool) or clip_count < 0):
@@ -368,7 +368,7 @@ class StoryTools(ToolGroup):
         layer: str | None = None,
         tags: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Inspect and lint a raw H3 prompt, structured `prompt_spec` v1 JSON, or saved `target` + `box` (returns `{mode, prompt_spec, compiled_prompt, warnings, sections, summary}`)."""
+        """Inspect and lint a raw H3 prompt, structured `prompt_spec` v1 JSON, or saved `target` + `box` (returns `{mode, prompt_spec, compiled_prompt, warnings, sections, summary}`, linting `non_camera_field_camera_leak`, `summary_camera_leak`, `camera_height_clash`, `camera_axis_clash`, `dof_focus_clash`, `static_camera_motion_clash`, `unbound_subject_ref`, and `unsolicited_screen_fx`)."""
         provided = sum(x is not None for x in (prompt, prompt_spec, box))
         if provided != 1:
             raise StudioError(

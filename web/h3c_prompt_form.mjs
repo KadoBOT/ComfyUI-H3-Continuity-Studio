@@ -1,12 +1,12 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {MentionLayer} from './h3c_mentions.mjs?v=b3de9ad01de7';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=7df3163563ee';
+import {MentionLayer} from './h3c_mentions.mjs?v=5430c8e9230c';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=abb3e578db7f';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=a5303c0146e0';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=3f59f4665152';
-import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=bf90713523a1';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=b29dbd462b4d';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=7650a781b472';
+import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',shots:'shots',integrated_multimodal_description:'shots',
@@ -168,6 +168,9 @@ export class PromptFormPanel {
     let focusKey=null;
     if(w.code==='summary_camera_leak'||w.path==='summary'){tab='summary';focusKey='Summary';}
     else if(w.path==='style'){tab='shots';focusKey='Clip style';}
+    else if(w.path?.startsWith('subject_definitions')){tab='subject_definitions';}
+    else if(w.path?.startsWith('retention_analysis')){tab='retention_analysis';}
+    else if(w.path?.endsWith('.style')){tab='shots';focusKey=`Shot ${shot} Style`;}
     else if(w.code==='unbound_subject_ref'){tab='subject_definitions';}
     else if(w.code==='camera_height_clash'){tab='detail_camera';focusKey=`Shot ${shot} Camera position`;}
     else if(w.code==='dof_focus_clash'){tab='detail_camera';focusKey=`Shot ${shot} Depth of field`;}

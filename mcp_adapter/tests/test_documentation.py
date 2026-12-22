@@ -277,6 +277,30 @@ class DocumentationTest(unittest.TestCase):
                     f"{rel} references missing resource h3c://{directory}/{filename}",
                 )
 
+    def test_author_story_prompt_enforces_prompt_spec_and_camera_isolation(self):
+        result = anyio.run(
+            self.server.get_prompt,
+            "author_story",
+            {"premise": "Neon rain chase", "target_seconds": 24},
+        )
+        text = "\n".join(
+            getattr(msg.content, "text", str(msg.content))
+            for msg in result.messages
+        )
+        for required in (
+            'prompt_detail',
+            'advanced',
+            'set_prompt_spec',
+            'patch_prompt_spec',
+            'composition',
+            'camera_chain',
+            'prompt_warnings',
+            'summary_camera_leak',
+            'non_camera_field_camera_leak',
+            'h3_prompt_fields',
+        ):
+            self.assertIn(required, text, f"author_story prompt missing {required!r}")
+
 
 if __name__ == "__main__":
     unittest.main()
