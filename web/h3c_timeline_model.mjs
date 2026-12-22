@@ -5,10 +5,10 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=0d5867757174';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8fa4a3d07179';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=54feb4d97176';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=0d5867757174';
-import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec} from './h3c_prompt_spec.mjs?v=f6f3e0c24d0b';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8fa4a3d07179';
+import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=bf90713523a1';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -1436,6 +1436,31 @@ export function bridgeProblem(state, index, candidateMode = null) {
   }
 
   if (existing && (!candidateMode || candidateMode === bridgeMode(existing))) {
+    const cam = existing.camera;
+    if (mode !== 'replace' && cam && typeof cam === 'object') {
+      const primary = String(cam.movement_id ?? '').trim() || String(cam.movement ?? '').trim();
+      const secondary = String(cam.secondary_movement_id ?? '').trim() || String(cam.secondary_movement ?? '').trim();
+      const secDir = String(cam.secondary_direction ?? '').trim();
+      const secVar = String(cam.secondary_variant_id ?? '').trim();
+      if (secVar && !String(cam.secondary_movement_id ?? '').trim()) {
+        return `The bridge before box ${index + 1} camera secondary variant requires a secondary movement.`;
+      }
+      if (secDir && !secondary) {
+        return `The bridge before box ${index + 1} camera secondary direction requires a secondary movement.`;
+      }
+      if ((secondary || secDir) && !primary) {
+        return `The bridge before box ${index + 1} camera secondary movement requires a primary movement.`;
+      }
+      if (primary && secondary) {
+        const compat = canCombineMovements(
+          { movement_id: cam.movement_id ?? '', movement: cam.movement ?? '' },
+          { movement_id: cam.secondary_movement_id ?? '', movement: cam.secondary_movement ?? '' },
+        );
+        if (!compat.ok) {
+          return `The bridge before box ${index + 1} camera secondary movement conflicts with primary: ${compat.reason}.`;
+        }
+      }
+    }
     const hasPrompt = Boolean(String(existing.prompt ?? '').trim());
     const hasCamera = Boolean(String(existing.camera?.movement ?? '').trim() || String(existing.camera?.movement_id ?? '').trim());
     const hasSeamCue = (mode === 'flf2va' || mode === 'edit') && Boolean(existing.seam_mode && existing.seam_mode !== 'auto');

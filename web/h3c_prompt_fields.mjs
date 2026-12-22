@@ -1,5 +1,5 @@
 import {promptSections,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=50b4a4398871';
+import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 
 const uniqueList=items=>[...new Set(items.filter(Boolean))];
 export const CAMERA_COMPOSITION_SUGGESTIONS=uniqueList(CAMERA_CATALOG.compositionSuggestions);

@@ -1,7 +1,7 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed } from './h3c_timeline_model.mjs?v=0d5867757174';
+import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed } from './h3c_timeline_model.mjs?v=8fa4a3d07179';
 import {splitWindows} from './h3c_audio_windows.mjs?v=54feb4d97176';
-import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=f6f3e0c24d0b';
+import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=bf90713523a1';
 
 const number = (shot) => Number(/\d+/.exec(shot.label)[0]);
 // A later shot's cut time in milliseconds of generated video (replay included), or null when it has none.

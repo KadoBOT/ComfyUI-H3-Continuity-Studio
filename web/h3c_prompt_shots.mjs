@@ -1,9 +1,9 @@
 import {promptSections,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {withoutDialogue,readPromptFields,writePromptField} from './h3c_prompt_fields.mjs?v=20b26397e4c2';
-import {FPS,isFresh,visibleFrames} from './h3c_timeline_model.mjs?v=0d5867757174';
-import {layerView} from './h3c_layers.mjs?v=0d5867757174';
-import {acceptedGuideFrames,frameTargets} from './h3c_shot_preview.mjs?v=0d5867757174';
-import {compilePromptSpec,createEmptyPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=f6f3e0c24d0b';
+import {withoutDialogue,readPromptFields,writePromptField} from './h3c_prompt_fields.mjs?v=943fd306aba3';
+import {FPS,isFresh,visibleFrames} from './h3c_timeline_model.mjs?v=8fa4a3d07179';
+import {layerView} from './h3c_layers.mjs?v=8fa4a3d07179';
+import {acceptedGuideFrames,frameTargets} from './h3c_shot_preview.mjs?v=8fa4a3d07179';
+import {compilePromptSpec,createEmptyPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=bf90713523a1';
 
 export const promptClock=ms=>{
   ms=Math.round(ms);return `${String(Math.floor(ms/60000)).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}.${String(ms%1000).padStart(3,'0')}`;
