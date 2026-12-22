@@ -520,6 +520,8 @@ def semantic_for(entries, line, parsed, settings, images, audios):
     for box_id, entry in entries.items():
         path = "semantic_boxes." + box_id
         box = unique(line["boxes"], "id", box_id, path)
+        if box.get("prompt_spec") is not None:
+            fail(path, "box.prompt_spec and semantic_boxes are mutually exclusive")
         if box["prompt"].strip():
             fail(path, "native box prompt and semantic authoring are mutually exclusive")
         object_at(entry, path)

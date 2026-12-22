@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=1a71b2f9225a';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=63fb41860514';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
@@ -12,18 +12,18 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=a92001b079ac';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=854d52efd2e8';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=8fcc56127b3b';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=96d53f5fee3d';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=eb987c71c6ab';
-import { pictureRefs } from './h3c_pictures.mjs?v=538083f53f17';
-import { voiceRefs } from './h3c_voices.mjs?v=5d74903b6c72';
+import { studio } from './h3c_studio.mjs?v=be8bf3ad30c1';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=548af96c1caa';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=cd3481d42700';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c4303436d152';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=bc1e8d695296';
+import { pictureRefs } from './h3c_pictures.mjs?v=8acfe4c27e32';
+import { voiceRefs } from './h3c_voices.mjs?v=2aeecb93163a';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=67bfdbc64a4a';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=a0453fb796b4';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=423feb8eb5fc';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=dd92d0342488';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=001385a4bad4';
-import { TakesClient } from './h3c_takes.mjs?v=9a3bb23d6f3e';
+import { TakesClient } from './h3c_takes.mjs?v=529aaca912b7';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=fb76ed21f9c4';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -84,6 +84,7 @@ const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
 const IMPORT_VIDEO_URL = '/h3c/timeline/import-video';
 const BIBLE_URL = '/h3c/timeline/bible';
+const CONVERT_PROMPT_URL = '/h3c/prompts/convert';
 const SETTINGS = ['width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames', 'pin_target_audio'];
 const MUTED = 2;
 const BYPASSED = 4;
@@ -361,6 +362,7 @@ export class TimelineHost {
       aiSettingsChecked: () => this._aiSettingsChecked,
       assistPromptField: (payload, opts) => this.assistPromptField(payload, opts),
       assistPromptBlock: (payload, opts) => this.assistPromptBlock(payload, opts),
+      convertPrompt: (payload, opts) => this.convertPrompt(payload, opts),
       storyBusy: () => Boolean(this.storyJob || this.checkJob),
       bible: async (body, {signal} = {}) => (await api.fetchApi(BIBLE_URL, {method: 'POST',
         headers: {'Content-Type': 'application/json'}, signal, body: stringifyJSON(body)})).json(),
@@ -1701,6 +1703,27 @@ export class TimelineHost {
       timeline_id: timelineId,
       ...(this.projectId ? { project_id: this.projectId } : {}),
     }, { signal });
+  }
+
+  async convertPrompt(payload = {}, { signal } = {}) {
+    const body = { ...payload };
+    if (body.mode === 'ai') {
+      const { snapshot, timelineId } = await this.captureSnapshotForStory();
+      body.snapshot = snapshot;
+      body.timeline_id = timelineId;
+      if (this.projectId) body.project_id = this.projectId;
+    }
+    const response = await api.fetchApi(CONVERT_PROMPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: stringifyJSON(body),
+    });
+    const data = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }));
+    if (!response.ok || data?.ok === false) {
+      throw new Error(data?.error || `Prompt conversion failed (HTTP ${response.status}).`);
+    }
+    return data;
   }
 
   async flatten(body = {}) {

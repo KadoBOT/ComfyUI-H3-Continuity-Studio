@@ -45,16 +45,21 @@ class DomainTest(unittest.TestCase):
 
     def test_registry_exposes_all_tools_annotations_and_routes(self):
         defs = get_tool_definitions()
-        self.assertEqual(len(defs), 63)
+        self.assertEqual(len(defs), 64)
         self.assertTrue(defs['h3_job_status'].annotations.read_only_hint)
         self.assertFalse(defs['h3_job_status'].annotations.destructive_hint)
         self.assertTrue(defs['h3_takes_delete'].annotations.destructive_hint)
         self.assertTrue(defs['h3_library_search'].annotations.read_only_hint)
+        self.assertTrue(defs['h3_prompt_convert'].annotations.read_only_hint)
+        self.assertFalse(defs['h3_prompt_convert'].annotations.destructive_hint)
+        self.assertTrue(defs['h3_prompt_convert'].annotations.idempotent_hint)
+        self.assertTrue(defs['h3_prompt_convert'].annotations.open_world_hint)
         routes = get_all_mapped_routes()
         self.assertIn('GET /h3c/library/projects', routes)
         self.assertIn('POST /h3c/timeline/import-video', routes)
         self.assertIn('POST /h3c/timeline/flatten', routes)
         self.assertIn('POST /h3c/prompt/field-assist', routes)
+        self.assertIn('POST /h3c/prompts/convert', routes)
 
     def test_host_tools_need_no_dummy_target_and_filter_nodes(self):
         self.route('GET', '/h3c/api/v1/capabilities', {'profiles': [], 'readiness': {'render': True}})
@@ -347,3 +352,133 @@ class DomainTest(unittest.TestCase):
                 audio_mode='invalid_audio_mode',
             )
         self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_h3_prompt_convert_posts_to_convert_route_for_deterministic_and_ai_modes(self):
+        reply = {
+            'ok': True,
+            'mode': 'deterministic',
+            'prompt_spec': {'version': 1, 'advanced': True, 'shots': [{'number': 1}]},
+            'compiled_prompt': 'integrated_multimodal_description:\n[Shot 1] Test.',
+            'warnings': [],
+            'notes': [],
+            'dropped_narratives': [],
+            'unparsed_prose_shots': [],
+        }
+        self.route('POST', '/h3c/prompts/convert', reply)
+        det = self.tools.h3_prompt_convert(
+            mode='deterministic',
+            prompt='[Shot 1] A.',
+            advanced=True,
+            carry_ms=500,
+        )
+        self.assertTrue(det['ok'])
+        self.assertEqual(det['prompt_spec']['version'], 1)
+        posted_det = json.loads(self.host.requests[-1]['body'])
+        self.assertEqual(posted_det['mode'], 'deterministic')
+        self.assertEqual(posted_det['prompt'], '[Shot 1] A.')
+        self.assertIs(posted_det['advanced'], True)
+        self.assertEqual(posted_det['carry_ms'], 500)
+
+        ai_reply = {**reply, 'mode': 'ai'}
+        self.route('POST', '/h3c/prompts/convert', ai_reply)
+        ai = self.tools.h3_prompt_convert(
+            mode='ai',
+            target=self.target,
+            expected_revision=self.rev,
+            box_id='a',
+            layer_id='l2',
+            advanced=False,
+            tags=[{'token': '@image1', 'kind': 'image'}],
+        )
+        self.assertEqual(ai['mode'], 'ai')
+        posted_ai = json.loads(self.host.requests[-1]['body'])
+        self.assertEqual(posted_ai['mode'], 'ai')
+        self.assertEqual(posted_ai['box'], 'a')
+        self.assertEqual(posted_ai['layer'], 'l2')
+        self.assertIs(posted_ai['advanced'], False)
+        self.assertEqual(posted_ai['tags'], [{'token': '@image1', 'kind': 'image'}])
+        self.assertIn('timeline', posted_ai)
+        self.assertEqual(posted_ai['project_id'], 'p1')
+        self.assertEqual(posted_ai['timeline_id'], '2')
+
+        # Invalid argument combinations raise StudioError(code='invalid_arguments')
+        for bad_kwargs in (
+            {},
+            {'prompt': '[Shot 1] A.', 'box_id': 'a', 'target': self.target, 'expected_revision': self.rev},
+            {'box_id': 'a'},
+            {'prompt': '[Shot 1] A.', 'carry_ms': -1},
+        ):
+            with self.subTest(bad_kwargs=bad_kwargs):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_prompt_convert(**bad_kwargs)
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_h3_prompt_fields_and_assist_forward_prompt_spec_and_field_path(self):
+        spec = {
+            'version': 1,
+            'advanced': True,
+            'shots': [{'number': 1, 'action_chain': {'primary_action': 'Nadia sprints'}}],
+        }
+        self.route('POST', '/h3c/prompts/fields', {
+            'mode': 'structured',
+            'prompt_spec': spec,
+            'compiled_prompt': 'integrated_multimodal_description:\n[Shot 1] Nadia sprints.',
+            'warnings': [{'code': 'camera_height_clash', 'severity': 'warning', 'shot': 1, 'path': 'shots[0].camera_chain.position', 'message': 'Clash'}],
+            'summary': {'shots': 1},
+        })
+        pf_spec = self.tools.h3_prompt_fields(prompt_spec=spec)
+        self.assertEqual(pf_spec['mode'], 'structured')
+        self.assertEqual(pf_spec['prompt_spec'], spec)
+        self.assertEqual(len(pf_spec['warnings']), 1)
+        posted_pf = json.loads(self.host.requests[-1]['body'])
+        self.assertEqual(posted_pf['prompt_spec'], spec)
+
+        with self.assertRaises(StudioError) as pf_err:
+            self.tools.h3_prompt_fields(prompt='raw', prompt_spec=spec)
+        self.assertEqual(pf_err.exception.code, 'invalid_arguments')
+
+        # h3_prompt_assist forwards explicit prompt_spec and field_path
+        self.route('POST', '/h3c/prompt/field-assist', {'ok': True, 'value': 'She drives three paces down-alley.'})
+        fa = self.tools.h3_prompt_assist(
+            kind='field',
+            mode='enhance',
+            field_key='displacement',
+            field_path='shots[0].action_chain.displacement',
+            prompt_spec=spec,
+        )
+        self.assertTrue(fa['ok'])
+        posted_fa = json.loads(self.host.requests[-1]['body'])
+        self.assertEqual(posted_fa['field_path'], 'shots[0].action_chain.displacement')
+        self.assertEqual(posted_fa['prompt_spec'], spec)
+
+        # h3_prompt_assist auto-hydrates prompt_spec from target box when omitted
+        self.context['timeline']['boxes'][0]['prompt_spec'] = spec
+        self.route('POST', '/h3c/prompt/block-assist', {'ok': True, 'fields': {'displacement': 'Three quick strides.'}})
+        ba = self.tools.h3_prompt_assist(
+            kind='block',
+            mode='generate',
+            block_key='action',
+            scope='shot',
+            shot_number=1,
+            target=self.target,
+            expected_revision=self.rev,
+            box_id='a',
+        )
+        self.assertTrue(ba['ok'])
+        posted_ba = json.loads(self.host.requests[-1]['body'])
+        self.assertEqual(posted_ba['prompt_spec'], spec)
+
+    def test_h3_story_bible_update_preserves_prompt_specs_delta(self):
+        spec_delta = {'version': 1, 'advanced': False, 'shots': [{'number': 1}]}
+        self.route('POST', '/h3c/timeline/bible', {
+            'ok': True,
+            'prompts': {'a': 'subject_definitions:\n<Subject 1> is Mara'},
+            'prompt_specs': {'a': spec_delta},
+            'casts': {'a': {'<Subject 1>': 'e1'}},
+            'schedules': {'a': {'entities': ['e1'], 'place': None}},
+            'subject': '<Subject 1>',
+            'changed': True,
+        })
+        res = self.tools.h3_story_bible_update('assign', self.target, self.rev, box='a', entity='e1')
+        self.assertTrue(res['ok'])
+        self.assertEqual(res['prompt_specs'], {'a': spec_delta})

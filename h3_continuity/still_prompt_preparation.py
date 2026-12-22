@@ -602,7 +602,9 @@ def _context(document, parsed, index, target, context, shots, style, frames):
         if ending_summary:
             result['ending_summary'] = ending_summary
         from . import still_continuity
-        end_state = still_continuity.extract_closing_end_state(box['prompt'], shot_number=chosen)
+        end_state = still_continuity.extract_closing_end_state(
+            box['prompt'], shot_number=chosen, prompt_spec=box.get('prompt_spec')
+        )
         if end_state:
             result['end_state'] = end_state
     return result
@@ -617,8 +619,12 @@ def plan(document, instructions=DEFAULT_INSTRUCTIONS, context=39, references=())
     for index, box in enumerate(parsed.boxes):
         played, carried = rules.box_length(parsed, index, context)
         last = played - (0 if carried else 1)
-        shots, style = _shots(box.prompt)
-        frames = rules._shot_frames(box.prompt, carried, last)
+        box_prompt = (
+            rules.prompt_spec.compile_prompt_spec(box.prompt_spec, carry_ms=round(carried * 1000 / rules.FPS))
+            if box.prompt_spec is not None and carried else box.prompt
+        )
+        shots, style = _shots(box_prompt)
+        frames = rules._shot_frames(box_prompt, carried, last)
         meta.append((played, carried, last, shots, style, frames))
     records = []
     for index, box in enumerate(parsed.boxes):

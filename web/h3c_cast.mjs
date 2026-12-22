@@ -1,9 +1,9 @@
 import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=c8ecf583320b';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=96d53f5fee3d';
+import * as model from './h3c_timeline_model.mjs?v=c4303436d152';
 import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=5d74903b6c72';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=2aeecb93163a';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
 import { decorateIcon } from './h3c_icons.mjs?v=2123dfc8c97d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -1036,6 +1036,7 @@ export class CastPage {
     this.inFlight = null;
     const state = this.editor.state;
     const sentPrompts = new Map(state.boxes.map((box) => [box.id, box.prompt]));
+    const sentPromptSpecs = new Map(state.boxes.map((box) => [box.id, JSON.stringify(box.prompt_spec ?? null)]));
     const sentBible = JSON.stringify(state.bible ?? null);
     const timeline = JSON.parse(model.serialize(state));
     const sentText = model.serialize(state), revision = this.editor.editRevision ?? 0;
@@ -1050,12 +1051,17 @@ export class CastPage {
     this.busy = false;
     const now = this.editor.state;
     const find = (id) => now.boxes.find((box) => box.id === id);
-    const touched = [...Object.keys(answer?.prompts ?? {}), ...Object.keys(answer?.casts ?? {})];
+    const touched = [...new Set([
+      ...Object.keys(answer?.prompts ?? {}),
+      ...Object.keys(answer?.prompt_specs ?? {}),
+      ...Object.keys(answer?.casts ?? {}),
+    ])];
     if (!answer?.ok) this.note = answer?.error ?? 'Cast could not be updated.';
     else if ((body.action === 'assign' && (this.editor.editRevision !== undefined && this.editor.editRevision !== revision
         || this.editor.promptForm?.hasDrafts() || model.serialize(now) !== sentText))
         || JSON.stringify(now.bible ?? null) !== sentBible
-        || touched.some((id) => find(id)?.prompt !== sentPrompts.get(id))) {
+        || touched.some((id) => find(id)?.prompt !== sentPrompts.get(id)
+          || JSON.stringify(find(id)?.prompt_spec ?? null) !== sentPromptSpecs.get(id))) {
       this.note = STALE;
     } else {
       if (body.action === 'assign') {
@@ -1067,7 +1073,9 @@ export class CastPage {
           || !refs.some((ref) => ref.name === name && !ref.problem && !ref.conflict));
         if (problem) { this.note = `${problem} is missing, disabled or conflicting. Fix it before adding Cast.`; this.render(); return false; }
         if (this.editor.connectedSets) {
-          const trial = structuredClone(now); trial.boxes[index].prompt = answer.prompts[body.box];
+          const trial = structuredClone(now);
+          if (answer.prompt_specs?.[body.box]) trial.boxes[index].prompt_spec = structuredClone(answer.prompt_specs[body.box]);
+          trial.boxes[index].prompt = answer.prompts[body.box];
           const before = model.describeBox(now, index, this.editor.connectedSets(), this.editor.host.context()).problems;
           const problems = model.describeBox(trial, index, this.editor.connectedSets(), this.editor.host.context()).problems
             .filter((p) => !before.includes(p));
@@ -1078,6 +1086,10 @@ export class CastPage {
       this.note = note && !Object.keys(answer.prompts ?? {}).length ? note : noteFor(answer);
       if ('bible' in answer) now.bible = answer.bible;
       for (const [id, cast] of Object.entries(answer.casts ?? {})) find(id).cast = cast;
+      for (const [id, spec] of Object.entries(answer.prompt_specs ?? {})) {
+        const box = find(id);
+        if (box) box.prompt_spec = structuredClone(spec);
+      }
       for (const [id, prompt] of Object.entries(answer.prompts ?? {})) find(id).prompt = prompt;
       for (const [id, schedule] of Object.entries(answer.schedules ?? {})) find(id).schedule = schedule;
       if (without) {

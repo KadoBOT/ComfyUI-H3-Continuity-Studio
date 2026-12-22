@@ -6,7 +6,7 @@ import logging
 import os
 import posixpath
 
-from .. import nodes, project_store, store, takes, timeline
+from .. import nodes, project_store, prompt_spec, store, takes, timeline
 from ..timeline_api.contracts import APIError
 
 SETTINGS = ('width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames', 'pin_target_audio')
@@ -405,6 +405,10 @@ def save(target, expected_revision, document):
         _json(document)
         if not isinstance(document, dict) or not isinstance(document.get('timeline'), dict):
             raise APIError('invalid_document', 'Provide the complete authored native document.')
+        try:
+            prompt_spec.sync_timeline_prompts(document['timeline'])
+        except ValueError as error:
+            raise APIError('invalid_document', str(error), status=400) from error
         timeline.parse(_json(document['timeline']))
         title = document.get('title') if isinstance(document.get('title'), str) else ((current or {}).get('title') or 'Untitled project')
         sequence = document.get('sequence') if isinstance(document.get('sequence'), str) and document['sequence'].strip() else (existing_seq or 'timeline')

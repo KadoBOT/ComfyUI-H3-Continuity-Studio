@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (63 tools)
+## Tool catalog (64 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -166,17 +166,17 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `WRITE`
 - **Parameters**: `target`, `expected_revision`, `operations` (non-empty list of typed `TimelineOperation` objects)
 - **Routes**: `POST /h3c/agent/projects/read`, `POST /h3c/agent/projects/save`, `GET /h3c/api/v1/projects/{project_id}`, `PUT /h3c/api/v1/projects/{project_id}`
-- **Behavior**: Revision-checked, `uint64`-seed-safe NLE, Join Bridges, Cast/Bible, Story, and settings editor that preserves unknown metadata and automatically manages required `timeline.requires` feature flags (`clip-edits-1`, `video-layers-1`, `scene-map-1`, `join-bridges-1`). Supported `operations[].op` values:
+- **Behavior**: Revision-checked, `uint64`-seed-safe NLE, Structured Prompt JSON (`prompt_spec`), Join Bridges, Cast/Bible, Story, and settings editor that preserves unknown metadata and automatically manages required `timeline.requires` feature flags (`clip-edits-1`, `video-layers-1`, `scene-map-1`, `join-bridges-1`, `structured-prompts-1`). Supported `operations[].op` values:
   - `set_settings` (`settings`, including `pin_target_audio` and Timeline node settings)
   - `set_chain_settings` (`chain_settings`, sparse Timeline-level long-chain keys: `context_noise`, `continuation_guide` [`true | false | "auto"`], `audio_feather` [`0..16`], `audio_continuation` [`"freeze" | "guide"`], `video_slices` [`["video1", ...]`]; setting a default or `null` omits the key)
   - `set_loop` (`loop` boolean, optional `box_id` or `box_index` defaulting to the last clip — sets/clears `loop_to_start` on the last clip only, rejecting non-last, imported, freeze-frame, or multi-layer last clips, and omitting `loop_to_start` when `false`)
-  - `upsert_box` (`box_id`, `box` including optional last-clip `loop_to_start`, `seed?`, `index?`), `delete_box` (`box_id`) — automatically strips `loop_to_start` from any box that ceases to be the last clip
+  - `upsert_box` (`box_id`, `box` including optional last-clip `loop_to_start` and optional `prompt_spec`, `seed?`, `index?`), `delete_box` (`box_id`) — automatically strips `loop_to_start` from any box that ceases to be the last clip; rejects a conflicting raw `prompt` write onto an existing `prompt_spec`-backed box with `400 invalid_arguments` unless `prompt_spec` is updated or detached (exact-match compiled `prompt` passes idempotently)
   - `trim_box` (`box_id`, `trim_in?`, `trim_out?`, `clear_trim_out?`)
   - `split_box` (`box_id`, `frame`, `new_box_id?`, `source_take?`, `seed?`) — transfers `loop_to_start` from `left` to `right` when splitting a looped last clip
   - `freeze_frame` (`box_id`, `freeze` or `frame` + `source_take`, `new_box_id?`, `index?`)
   - `add_patch` (`box_id`, `patch`), `update_patch` (`box_id`, `patch_id`, `patch`), `remove_patch` (`box_id`, `patch_id`)
   - `add_marker` (`marker`), `remove_marker` (`marker_id`)
-  - `upsert_layer` (`box_id`, `layer_id`, `layer`, `switch?`), `remove_layer` (`box_id`, `layer_id`)
+  - `upsert_layer` (`box_id`, `layer_id`, `layer`, `switch?`), `remove_layer` (`box_id`, `layer_id`) — enforces the same `400 invalid_arguments` write-conflict guard if a differing raw `prompt` is sent onto an existing `prompt_spec`-backed layer without updating or detaching `prompt_spec`
   - `upsert_audio_clip` (`audio_clip` — uploaded clips with `file` auto-allocate `@audio4+` when `slot` is omitted and reject new uploads on wired `@audio1..3`), `remove_audio_clip` (`audio_clip_id?` or `audio_slot?`)
   - `set_scene_map` (`box_id`, `scene_map`)
   - `upsert_cast_entity` (`entity_id?`, `name?`, `kind?`: `character` | `place` | `prop`, `description?`, `voice?`, `pictures?`, `looks?`) — creates or updates an entity in `timeline.bible.entities`, auto-allocating `e{next}` and incrementing `bible.next` on insert while preserving unspecified fields on update
@@ -187,6 +187,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
   - `set_story` (`story_patch` merging validated fields into `timeline.story`: `title`, `premise`, `rules`, `format`, `template`, `total_seconds` `0..600`, `pacing`: `auto` | `fast` | `balanced` | `slow`, `clip_count` `0..100`, `dialogue_mode`: `auto` | `none` | `minimal` | `dialogue`, `dialogue_language`, `audio_mood`, `prompt_detail`: `standard` | `advanced`, `continuity_notes`, `idea_images`)
   - `upsert_bridge` (`box_id?` or `box_index?`, optional shorthand `bridge` dict merged with explicit overrides: `bridge_mode?`: `insert` | `flf2va` | `edit`, `bridge_frames?` (`12` | `29` | `46` for `insert`, `10..120` with `17k + 3` presets `20` | `37` | `54` | `71` | `88` for `flf2va`), `left_frames?` and `right_frames?` (`>= 1` each, `left_frames + right_frames` in `10..120` with `17k + 3` presets `20` | `37` | `54` | `71` | `88` | `105` for `edit`, defaulting to `18` / `19`), `seed?`, `bridge_prompt?`, `bridge_camera?` (`{movement_id?, variant_id?, movement?, direction?, speed?: "" | slow | normal | fast, amplitude?: "" | small | normal | large}`), `seam_mode?`: `auto` | `motion_blur` | `rack_focus` | `foreground_pass` (`flf2va` and `edit` only), `bridge_audio_mode?`: `keep_original` | `regenerate` (`edit` only, default `keep_original`), `bypass?` boolean) — enforces the cut-seam precondition (`cut: true` with an abutting same-track predecessor) and frame/loop bounds, preserves `uint64` seeds, and automatically adds `"join-bridges-1"` to `timeline.requires` when needed (omitted on pure legacy `insert` bridges)
   - `remove_bridge` (`box_id?` or `box_index?`) — removes the bridge targeting that cut while leaving `cut: true` intact and pruning `"join-bridges-1"` from `timeline.requires` when no remaining bridge needs it
+  - `set_prompt_spec` (`box_id`, `layer_id?`, `prompt_spec`: v1 structured prompt JSON object with `version: 1` and non-empty `shots[]`) — sets `prompt_spec` on the target box or layer and adds `"structured-prompts-1"` to `timeline.requires`; the host save endpoint authoritatively validates and compiles `prompt` into clean label-free MiniMax-H3 prose
+  - `patch_prompt_spec` (`box_id`, `layer_id?`, `prompt_spec_patch`) — deep-merges partial updates into top-level fields (`advanced`, `mode`, `task_types`, `subject_definitions`, `summary`, `retention_analysis`, `alignment`, `style`, `overall_soundscape`, `non_diegetic_music`) and per-shot `shots[]` keyed by `number` (`composition`, `subject_state`, `action_chain`, `camera_chain`, `environment_feedback`, `lighting`, `continuity`, `dialogue`, `scene_sound`, `style`, `start_ms`, `transition`) without clobbering untouched sibling fields; rejects raw-only boxes/layers with `400 invalid_arguments` (use `h3_prompt_convert` + `set_prompt_spec` first)
+  - `detach_prompt_spec` (`box_id`, `layer_id?`, `carry_ms?` `>= 0`) — removes `prompt_spec` while keeping the compiled `prompt` text intact for freehand editing (when `carry_ms > 0` on a continuing multi-shot clip, shifts `[Shot 2+]` `At MM:SS.mmm,` timestamps forward by `carry_ms` into raw generation-clock time, matching Studio UI detach), pruning `"structured-prompts-1"` from `timeline.requires` when no remaining box or layer carries `prompt_spec`
 
 #### `h3_plan_video`
 - **Safety**: `RO`, `IDEM`
@@ -324,19 +327,25 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `action` (`apply` | `assign`), `target` (native), `expected_revision`, `bible?`, `links?` (`{box_id: {label: entity_id | null | "new"}}`), `box?`, `entity?`
 - **Routes**: `POST /h3c/timeline/bible`
-- **Behavior**: Validates and computes Cast Entity Registry deltas without mutating saved state directly: `apply` validates `bible` plus optional explicit `links` and returns `{ok, bible, casts}` without rewriting clip prompts; `assign` inserts one Cast entity into one clip as the next `<Subject N>` and returns `{ok, prompts, casts, schedules, subject, changed}`. Splice returned deltas into `document_json` and save via `h3_save_project`, or use `h3_timeline_edit` (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`) for direct revision-checked persisted Cast edits.
+- **Behavior**: Validates and computes Cast Entity Registry deltas without mutating saved state directly: `apply` validates `bible` plus optional explicit `links` and returns `{ok, bible, casts}` without rewriting clip prompts; `assign` inserts one Cast entity into one clip as the next `<Subject N>` and returns `{ok, prompts, prompt_specs, casts, schedules, subject, changed}` (updating `prompt_spec` directly on structured clips so save-time compilation preserves Cast edits). Splice returned deltas into `document_json` and save via `h3_save_project`, or use `h3_timeline_edit` (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`) for direct revision-checked persisted Cast edits.
 
 #### `h3_prompt_fields`
 - **Safety**: `RO`, `IDEM`
-- **Parameters**: `prompt?`, `target?`, `expected_revision?`, `box?`, `layer?`, `tags?`
+- **Parameters**: `prompt?`, `prompt_spec?`, `target?`, `expected_revision?`, `box?`, `layer?`, `tags?`
 - **Routes**: `POST /h3c/prompts/fields`
-- **Behavior**: Parses an H3 prompt into the Studio Sections/Details form structure (`sections[].entries[]`, Python string offsets, `summary` counts for `shots`, `cues`, `advanced_cues`, `dialogue`, `unstructured_text`, and prompt lints). Pass either literal `prompt` or saved native `target` + `box` (optional `layer`).
+- **Behavior**: Inspects and lints a raw H3 prompt, structured `prompt_spec` v1 JSON object, or saved native `target` + `box` (optional `layer`). Returns `{mode ("structured" | "raw"), prompt_spec, compiled_prompt, structured, sections, summary, warnings}` including live contradiction warnings (`camera_height_clash`, `dof_focus_clash`, `summary_camera_leak`, `static_camera_motion_clash`, `unsolicited_screen_fx`, `unbound_subject_ref`) and cross-clip continuation lints.
+
+#### `h3_prompt_convert`
+- **Safety**: `RO`, `IDEM`, `OPEN`
+- **Parameters**: `mode` (`deterministic` | `ai`, default `deterministic`), `prompt?`, `target?`, `expected_revision?`, `box_id?`, `layer_id?`, `advanced?`, `tags?`, `carry_ms?`
+- **Routes**: `POST /h3c/prompts/convert`
+- **Behavior**: Stateless read-only converter transforming a raw H3 prompt or saved native `box_id` (optional `layer_id`) into structured `prompt_spec` v1 JSON (`{ok, mode, prompt_spec, compiled_prompt, warnings, notes, dropped_narratives, unparsed_prose_shots}`). `deterministic` runs instant zero-LLM parsing of legacy `Key: Value` cues and sections (applying `carry_ms` clock subtraction when supplied); `ai` invokes the configured text AI backend to decompose pure-prose `[Shot N]` paragraphs into full causal Action/Camera/Lighting/Acting chains while preserving `@imageN`/`@videoN`/`@audioN`/`<Subject N>`/`<d>` tokens. Persist accepted output via `h3_timeline_edit` (`set_prompt_spec`).
 
 #### `h3_prompt_assist`
 - **Safety**: `WRITE`, `OPEN`
-- **Parameters**: `kind` (`field` | `block`), `mode` (`generate` | `enhance`), `style` (`short` | `detailed` | `elaborate`, default `short`), `field_key?`, `current_value` (default `""`), `block_key?`, `scope?` (`shot` | `tab`), `shot_number?`, `current_fields?`, `feedback` (default `""`), `context?`, `target?`, `expected_revision?`, `box_id?`
+- **Parameters**: `kind` (`field` | `block`), `mode` (`generate` | `enhance`), `style` (`short` | `detailed` | `elaborate`, default `short`), `field_key?`, `field_path?`, `current_value` (default `""`), `block_key?`, `scope?` (`shot` | `tab`), `shot_number?`, `current_fields?`, `prompt_spec?`, `feedback` (default `""`), `context?`, `target?`, `expected_revision?`, `box_id?`
 - **Routes**: `POST /h3c/prompt/field-assist`, `POST /h3c/prompt/block-assist`
-- **Behavior**: AI-generates or enhances a single prompt or Cast field (`field`, including Cast keys `cast_description`, `cast_voice`, `cast_style`, `cast_look`) or an entire structured block (`block`, up to 80 fields) using `short`, `detailed`, or `elaborate` writing styles.
+- **Behavior**: AI-generates or enhances a single prompt or Cast field (`field`, supporting `prompt_spec` + `field_path` e.g. `shots[0].action_chain.displacement`, new Action chain fields `subject_state_summary`/`displacement`/`contact_or_reaction`/`final_state`, legacy aliases, and Cast keys `cast_description`/`cast_voice`/`cast_style`/`cast_look`) or an entire structured block (`block`, up to 80 fields) using `short`, `detailed`, or `elaborate` writing styles. Auto-hydrates `prompt_spec` from the saved target `box_id` when omitted.
 
 ### Stills, references, descriptions & scene maps tools
 

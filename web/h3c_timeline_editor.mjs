@@ -1,34 +1,35 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {TrackEditor} from './h3c_track_editor.mjs?v=f96a450a9df7';
+import {TrackEditor} from './h3c_track_editor.mjs?v=e19094b07bd8';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6bb58b9c6070';
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=a60a88db2c1b';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=d8d4d8c428da';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=80dfe036cc16';
-import * as model from './h3c_timeline_model.mjs?v=96d53f5fee3d';
-import * as videoLayers from './h3c_layers.mjs?v=96d53f5fee3d';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=840217844d1c';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=96d53f5fee3d';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=a0453fb796b4';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=67bfdbc64a4a';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=1f9f21ef901a';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=6a1db565d51b';
+import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=f6f3e0c24d0b';
+import * as model from './h3c_timeline_model.mjs?v=c4303436d152';
+import * as videoLayers from './h3c_layers.mjs?v=c4303436d152';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=d61c100cdea6';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=c4303436d152';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=dd92d0342488';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=423feb8eb5fc';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=c1eb0519fb13';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=55015a3ca0fa';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=1c41c154ec8a';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=ca947906b489';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
-import { CastPage } from './h3c_cast.mjs?v=9c9b5a60895c';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=538083f53f17';
+import { CastPage } from './h3c_cast.mjs?v=99d88c103be7';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=8acfe4c27e32';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=28c2bf75f215';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=9f68598cad0b';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=82829d6d3aac';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=01c4716074fc';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=51708aaa87c0';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=9a3bb23d6f3e';
+import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=842755b2be9a';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=529aaca912b7';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=16ed8c3a8624';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=17ba1587984b';
 
 export { MAX_TAKES };
 
@@ -875,6 +876,7 @@ export class TimelineEditor {
     this.promptEl.setAttribute('aria-label', 'Clip prompt (raw text)');
     this.promptEl.placeholder = 'What happens in this clip. Mention references as @image1 or @audio1.';
     this.promptEl.addEventListener('input', () => {
+      if (this.video()?.prompt_spec) return;
       this.video().prompt = this.promptEl.value;
       this.sectionsButton.disabled = false;
       this.typed();
@@ -1693,6 +1695,14 @@ export class TimelineEditor {
     this.cast.changed();
   }
 
+  promptCarryMs() {
+    const layer = this.pickedLayer?.();
+    if (layer) return 0;
+    const context = this.host?.context?.() ?? 0;
+    if (!context || model.isFresh(this.state, this.selected)) return 0;
+    return Math.round(context * 1000 / model.FPS);
+  }
+
   applyPrompt(source,next,{structural=false}={}) {
     if(this.readOnly.length||this.video()?.prompt!==source)return false;
     if(next===source)return true;
@@ -1700,6 +1710,144 @@ export class TimelineEditor {
     if(this.promptEl)this.promptEl.value=next;
     if(structural){this.host.undoStep?.();this.commit();this.host.undoStep?.();}else this.typed();
     return true;
+  }
+
+  applyPromptSpec(nextSpec, { structural = false } = {}) {
+    const video = this.video?.();
+    if (this.readOnly.length || !video) return false;
+    const norm = normalizePromptSpec(nextSpec);
+    const compiled = compilePromptSpec(norm);
+    const sameSpec = video.prompt_spec && JSON.stringify(video.prompt_spec) === JSON.stringify(norm);
+    if (sameSpec && video.prompt === compiled) return true;
+    video.prompt_spec = norm;
+    video.prompt = compiled;
+    if (this.promptEl) {
+      this.promptEl.value = compilePromptSpec(norm, { carryMs: this.promptCarryMs() });
+    }
+    if (structural) {
+      this.host?.undoStep?.();
+      this.commit();
+      this.host?.undoStep?.();
+    } else {
+      this.typed();
+    }
+    return true;
+  }
+
+  detachPromptSpec({ skipConfirm = false } = {}) {
+    const video = this.video?.();
+    if (this.readOnly.length || !video?.prompt_spec) return false;
+    if (this.promptDraftsReady?.() === false) return false;
+    if (!skipConfirm && typeof globalThis.confirm === 'function'
+        && !globalThis.confirm('Detach this clip from Structured JSON and unlock raw text editing? You can convert back later.')) {
+      return false;
+    }
+    video.prompt = compilePromptSpec(video.prompt_spec, { carryMs: this.promptCarryMs() });
+    delete video.prompt_spec;
+    this.host?.undoStep?.();
+    this.commit();
+    this.host?.undoStep?.();
+    this.renderPrompt();
+    return true;
+  }
+
+  async convertPromptToStructured({ useAi = false } = {}) {
+    const video = this.video?.();
+    if (this.readOnly.length || !video) return null;
+    if (this.promptDraftsReady?.() === false) return null;
+    const videoId = video.id;
+    const source = String(video.prompt ?? '');
+    const carryMs = this.promptCarryMs();
+    const tags = this.pickedInfo?.().tags ?? [];
+    let result;
+    if (useAi) {
+      if (!this.host?.convertPrompt) throw new Error('Text AI prompt decomposition is unavailable.');
+      result = await this.host.convertPrompt({
+        mode: 'ai',
+        prompt: source,
+        tags,
+        carry_ms: carryMs,
+      });
+      if (!result || result.ok === false || !result.prompt_spec) {
+        throw new Error(result?.error || 'Could not decompose prompt with AI.');
+      }
+      const live = this.video?.();
+      if (!live || live.id !== videoId || String(live.prompt ?? '') !== source) {
+        this.promptForm?.draftMessage?.('The prompt changed while converting. Run conversion again.');
+        return null;
+      }
+    } else {
+      result = rawToPromptSpec(source, { carryMs, tags });
+    }
+    this.applyPromptSpec(result.prompt_spec, { structural: true });
+    this.promptForm?.setConversionNotice?.(result);
+    this.renderPrompt();
+    return result;
+  }
+
+  _syncRawBanner(box, structured) {
+    if (!this.promptMarks?.root) return;
+    if (!this._rawBannerEl) {
+      this._rawBannerEl = el('div', 'h3ct-raw-banner');
+      this._rawBannerEl.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px;padding:6px 8px;border:1px solid #354155;border-radius:6px;background:#19202b;font-size:12px;color:#cdd6e5';
+      this.promptMarks.root.prepend(this._rawBannerEl);
+    }
+    const banner = this._rawBannerEl;
+    if (structured) {
+      banner.hidden = true;
+      return;
+    }
+    const hasSpec = Boolean(box?.prompt_spec && typeof box.prompt_spec === 'object');
+    const hasRawText = !hasSpec && Boolean(String(box?.prompt ?? '').trim());
+    if (!hasSpec && !hasRawText) {
+      banner.hidden = true;
+      banner.replaceChildren();
+      return;
+    }
+    banner.hidden = false;
+    banner.replaceChildren();
+    const ro = Boolean(this.readOnly?.length);
+    if (hasSpec) {
+      const carryMs = this.promptCarryMs();
+      const labelText = carryMs > 0
+        ? `Compiled MiniMax-H3 Prompt (Read-Only · Generated from JSON · +${(carryMs / 1000).toFixed(3)} s replay clock)`
+        : 'Compiled MiniMax-H3 Prompt (Read-Only · Generated from JSON)';
+      const title = el('span', 'h3ct-raw-banner-title', labelText);
+      title.style.marginRight = 'auto';
+      const copyBtn = button('Copy', 'Copy compiled MiniMax-H3 prompt', () => {
+        const text = this.promptEl?.value ?? '';
+        globalThis.navigator?.clipboard?.writeText?.(text)?.catch?.(() => {});
+      });
+      const editBtn = button('Edit in Sections', 'Switch back to structured Sections editor', () => {
+        this.rawPrompt = false;
+        this.renderPrompt();
+      });
+      const detachBtn = button('Detach to raw text', 'Unlock raw text editing and drop structured JSON backing', () => {
+        this.detachPromptSpec();
+      });
+      detachBtn.disabled = ro;
+      banner.append(title, copyBtn, editBtn, detachBtn);
+    } else {
+      const title = el('span', 'h3ct-raw-banner-title', 'Legacy raw text prompt');
+      title.style.marginRight = 'auto';
+      const convertBtn = button('Convert to Structured JSON', 'Convert legacy raw text into structured prompt JSON', () => {
+        this.convertPromptToStructured({ useAi: false }).catch((err) => {
+          this.promptForm?.draftMessage?.(err?.message ?? String(err));
+        });
+      });
+      convertBtn.disabled = ro;
+      banner.append(title, convertBtn);
+      if (this.host?.hasTextAi?.() && this.host?.convertPrompt) {
+        const aiBtn = button('Decompose with AI', 'Decompose raw prose into structured prompt JSON with AI', () => {
+          aiBtn.disabled = true;
+          this.convertPromptToStructured({ useAi: true })
+            .catch((err) => { this.promptForm?.draftMessage?.(err?.message ?? String(err)); })
+            .finally(() => { aiBtn.disabled = Boolean(this.readOnly?.length); });
+        });
+        aiBtn.disabled = ro;
+        banner.append(aiBtn);
+      }
+    }
   }
 
   // A key typed into a text field: the Timeline text follows every key, and the rest of commit(), with the edit's
@@ -5585,8 +5733,10 @@ export class TimelineEditor {
     if(this.frameImages.root.parentNode!==this.previewsEl) this.previewsEl.append(this.frameImages.root);
     this.previewsEl.append(this.shotSplit(selected),this.savedStills(shots));
     const box = this.video();
-    const source = box.prompt;
-    const sections = promptSections(source);
+    const hasSpec = Boolean(box?.prompt_spec && typeof box.prompt_spec === 'object');
+    const source = hasSpec
+      ? compilePromptSpec(box.prompt_spec, { carryMs: this.promptCarryMs() })
+      : box.prompt;
     const structured = !this.rawPrompt;
     this.sectionsButton.disabled = false;
     this.sectionsButton.title = 'Edit optional subjects, shots and sound fields';
@@ -5594,6 +5744,8 @@ export class TimelineEditor {
     this.rawButton.setAttribute('aria-pressed', String(!structured));
     this.structureEl.hidden = !structured;
     this.promptMarks.root.hidden = structured;
+    this.promptEl.readOnly = hasSpec;
+    this._syncRawBanner(box, structured);
     if (this.promptEl.value !== source) this.promptEl.value = source;
     this.activePromptEl = this.promptEl;
     this.promptMarks.render();
@@ -5608,6 +5760,9 @@ export class TimelineEditor {
     if (!box) return false;
     const pin = this.promptForm?.advancedPins?.get(box.id);
     if (this.readOnly?.length && pin !== undefined) return pin;
+    if (box.prompt_spec && typeof box.prompt_spec === 'object') {
+      return Boolean(box.prompt_spec.advanced);
+    }
     return pin === true || hasAdvancedCues(box.prompt ?? '', {tags: this.pickedInfo?.().tags ?? []});
   }
 

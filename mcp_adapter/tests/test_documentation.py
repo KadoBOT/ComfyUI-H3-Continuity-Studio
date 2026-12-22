@@ -12,7 +12,7 @@ from pathlib import Path
 import anyio
 
 from h3c_mcp.server import create_server
-from h3c_mcp.tools import StudioTools, get_all_mapped_routes, get_tool_definitions
+from h3c_mcp.tools import StudioTools, TimelineOperation, get_all_mapped_routes, get_tool_definitions
 from h3c_mcp.transport import StudioError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -231,6 +231,16 @@ class DocumentationTest(unittest.TestCase):
                         rf"(?<![A-Za-z0-9_]){re.escape(val)}(?![A-Za-z0-9_])",
                         f"docs/MCP.md section for `{tool_name}` is missing Literal value {val!r} for parameter `{param}`",
                     )
+
+        # Every TimelineOperation.op Literal value must be documented in docs/MCP.md's h3_timeline_edit section
+        edit_section = _extract_tool_section(text, "h3_timeline_edit")
+        op_literals = _extract_literals(typing.get_type_hints(TimelineOperation)["op"])
+        for op_name in op_literals:
+            self.assertRegex(
+                edit_section,
+                rf"(?<![A-Za-z0-9_]){re.escape(op_name)}(?![A-Za-z0-9_])",
+                f"docs/MCP.md section for `h3_timeline_edit` is missing TimelineOperation.op {op_name!r}",
+            )
 
     def test_published_guide_bidirectional_tool_parity(self):
         self.assertTrue(GUIDE_PATH.is_file(), "Installation and tool catalog must be published in guide/automation/mcp.md")

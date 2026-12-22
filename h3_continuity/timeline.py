@@ -15,6 +15,7 @@ from . import timed_text
 from . import audio_windows
 from . import layers
 from . import patches
+from . import prompt_spec
 from . import scene_maps
 
 MAX_FRAMES = 362
@@ -55,9 +56,11 @@ AUDIO_CONTINUATION_MODES = ("freeze", "guide")
 CLIP_EDITS_FEATURE = patches.FEATURE
 IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
 JOIN_BRIDGES_FEATURE = "join-bridges-1"
+STRUCTURED_PROMPTS_FEATURE = prompt_spec.FEATURE
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, layers.FEATURE, tracks.FEATURE,
-            scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, JOIN_BRIDGES_FEATURE)
+            scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, JOIN_BRIDGES_FEATURE,
+            STRUCTURED_PROMPTS_FEATURE)
 
 
 _BOX_MUTATION_GEN = 0
@@ -83,6 +86,7 @@ class Box:
     story_outdated: bool = False
     prompt_origin: str = "ai"
     loop_to_start: bool = False
+    prompt_spec: dict | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "_ready", True)
@@ -312,7 +316,7 @@ def parse(text):
     target = data.get("render_box")
     if target is not None and (type(target) is not int or not 1 <= target <= len(boxes)):
         raise _error("render_box must be the number of a box in this timeline")
-    parsed = Timeline(_text(data.get("prompt"), "the shared prompt"), [_box(raw, n) for n, raw in enumerate(boxes, 1)], target)
+    parsed = Timeline(_text(data.get("prompt"), "the shared prompt"), [_box(raw, n, requires) for n, raw in enumerate(boxes, 1)], target)
     parsed.exact = [_exact(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
     parsed.imported = [_imported(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
     parsed.import_name = [_text(raw.get("import_name"), f"box {n} import_name") for n, raw in enumerate(boxes, 1)]
@@ -747,7 +751,7 @@ def _story_data(raw):
     }
 
 
-def _box(raw, n):
+def _box(raw, n, requires=()):
     if not isinstance(raw, dict):
         raise _error(f"box {n} must be a JSON object")
     box_id = str(raw.get("id") or f"box{n}")
@@ -775,12 +779,24 @@ def _box(raw, n):
     loop_to_start = raw.get("loop_to_start", False)
     if type(loop_to_start) is not bool:
         raise _error(f"box {n} loop_to_start must be true or false")
-    return Box(box_id, frames, _text(raw.get("prompt"), f"box {n} prompt"), seed, bool(raw.get("cut")),
+    raw_spec = raw.get("prompt_spec")
+    validated_spec = None
+    if raw_spec is not None:
+        if STRUCTURED_PROMPTS_FEATURE not in requires:
+            raise _error(f"box {n} structured prompt requires {STRUCTURED_PROMPTS_FEATURE}")
+        try:
+            validated_spec = prompt_spec.validate_prompt_spec(raw_spec)
+        except ValueError as err:
+            raise _error(f"box {n}: {err}") from None
+        box_prompt = prompt_spec.compile_prompt_spec(validated_spec)
+    else:
+        box_prompt = _text(raw.get("prompt"), f"box {n} prompt")
+    return Box(box_id, frames, box_prompt, seed, bool(raw.get("cut")),
                _image_slot(raw.get("first"), f"box {n} first frame"),
                _image_slot(raw.get("last"), f"box {n} last frame"), _previews(raw.get("previews", []), n),
                _changes(raw.get("plate_changes", []), n), raw.get("memory", "off"), raw.get("memories", []),
                bool(raw.get("new_scene")), raw.get("flf_refmods") is True,
-               beat, ending_summary, story_outdated, prompt_origin, loop_to_start)
+               beat, ending_summary, story_outdated, prompt_origin, loop_to_start, validated_spec)
 
 
 def _bridge_camera(raw, index):
@@ -1299,7 +1315,12 @@ def resolved_previews(timeline, index, context):
         return result
     frames, carried = box_length(timeline, index, context)
     last = frames - (0 if carried else 1)
-    shots = _shot_frames(timeline.boxes[index].prompt, carried, last)
+    box = timeline.boxes[index]
+    shot_prompt = (
+        prompt_spec.compile_prompt_spec(box.prompt_spec, carry_ms=round(carried * 1000 / FPS))
+        if box.prompt_spec is not None else box.prompt
+    )
+    shots = _shot_frames(shot_prompt, carried, last)
     result = []
     for saved in saved_previews:
         item = deepcopy(saved)
@@ -1725,16 +1746,22 @@ def carry_conflict(timeline, index, context):
             f"make box {index + 1} a cut, or give box {previous + 1} at least {context} frames, which moves every later box")
 
 
-def assemble_prompt(timeline, index):
+def assemble_prompt(timeline, index, context=0):
     cache = _cache(timeline)
-    key = ("assemble_prompt", index)
+    key = ("assemble_prompt", index, context)
     cached = cache.get(key)
     if cached is not None:
         return cached
     inactive = [clip["slot"] for clip in timeline.audio_clips if clip not in active_audio_clips(timeline, index)]
     from . import reference_assets
+    box = timeline.boxes[index]
+    if box.prompt_spec is not None:
+        carry_ms = 0 if (not context or is_fresh(timeline, index)) else round(context * 1000 / FPS)
+        box_prompt = prompt_spec.compile_prompt_spec(box.prompt_spec, carry_ms=carry_ms)
+    else:
+        box_prompt = box.prompt
     prompt = join_prompts(*(without_disabled_refs(part.strip(), timeline.disabled_refs + inactive)
-                            for part in (timeline.prompt, timeline.boxes[index].prompt)))
+                            for part in (timeline.prompt, box_prompt)))
     prompt = join_prompts(prompt, reference_assets.native_prompt(timeline, index))
     result = scene_maps.insert(prompt, scene_maps.video_parts(timeline, index))
     cache[key] = result
@@ -1744,6 +1771,7 @@ def assemble_prompt(timeline, index):
 def join_prompts(shared, prompt):
     """Shared direction sits at clip-header scope (before [Shot 1]) inside a structured prompt, governing all shots."""
     if shared and (prompt.startswith(("integrated_multimodal_description:", "subject_definitions:",
+                                      "summary:", "retention_analysis:", "detailed_description:",
                                       "For the target video,", "How the reference pictures align"))
                    and "\noverall_soundscape:" in prompt and "\nnon_diegetic_music:" in prompt):
         shot_one = re.search(r"(?m)(?:^|:)[ \t]*(\[Shot 1\])(?=\s|$)", prompt)
@@ -2024,7 +2052,7 @@ def plan_box(timeline, index, context, carry_audio, width, height, ref_image_siz
     box = timeline.boxes[index]
     fresh = is_fresh(timeline, index)
     frames, carried = box_length(timeline, index, context)
-    text = assemble_prompt(timeline, index)
+    text = assemble_prompt(timeline, index, context)
     if not text:
         raise _error(f"box {n} has no prompt")
     from . import dialogue
@@ -2175,7 +2203,7 @@ def layout_key(timeline, index, context=39):
     box = timeline.boxes[index]
     fresh = is_fresh(timeline, index)
     slots = box_slots(timeline, index, context)
-    value = {"prompt": assemble_prompt(timeline, index), "frames": played_frames(timeline, index),
+    value = {"prompt": assemble_prompt(timeline, index, context), "frames": played_frames(timeline, index),
              "seed": box.seed, "fresh": fresh, "first": slots.first, "last": slots.last}
     if timeline.tracks is not None and not fresh:
         # Only what differs from the sequential layout joins the key, so converting a project to tracks

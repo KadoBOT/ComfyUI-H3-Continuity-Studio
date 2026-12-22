@@ -136,7 +136,7 @@ python "C:\AI Tools\Continuity Studio\skills\install.py" --target "$env:USERPROF
 
 It links all eight skills (Windows junctions), preserving ordinary existing folders. Remote host guidance takes precedence over an older local copy. Detailed per-tool parameter contracts and verification evidence are in [docs/MCP.md](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/docs/MCP.md).
 
-## Tool reference (63 tools)
+## Tool reference (64 tools)
 
 | Category | Tools |
 | --- | --- |
@@ -146,13 +146,21 @@ It links all eight skills (Windows junctions), preserving ordinary existing fold
 | **Timeline & render** | `h3_timeline_status`, `h3_timeline_regeneration`, `h3_timeline_edit`, `h3_plan_video`, `h3_render_video`, `h3_timeline_build_video`, `h3_timeline_flatten` |
 | **Media & visual review** | `h3_upload_media`, `h3_import_video`, `h3_extract_frame`, `h3_download_media`, `h3_view_image` |
 | **Takes** | `h3_takes_list`, `h3_takes_use`, `h3_takes_clear`, `h3_takes_rate`, `h3_takes_delete` |
-| **Story & Prompt AI** | `h3_story_templates`, `h3_story_settings_get`, `h3_story_settings_update`, `h3_story_run`, `h3_story_draft`, `h3_story_bible_status`, `h3_story_bible_update`, `h3_prompt_fields`, `h3_prompt_assist` |
+| **Story & Prompt AI** | `h3_story_templates`, `h3_story_settings_get`, `h3_story_settings_update`, `h3_story_run`, `h3_story_draft`, `h3_story_bible_status`, `h3_story_bible_update`, `h3_prompt_fields`, `h3_prompt_convert`, `h3_prompt_assist` |
 | **Stills, references & scene maps** | `h3_stills_sources`, `h3_stills_pin`, `h3_stills_prepare`, `h3_stills_generate`, `h3_stills_generate_batch`, `h3_references_catalog`, `h3_references_prepare`, `h3_references_generate`, `h3_references_approve`, `h3_still_prompt_instructions`, `h3_image_description_read`, `h3_image_description_update`, `h3_scene_map_images`, `h3_scene_map_preview` |
 | **Jobs** | `h3_job_status`, `h3_cancel_job`, `h3_resume_job`, `h3_abandon_job` |
 
 ## Saved editing and recovery
 
-Choose an explicit managed target `{"kind":"managed","id":"<uuid>"}` or native target `{"kind":"native","project_id":"<id>","timeline_node":"<node>"}`. Either use `h3_timeline_edit` for typed revision-checked NLE, Join Bridges, Story, Cast, and settings edits (boxes, seamless last-clip `set_loop`, long-chain settings via `set_chain_settings` including `audio_continuation`, trims, splits, freezes, patches, markers, layers, Join Bridges via `upsert_bridge`/`remove_bridge` across `insert`, `flf2va`, and zero-time `edit` modes, audio clips, scene maps, Cast entities/style/box cast/schedule via `upsert_cast_entity`/`remove_cast_entity`/`set_bible_style`/`set_box_cast`/`set_box_schedule`, Story brief via `set_story`, and `pin_target_audio`), or read the whole `document_json` with `h3_get_project`, edit it with an exact-integer JSON parser, and save with `h3_save_project` under the returned revision. For AI story and Cast authoring, run `h3_story_run` (`write` for full timed story + Cast + prompts, `cast` to generate/extract/sync Cast, `outline`/`expand`/`ripple` for stage-by-stage editing) and poll via `h3_job_status`. Keep unknown metadata, `uint64` seeds, source audio clocks, manual prompts and acceptance records intact.
+Choose an explicit managed target `{"kind":"managed","id":"<uuid>"}` or native target `{"kind":"native","project_id":"<id>","timeline_node":"<node>"}`. Either use `h3_timeline_edit` for typed revision-checked NLE, Structured Prompt JSON (`prompt_spec`), Join Bridges, Story, Cast, and settings edits (boxes, seamless last-clip `set_loop`, long-chain settings via `set_chain_settings` including `audio_continuation`, trims, splits, freezes, patches, markers, layers, Join Bridges via `upsert_bridge`/`remove_bridge` across `insert`, `flf2va`, and zero-time `edit` modes, structured clip/layer prompts via `set_prompt_spec`/`patch_prompt_spec`/`detach_prompt_spec`, audio clips, scene maps, Cast entities/style/box cast/schedule via `upsert_cast_entity`/`remove_cast_entity`/`set_bible_style`/`set_box_cast`/`set_box_schedule`, Story brief via `set_story`, and `pin_target_audio`), or read the whole `document_json` with `h3_get_project`, edit it with an exact-integer JSON parser, and save with `h3_save_project` under the returned revision. For AI story and Cast authoring, run `h3_story_run` (`write` for full timed story + Cast + prompts, `cast` to generate/extract/sync Cast, `outline`/`expand`/`ripple` for stage-by-stage editing) and poll via `h3_job_status`. Keep unknown metadata, `uint64` seeds, source audio clocks, manual prompts and acceptance records intact.
+
+### Structured Prompt JSON (`prompt_spec` v1) workflow (MCP)
+
+Clips and video layers can store typed `prompt_spec` v1 JSON (`requires: ["structured-prompts-1"]`) that the Studio host deterministically compiles into clean, label-free MiniMax-H3 shot prose on save and render:
+
+1. **Convert a legacy raw prompt** with `h3_prompt_convert(mode="deterministic", target=..., expected_revision=..., box_id="b1")` (or `mode="ai"` to decompose pure-prose paragraphs into full causal Action/Camera/Lighting/Acting chains without mutating saved state).
+2. **Persist or patch structured JSON** with `h3_timeline_edit`: use `set_prompt_spec` to store a full `prompt_spec` v1 object, `patch_prompt_spec` to deep-merge top-level fields (`advanced`, `summary`, `style`, etc.) or per-shot subfields (`shots[].composition`, `action_chain`, `camera_chain`, `lighting`, etc.) without clobbering sibling keys, or `detach_prompt_spec` to return a clip to editable raw text while keeping its compiled prose. Sending a conflicting raw `prompt` via `upsert_box`/`upsert_layer` onto a `prompt_spec`-backed clip fails with `400 invalid_arguments` so structured data is never silently lost.
+3. **Inspect, lint & AI-assist** with `h3_prompt_fields` (returns `mode`, `prompt_spec`, `compiled_prompt`, and live contradiction/CFG=1 `warnings`) and `h3_prompt_assist` (forwarding `prompt_spec` + `field_path` such as `shots[0].action_chain.displacement`).
 
 ### Join Bridges workflow (MCP)
 

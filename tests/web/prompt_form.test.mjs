@@ -311,11 +311,12 @@ test('filling Camera first on an empty clip then adding a subject upgrades to de
   advancedSwitch(h).click();
   openTab(h,'Camera');
   h.input('Shot 1 Camera movement','Static Shot');
-  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1]\nCamera movement: Static Shot');
+  assert.ok(h.stored().boxes[0].prompt_spec,'Editing an empty clip in Sections auto-initializes prompt_spec v1');
+  assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] The camera remains static.\n\noverall_soundscape:\nN/A\n\nnon_diegetic_music:\nN/A');
   openTab(h,'Subjects & references');
   buttonNamed(h.panel.root,'Add subject / reference').click();
   h.input('<Subject 1> description','Mara in a trench coat.');
-  assert.equal(h.stored().boxes[0].prompt,'subject_definitions:\n<Subject 1> is Mara in a trench coat.\n\ndetailed_description:\n[Shot 1]\nCamera movement: Static Shot');
+  assert.equal(h.stored().boxes[0].prompt,'subject_definitions:\n<Subject 1> is Mara in a trench coat.\n\ndetailed_description:\n[Shot 1] The camera remains static.\n\noverall_soundscape:\nN/A\n\nnon_diegetic_music:\nN/A');
 });
 test('subject rows place icon actions in the label row and isolate Add controls in a section footer',()=>{
   const h=formHarness({prompt:'subject_definitions:\n<Subject 1> is Mara.'});

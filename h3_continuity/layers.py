@@ -13,11 +13,12 @@ import zlib
 FEATURE = "video-layers-1"
 MAX_LAYERS = 3
 MAX_FADE = 12
-FIELDS = ("id", "seed", "prompt", "first", "last", "previews", "memory", "memories", "dialogue")
+FIELDS = ("id", "seed", "prompt", "prompt_spec", "first", "last", "previews", "memory", "memories", "dialogue")
 CLIP_FIELDS = ("frames", "seconds", "cut", "new_scene", "exact", "join", "plate_changes", "schedule", "source", "cast",
                "flf_refmods", "layers", "switch")
 LETTERS = "bcd"
 
+from . import prompt_spec  # noqa: E402
 from . import timeline as rules  # noqa: E402
 from . import store  # noqa: E402
 
@@ -54,7 +55,7 @@ def validate(parsed, raw_boxes, requires):
             raise _error(f"box {n} has {len(items) + 1} videos; a clip holds at most {MAX_LAYERS + 1}")
         found = []
         for number, item in enumerate(items, 2):
-            found.append(_layer(item, n, number, used))
+            found.append(_layer(item, n, number, used, requires))
         parsed.layers[box.id] = found
         if raw.get("switch") is None:
             raise _error(f"box {n} has several videos, so it needs a switch")
@@ -72,7 +73,7 @@ def continue_after(index):
             f"clip {index + 2} must start with a Cut.")
 
 
-def _layer(item, n, number, used):
+def _layer(item, n, number, used, requires=()):
     what = f"box {n} video {number}"
     if not isinstance(item, dict):
         raise _error(f"{what} must be a JSON object")
@@ -105,11 +106,26 @@ def _layer(item, n, number, used):
     dialogue = item.get("dialogue", "cues")
     if dialogue not in ("cues", "manual"):
         raise _error(f"{what} dialogue must be cues or manual")
-    return {"id": layer_id, "seed": seed, "prompt": rules._text(item.get("prompt"), f"{what} prompt"),
-            "first": rules._image_slot(item.get("first"), f"{what} first frame"),
-            "last": rules._image_slot(item.get("last"), f"{what} last frame"),
-            "previews": rules._previews(item.get("previews", []), n), "memory": memory, "memories": memories,
-            "dialogue": dialogue}
+    raw_spec = item.get("prompt_spec")
+    validated_spec = None
+    if raw_spec is not None:
+        if prompt_spec.FEATURE not in requires:
+            raise _error(f"{what} structured prompt requires {prompt_spec.FEATURE}")
+        try:
+            validated_spec = prompt_spec.validate_prompt_spec(raw_spec)
+        except ValueError as err:
+            raise _error(f"{what}: {err}") from None
+        layer_prompt = prompt_spec.compile_prompt_spec(validated_spec)
+    else:
+        layer_prompt = rules._text(item.get("prompt"), f"{what} prompt")
+    out = {"id": layer_id, "seed": seed, "prompt": layer_prompt,
+           "first": rules._image_slot(item.get("first"), f"{what} first frame"),
+           "last": rules._image_slot(item.get("last"), f"{what} last frame"),
+           "previews": rules._previews(item.get("previews", []), n), "memory": memory, "memories": memories,
+           "dialogue": dialogue}
+    if validated_spec is not None:
+        out["prompt_spec"] = validated_spec
+    return out
 
 
 def _switch(raw, n, videos, played):
@@ -226,7 +242,7 @@ def view(timeline, index, layer):
     clip = timeline.boxes[index]
     stand_in = rules.Box(clip.id, rules.played_frames(timeline, index), layer["prompt"], layer["seed"], True,
                          layer["first"], layer["last"], layer["previews"], clip.plate_changes, layer["memory"],
-                         layer["memories"], clip.new_scene)
+                         layer["memories"], clip.new_scene, prompt_spec=layer.get("prompt_spec"))
     story = timeline.story[index] if index < len(timeline.story) else {}
 
     def replaced(values, value):

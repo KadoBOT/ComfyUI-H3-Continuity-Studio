@@ -17,7 +17,7 @@ from pathlib import Path
 
 import folder_paths
 
-from . import nodes, store, studio_db, takes, timing
+from . import nodes, prompt_spec, store, studio_db, takes, timing
 
 LOCK = threading.RLock()
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -614,6 +614,8 @@ def save_current(
     seq = _validate_sequence(sequence)
     provided_title = _normalize_title(title) if title is not None else None
     provided_tl = _normalize_timeline(timeline) if timeline is not None else None
+    if isinstance(provided_tl, dict):
+        prompt_spec.sync_timeline_prompts(provided_tl)
     if story_settings is not None and not isinstance(story_settings, dict):
         raise ValueError("story_settings must be a JSON object.")
     if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):

@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 31 (`JB1`–`JB5`, Join Bridges: FLF2VA & Zero-Time In-Place Replace) complete on `feat/join-bridges` after merging `origin/main` (Phases 28–30).
-**Current Phase:** Phase 31: Join Bridges (FLF2VA & Zero-Time In-Place Replace)
+**Status:** Phase 32 (`SPJ1`–`SPJ6`, Structured Prompt JSON Schema `prompt_spec` v1) complete on `feat/structured-prompt-json` after merging `origin/main` (Phases 28–31).
+**Current Phase:** Phase 32: Structured Prompt JSON Schema (prompt_spec v1)
 
 ## Phase Ledgers
+
+- [Structured Prompt JSON Schema (prompt_spec v1)](phases/2026-12-21-structured-prompt-json.md)
 
 - [Join Bridges (FLF2VA & Zero-Time In-Place Replace)](phases/2026-12-21-join-bridges.md)
 
@@ -71,40 +73,40 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 292,
-  "phase": "Phase 31: Join Bridges (FLF2VA & Zero-Time In-Place Replace)",
+  "revision": 293,
+  "phase": "Phase 32: Structured Prompt JSON Schema (prompt_spec v1)",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Merge Phase 31 (Join Bridges: insert, flf2va, and zero-time in-place edit, JB1-JB5) cleanly onto main.",
-  "done_when": "JB1-JB5 pass all verification gates cleanly with main merged.",
-  "last_completed": "JB5 complete and reconciled cleanly with origin/main (Phases 28-30).",
+  "goal": "Merge Phase 32 (Structured Prompt JSON Schema prompt_spec v1, SPJ1-SPJ6) cleanly onto main.",
+  "done_when": "SPJ1-SPJ6 pass all verification gates cleanly with main merged.",
+  "last_completed": "SPJ6 complete and reconciled cleanly with origin/main (Phases 28-31).",
   "in_progress": "None",
   "next": {
-    "action": "Merge PR #160 into main.",
-    "reason": "Phase 31 (JB1-JB5) is reconciled with main and verified."
+    "action": "Merge PR #161 into main.",
+    "reason": "Phase 32 (SPJ1-SPJ6) is reconciled with main and verified."
   },
   "files": [
-    "h3_continuity/bridges.py",
-    "h3_continuity/timeline.py",
-    "web/h3c_bridges.mjs",
+    "h3_continuity/prompt_spec.py",
+    "web/h3c_prompt_spec.mjs",
+    "web/h3c_prompt_form.mjs",
     "mcp_adapter/src/h3c_mcp/tools/timeline.py"
   ],
   "repository": {
-    "branch": "feat/join-bridges",
-    "head": "c3b48e8",
+    "branch": "feat/structured-prompt-json",
+    "head": "d421de8",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
     "required": "node tools/module_versions.mjs --check && node --test tests/js/*.test.mjs tests/web/*.test.mjs && test_skill_pack.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -q && mkdocs build --strict && roadmap.mjs check --strict",
-    "last_run": "Reconciled with origin/main (Phases 28-30); running post-merge verification.",
+    "last_run": "Reconciled with origin/main (Phases 28-31); running post-merge verification.",
     "status": "passed",
-    "detail": "JB1-JB5 passing; reconciled cleanly with main (Phases 28-30)."
+    "detail": "SPJ1-SPJ6 passing; reconciled cleanly with main (Phases 28-31)."
   },
   "blockers": [],
   "reload": [
     "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-12-21-join-bridges.md"
+    "docs/roadmap-discipline/phases/2026-12-21-structured-prompt-json.md"
   ]
 }
 ```
