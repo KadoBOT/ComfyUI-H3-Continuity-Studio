@@ -6,11 +6,15 @@ import CAMERA_CATALOG from '../../web/h3c_camera_catalog.mjs';
 import {
   FEATURE,
   CAMERA_VERB_MAP,
+  CAMERA_PARTICIPLE_MAP,
+  FEEL_MOVEMENTS,
+  MOVEMENT_AXES,
   STATIC_MOVEMENTS,
   LOW_FRAMING_IDS,
   HIGH_FRAMING_IDS,
   SPEED_ENUM,
   AMPLITUDE_ENUM,
+  canCombineMovements,
   createEmptyPromptSpec,
   normalizePromptSpec,
   validatePromptSpec,
@@ -115,7 +119,7 @@ test('test_advanced_toggle_off_compiles_concise_without_mutating_stored_fields',
   assert.equal(compilePromptSpec(spec), COMPILE_BY_ID.nadia_ref2va_advanced.expected);
 });
 
-test('all 41 camera catalog movements are covered cleanly by CAMERA_VERB_MAP', () => {
+test('all 53 camera catalog movements are covered cleanly by CAMERA_VERB_MAP and CAMERA_PARTICIPLE_MAP', () => {
   const moves = [];
   for (const move of CAMERA_CATALOG.movements) {
     for (const variant of move.variants) {
@@ -123,7 +127,11 @@ test('all 41 camera catalog movements are covered cleanly by CAMERA_VERB_MAP', (
       if (val && !moves.includes(val)) moves.push(val);
     }
   }
-  assert.equal(moves.length, 41);
+  assert.equal(moves.length, 53);
+  assert.equal(Object.keys(CAMERA_VERB_MAP).length, 54);
+  assert.equal(Object.keys(CAMERA_PARTICIPLE_MAP).length, 54);
+  assert.deepEqual(Object.keys(CAMERA_VERB_MAP).sort(), Object.keys(CAMERA_PARTICIPLE_MAP).sort());
+  assert.ok(FEEL_MOVEMENTS.has('shake slightly'));
   for (const move of moves) {
     assert.ok(Object.hasOwn(GOLDEN.catalog_movement_cases, move), `missing golden case for ${move}`);
     const spec = createEmptyPromptSpec();
@@ -131,6 +139,54 @@ test('all 41 camera catalog movements are covered cleanly by CAMERA_VERB_MAP', (
     const compiled = compilePromptSpec(spec);
     assert.ok(compiled.includes(GOLDEN.catalog_movement_cases[move]), `movement mismatch for ${move}: ${compiled}`);
   }
+});
+
+test('MOVEMENT_AXES matches CAMERA_CATALOG 1-to-1 and enforces single-move freeze vs compound rules', () => {
+  const expected = Object.fromEntries(CAMERA_CATALOG.movements.map((m) => [m.id, m.axes]));
+  assert.equal(Object.keys(expected).length, 30);
+  assert.deepEqual(MOVEMENT_AXES, expected);
+  assert.deepEqual(canCombineMovements('move-orbit-360', 'move-side-track'), {
+    ok: false,
+    reason: 'Both moves slide or orbit laterally',
+    axis: 'x_lateral',
+  });
+  assert.deepEqual(canCombineMovements('move-orbit-360', 'move-crane'), {
+    ok: true,
+    reason: '',
+    axis: '',
+  });
+  assert.deepEqual(canCombineMovements('move-static', 'move-pan'), {
+    ok: false,
+    reason: 'Static lock cannot combine with motion',
+    axis: 'lock',
+  });
+
+  // Single-move direction freeze
+  const single = createEmptyPromptSpec();
+  single.shots[0].camera_chain.movement = 'FPV Flythrough';
+  single.shots[0].camera_chain.direction = 'Fast banking agile flight weaving through obstacles toward the subject';
+  assert.ok(compilePromptSpec(single).includes('The camera weaves in an FPV flythrough, Fast banking agile flight'));
+
+  // Feel-as-Primary canonicalization
+  assert.equal(
+    compilePromptSpec(structuredClone(COMPILE_BY_ID.compound_gritty_chase_feel_primary.spec)),
+    compilePromptSpec(structuredClone(COMPILE_BY_ID.compound_gritty_chase_feel.spec)),
+  );
+
+  // Moving + Static suppresses "while adding static shot"
+  const movStatic = createEmptyPromptSpec();
+  movStatic.shots[0].camera_chain.movement = 'Push In';
+  movStatic.shots[0].camera_chain.secondary_movement = 'Static Shot';
+  const outStatic = compilePromptSpec(movStatic);
+  assert.ok(outStatic.includes('The camera pushes in.'));
+  assert.equal(outStatic.toLowerCase().includes('static shot'), false);
+
+  // Orphan secondary_direction ignored cleanly
+  const orphan = createEmptyPromptSpec();
+  orphan.shots[0].camera_chain.movement = 'Push In';
+  orphan.shots[0].camera_chain.secondary_direction = 'Drifting left';
+  assert.ok(compilePromptSpec(orphan).includes('The camera pushes in.'));
+  assert.equal(compilePromptSpec(orphan).includes('while adding'), false);
 });
 
 test('exports, validation, normalization, and patchPromptSpec contracts', () => {

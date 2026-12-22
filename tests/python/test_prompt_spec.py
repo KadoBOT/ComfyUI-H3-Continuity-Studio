@@ -102,9 +102,12 @@ class PromptSpecGoldenTests(unittest.TestCase):
         spec["advanced"] = True
         self.assertEqual(prompt_spec.compile_prompt_spec(spec), COMPILE_BY_ID["nadia_ref2va_advanced"]["expected"])
 
-    def test_all_41_catalog_movements_covered_in_camera_verb_map(self):
+    def test_all_53_catalog_movements_covered_in_camera_verb_and_participle_maps(self):
         catalog_moves = list(camera_catalog.camera_movement_suggestions())
-        self.assertEqual(len(catalog_moves), 41)
+        self.assertEqual(len(catalog_moves), 53)
+        self.assertEqual(len(prompt_spec.CAMERA_VERB_MAP), 54)
+        self.assertEqual(len(prompt_spec.CAMERA_PARTICIPLE_MAP), 54)
+        self.assertEqual(set(prompt_spec.CAMERA_VERB_MAP), set(prompt_spec.CAMERA_PARTICIPLE_MAP))
         for move in catalog_moves:
             with self.subTest(move=move):
                 self.assertIn(move, GOLDEN["catalog_movement_cases"])
@@ -112,6 +115,103 @@ class PromptSpecGoldenTests(unittest.TestCase):
                 spec["shots"][0]["camera_chain"]["movement"] = move
                 compiled = prompt_spec.compile_prompt_spec(spec)
                 self.assertIn(GOLDEN["catalog_movement_cases"][move], compiled)
+
+    def test_movement_axes_and_recipes_parity_across_catalog_python_and_js(self):
+        cat = camera_catalog.load_camera_catalog()
+        expected = {m["id"]: tuple(m["axes"]) for m in cat["movements"]}
+        self.assertEqual(len(expected), 30)
+        self.assertEqual(prompt_spec.MOVEMENT_AXES, expected)
+        self.assertEqual(camera_catalog.movement_axes_map(), expected)
+        for r in cat["comboRecipes"]:
+            ok, reason = prompt_spec.can_combine_movements(r["primary"]["movementId"], r["secondary"]["movementId"])
+            self.assertTrue(ok, f"{r['id']} rejected by prompt_spec: {reason}")
+        # Verify ALL 900 pairwise can_combine_movements decisions match JS byte-for-byte
+        script = """
+import CAMERA_CATALOG from './web/h3c_camera_catalog.mjs';
+import { MOVEMENT_AXES, canCombineMovements } from './web/h3c_prompt_spec.mjs';
+const ids = CAMERA_CATALOG.movements.map((m) => m.id);
+const pairs = {};
+for (const a of ids) {
+  for (const b of ids) {
+    const res = canCombineMovements(a, b);
+    pairs[`${a}::${b}`] = [res.ok, res.reason];
+  }
+}
+process.stdout.write(JSON.stringify({ axes: MOVEMENT_AXES, pairs }));
+"""
+        proc = subprocess.run(["node", "--input-type=module", "-e", script], cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", check=True)
+        js_data = json.loads(proc.stdout)
+        self.assertEqual({k: tuple(v) for k, v in js_data["axes"].items()}, expected)
+        for a in expected:
+            for b in expected:
+                py_res = list(prompt_spec.can_combine_movements(a, b))
+                cat_res = list(camera_catalog.can_combine_movements(a, b))
+                self.assertEqual(py_res, js_data["pairs"][f"{a}::{b}"], f"Py vs JS mismatch on {a} + {b}")
+                self.assertEqual(py_res, cat_res, f"prompt_spec vs camera_catalog mismatch on {a} + {b}")
+
+    def test_single_move_clause_lower_frozen_and_compound_lower_isolated(self):
+        # Single-move shot with Title-Case catalog direction NOT in frozen _CLAUSE_STARTERS stays Title-Case
+        single = prompt_spec.create_empty_prompt_spec()
+        single["shots"][0]["camera_chain"].update({
+            "movement_id": "move-fpv",
+            "movement": "FPV Flythrough",
+            "direction": "Fast banking agile flight weaving through obstacles toward the subject",
+        })
+        compiled_single = prompt_spec.compile_prompt_spec(single)
+        self.assertIn(
+            "The camera weaves in an FPV flythrough, Fast banking agile flight weaving through obstacles toward the subject.",
+            compiled_single,
+        )
+        # Compound shot uses _compound_clause_lower so catalog directions lowercase smoothly
+        self.assertIn(
+            "The camera weaves in an FPV flythrough, fast banking agile flight weaving through obstacles toward the subject, while executing a continuous barrel roll, continuous 360-degree barrel roll along the lens axis, at fast speed with large amplitude.",
+            prompt_spec.compile_prompt_spec(copy.deepcopy(COMPILE_BY_ID["compound_acrobatic_fpv"]["spec"])),
+        )
+
+    def test_compound_asymmetric_and_degenerate_cases(self):
+        # 1. Feel-as-Primary auto-canonicalizes identically to Feel-as-Secondary
+        feel_sec = prompt_spec.compile_prompt_spec(copy.deepcopy(COMPILE_BY_ID["compound_gritty_chase_feel"]["spec"]))
+        feel_pri = prompt_spec.compile_prompt_spec(copy.deepcopy(COMPILE_BY_ID["compound_gritty_chase_feel_primary"]["spec"]))
+        self.assertEqual(feel_pri, feel_sec)
+
+        # 2. Moving Primary + Static Secondary suppresses "while adding static shot" and emits both lint codes
+        spec_static_sec = prompt_spec.create_empty_prompt_spec()
+        spec_static_sec["shots"][0]["camera_chain"].update({
+            "movement_id": "move-push-pull",
+            "movement": "Push In",
+            "secondary_movement_id": "move-static",
+            "secondary_movement": "Static Shot",
+        })
+        compiled_static_sec = prompt_spec.compile_prompt_spec(spec_static_sec)
+        self.assertIn("The camera pushes in.", compiled_static_sec)
+        self.assertNotIn("static shot", compiled_static_sec.lower())
+        lint_codes = {w["code"] for w in prompt_spec.lint_prompt_spec(spec_static_sec)}
+        self.assertTrue({"camera_axis_clash", "static_camera_motion_clash"}.issubset(lint_codes))
+
+        # 3. Orphan secondary_direction with empty secondary_movement is ignored cleanly
+        spec_orphan = prompt_spec.create_empty_prompt_spec()
+        spec_orphan["shots"][0]["camera_chain"].update({
+            "movement_id": "move-push-pull",
+            "movement": "Push In",
+            "secondary_direction": "Leftward drift",
+        })
+        compiled_orphan = prompt_spec.compile_prompt_spec(spec_orphan)
+        self.assertIn("The camera pushes in.", compiled_orphan)
+        self.assertNotIn("while adding", compiled_orphan)
+
+        # 4. Incompatible catalog pair emits camera_axis_clash with exact tooltip reason
+        spec_clash = prompt_spec.create_empty_prompt_spec()
+        spec_clash["shots"][0]["camera_chain"].update({
+            "movement_id": "move-orbit-360",
+            "movement": "Orbit",
+            "secondary_movement_id": "move-side-track",
+            "secondary_movement": "Side Tracking",
+        })
+        warns = prompt_spec.lint_prompt_spec(spec_clash)
+        clash = next((w for w in warns if w["code"] == "camera_axis_clash"), None)
+        self.assertIsNotNone(clash)
+        self.assertEqual(clash["path"], "shots[0].camera_chain.secondary_movement")
+        self.assertIn("Both moves slide or orbit laterally", clash["message"])
 
     def test_validate_patch_sync_schema_and_story_reply(self):
         # Strict validation rejects bad version / speed / unknown keys / non-increasing start_ms

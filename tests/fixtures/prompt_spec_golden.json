@@ -650,6 +650,185 @@
         "non_diegetic_music": ""
       },
       "expected": "subject_definitions:\n<Subject 1> is Kenji, an audio engineer at a mixing console; reference: @image1; voice reference: @audio1\n\nsummary:\n[reference generation + audio reference] <Subject 1> rides the console faders while referencing @video1.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - matches @image1\n\ndetailed_description:\n[Shot 1] Medium shot. <Subject 1> pushes three motorized faders up while checking @video1 on the monitor. The camera moves with gliding sideways on rails, across the glowing console at slow speed with small amplitude, following <Subject 1>.\n\noverall_soundscape:\nSoft studio room tone guided by @audio1.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_pull_pan_concise",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "A lantern swings above the pier"},
+            "camera_chain": {
+              "movement_id": "move-push-pull",
+              "variant_id": "pull-out",
+              "movement": "Pull Out",
+              "secondary_movement_id": "move-pan",
+              "secondary_variant_id": "pan-left",
+              "secondary_movement": "Pan Left",
+              "speed": "slow",
+              "amplitude": "small"
+            }
+          }
+        ],
+        "overall_soundscape": "Soft harbor water.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] A lantern swings above the pier. The camera pulls out while panning left at slow speed with small amplitude.\n\noverall_soundscape:\nSoft harbor water.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_rising_spiral_full",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "<Subject 1> stands at the center of the courtyard"},
+            "camera_chain": {
+              "movement_id": "move-orbit-360",
+              "variant_id": "orbit-cw",
+              "movement": "Orbit",
+              "direction": "Full 360-degree clockwise rotation circling the subject",
+              "secondary_movement_id": "move-crane",
+              "secondary_variant_id": "crane-up",
+              "secondary_movement": "Crane Up",
+              "secondary_direction": "Sweeping ascent lifting away from subject to reveal scale",
+              "speed": "slow",
+              "amplitude": "large",
+              "subject_followed": "<Subject 1>"
+            }
+          }
+        ],
+        "overall_soundscape": "Distant wind across stone.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] <Subject 1> stands at the center of the courtyard. The camera orbits, full 360-degree clockwise rotation circling the subject, while craning up, sweeping ascent lifting away from subject to reveal scale, at slow speed with large amplitude, following <Subject 1>.\n\noverall_soundscape:\nDistant wind across stone.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_acrobatic_fpv",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "A courier weaves through hanging cables"},
+            "camera_chain": {
+              "movement_id": "move-fpv",
+              "variant_id": "fpv",
+              "movement": "FPV Flythrough",
+              "direction": "Fast banking agile flight weaving through obstacles toward the subject",
+              "secondary_movement_id": "move-roll",
+              "secondary_variant_id": "barrel",
+              "secondary_movement": "Barrel roll",
+              "secondary_direction": "Continuous 360-degree barrel roll along the lens axis",
+              "speed": "fast",
+              "amplitude": "large"
+            }
+          }
+        ],
+        "overall_soundscape": "Rushing wind.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] A courier weaves through hanging cables. The camera weaves in an FPV flythrough, fast banking agile flight weaving through obstacles toward the subject, while executing a continuous barrel roll, continuous 360-degree barrel roll along the lens axis, at fast speed with large amplitude.\n\noverall_soundscape:\nRushing wind.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_gritty_chase_feel",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "<Subject 1> sprints through the wet tunnel"},
+            "camera_chain": {
+              "movement_id": "move-low-chase",
+              "variant_id": "low-chase",
+              "movement": "Low-Angle Chase",
+              "direction": "Low aggressive chase sweeping tightly past and around the moving subject",
+              "secondary_movement_id": "move-handheld",
+              "secondary_variant_id": "shake-slight",
+              "secondary_movement": "Shake Slightly",
+              "secondary_direction": "Subtle handheld micro-tremor",
+              "speed": "fast",
+              "amplitude": "large",
+              "subject_followed": "<Subject 1>"
+            }
+          }
+        ],
+        "overall_soundscape": "Pounding footsteps.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] <Subject 1> sprints through the wet tunnel. The camera sweeps in a low-angle chase, low aggressive chase sweeping tightly past and around the moving subject, at fast speed with large amplitude, with subtle handheld micro-tremor, following <Subject 1>.\n\noverall_soundscape:\nPounding footsteps.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_gritty_chase_feel_primary",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "<Subject 1> sprints through the wet tunnel"},
+            "camera_chain": {
+              "movement_id": "move-handheld",
+              "variant_id": "shake-slight",
+              "movement": "Shake Slightly",
+              "direction": "Subtle handheld micro-tremor",
+              "secondary_movement_id": "move-low-chase",
+              "secondary_variant_id": "low-chase",
+              "secondary_movement": "Low-Angle Chase",
+              "secondary_direction": "Low aggressive chase sweeping tightly past and around the moving subject",
+              "speed": "fast",
+              "amplitude": "large",
+              "subject_followed": "<Subject 1>"
+            }
+          }
+        ],
+        "overall_soundscape": "Pounding footsteps.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] <Subject 1> sprints through the wet tunnel. The camera sweeps in a low-angle chase, low aggressive chase sweeping tightly past and around the moving subject, at fast speed with large amplitude, with subtle handheld micro-tremor, following <Subject 1>.\n\noverall_soundscape:\nPounding footsteps.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_gritty_chase_feel_empty_dir",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "Boots splash along the alley"},
+            "camera_chain": {
+              "movement_id": "move-low-chase",
+              "variant_id": "low-chase",
+              "movement": "Low-Angle Chase",
+              "secondary_movement_id": "move-handheld",
+              "secondary_variant_id": "shake-slight",
+              "secondary_movement": "Shake Slightly",
+              "speed": "fast",
+              "amplitude": "large"
+            }
+          }
+        ],
+        "overall_soundscape": "Splashing rain.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] Boots splash along the alley. The camera sweeps in a low-angle chase at fast speed with large amplitude, with subtle handheld shake.\n\noverall_soundscape:\nSplashing rain.\n\nnon_diegetic_music:\nN/A"
     }
   ],
   "raw_convert_cases": [
@@ -839,6 +1018,69 @@
       },
       "expected_codes": ["unbound_subject_ref"],
       "expected_paths": ["shots[0].action_chain.primary_action"]
+    },
+    {
+      "id": "camera_axis_clash_orbit_vs_side",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "camera_chain": {
+              "movement_id": "move-orbit-360",
+              "movement": "Orbit",
+              "secondary_movement_id": "move-side-track",
+              "secondary_movement": "Side Tracking"
+            }
+          }
+        ]
+      },
+      "expected_codes": ["camera_axis_clash"],
+      "expected_paths": ["shots[0].camera_chain.secondary_movement"]
+    },
+    {
+      "id": "static_primary_with_secondary",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "camera_chain": {
+              "movement_id": "move-static",
+              "movement": "Static Shot",
+              "secondary_movement_id": "move-pan",
+              "secondary_movement": "Pan Left"
+            }
+          }
+        ]
+      },
+      "expected_codes": ["static_camera_motion_clash"],
+      "expected_paths": ["shots[0].camera_chain.movement"]
+    },
+    {
+      "id": "moving_primary_with_static_secondary",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "camera_chain": {
+              "movement_id": "move-push-pull",
+              "movement": "Push In",
+              "secondary_movement_id": "move-static",
+              "secondary_movement": "Static Shot"
+            }
+          }
+        ]
+      },
+      "expected_codes": ["camera_axis_clash", "static_camera_motion_clash"],
+      "expected_paths": ["shots[0].camera_chain.secondary_movement", "shots[0].camera_chain.movement"]
     }
   ],
   "catalog_movement_cases": {
@@ -848,6 +1090,7 @@
     "Zoom In": "The camera zooms in.",
     "Zoom Out": "The camera zooms out.",
     "Crash Zoom": "The camera snaps in with a crash zoom.",
+    "Snap Zoom": "The camera snaps tightly with a rapid focal zoom.",
     "Pan Left": "The camera pans left.",
     "Pan Right": "The camera pans right.",
     "Tilt Up": "The camera tilts up.",
@@ -860,6 +1103,13 @@
     "Tracking Shot": "The camera tracks smoothly.",
     "Backward Tracking": "The camera tracks backward.",
     "Follow Tracking": "The camera tracks forward behind the subject.",
+    "Ground Skim Forward": "The camera skims forward inches above the ground.",
+    "Ground Skim Backward": "The camera skims backward inches above the ground.",
+    "Push Past": "The camera pushes closely past the foreground.",
+    "Push Through": "The camera pushes cleanly through the opening.",
+    "Lateral Reveal Left": "The camera slides left in a lateral reveal.",
+    "Lateral Reveal Right": "The camera slides right in a lateral reveal.",
+    "Counter-Motion": "The camera glides in opposing counter-motion.",
     "Crane Down": "The camera cranes down.",
     "Crane Up": "The camera cranes up.",
     "Drone Aerial": "The camera glides in a drone aerial sweep.",
@@ -868,6 +1118,9 @@
     "180° Arc": "The camera sweeps in a 180-degree arc.",
     "Arc Shot": "The camera arcs around.",
     "Orbit": "The camera orbits.",
+    "Reverse Orbit": "The camera counter-orbits in reverse.",
+    "Bullet Time": "The camera sweeps in a bullet-time orbital arc.",
+    "S-Curve Glide": "The camera glides along a sinuous S-curve.",
     "Vertical Arc": "The camera arcs vertically.",
     "Pendulum Swing": "The camera swings in a pendulum arc.",
     "Swoop": "The camera swoops in a curving aerial arc.",
@@ -881,6 +1134,7 @@
     "Barrel roll": "The camera executes a continuous barrel roll.",
     "POV": "The camera moves in first-person POV.",
     "Selfie Handheld": "The camera tracks in arm's-length selfie handheld.",
+    "Wide Selfie Handheld": "The camera tracks in an ultra-wide 0.5x arm's-length selfie handheld.",
     "Mount Rig": "The camera holds a locked body-mounted rig perspective.",
     "Dolly Zoom": "The camera performs a dolly zoom."
   }
