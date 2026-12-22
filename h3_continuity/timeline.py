@@ -51,6 +51,7 @@ CHUNK_MENTION = re.compile(r"(?<![\w@])@chunk(?!\w)", re.IGNORECASE)
 RAW_TAG = re.compile(r"<(?:Picture|Audio|Video) \d+>")
 IMAGE_SLOT = re.compile(r"@?image(\d+)", re.IGNORECASE)
 MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
+AUDIO_CONTINUATION_MODES = ("freeze", "guide")
 CLIP_EDITS_FEATURE = patches.FEATURE
 IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
 JOIN_BRIDGES_FEATURE = "join-bridges-1"
@@ -137,6 +138,7 @@ class Timeline:
     continuation_guide: bool | str = True
     context_noise: bool = False
     audio_feather: int = 0
+    audio_continuation: str = "freeze"
     # Reference video slots each box receives only its own time of, as audio clips are cut by Timeline time.
     video_slices: list = field(default_factory=list)
     # The other videos of the clips that hold several, and their switch plans, by clip id; see layers.py.
@@ -488,6 +490,9 @@ def parse(text):
     parsed.audio_feather = data.get("audio_feather", 0)
     if type(parsed.audio_feather) is not int or not 0 <= parsed.audio_feather <= 16:
         raise _error("audio_feather must be a whole number of audio ticks from 0 to 16")
+    parsed.audio_continuation = data.get("audio_continuation", "freeze")
+    if not isinstance(parsed.audio_continuation, str) or parsed.audio_continuation not in AUDIO_CONTINUATION_MODES:
+        raise _error("audio_continuation must be 'freeze' or 'guide'")
     parsed.video_slices = data.get("video_slices", [])
     if (not isinstance(parsed.video_slices, list) or len(set(map(str, parsed.video_slices))) != len(parsed.video_slices)
             or any(slot not in VIDEO_SLOTS for slot in parsed.video_slices)):
@@ -2189,7 +2194,9 @@ def layout_key(timeline, index, context=39):
         value["continuation_guide"] = timeline.continuation_guide
     if not fresh and timeline.context_noise:
         value["context_noise"] = True
-    if not fresh and timeline.audio_feather:
+    if not fresh and timeline.audio_continuation != "freeze":
+        value["audio_continuation"] = timeline.audio_continuation
+    elif not fresh and timeline.audio_feather:
         value["audio_feather"] = timeline.audio_feather
     if timeline.reference_replacements:
         value['reference_replacements'] = timeline.reference_replacements

@@ -709,3 +709,59 @@ class TimelineEditTest(unittest.TestCase):
                 with self.assertRaises(StudioError) as err:
                     self.tools.h3_timeline_edit(self.target, copy.deepcopy(self.rev), [bad_op])
                 self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_set_chain_settings_sparse_defaults_and_validation(self):
+        ops = [
+            TimelineOperation(
+                op='set_chain_settings',
+                chain_settings={
+                    'context_noise': True,
+                    'continuation_guide': 'auto',
+                    'audio_feather': 6,
+                    'audio_continuation': 'guide',
+                    'video_slices': ['video2', 'video1'],
+                },
+            ),
+        ]
+        res = self.tools.h3_timeline_edit(self.target, {'project': 1, 'snapshot': 1}, ops)
+        self.assertEqual(res['applied_operations'], ['set_chain_settings'])
+        tl = self.doc['timeline']
+        self.assertIs(tl['context_noise'], True)
+        self.assertEqual(tl['continuation_guide'], 'auto')
+        self.assertEqual(tl['audio_feather'], 6)
+        self.assertEqual(tl['audio_continuation'], 'guide')
+        self.assertEqual(tl['video_slices'], ['video1', 'video2'])
+
+        # Resetting every key to its default pops all 5 keys (sparse JSON invariant)
+        reset_ops = [
+            TimelineOperation(
+                op='set_chain_settings',
+                chain_settings={
+                    'context_noise': False,
+                    'continuation_guide': True,
+                    'audio_feather': 0,
+                    'audio_continuation': 'freeze',
+                    'video_slices': [],
+                },
+            ),
+        ]
+        self.tools.h3_timeline_edit(self.target, {'project': 2, 'snapshot': 1}, reset_ops)
+        for key in ('context_noise', 'continuation_guide', 'audio_feather', 'audio_continuation', 'video_slices'):
+            self.assertNotIn(key, self.doc['timeline'])
+
+        bad_chain_ops = [
+            TimelineOperation(op='set_chain_settings'),
+            TimelineOperation(op='set_chain_settings', chain_settings={}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'unknown': True}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'context_noise': 'yes'}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'continuation_guide': 'always'}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'audio_feather': 17}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'audio_feather': True}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'audio_continuation': 'blend'}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'video_slices': ['video0']}),
+        ]
+        for bad_op in bad_chain_ops:
+            with self.subTest(bad_op=bad_op.model_dump(exclude_none=True)):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(self.target, {'project': 3, 'snapshot': 1}, [bad_op])
+                self.assertEqual(err.exception.code, 'invalid_arguments')

@@ -274,6 +274,24 @@ class BundledWorkflowProtectionTest(unittest.TestCase):
             self.assertIn("SamplerCustomAdvanced", out_targets.get(1, []), rel)
             self.assertIn("H3C_SaveSegment", out_targets.get(2, []), rel)
 
+            # Widget defaults parity with locked H3C_ContinuityProtection schema defaults
+            from h3_continuity import protection
+            wv = cp.get("widgets_values")
+            self.assertIsInstance(wv, list, f"{rel}: widgets_values must be a list")
+            self.assertEqual(len(wv), 7, f"{rel}: widgets_values must cover all 7 protection widgets")
+            self.assertIs(wv[0], True, rel)
+            self.assertAlmostEqual(wv[1], protection.DEFAULT_STRENGTH, places=5, msg=rel)
+            self.assertEqual(wv[2], "full", rel)
+            self.assertAlmostEqual(wv[3], 1.0, places=5, msg=rel)
+            self.assertEqual(wv[4], protection.LIGHTING_BLOCKS, rel)
+            self.assertAlmostEqual(wv[5], protection.DEFAULT_FEATURE_GUARD, places=5, msg=rel)
+            self.assertAlmostEqual(wv[6], protection.DEFAULT_TAIL_NOISE_AUG, places=5, msg=rel)
+            wvn = cp.get("widgets_values_named") or {}
+            self.assertEqual(wvn.get("mode"), "full", rel)
+            self.assertAlmostEqual(wvn.get("strength"), protection.DEFAULT_STRENGTH, places=5, msg=rel)
+            self.assertAlmostEqual(wvn.get("feature_guard"), protection.DEFAULT_FEATURE_GUARD, places=5, msg=rel)
+            self.assertAlmostEqual(wvn.get("tail_noise_aug"), protection.DEFAULT_TAIL_NOISE_AUG, places=5, msg=rel)
+
             # Bi-directional link integrity and monotonic last_node_id / last_link_id
             self.assertGreaterEqual(wf["last_node_id"], max(nodes))
             self.assertGreaterEqual(wf["last_link_id"], max(links))

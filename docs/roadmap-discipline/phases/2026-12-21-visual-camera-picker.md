@@ -1,4 +1,4 @@
-### Phase 28: Visual Camera Framing & Movement Picker
+### Phase 30: Visual Camera Framing & Movement Picker
 
 Approved spec: `docs/superpowers/specs/2026-12-21-visual-camera-picker-design.md`.
 Implementation plan: `docs/superpowers/plans/2026-12-21-visual-camera-picker.md`.

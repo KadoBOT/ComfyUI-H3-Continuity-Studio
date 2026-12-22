@@ -32,6 +32,7 @@ class TimelineOperation(BaseModel):
 
     op: Literal[
         'set_settings',
+        'set_chain_settings',
         'set_loop',
         'upsert_box',
         'delete_box',
@@ -61,8 +62,9 @@ class TimelineOperation(BaseModel):
     box_id: str | None = None
     index: int | None = None
     box_index: int | None = None
-    # set_settings
+    # set_settings / set_chain_settings
     settings: dict[str, Any] | None = None
+    chain_settings: dict[str, Any] | None = None
     # set_loop
     loop: bool | None = None
     # upsert_box / split_box
@@ -162,6 +164,14 @@ _BRIDGE_CAMERA_FIELDS = frozenset({
 _BRIDGE_CAMERA_SPEEDS = frozenset({'', 'slow', 'normal', 'fast'})
 _BRIDGE_CAMERA_AMPLITUDES = frozenset({'', 'small', 'normal', 'large'})
 _JOIN_BRIDGES_FEATURE = 'join-bridges-1'
+_CHAIN_SETTINGS_FIELDS = frozenset({
+    'context_noise',
+    'continuation_guide',
+    'audio_feather',
+    'audio_continuation',
+    'video_slices',
+})
+_VIDEO_SLOT_RE = re.compile(r'^video([1-9]\d*)$')
 
 
 def _free_audio_slot(tl: dict[str, Any]) -> str:
@@ -467,6 +477,51 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 document['settings'] = doc_settings
             doc_settings.update(item.settings)
             applied.append('set_settings')
+
+        elif op == 'set_chain_settings':
+            if not isinstance(item.chain_settings, dict) or not item.chain_settings:
+                raise StudioError('set_chain_settings requires a non-empty chain_settings object.', code='invalid_arguments')
+            unknown = sorted(set(item.chain_settings.keys()) - _CHAIN_SETTINGS_FIELDS)
+            if unknown:
+                raise StudioError(f"Unknown chain_settings field(s): {', '.join(unknown)}.", code='invalid_arguments')
+            for key, value in item.chain_settings.items():
+                if key == 'context_noise':
+                    if value is None or value is False:
+                        tl.pop('context_noise', None)
+                    elif value is True:
+                        tl['context_noise'] = True
+                    else:
+                        raise StudioError('chain_settings.context_noise must be a boolean.', code='invalid_arguments')
+                elif key == 'continuation_guide':
+                    if value is None or value is True:
+                        tl.pop('continuation_guide', None)
+                    elif value is False or value == 'auto':
+                        tl['continuation_guide'] = value
+                    else:
+                        raise StudioError("chain_settings.continuation_guide must be true, false, or 'auto'.", code='invalid_arguments')
+                elif key == 'audio_feather':
+                    if value is None or (type(value) is int and value == 0):
+                        tl.pop('audio_feather', None)
+                    elif type(value) is int and 0 < value <= 16:
+                        tl['audio_feather'] = value
+                    else:
+                        raise StudioError('chain_settings.audio_feather must be an integer from 0 to 16.', code='invalid_arguments')
+                elif key == 'audio_continuation':
+                    if value is None or value == 'freeze':
+                        tl.pop('audio_continuation', None)
+                    elif value == 'guide':
+                        tl['audio_continuation'] = 'guide'
+                    else:
+                        raise StudioError("chain_settings.audio_continuation must be 'freeze' or 'guide'.", code='invalid_arguments')
+                elif key == 'video_slices':
+                    if value is None or value == []:
+                        tl.pop('video_slices', None)
+                    elif isinstance(value, list) and all(isinstance(s, str) and _VIDEO_SLOT_RE.fullmatch(s) for s in value):
+                        deduped = sorted(set(value), key=lambda s: int(s[len('video'):]))
+                        tl['video_slices'] = deduped
+                    else:
+                        raise StudioError('chain_settings.video_slices must be a list of video slots like video1.', code='invalid_arguments')
+            applied.append('set_chain_settings')
 
         elif op == 'set_loop':
             if not isinstance(item.loop, bool):
@@ -1248,7 +1303,7 @@ class TimelineTools(ToolGroup):
         expected_revision: dict[str, StrictInt],
         operations: list[TimelineOperation],
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit), audio, scene maps, Cast entities/style/links/schedules, and timeline.story."""
+        """Revision-checked, uint64-safe NLE, Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit), audio, scene maps, Cast entities/style/links/schedules, and timeline.story."""
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
             expected_num = managed_revision(expected_revision)

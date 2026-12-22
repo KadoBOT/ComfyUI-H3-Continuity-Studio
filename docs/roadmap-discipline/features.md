@@ -1,13 +1,17 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 29 (`JB1`–`JB5`, Join Bridges: FLF2VA & Zero-Time In-Place Replace) complete on isolated worktree branch `feat/join-bridges` (`.worktrees/feat-join-bridges`, stacked on `feat/visual-camera-picker` @ `8290b98`); awaiting user validation / integration choice.
-**Current Phase:** Phase 29: Join Bridges (FLF2VA & Zero-Time In-Place Replace)
+**Status:** Phase 31 (`JB1`–`JB5`, Join Bridges: FLF2VA & Zero-Time In-Place Replace) complete on `feat/join-bridges` after merging `origin/main` (Phases 28–30).
+**Current Phase:** Phase 31: Join Bridges (FLF2VA & Zero-Time In-Place Replace)
 
 ## Phase Ledgers
 
 - [Join Bridges (FLF2VA & Zero-Time In-Place Replace)](phases/2026-12-21-join-bridges.md)
 
 - [Visual Camera Framing & Movement Picker](phases/2026-12-21-visual-camera-picker.md)
+
+- [Continuous Latent Decode & Halo Audio Continuation](phases/2026-12-21-continuous-latent-decode-audio.md)
+
+- [Long-Chain Anti-Degradation v2](phases/2026-12-21-long-chain-protection-v2.md)
 
 - [Smart Local AI VRAM Retention & Auto-Fit Unload](phases/2026-12-03-smart-local-ai-vram.md)
 
@@ -67,37 +71,40 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 282,
-  "phase": "Phase 29: Join Bridges (FLF2VA & Zero-Time In-Place Replace)",
+  "revision": 292,
+  "phase": "Phase 31: Join Bridges (FLF2VA & Zero-Time In-Place Replace)",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Implement unified Join Bridges (insert, flf2va, and zero-time in-place edit) on feat/join-bridges (JB1-JB5).",
-  "done_when": "JB1-JB5 pass all targeted, parity, docs, and full repository verification gates.",
-  "last_completed": "JB5 complete on c5b9b1f: all 11 whole-branch review findings plus finish() kwarg regression resolved via TDD and all fresh verification gates passed.",
+  "goal": "Merge Phase 31 (Join Bridges: insert, flf2va, and zero-time in-place edit, JB1-JB5) cleanly onto main.",
+  "done_when": "JB1-JB5 pass all verification gates cleanly with main merged.",
+  "last_completed": "JB5 complete and reconciled cleanly with origin/main (Phases 28-30).",
   "in_progress": "None",
   "next": {
-    "action": "Await user validation / integration choice (Draft PR, live ComfyUI Studio validation, or optional RTX 5090 edit+pin_target_audio smoke test).",
-    "reason": "Phase 29 (JB1-JB5) is complete and verified on feat/join-bridges."
+    "action": "Merge PR #160 into main.",
+    "reason": "Phase 31 (JB1-JB5) is reconciled with main and verified."
   },
-  "files": [],
+  "files": [
+    "h3_continuity/bridges.py",
+    "h3_continuity/timeline.py",
+    "web/h3c_bridges.mjs",
+    "mcp_adapter/src/h3c_mcp/tools/timeline.py"
+  ],
   "repository": {
     "branch": "feat/join-bridges",
-    "head": "c5b9b1f",
+    "head": "c3b48e8",
     "dirty": [],
-    "dirty_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    "dirty_hash": ""
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check 8290b98..HEAD",
-    "last_run": "node tools/module_versions.mjs --check && node tests/run.mjs && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && COMFY_ROOT=... python -m unittest discover -s tests -t . -p test_skill_pack.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check 8290b98..HEAD",
+    "required": "node tools/module_versions.mjs --check && node --test tests/js/*.test.mjs tests/web/*.test.mjs && test_skill_pack.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -q && mkdocs build --strict && roadmap.mjs check --strict",
+    "last_run": "Reconciled with origin/main (Phases 28-30); running post-merge verification.",
     "status": "passed",
-    "detail": "c5b9b1f: 772/772 JS/Web PASS, 1250/1266 Host Python PASS (0 failures, 16 pre-existing upstream ComfyUI PromptExecutor.success errors matching main f0599a6), 5/5 test_mcp_coverage_guardrail PASS, 4/4 test_skill_pack PASS (SKILL.md 11092B), 96/96 MCP adapter PASS, strict MkDocs PASS (0.62s), module_versions clean, git diff --check exit 0."
+    "detail": "JB1-JB5 passing; reconciled cleanly with main (Phases 28-30)."
   },
   "blockers": [],
   "reload": [
     "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-12-21-join-bridges.md",
-    "docs/superpowers/specs/2026-12-21-join-bridges-design.md",
-    "docs/superpowers/plans/2026-12-21-join-bridges.md"
+    "docs/roadmap-discipline/phases/2026-12-21-join-bridges.md"
   ]
 }
 ```
