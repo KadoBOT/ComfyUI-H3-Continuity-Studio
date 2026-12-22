@@ -719,7 +719,9 @@ export class CameraPickerModal {
       cameraSpeed: includeMove ? this.stagedSpeed : null,
       cameraAmplitude: includeMove ? this.stagedAmplitude : null,
     });
-    if (includeMove) {
+    if (!includeMove && this.stagedFramingId && this._hasRigConflict() && this.includeRigPosition) {
+      patch.camera_position = this._activeRigPosition();
+    } else if (includeMove) {
       if (this.stagedMovementId) {
         if (this._initialSpeed && !this.stagedSpeed) patch.camera_speed = '';
         if (this._initialAmplitude && !this.stagedAmplitude) patch.camera_amplitude = '';
@@ -915,7 +917,6 @@ export class CameraPickerModal {
     slot1Btn.addEventListener('click', () => {
       if (this.readOnly) return;
       this.activeMoveSlot = 1;
-      this._movementTouched = true;
       this._syncSelectionUI();
     });
     slot1Wrap.append(slot1Btn);
@@ -945,7 +946,6 @@ export class CameraPickerModal {
         slot2Btn.addEventListener('click', () => {
           if (this.readOnly) return;
           this.activeMoveSlot = 2;
-          this._movementTouched = true;
           this._syncSelectionUI();
         });
         const rm2 = el('button', 'h3cam-slot-rm', '×');
@@ -969,7 +969,6 @@ export class CameraPickerModal {
         combineBtn.addEventListener('click', () => {
           if (this.readOnly) return;
           this.activeMoveSlot = 2;
-          this._movementTouched = true;
           this._syncSelectionUI();
         });
         nodes.push(combineBtn);
@@ -1005,7 +1004,7 @@ export class CameraPickerModal {
       if (!compat.ok) disabledReason = compat.reason;
     }
 
-    const selected = pickingSecond ? (isPrimary || isSecondary) : (isPrimary || isSecondary);
+    const selected = isPrimary || isSecondary;
     card.setAttribute('aria-pressed', String(!disabledReason && selected));
     card.classList.toggle('h3cam-card-disabled', Boolean(disabledReason));
     if (disabledReason) {

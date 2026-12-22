@@ -802,3 +802,101 @@ test('framing-only edit preserves custom and conflicting secondary moves while m
   assert.equal(calls[2].patch.camera_secondary_direction, '');
   modal.destroy();
 });
+
+test('Review fixes: checked rig-position preserved on framing-only edit and read-only slot-focus clicks never wipe secondary moves', () => {
+  const calls = [];
+  const modal = new CameraPickerModal({
+    onApply: (patch, selection) => {
+      calls.push({patch, selection});
+      return {ok: true};
+    },
+  });
+
+  // Important #1: Shot has move-fpv with its rigPosition and no framing.
+  // Pick a Framing card without touching Movement -> checked rig checkbox must keep rigPosition instead of Framing's eye-level position.
+  const fpvRigPos = 'Low agile flying vantage weaving through architectural space';
+  modal.open({
+    shotNumber: 1,
+    initialMode: 'framing',
+    currentCues: {
+      camera_position: fpvRigPos,
+      camera_movement: 'FPV Flythrough',
+      camera_direction: 'Fast banking agile flight weaving through obstacles toward the subject',
+    },
+    initialSelection: {
+      movementId: 'move-fpv',
+      variantId: 'fpv',
+    },
+  });
+  // Before staging framing or touching movement, nothing changed yet (Apply stays disabled)
+  assert.equal(buttonNamed(modal.root, 'Apply to Shot 1').disabled, true);
+  findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'size-ews')[0].click();
+  const rigChk = findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Also update Camera position for rig')[0];
+  assert.ok(rigChk);
+  assert.equal(rigChk.checked, true);
+  buttonNamed(modal.root, 'Apply to Shot 1').click();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].selection.movementTouched, false);
+  assert.equal(calls[0].patch.shot_size, 'Extreme wide shot');
+  assert.equal(calls[0].patch.camera_position, fpvRigPos, 'Checked rig checkbox must preserve rig camera_position on framing-only edit');
+  assert.equal('camera_movement' in calls[0].patch, false);
+
+  // Important #2: Clicking "+ Combine 2nd move" or slot pills to browse cards without picking a move must NOT flip movementTouched
+  // or wipe custom/conflicting secondary moves on Framing-only Apply.
+  modal.open({
+    shotNumber: 1,
+    initialMode: 'movement',
+    currentCues: {
+      shot_size: 'Wide shot',
+      composition: 'Wide Shot, rule-of-thirds placement with open look-room',
+      camera_movement: 'Orbit',
+      camera_direction: 'Full 360-degree clockwise rotation circling the subject',
+      camera_secondary_movement: 'Custom spiral float',
+      camera_secondary_direction: 'Gentle custom float',
+    },
+    initialSelection: {
+      framingId: 'size-ws',
+      movementId: 'move-orbit-360',
+      variantId: 'orbit-cw',
+    },
+  });
+  // Browse Slot 2 via "+ Combine 2nd move" and back to Slot 1 pill without picking any movement card
+  buttonNamed(modal.root, '+ Combine 2nd move').click();
+  findAll(modal.root, (n) => n.dataset?.slot === '1' && n.classList?.contains('h3cam-slot-btn'))[0].click();
+  // Switch to Framing tab, pick a framing card, and Apply
+  findAll(modal.root, (n) => n.getAttribute?.('role') === 'tab' && /Framing/.test(n.textContent))[0].click();
+  findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'size-mcu')[0].click();
+  buttonNamed(modal.root, 'Apply to Shot 1').click();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].selection.movementTouched, false, 'Pure slot-focus clicks must not mark movement touched');
+  assert.equal('camera_secondary_movement' in calls[1].patch, false, 'Must not wipe custom secondary movement');
+  assert.equal('camera_secondary_direction' in calls[1].patch, false, 'Must not wipe custom secondary direction');
+
+  // Same check for Slot 2 pill on an existing 2-axis move
+  modal.open({
+    shotNumber: 1,
+    initialMode: 'movement',
+    currentCues: {
+      shot_size: 'Wide shot',
+      composition: 'Wide Shot, rule-of-thirds placement with open look-room',
+      camera_movement: 'Orbit',
+      camera_secondary_movement: 'Crane Up',
+    },
+    initialSelection: {
+      framingId: 'size-ws',
+      movementId: 'move-orbit-360',
+      variantId: 'orbit-cw',
+      secondaryMovementId: 'move-crane',
+      secondaryVariantId: 'crane-up',
+    },
+  });
+  findAll(modal.root, (n) => n.dataset?.slot === '2' && n.classList?.contains('h3cam-slot-btn'))[0].click();
+  findAll(modal.root, (n) => n.getAttribute?.('role') === 'tab' && /Framing/.test(n.textContent))[0].click();
+  findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'size-cu')[0].click();
+  buttonNamed(modal.root, 'Apply to Shot 1').click();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].selection.movementTouched, false, 'Clicking Slot 2 pill alone must not mark movement touched');
+  assert.equal('camera_movement' in calls[2].patch, false);
+  assert.equal('camera_secondary_movement' in calls[2].patch, false);
+  modal.destroy();
+});

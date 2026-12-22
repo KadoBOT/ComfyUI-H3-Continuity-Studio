@@ -7,7 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=b3de9ad01de7';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=d82a10885662';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=135ac2829048';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=bf90713523a1';
 import * as model from './h3c_timeline_model.mjs?v=8fa4a3d07179';
 import * as videoLayers from './h3c_layers.mjs?v=8fa4a3d07179';
@@ -22,7 +22,7 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=a6fd2d593fea';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=53451b593fce';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=8005421ce31c';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=314756e88cf0';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=1085162f2fe7';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=9f84724b4d02';
 import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=207274e4d4f8';
