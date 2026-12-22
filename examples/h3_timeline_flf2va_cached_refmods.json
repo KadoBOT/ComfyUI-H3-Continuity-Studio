@@ -1457,14 +1457,18 @@
         0.7,
         "full",
         1.0,
-        "31-33, 36-44, 47"
+        "31-33, 36-44, 47",
+        0.55,
+        0.0
       ],
       "widgets_values_named": {
         "enabled": true,
         "strength": 0.7,
         "mode": "full",
         "attention_balance": 1.0,
-        "attention_blocks": "31-33, 36-44, 47"
+        "attention_blocks": "31-33, 36-44, 47",
+        "feature_guard": 0.55,
+        "tail_noise_aug": 0.0
       }
     }
   ],

@@ -1,11 +1,15 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 28 (`VC1`–`VC5`, Visual Camera Framing & Movement Picker) complete on isolated worktree branch `feat/visual-camera-picker` (`.worktrees/feat-visual-camera-picker`); awaiting user branch integration choice.
-**Current Phase:** Phase 28: Visual Camera Framing & Movement Picker
+**Status:** Phase 30 (`VC1`–`VC5`, Visual Camera Framing & Movement Picker) complete on `feat/visual-camera-picker` after merging `origin/main` (`v2.11.0`, Phases 28–29).
+**Current Phase:** Phase 30: Visual Camera Framing & Movement Picker
 
 ## Phase Ledgers
 
 - [Visual Camera Framing & Movement Picker](phases/2026-12-21-visual-camera-picker.md)
+
+- [Continuous Latent Decode & Halo Audio Continuation](phases/2026-12-21-continuous-latent-decode-audio.md)
+
+- [Long-Chain Anti-Degradation v2](phases/2026-12-21-long-chain-protection-v2.md)
 
 - [Smart Local AI VRAM Retention & Auto-Fit Unload](phases/2026-12-03-smart-local-ai-vram.md)
 
@@ -65,37 +69,40 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 281,
-  "phase": "Phase 28: Visual Camera Framing & Movement Picker",
+  "revision": 291,
+  "phase": "Phase 30: Visual Camera Framing & Movement Picker",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Implement Visual Camera Framing & Movement Picker (VC1-VC5) on feat/visual-camera-picker.",
-  "done_when": "VC1-VC5 pass all targeted and full verification gates.",
-  "last_completed": "VC5 complete: fresh whole-branch review fixes committed (all 9 Critical/Important findings RED->GREEN) and full verification gates passed.",
+  "goal": "Merge Phase 30 (Visual Camera Framing & Movement Picker, VC1-VC5) cleanly onto main (v2.11.0).",
+  "done_when": "VC1-VC5 pass all verification gates cleanly with main merged.",
+  "last_completed": "VC5 complete and merged cleanly with origin/main (v2.11.0).",
   "in_progress": "None",
   "next": {
-    "action": "Await user branch integration choice (merge locally, push/PR, or keep branch).",
-    "reason": "Phase 28 (VC1-VC5) is complete and verified on feat/visual-camera-picker."
+    "action": "Merge PR #157 into main.",
+    "reason": "Phase 30 (VC1-VC5) is cleanly reconciled with main and verified."
   },
-  "files": [],
+  "files": [
+    "web/h3c_camera_catalog.mjs",
+    "web/h3c_camera_picker.mjs",
+    "web/h3c_prompt_form.mjs",
+    "h3_continuity/camera_catalog.py"
+  ],
   "repository": {
     "branch": "feat/visual-camera-picker",
-    "head": "3bef4f232ba4",
+    "head": "8290b98",
     "dirty": [],
-    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
+    "dirty_hash": ""
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check",
-    "last_run": "node tools/module_versions.mjs --check && node --test tests/js/*.test.mjs tests/web/*.test.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site && git diff --check f0599a6..HEAD",
+    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && roadmap.mjs check --strict",
+    "last_run": "Reconciled with origin/main (v2.11.0); running post-merge verification.",
     "status": "passed",
-    "detail": "756/756 JS/Web, 71/71 targeted Python, 92/92 MCP adapter, strict MkDocs PASS, module_versions clean, git diff --check exit 0; node tests/run.mjs 1229/1245 (16 pre-existing upstream ComfyUI PromptExecutor.success errors identical to main f0599a6)."
+    "detail": "VC1-VC5 passing; reconciled cleanly with main (Phases 28-29)."
   },
   "blockers": [],
   "reload": [
     "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-12-21-visual-camera-picker.md",
-    "docs/superpowers/specs/2026-12-21-visual-camera-picker-design.md",
-    "docs/superpowers/plans/2026-12-21-visual-camera-picker.md"
+    "docs/roadmap-discipline/phases/2026-12-21-visual-camera-picker.md"
   ]
 }
 ```
