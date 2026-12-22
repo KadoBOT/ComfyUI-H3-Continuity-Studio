@@ -16,8 +16,9 @@ SPEED_ENUM = ("", "slow", "normal", "fast")
 AMPLITUDE_ENUM = ("", "small", "normal", "large")
 
 STATIC_MOVEMENTS = frozenset({"static", "static shot", "fixed", "locked-off", "locked off"})
+FEEL_MOVEMENTS = frozenset({"handheld", "shake slightly", "shake strongly"})
 
-# Verified against all 41 `camera_movement` strings in web/h3c_camera_catalog.mjs (+ legacy dolly aliases).
+# Verified against all 53 `camera_movement` strings in web/h3c_camera_catalog.mjs (+ 2 legacy dolly aliases = 54 keys).
 CAMERA_VERB_MAP = {
     "push in": "pushes in",
     "pull out": "pulls out",
@@ -26,6 +27,7 @@ CAMERA_VERB_MAP = {
     "zoom in": "zooms in",
     "zoom out": "zooms out",
     "crash zoom": "snaps in with a crash zoom",
+    "snap zoom": "snaps tightly with a rapid focal zoom",
     "pan left": "pans left",
     "pan right": "pans right",
     "tilt up": "tilts up",
@@ -38,6 +40,13 @@ CAMERA_VERB_MAP = {
     "tracking shot": "tracks smoothly",
     "backward tracking": "tracks backward",
     "follow tracking": "tracks forward behind the subject",
+    "ground skim forward": "skims forward inches above the ground",
+    "ground skim backward": "skims backward inches above the ground",
+    "push past": "pushes closely past the foreground",
+    "push through": "pushes cleanly through the opening",
+    "lateral reveal left": "slides left in a lateral reveal",
+    "lateral reveal right": "slides right in a lateral reveal",
+    "counter-motion": "glides in opposing counter-motion",
     "crane down": "cranes down",
     "crane up": "cranes up",
     "drone aerial": "glides in a drone aerial sweep",
@@ -46,6 +55,9 @@ CAMERA_VERB_MAP = {
     "180° arc": "sweeps in a 180-degree arc",
     "arc shot": "arcs around",
     "orbit": "orbits",
+    "reverse orbit": "counter-orbits in reverse",
+    "bullet time": "sweeps in a bullet-time orbital arc",
+    "s-curve glide": "glides along a sinuous S-curve",
     "vertical arc": "arcs vertically",
     "pendulum swing": "swings in a pendulum arc",
     "swoop": "swoops in a curving aerial arc",
@@ -59,9 +71,175 @@ CAMERA_VERB_MAP = {
     "barrel roll": "executes a continuous barrel roll",
     "pov": "moves in first-person POV",
     "selfie handheld": "tracks in arm's-length selfie handheld",
+    "wide selfie handheld": "tracks in an ultra-wide 0.5x arm's-length selfie handheld",
     "mount rig": "holds a locked body-mounted rig perspective",
     "dolly zoom": "performs a dolly zoom",
 }
+
+CAMERA_PARTICIPLE_MAP = {
+    "push in": "while pushing in",
+    "pull out": "while pulling out",
+    "dolly in": "while dollying in",
+    "dolly out": "while dollying out",
+    "zoom in": "while zooming in",
+    "zoom out": "while zooming out",
+    "crash zoom": "while snapping in with a crash zoom",
+    "snap zoom": "while snapping tightly with a rapid focal zoom",
+    "pan left": "while panning left",
+    "pan right": "while panning right",
+    "tilt up": "while tilting up",
+    "tilt down": "while tilting down",
+    "pedestal up": "while pedestaling up",
+    "pedestal down": "while pedestaling down",
+    "side tracking": "while tracking sideways",
+    "truck left": "while trucking left",
+    "truck right": "while trucking right",
+    "tracking shot": "while tracking smoothly",
+    "backward tracking": "while tracking backward",
+    "follow tracking": "while tracking forward behind the subject",
+    "ground skim forward": "while skimming forward inches above the ground",
+    "ground skim backward": "while skimming backward inches above the ground",
+    "push past": "while pushing closely past the foreground",
+    "push through": "while pushing cleanly through the opening",
+    "lateral reveal left": "while sliding left in a lateral reveal",
+    "lateral reveal right": "while sliding right in a lateral reveal",
+    "counter-motion": "while gliding in opposing counter-motion",
+    "crane down": "while craning down",
+    "crane up": "while craning up",
+    "drone aerial": "while gliding in a drone aerial sweep",
+    "fpv flythrough": "while weaving in an FPV flythrough",
+    "low-angle chase": "while sweeping in a low-angle chase",
+    "180° arc": "while sweeping in a 180-degree arc",
+    "arc shot": "while arcing around",
+    "orbit": "while orbiting",
+    "reverse orbit": "while counter-orbiting in reverse",
+    "bullet time": "while sweeping in a bullet-time orbital arc",
+    "s-curve glide": "while gliding along a sinuous S-curve",
+    "vertical arc": "while arcing vertically",
+    "pendulum swing": "while swinging in a pendulum arc",
+    "swoop": "while swooping in a curving aerial arc",
+    "dive": "while diving steeply downward",
+    "whip-pan": "while whip-panning",
+    "handheld": "with organic handheld drift",
+    "shake slightly": "with subtle handheld shake",
+    "shake strongly": "with strong handheld impact shake",
+    "roll clockwise": "while rolling clockwise",
+    "roll counterclockwise": "while rolling counterclockwise",
+    "barrel roll": "while executing a continuous barrel roll",
+    "pov": "while moving in first-person POV",
+    "selfie handheld": "while tracking in arm's-length selfie handheld",
+    "wide selfie handheld": "while tracking in an ultra-wide 0.5x arm's-length selfie handheld",
+    "mount rig": "while holding a locked body-mounted rig perspective",
+    "dolly zoom": "while performing a dolly zoom",
+}
+
+# Verified 1-to-1 against web/h3c_camera_catalog.mjs movements[].axes by test_prompt_spec.py (keeps stdlib-only imports).
+MOVEMENT_AXES = {
+    "move-static": ("lock",),
+    "move-push-pull": ("z_depth",),
+    "move-backward-track": ("z_depth",),
+    "move-ground-skim": ("z_depth",),
+    "move-push-past": ("z_depth",),
+    "move-side-track": ("x_lateral",),
+    "move-lateral-reveal": ("x_lateral",),
+    "move-counter-motion": ("x_lateral", "z_depth"),
+    "move-pedestal": ("y_vertical",),
+    "move-crane": ("y_vertical",),
+    "move-vertical-arc": ("y_vertical", "pitch"),
+    "move-dive-swoop": ("y_vertical", "z_depth"),
+    "move-drone": ("x_lateral", "y_vertical", "z_depth"),
+    "move-fpv": ("x_lateral", "y_vertical", "z_depth"),
+    "move-arc-180": ("x_lateral", "yaw"),
+    "move-orbit-360": ("x_lateral", "yaw"),
+    "move-bullet-time": ("x_lateral", "yaw"),
+    "move-s-curve": ("x_lateral", "z_depth"),
+    "move-pendulum": ("x_lateral", "y_vertical"),
+    "move-low-chase": ("x_lateral", "z_depth"),
+    "move-pan": ("yaw",),
+    "move-whip-pan": ("yaw",),
+    "move-tilt": ("pitch",),
+    "move-roll": ("roll",),
+    "move-zoom": ("zoom",),
+    "move-dolly-zoom": ("z_depth", "zoom"),
+    "move-handheld": ("feel",),
+    "move-pov": ("rig_attached",),
+    "move-selfie": ("rig_attached", "feel"),
+    "move-mount-rig": ("rig_attached",),
+}
+
+MOVEMENT_NAME_TO_ID = {
+    "static": "move-static",
+    "static shot": "move-static",
+    "fixed": "move-static",
+    "locked-off": "move-static",
+    "locked off": "move-static",
+    "push in": "move-push-pull",
+    "pull out": "move-push-pull",
+    "dolly in": "move-push-pull",
+    "dolly out": "move-push-pull",
+    "backward tracking": "move-backward-track",
+    "follow tracking": "move-backward-track",
+    "ground skim forward": "move-ground-skim",
+    "ground skim backward": "move-ground-skim",
+    "push past": "move-push-past",
+    "push through": "move-push-past",
+    "side tracking": "move-side-track",
+    "truck left": "move-side-track",
+    "truck right": "move-side-track",
+    "tracking shot": "move-side-track",
+    "lateral reveal left": "move-lateral-reveal",
+    "lateral reveal right": "move-lateral-reveal",
+    "counter-motion": "move-counter-motion",
+    "pedestal up": "move-pedestal",
+    "pedestal down": "move-pedestal",
+    "crane down": "move-crane",
+    "crane up": "move-crane",
+    "vertical arc": "move-vertical-arc",
+    "swoop": "move-dive-swoop",
+    "dive": "move-dive-swoop",
+    "drone aerial": "move-drone",
+    "fpv flythrough": "move-fpv",
+    "180° arc": "move-arc-180",
+    "arc shot": "move-arc-180",
+    "orbit": "move-orbit-360",
+    "reverse orbit": "move-orbit-360",
+    "bullet time": "move-bullet-time",
+    "s-curve glide": "move-s-curve",
+    "pendulum swing": "move-pendulum",
+    "low-angle chase": "move-low-chase",
+    "pan left": "move-pan",
+    "pan right": "move-pan",
+    "whip-pan": "move-whip-pan",
+    "tilt up": "move-tilt",
+    "tilt down": "move-tilt",
+    "roll clockwise": "move-roll",
+    "roll counterclockwise": "move-roll",
+    "barrel roll": "move-roll",
+    "zoom in": "move-zoom",
+    "zoom out": "move-zoom",
+    "crash zoom": "move-zoom",
+    "snap zoom": "move-zoom",
+    "dolly zoom": "move-dolly-zoom",
+    "handheld": "move-handheld",
+    "shake slightly": "move-handheld",
+    "shake strongly": "move-handheld",
+    "pov": "move-pov",
+    "selfie handheld": "move-selfie",
+    "wide selfie handheld": "move-selfie",
+    "mount rig": "move-mount-rig",
+}
+
+_TRANSLATION_AXES = frozenset({"z_depth", "x_lateral", "y_vertical"})
+_AXIS_CLASH_REASONS = (
+    ("z_depth", "Both moves travel forward/back"),
+    ("x_lateral", "Both moves slide or orbit laterally"),
+    ("y_vertical", "Both moves change camera height"),
+    ("yaw", "Both moves rotate horizontally"),
+    ("pitch", "Both moves tilt up/down"),
+    ("roll", "Both moves roll the horizon"),
+    ("zoom", "Both moves change optical zoom"),
+    ("feel", "Already has handheld camera feel"),
+)
 
 LOW_FRAMING_IDS = frozenset({
     "ang-worms-eye",
@@ -97,6 +275,12 @@ _CLAUSE_STARTERS = frozenset({
     "following", "keeping", "holding", "focusing", "racking", "shallow", "deep",
     "soft", "crisp", "sharp", "natural", "dim", "bright", "warm", "cold", "cool",
 })
+_COMPOUND_LOWER_STARTERS = _CLAUSE_STARTERS | frozenset({
+    "arm's", "backward", "continuous", "curved", "curving", "fast", "first",
+    "forward", "horizontal", "instantaneous", "intense", "lateral", "locked",
+    "matched", "optically", "organic", "physical", "rapid", "semicircular",
+    "sideways", "sinuous", "steep", "straight", "subtle", "ultra", "vertical",
+})
 
 _TOP_KEYS = frozenset({
     "version", "advanced", "mode", "task_types", "subject_definitions", "summary",
@@ -119,7 +303,9 @@ _ACTION_KEYS = frozenset({
 })
 _CAMERA_KEYS = frozenset({
     "movement_id", "variant_id", "position", "movement", "direction",
-    "speed", "amplitude", "subject_followed", "focus", "depth_of_field",
+    "speed", "amplitude", "subject_followed",
+    "secondary_movement_id", "secondary_variant_id", "secondary_movement", "secondary_direction",
+    "focus", "depth_of_field",
 })
 _ENV_KEYS = frozenset({"physical_response", "effects"})
 _EFFECT_KEYS = frozenset({"trigger", "effect", "motion", "response"})
@@ -239,6 +425,31 @@ _SUMMARY_CAMERA_RE = re.compile(
     r"bird'?s[- ]eye|worm'?s[- ]eye|over[- ]the[- ]shoulder|\bPOV\b|rack\s+focus|depth\s+of\s+field|bokeh)\b",
     re.I,
 )
+_NON_CAMERA_FIELD_CAMERA_RE = re.compile(
+    r"\b(?:"
+    r"camera\s+(?:moves?|glides?|tracks?|doll(?:y|ies)|trucks?|pans?|tilts?|orbits?|pushes?|pulls?|rises?|descends?|swoops?|dives?|skims?|sweeps?|circles?|arcs?|rolls?|zooms?|holds?|locks?|stays?\s+static|vantage|angle|position|height|placement|movement|motion|framing)|"
+    r"(?:static|locked[- ]off|fixed|handheld|aerial|overhead|low[- ]angle|high[- ]angle|tracking|dolly|crane|drone|fpv|pov|selfie)\s+camera|"
+    r"extreme\s+(?:wide|long|close[- ]?up)(?:\s+shot)?|"
+    r"(?:wide|long|full|medium|cowboy|two|three|group|establishing|master|aerial|overhead|tracking|static|dolly|crane|drone|arc|orbit|pov|handheld)\s+shot|"
+    r"close[- ]up|low[- ]angle|high[- ]angle|dutch\s+angle|bird'?s[- ]eye|worm'?s[- ]eye|over[- ]the[- ]shoulder|"
+    r"OTS\s+(?:shot|framing|angle|view)|point[- ]of[- ]view|POV|"
+    r"top[- ]down\s+(?:view|angle|shot|framing|perspective)|eye[- ]level\s+(?:shot|angle|framing|camera)|"
+    r"dolly(?:\s+in|\s+out|\s+zoom)?|truck(?:s|ing)?\s+(?:left|right)|pedestal(?:s|ing)?\s+(?:up|down)|"
+    r"pan(?:s|ning)?\s+(?:left|right)|whip[- ]pan|"
+    r"(?:slow|fast|smooth|gentle|vertical|camera|shot|lens)\s+tilt(?:s|ing)?\s+(?:up|down)|"
+    r"crane\s+(?:up|down)|zoom(?:s|ing)?\s+(?:in|out)|crash\s+zoom|snap\s+zoom|"
+    r"side\s+tracking|backward\s+tracking|follow\s+tracking|ground\s+skim|s[- ]curve\s+glide|"
+    r"bullet\s+time|barrel\s+roll|fpv\s+flythrough|"
+    r"drone\s+(?:aerial|shot|overview|flyover)|aerial\s+(?:overview|shot|view|glide|flyover)|"
+    r"handheld\s+(?:shot|camera|drift|shake)|(?:360(?:°|\s*deg(?:ree)?s?)?|reverse)\s+orbit|"
+    r"fisheye|(?:8|12|14|16|18|24|28|35|50|85|105|135|200)\s*mm\s+lens|"
+    r"wide[- ]angle\s+lens|telephoto\s+lens|macro\s+lens|"
+    r"rack\s+focus|pull(?:s|ing)?\s+focus|depth\s+of\s+field|shallow\s+focus|deep\s+focus|"
+    r"soft[- ]focus|out[- ]of[- ]focus|(?:sharp\s+)?(?:foreground|background|midground)\s+focus|"
+    r"bokeh|defocused\s+(?:foreground|background)|(?:foreground|background)\s+blur"
+    r")\b",
+    re.I,
+)
 
 # Screen-FX regexes mirrored identically from h3_continuity/h3_prompt_validate.py:675-716
 _SCREEN_FX_PATTERNS = (
@@ -307,6 +518,57 @@ def clause_lower(value) -> str:
     return text
 
 
+def _compound_clause_lower(value) -> str:
+    text = clean_line(value)
+    if len(text) < 2:
+        return text
+    if text.startswith(("<Subject", "<Picture", "<Video", "<Audio", "@", "I ")):
+        return text
+    if "A" <= text[0] <= "Z" and "a" <= text[1] <= "z":
+        first = re.split(r"[\s\-/,;:]+", text, maxsplit=1)[0].lower()
+        if first in _COMPOUND_LOWER_STARTERS:
+            return text[0].lower() + text[1:]
+    return text
+
+
+def _resolve_movement_id(move) -> str:
+    if isinstance(move, dict):
+        mid = clean_line(move.get("id") or move.get("movement_id") or "")
+        if mid:
+            return mid
+        move = move.get("movement") or ""
+    text = clean_line(move or "")
+    if not text:
+        return ""
+    if text in MOVEMENT_AXES:
+        return text
+    return MOVEMENT_NAME_TO_ID.get(text.lower(), "")
+
+
+def can_combine_movements(move_a, move_b) -> tuple[bool, str]:
+    id_a = _resolve_movement_id(move_a)
+    id_b = _resolve_movement_id(move_b)
+    if id_a and id_b and id_a == id_b:
+        return False, "Already selected as primary move"
+    axes_a = set(MOVEMENT_AXES.get(id_a, ()))
+    axes_b = set(MOVEMENT_AXES.get(id_b, ()))
+    if not axes_a or not axes_b:
+        return True, ""
+    if "lock" in axes_a or "lock" in axes_b:
+        return False, "Static lock cannot combine with motion"
+    if "rig_attached" in axes_a and "rig_attached" in axes_b:
+        return False, "Only one body-mounted rig allowed"
+    if ("rig_attached" in axes_a and (axes_b & _TRANSLATION_AXES)) or (
+        "rig_attached" in axes_b and (axes_a & _TRANSLATION_AXES)
+    ):
+        return False, "Attached rig cannot fly independently"
+    shared = axes_a & axes_b
+    for axis, reason in _AXIS_CLASH_REASONS:
+        if axis in shared:
+            return False, reason
+    return True, ""
+
+
 def format_clock_ms(ms: int) -> str:
     total = max(0, int(round(ms)))
     return f"{total // 60000:02d}:{(total // 1000) % 60:02d}.{total % 1000:03d}"
@@ -367,6 +629,10 @@ def _empty_shot(number: int = 1) -> dict:
             "speed": "",
             "amplitude": "",
             "subject_followed": "",
+            "secondary_movement_id": "",
+            "secondary_variant_id": "",
+            "secondary_movement": "",
+            "secondary_direction": "",
             "focus": "",
             "depth_of_field": "",
         },
@@ -485,6 +751,10 @@ def _normalize_shot(raw: dict, idx: int) -> dict:
         "speed": clean_line(cam.get("speed") or "").lower(),
         "amplitude": clean_line(cam.get("amplitude") or "").lower(),
         "subject_followed": clean_line(cam.get("subject_followed") or ""),
+        "secondary_movement_id": clean_line(cam.get("secondary_movement_id") or ""),
+        "secondary_variant_id": clean_line(cam.get("secondary_variant_id") or ""),
+        "secondary_movement": clean_line(cam.get("secondary_movement") or ""),
+        "secondary_direction": clean_line(cam.get("secondary_direction") or ""),
         "focus": clean_line(cam.get("focus") or ""),
         "depth_of_field": clean_line(cam.get("depth_of_field") or ""),
     }
@@ -670,6 +940,8 @@ def validate_prompt_spec(spec: dict, *, strict_keys: bool = True) -> dict:
         cam = raw_shot.get("camera_chain") or {}
         _check_catalog_id(cam.get("movement_id"), f"{sp}.camera_chain.movement_id")
         _check_catalog_id(cam.get("variant_id"), f"{sp}.camera_chain.variant_id")
+        _check_catalog_id(cam.get("secondary_movement_id"), f"{sp}.camera_chain.secondary_movement_id")
+        _check_catalog_id(cam.get("secondary_variant_id"), f"{sp}.camera_chain.secondary_variant_id")
         spd = cam.get("speed", "")
         if not isinstance(spd, str) or spd.strip().lower() not in SPEED_ENUM:
             raise ValueError(f"{sp}.camera_chain.speed must be one of slow, normal, fast or empty")
@@ -729,37 +1001,106 @@ def _compile_camera_movement(cam: dict) -> str:
     speed = clean_line(cam.get("speed") or "").lower()
     amplitude = clean_line(cam.get("amplitude") or "").lower()
     subject = clean_line(cam.get("subject_followed") or "")
+    sec_move = clean_line(cam.get("secondary_movement") or "")
+    sec_dir = clean_line(cam.get("secondary_direction") or "")
 
     move_lc = movement.lower()
+    sec_lc = sec_move.lower()
+
+    # Rule 3a: Static primary suppresses any secondary motion
     if move_lc in STATIC_MOVEMENTS:
         out = "The camera remains static"
         if subject:
             out += f", framing {strip_end_punct(subject)}"
         return out + "."
 
-    if not (movement or direction or speed or amplitude or subject):
-        return ""
+    # Rule 2: Orphan secondary movement promotes cleanly when primary is empty
+    if not movement and sec_move:
+        movement, direction = sec_move, sec_dir
+        move_lc = sec_lc
+        sec_move, sec_dir, sec_lc = "", "", ""
+        if move_lc in STATIC_MOVEMENTS:
+            out = "The camera remains static"
+            if subject:
+                out += f", framing {strip_end_punct(subject)}"
+            return out + "."
 
-    if movement:
-        if move_lc in CAMERA_VERB_MAP:
-            lead = f"The camera {CAMERA_VERB_MAP[move_lc]}"
-        elif move_lc.startswith(("the camera ", "camera ")):
-            lead = strip_end_punct(movement)
+    # Rule 3b: Suppress static secondary cleanly (lint flags both clash codes)
+    if sec_lc in STATIC_MOVEMENTS:
+        sec_move, sec_dir, sec_lc = "", "", ""
+
+    # Rule 1: Single-move fast path (orphan secondary_direction ignored; frozen clause_lower preserves byte parity)
+    if not sec_move:
+        if not (movement or direction or speed or amplitude or subject):
+            return ""
+        if movement:
+            if move_lc in CAMERA_VERB_MAP:
+                lead = f"The camera {CAMERA_VERB_MAP[move_lc]}"
+            elif move_lc.startswith(("the camera ", "camera ")):
+                lead = strip_end_punct(movement)
+            else:
+                lead = f"The camera moves with {clause_lower(strip_end_punct(movement))}"
         else:
-            lead = f"The camera moves with {clause_lower(strip_end_punct(movement))}"
+            lead = "The camera moves"
+
+        parts = [lead]
+        if direction:
+            parts.append(f", {clause_lower(strip_end_punct(direction))}")
+        if speed and amplitude:
+            parts.append(f" at {speed} speed with {amplitude} amplitude")
+        elif speed:
+            parts.append(f" at {speed} speed")
+        elif amplitude:
+            parts.append(f" with {amplitude} amplitude")
+        if subject and subject.lower() not in direction.lower():
+            parts.append(f", following {strip_end_punct(subject)}")
+        return "".join(parts) + "."
+
+    # Rule 4: Feel-as-Primary + Spatial/Optical-as-Secondary auto-canonicalization
+    if move_lc in FEEL_MOVEMENTS and sec_lc not in FEEL_MOVEMENTS:
+        movement, direction, sec_move, sec_dir = sec_move, sec_dir, movement, direction
+        move_lc, sec_lc = sec_lc, move_lc
+
+    if move_lc in CAMERA_VERB_MAP:
+        lead = f"The camera {CAMERA_VERB_MAP[move_lc]}"
+    elif move_lc.startswith(("the camera ", "camera ")):
+        lead = strip_end_punct(movement)
     else:
-        lead = "The camera moves"
+        lead = f"The camera moves with {_compound_clause_lower(strip_end_punct(movement))}"
 
     parts = [lead]
     if direction:
-        parts.append(f", {clause_lower(strip_end_punct(direction))}")
+        parts.append(f", {_compound_clause_lower(strip_end_punct(direction))}")
+
+    # Rule 6: Standard Primary + Feel Secondary
+    if sec_lc in FEEL_MOVEMENTS:
+        if speed and amplitude:
+            parts.append(f"{',' if direction else ''} at {speed} speed with {amplitude} amplitude")
+        elif speed:
+            parts.append(f"{',' if direction else ''} at {speed} speed")
+        elif amplitude:
+            parts.append(f"{',' if direction else ''} with {amplitude} amplitude")
+        if sec_dir:
+            parts.append(f", with {_compound_clause_lower(strip_end_punct(sec_dir))}")
+        else:
+            parts.append(f", {CAMERA_PARTICIPLE_MAP[sec_lc]}")
+        if subject and subject.lower() not in direction.lower() and subject.lower() not in sec_dir.lower():
+            parts.append(f", following {strip_end_punct(subject)}")
+        return "".join(parts) + "."
+
+    # Rule 5: Standard Primary + Standard/Roll Secondary
+    sec_phrase = CAMERA_PARTICIPLE_MAP.get(sec_lc) or f"while adding {_compound_clause_lower(strip_end_punct(sec_move))}"
+    parts.append(f", {sec_phrase}" if direction else f" {sec_phrase}")
+    if sec_dir:
+        parts.append(f", {_compound_clause_lower(strip_end_punct(sec_dir))}")
+    mod_sep = ", " if sec_dir else " "
     if speed and amplitude:
-        parts.append(f" at {speed} speed with {amplitude} amplitude")
+        parts.append(f"{mod_sep}at {speed} speed with {amplitude} amplitude")
     elif speed:
-        parts.append(f" at {speed} speed")
+        parts.append(f"{mod_sep}at {speed} speed")
     elif amplitude:
-        parts.append(f" with {amplitude} amplitude")
-    if subject and subject.lower() not in direction.lower():
+        parts.append(f"{mod_sep}with {amplitude} amplitude")
+    if subject and subject.lower() not in direction.lower() and subject.lower() not in sec_dir.lower():
         parts.append(f", following {strip_end_punct(subject)}")
     return "".join(parts) + "."
 
@@ -1024,7 +1365,7 @@ def _iter_leaf_strings(spec: dict):
         for grp in ("composition", "subject_state", "camera_chain", "lighting", "continuity"):
             obj = shot.get(grp) or {}
             for key, val in obj.items():
-                if key in ("framing_id", "movement_id", "variant_id"):
+                if key in ("framing_id", "movement_id", "variant_id", "secondary_movement_id", "secondary_variant_id"):
                     continue
                 yield shot_num, f"{prefix}.{grp}.{key}", val or ""
         act = shot.get("action_chain") or {}
@@ -1041,6 +1382,42 @@ def _iter_leaf_strings(spec: dict):
             yield shot_num, f"{prefix}.dialogue[{j}].identity", dlg.get("identity") or ""
             yield shot_num, f"{prefix}.dialogue[{j}].delivery", dlg.get("delivery") or ""
             yield shot_num, f"{prefix}.dialogue[{j}].text", dlg.get("text") or ""
+
+
+def _iter_non_camera_strings(spec: dict):
+    yield None, "style", spec.get("style") or ""
+    for i, item in enumerate(spec.get("subject_definitions") or ()):
+        yield None, f"subject_definitions[{i}].description", item.get("description") or ""
+    for i, item in enumerate(spec.get("retention_analysis") or ()):
+        yield None, f"retention_analysis[{i}].detail", item.get("detail") or ""
+    yield None, "overall_soundscape", spec.get("overall_soundscape") or ""
+    yield None, "non_diegetic_music", spec.get("non_diegetic_music") or ""
+    for i, shot in enumerate(spec.get("shots") or ()):
+        shot_num = i + 1
+        prefix = f"shots[{i}]"
+        yield shot_num, f"{prefix}.style", shot.get("style") or ""
+        state = shot.get("subject_state") or {}
+        for key in ("summary", "gaze", "expression", "breathing", "posture", "hands"):
+            yield shot_num, f"{prefix}.subject_state.{key}", state.get(key) or ""
+        act = shot.get("action_chain") or {}
+        for key in ("initial_state", "trigger", "primary_action"):
+            yield shot_num, f"{prefix}.action_chain.{key}", act.get(key) or ""
+        for j, extra in enumerate(act.get("additional_actions") or ()):
+            yield shot_num, f"{prefix}.action_chain.additional_actions[{j}]", extra or ""
+        for key in ("displacement", "contact_or_reaction", "final_state"):
+            yield shot_num, f"{prefix}.action_chain.{key}", act.get(key) or ""
+        env = shot.get("environment_feedback") or {}
+        yield shot_num, f"{prefix}.environment_feedback.physical_response", env.get("physical_response") or ""
+        for j, eff in enumerate(env.get("effects") or ()):
+            for key in ("trigger", "effect", "motion", "response"):
+                yield shot_num, f"{prefix}.environment_feedback.effects[{j}].{key}", eff.get(key) or ""
+        light = shot.get("lighting") or {}
+        for key in ("lighting", "light_direction", "colour_contrast", "reflections", "atmosphere", "materials"):
+            yield shot_num, f"{prefix}.lighting.{key}", light.get(key) or ""
+        cont = shot.get("continuity") or {}
+        for key in ("continuity", "recovery"):
+            yield shot_num, f"{prefix}.continuity.{key}", cont.get(key) or ""
+        yield shot_num, f"{prefix}.scene_sound", shot.get("scene_sound") or ""
 
 
 def lint_prompt_spec(spec: dict, *, allowed_context: str = "", shared_prompt: str = "") -> list[dict]:
@@ -1098,15 +1475,45 @@ def lint_prompt_spec(spec: dict, *, allowed_context: str = "", shared_prompt: st
                 "message": f"Shot {shot_num} Depth of field ({dof!r}) conflicts with Focus ({focus!r}).",
             })
 
-        # 4. Static camera motion clash
-        if cam["movement"].lower() in STATIC_MOVEMENTS and (cam["direction"] or cam["speed"] or cam["amplitude"]):
+        # 4. Static camera motion clash & 2-axis camera compatibility clash
+        primary_is_static = cam["movement"].lower() in STATIC_MOVEMENTS
+        sec_is_static = cam["secondary_movement"].lower() in STATIC_MOVEMENTS
+        has_primary = bool(cam["movement_id"] or cam["movement"])
+        has_secondary = bool(cam["secondary_movement_id"] or cam["secondary_movement"])
+        if primary_is_static and (
+            cam["direction"] or cam["speed"] or cam["amplitude"]
+            or cam["secondary_movement"] or cam["secondary_movement_id"] or cam["secondary_direction"]
+        ):
             warnings.append({
                 "code": "static_camera_motion_clash",
                 "severity": "warning",
                 "shot": shot_num,
                 "path": f"shots[{i}].camera_chain.movement",
-                "message": f"Shot {shot_num} uses static camera ({cam['movement']!r}) while motion direction/speed/amplitude is also set.",
+                "message": f"Shot {shot_num} uses static camera ('{cam['movement']}') while motion direction/speed/amplitude is also set.",
             })
+        elif sec_is_static and has_primary and not primary_is_static:
+            warnings.append({
+                "code": "static_camera_motion_clash",
+                "severity": "warning",
+                "shot": shot_num,
+                "path": f"shots[{i}].camera_chain.movement",
+                "message": f"Shot {shot_num} pairs moving camera ('{cam['movement'] or cam['movement_id']}') with static secondary movement ('{cam['secondary_movement']}').",
+            })
+
+        if has_primary and has_secondary and not primary_is_static:
+            pri_key = cam["movement_id"] or cam["movement"]
+            sec_key = cam["secondary_movement_id"] or cam["secondary_movement"]
+            ok, reason = can_combine_movements(pri_key, sec_key)
+            if not ok:
+                sec_lbl = cam["secondary_movement"] or cam["secondary_movement_id"]
+                pri_lbl = cam["movement"] or cam["movement_id"]
+                warnings.append({
+                    "code": "camera_axis_clash",
+                    "severity": "warning",
+                    "shot": shot_num,
+                    "path": f"shots[{i}].camera_chain.secondary_movement",
+                    "message": f"Shot {shot_num} secondary camera movement ('{sec_lbl}') conflicts with primary movement ('{pri_lbl}'): {reason}.",
+                })
 
     # 5. Unsolicited screen-FX (CFG=1)
     allowed_fx = set(_fx_hits(allowed_context or ""))
@@ -1150,6 +1557,25 @@ def lint_prompt_spec(spec: dict, *, allowed_context: str = "", shared_prompt: st
                     "subject": tag,
                     "message": f"{tag} referenced at {path} is not defined in subject_definitions or shared timeline prompt.",
                 })
+
+    # 7. Non-camera field camera leak (at most 1 warning per path; skips summary, composition, camera_chain, dialogue)
+    seen_camera_leak = set()
+    for shot_num, path, text in _iter_non_camera_strings(norm):
+        if not text or path in seen_camera_leak:
+            continue
+        m = _NON_CAMERA_FIELD_CAMERA_RE.search(text)
+        if not m:
+            continue
+        seen_camera_leak.add(path)
+        matched = m.group(0)
+        warnings.append({
+            "code": "non_camera_field_camera_leak",
+            "severity": "warning",
+            "shot": shot_num,
+            "path": path,
+            "match": matched,
+            "message": f"Non-camera field {path} contains camera/framing/lens phrasing ('{matched}'); move camera, lens, and focus wording into composition or camera_chain so camera edits never contradict this field.",
+        })
 
     return warnings
 
@@ -1692,6 +2118,10 @@ def prompt_spec_json_schema(*, advanced: bool = True, strict_llm: bool = False) 
             "speed": {"type": "string", "enum": list(SPEED_ENUM)},
             "amplitude": {"type": "string", "enum": list(AMPLITUDE_ENUM)},
             "subject_followed": str_t,
+            "secondary_movement_id": cat_id,
+            "secondary_variant_id": cat_id,
+            "secondary_movement": str_t,
+            "secondary_direction": str_t,
             "focus": str_t,
             "depth_of_field": str_t,
         },

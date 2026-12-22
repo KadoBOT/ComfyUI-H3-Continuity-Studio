@@ -102,9 +102,12 @@ class PromptSpecGoldenTests(unittest.TestCase):
         spec["advanced"] = True
         self.assertEqual(prompt_spec.compile_prompt_spec(spec), COMPILE_BY_ID["nadia_ref2va_advanced"]["expected"])
 
-    def test_all_41_catalog_movements_covered_in_camera_verb_map(self):
+    def test_all_53_catalog_movements_covered_in_camera_verb_and_participle_maps(self):
         catalog_moves = list(camera_catalog.camera_movement_suggestions())
-        self.assertEqual(len(catalog_moves), 41)
+        self.assertEqual(len(catalog_moves), 53)
+        self.assertEqual(len(prompt_spec.CAMERA_VERB_MAP), 54)
+        self.assertEqual(len(prompt_spec.CAMERA_PARTICIPLE_MAP), 54)
+        self.assertEqual(set(prompt_spec.CAMERA_VERB_MAP), set(prompt_spec.CAMERA_PARTICIPLE_MAP))
         for move in catalog_moves:
             with self.subTest(move=move):
                 self.assertIn(move, GOLDEN["catalog_movement_cases"])
@@ -112,6 +115,103 @@ class PromptSpecGoldenTests(unittest.TestCase):
                 spec["shots"][0]["camera_chain"]["movement"] = move
                 compiled = prompt_spec.compile_prompt_spec(spec)
                 self.assertIn(GOLDEN["catalog_movement_cases"][move], compiled)
+
+    def test_movement_axes_and_recipes_parity_across_catalog_python_and_js(self):
+        cat = camera_catalog.load_camera_catalog()
+        expected = {m["id"]: tuple(m["axes"]) for m in cat["movements"]}
+        self.assertEqual(len(expected), 30)
+        self.assertEqual(prompt_spec.MOVEMENT_AXES, expected)
+        self.assertEqual(camera_catalog.movement_axes_map(), expected)
+        for r in cat["comboRecipes"]:
+            ok, reason = prompt_spec.can_combine_movements(r["primary"]["movementId"], r["secondary"]["movementId"])
+            self.assertTrue(ok, f"{r['id']} rejected by prompt_spec: {reason}")
+        # Verify ALL 900 pairwise can_combine_movements decisions match JS byte-for-byte
+        script = """
+import CAMERA_CATALOG from './web/h3c_camera_catalog.mjs';
+import { MOVEMENT_AXES, canCombineMovements } from './web/h3c_prompt_spec.mjs';
+const ids = CAMERA_CATALOG.movements.map((m) => m.id);
+const pairs = {};
+for (const a of ids) {
+  for (const b of ids) {
+    const res = canCombineMovements(a, b);
+    pairs[`${a}::${b}`] = [res.ok, res.reason];
+  }
+}
+process.stdout.write(JSON.stringify({ axes: MOVEMENT_AXES, pairs }));
+"""
+        proc = subprocess.run(["node", "--input-type=module", "-e", script], cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", check=True)
+        js_data = json.loads(proc.stdout)
+        self.assertEqual({k: tuple(v) for k, v in js_data["axes"].items()}, expected)
+        for a in expected:
+            for b in expected:
+                py_res = list(prompt_spec.can_combine_movements(a, b))
+                cat_res = list(camera_catalog.can_combine_movements(a, b))
+                self.assertEqual(py_res, js_data["pairs"][f"{a}::{b}"], f"Py vs JS mismatch on {a} + {b}")
+                self.assertEqual(py_res, cat_res, f"prompt_spec vs camera_catalog mismatch on {a} + {b}")
+
+    def test_single_move_clause_lower_frozen_and_compound_lower_isolated(self):
+        # Single-move shot with Title-Case catalog direction NOT in frozen _CLAUSE_STARTERS stays Title-Case
+        single = prompt_spec.create_empty_prompt_spec()
+        single["shots"][0]["camera_chain"].update({
+            "movement_id": "move-fpv",
+            "movement": "FPV Flythrough",
+            "direction": "Fast banking agile flight weaving through obstacles toward the subject",
+        })
+        compiled_single = prompt_spec.compile_prompt_spec(single)
+        self.assertIn(
+            "The camera weaves in an FPV flythrough, Fast banking agile flight weaving through obstacles toward the subject.",
+            compiled_single,
+        )
+        # Compound shot uses _compound_clause_lower so catalog directions lowercase smoothly
+        self.assertIn(
+            "The camera weaves in an FPV flythrough, fast banking agile flight weaving through obstacles toward the subject, while executing a continuous barrel roll, continuous 360-degree barrel roll along the lens axis, at fast speed with large amplitude.",
+            prompt_spec.compile_prompt_spec(copy.deepcopy(COMPILE_BY_ID["compound_acrobatic_fpv"]["spec"])),
+        )
+
+    def test_compound_asymmetric_and_degenerate_cases(self):
+        # 1. Feel-as-Primary auto-canonicalizes identically to Feel-as-Secondary
+        feel_sec = prompt_spec.compile_prompt_spec(copy.deepcopy(COMPILE_BY_ID["compound_gritty_chase_feel"]["spec"]))
+        feel_pri = prompt_spec.compile_prompt_spec(copy.deepcopy(COMPILE_BY_ID["compound_gritty_chase_feel_primary"]["spec"]))
+        self.assertEqual(feel_pri, feel_sec)
+
+        # 2. Moving Primary + Static Secondary suppresses "while adding static shot" and emits both lint codes
+        spec_static_sec = prompt_spec.create_empty_prompt_spec()
+        spec_static_sec["shots"][0]["camera_chain"].update({
+            "movement_id": "move-push-pull",
+            "movement": "Push In",
+            "secondary_movement_id": "move-static",
+            "secondary_movement": "Static Shot",
+        })
+        compiled_static_sec = prompt_spec.compile_prompt_spec(spec_static_sec)
+        self.assertIn("The camera pushes in.", compiled_static_sec)
+        self.assertNotIn("static shot", compiled_static_sec.lower())
+        lint_codes = {w["code"] for w in prompt_spec.lint_prompt_spec(spec_static_sec)}
+        self.assertTrue({"camera_axis_clash", "static_camera_motion_clash"}.issubset(lint_codes))
+
+        # 3. Orphan secondary_direction with empty secondary_movement is ignored cleanly
+        spec_orphan = prompt_spec.create_empty_prompt_spec()
+        spec_orphan["shots"][0]["camera_chain"].update({
+            "movement_id": "move-push-pull",
+            "movement": "Push In",
+            "secondary_direction": "Leftward drift",
+        })
+        compiled_orphan = prompt_spec.compile_prompt_spec(spec_orphan)
+        self.assertIn("The camera pushes in.", compiled_orphan)
+        self.assertNotIn("while adding", compiled_orphan)
+
+        # 4. Incompatible catalog pair emits camera_axis_clash with exact tooltip reason
+        spec_clash = prompt_spec.create_empty_prompt_spec()
+        spec_clash["shots"][0]["camera_chain"].update({
+            "movement_id": "move-orbit-360",
+            "movement": "Orbit",
+            "secondary_movement_id": "move-side-track",
+            "secondary_movement": "Side Tracking",
+        })
+        warns = prompt_spec.lint_prompt_spec(spec_clash)
+        clash = next((w for w in warns if w["code"] == "camera_axis_clash"), None)
+        self.assertIsNotNone(clash)
+        self.assertEqual(clash["path"], "shots[0].camera_chain.secondary_movement")
+        self.assertIn("Both moves slide or orbit laterally", clash["message"])
 
     def test_validate_patch_sync_schema_and_story_reply(self):
         # Strict validation rejects bad version / speed / unknown keys / non-increasing start_ms
@@ -244,6 +344,231 @@ process.stdout.write(JSON.stringify(out));
         self.assertEqual(py_out["compile"], js_out["compile"])
         self.assertEqual(py_out["raw"], js_out["raw"])
         self.assertEqual(py_out["lint"], js_out["lint"])
+
+    def test_non_camera_field_camera_leak_detection_exclusions_false_positives_and_js_parity(self):
+        # 1. Detect camera leaks across every non-camera field (top-level + per-shot), max 1 per path,
+        #    while NOT double-reporting `summary` and NOT flagging `composition`, `camera_chain`, or `dialogue`.
+        leaky = prompt_spec.create_empty_prompt_spec(advanced=True)
+        leaky["style"] = "Low-angle wide shot cinematography with 35mm lens and heavy bokeh"
+        leaky["summary"] = "A low-angle dolly zoom follows <Subject 1>."
+        leaky["subject_definitions"] = [
+            {
+                "target": "<Subject 1>",
+                "description": "Nadia framed in a tight close-up with shallow focus",
+                "sources": [{"slot": "image1", "role": "appearance"}],
+            },
+        ]
+        leaky["retention_analysis"] = [
+            {
+                "target": "<Subject 1>",
+                "shots": [1],
+                "scope": "",
+                "relationship": "fully_preserved",
+                "detail": "keep her face sharp with rack focus and background blur",
+            },
+        ]
+        leaky["overall_soundscape"] = "Rain hisses as the camera glides past steel walls."
+        leaky["non_diegetic_music"] = "Pulse swells on the crash zoom."
+        s0 = leaky["shots"][0]
+        s0["style"] = "Bird's-eye aesthetic with fisheye distortion"
+        s0["composition"] = {
+            "framing_id": "size-cu",
+            "shot_size": "Close-up",
+            "framing": "Low-angle over-the-shoulder close-up with 85mm lens",
+        }
+        s0["subject_state"] = {
+            "summary": "<Subject 1> waits in an over-the-shoulder framing",
+            "gaze": "Looks off-screen past the telephoto lens",
+            "expression": "Calm despite the handheld camera",
+            "breathing": "Steady during the crane up",
+            "posture": "Framed in a cowboy shot",
+            "hands": "Steady in the extreme close-up",
+        }
+        s0["action_chain"] = {
+            "initial_state": "Begins in a static camera position",
+            "trigger": "A whistle triggers a whip-pan across the hall",
+            "primary_action": "<Subject 1> dashes forward as the camera dollies in with a 24mm lens",
+            "additional_actions": ["She ducks under the boom as a slow tilt down follows"],
+            "displacement": "Sprints sideways during side tracking",
+            "contact_or_reaction": "Sparks scatter in bullet time",
+            "final_state": "Freezes in a dutch angle",
+        }
+        s0["camera_chain"] = {
+            "movement_id": "move-push-pull",
+            "movement": "Push In",
+            "position": "Eye-level camera vantage",
+            "focus": "Rack focus onto her eyes",
+            "depth_of_field": "Shallow depth of field with soft bokeh",
+        }
+        s0["environment_feedback"] = {
+            "physical_response": "Mist drifts in the defocused background",
+            "effects": [
+                {
+                    "trigger": "Sparks leap in a worm's-eye angle",
+                    "effect": "Glowing embers with foreground blur",
+                    "motion": "Swirling in an s-curve glide",
+                    "response": "Softened into out-of-focus halos",
+                },
+            ],
+        }
+        s0["lighting"] = {
+            "lighting": "Soft-focus sodium glow",
+            "light_direction": "Overhead top-down view highlights",
+            "colour_contrast": "Warm key with deep focus separation",
+            "reflections": "Glinting in the macro lens",
+            "atmosphere": "Haze builds creamy bokeh",
+            "materials": "Velvet caught in sharp foreground focus",
+        }
+        s0["continuity"] = {
+            "continuity": "Preserve exact eye-level framing and 360° orbit rhythm",
+            "recovery": "Settles after the barrel roll",
+        }
+        s0["dialogue"] = [
+            {
+                "speakers": ["S1"],
+                "identity": "<Subject 1>",
+                "language": "English",
+                "text": "Grab the 85mm lens for a close-up low-angle dolly zoom with bokeh and POV!",
+                "delivery": "urgent",
+            },
+        ]
+        s0["scene_sound"] = "Footsteps echo during the aerial flyover."
+
+        warnings = prompt_spec.lint_prompt_spec(leaky)
+        leaks = [w for w in warnings if w["code"] == "non_camera_field_camera_leak"]
+        summary_leaks = [w for w in warnings if w["code"] == "summary_camera_leak"]
+        self.assertEqual(len(summary_leaks), 1)
+        leak_paths = [w["path"] for w in leaks]
+
+        expected_paths = [
+            "style",
+            "subject_definitions[0].description",
+            "retention_analysis[0].detail",
+            "overall_soundscape",
+            "non_diegetic_music",
+            "shots[0].style",
+            "shots[0].subject_state.summary",
+            "shots[0].subject_state.gaze",
+            "shots[0].subject_state.expression",
+            "shots[0].subject_state.breathing",
+            "shots[0].subject_state.posture",
+            "shots[0].subject_state.hands",
+            "shots[0].action_chain.initial_state",
+            "shots[0].action_chain.trigger",
+            "shots[0].action_chain.primary_action",
+            "shots[0].action_chain.additional_actions[0]",
+            "shots[0].action_chain.displacement",
+            "shots[0].action_chain.contact_or_reaction",
+            "shots[0].action_chain.final_state",
+            "shots[0].environment_feedback.physical_response",
+            "shots[0].environment_feedback.effects[0].trigger",
+            "shots[0].environment_feedback.effects[0].effect",
+            "shots[0].environment_feedback.effects[0].motion",
+            "shots[0].environment_feedback.effects[0].response",
+            "shots[0].lighting.lighting",
+            "shots[0].lighting.light_direction",
+            "shots[0].lighting.colour_contrast",
+            "shots[0].lighting.reflections",
+            "shots[0].lighting.atmosphere",
+            "shots[0].lighting.materials",
+            "shots[0].continuity.continuity",
+            "shots[0].continuity.recovery",
+            "shots[0].scene_sound",
+        ]
+        # Exact path coverage + at most 1 leak warning per path (e.g. `style` has 3 triggers -> 1 warning)
+        self.assertEqual(leak_paths, expected_paths)
+        self.assertNotIn("summary", leak_paths)
+        for p in leak_paths:
+            self.assertFalse(p.startswith("shots[0].composition"))
+            self.assertFalse(p.startswith("shots[0].camera_chain"))
+            self.assertFalse(p.startswith("shots[0].dialogue"))
+        # Top-level warnings have shot=None, per-shot warnings have shot=1, every warning has match & message
+        for w in leaks:
+            self.assertEqual(w["severity"], "warning")
+            self.assertTrue(w["match"])
+            self.assertIn(f"'{w['match']}'", w["message"])
+            if w["path"].startswith("shots[0]."):
+                self.assertEqual(w["shot"], 1)
+            else:
+                self.assertIsNone(w["shot"])
+
+        # 2. Zero false positives on normal scene prose
+        clean = prompt_spec.create_empty_prompt_spec(advanced=True)
+        clean["style"] = "Naturalistic twilight realism with soft warm glow"
+        clean["subject_definitions"] = [
+            {
+                "target": "<Subject 1>",
+                "description": "A watchmaker standing below a security camera on the wall",
+                "sources": [{"slot": "image1", "role": "appearance"}],
+            },
+        ]
+        clean["retention_analysis"] = [
+            {
+                "target": "<Subject 1>",
+                "shots": [1],
+                "scope": "",
+                "relationship": "fully_preserved",
+                "detail": "brass watch and wool coat remain consistent",
+            },
+        ]
+        clean["overall_soundscape"] = "Low hum of a brass orrery and steady rain."
+        clean["non_diegetic_music"] = "Low cello drone building slowly."
+        cs = clean["shots"][0]
+        cs["style"] = "Crisp evening atmosphere with gentle tungsten warmth"
+        cs["subject_state"] = {
+            "summary": "<Subject 1> focuses her gaze on the brass mechanism",
+            "gaze": "Eyes steady on the ticking escapement",
+            "expression": "Jaw set in tense focus",
+            "breathing": "Slow measured breaths",
+            "posture": "She tilts her head down over the workbench",
+            "hands": "Fingers steady beside two shots of espresso",
+        }
+        cs["action_chain"] = {
+            "initial_state": "A miniature planet orbits the brass sun on the orrery",
+            "trigger": "The chime strikes midnight",
+            "primary_action": "She pulls out a key from her waistcoat pocket",
+            "additional_actions": ["She turns the brass lever smoothly"],
+            "displacement": "Steps sideways past the oak table",
+            "contact_or_reaction": "A security camera on the wall blinks once",
+            "final_state": "She rests her hand on the open ledger",
+        }
+        cs["environment_feedback"] = {
+            "physical_response": "Dust motes drift through a soft warm glow",
+            "effects": [{"trigger": "Lamp switches on", "effect": "amber light spreads", "motion": "spilling over the desk", "response": "brass edges gleam"}],
+        }
+        cs["lighting"] = {
+            "lighting": "Soft warm glow from a shaded desk lamp",
+            "light_direction": "Overhead practical lamp angling down",
+            "colour_contrast": "Amber brass against deep slate shadow",
+            "reflections": "Warm glints across glass domes",
+            "atmosphere": "Still dry air",
+            "materials": "Brushed brass, aged oak, wool",
+        }
+        cs["continuity"] = {"continuity": "Keep ledger open to the same page", "recovery": "Settles calmly"}
+        cs["scene_sound"] = "Crisp mechanical clicks and soft footsteps."
+        clean_leaks = [w for w in prompt_spec.lint_prompt_spec(clean) if w["code"] == "non_camera_field_camera_leak"]
+        self.assertEqual(clean_leaks, [])
+
+        # 3. Cross-runtime Python <-> JS byte-for-byte parity (including apostrophe match "Bird's-eye")
+        script = """
+import { lintPromptSpec } from './web/h3c_prompt_spec.mjs';
+const input = JSON.parse(process.argv[1]);
+process.stdout.write(JSON.stringify({
+  leaky: lintPromptSpec(input.leaky),
+  clean: lintPromptSpec(input.clean),
+}));
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script, json.dumps({"leaky": leaky, "clean": clean})],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        js_res = json.loads(proc.stdout)
+        self.assertEqual(warnings, js_res["leaky"])
+        self.assertEqual(prompt_spec.lint_prompt_spec(clean), js_res["clean"])
 
 
 if __name__ == "__main__":

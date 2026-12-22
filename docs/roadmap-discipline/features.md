@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 32 (`SPJ1`–`SPJ6`, Structured Prompt JSON Schema `prompt_spec` v1) complete on `feat/structured-prompt-json` after merging `origin/main` (Phases 28–31).
-**Current Phase:** Phase 32: Structured Prompt JSON Schema (prompt_spec v1)
+**Status:** Phase 33 (`CA1`–`CA5`, Physical Axis Camera Categorization & 2-Axis Combiner + camera-spill guardrails) complete on `feat/camera-axis-combos` after merging `origin/main` (Phases 28–32).
+**Current Phase:** Phase 33: Physical Axis Camera Categorization & 2-Axis Combiner
 
 ## Phase Ledgers
+
+- [Physical Axis Camera Categorization & 2-Axis Combiner](phases/2026-12-22-camera-axis-combos.md)
 
 - [Structured Prompt JSON Schema (prompt_spec v1)](phases/2026-12-21-structured-prompt-json.md)
 
@@ -73,40 +75,44 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 293,
-  "phase": "Phase 32: Structured Prompt JSON Schema (prompt_spec v1)",
+  "revision": 294,
+  "phase": "Phase 33: Physical Axis Camera Categorization & 2-Axis Combiner",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Merge Phase 32 (Structured Prompt JSON Schema prompt_spec v1, SPJ1-SPJ6) cleanly onto main.",
-  "done_when": "SPJ1-SPJ6 pass all verification gates cleanly with main merged.",
-  "last_completed": "SPJ6 complete and reconciled cleanly with origin/main (Phases 28-31).",
+  "goal": "Merge Phase 33 (Physical Axis Camera Categorization, 2-Axis Combiner, and camera-spill guardrails, CA1-CA5) cleanly onto main for v2.12.0 release.",
+  "done_when": "CA1-CA5 pass full verification gates cleanly with main merged, PR #162 merges, and v2.12.0 is tagged and released.",
+  "last_completed": "CA5 complete on 44472a2 and reconciled cleanly with origin/main (Phases 28-32).",
   "in_progress": "None",
   "next": {
-    "action": "Merge PR #161 into main.",
-    "reason": "Phase 32 (SPJ1-SPJ6) is reconciled with main and verified."
+    "action": "Merge PR #162 into main and cut release v2.12.0.",
+    "reason": "Phases 30-33 (PRs #157, #160, #161, #162) are cleanly reconciled onto main."
   },
   "files": [
+    "web/h3c_camera_catalog.mjs",
+    "web/h3c_camera_picker.mjs",
     "h3_continuity/prompt_spec.py",
     "web/h3c_prompt_spec.mjs",
-    "web/h3c_prompt_form.mjs",
+    "h3_continuity/agent_api/projects.py",
     "mcp_adapter/src/h3c_mcp/tools/timeline.py"
   ],
   "repository": {
-    "branch": "feat/structured-prompt-json",
-    "head": "d421de8",
+    "branch": "feat/camera-axis-combos",
+    "head": "826d1ab",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check && node --test tests/js/*.test.mjs tests/web/*.test.mjs && test_skill_pack.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -q && mkdocs build --strict && roadmap.mjs check --strict",
-    "last_run": "Reconciled with origin/main (Phases 28-31); running post-merge verification.",
+    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && test_skill_pack.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
+    "last_run": "Reconciled with origin/main (Phases 28-32); running final full verification gate.",
     "status": "passed",
-    "detail": "SPJ1-SPJ6 passing; reconciled cleanly with main (Phases 28-31)."
+    "detail": "CA1-CA5 passing; reconciled cleanly with main (Phases 28-32)."
   },
   "blockers": [],
   "reload": [
     "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-12-21-structured-prompt-json.md"
+    "docs/roadmap-discipline/phases/2026-12-22-camera-axis-combos.md",
+    "docs/superpowers/specs/2026-12-22-camera-axis-combos-design.md",
+    "docs/superpowers/plans/2026-12-22-camera-axis-combos.md"
   ]
 }
 ```

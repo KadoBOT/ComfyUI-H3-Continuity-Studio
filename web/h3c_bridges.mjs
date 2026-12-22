@@ -1,10 +1,10 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=c4303436d152';
+import * as model from './h3c_timeline_model.mjs?v=bc57c5adc7c8';
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 import {decorateIcon} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=31b272a9507c';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=7650a781b472';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
@@ -41,9 +41,9 @@ const CSS = `
 export const BRIDGE_QUICK_MOVEMENT_IDS = [
   'move-whip-pan',
   'move-push-pull',
-  'move-zoom',
+  'move-push-past',
+  'move-lateral-reveal',
   'move-side-track',
-  'move-pan',
   'move-orbit-360',
   'move-crane',
   'move-handheld',
@@ -110,7 +110,9 @@ const span = (start, end) => `${clock(start)}–${clock(end)} s`;
 export function formatBridgeCamera(camera) {
   if (!camera || !String(camera.movement ?? '').trim()) return '';
   const cap = (s) => s ? `${s.charAt(0).toUpperCase()}${s.slice(1)}` : '';
-  const parts = [String(camera.movement).trim()];
+  const primary = String(camera.movement).trim();
+  const secondary = String(camera.secondary_movement ?? '').trim();
+  const parts = [secondary ? `${primary} + ${secondary}` : primary];
   if (camera.speed) parts.push(cap(String(camera.speed).trim()));
   if (camera.amplitude) parts.push(cap(String(camera.amplitude).trim()));
   return parts.join(' · ');
@@ -577,8 +579,9 @@ export class BridgePanel {
     this.cameraPicker ??= new CameraPickerModal({
       modes: ['movement'],
       showRigPosition: false,
+      allowCombine: true,
       title: 'Pick bridge camera movement',
-      subtitle: 'Choose a camera move to carry the shot across the cut',
+      subtitle: 'Choose up to 2 orthogonal camera moves to carry the shot across the cut',
       applyLabel: 'Apply movement',
       quickMovementIds: BRIDGE_QUICK_MOVEMENT_IDS,
       onApply: (patch, selection) => {
@@ -586,6 +589,8 @@ export class BridgePanel {
         if (!live) return {ok: false, error: 'Bridge no longer exists.'};
         const movement = String(patch.camera_movement || selection?.variant?.cues?.camera_movement || selection?.movement?.label || '').trim();
         if (!movement) return {ok: false, error: 'Select a camera movement first.'};
+        const secondaryMovement = String(patch.camera_secondary_movement || selection?.secondaryVariant?.cues?.camera_movement || selection?.secondaryMovement?.label || '').trim();
+        const secondaryDirection = String(patch.camera_secondary_direction ?? selection?.secondaryVariant?.cues?.camera_direction ?? '').trim();
         const cam = {
           ...(selection?.movementId ? {movement_id: selection.movementId} : {}),
           ...(selection?.variantId ? {variant_id: selection.variantId} : {}),
@@ -593,6 +598,12 @@ export class BridgePanel {
           ...(patch.camera_direction ? {direction: String(patch.camera_direction).trim()} : {}),
           ...(selection?.cameraSpeed ? {speed: selection.cameraSpeed.toLowerCase()} : {}),
           ...(selection?.cameraAmplitude ? {amplitude: selection.cameraAmplitude.toLowerCase()} : {}),
+          ...(secondaryMovement ? {
+            ...(selection?.secondaryMovementId ? {secondary_movement_id: selection.secondaryMovementId} : {}),
+            ...(selection?.secondaryVariantId ? {secondary_variant_id: selection.secondaryVariantId} : {}),
+            secondary_movement: secondaryMovement,
+            ...(secondaryDirection ? {secondary_direction: secondaryDirection} : {}),
+          } : {}),
         };
         this.editor.host?.undoStep?.();
         live.camera = cam;
@@ -616,12 +627,18 @@ export class BridgePanel {
       variantId: cam.variant_id ?? null,
       movement: cam.movement ?? '',
       direction: cam.direction ?? '',
+      secondaryMovementId: cam.secondary_movement_id ?? null,
+      secondaryVariantId: cam.secondary_variant_id ?? null,
+      secondaryMovement: cam.secondary_movement ?? '',
+      secondaryDirection: cam.secondary_direction ?? '',
       cameraSpeed: cam.speed ?? null,
       cameraAmplitude: cam.amplitude ?? null,
     } : null;
     const currentCues = cam ? {
       camera_movement: cam.movement ?? '',
       camera_direction: cam.direction ?? '',
+      camera_secondary_movement: cam.secondary_movement ?? '',
+      camera_secondary_direction: cam.secondary_direction ?? '',
       camera_speed: cam.speed ?? '',
       camera_amplitude: cam.amplitude ?? '',
     } : {};

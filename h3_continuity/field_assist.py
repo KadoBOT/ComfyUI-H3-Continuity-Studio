@@ -9,6 +9,25 @@ FIELD_ASSIST_LOCK = asyncio.Lock()
 MAX_FEEDBACK_CHARS = 2000
 MAX_BLOCK_FIELDS = 80
 NON_CLEARABLE_FIELDS: frozenset[str] = frozenset({"subject_description", "shot_description", "dialogue_words"})
+_CAMERA_FIELD_KEYS: frozenset[str] = frozenset({
+    "shot_size",
+    "composition",
+    "camera_position",
+    "camera_movement",
+    "camera_direction",
+    "camera_secondary_movement",
+    "camera_secondary_direction",
+    "camera_speed",
+    "camera_amplitude",
+    "camera_subject",
+    "focus",
+    "depth_of_field",
+})
+_NON_CAMERA_ISOLATION_RULE = (
+    "Camera-isolation rule: Keep camera framing, shot size, camera angle, lens choice, camera movement, "
+    "focus pulls, bokeh, and depth-of-field wording strictly out of this non-camera text — those controls "
+    "live exclusively inside `shots[].composition` and `shots[].camera_chain` so future camera edits never contradict it."
+)
 BUSY_MESSAGE = "Another AI prompt request is already running. Wait or cancel it first."
 EMPTY_OUTPUT_MESSAGE = "The AI returned an empty suggestion. Try again."
 NO_BLOCK_CHANGES_MESSAGE = "The AI returned no usable changes for this block. Try again."
@@ -454,6 +473,25 @@ STRUCTURED_FIELD_INSTRUCTIONS: dict[str, dict] = {
         "shot as a crisp natural sentence without cue prefixes.",
         scale="cue",
     ),
+    "camera_secondary_movement": _spec(
+        "Secondary movement",
+        None,
+        "Optionally specify a second camera movement on an orthogonal physical axis (or a handheld Feel texture) "
+        "layered onto the primary camera movement, using a canonical H3 camera movement term or tight phrase. "
+        "Never combine Static Shot with motion or choose a secondary move that conflicts with the primary move's "
+        "physical axis; do not write 'dynamic camera' or narrate subject action.",
+        tuple(
+            s for s in camera_catalog.camera_movement_suggestions()
+            if s.lower() not in prompt_spec_mod.STATIC_MOVEMENTS
+        ),
+    ),
+    "camera_secondary_direction": _spec(
+        "Secondary direction",
+        None,
+        "Specify the concrete secondary path, axis rotation, or handheld feel texture paired with the shot's "
+        "secondary camera movement as a concise natural phrase without cue prefixes or duplicating the primary direction.",
+        scale="cue",
+    ),
 }
 
 # Leaf-name aliases used by prompt_spec v1 field paths and structured UI callers.
@@ -462,6 +500,8 @@ STRUCTURED_FIELD_ALIASES: dict[str, str] = {
     "position": "camera_position",
     "movement": "camera_movement",
     "direction": "camera_direction",
+    "secondary_movement": "camera_secondary_movement",
+    "secondary_direction": "camera_secondary_direction",
     "speed": "camera_speed",
     "amplitude": "camera_amplitude",
     "subject_followed": "camera_subject",
@@ -487,6 +527,10 @@ LEGACY_TO_STRUCTURED_PATH: dict[str, str] = {
     "movement": "camera_chain.movement",
     "camera_direction": "camera_chain.direction",
     "direction": "camera_chain.direction",
+    "camera_secondary_movement": "camera_chain.secondary_movement",
+    "secondary_movement": "camera_chain.secondary_movement",
+    "camera_secondary_direction": "camera_chain.secondary_direction",
+    "secondary_direction": "camera_chain.secondary_direction",
     "camera_speed": "camera_chain.speed",
     "speed": "camera_chain.speed",
     "camera_amplitude": "camera_chain.amplitude",
@@ -541,6 +585,8 @@ _PATH_SUB_TO_FIELD_KEY: dict[str, str] = {
     "camera_chain.position": "camera_position",
     "camera_chain.movement": "camera_movement",
     "camera_chain.direction": "camera_direction",
+    "camera_chain.secondary_movement": "camera_secondary_movement",
+    "camera_chain.secondary_direction": "camera_secondary_direction",
     "camera_chain.speed": "camera_speed",
     "camera_chain.amplitude": "camera_amplitude",
     "camera_chain.subject_followed": "camera_subject",
@@ -670,11 +716,13 @@ def _format_structured_chain_context(
                 ("camera_chain.position", "1. Camera position", cam.get("position") or ""),
                 ("camera_chain.movement", "2. Movement", cam.get("movement") or ""),
                 ("camera_chain.direction", "3. Direction", cam.get("direction") or ""),
-                ("camera_chain.speed", "4. Speed", cam.get("speed") or ""),
-                ("camera_chain.amplitude", "5. Amplitude", cam.get("amplitude") or ""),
-                ("camera_chain.subject_followed", "6. Subject followed", cam.get("subject_followed") or ""),
-                ("camera_chain.focus", "7. Focus", cam.get("focus") or ""),
-                ("camera_chain.depth_of_field", "8. Depth of field", cam.get("depth_of_field") or ""),
+                ("camera_chain.secondary_movement", "4. Secondary movement", cam.get("secondary_movement") or ""),
+                ("camera_chain.secondary_direction", "5. Secondary direction", cam.get("secondary_direction") or ""),
+                ("camera_chain.speed", "6. Speed", cam.get("speed") or ""),
+                ("camera_chain.amplitude", "7. Amplitude", cam.get("amplitude") or ""),
+                ("camera_chain.subject_followed", "8. Subject followed", cam.get("subject_followed") or ""),
+                ("camera_chain.focus", "9. Focus", cam.get("focus") or ""),
+                ("camera_chain.depth_of_field", "10. Depth of field", cam.get("depth_of_field") or ""),
             ]
             lines = []
             for pth, lbl, val in rows:
@@ -806,8 +854,21 @@ def build_prompts(
     if resolved_key == "summary" or clean_fp == "summary":
         sys_parts.append(
             "Summary rule: Keep summary strictly camera-free—describe story/subject intent and visual outcome only; "
-            "never mention camera angles, shot sizes, framing, lenses, or camera movements so future camera edits never contradict it."
+            "never mention camera angles, shot sizes, framing, lenses, focus pulls, bokeh, depth of field, or camera "
+            "movements so future camera edits never contradict it."
         )
+    else:
+        is_camera_field = (
+            resolved_key in _CAMERA_FIELD_KEYS
+            or ".composition." in clean_fp
+            or ".camera_chain." in clean_fp
+        )
+        if (
+            not is_camera_field
+            and resolved_key not in ("dialogue_words", "dialogue_delivery")
+            and (effective_spec is not None or resolved_key != "shot_description")
+        ):
+            sys_parts.append(_NON_CAMERA_ISOLATION_RULE)
     if effective_spec is not None:
         sys_parts.append(
             "Structured JSON prompt rule: This clip uses `prompt_spec` v1 compiled into clean natural prose. "
@@ -1075,6 +1136,10 @@ def _strip_echoed_prefix(text: str, field_key: str, *, item_index: int | None = 
         patterns.append(re.compile(r"^(?:contact\s*(?:or|/)\s*reaction|contact|reaction)\s*:\s*", re.IGNORECASE))
     elif resolved == "final_state":
         patterns.append(re.compile(r"^(?:final\s+state|end\s+state)\s*:\s*", re.IGNORECASE))
+    elif resolved == "camera_secondary_movement":
+        patterns.append(re.compile(r"^(?:(?:camera\s+)?secondary\s+movement|2nd\s+(?:camera\s+)?movement)\s*:\s*", re.IGNORECASE))
+    elif resolved == "camera_secondary_direction":
+        patterns.append(re.compile(r"^(?:(?:camera\s+)?secondary\s+direction|2nd\s+(?:camera\s+)?direction)\s*:\s*", re.IGNORECASE))
     elif resolved == "composition":
         patterns.append(re.compile(r"^framing\s*:\s*", re.IGNORECASE))
     elif resolved == "overall_soundscape":
@@ -1358,9 +1423,10 @@ BLOCK_INSTRUCTIONS: dict[str, dict] = {
     "detail_camera": {
         "label": "Camera",
         "guidance": (
-            "Coordinate framing/shot size, camera position, movement, direction, speed, amplitude, tracked subject, "
+            "Coordinate framing/shot size, camera position, primary movement/direction, optional orthogonal secondary "
+            "movement/direction (never conflicting on the same physical axis), speed, amplitude, tracked subject, "
             "focus, and depth of field into one physically coherent camera setup (clear conflicting cues such as "
-            "speed/direction/amplitude if switching to a Static Shot)."
+            "speed/direction/amplitude and secondary movement if switching to a Static Shot)."
         ),
     },
     "detail_effects": {
@@ -1699,6 +1765,14 @@ def build_block_prompts(
             "neighboring chain steps. Use canonical lowercase enum tokens for camera_speed (slow, normal, fast) "
             "and camera_amplitude (small, normal, large)."
         )
+    has_non_camera_slots = any(
+        item["field_key"] not in _CAMERA_FIELD_KEYS
+        and item["field_key"] not in ("dialogue_words", "dialogue_delivery")
+        and (is_structured or item["field_key"] != "shot_description")
+        for _, item in slot_entries
+    )
+    if block_key != "detail_camera" and has_non_camera_slots:
+        sys_parts.append(_NON_CAMERA_ISOLATION_RULE)
     if "dialogue_words" in distinct_keys:
         sys_parts.append(
             "Duration limit: Playable shot duration strictly overrides and caps the writing style's word/sentence "

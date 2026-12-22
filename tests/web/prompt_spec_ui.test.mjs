@@ -654,3 +654,133 @@ test('Review #9 & #11: Clip style field + style warning jump, atomic blank-clip 
   assert.equal(sh.stored().boxes[0].prompt_spec.subject_definitions[0].sources.length, 0);
   assert.equal(sh.panel.hasDrafts(), false);
 });
+
+test('PromptFormPanel renders secondary camera fields, compound summary bar, and routes camera_axis_clash lint pill', () => {
+  const spec = createEmptyPromptSpec({ advanced: true });
+  spec.shots[0].composition = {
+    framing_id: 'size-ws',
+    shot_size: 'Wide shot',
+    framing: 'Wide Shot, rule-of-thirds placement with open look-room',
+  };
+  spec.shots[0].action_chain.primary_action = 'She steps across the empty plaza.';
+  spec.shots[0].camera_chain = {
+    movement_id: 'move-orbit-360',
+    variant_id: 'orbit-cw',
+    position: 'Eye-level vantage',
+    movement: 'Orbit',
+    direction: 'Full 360-degree clockwise rotation circling the subject',
+    speed: 'slow',
+    amplitude: 'large',
+    subject_followed: '',
+    secondary_movement_id: 'move-crane',
+    secondary_variant_id: 'crane-up',
+    secondary_movement: 'Crane Up',
+    secondary_direction: 'Sweeping ascent lifting away from subject to reveal scale',
+    focus: '',
+    depth_of_field: '',
+  };
+
+  const h = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 192, exact: true, seed: 1, cut: true, prompt: '', prompt_spec: spec }],
+  });
+
+  // 1. Shot card camera summary bar displays compound "Orbit + Crane Up" in both Basic and Advanced modes
+  h.openTab('Shots');
+  assert.match(h.panel.root.textContent, /Move:\s*Orbit \+ Crane Up/);
+  h.advancedSwitch().click(); // OFF (Basic)
+  assert.match(h.panel.root.textContent, /Move:\s*Orbit \+ Crane Up/);
+  h.advancedSwitch().click(); // Back ON
+
+  // 2. Camera tab renders Secondary movement & Secondary direction right below Camera direction
+  h.openTab('Camera');
+  const secMoveInp = h.field('Shot 1 Secondary movement');
+  const secDirInp = h.field('Shot 1 Secondary direction');
+  assert.ok(secMoveInp, 'Expected Shot 1 Secondary movement input on detail_camera tab');
+  assert.ok(secDirInp, 'Expected Shot 1 Secondary direction input on detail_camera tab');
+  assert.equal(secMoveInp.value, 'Crane Up');
+  assert.match(secDirInp.value, /Sweeping ascent/);
+
+  // 3. Reopening picker from Secondary movement icon opens Movement tab on Slot 2 with both moves recalled
+  const secPickBtn = findAll(h.panel.root, (n) => n.getAttribute?.('aria-label') === 'Combine 2nd camera movement for Shot 1')[0];
+  assert.ok(secPickBtn, 'Expected Combine 2nd camera movement button');
+  secPickBtn.click();
+  const modal = h.panel.cameraPicker;
+  assert.equal(modal.mode, 'movement');
+  assert.equal(modal.activeMoveSlot, 2);
+  assert.equal(modal.stagedMovementId, 'move-orbit-360');
+  assert.equal(modal.stagedSecondaryMovementId, 'move-crane');
+  assert.equal(modal.stagedSecondaryVariantId, 'crane-up');
+  modal.close();
+
+  // 4. Typing a conflicting Secondary movement manually clears secondary_*_id, triggers camera_axis_clash pill, and clicking pill jumps to Camera tab
+  h.input('Shot 1 Secondary movement', 'Side Tracking');
+  assert.equal(h.stored().boxes[0].prompt_spec.shots[0].camera_chain.secondary_movement_id, '');
+  assert.equal(h.stored().boxes[0].prompt_spec.shots[0].camera_chain.secondary_variant_id, '');
+  h.openTab('Shots');
+  const clashPill = findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === 'camera_axis_clash')[0];
+  assert.ok(clashPill, 'Expected camera_axis_clash warning pill');
+  clashPill.click();
+  assert.equal(h.panel.section, 'detail_camera');
+
+  // 5. Framing-only edit in CameraPickerModal preserves custom/conflicting secondary move untouched
+  findAll(h.panel.root, (n) => n.getAttribute?.('aria-label') === 'Visual picker for Shot 1')[0].click();
+  findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'comp-low-3-4')[0].click();
+  buttonNamed(modal.root, 'Apply to Shot 1').click();
+  const afterFramingOnly = h.stored().boxes[0].prompt_spec.shots[0];
+  assert.equal(afterFramingOnly.composition.framing_id, 'comp-low-3-4');
+  assert.equal(afterFramingOnly.camera_chain.movement, 'Orbit');
+  assert.equal(afterFramingOnly.camera_chain.secondary_movement, 'Side Tracking');
+
+  // 6. Legacy raw-only non-empty clip passes allowCombine: false to CameraPickerModal
+  const rawH = makeEditorHarness({
+    boxes: [{ id: 'r', frames: 120, exact: true, seed: 1, cut: true, prompt: 'integrated_multimodal_description:\n[Shot 1] She waits.' }],
+  });
+  findAll(rawH.panel.root, (n) => n.getAttribute?.('aria-label') === 'Pick camera for Shot 1')[0].click();
+  const rawModal = rawH.panel.cameraPicker;
+  assert.equal(rawModal.allowCombine, false);
+  findAll(rawModal.root, (n) => n.getAttribute?.('role') === 'tab' && /Movement/.test(n.textContent))[0].click();
+  assert.equal(findAll(rawModal.root, (n) => n.dataset?.recipeId).length, 0, 'Raw-only clip must not show 2-axis recipes');
+  assert.match(rawModal.root.textContent, /Structured JSON/i);
+  rawModal.close();
+});
+
+test('PromptFormPanel renders non_camera_field_camera_leak pills and jumps to subject_definitions, retention_analysis, shots style, and detail tabs', () => {
+  const spec = createEmptyPromptSpec({ advanced: true });
+  spec.subject_definitions = [
+    { target: '<Subject 1>', description: 'Nadia framed in a tight close-up', sources: [{ slot: 'image1', role: 'appearance' }] },
+  ];
+  spec.retention_analysis = [
+    { target: '<Subject 1>', shots: [1], scope: '', relationship: 'fully_preserved', detail: 'keep rack focus locked on her face' },
+  ];
+  spec.shots[0].style = 'Low-angle noir style';
+  spec.shots[0].lighting.atmosphere = 'Mist softens into dreamy bokeh';
+  spec.shots[0].action_chain.primary_action = '<Subject 1> sprints as the camera dollies in';
+
+  const h = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 192, exact: true, seed: 1, cut: true, prompt: '', prompt_spec: spec }],
+  });
+
+  const leakPills = findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === 'non_camera_field_camera_leak');
+  assert.equal(leakPills.length, 5);
+
+  const clickMatching = (needle) => {
+    const pill = findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === 'non_camera_field_camera_leak' && n.textContent.includes(needle))[0];
+    assert.ok(pill, `Expected non_camera_field_camera_leak pill mentioning ${needle}`);
+    pill.click();
+  };
+
+  clickMatching('subject_definitions[0].description');
+  assert.equal(h.panel.section, 'subject_definitions');
+
+  clickMatching('retention_analysis[0].detail');
+  assert.equal(h.panel.section, 'retention_analysis');
+
+  clickMatching('shots[0].style');
+  assert.equal(h.panel.section, 'shots');
+
+  clickMatching('shots[0].lighting.atmosphere');
+  assert.equal(h.panel.section, 'detail_lighting');
+
+  clickMatching('shots[0].action_chain.primary_action');
+  assert.equal(h.panel.section, 'detail_action');
+});

@@ -9,8 +9,9 @@ export const SPEED_ENUM = Object.freeze(['', 'slow', 'normal', 'fast']);
 export const AMPLITUDE_ENUM = Object.freeze(['', 'small', 'normal', 'large']);
 
 export const STATIC_MOVEMENTS = new Set(['static', 'static shot', 'fixed', 'locked-off', 'locked off']);
+export const FEEL_MOVEMENTS = new Set(['handheld', 'shake slightly', 'shake strongly']);
 
-// Verified against all 41 `camera_movement` strings in web/h3c_camera_catalog.mjs (+ legacy dolly aliases).
+// Verified against all 53 `camera_movement` strings in web/h3c_camera_catalog.mjs (+ 2 legacy dolly aliases = 54 keys).
 export const CAMERA_VERB_MAP = Object.freeze({
   'push in': 'pushes in',
   'pull out': 'pulls out',
@@ -19,6 +20,7 @@ export const CAMERA_VERB_MAP = Object.freeze({
   'zoom in': 'zooms in',
   'zoom out': 'zooms out',
   'crash zoom': 'snaps in with a crash zoom',
+  'snap zoom': 'snaps tightly with a rapid focal zoom',
   'pan left': 'pans left',
   'pan right': 'pans right',
   'tilt up': 'tilts up',
@@ -31,6 +33,13 @@ export const CAMERA_VERB_MAP = Object.freeze({
   'tracking shot': 'tracks smoothly',
   'backward tracking': 'tracks backward',
   'follow tracking': 'tracks forward behind the subject',
+  'ground skim forward': 'skims forward inches above the ground',
+  'ground skim backward': 'skims backward inches above the ground',
+  'push past': 'pushes closely past the foreground',
+  'push through': 'pushes cleanly through the opening',
+  'lateral reveal left': 'slides left in a lateral reveal',
+  'lateral reveal right': 'slides right in a lateral reveal',
+  'counter-motion': 'glides in opposing counter-motion',
   'crane down': 'cranes down',
   'crane up': 'cranes up',
   'drone aerial': 'glides in a drone aerial sweep',
@@ -39,6 +48,9 @@ export const CAMERA_VERB_MAP = Object.freeze({
   '180° arc': 'sweeps in a 180-degree arc',
   'arc shot': 'arcs around',
   'orbit': 'orbits',
+  'reverse orbit': 'counter-orbits in reverse',
+  'bullet time': 'sweeps in a bullet-time orbital arc',
+  's-curve glide': 'glides along a sinuous S-curve',
   'vertical arc': 'arcs vertically',
   'pendulum swing': 'swings in a pendulum arc',
   'swoop': 'swoops in a curving aerial arc',
@@ -52,9 +64,175 @@ export const CAMERA_VERB_MAP = Object.freeze({
   'barrel roll': 'executes a continuous barrel roll',
   'pov': 'moves in first-person POV',
   'selfie handheld': "tracks in arm's-length selfie handheld",
+  'wide selfie handheld': "tracks in an ultra-wide 0.5x arm's-length selfie handheld",
   'mount rig': 'holds a locked body-mounted rig perspective',
   'dolly zoom': 'performs a dolly zoom',
 });
+
+export const CAMERA_PARTICIPLE_MAP = Object.freeze({
+  'push in': 'while pushing in',
+  'pull out': 'while pulling out',
+  'dolly in': 'while dollying in',
+  'dolly out': 'while dollying out',
+  'zoom in': 'while zooming in',
+  'zoom out': 'while zooming out',
+  'crash zoom': 'while snapping in with a crash zoom',
+  'snap zoom': 'while snapping tightly with a rapid focal zoom',
+  'pan left': 'while panning left',
+  'pan right': 'while panning right',
+  'tilt up': 'while tilting up',
+  'tilt down': 'while tilting down',
+  'pedestal up': 'while pedestaling up',
+  'pedestal down': 'while pedestaling down',
+  'side tracking': 'while tracking sideways',
+  'truck left': 'while trucking left',
+  'truck right': 'while trucking right',
+  'tracking shot': 'while tracking smoothly',
+  'backward tracking': 'while tracking backward',
+  'follow tracking': 'while tracking forward behind the subject',
+  'ground skim forward': 'while skimming forward inches above the ground',
+  'ground skim backward': 'while skimming backward inches above the ground',
+  'push past': 'while pushing closely past the foreground',
+  'push through': 'while pushing cleanly through the opening',
+  'lateral reveal left': 'while sliding left in a lateral reveal',
+  'lateral reveal right': 'while sliding right in a lateral reveal',
+  'counter-motion': 'while gliding in opposing counter-motion',
+  'crane down': 'while craning down',
+  'crane up': 'while craning up',
+  'drone aerial': 'while gliding in a drone aerial sweep',
+  'fpv flythrough': 'while weaving in an FPV flythrough',
+  'low-angle chase': 'while sweeping in a low-angle chase',
+  '180° arc': 'while sweeping in a 180-degree arc',
+  'arc shot': 'while arcing around',
+  'orbit': 'while orbiting',
+  'reverse orbit': 'while counter-orbiting in reverse',
+  'bullet time': 'while sweeping in a bullet-time orbital arc',
+  's-curve glide': 'while gliding along a sinuous S-curve',
+  'vertical arc': 'while arcing vertically',
+  'pendulum swing': 'while swinging in a pendulum arc',
+  'swoop': 'while swooping in a curving aerial arc',
+  'dive': 'while diving steeply downward',
+  'whip-pan': 'while whip-panning',
+  'handheld': 'with organic handheld drift',
+  'shake slightly': 'with subtle handheld shake',
+  'shake strongly': 'with strong handheld impact shake',
+  'roll clockwise': 'while rolling clockwise',
+  'roll counterclockwise': 'while rolling counterclockwise',
+  'barrel roll': 'while executing a continuous barrel roll',
+  'pov': 'while moving in first-person POV',
+  'selfie handheld': "while tracking in arm's-length selfie handheld",
+  'wide selfie handheld': "while tracking in an ultra-wide 0.5x arm's-length selfie handheld",
+  'mount rig': 'while holding a locked body-mounted rig perspective',
+  'dolly zoom': 'while performing a dolly zoom',
+});
+
+// Verified 1-to-1 against web/h3c_camera_catalog.mjs movements[].axes.
+export const MOVEMENT_AXES = Object.freeze({
+  'move-static': Object.freeze(['lock']),
+  'move-push-pull': Object.freeze(['z_depth']),
+  'move-backward-track': Object.freeze(['z_depth']),
+  'move-ground-skim': Object.freeze(['z_depth']),
+  'move-push-past': Object.freeze(['z_depth']),
+  'move-side-track': Object.freeze(['x_lateral']),
+  'move-lateral-reveal': Object.freeze(['x_lateral']),
+  'move-counter-motion': Object.freeze(['x_lateral', 'z_depth']),
+  'move-pedestal': Object.freeze(['y_vertical']),
+  'move-crane': Object.freeze(['y_vertical']),
+  'move-vertical-arc': Object.freeze(['y_vertical', 'pitch']),
+  'move-dive-swoop': Object.freeze(['y_vertical', 'z_depth']),
+  'move-drone': Object.freeze(['x_lateral', 'y_vertical', 'z_depth']),
+  'move-fpv': Object.freeze(['x_lateral', 'y_vertical', 'z_depth']),
+  'move-arc-180': Object.freeze(['x_lateral', 'yaw']),
+  'move-orbit-360': Object.freeze(['x_lateral', 'yaw']),
+  'move-bullet-time': Object.freeze(['x_lateral', 'yaw']),
+  'move-s-curve': Object.freeze(['x_lateral', 'z_depth']),
+  'move-pendulum': Object.freeze(['x_lateral', 'y_vertical']),
+  'move-low-chase': Object.freeze(['x_lateral', 'z_depth']),
+  'move-pan': Object.freeze(['yaw']),
+  'move-whip-pan': Object.freeze(['yaw']),
+  'move-tilt': Object.freeze(['pitch']),
+  'move-roll': Object.freeze(['roll']),
+  'move-zoom': Object.freeze(['zoom']),
+  'move-dolly-zoom': Object.freeze(['z_depth', 'zoom']),
+  'move-handheld': Object.freeze(['feel']),
+  'move-pov': Object.freeze(['rig_attached']),
+  'move-selfie': Object.freeze(['rig_attached', 'feel']),
+  'move-mount-rig': Object.freeze(['rig_attached']),
+});
+
+export const MOVEMENT_NAME_TO_ID = Object.freeze({
+  'static': 'move-static',
+  'static shot': 'move-static',
+  'fixed': 'move-static',
+  'locked-off': 'move-static',
+  'locked off': 'move-static',
+  'push in': 'move-push-pull',
+  'pull out': 'move-push-pull',
+  'dolly in': 'move-push-pull',
+  'dolly out': 'move-push-pull',
+  'backward tracking': 'move-backward-track',
+  'follow tracking': 'move-backward-track',
+  'ground skim forward': 'move-ground-skim',
+  'ground skim backward': 'move-ground-skim',
+  'push past': 'move-push-past',
+  'push through': 'move-push-past',
+  'side tracking': 'move-side-track',
+  'truck left': 'move-side-track',
+  'truck right': 'move-side-track',
+  'tracking shot': 'move-side-track',
+  'lateral reveal left': 'move-lateral-reveal',
+  'lateral reveal right': 'move-lateral-reveal',
+  'counter-motion': 'move-counter-motion',
+  'pedestal up': 'move-pedestal',
+  'pedestal down': 'move-pedestal',
+  'crane down': 'move-crane',
+  'crane up': 'move-crane',
+  'vertical arc': 'move-vertical-arc',
+  'swoop': 'move-dive-swoop',
+  'dive': 'move-dive-swoop',
+  'drone aerial': 'move-drone',
+  'fpv flythrough': 'move-fpv',
+  '180° arc': 'move-arc-180',
+  'arc shot': 'move-arc-180',
+  'orbit': 'move-orbit-360',
+  'reverse orbit': 'move-orbit-360',
+  'bullet time': 'move-bullet-time',
+  's-curve glide': 'move-s-curve',
+  'pendulum swing': 'move-pendulum',
+  'low-angle chase': 'move-low-chase',
+  'pan left': 'move-pan',
+  'pan right': 'move-pan',
+  'whip-pan': 'move-whip-pan',
+  'tilt up': 'move-tilt',
+  'tilt down': 'move-tilt',
+  'roll clockwise': 'move-roll',
+  'roll counterclockwise': 'move-roll',
+  'barrel roll': 'move-roll',
+  'zoom in': 'move-zoom',
+  'zoom out': 'move-zoom',
+  'crash zoom': 'move-zoom',
+  'snap zoom': 'move-zoom',
+  'dolly zoom': 'move-dolly-zoom',
+  'handheld': 'move-handheld',
+  'shake slightly': 'move-handheld',
+  'shake strongly': 'move-handheld',
+  'pov': 'move-pov',
+  'selfie handheld': 'move-selfie',
+  'wide selfie handheld': 'move-selfie',
+  'mount rig': 'move-mount-rig',
+});
+
+const TRANSLATION_AXES = new Set(['z_depth', 'x_lateral', 'y_vertical']);
+const AXIS_CLASH_REASONS = [
+  ['z_depth', 'Both moves travel forward/back'],
+  ['x_lateral', 'Both moves slide or orbit laterally'],
+  ['y_vertical', 'Both moves change camera height'],
+  ['yaw', 'Both moves rotate horizontally'],
+  ['pitch', 'Both moves tilt up/down'],
+  ['roll', 'Both moves roll the horizon'],
+  ['zoom', 'Both moves change optical zoom'],
+  ['feel', 'Already has handheld camera feel'],
+];
 
 export const LOW_FRAMING_IDS = new Set([
   'ang-worms-eye',
@@ -90,6 +268,13 @@ const CLAUSE_STARTERS = new Set([
   'following', 'keeping', 'holding', 'focusing', 'racking', 'shallow', 'deep',
   'soft', 'crisp', 'sharp', 'natural', 'dim', 'bright', 'warm', 'cold', 'cool',
 ]);
+const COMPOUND_LOWER_STARTERS = new Set([
+  ...CLAUSE_STARTERS,
+  "arm's", 'backward', 'continuous', 'curved', 'curving', 'fast', 'first',
+  'forward', 'horizontal', 'instantaneous', 'intense', 'lateral', 'locked',
+  'matched', 'optically', 'organic', 'physical', 'rapid', 'semicircular',
+  'sideways', 'sinuous', 'steep', 'straight', 'subtle', 'ultra', 'vertical',
+]);
 
 const TOP_KEYS = new Set([
   'version', 'advanced', 'mode', 'task_types', 'subject_definitions', 'summary',
@@ -112,7 +297,9 @@ const ACTION_KEYS = new Set([
 ]);
 const CAMERA_KEYS = new Set([
   'movement_id', 'variant_id', 'position', 'movement', 'direction',
-  'speed', 'amplitude', 'subject_followed', 'focus', 'depth_of_field',
+  'speed', 'amplitude', 'subject_followed',
+  'secondary_movement_id', 'secondary_variant_id', 'secondary_movement', 'secondary_direction',
+  'focus', 'depth_of_field',
 ]);
 const ENV_KEYS = new Set(['physical_response', 'effects']);
 const EFFECT_KEYS = new Set(['trigger', 'effect', 'motion', 'response']);
@@ -201,6 +388,7 @@ const SHALLOW_FOCUS_RE = /\b(?:rack\s+focus|pull\s+focus|shallow(?:\s+depth)?|bo
 const SHALLOW_DOF_RE = /\b(?:shallow\s+depth\s+of\s+field|heavy\s+bokeh|razor[- ]thin\s+(?:depth|focus))\b/i;
 const DEEP_FOCUS_RE = /\b(?:everything\s+in\s+sharp\s+focus|deep\s+focus|front[- ]to[- ]back\s+sharp)\b/i;
 const SUMMARY_CAMERA_RE = /\b(?:dolly(?:\s+in|\s+out|\s+zoom)?|pan(?:s|ning)?\s+(?:left|right)|tilt(?:s|ing)?\s+(?:up|down)|orbit(?:s|ing)?|tracking\s+shot|side\s+tracking|crane\s+(?:up|down)|drone\s+(?:aerial|shot|overview)|aerial\s+(?:overview|shot|view|glide)|handheld\s+(?:shot|camera|drift)|zoom(?:s|ing)?\s+(?:in|out)|crash\s+zoom|whip[- ]pan|fisheye|wide\s+shot|medium\s+shot|close[- ]up|low[- ]angle|high[- ]angle|bird'?s[- ]eye|worm'?s[- ]eye|over[- ]the[- ]shoulder|POV|rack\s+focus|depth\s+of\s+field|bokeh)\b/i;
+const NON_CAMERA_FIELD_CAMERA_RE = /\b(?:camera\s+(?:moves?|glides?|tracks?|doll(?:y|ies)|trucks?|pans?|tilts?|orbits?|pushes?|pulls?|rises?|descends?|swoops?|dives?|skims?|sweeps?|circles?|arcs?|rolls?|zooms?|holds?|locks?|stays?\s+static|vantage|angle|position|height|placement|movement|motion|framing)|(?:static|locked[- ]off|fixed|handheld|aerial|overhead|low[- ]angle|high[- ]angle|tracking|dolly|crane|drone|fpv|pov|selfie)\s+camera|extreme\s+(?:wide|long|close[- ]?up)(?:\s+shot)?|(?:wide|long|full|medium|cowboy|two|three|group|establishing|master|aerial|overhead|tracking|static|dolly|crane|drone|arc|orbit|pov|handheld)\s+shot|close[- ]up|low[- ]angle|high[- ]angle|dutch\s+angle|bird'?s[- ]eye|worm'?s[- ]eye|over[- ]the[- ]shoulder|OTS\s+(?:shot|framing|angle|view)|point[- ]of[- ]view|POV|top[- ]down\s+(?:view|angle|shot|framing|perspective)|eye[- ]level\s+(?:shot|angle|framing|camera)|dolly(?:\s+in|\s+out|\s+zoom)?|truck(?:s|ing)?\s+(?:left|right)|pedestal(?:s|ing)?\s+(?:up|down)|pan(?:s|ning)?\s+(?:left|right)|whip[- ]pan|(?:slow|fast|smooth|gentle|vertical|camera|shot|lens)\s+tilt(?:s|ing)?\s+(?:up|down)|crane\s+(?:up|down)|zoom(?:s|ing)?\s+(?:in|out)|crash\s+zoom|snap\s+zoom|side\s+tracking|backward\s+tracking|follow\s+tracking|ground\s+skim|s[- ]curve\s+glide|bullet\s+time|barrel\s+roll|fpv\s+flythrough|drone\s+(?:aerial|shot|overview|flyover)|aerial\s+(?:overview|shot|view|glide|flyover)|handheld\s+(?:shot|camera|drift|shake)|(?:360(?:°|\s*deg(?:ree)?s?)?|reverse)\s+orbit|fisheye|(?:8|12|14|16|18|24|28|35|50|85|105|135|200)\s*mm\s+lens|wide[- ]angle\s+lens|telephoto\s+lens|macro\s+lens|rack\s+focus|pull(?:s|ing)?\s+focus|depth\s+of\s+field|shallow\s+focus|deep\s+focus|soft[- ]focus|out[- ]of[- ]focus|(?:sharp\s+)?(?:foreground|background|midground)\s+focus|bokeh|defocused\s+(?:foreground|background)|(?:foreground|background)\s+blur)\b/i;
 
 const SCREEN_FX_PATTERNS = [
   ['vignette', /\bvignett(?:e|ed|ing)\b/gi],
@@ -261,6 +449,63 @@ export function clauseLower(value) {
   return text;
 }
 
+function compoundClauseLower(value) {
+  const text = cleanLine(value);
+  if (text.length < 2) return text;
+  if (text.startsWith('<Subject') || text.startsWith('<Picture') || text.startsWith('<Video')
+      || text.startsWith('<Audio') || text.startsWith('@') || text.startsWith('I ')) {
+    return text;
+  }
+  const c0 = text[0];
+  const c1 = text[1];
+  if (c0 >= 'A' && c0 <= 'Z' && c1 >= 'a' && c1 <= 'z') {
+    const first = text.split(/[\s\-/,;:]+/, 1)[0].toLowerCase();
+    if (COMPOUND_LOWER_STARTERS.has(first)) return c0.toLowerCase() + text.slice(1);
+  }
+  return text;
+}
+
+function resolveMovementId(move) {
+  if (isRecord(move)) {
+    const mid = cleanLine(move.id || move.movement_id || '');
+    if (mid) return mid;
+    move = move.movement || '';
+  }
+  const text = cleanLine(move || '');
+  if (!text) return '';
+  if (Object.hasOwn(MOVEMENT_AXES, text)) return text;
+  return MOVEMENT_NAME_TO_ID[text.toLowerCase()] || '';
+}
+
+export function canCombineMovements(moveA, moveB) {
+  const idA = resolveMovementId(moveA);
+  const idB = resolveMovementId(moveB);
+  if (idA && idB && idA === idB) {
+    return { ok: false, reason: 'Already selected as primary move', axis: 'same' };
+  }
+  const axesA = new Set(MOVEMENT_AXES[idA] || []);
+  const axesB = new Set(MOVEMENT_AXES[idB] || []);
+  if (!axesA.size || !axesB.size) {
+    return { ok: true, reason: '', axis: '' };
+  }
+  if (axesA.has('lock') || axesB.has('lock')) {
+    return { ok: false, reason: 'Static lock cannot combine with motion', axis: 'lock' };
+  }
+  if (axesA.has('rig_attached') && axesB.has('rig_attached')) {
+    return { ok: false, reason: 'Only one body-mounted rig allowed', axis: 'rig_attached' };
+  }
+  const hasTrans = (set) => [...set].some((ax) => TRANSLATION_AXES.has(ax));
+  if ((axesA.has('rig_attached') && hasTrans(axesB)) || (axesB.has('rig_attached') && hasTrans(axesA))) {
+    return { ok: false, reason: 'Attached rig cannot fly independently', axis: 'rig_attached' };
+  }
+  for (const [axis, reason] of AXIS_CLASH_REASONS) {
+    if (axesA.has(axis) && axesB.has(axis)) {
+      return { ok: false, reason, axis };
+    }
+  }
+  return { ok: true, reason: '', axis: '' };
+}
+
 export function formatClockMs(ms) {
   const total = Math.max(0, Math.round(Number(ms) || 0));
   const min = String(Math.floor(total / 60000)).padStart(2, '0');
@@ -305,6 +550,10 @@ function emptyShot(number = 1) {
       speed: '',
       amplitude: '',
       subject_followed: '',
+      secondary_movement_id: '',
+      secondary_variant_id: '',
+      secondary_movement: '',
+      secondary_direction: '',
       focus: '',
       depth_of_field: '',
     },
@@ -407,6 +656,10 @@ function normalizeShot(raw, idx) {
     speed: cleanLine(cam.speed || '').toLowerCase(),
     amplitude: cleanLine(cam.amplitude || '').toLowerCase(),
     subject_followed: cleanLine(cam.subject_followed || ''),
+    secondary_movement_id: cleanLine(cam.secondary_movement_id || ''),
+    secondary_variant_id: cleanLine(cam.secondary_variant_id || ''),
+    secondary_movement: cleanLine(cam.secondary_movement || ''),
+    secondary_direction: cleanLine(cam.secondary_direction || ''),
     focus: cleanLine(cam.focus || ''),
     depth_of_field: cleanLine(cam.depth_of_field || ''),
   };
@@ -586,6 +839,8 @@ export function validatePromptSpec(spec, { strictKeys = true } = {}) {
     const cam = rawShot.camera_chain ?? {};
     checkCatalogId(cam.movement_id, `${sp}.camera_chain.movement_id`);
     checkCatalogId(cam.variant_id, `${sp}.camera_chain.variant_id`);
+    checkCatalogId(cam.secondary_movement_id, `${sp}.camera_chain.secondary_movement_id`);
+    checkCatalogId(cam.secondary_variant_id, `${sp}.camera_chain.secondary_variant_id`);
     const spd = cam.speed ?? '';
     if (typeof spd !== 'string' || !SPEED_ENUM.includes(spd.trim().toLowerCase())) {
       throw new Error(`${sp}.camera_chain.speed must be one of slow, normal, fast or empty`);
@@ -631,35 +886,108 @@ function formatDialogueLine(item) {
 }
 
 function compileCameraMovement(cam) {
-  const movement = cleanLine(cam.movement || '');
-  const direction = cleanLine(cam.direction || '');
+  let movement = cleanLine(cam.movement || '');
+  let direction = cleanLine(cam.direction || '');
   const speed = cleanLine(cam.speed || '').toLowerCase();
   const amplitude = cleanLine(cam.amplitude || '').toLowerCase();
   const subject = cleanLine(cam.subject_followed || '');
+  let secMove = cleanLine(cam.secondary_movement || '');
+  let secDir = cleanLine(cam.secondary_direction || '');
 
-  const moveLc = movement.toLowerCase();
+  let moveLc = movement.toLowerCase();
+  let secLc = secMove.toLowerCase();
+
+  // Rule 3a: Static primary suppresses any secondary motion
   if (STATIC_MOVEMENTS.has(moveLc)) {
     let out = 'The camera remains static';
     if (subject) out += `, framing ${stripEndPunct(subject)}`;
     return `${out}.`;
   }
-  if (!(movement || direction || speed || amplitude || subject)) return '';
 
-  let lead;
-  if (movement) {
-    if (Object.hasOwn(CAMERA_VERB_MAP, moveLc)) lead = `The camera ${CAMERA_VERB_MAP[moveLc]}`;
-    else if (moveLc.startsWith('the camera ') || moveLc.startsWith('camera ')) lead = stripEndPunct(movement);
-    else lead = `The camera moves with ${clauseLower(stripEndPunct(movement))}`;
-  } else {
-    lead = 'The camera moves';
+  // Rule 2: Orphan secondary movement promotes cleanly when primary is empty
+  if (!movement && secMove) {
+    movement = secMove;
+    direction = secDir;
+    moveLc = secLc;
+    secMove = '';
+    secDir = '';
+    secLc = '';
+    if (STATIC_MOVEMENTS.has(moveLc)) {
+      let out = 'The camera remains static';
+      if (subject) out += `, framing ${stripEndPunct(subject)}`;
+      return `${out}.`;
+    }
   }
 
+  // Rule 3b: Suppress static secondary cleanly (lint flags both clash codes)
+  if (STATIC_MOVEMENTS.has(secLc)) {
+    secMove = '';
+    secDir = '';
+    secLc = '';
+  }
+
+  // Rule 1: Single-move fast path (orphan secondary_direction ignored; frozen clauseLower preserves byte parity)
+  if (!secMove) {
+    if (!(movement || direction || speed || amplitude || subject)) return '';
+    let lead;
+    if (movement) {
+      if (Object.hasOwn(CAMERA_VERB_MAP, moveLc)) lead = `The camera ${CAMERA_VERB_MAP[moveLc]}`;
+      else if (moveLc.startsWith('the camera ') || moveLc.startsWith('camera ')) lead = stripEndPunct(movement);
+      else lead = `The camera moves with ${clauseLower(stripEndPunct(movement))}`;
+    } else {
+      lead = 'The camera moves';
+    }
+
+    const parts = [lead];
+    if (direction) parts.push(`, ${clauseLower(stripEndPunct(direction))}`);
+    if (speed && amplitude) parts.push(` at ${speed} speed with ${amplitude} amplitude`);
+    else if (speed) parts.push(` at ${speed} speed`);
+    else if (amplitude) parts.push(` with ${amplitude} amplitude`);
+    if (subject && !direction.toLowerCase().includes(subject.toLowerCase())) {
+      parts.push(`, following ${stripEndPunct(subject)}`);
+    }
+    return `${parts.join('')}.`;
+  }
+
+  // Rule 4: Feel-as-Primary + Spatial/Optical-as-Secondary auto-canonicalization
+  if (FEEL_MOVEMENTS.has(moveLc) && !FEEL_MOVEMENTS.has(secLc)) {
+    [movement, direction, secMove, secDir] = [secMove, secDir, movement, direction];
+    [moveLc, secLc] = [secLc, moveLc];
+  }
+
+  let lead;
+  if (Object.hasOwn(CAMERA_VERB_MAP, moveLc)) lead = `The camera ${CAMERA_VERB_MAP[moveLc]}`;
+  else if (moveLc.startsWith('the camera ') || moveLc.startsWith('camera ')) lead = stripEndPunct(movement);
+  else lead = `The camera moves with ${compoundClauseLower(stripEndPunct(movement))}`;
+
   const parts = [lead];
-  if (direction) parts.push(`, ${clauseLower(stripEndPunct(direction))}`);
-  if (speed && amplitude) parts.push(` at ${speed} speed with ${amplitude} amplitude`);
-  else if (speed) parts.push(` at ${speed} speed`);
-  else if (amplitude) parts.push(` with ${amplitude} amplitude`);
-  if (subject && !direction.toLowerCase().includes(subject.toLowerCase())) {
+  if (direction) parts.push(`, ${compoundClauseLower(stripEndPunct(direction))}`);
+
+  // Rule 6: Standard Primary + Feel Secondary
+  if (FEEL_MOVEMENTS.has(secLc)) {
+    const modPrefix = direction ? ',' : '';
+    if (speed && amplitude) parts.push(`${modPrefix} at ${speed} speed with ${amplitude} amplitude`);
+    else if (speed) parts.push(`${modPrefix} at ${speed} speed`);
+    else if (amplitude) parts.push(`${modPrefix} with ${amplitude} amplitude`);
+    if (secDir) parts.push(`, with ${compoundClauseLower(stripEndPunct(secDir))}`);
+    else parts.push(`, ${CAMERA_PARTICIPLE_MAP[secLc]}`);
+    if (subject && !direction.toLowerCase().includes(subject.toLowerCase()) && !secDir.toLowerCase().includes(subject.toLowerCase())) {
+      parts.push(`, following ${stripEndPunct(subject)}`);
+    }
+    return `${parts.join('')}.`;
+  }
+
+  // Rule 5: Standard Primary + Standard/Roll Secondary
+  const secPhrase = Object.hasOwn(CAMERA_PARTICIPLE_MAP, secLc)
+    ? CAMERA_PARTICIPLE_MAP[secLc]
+    : `while adding ${compoundClauseLower(stripEndPunct(secMove))}`;
+  parts.push(direction ? `, ${secPhrase}` : ` ${secPhrase}`);
+  if (secDir) parts.push(`, ${compoundClauseLower(stripEndPunct(secDir))}`);
+  const modSep = secDir ? ', ' : ' ';
+  if (speed && amplitude) parts.push(`${modSep}at ${speed} speed with ${amplitude} amplitude`);
+  else if (speed) parts.push(`${modSep}at ${speed} speed`);
+  else if (amplitude) parts.push(`${modSep}with ${amplitude} amplitude`);
+  if (subject && !direction.toLowerCase().includes(subject.toLowerCase()) && !secDir.toLowerCase().includes(subject.toLowerCase())) {
     parts.push(`, following ${stripEndPunct(subject)}`);
   }
   return `${parts.join('')}.`;
@@ -903,7 +1231,7 @@ function iterLeafStrings(spec) {
     out.push([shotNum, `${prefix}.scene_sound`, shot.scene_sound || '']);
     for (const grp of ['composition', 'subject_state', 'camera_chain', 'lighting', 'continuity']) {
       for (const [k, v] of Object.entries(shot[grp] ?? {})) {
-        if (k === 'framing_id' || k === 'movement_id' || k === 'variant_id') continue;
+        if (k === 'framing_id' || k === 'movement_id' || k === 'variant_id' || k === 'secondary_movement_id' || k === 'secondary_variant_id') continue;
         out.push([shotNum, `${prefix}.${grp}.${k}`, v || '']);
       }
     }
@@ -926,6 +1254,54 @@ function iterLeafStrings(spec) {
       out.push([shotNum, `${prefix}.dialogue[${j}].delivery`, dlg.delivery || '']);
       out.push([shotNum, `${prefix}.dialogue[${j}].text`, dlg.text || '']);
     });
+  });
+  return out;
+}
+
+function iterNonCameraStrings(spec) {
+  const out = [[null, 'style', spec.style || '']];
+  (spec.subject_definitions ?? []).forEach((item, i) => {
+    out.push([null, `subject_definitions[${i}].description`, item?.description || '']);
+  });
+  (spec.retention_analysis ?? []).forEach((item, i) => {
+    out.push([null, `retention_analysis[${i}].detail`, item?.detail || '']);
+  });
+  out.push([null, 'overall_soundscape', spec.overall_soundscape || '']);
+  out.push([null, 'non_diegetic_music', spec.non_diegetic_music || '']);
+  (spec.shots ?? []).forEach((shot, i) => {
+    const shotNum = i + 1;
+    const prefix = `shots[${i}]`;
+    out.push([shotNum, `${prefix}.style`, shot.style || '']);
+    const state = shot.subject_state ?? {};
+    for (const k of ['summary', 'gaze', 'expression', 'breathing', 'posture', 'hands']) {
+      out.push([shotNum, `${prefix}.subject_state.${k}`, state[k] || '']);
+    }
+    const act = shot.action_chain ?? {};
+    for (const k of ['initial_state', 'trigger', 'primary_action']) {
+      out.push([shotNum, `${prefix}.action_chain.${k}`, act[k] || '']);
+    }
+    (act.additional_actions ?? []).forEach((extra, j) => {
+      out.push([shotNum, `${prefix}.action_chain.additional_actions[${j}]`, extra || '']);
+    });
+    for (const k of ['displacement', 'contact_or_reaction', 'final_state']) {
+      out.push([shotNum, `${prefix}.action_chain.${k}`, act[k] || '']);
+    }
+    const env = shot.environment_feedback ?? {};
+    out.push([shotNum, `${prefix}.environment_feedback.physical_response`, env.physical_response || '']);
+    (env.effects ?? []).forEach((eff, j) => {
+      for (const k of ['trigger', 'effect', 'motion', 'response']) {
+        out.push([shotNum, `${prefix}.environment_feedback.effects[${j}].${k}`, eff[k] || '']);
+      }
+    });
+    const light = shot.lighting ?? {};
+    for (const k of ['lighting', 'light_direction', 'colour_contrast', 'reflections', 'atmosphere', 'materials']) {
+      out.push([shotNum, `${prefix}.lighting.${k}`, light[k] || '']);
+    }
+    const cont = shot.continuity ?? {};
+    for (const k of ['continuity', 'recovery']) {
+      out.push([shotNum, `${prefix}.continuity.${k}`, cont[k] || '']);
+    }
+    out.push([shotNum, `${prefix}.scene_sound`, shot.scene_sound || '']);
   });
   return out;
 }
@@ -986,7 +1362,14 @@ export function lintPromptSpec(spec, { allowedContext = '', sharedPrompt = '' } 
       });
     }
 
-    if (STATIC_MOVEMENTS.has(cam.movement.toLowerCase()) && (cam.direction || cam.speed || cam.amplitude)) {
+    const primaryIsStatic = STATIC_MOVEMENTS.has(cam.movement.toLowerCase());
+    const secIsStatic = STATIC_MOVEMENTS.has(cam.secondary_movement.toLowerCase());
+    const hasPrimary = Boolean(cam.movement_id || cam.movement);
+    const hasSecondary = Boolean(cam.secondary_movement_id || cam.secondary_movement);
+    if (primaryIsStatic && (
+      cam.direction || cam.speed || cam.amplitude
+      || cam.secondary_movement || cam.secondary_movement_id || cam.secondary_direction
+    )) {
       warnings.push({
         code: 'static_camera_motion_clash',
         severity: 'warning',
@@ -994,6 +1377,31 @@ export function lintPromptSpec(spec, { allowedContext = '', sharedPrompt = '' } 
         path: `shots[${i}].camera_chain.movement`,
         message: `Shot ${shotNum} uses static camera ('${cam.movement}') while motion direction/speed/amplitude is also set.`,
       });
+    } else if (secIsStatic && hasPrimary && !primaryIsStatic) {
+      warnings.push({
+        code: 'static_camera_motion_clash',
+        severity: 'warning',
+        shot: shotNum,
+        path: `shots[${i}].camera_chain.movement`,
+        message: `Shot ${shotNum} pairs moving camera ('${cam.movement || cam.movement_id}') with static secondary movement ('${cam.secondary_movement}').`,
+      });
+    }
+
+    if (hasPrimary && hasSecondary && !primaryIsStatic) {
+      const priKey = cam.movement_id || cam.movement;
+      const secKey = cam.secondary_movement_id || cam.secondary_movement;
+      const compat = canCombineMovements(priKey, secKey);
+      if (!compat.ok) {
+        const secLbl = cam.secondary_movement || cam.secondary_movement_id;
+        const priLbl = cam.movement || cam.movement_id;
+        warnings.push({
+          code: 'camera_axis_clash',
+          severity: 'warning',
+          shot: shotNum,
+          path: `shots[${i}].camera_chain.secondary_movement`,
+          message: `Shot ${shotNum} secondary camera movement ('${secLbl}') conflicts with primary movement ('${priLbl}'): ${compat.reason}.`,
+        });
+      }
     }
   });
 
@@ -1041,6 +1449,23 @@ export function lintPromptSpec(spec, { allowedContext = '', sharedPrompt = '' } 
         });
       }
     }
+  }
+
+  const seenCameraLeak = new Set();
+  for (const [shotNum, path, text] of iterNonCameraStrings(norm)) {
+    if (!text || seenCameraLeak.has(path)) continue;
+    const m = NON_CAMERA_FIELD_CAMERA_RE.exec(text);
+    if (!m) continue;
+    seenCameraLeak.add(path);
+    const matched = m[0];
+    warnings.push({
+      code: 'non_camera_field_camera_leak',
+      severity: 'warning',
+      shot: shotNum,
+      path,
+      match: matched,
+      message: `Non-camera field ${path} contains camera/framing/lens phrasing ('${matched}'); move camera, lens, and focus wording into composition or camera_chain so camera edits never contradict this field.`,
+    });
   }
 
   return warnings;

@@ -600,6 +600,248 @@ class JoinBridgesSchemaTest(unittest.TestCase):
         self.assertEqual(snaps[4][1], 37)
         self.assertEqual(snaps[5], ("full_video", 307, 307))
 
+    def test_single_move_bridge_prompt_and_layout_digest_unchanged(self):
+        """Review Focus #1: single-move bridges keep exact _camera_clause prose and identical layout() digests."""
+        tl_plain = parse(
+            [box("a", 90), box("b", 90, cut=True)],
+            requires=["join-bridges-1"],
+            bridges=[{
+                "before": "b",
+                "mode": "flf2va",
+                "frames": 37,
+                "seed": 11,
+                "prompt": "Sweep right into the warm room.",
+                "camera": {
+                    "movement_id": "move-whip-pan",
+                    "variant_id": "whip-right",
+                    "speed": "fast",
+                    "amplitude": "large",
+                },
+                "seam_mode": "motion_blur",
+            }],
+        )
+        tl_empty_sec = parse(
+            [box("a", 90), box("b", 90, cut=True)],
+            requires=["join-bridges-1"],
+            bridges=[{
+                "before": "b",
+                "mode": "flf2va",
+                "frames": 37,
+                "seed": 11,
+                "prompt": "Sweep right into the warm room.",
+                "camera": {
+                    "movement_id": "move-whip-pan",
+                    "variant_id": "whip-right",
+                    "speed": "fast",
+                    "amplitude": "large",
+                    "secondary_movement_id": "",
+                    "secondary_variant_id": "",
+                    "secondary_movement": "",
+                    "secondary_direction": "",
+                },
+                "seam_mode": "motion_blur",
+            }],
+        )
+        cam_plain = tl_plain.bridges[0]["camera"]
+        cam_empty_sec = tl_empty_sec.bridges[0]["camera"]
+        self.assertFalse(any(k.startswith("secondary_") for k in cam_plain))
+        self.assertEqual(cam_plain, cam_empty_sec)
+        self.assertEqual(bridges.layout(tl_plain, tl_plain.bridges[0]), bridges.layout(tl_empty_sec, tl_empty_sec.bridges[0]))
+
+        self.assertEqual(
+            bridges._camera_clause({"movement": "dolly in", "direction": "forward", "speed": "slow", "amplitude": "small"}),
+            "Execute a slow, small-amplitude dolly in moving forward across the transition.",
+        )
+        self.assertEqual(
+            bridges._camera_clause(cam_plain),
+            "Execute a fast, large-amplitude whip-pan moving rapid blurred horizontal whip-pan right across the transition."
+            if "whip-pan" not in cam_plain["direction"].lower()
+            else f"Execute a fast, large-amplitude {cam_plain['direction'].lower()} across the transition.",
+        )
+
+    def test_bridge_compound_camera_validation_backfill_and_prompt_clause(self):
+        doc_up = document(
+            [box("a", 90), box("b", 90, cut=True)],
+            requires=["join-bridges-1"],
+            bridges=[{
+                "before": "b",
+                "mode": "flf2va",
+                "frames": 37,
+                "seed": 21,
+                "prompt": "",
+                "camera": {
+                    "movement_id": "move-orbit-360",
+                    "variant_id": "orbit-cw",
+                    "secondary_movement_id": "move-crane",
+                    "secondary_variant_id": "crane-up",
+                    "speed": "slow",
+                    "amplitude": "large",
+                },
+                "seam_mode": "auto",
+            }],
+        )
+        self.assertEqual(contracts.validate("timeline", doc_up), doc_up)
+        tl_up = rules.parse(json.dumps(doc_up))
+        br_up = tl_up.bridges[0]
+        cam = br_up["camera"]
+        self.assertEqual(cam["movement"], "Orbit")
+        self.assertEqual(cam["direction"], "Full 360-degree clockwise rotation circling the subject")
+        self.assertEqual(cam["secondary_movement_id"], "move-crane")
+        self.assertEqual(cam["secondary_variant_id"], "crane-up")
+        self.assertEqual(cam["secondary_movement"], "Crane Up")
+        self.assertEqual(cam["secondary_direction"], "Sweeping ascent lifting away from subject to reveal scale")
+
+        expected_clause = (
+            "Execute a slow, large-amplitude orbit moving full 360-degree clockwise rotation circling the subject "
+            "while craning up, sweeping ascent lifting away from subject to reveal scale across the transition."
+        )
+        self.assertEqual(bridges._camera_clause(cam), expected_clause)
+        compiled = bridges.compile_bridge_prompt(tl_up, br_up)
+        self.assertIn(expected_clause, compiled)
+        self.assertEqual(h3_prompt_validate.lint_screen_fx(compiled), [])
+
+        # Compound bridge with concise empty secondary_direction has no stray comma before "across the transition"
+        self.assertEqual(
+            bridges._camera_clause({
+                "movement": "Pull Out",
+                "secondary_movement": "Pan Left",
+                "speed": "slow",
+                "amplitude": "small",
+            }),
+            "Execute a slow, small-amplitude pull out while panning left across the transition.",
+        )
+
+        # Changing secondary variant changes bridges.layout() digest
+        doc_down = copy.deepcopy(doc_up)
+        doc_down["bridges"][0]["camera"]["secondary_variant_id"] = "crane-down"
+        tl_down = rules.parse(json.dumps(doc_down))
+        self.assertNotEqual(bridges.layout(tl_up, br_up), bridges.layout(tl_down, tl_down.bridges[0]))
+
+    def test_bridge_compound_feel_canonicalization_and_orphan_secondary_rejected(self):
+        """Review Focus #2: Feel-as-Primary canonicalizes identically to Feel-as-Secondary; orphan & conflicting secondaries fail."""
+        expected_gritty = (
+            "Execute a fast, large-amplitude low-angle chase moving low aggressive chase sweeping tightly past "
+            "and around the moving subject across the transition, with subtle handheld micro-tremor."
+        )
+        tl_std_first = parse(
+            [box("a", 90), box("b", 90, cut=True)],
+            requires=["join-bridges-1"],
+            bridges=[{
+                "before": "b",
+                "mode": "edit",
+                "left": 18,
+                "right": 19,
+                "prompt": "",
+                "camera": {
+                    "movement_id": "move-low-chase",
+                    "variant_id": "low-chase",
+                    "secondary_movement_id": "move-handheld",
+                    "secondary_variant_id": "shake-slight",
+                    "speed": "fast",
+                    "amplitude": "large",
+                },
+            }],
+        )
+        tl_feel_first = parse(
+            [box("a", 90), box("b", 90, cut=True)],
+            requires=["join-bridges-1"],
+            bridges=[{
+                "before": "b",
+                "mode": "edit",
+                "left": 18,
+                "right": 19,
+                "prompt": "",
+                "camera": {
+                    "movement_id": "move-handheld",
+                    "variant_id": "shake-slight",
+                    "secondary_movement_id": "move-low-chase",
+                    "secondary_variant_id": "low-chase",
+                    "speed": "fast",
+                    "amplitude": "large",
+                },
+            }],
+        )
+        self.assertEqual(bridges._camera_clause(tl_std_first.bridges[0]["camera"]), expected_gritty)
+        self.assertEqual(bridges._camera_clause(tl_feel_first.bridges[0]["camera"]), expected_gritty)
+
+        # Every catalog combo recipe parses, validates against contracts, compiles, and has 0 lint_screen_fx warnings
+        from h3_continuity import camera_catalog
+        for recipe in camera_catalog.combo_recipes():
+            with self.subTest(recipe=recipe["id"]):
+                doc_r = document(
+                    [box("a", 90), box("b", 90, cut=True)],
+                    requires=["join-bridges-1"],
+                    bridges=[{
+                        "before": "b",
+                        "mode": "flf2va",
+                        "frames": 37,
+                        "prompt": "",
+                        "camera": {
+                            "movement_id": recipe["primary"]["movementId"],
+                            "variant_id": recipe["primary"]["variantId"],
+                            "secondary_movement_id": recipe["secondary"]["movementId"],
+                            "secondary_variant_id": recipe["secondary"]["variantId"],
+                            "speed": recipe.get("speed") or "",
+                            "amplitude": recipe.get("amplitude") or "",
+                        },
+                    }],
+                )
+                self.assertEqual(contracts.validate("timeline", doc_r), doc_r)
+                tl_r = rules.parse(json.dumps(doc_r))
+                compiled_r = bridges.compile_bridge_prompt(tl_r, tl_r.bridges[0])
+                self.assertTrue(compiled_r)
+                self.assertEqual(h3_prompt_validate.lint_screen_fx(compiled_r), [])
+
+        # Feel secondary with empty secondary_direction strips leading "with " from CAMERA_PARTICIPLE_MAP
+        self.assertEqual(
+            bridges._camera_clause({
+                "movement": "Low-Angle Chase",
+                "secondary_movement": "Shake Slightly",
+                "speed": "fast",
+                "amplitude": "large",
+            }),
+            "Execute a fast, large-amplitude low-angle chase across the transition, with subtle handheld shake.",
+        )
+
+        # Orphan secondary fields & invalid catalog refs must raise BridgeError
+        invalid_cameras = [
+            ({"movement": "Orbit", "secondary_direction": "rising upward"}, "secondary_direction"),
+            ({"movement": "Orbit", "secondary_variant_id": "crane-up"}, "secondary_variant_id"),
+            ({"secondary_movement": "Crane Up"}, "primary"),
+            ({"movement": "Orbit", "secondary_movement": 42}, "text"),
+            ({"movement": "Orbit", "secondary_movement_id": "move-nonexistent"}, "catalog"),
+            ({"movement": "Orbit", "secondary_movement_id": "move-crane", "secondary_variant_id": "orbit-cw"}, "does not belong"),
+            (
+                {"movement_id": "move-orbit-360", "secondary_movement_id": "move-side-track"},
+                "Both moves slide or orbit laterally",
+            ),
+            (
+                {"movement": "Orbit", "secondary_movement": "Side tracking"},
+                "Both moves slide or orbit laterally",
+            ),
+            (
+                {"movement_id": "move-static", "secondary_movement_id": "move-crane"},
+                "Static lock cannot combine with motion",
+            ),
+            (
+                {"movement_id": "move-crane", "secondary_movement_id": "move-static"},
+                "Static lock cannot combine with motion",
+            ),
+            (
+                {"movement_id": "move-orbit-360", "secondary_movement_id": "move-orbit-360"},
+                "Already selected as primary move",
+            ),
+        ]
+        for cam_obj, expected_substr in invalid_cameras:
+            with self.subTest(camera=cam_obj):
+                with self.assertRaises(rules.BridgeError) as ctx:
+                    parse(
+                        [box("a", 90), box("b", 90, cut=True)],
+                        requires=["join-bridges-1"],
+                        bridges=[{"before": "b", "mode": "flf2va", "frames": 37, "camera": cam_obj}],
+                    )
+                self.assertIn(expected_substr, str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

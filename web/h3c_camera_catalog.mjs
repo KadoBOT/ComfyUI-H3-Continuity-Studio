@@ -858,20 +858,24 @@ export default {
   ],
   "movementTabs": [
     {
-      "id": "core",
-      "label": "Core"
+      "id": "linear",
+      "label": "Push & Track"
     },
     {
-      "id": "tracking-aerial",
-      "label": "Tracking & Aerial"
+      "id": "vertical-aerial",
+      "label": "Rise & Aerial"
     },
     {
-      "id": "arcs-kinetic",
-      "label": "Arcs & Kinetic"
+      "id": "arcs-paths",
+      "label": "Arcs & Paths"
     },
     {
-      "id": "rigs-optical",
-      "label": "Rigs & Optical"
+      "id": "head-rotation",
+      "label": "Pan, Tilt & Roll"
+    },
+    {
+      "id": "optical-rigs",
+      "label": "Optical, Feel & Rigs"
     }
   ],
   "quickMovementIds": [
@@ -884,10 +888,133 @@ export default {
     "move-fpv",
     "move-handheld"
   ],
+  "comboRecipes": [
+    {
+      "id": "combo-rising-spiral",
+      "label": "Rising Spiral",
+      "group": "classic",
+      "says": "Circling hero ascent unveiling the surrounding scale.",
+      "primary": { "movementId": "move-orbit-360", "variantId": "orbit-cw" },
+      "secondary": { "movementId": "move-crane", "variantId": "crane-up" },
+      "speed": "slow",
+      "amplitude": "large"
+    },
+    {
+      "id": "combo-backward-orbit",
+      "label": "Backward Orbit",
+      "group": "classic",
+      "says": "Helical outward spiral widening isolation around the subject.",
+      "primary": { "movementId": "move-orbit-360", "variantId": "orbit-cw" },
+      "secondary": { "movementId": "move-push-pull", "variantId": "pull-out" },
+      "speed": "slow",
+      "amplitude": "normal"
+    },
+    {
+      "id": "combo-inward-spiral",
+      "label": "Inward Spiral",
+      "group": "classic",
+      "says": "Tightening helical coil closing in on a peak confrontation.",
+      "primary": { "movementId": "move-orbit-360", "variantId": "orbit-ccw" },
+      "secondary": { "movementId": "move-push-pull", "variantId": "push-in" },
+      "speed": "normal",
+      "amplitude": "normal"
+    },
+    {
+      "id": "combo-overhead-spin",
+      "label": "Overhead Spin",
+      "group": "classic",
+      "says": "Top-down aerial vantage rotating smoothly around the vertical axis.",
+      "primary": { "movementId": "move-drone", "variantId": "drone-top" },
+      "secondary": { "movementId": "move-roll", "variantId": "roll-cw" },
+      "speed": "slow",
+      "amplitude": "normal"
+    },
+    {
+      "id": "combo-pull-pan-reveal",
+      "label": "Pull-Pan Reveal",
+      "group": "classic",
+      "says": "Retreating dolly sweeping sideways to uncover an off-screen reveal.",
+      "primary": { "movementId": "move-push-pull", "variantId": "pull-out" },
+      "secondary": { "movementId": "move-pan", "variantId": "pan-left" },
+      "speed": "slow",
+      "amplitude": "normal"
+    },
+    {
+      "id": "combo-hero-push-tilt",
+      "label": "Hero Push-Tilt",
+      "group": "classic",
+      "says": "Approaching dolly tilting upward into monumental stature.",
+      "primary": { "movementId": "move-push-pull", "variantId": "push-in" },
+      "secondary": { "movementId": "move-tilt", "variantId": "tilt-up" },
+      "speed": "slow",
+      "amplitude": "normal"
+    },
+    {
+      "id": "combo-parallax-tower",
+      "label": "Parallax Tower",
+      "group": "classic",
+      "says": "Diagonal sideways-and-upward climb maximizing architectural parallax.",
+      "primary": { "movementId": "move-side-track", "variantId": "truck-right" },
+      "secondary": { "movementId": "move-pedestal", "variantId": "ped-up" },
+      "speed": "slow",
+      "amplitude": "normal"
+    },
+    {
+      "id": "combo-zero-g-drift",
+      "label": "Zero-G Drift",
+      "group": "weird",
+      "says": "Weightless floating drift slowly banking the horizon.",
+      "primary": { "movementId": "move-push-pull", "variantId": "pull-out" },
+      "secondary": { "movementId": "move-roll", "variantId": "roll-cw" },
+      "speed": "slow",
+      "amplitude": "small"
+    },
+    {
+      "id": "combo-acrobatic-fpv",
+      "label": "Acrobatic FPV",
+      "group": "weird",
+      "says": "High-speed FPV weave twisting through a full barrel roll.",
+      "primary": { "movementId": "move-fpv", "variantId": "fpv" },
+      "secondary": { "movementId": "move-roll", "variantId": "barrel" },
+      "speed": "fast",
+      "amplitude": "large"
+    },
+    {
+      "id": "combo-psychedelic-vertigo",
+      "label": "Psychedelic Vertigo",
+      "group": "weird",
+      "says": "Warping Vertigo perspective tilt-rolling into psychological dread.",
+      "primary": { "movementId": "move-dolly-zoom", "variantId": "dz-in" },
+      "secondary": { "movementId": "move-roll", "variantId": "roll-cw" },
+      "speed": "slow",
+      "amplitude": "normal"
+    },
+    {
+      "id": "combo-gritty-chase",
+      "label": "Gritty Chase",
+      "group": "weird",
+      "says": "Road-skimming pursuit energized with raw handheld tremor.",
+      "primary": { "movementId": "move-low-chase", "variantId": "low-chase" },
+      "secondary": { "movementId": "move-handheld", "variantId": "shake-slight" },
+      "speed": "fast",
+      "amplitude": "large"
+    },
+    {
+      "id": "combo-bullet-time-rise",
+      "label": "Bullet-Time Rise",
+      "group": "weird",
+      "says": "Frozen-time orbital arc lifting dramatically upward on a crane.",
+      "primary": { "movementId": "move-bullet-time", "variantId": "bullet-left" },
+      "secondary": { "movementId": "move-crane", "variantId": "crane-up" },
+      "speed": "normal",
+      "amplitude": "large"
+    }
+  ],
   "movements": [
     {
       "id": "move-static",
-      "tab": "core",
+      "tab": "linear",
+      "axes": ["lock"],
       "shortCode": "LOCK",
       "label": "Static / Locked-Off",
       "asset": "move-static.gif",
@@ -907,7 +1034,8 @@ export default {
     },
     {
       "id": "move-push-pull",
-      "tab": "core",
+      "tab": "linear",
+      "axes": ["z_depth"],
       "shortCode": "DOLLY",
       "label": "Push / Pull (Dolly)",
       "asset": "move-push-pull.gif",
@@ -934,128 +1062,98 @@ export default {
       ]
     },
     {
-      "id": "move-zoom",
-      "tab": "core",
-      "shortCode": "ZOOM",
-      "label": "Zoom / Crash Zoom",
-      "asset": "move-zoom.gif",
-      "says": "Optical focal change without moving the camera position.",
-      "use": "Sudden shock beat, snap reaction, or gradual optical tightening.",
-      "defaultVariant": "zoom-in",
+      "id": "move-backward-track",
+      "tab": "linear",
+      "axes": ["z_depth"],
+      "shortCode": "LEAD",
+      "label": "Backward Tracking",
+      "asset": "move-backward-track.gif",
+      "says": "Camera glides backward ahead of advancing subjects to hold frontal momentum.",
+      "use": "Purposeful walks, duo conversations moving forward, tense approach.",
+      "defaultVariant": "back-track",
       "variants": [
         {
-          "id": "zoom-in",
-          "label": "Zoom In",
+          "id": "back-track",
+          "label": "Backward Tracking",
           "cues": {
-            "camera_movement": "Zoom In",
-            "camera_direction": "Optically tighter onto subject"
+            "camera_movement": "Backward Tracking",
+            "camera_direction": "Pulling backward ahead of advancing subject"
           }
         },
         {
-          "id": "zoom-out",
-          "label": "Zoom Out",
+          "id": "follow-track",
+          "label": "Follow Tracking",
           "cues": {
-            "camera_movement": "Zoom Out",
-            "camera_direction": "Optically wider to reveal space"
-          }
-        },
-        {
-          "id": "crash-zoom",
-          "label": "Crash Zoom",
-          "cues": {
-            "camera_movement": "Crash Zoom",
-            "camera_direction": "Rapid snap zoom onto focal point"
+            "camera_movement": "Follow Tracking",
+            "camera_direction": "Gliding forward behind moving subject"
           }
         }
       ]
     },
     {
-      "id": "move-pan",
-      "tab": "core",
-      "shortCode": "PAN",
-      "label": "Pan",
-      "asset": "move-pan.gif",
-      "says": "Fixed-axis horizontal rotation scanning across the set.",
-      "use": "Following lateral motion or revealing an off-screen character.",
-      "defaultVariant": "pan-left",
+      "id": "move-ground-skim",
+      "tab": "linear",
+      "axes": ["z_depth"],
+      "shortCode": "SKIM",
+      "label": "Low Ground Skim",
+      "asset": "move-ground-skim.gif",
+      "says": "Floor-hugging forward or backward glide skimming inches above pavement, water, or terrain.",
+      "use": "High-speed momentum, ominous approaches, and dramatic foreground surface parallax.",
+      "defaultVariant": "skim-forward",
       "variants": [
         {
-          "id": "pan-left",
-          "label": "Pan Left",
+          "id": "skim-forward",
+          "label": "Ground Skim Forward",
           "cues": {
-            "camera_movement": "Pan Left",
-            "camera_direction": "Horizontal pivot left"
-          }
+            "camera_movement": "Ground Skim Forward",
+            "camera_direction": "Low floor-skimming glide pushing forward inches above the ground"
+          },
+          "rigPosition": "Low ground-level vantage skimming inches above the surface"
         },
         {
-          "id": "pan-right",
-          "label": "Pan Right",
+          "id": "skim-back",
+          "label": "Ground Skim Back",
           "cues": {
-            "camera_movement": "Pan Right",
-            "camera_direction": "Horizontal pivot right"
-          }
+            "camera_movement": "Ground Skim Backward",
+            "camera_direction": "Low floor-skimming glide pulling backward inches above the ground"
+          },
+          "rigPosition": "Low ground-level vantage skimming inches above the surface"
         }
       ]
     },
     {
-      "id": "move-tilt",
-      "tab": "core",
-      "shortCode": "TILT",
-      "label": "Tilt",
-      "asset": "move-tilt.gif",
-      "says": "Fixed-axis vertical pitch scanning upward or downward.",
-      "use": "Revealing height, monumentality, or dropping from face to prop.",
-      "defaultVariant": "tilt-up",
+      "id": "move-push-past",
+      "tab": "linear",
+      "axes": ["z_depth"],
+      "shortCode": "PAST",
+      "label": "Push Past / Through",
+      "asset": "move-push-past.gif",
+      "says": "Forward glide grazing closely past a foreground pillar, doorway, or object into the scene.",
+      "use": "Threshold entrances, spatial reveals, and motivated cutless transitions.",
+      "defaultVariant": "push-past",
       "variants": [
         {
-          "id": "tilt-up",
-          "label": "Tilt Up",
+          "id": "push-past",
+          "label": "Push Past",
           "cues": {
-            "camera_movement": "Tilt Up",
-            "camera_direction": "Vertical pivot upward"
+            "camera_movement": "Push Past",
+            "camera_direction": "Forward glide grazing closely past a foreground edge into the open space beyond"
           }
         },
         {
-          "id": "tilt-down",
-          "label": "Tilt Down",
+          "id": "push-through",
+          "label": "Push Through",
           "cues": {
-            "camera_movement": "Tilt Down",
-            "camera_direction": "Vertical pivot downward"
-          }
-        }
-      ]
-    },
-    {
-      "id": "move-pedestal",
-      "tab": "core",
-      "shortCode": "PED",
-      "label": "Pedestal",
-      "asset": "move-pedestal.gif",
-      "says": "Straight vertical elevator rise or drop while keeping horizon level.",
-      "use": "Rising over a foreground obstacle or lowering cleanly to a crouched figure.",
-      "defaultVariant": "ped-up",
-      "variants": [
-        {
-          "id": "ped-up",
-          "label": "Pedestal Up",
-          "cues": {
-            "camera_movement": "Pedestal Up",
-            "camera_direction": "Straight vertical rise"
-          }
-        },
-        {
-          "id": "ped-down",
-          "label": "Pedestal Down",
-          "cues": {
-            "camera_movement": "Pedestal Down",
-            "camera_direction": "Straight vertical drop"
+            "camera_movement": "Push Through",
+            "camera_direction": "Forward pass threading cleanly through a doorway, window, or narrow gap"
           }
         }
       ]
     },
     {
       "id": "move-side-track",
-      "tab": "tracking-aerial",
+      "tab": "linear",
+      "axes": ["x_lateral"],
       "shortCode": "SIDE",
       "label": "Side Tracking / Truck",
       "asset": "move-side-track.gif",
@@ -1098,36 +1196,96 @@ export default {
       ]
     },
     {
-      "id": "move-backward-track",
-      "tab": "tracking-aerial",
-      "shortCode": "LEAD",
-      "label": "Backward Tracking",
-      "asset": "move-backward-track.gif",
-      "says": "Camera glides backward ahead of advancing subjects to hold frontal momentum.",
-      "use": "Purposeful walks, duo conversations moving forward, tense approach.",
-      "defaultVariant": "back-track",
+      "id": "move-lateral-reveal",
+      "tab": "linear",
+      "axes": ["x_lateral"],
+      "shortCode": "REVEAL",
+      "label": "Lateral Wipe Reveal",
+      "asset": "move-lateral-reveal.gif",
+      "says": "Sideways truck sliding out from behind a foreground wall or pillar to unveil the subject.",
+      "use": "Dramatic subject entrances, eavesdropping reveals, and wipe-motivated bridge joins.",
+      "defaultVariant": "reveal-left",
       "variants": [
         {
-          "id": "back-track",
-          "label": "Backward Tracking",
+          "id": "reveal-left",
+          "label": "Lateral Reveal Left",
           "cues": {
-            "camera_movement": "Backward Tracking",
-            "camera_direction": "Pulling backward ahead of advancing subject"
+            "camera_movement": "Lateral Reveal Left",
+            "camera_direction": "Sideways slide left emerging from behind a foreground obstacle to reveal the subject"
           }
         },
         {
-          "id": "follow-track",
-          "label": "Follow Tracking",
+          "id": "reveal-right",
+          "label": "Lateral Reveal Right",
           "cues": {
-            "camera_movement": "Follow Tracking",
-            "camera_direction": "Gliding forward behind moving subject"
+            "camera_movement": "Lateral Reveal Right",
+            "camera_direction": "Sideways slide right emerging from behind a foreground obstacle to reveal the subject"
+          }
+        }
+      ]
+    },
+    {
+      "id": "move-counter-motion",
+      "tab": "linear",
+      "axes": ["x_lateral", "z_depth"],
+      "shortCode": "CNTR",
+      "label": "Counter-Motion Pass",
+      "asset": "move-counter-motion.gif",
+      "says": "Camera glides opposite the subject's travel path, amplifying speed and opposing parallax.",
+      "use": "Cross-path encounters, passing vehicles, emotional departures, and kinetic tension.",
+      "defaultVariant": "counter-pass",
+      "variants": [
+        {
+          "id": "counter-pass",
+          "label": "Counter-Motion Pass",
+          "cues": {
+            "camera_movement": "Counter-Motion",
+            "camera_direction": "Gliding smoothly opposite the subject's motion to create strong opposing parallax"
+          }
+        },
+        {
+          "id": "counter-retreat",
+          "label": "Counter-Motion Retreat",
+          "cues": {
+            "camera_movement": "Counter-Motion",
+            "camera_direction": "Drifting backward as the subject moves away, widening the distance across the frame"
+          }
+        }
+      ]
+    },
+    {
+      "id": "move-pedestal",
+      "tab": "vertical-aerial",
+      "axes": ["y_vertical"],
+      "shortCode": "PED",
+      "label": "Pedestal",
+      "asset": "move-pedestal.gif",
+      "says": "Straight vertical elevator rise or drop while keeping horizon level.",
+      "use": "Rising over a foreground obstacle or lowering cleanly to a crouched figure.",
+      "defaultVariant": "ped-up",
+      "variants": [
+        {
+          "id": "ped-up",
+          "label": "Pedestal Up",
+          "cues": {
+            "camera_movement": "Pedestal Up",
+            "camera_direction": "Straight vertical rise"
+          }
+        },
+        {
+          "id": "ped-down",
+          "label": "Pedestal Down",
+          "cues": {
+            "camera_movement": "Pedestal Down",
+            "camera_direction": "Straight vertical drop"
           }
         }
       ]
     },
     {
       "id": "move-crane",
-      "tab": "tracking-aerial",
+      "tab": "vertical-aerial",
+      "axes": ["y_vertical"],
       "shortCode": "CRANE",
       "label": "Crane",
       "asset": "move-crane.gif",
@@ -1155,8 +1313,70 @@ export default {
       ]
     },
     {
+      "id": "move-vertical-arc",
+      "tab": "vertical-aerial",
+      "axes": ["y_vertical", "pitch"],
+      "shortCode": "V-ARC",
+      "label": "Vertical Arc",
+      "asset": "move-vertical-arc.gif",
+      "says": "Overhead 90-degree top-down view curving smoothly down into eye-level framing.",
+      "use": "Signature transitions from tactical map geometry straight into character intimacy.",
+      "defaultVariant": "varc-down",
+      "variants": [
+        {
+          "id": "varc-down",
+          "label": "Vertical Arc Down",
+          "cues": {
+            "camera_movement": "Vertical Arc",
+            "camera_direction": "Vertical overhead arc curving from top-down down to eye-level in front of subject"
+          },
+          "rigPosition": "Starting straight overhead before arcing to eye level"
+        },
+        {
+          "id": "varc-up",
+          "label": "Vertical Arc Up",
+          "cues": {
+            "camera_movement": "Vertical Arc",
+            "camera_direction": "Vertical arc rising from eye-level up to top-down overhead"
+          }
+        }
+      ]
+    },
+    {
+      "id": "move-dive-swoop",
+      "tab": "vertical-aerial",
+      "axes": ["y_vertical", "z_depth"],
+      "shortCode": "SWOOP",
+      "label": "Dive / Swoop",
+      "asset": "move-dive-swoop.gif",
+      "says": "Steep aerial plunge or curving swoop skimming close past the subject.",
+      "use": "Dramatic drop-ins, aerial strikes, sweeping elevation shifts.",
+      "defaultVariant": "swoop",
+      "variants": [
+        {
+          "id": "swoop",
+          "label": "Swoop",
+          "cues": {
+            "camera_movement": "Swoop",
+            "camera_direction": "Curving aerial swoop descending past and sweeping upward"
+          },
+          "rigPosition": "High elevated vantage swooping downward"
+        },
+        {
+          "id": "dive",
+          "label": "Dive",
+          "cues": {
+            "camera_movement": "Dive",
+            "camera_direction": "Steep downward plunge toward the subject below"
+          },
+          "rigPosition": "High elevated vantage plunging downward"
+        }
+      ]
+    },
+    {
       "id": "move-drone",
-      "tab": "tracking-aerial",
+      "tab": "vertical-aerial",
+      "axes": ["x_lateral", "y_vertical", "z_depth"],
       "shortCode": "DRONE",
       "label": "Drone Aerial",
       "asset": "move-drone.gif",
@@ -1195,7 +1415,8 @@ export default {
     },
     {
       "id": "move-fpv",
-      "tab": "tracking-aerial",
+      "tab": "vertical-aerial",
+      "axes": ["x_lateral", "y_vertical", "z_depth"],
       "shortCode": "FPV",
       "label": "FPV Flythrough",
       "asset": "move-fpv.gif",
@@ -1215,29 +1436,9 @@ export default {
       ]
     },
     {
-      "id": "move-low-chase",
-      "tab": "tracking-aerial",
-      "shortCode": "CHASE",
-      "label": "Low-Angle Chase",
-      "asset": "move-low-chase.gif",
-      "says": "Road-skimming pursuit sweeping tightly around a fast-moving subject.",
-      "use": "Sprints, vehicle chases, high-adrenaline momentum shots.",
-      "defaultVariant": "low-chase",
-      "variants": [
-        {
-          "id": "low-chase",
-          "label": "Low-Angle Chase",
-          "cues": {
-            "camera_movement": "Low-Angle Chase",
-            "camera_direction": "Low aggressive chase sweeping tightly past and around the moving subject"
-          },
-          "rigPosition": "Low road-skimming vantage angled upward alongside subject"
-        }
-      ]
-    },
-    {
       "id": "move-arc-180",
-      "tab": "arcs-kinetic",
+      "tab": "arcs-paths",
+      "axes": ["x_lateral", "yaw"],
       "shortCode": "180°",
       "label": "180° Arc Shot",
       "asset": "move-arc-180.gif",
@@ -1273,7 +1474,8 @@ export default {
     },
     {
       "id": "move-orbit-360",
-      "tab": "arcs-kinetic",
+      "tab": "arcs-paths",
+      "axes": ["x_lateral", "yaw"],
       "shortCode": "360°",
       "label": "360° Orbit",
       "asset": "move-orbit-360.gif",
@@ -1296,41 +1498,79 @@ export default {
             "camera_movement": "Orbit",
             "camera_direction": "Full 360-degree counterclockwise rotation circling the subject"
           }
+        },
+        {
+          "id": "reverse-orbit",
+          "label": "Reverse Orbit",
+          "cues": {
+            "camera_movement": "Reverse Orbit",
+            "camera_direction": "360-degree counter-rotation orbiting opposite the subject's turn"
+          }
         }
       ]
     },
     {
-      "id": "move-vertical-arc",
-      "tab": "arcs-kinetic",
-      "shortCode": "V-ARC",
-      "label": "Vertical Arc",
-      "asset": "move-vertical-arc.gif",
-      "says": "Overhead 90-degree top-down view curving smoothly down into eye-level framing.",
-      "use": "Signature transitions from tactical map geometry straight into character intimacy.",
-      "defaultVariant": "varc-down",
+      "id": "move-bullet-time",
+      "tab": "arcs-paths",
+      "axes": ["x_lateral", "yaw"],
+      "shortCode": "BULLET",
+      "label": "Bullet Time Arc",
+      "asset": "move-bullet-time.gif",
+      "says": "Crisp orbital sweep curving around a frozen or ultra-slow-motion subject mid-action.",
+      "use": "Peak impact freezes, suspended leaps, shattering debris, and heightened crisis beats.",
+      "defaultVariant": "bullet-left",
       "variants": [
         {
-          "id": "varc-down",
-          "label": "Vertical Arc Down",
+          "id": "bullet-left",
+          "label": "Bullet Time Left",
           "cues": {
-            "camera_movement": "Vertical Arc",
-            "camera_direction": "Vertical overhead arc curving from top-down down to eye-level in front of subject"
-          },
-          "rigPosition": "Starting straight overhead before arcing to eye level"
+            "camera_movement": "Bullet Time",
+            "camera_direction": "Sweeping orbital arc circling left around the suspended ultra-slow-motion subject"
+          }
         },
         {
-          "id": "varc-up",
-          "label": "Vertical Arc Up",
+          "id": "bullet-right",
+          "label": "Bullet Time Right",
           "cues": {
-            "camera_movement": "Vertical Arc",
-            "camera_direction": "Vertical arc rising from eye-level up to top-down overhead"
+            "camera_movement": "Bullet Time",
+            "camera_direction": "Sweeping orbital arc circling right around the suspended ultra-slow-motion subject"
+          }
+        }
+      ]
+    },
+    {
+      "id": "move-s-curve",
+      "tab": "arcs-paths",
+      "axes": ["x_lateral", "z_depth"],
+      "shortCode": "SCURV",
+      "label": "S-Curve Glide",
+      "asset": "move-s-curve.gif",
+      "says": "Sinuous S-shaped gliding path weaving smoothly around foreground and midground staging.",
+      "use": "Fluid choreography, ensemble staging, and dreamlike continuous single-take sweeps.",
+      "defaultVariant": "s-curve-in",
+      "variants": [
+        {
+          "id": "s-curve-in",
+          "label": "S-Curve Forward",
+          "cues": {
+            "camera_movement": "S-Curve Glide",
+            "camera_direction": "Sinuous S-shaped forward glide weaving smoothly past staging points"
+          }
+        },
+        {
+          "id": "s-curve-out",
+          "label": "S-Curve Pull-Back",
+          "cues": {
+            "camera_movement": "S-Curve Glide",
+            "camera_direction": "Sinuous S-shaped backward glide winding smoothly away from the subject"
           }
         }
       ]
     },
     {
       "id": "move-pendulum",
-      "tab": "arcs-kinetic",
+      "tab": "arcs-paths",
+      "axes": ["x_lateral", "y_vertical"],
       "shortCode": "SWING",
       "label": "Pendulum Swing",
       "asset": "move-pendulum.gif",
@@ -1349,38 +1589,60 @@ export default {
       ]
     },
     {
-      "id": "move-dive-swoop",
-      "tab": "arcs-kinetic",
-      "shortCode": "SWOOP",
-      "label": "Dive / Swoop",
-      "asset": "move-dive-swoop.gif",
-      "says": "Steep aerial plunge or curving swoop skimming close past the subject.",
-      "use": "Dramatic drop-ins, aerial strikes, sweeping elevation shifts.",
-      "defaultVariant": "swoop",
+      "id": "move-low-chase",
+      "tab": "arcs-paths",
+      "axes": ["x_lateral", "z_depth"],
+      "shortCode": "CHASE",
+      "label": "Low-Angle Chase",
+      "asset": "move-low-chase.gif",
+      "says": "Road-skimming pursuit sweeping tightly around a fast-moving subject.",
+      "use": "Sprints, vehicle chases, high-adrenaline momentum shots.",
+      "defaultVariant": "low-chase",
       "variants": [
         {
-          "id": "swoop",
-          "label": "Swoop",
+          "id": "low-chase",
+          "label": "Low-Angle Chase",
           "cues": {
-            "camera_movement": "Swoop",
-            "camera_direction": "Curving aerial swoop descending past and sweeping upward"
+            "camera_movement": "Low-Angle Chase",
+            "camera_direction": "Low aggressive chase sweeping tightly past and around the moving subject"
           },
-          "rigPosition": "High elevated vantage swooping downward"
+          "rigPosition": "Low road-skimming vantage angled upward alongside subject"
+        }
+      ]
+    },
+    {
+      "id": "move-pan",
+      "tab": "head-rotation",
+      "axes": ["yaw"],
+      "shortCode": "PAN",
+      "label": "Pan",
+      "asset": "move-pan.gif",
+      "says": "Fixed-axis horizontal rotation scanning across the set.",
+      "use": "Following lateral motion or revealing an off-screen character.",
+      "defaultVariant": "pan-left",
+      "variants": [
+        {
+          "id": "pan-left",
+          "label": "Pan Left",
+          "cues": {
+            "camera_movement": "Pan Left",
+            "camera_direction": "Horizontal pivot left"
+          }
         },
         {
-          "id": "dive",
-          "label": "Dive",
+          "id": "pan-right",
+          "label": "Pan Right",
           "cues": {
-            "camera_movement": "Dive",
-            "camera_direction": "Steep downward plunge toward the subject below"
-          },
-          "rigPosition": "High elevated vantage plunging downward"
+            "camera_movement": "Pan Right",
+            "camera_direction": "Horizontal pivot right"
+          }
         }
       ]
     },
     {
       "id": "move-whip-pan",
-      "tab": "arcs-kinetic",
+      "tab": "head-rotation",
+      "axes": ["yaw"],
       "shortCode": "WHIP",
       "label": "Whip-Pan",
       "asset": "move-whip-pan.gif",
@@ -1407,44 +1669,38 @@ export default {
       ]
     },
     {
-      "id": "move-handheld",
-      "tab": "rigs-optical",
-      "shortCode": "HAND",
-      "label": "Handheld / Shake",
-      "asset": "move-handheld.gif",
-      "says": "Organic unstabilized shoulder drift or impact vibration.",
-      "use": "Documentary immediacy, uneasy tension, explosive physical impact.",
-      "defaultVariant": "handheld",
+      "id": "move-tilt",
+      "tab": "head-rotation",
+      "axes": ["pitch"],
+      "shortCode": "TILT",
+      "label": "Tilt",
+      "asset": "move-tilt.gif",
+      "says": "Fixed-axis vertical pitch scanning upward or downward.",
+      "use": "Revealing height, monumentality, or dropping from face to prop.",
+      "defaultVariant": "tilt-up",
       "variants": [
         {
-          "id": "handheld",
-          "label": "Handheld",
+          "id": "tilt-up",
+          "label": "Tilt Up",
           "cues": {
-            "camera_movement": "Handheld",
-            "camera_direction": "Organic shoulder-mounted handheld drift"
+            "camera_movement": "Tilt Up",
+            "camera_direction": "Vertical pivot upward"
           }
         },
         {
-          "id": "shake-slight",
-          "label": "Shake Slightly",
+          "id": "tilt-down",
+          "label": "Tilt Down",
           "cues": {
-            "camera_movement": "Shake Slightly",
-            "camera_direction": "Subtle handheld micro-tremor"
-          }
-        },
-        {
-          "id": "shake-strong",
-          "label": "Shake Strongly",
-          "cues": {
-            "camera_movement": "Shake Strongly",
-            "camera_direction": "Intense impact camera jolt and vibration"
+            "camera_movement": "Tilt Down",
+            "camera_direction": "Vertical pivot downward"
           }
         }
       ]
     },
     {
       "id": "move-roll",
-      "tab": "rigs-optical",
+      "tab": "head-rotation",
+      "axes": ["roll"],
       "shortCode": "ROLL",
       "label": "Dutch / Barrel Roll",
       "asset": "move-roll.gif",
@@ -1479,8 +1735,120 @@ export default {
       ]
     },
     {
+      "id": "move-zoom",
+      "tab": "optical-rigs",
+      "axes": ["zoom"],
+      "shortCode": "ZOOM",
+      "label": "Zoom / Crash Zoom",
+      "asset": "move-zoom.gif",
+      "says": "Optical focal change without moving the camera position.",
+      "use": "Sudden shock beat, snap reaction, or gradual optical tightening.",
+      "defaultVariant": "zoom-in",
+      "variants": [
+        {
+          "id": "zoom-in",
+          "label": "Zoom In",
+          "cues": {
+            "camera_movement": "Zoom In",
+            "camera_direction": "Optically tighter onto subject"
+          }
+        },
+        {
+          "id": "zoom-out",
+          "label": "Zoom Out",
+          "cues": {
+            "camera_movement": "Zoom Out",
+            "camera_direction": "Optically wider to reveal space"
+          }
+        },
+        {
+          "id": "crash-zoom",
+          "label": "Crash Zoom",
+          "cues": {
+            "camera_movement": "Crash Zoom",
+            "camera_direction": "Rapid snap zoom onto focal point"
+          }
+        },
+        {
+          "id": "snap-zoom",
+          "label": "Snap Zoom",
+          "cues": {
+            "camera_movement": "Snap Zoom",
+            "camera_direction": "Instantaneous whip-tight focal snap punching onto the subject's expression or detail"
+          }
+        }
+      ]
+    },
+    {
+      "id": "move-dolly-zoom",
+      "tab": "optical-rigs",
+      "axes": ["z_depth", "zoom"],
+      "shortCode": "Z-VERT",
+      "label": "Dolly Zoom (Vertigo)",
+      "asset": "move-dolly-zoom.gif",
+      "says": "Simultaneous opposite dolly and zoom warping background space while subject holds scale.",
+      "use": "Dread, sudden epiphany, world-shifting shock beats.",
+      "defaultVariant": "dz-in",
+      "variants": [
+        {
+          "id": "dz-in",
+          "label": "Dolly Zoom In",
+          "cues": {
+            "camera_movement": "Dolly Zoom",
+            "camera_direction": "Physical pull-back while optically zooming in, warping background depth as subject holds scale"
+          }
+        },
+        {
+          "id": "dz-out",
+          "label": "Dolly Zoom Out",
+          "cues": {
+            "camera_movement": "Dolly Zoom",
+            "camera_direction": "Physical push-in while optically zooming out, expanding background perspective"
+          }
+        }
+      ]
+    },
+    {
+      "id": "move-handheld",
+      "tab": "optical-rigs",
+      "axes": ["feel"],
+      "shortCode": "HAND",
+      "label": "Handheld / Shake",
+      "asset": "move-handheld.gif",
+      "says": "Organic unstabilized shoulder drift or impact vibration.",
+      "use": "Documentary immediacy, uneasy tension, explosive physical impact.",
+      "defaultVariant": "handheld",
+      "variants": [
+        {
+          "id": "handheld",
+          "label": "Handheld",
+          "cues": {
+            "camera_movement": "Handheld",
+            "camera_direction": "Organic shoulder-mounted handheld drift"
+          }
+        },
+        {
+          "id": "shake-slight",
+          "label": "Shake Slightly",
+          "cues": {
+            "camera_movement": "Shake Slightly",
+            "camera_direction": "Subtle handheld micro-tremor"
+          }
+        },
+        {
+          "id": "shake-strong",
+          "label": "Shake Strongly",
+          "cues": {
+            "camera_movement": "Shake Strongly",
+            "camera_direction": "Intense impact camera jolt and vibration"
+          }
+        }
+      ]
+    },
+    {
       "id": "move-pov",
-      "tab": "rigs-optical",
+      "tab": "optical-rigs",
+      "axes": ["rig_attached"],
       "shortCode": "POV",
       "label": "First-Person / Rider POV",
       "asset": "move-pov.gif",
@@ -1510,7 +1878,8 @@ export default {
     },
     {
       "id": "move-selfie",
-      "tab": "rigs-optical",
+      "tab": "optical-rigs",
+      "axes": ["rig_attached", "feel"],
       "shortCode": "SELF",
       "label": "Selfie Handheld",
       "asset": "move-selfie.gif",
@@ -1526,12 +1895,22 @@ export default {
             "camera_direction": "Arm's-length reverse-angle handheld tracking with the moving subject"
           },
           "rigPosition": "Arm's-length front-facing handheld vantage held by the subject"
+        },
+        {
+          "id": "selfie-05x",
+          "label": "0.5x Wide Selfie",
+          "cues": {
+            "camera_movement": "Wide Selfie Handheld",
+            "camera_direction": "Ultra-wide 0.5x arm's-length handheld selfie exaggerating foreground face and sweeping surroundings"
+          },
+          "rigPosition": "Arm's-length ultra-wide 0.5x front-facing handheld vantage held by the subject"
         }
       ]
     },
     {
       "id": "move-mount-rig",
-      "tab": "rigs-optical",
+      "tab": "optical-rigs",
+      "axes": ["rig_attached"],
       "shortCode": "RIG",
       "label": "Mount Rig / SnorriCam",
       "asset": "move-mount-rig.gif",
@@ -1547,34 +1926,6 @@ export default {
             "camera_direction": "Locked-off rig fixed to the subject or vehicle while the background rushes past"
           },
           "rigPosition": "Camera mounted directly onto the subject or vehicle rig, locked relative to the subject"
-        }
-      ]
-    },
-    {
-      "id": "move-dolly-zoom",
-      "tab": "rigs-optical",
-      "shortCode": "Z-VERT",
-      "label": "Dolly Zoom (Vertigo)",
-      "asset": "move-dolly-zoom.gif",
-      "says": "Simultaneous opposite dolly and zoom warping background space while subject holds scale.",
-      "use": "Dread, sudden epiphany, world-shifting shock beats.",
-      "defaultVariant": "dz-in",
-      "variants": [
-        {
-          "id": "dz-in",
-          "label": "Dolly Zoom In",
-          "cues": {
-            "camera_movement": "Dolly Zoom",
-            "camera_direction": "Physical pull-back while optically zooming in, warping background depth as subject holds scale"
-          }
-        },
-        {
-          "id": "dz-out",
-          "label": "Dolly Zoom Out",
-          "cues": {
-            "camera_movement": "Dolly Zoom",
-            "camera_direction": "Physical push-in while optically zooming out, expanding background perspective"
-          }
         }
       ]
     }

@@ -6,11 +6,15 @@ import CAMERA_CATALOG from '../../web/h3c_camera_catalog.mjs';
 import {
   FEATURE,
   CAMERA_VERB_MAP,
+  CAMERA_PARTICIPLE_MAP,
+  FEEL_MOVEMENTS,
+  MOVEMENT_AXES,
   STATIC_MOVEMENTS,
   LOW_FRAMING_IDS,
   HIGH_FRAMING_IDS,
   SPEED_ENUM,
   AMPLITUDE_ENUM,
+  canCombineMovements,
   createEmptyPromptSpec,
   normalizePromptSpec,
   validatePromptSpec,
@@ -115,7 +119,7 @@ test('test_advanced_toggle_off_compiles_concise_without_mutating_stored_fields',
   assert.equal(compilePromptSpec(spec), COMPILE_BY_ID.nadia_ref2va_advanced.expected);
 });
 
-test('all 41 camera catalog movements are covered cleanly by CAMERA_VERB_MAP', () => {
+test('all 53 camera catalog movements are covered cleanly by CAMERA_VERB_MAP and CAMERA_PARTICIPLE_MAP', () => {
   const moves = [];
   for (const move of CAMERA_CATALOG.movements) {
     for (const variant of move.variants) {
@@ -123,7 +127,11 @@ test('all 41 camera catalog movements are covered cleanly by CAMERA_VERB_MAP', (
       if (val && !moves.includes(val)) moves.push(val);
     }
   }
-  assert.equal(moves.length, 41);
+  assert.equal(moves.length, 53);
+  assert.equal(Object.keys(CAMERA_VERB_MAP).length, 54);
+  assert.equal(Object.keys(CAMERA_PARTICIPLE_MAP).length, 54);
+  assert.deepEqual(Object.keys(CAMERA_VERB_MAP).sort(), Object.keys(CAMERA_PARTICIPLE_MAP).sort());
+  assert.ok(FEEL_MOVEMENTS.has('shake slightly'));
   for (const move of moves) {
     assert.ok(Object.hasOwn(GOLDEN.catalog_movement_cases, move), `missing golden case for ${move}`);
     const spec = createEmptyPromptSpec();
@@ -131,6 +139,54 @@ test('all 41 camera catalog movements are covered cleanly by CAMERA_VERB_MAP', (
     const compiled = compilePromptSpec(spec);
     assert.ok(compiled.includes(GOLDEN.catalog_movement_cases[move]), `movement mismatch for ${move}: ${compiled}`);
   }
+});
+
+test('MOVEMENT_AXES matches CAMERA_CATALOG 1-to-1 and enforces single-move freeze vs compound rules', () => {
+  const expected = Object.fromEntries(CAMERA_CATALOG.movements.map((m) => [m.id, m.axes]));
+  assert.equal(Object.keys(expected).length, 30);
+  assert.deepEqual(MOVEMENT_AXES, expected);
+  assert.deepEqual(canCombineMovements('move-orbit-360', 'move-side-track'), {
+    ok: false,
+    reason: 'Both moves slide or orbit laterally',
+    axis: 'x_lateral',
+  });
+  assert.deepEqual(canCombineMovements('move-orbit-360', 'move-crane'), {
+    ok: true,
+    reason: '',
+    axis: '',
+  });
+  assert.deepEqual(canCombineMovements('move-static', 'move-pan'), {
+    ok: false,
+    reason: 'Static lock cannot combine with motion',
+    axis: 'lock',
+  });
+
+  // Single-move direction freeze
+  const single = createEmptyPromptSpec();
+  single.shots[0].camera_chain.movement = 'FPV Flythrough';
+  single.shots[0].camera_chain.direction = 'Fast banking agile flight weaving through obstacles toward the subject';
+  assert.ok(compilePromptSpec(single).includes('The camera weaves in an FPV flythrough, Fast banking agile flight'));
+
+  // Feel-as-Primary canonicalization
+  assert.equal(
+    compilePromptSpec(structuredClone(COMPILE_BY_ID.compound_gritty_chase_feel_primary.spec)),
+    compilePromptSpec(structuredClone(COMPILE_BY_ID.compound_gritty_chase_feel.spec)),
+  );
+
+  // Moving + Static suppresses "while adding static shot"
+  const movStatic = createEmptyPromptSpec();
+  movStatic.shots[0].camera_chain.movement = 'Push In';
+  movStatic.shots[0].camera_chain.secondary_movement = 'Static Shot';
+  const outStatic = compilePromptSpec(movStatic);
+  assert.ok(outStatic.includes('The camera pushes in.'));
+  assert.equal(outStatic.toLowerCase().includes('static shot'), false);
+
+  // Orphan secondary_direction ignored cleanly
+  const orphan = createEmptyPromptSpec();
+  orphan.shots[0].camera_chain.movement = 'Push In';
+  orphan.shots[0].camera_chain.secondary_direction = 'Drifting left';
+  assert.ok(compilePromptSpec(orphan).includes('The camera pushes in.'));
+  assert.equal(compilePromptSpec(orphan).includes('while adding'), false);
 });
 
 test('exports, validation, normalization, and patchPromptSpec contracts', () => {
@@ -162,4 +218,88 @@ test('exports, validation, normalization, and patchPromptSpec contracts', () => 
   assert.equal(patched.shots[0].camera_chain.speed, 'slow');
   assert.equal(patched.shots[0].camera_chain.movement, 'Crane Up');
   assert.equal(patched.shots[0].camera_chain.subject_followed, '<Subject 1>');
+});
+
+test('non_camera_field_camera_leak detects all non-camera fields, skips summary/camera/dialogue, avoids false positives, and caps 1 per path', () => {
+  const leaky = createEmptyPromptSpec({ advanced: true });
+  leaky.style = 'Low-angle wide shot cinematography with 35mm lens and bokeh';
+  leaky.summary = 'A low-angle dolly zoom follows <Subject 1>.';
+  leaky.subject_definitions = [
+    { target: '<Subject 1>', description: 'Nadia in a tight close-up with shallow focus', sources: [{ slot: 'image1', role: 'appearance' }] },
+  ];
+  leaky.retention_analysis = [
+    { target: '<Subject 1>', shots: [1], scope: '', relationship: 'fully_preserved', detail: 'maintain rack focus and background blur' },
+  ];
+  leaky.overall_soundscape = 'Rain hisses as the camera glides past wet steel.';
+  leaky.non_diegetic_music = 'Drums hit on the crash zoom.';
+  const s0 = leaky.shots[0];
+  s0.style = "Bird's-eye aesthetic with fisheye lens curves";
+  s0.composition = { framing_id: 'size-cu', shot_size: 'Close-up', framing: 'Low-angle close-up with 85mm lens' };
+  s0.camera_chain = {
+    ...s0.camera_chain,
+    movement_id: 'move-push-pull',
+    movement: 'Push In',
+    position: 'Eye-level camera vantage',
+    focus: 'Rack focus to her eyes',
+    depth_of_field: 'Shallow depth of field with bokeh',
+  };
+  s0.subject_state.summary = '<Subject 1> waits in an over-the-shoulder angle';
+  s0.subject_state.gaze = 'Stares past the telephoto lens';
+  s0.action_chain.primary_action = '<Subject 1> dashes forward as the camera dollies in';
+  s0.action_chain.additional_actions = ['She ducks under a slow tilt down'];
+  s0.environment_feedback.physical_response = 'Mist swirls in the defocused background';
+  s0.environment_feedback.effects = [{ trigger: 'Sparks fly', effect: 'foreground blur', motion: 's-curve glide', response: 'out-of-focus halos' }];
+  s0.lighting.atmosphere = 'Haze turns streetlights into creamy bokeh';
+  s0.continuity.continuity = 'Keep the 360° orbit momentum';
+  s0.scene_sound = 'Footsteps echo under an aerial flyover.';
+  s0.dialogue = [{ speakers: ['S1'], identity: '<Subject 1>', language: 'English', text: 'Grab the 85mm lens for a close-up low-angle POV dolly zoom with bokeh!', delivery: 'urgent' }];
+
+  const warnings = lintPromptSpec(leaky);
+  const leaks = warnings.filter((w) => w.code === 'non_camera_field_camera_leak');
+  assert.equal(warnings.filter((w) => w.code === 'summary_camera_leak').length, 1);
+
+  const leakPaths = leaks.map((w) => w.path);
+  assert.deepEqual(leakPaths, [
+    'style',
+    'subject_definitions[0].description',
+    'retention_analysis[0].detail',
+    'overall_soundscape',
+    'non_diegetic_music',
+    'shots[0].style',
+    'shots[0].subject_state.summary',
+    'shots[0].subject_state.gaze',
+    'shots[0].action_chain.primary_action',
+    'shots[0].action_chain.additional_actions[0]',
+    'shots[0].environment_feedback.physical_response',
+    'shots[0].environment_feedback.effects[0].effect',
+    'shots[0].environment_feedback.effects[0].motion',
+    'shots[0].environment_feedback.effects[0].response',
+    'shots[0].lighting.atmosphere',
+    'shots[0].continuity.continuity',
+    'shots[0].scene_sound',
+  ]);
+  assert.equal(leakPaths.includes('summary'), false);
+  for (const w of leaks) {
+    assert.equal(w.severity, 'warning');
+    assert.ok(w.match);
+    assert.ok(w.message.includes(`'${w.match}'`));
+    assert.equal(w.shot, w.path.startsWith('shots[0].') ? 1 : null);
+  }
+
+  // Zero false positives on normal scene prose
+  const clean = createEmptyPromptSpec({ advanced: true });
+  clean.style = 'Naturalistic twilight with soft warm glow';
+  clean.subject_definitions = [
+    { target: '<Subject 1>', description: 'A watchmaker below a security camera on the wall', sources: [{ slot: 'image1', role: 'appearance' }] },
+  ];
+  clean.non_diegetic_music = 'Low cello drone building slowly.';
+  clean.shots[0].subject_state.summary = '<Subject 1> focuses her gaze on the brass mechanism';
+  clean.shots[0].subject_state.posture = 'She tilts her head down over the desk';
+  clean.shots[0].action_chain.initial_state = 'A small planet orbits the brass sun';
+  clean.shots[0].action_chain.primary_action = 'She pulls out a key from her pocket';
+  clean.shots[0].lighting.lighting = 'Soft warm glow from a shaded lamp';
+  assert.deepEqual(
+    lintPromptSpec(clean).filter((w) => w.code === 'non_camera_field_camera_leak'),
+    [],
+  );
 });

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { installDom, findAll, buttonNamed } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as tracks from '../../web/h3c_tracks.mjs';
-import { BridgePanel } from '../../web/h3c_bridges.mjs';
+import { BridgePanel, BRIDGE_QUICK_MOVEMENT_IDS, formatBridgeCamera } from '../../web/h3c_bridges.mjs';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
 import { Studio } from '../../web/h3c_studio.mjs';
 
@@ -524,4 +524,109 @@ test('Review fixes #2, #5, #8, #9: SETTINGS includes pin_target_audio, remaining
   } finally {
     chainEd.destroy();
   }
+});
+
+test('BridgePanel 2-axis combiner stages recipes, recalls both moves, and forwards to AI Draft', async () => {
+  setupDom();
+
+  // 1. BRIDGE_QUICK_MOVEMENT_IDS includes new transition moves; formatBridgeCamera formats 2-axis moves cleanly
+  assert.ok(BRIDGE_QUICK_MOVEMENT_IDS.includes('move-push-past'));
+  assert.ok(BRIDGE_QUICK_MOVEMENT_IDS.includes('move-lateral-reveal'));
+  assert.equal(
+    formatBridgeCamera({
+      movement: 'Orbit',
+      secondary_movement: 'Crane Up',
+      speed: 'slow',
+      amplitude: 'large',
+    }),
+    'Orbit + Crane Up · Slow · Large',
+  );
+
+  // 2. BridgePanel opens movement-only CameraPickerModal with 2-axis combiner + recipes enabled
+  const state = makeState();
+  model.insertBridge(state, 1, 'edit', { left: 18, right: 19, seam_mode: 'auto', audio_mode: 'keep_original' });
+  const hostCalls = [];
+  const ed = makeMockEditor(state, {
+    ok: true,
+    boxes: doneBoxes,
+    bridges: [{ box: 'b', mode: 'edit', status: 'next', left: 18, right: 19 }],
+  });
+  ed.host.draftBridge = async (payload) => {
+    hostCalls.push(payload);
+    return { ok: true, prompt: 'Spiraling orbit lifting smoothly on a crane across the cut.' };
+  };
+  const panel = new BridgePanel(ed);
+  panel.render();
+
+  panel.cameraPickButton.click();
+  const picker = panel.cameraPicker;
+  assert.ok(picker?.isOpen());
+  assert.equal(picker.allowCombine, true);
+  assert.equal(findAll(picker.root, (n) => n.classList?.contains('h3cam-modes')).length, 0);
+
+  // Click Rising Spiral recipe pill and Apply
+  const spiralBtn = findAll(picker.root, (n) => n.dataset?.recipeId === 'combo-rising-spiral')[0];
+  assert.ok(spiralBtn, 'Expected Rising Spiral recipe pill inside Join Bridge movement picker');
+  spiralBtn.click();
+  buttonNamed(picker.root, 'Apply movement').click();
+
+  const cam = state.bridges[0].camera;
+  assert.equal(cam.movement_id, 'move-orbit-360');
+  assert.equal(cam.variant_id, 'orbit-cw');
+  assert.equal(cam.movement, 'Orbit');
+  assert.equal(cam.secondary_movement_id, 'move-crane');
+  assert.equal(cam.secondary_variant_id, 'crane-up');
+  assert.equal(cam.secondary_movement, 'Crane Up');
+  assert.match(cam.secondary_direction, /ascent/i);
+  assert.equal(cam.speed, 'slow');
+  assert.equal(cam.amplitude, 'large');
+
+  panel.render();
+  assert.equal(panel.cameraSummaryEl.textContent, 'Orbit + Crane Up · Slow · Large');
+  assert.equal(model.bridgeProblem(state, 1), '');
+
+  // 3. Reopen picker -> losslessly recalls both Move 1 & Move 2 + variants + speed/amp
+  panel.cameraPickButton.click();
+  assert.equal(picker.stagedMovementId, 'move-orbit-360');
+  assert.equal(picker.stagedVariantId, 'orbit-cw');
+  assert.equal(picker.stagedSecondaryMovementId, 'move-crane');
+  assert.equal(picker.stagedSecondaryVariantId, 'crane-up');
+  assert.equal(picker.stagedSpeed, 'Slow');
+  assert.equal(picker.stagedAmplitude, 'Large');
+
+  // 4. AI Draft Bridge forwards all secondary_* camera fields without auto-rendering
+  picker.close();
+  await panel.draftWithAI();
+  assert.equal(hostCalls.length, 1);
+  assert.equal(hostCalls[0].camera.secondary_movement_id, 'move-crane');
+  assert.equal(hostCalls[0].camera.secondary_variant_id, 'crane-up');
+  assert.equal(hostCalls[0].camera.secondary_movement, 'Crane Up');
+  assert.equal(ed.queued, 0);
+
+  // 5. Removing Move 2 and re-applying omits secondary_* cleanly from live.camera
+  panel.cameraPickButton.click();
+  findAll(picker.root, (n) => n.getAttribute?.('aria-label') === 'Unstage 2nd movement')[0].click();
+  buttonNamed(picker.root, 'Apply movement').click();
+  assert.equal('secondary_movement_id' in state.bridges[0].camera, false);
+  assert.equal('secondary_movement' in state.bridges[0].camera, false);
+
+  // 6. bridgeProblem() flags hand-edited incompatible bridge camera pair and orphan secondary_direction
+  state.bridges[0].camera = {
+    movement_id: 'move-orbit-360',
+    variant_id: 'orbit-cw',
+    movement: 'Orbit',
+    secondary_movement_id: 'move-side-track',
+    secondary_variant_id: 'side-track',
+    secondary_movement: 'Side Tracking',
+  };
+  assert.match(model.bridgeProblem(state, 1), /Both moves slide or orbit laterally/);
+
+  state.bridges[0].camera = {
+    movement_id: 'move-orbit-360',
+    movement: 'Orbit',
+    secondary_direction: 'Orphan direction without movement',
+  };
+  assert.match(model.bridgeProblem(state, 1), /secondary direction/i);
+
+  panel.destroy();
 });
