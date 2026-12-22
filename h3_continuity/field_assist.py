@@ -3,7 +3,7 @@
 import asyncio
 import re
 
-from . import h3_prompt_ir, llm, prompt_guidance, story_backend, story_keys, story_writer
+from . import camera_catalog, h3_prompt_ir, llm, prompt_guidance, story_backend, story_keys, story_writer
 
 FIELD_ASSIST_LOCK = asyncio.Lock()
 MAX_FEEDBACK_CHARS = 2000
@@ -129,7 +129,7 @@ FIELD_INSTRUCTIONS: dict[str, dict] = {
         "Composition",
         "State the shot framing scale and subject arrangement concisely, preferring a canonical H3 option or brief "
         "framing phrase without restating the full action.",
-        ("Wide shot", "Medium shot", "Close-up", "Extreme close-up"),
+        camera_catalog.framing_composition_suggestions(),
     ),
     "action": _spec(
         "Action",
@@ -142,34 +142,7 @@ FIELD_INSTRUCTIONS: dict[str, dict] = {
         "Camera movement",
         "Specify how the camera moves or holds in this shot using a canonical H3 camera movement term or tight phrase. "
         "Do not write 'dynamic camera' or narrate subject action.",
-        (
-            "Zoom In",
-            "Zoom Out",
-            "Push In",
-            "Pull Out",
-            "Pan Left",
-            "Pan Right",
-            "Truck Left",
-            "Truck Right",
-            "Tilt Up",
-            "Tilt Down",
-            "Pedestal Up",
-            "Pedestal Down",
-            "Arc Shot",
-            "Tracking Shot",
-            "Static Shot",
-            "Shake Slightly",
-            "Shake Strongly",
-            "POV",
-            "Roll Clockwise",
-            "Roll Counterclockwise",
-            "Orbit",
-            "Swoop",
-            "Whip-pan",
-            "Dive",
-            "Barrel roll",
-            "Handheld",
-        ),
+        camera_catalog.camera_movement_suggestions(),
     ),
     "camera_speed": _spec(
         "Camera speed",
@@ -225,7 +198,7 @@ FIELD_INSTRUCTIONS: dict[str, dict] = {
         "Shot size",
         "Shot size",
         "State the shot framing scale concisely, preferring one of the canonical H3 shot-size options.",
-        ("Wide", "Medium", "Close-up", "Extreme close-up"),
+        camera_catalog.framing_shot_size_suggestions(),
     ),
     "camera_position": _spec(
         "Camera position",

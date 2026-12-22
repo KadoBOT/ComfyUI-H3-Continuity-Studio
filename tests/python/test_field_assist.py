@@ -10,6 +10,7 @@ from tests.continuity_support import enable_comfy_cpu
 enable_comfy_cpu()
 
 from h3_continuity import (  # noqa: E402
+    camera_catalog,
     field_assist,
     llm,
     prompt_fields,
@@ -111,36 +112,9 @@ class FieldAssistCatalogAndPromptsTest(unittest.TestCase):
                 "Watercolor",
                 "Vintage film (stylized FX)",
             ),
-            "composition": ("Wide shot", "Medium shot", "Close-up", "Extreme close-up"),
-            "shot_size": ("Wide", "Medium", "Close-up", "Extreme close-up"),
-            "camera_movement": (
-                "Zoom In",
-                "Zoom Out",
-                "Push In",
-                "Pull Out",
-                "Pan Left",
-                "Pan Right",
-                "Truck Left",
-                "Truck Right",
-                "Tilt Up",
-                "Tilt Down",
-                "Pedestal Up",
-                "Pedestal Down",
-                "Arc Shot",
-                "Tracking Shot",
-                "Static Shot",
-                "Shake Slightly",
-                "Shake Strongly",
-                "POV",
-                "Roll Clockwise",
-                "Roll Counterclockwise",
-                "Orbit",
-                "Swoop",
-                "Whip-pan",
-                "Dive",
-                "Barrel roll",
-                "Handheld",
-            ),
+            "composition": camera_catalog.framing_composition_suggestions(),
+            "shot_size": camera_catalog.framing_shot_size_suggestions(),
+            "camera_movement": camera_catalog.camera_movement_suggestions(),
             "camera_speed": ("Slow", "Normal", "Fast"),
             "camera_amplitude": ("Small", "Normal", "Large"),
             "effect": ("Sparks", "Smoke", "Dust", "Debris", "Water", "Energy", "Explosion", "Lightning"),
@@ -163,6 +137,8 @@ class FieldAssistCatalogAndPromptsTest(unittest.TestCase):
         for key, expected_tuple in expected_suggestions.items():
             self.assertIsInstance(actual_suggestions[key], tuple, key)
             self.assertEqual(actual_suggestions[key], expected_tuple, key)
+        for key in ("composition", "shot_size", "camera_movement"):
+            self.assertEqual(field_assist.FIELD_INSTRUCTIONS[key]["scale"], "token", key)
 
     def test_build_prompts_generate_enhance_and_context(self):
         ctx = {
