@@ -904,6 +904,31 @@ async def story_bridge_draft(request):
             raise ValueError("bridge_frames must be a positive integer.")
         else:
             bridge_frames = raw_frames
+
+        raw_mode = body.get("bridge_mode")
+        if raw_mode is not None and (not isinstance(raw_mode, str) or raw_mode not in ("insert", "flf2va", "edit")):
+            raise ValueError("bridge_mode must be 'insert', 'flf2va', or 'edit'.")
+
+        def _opt_pos_int(field_name):
+            val = body.get(field_name)
+            if val is None:
+                return None
+            if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+                raise ValueError(f"{field_name} must be a positive integer.")
+            return val
+
+        left_frames = _opt_pos_int("left_frames")
+        right_frames = _opt_pos_int("right_frames")
+        raw_camera = body.get("camera")
+        if raw_camera is not None and not isinstance(raw_camera, dict):
+            raise ValueError("camera must be a JSON object.")
+        raw_seam = body.get("seam_mode")
+        if raw_seam is not None and (not isinstance(raw_seam, str) or raw_seam not in ("auto", "motion_blur", "rack_focus", "foreground_pass")):
+            raise ValueError("seam_mode must be 'auto', 'motion_blur', 'rack_focus', or 'foreground_pass'.")
+        raw_audio_mode = body.get("audio_mode")
+        if raw_audio_mode is not None and (not isinstance(raw_audio_mode, str) or raw_audio_mode not in ("keep_original", "regenerate")):
+            raise ValueError("audio_mode must be 'keep_original' or 'regenerate'.")
+
         backend_ctx = {
             "snapshot": snapshot,
             "timeline_id": body.get("timeline_id"),
@@ -920,6 +945,12 @@ async def story_bridge_draft(request):
             body.get("after_box_id"),
             instruction=str(body.get("instruction") or ""),
             bridge_frames=bridge_frames,
+            bridge_mode=raw_mode,
+            left_frames=left_frames,
+            right_frames=right_frames,
+            camera=raw_camera,
+            seam_mode=raw_seam,
+            audio_mode=raw_audio_mode,
             backend_ctx=backend_ctx,
         )
         return web.json_response(result)

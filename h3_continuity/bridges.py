@@ -1,17 +1,40 @@
-"""Bridges: a few generated frames on a cut between two rendered boxes, outside the boxes' Timeline time.
+"""Bridges: generated transition frames on a cut between two rendered boxes.
 
-A bridge carries the end of the box before it and freezes the start of its own box, so H3 generates only the move
-between them. It is saved beside the boxes and spliced into the full video; no box, segment or box time changes."""
+Supports three unified modes stored in `manifest["bridges"]` keyed by `before` box id:
+- `insert`: T2VA latent-carry + freeze insertion bridge (`12`, `29`, or `46` frames).
+- `flf2va`: FLF2VA endpoint-driven insertion bridge (`10..120`, presets `20/37/54/71/88`) trimmed 1f per end.
+- `edit`: Zero-time in-place FLF2VA replace bridge (`left + right` in `10..120`, presets `20/37/54/71/88/105`)
+  anchoring on `A[V_A - left - 1]` -> `B[right]` with optional `keep_original` audio pinning and zero duration delta."""
 
 import hashlib
+import math
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import store, timing
 from . import timeline as rules
 
 EDGE_WINDOW = int(timing.CONTEXT_OPTIONS[-1])
+
+SEAM_MODE_CUES = {
+    "auto": "",
+    "motion_blur": (
+        "Use brief kinetic motion blur at the peak of the camera movement so differing background and foreground "
+        "elements sweep cleanly out and in."
+    ),
+    "rack_focus": (
+        "Briefly rack focus into a soft optical defocus through the midpoint of the move, then sharpen cleanly onto "
+        "Picture 2."
+    ),
+    "foreground_pass": (
+        "Pass briefly behind a natural foreground silhouette or architectural edge at the midpoint to motivate a "
+        "clean visual wipe into Picture 2."
+    ),
+}
+
+_FL2VA_HEADER_MARKER = "aligns with the 0.00-second mark"
+_VIDEO_TAG_RE = re.compile(r"<Video \d+>\s*", re.IGNORECASE)
 
 
 @dataclass
@@ -23,11 +46,38 @@ class State:
     entry: dict | None = None
     edited_edges: bool = False
     edge_stale: bool = False
+    dialogue_warnings: list = field(default_factory=list)
 
 
 def canon_floor(frames):
     """The longest 17k+5 length within `frames`, or None below 5."""
     return None if frames < 5 else rules.GRID * ((frames - 5) // rules.GRID) + 5
+
+
+def flf2va_generated_frames(target_frames: int) -> int:
+    """Minimum 17k+5 H3 run length >= MIN_FRESH_FRAMES that fits `target_frames + 2` endpoint frames."""
+    needed = int(target_frames) + 2
+    return max(rules.MIN_FRESH_FRAMES, rules.GRID * math.ceil(max(0, needed - 5) / rules.GRID) + 5)
+
+
+def bridge_mode(bridge) -> str:
+    return bridge.get("mode", "insert")
+
+
+def bridge_frames(bridge) -> int:
+    if bridge_mode(bridge) in ("edit", "replace"):
+        return int(bridge["left"]) + int(bridge["right"])
+    return int(bridge["frames"])
+
+
+def edge_window(bridge, side: str) -> int:
+    mode = bridge_mode(bridge)
+    if mode == "flf2va":
+        return 1
+    if mode == "edit":
+        span = int(bridge["left"]) if side == "before" else int(bridge["right"])
+        return max(EDGE_WINDOW, span + 1)
+    return EDGE_WINDOW
 
 
 def stem(box_id):
@@ -43,11 +93,269 @@ def position(timeline, bridge):
     return next(index for index, box in enumerate(timeline.boxes) if box.id == bridge["before"])
 
 
+def _strip_mentions(text: str, *, strip_video_tags: bool = False) -> str:
+    part = (text or "").strip()
+    if not part:
+        return ""
+    slots = [slot for _, slot in rules.mentions(part)]
+    cleaned = rules.without_disabled_refs(part, slots).strip()
+    if strip_video_tags:
+        cleaned = _VIDEO_TAG_RE.sub("", cleaned).strip()
+    return cleaned
+
+
+def _camera_clause(camera) -> str:
+    if not isinstance(camera, dict):
+        return ""
+    movement = str(camera.get("movement") or "").strip()
+    if not movement:
+        return ""
+    direction = str(camera.get("direction") or "").strip()
+    speed = str(camera.get("speed") or "").strip()
+    amplitude = str(camera.get("amplitude") or "").strip()
+    mods = []
+    if speed and speed != "normal":
+        mods.append(speed)
+    if amplitude and amplitude != "normal":
+        mods.append(f"{amplitude}-amplitude")
+    move_desc = movement.lower()
+    if direction:
+        dir_low = direction.lower()
+        if move_desc in dir_low:
+            move_desc = dir_low
+        elif dir_low not in move_desc:
+            move_desc = f"{move_desc} moving {dir_low}"
+    prefix = ", ".join(mods)
+    phrase = f"{prefix} {move_desc}".strip() if prefix else move_desc
+    article = "an" if phrase[:1] in "aeiou" else "a"
+    return f"Execute {article} {phrase} across the transition."
+
+
+def _join_many(*parts: str) -> str:
+    result = ""
+    for part in parts:
+        if part and part.strip():
+            result = rules.join_prompts(result, part) if result else part.strip()
+    return result
+
+
+def compile_bridge_prompt(timeline, bridge) -> str:
+    """Compile the ready-to-render H3 prompt for `insert`, `flf2va`, or `edit` bridges.
+
+    Preserves exact legacy output for `mode == 'insert'` without `camera` so existing saved bridges stay valid.
+    """
+    mode = bridge_mode(bridge)
+    camera = bridge.get("camera")
+    if mode == "insert" and not camera:
+        parts = [part.strip() for part in (timeline.prompt, bridge["prompt"])]
+        slots = [slot for part in parts for _, slot in rules.mentions(part)]
+        return rules.join_prompts(*(rules.without_disabled_refs(part, slots) for part in parts))
+
+    if mode == "insert":
+        shared = _strip_mentions(timeline.prompt)
+        user_text = _strip_mentions(bridge.get("prompt") or "")
+        cam = _camera_clause(camera)
+        return _join_many(shared, cam, user_text)
+
+    # FLF2VA & zero-time edit (Option 1 shared FLF2VA engine)
+    shared = _strip_mentions(timeline.prompt, strip_video_tags=True)
+    user_text = _strip_mentions(bridge.get("prompt") or "", strip_video_tags=True)
+    cam = _camera_clause(camera)
+    seam_mode = bridge.get("seam_mode", "auto")
+    seam_cue = SEAM_MODE_CUES.get(seam_mode, "")
+    if seam_cue and user_text and seam_cue.lower() in user_text.lower():
+        seam_cue = ""
+
+    # Require at least one directive (shared timeline prompt, user bridge text, camera move, or non-auto seam cue)
+    if not shared and not user_text and not cam and not seam_cue:
+        return ""
+
+    n_frames = bridge_frames(bridge)
+    duration = (n_frames + 2) / timing.FPS
+    header = (
+        f"How the reference pictures align with the target video — "
+        f"Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
+        f"Picture 2 (from Shot 1) aligns with the {duration:.2f}-second mark of the target video."
+    )
+    parts = []
+    if _FL2VA_HEADER_MARKER not in user_text.lower():
+        parts.append(header)
+    for part in (shared, user_text, cam, seam_cue):
+        if part:
+            parts.append(part)
+    return _join_many(*parts)
+
+
 def prompt(timeline, bridge):
-    """The prompt H3 gets. A bridge sends no reference, so every mention reads as the described subject or sound."""
-    parts = [part.strip() for part in (timeline.prompt, bridge["prompt"])]
-    slots = [slot for part in parts for _, slot in rules.mentions(part)]
-    return rules.join_prompts(*(rules.without_disabled_refs(part, slots) for part in parts))
+    """The prompt H3 gets for `bridge`."""
+    return compile_bridge_prompt(timeline, bridge)
+
+
+def adjacent_edit_margins(timeline, clip_index: int, *, exclude_before: str | None = None) -> tuple[int, int]:
+    """`(left_taken, right_taken)` frames consumed on `clip_index` by active (non-bypassed) `edit` bridges."""
+    clip_id = timeline.boxes[clip_index].id
+    left_taken = 0
+    right_taken = 0
+    for other in timeline.bridges:
+        if other.get("mode", "insert") != "edit" or other.get("bypass") is True:
+            continue
+        if exclude_before is not None and other["before"] == exclude_before:
+            continue
+        other_idx = position(timeline, other)
+        if other["before"] == clip_id:
+            left_taken = max(left_taken, int(other["right"]))
+        prev_of_other = rules.previous_index(timeline, other_idx)
+        if prev_of_other == clip_index:
+            right_taken = max(right_taken, int(other["left"]))
+    return left_taken, right_taken
+
+
+def _active_bridge_before(timeline, box_id: str, *, exclude_before: str | None = None):
+    for other in timeline.bridges:
+        if other.get("bypass") is True:
+            continue
+        if exclude_before is not None and other["before"] == exclude_before:
+            continue
+        if other["before"] == box_id:
+            return other
+    return None
+
+
+def _active_bridge_after(timeline, clip_index: int, *, exclude_before: str | None = None):
+    for other in timeline.bridges:
+        if other.get("bypass") is True:
+            continue
+        if exclude_before is not None and other["before"] == exclude_before:
+            continue
+        other_idx = position(timeline, other)
+        if rules.previous_index(timeline, other_idx) == clip_index:
+            return other
+    return None
+
+
+def dialogue_warnings(timeline, bridge) -> list[dict]:
+    """Non-blocking warnings when on_screen/unknown dialogue cues overlap an `edit` bridge window."""
+    if bridge_mode(bridge) != "edit":
+        return []
+    from . import dialogue
+    if not dialogue.cues(timeline):
+        return []
+    index = position(timeline, bridge)
+    cut_frame = round(rules.box_start(timeline, index) * timing.FPS)
+    win_start = cut_frame - int(bridge["left"])
+    win_end = cut_frame + int(bridge["right"])
+    overlaps = False
+    for item in dialogue.projected(timeline):
+        if not item.get("placed"):
+            continue
+        for seg_start, seg_end, portrayal in item.get("segments", ()):
+            if portrayal in ("on_screen", "unknown") and seg_start < win_end and seg_end > win_start:
+                overlaps = True
+                break
+        if overlaps:
+            break
+    if not overlaps:
+        return []
+    if bridge.get("audio_mode", "keep_original") == "regenerate":
+        return [{
+            "kind": "dialogue_regenerate",
+            "message": (
+                "Dialogue cue overlaps edit window with Regenerate audio — "
+                "switch to Keep original audio to preserve spoken words."
+            ),
+        }]
+    return [{
+        "kind": "dialogue_keep_original",
+        "message": (
+            "On-screen dialogue in edit window — original audio is kept and pinned during generation; "
+            "inspect lip-sync."
+        ),
+    }]
+
+
+def pinned_audio_digest(timeline, bridge, manifest=None, *, pin_target_audio: bool = False) -> str | None:
+    """Digest of the timeline audio track slice pinned during `edit` + `keep_original` sampling, or None.
+
+    Non-None ONLY when Priority 1 (`pin_target_audio=True` lane) or Priority 2 (overlapping `locked: true`,
+    `in_full_video: true` audio track) covers `[cut - left, cut + right)`. Non-locked BGM returns None so
+    swapping BGM never invalidates visual bridges.
+    """
+    if bridge_mode(bridge) != "edit" or bridge.get("audio_mode", "keep_original") != "keep_original":
+        return None
+    if not timeline.audio_clips:
+        return None
+    from . import audio_windows, reference_replacements
+    index = position(timeline, bridge)
+    cut_frame = round(rules.box_start(timeline, index) * timing.FPS)
+    left, right = int(bridge["left"]), int(bridge["right"])
+    gen_frames = flf2va_generated_frames(left + right)
+    win_start = (cut_frame - left) / timing.FPS
+    win_end = (cut_frame + right) / timing.FPS
+    run_start = (cut_frame - left - 1) / timing.FPS
+    run_end = (cut_frame - left - 1 + gen_frames) / timing.FPS
+    spans = rules.audio_box_spans(timeline)
+
+    def _clip_windows(clip_item):
+        if "box_windows" in clip_item:
+            return audio_windows.resolve(clip_item, spans)
+        return [{"start": clip_item["start"], "source_start": clip_item["source_start"], "duration": clip_item["duration"]}]
+
+    def _overlaps(windows):
+        return any(w["start"] < win_end - 1e-6 and (w["start"] + w["duration"]) > win_start + 1e-6 for w in windows)
+
+    enabled = [
+        clip_item
+        for clip_item in sorted(timeline.audio_clips, key=lambda c: rules.slot_number(c["slot"]))
+        if clip_item["slot"] not in timeline.disabled_refs
+        and not any(ref["slot"] == clip_item["slot"] and ref.get("strength", 1) > 0 for ref in timeline.refmods)
+    ]
+
+    priority = None
+    matched = []
+    if pin_target_audio:
+        for clip_item in enabled:
+            wins = _clip_windows(clip_item)
+            if _overlaps(wins):
+                priority = 1
+                matched = [(clip_item, wins)]
+                break
+    if not matched:
+        for clip_item in enabled:
+            if clip_item.get("locked") is True and clip_item.get("in_full_video") is True:
+                wins = _clip_windows(clip_item)
+                if _overlaps(wins):
+                    priority = 2
+                    matched.append((clip_item, wins))
+    if not matched:
+        return None
+
+    snapshots = (manifest or {}).get("reference_audio") or {}
+    payload_clips = []
+    for clip_item, wins in matched:
+        slot = clip_item["slot"]
+        file_ref = reference_replacements.file_for(timeline, slot)
+        file_stamp = None
+        if file_ref is not None:
+            try:
+                from . import audio_tracks
+                path = audio_tracks.file_path(file_ref)
+                st = os.stat(path)
+                file_stamp = [st.st_mtime_ns, st.st_size]
+            except (ValueError, OSError):
+                file_stamp = None
+        payload_clips.append({
+            "slot": slot,
+            "file": file_ref,
+            "file_stamp": file_stamp,
+            "snapshot": (snapshots.get(slot) or {}).get("digest") if file_ref is None else None,
+            "windows": wins,
+            "placement": (clip_item.get("box_windows") or {}).get("placement"),
+        })
+    return rules._digest({
+        "priority": priority,
+        "run": [round(run_start, 6), round(run_end, 6)],
+        "clips": payload_clips,
+    })
 
 
 def problem(timeline, bridge):
@@ -56,21 +364,92 @@ def problem(timeline, bridge):
     prev_idx = rules.previous_index(timeline, index)
     if prev_idx is None:
         return f"the bridge before box {index + 1} has no box before it"
+    mode = bridge_mode(bridge)
     before_vis = rules.visible_frames(timeline, prev_idx)
-    if before_vis < 5:
-        return (f"box {prev_idx + 1} plays only {before_vis} visible frame{'' if before_vis == 1 else 's'}; "
-                f"the bridge before box {index + 1} needs at least 5 frames before the cut")
     after_vis = rules.visible_frames(timeline, index)
-    if after_vis < 5:
-        return (f"box {index + 1} plays only {after_vis} visible frame{'' if after_vis == 1 else 's'}; "
-                f"the bridge before box {index + 1} needs at least 5 frames after the cut")
-    if not prompt(timeline, bridge):
+    left_taken_a, _ = adjacent_edit_margins(timeline, prev_idx, exclude_before=bridge["before"])
+    _, right_taken_b = adjacent_edit_margins(timeline, index, exclude_before=bridge["before"])
+
+    if mode == "insert":
+        if before_vis < 5:
+            return (f"box {prev_idx + 1} plays only {before_vis} visible frame{'' if before_vis == 1 else 's'}; "
+                    f"the bridge before box {index + 1} needs at least 5 frames before the cut")
+        if before_vis - left_taken_a < 5:
+            return (f"box {prev_idx + 1} leaves only {before_vis - left_taken_a} unreplaced frames after its leading "
+                    f"edit bridge; the insert bridge before box {index + 1} needs at least 5 surviving frames")
+        if after_vis < 5:
+            return (f"box {index + 1} plays only {after_vis} visible frame{'' if after_vis == 1 else 's'}; "
+                    f"the bridge before box {index + 1} needs at least 5 frames after the cut")
+        if after_vis - right_taken_b < 5:
+            return (f"box {index + 1} leaves only {after_vis - right_taken_b} unreplaced frames before its trailing "
+                    f"edit bridge; the insert bridge before box {index + 1} needs at least 5 surviving frames")
+    elif mode == "flf2va":
+        if before_vis < 1:
+            return f"box {prev_idx + 1} plays no visible frames; the FLF2VA bridge before box {index + 1} needs at least 1 frame"
+        if before_vis - left_taken_a < 1:
+            return (f"box {prev_idx + 1} has no surviving frame left after its leading edit bridge for the "
+                    f"FLF2VA bridge before box {index + 1}")
+        if after_vis < 1:
+            return f"box {index + 1} plays no visible frames; the FLF2VA bridge before box {index + 1} needs at least 1 frame"
+        if after_vis - right_taken_b < 1:
+            return (f"box {index + 1} has no surviving frame left before its trailing edit bridge for the "
+                    f"FLF2VA bridge before box {index + 1}")
+    elif mode == "edit":
+        left, right = int(bridge["left"]), int(bridge["right"])
+        is_loop_tail = (index == rules.last_clip_index(timeline) and rules.is_loop_closing(timeline, index))
+        min_after_surv = 2 if is_loop_tail else 1
+        if before_vis - left < 1:
+            return (f"box {prev_idx + 1} plays {before_vis} visible frames; replacing {left} frames before the cut "
+                    "must leave at least 1 surviving frame")
+        if after_vis - right < min_after_surv:
+            if is_loop_tail:
+                return (f"box {index + 1} loops to start and plays {after_vis} visible frames; replacing {right} frames "
+                        "after the cut must leave at least 2 surviving frames for the loop wrap frame")
+            return (f"box {index + 1} plays {after_vis} visible frames; replacing {right} frames after the cut "
+                    "must leave at least 1 surviving frame")
+        if left_taken_a and before_vis - left_taken_a - left < 1:
+            return (f"edit bridges on both sides of box {prev_idx + 1} overlap; shorten left/right so at least 1 "
+                    "frame of the clip survives between them")
+        if right_taken_b and after_vis - right - right_taken_b < min_after_surv:
+            return (f"edit bridges on both sides of box {index + 1} overlap; shorten left/right so at least "
+                    f"{min_after_surv} frame{'' if min_after_surv == 1 else 's'} survive between them")
+        prev_br = _active_bridge_before(timeline, timeline.boxes[prev_idx].id, exclude_before=bridge["before"])
+        if prev_br is not None and bridge_mode(prev_br) == "insert" and before_vis - left < 5:
+            return (f"box {prev_idx + 1} has an insert bridge before it and needs at least 5 surviving frames; "
+                    f"replacing {left} frames leaves {before_vis - left}")
+        next_br = _active_bridge_after(timeline, index, exclude_before=bridge["before"])
+        if next_br is not None and bridge_mode(next_br) == "insert" and after_vis - right < 5:
+            return (f"box {index + 1} has an insert bridge after it and needs at least 5 surviving frames; "
+                    f"replacing {right} frames leaves {after_vis - right}")
+
+    if not compile_bridge_prompt(timeline, bridge):
         return f"the bridge before box {index + 1} has no prompt"
     return ""
 
 
 def layout(timeline, bridge):
-    return rules._digest({"prompt": prompt(timeline, bridge), "frames": bridge["frames"], "seed": bridge["seed"]})
+    mode = bridge_mode(bridge)
+    camera = bridge.get("camera")
+    if mode == "insert" and not camera:
+        return rules._digest({"prompt": prompt(timeline, bridge), "frames": bridge["frames"], "seed": bridge["seed"]})
+    payload = {
+        "mode": mode,
+        "prompt": compile_bridge_prompt(timeline, bridge),
+        "seed": bridge["seed"],
+    }
+    if mode == "edit":
+        payload["left"] = int(bridge["left"])
+        payload["right"] = int(bridge["right"])
+        payload["seam_mode"] = bridge.get("seam_mode", "auto")
+        payload["audio_mode"] = bridge.get("audio_mode", "keep_original")
+    elif mode == "flf2va":
+        payload["frames"] = int(bridge["frames"])
+        payload["seam_mode"] = bridge.get("seam_mode", "auto")
+    else:
+        payload["frames"] = int(bridge["frames"])
+    if camera:
+        payload["camera"] = camera
+    return rules._digest(payload)
 
 
 def settings(width, height, context, carry_audio, *, audio_context_frames=0):
@@ -127,7 +506,7 @@ def _is_edited_side(folder, timeline, manifest, index, base_entry):
     return False
 
 
-def edge_digest(folder, timeline, index, entry, side, manifest):
+def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_WINDOW):
     """Digest of clip `index`'s bridge-facing edge (`side` is `"before"` or `"after"`): backing take identity,
     visible frame span, freeze/source_take, layers, and any active patches touching the edge."""
     if side not in ("before", "after"):
@@ -144,12 +523,13 @@ def edge_digest(folder, timeline, index, entry, side, manifest):
     base_dir, base_entry = resolved if resolved is not None else (folder, None)
     trim_in, trim_end, base_frames = stacks._box_trim(timeline, index)
     visible = max(0, trim_end - trim_in)
+    win = max(1, int(window))
     if side == "before":
-        edge_start = max(trim_in, trim_end - EDGE_WINDOW)
+        edge_start = max(trim_in, trim_end - win)
         edge_end = trim_end
     else:
         edge_start = trim_in
-        edge_end = min(trim_end, trim_in + EDGE_WINDOW)
+        edge_end = min(trim_end, trim_in + win)
     base_lat_stamp = (
         store.latent_stamp(base_dir, base_entry)
         if (base_entry is not None and store.has_segment_latents(base_dir, base_entry))
@@ -217,12 +597,24 @@ def edge_digest(folder, timeline, index, entry, side, manifest):
     })
 
 
-def key(timeline, bridge, known, *, folder=None, manifest=None):
-    """What a saved bridge must match: its layout, known node settings, and (when available) endpoint edge digests."""
+def key(timeline, bridge, known, *, folder=None, manifest=None, pin_target_audio=False):
+    """What a saved bridge must match: its layout, known node settings, endpoint edge digests, and optional pinned audio."""
+    mode = bridge_mode(bridge)
     result = {
+        "mode": mode,
         "layout": layout(timeline, bridge),
-        "settings": {name: value for name, value in known.items() if value is not None or name == 'audio_context_frames'},
+        "settings": {
+            name: value
+            for name, value in known.items()
+            if name != "pin_target_audio" and (value is not None or name == "audio_context_frames")
+        },
     }
+    if bridge.get("bypass") is True:
+        result["bypass"] = True
+    if mode == "edit":
+        pad = pinned_audio_digest(timeline, bridge, manifest=manifest, pin_target_audio=pin_target_audio)
+        if pad is not None:
+            result["pinned_audio_digest"] = pad
     if folder is not None and manifest is not None:
         from . import stacks
         after_idx = position(timeline, bridge)
@@ -233,13 +625,19 @@ def key(timeline, bridge, known, *, folder=None, manifest=None):
             result["before_box"] = timeline.boxes[before_idx].id
             result["after_index"] = after_idx + 1
             if before_pair is not None:
-                result["before_edge_digest"] = edge_digest(folder, timeline, before_idx, before_pair[1], "before", manifest)
+                result["before_edge_digest"] = edge_digest(
+                    folder, timeline, before_idx, before_pair[1], "before", manifest,
+                    window=edge_window(bridge, "before"),
+                )
                 if (before_pair[0] != folder
                         or stacks._box_source_take(timeline, before_idx) is not None
                         or stacks._box_freeze(timeline, before_idx) is not None):
                     result["before_pinned"] = True
             if after_pair is not None:
-                result["after_edge_digest"] = edge_digest(folder, timeline, after_idx, after_pair[1], "after", manifest)
+                result["after_edge_digest"] = edge_digest(
+                    folder, timeline, after_idx, after_pair[1], "after", manifest,
+                    window=edge_window(bridge, "after"),
+                )
                 if (after_pair[0] != folder
                         or stacks._box_source_take(timeline, after_idx) is not None
                         or stacks._box_freeze(timeline, after_idx) is not None):
@@ -247,16 +645,20 @@ def key(timeline, bridge, known, *, folder=None, manifest=None):
     return result
 
 
-def splice(timeline, known, *, folder=None, manifest=None):
-    """Every bridge's key by its box id, for H3 Save Segment."""
-    return {bridge["before"]: key(timeline, bridge, known, folder=folder, manifest=manifest) for bridge in timeline.bridges}
+def splice(timeline, known, *, folder=None, manifest=None, pin_target_audio=False):
+    """Every bridge's key by its box id, for H3 Save Segment (bypassed bridges stay in keys so takes are kept)."""
+    return {
+        bridge["before"]: key(timeline, bridge, known, folder=folder, manifest=manifest,
+                              pin_target_audio=pin_target_audio)
+        for bridge in timeline.bridges
+    }
 
 
-def splicer(timeline, known):
+def splicer(timeline, known, *, pin_target_audio=False):
     """Post-save `(folder, manifest) -> list[dict]` callback that recomputes bridge splice keys against the updated
     manifest and resolves `spliced(..., timeline=timeline)`."""
     def resolve(folder, manifest):
-        keys = splice(timeline, known, folder=folder, manifest=manifest)
+        keys = splice(timeline, known, folder=folder, manifest=manifest, pin_target_audio=pin_target_audio)
         return spliced(folder, manifest, keys, timeline=timeline) if keys else []
     return resolve
 
@@ -286,8 +688,9 @@ def link(folder, entry, *, box_id=None):
 
 
 def record(folder, timeline, bridge, plan, before, after, known, manifest=None, *,
-           before_index=None, after_index=None, before_dir=None, after_dir=None, used_edited_edge=False):
-    """The `segment.timeline` metadata stored on a rendered insertion bridge, including endpoint edge digests."""
+           before_index=None, after_index=None, before_dir=None, after_dir=None, used_edited_edge=False,
+           trim_start_frames=0, pinned_audio_digest_value=None, pin_target_audio=False):
+    """The `segment.timeline` metadata stored on a rendered bridge, including mode, trim_start_frames & edge digests."""
     after_idx = position(timeline, bridge) if after_index is None else after_index
     before_idx = rules.previous_index(timeline, after_idx) if before_index is None else before_index
     if manifest is None:
@@ -318,18 +721,35 @@ def record(folder, timeline, bridge, plan, before, after, known, manifest=None, 
                     after = pair[1]
     before_box_id = timeline.boxes[before_idx].id
     after_box_id = timeline.boxes[after_idx].id
+    mode = bridge_mode(bridge)
+    played = bridge_frames(bridge)
     rec = {
         "bridge": bridge["before"],
+        "mode": mode,
         "layout": plan.layout,
         "settings": plan.settings,
         "from": link(b_dir, before, box_id=before_box_id),
         "to": link(a_dir, after, box_id=after_box_id),
-        "before_edge_digest": edge_digest(folder, timeline, before_idx, before, "before", manifest),
-        "after_edge_digest": edge_digest(folder, timeline, after_idx, after, "after", manifest),
-        "played": plan.frames,
-        "splice": splice(timeline, known, folder=folder, manifest=manifest),
+        "before_edge_digest": edge_digest(
+            folder, timeline, before_idx, before, "before", manifest, window=edge_window(bridge, "before")
+        ),
+        "after_edge_digest": edge_digest(
+            folder, timeline, after_idx, after, "after", manifest, window=edge_window(bridge, "after")
+        ),
+        "played": played,
+        "splice": splice(timeline, known, folder=folder, manifest=manifest, pin_target_audio=pin_target_audio),
         "seed": plan.box.seed,
     }
+    if trim_start_frames:
+        rec["trim_start_frames"] = int(trim_start_frames)
+    if mode == "edit":
+        rec["left"] = int(bridge["left"])
+        rec["right"] = int(bridge["right"])
+        rec["audio_mode"] = bridge.get("audio_mode", "keep_original")
+        pad = (pinned_audio_digest_value if pinned_audio_digest_value is not None
+               else pinned_audio_digest(timeline, bridge, manifest=manifest, pin_target_audio=pin_target_audio))
+        if pad is not None:
+            rec["pinned_audio_digest"] = pad
     if used_edited_edge:
         rec["edited_edge"] = True
     return rec
@@ -356,14 +776,20 @@ def keep(folder, manifest, ids, now):
 
 
 def spliced(folder, manifest, keys, *, timeline=None):
-    """The saved bridges the full video plays, in segment order: those whose box is in `keys`, between the two
-    saved segments they were rendered from, and current."""
+    """The saved bridges the full video plays, in segment order: those whose box is in `keys`, not bypassed,
+    between the two saved segments they were rendered from, and current."""
     boxes = {(entry.get("timeline") or {}).get("box"): entry for entry in manifest["segments"]}
+    by_before = {b["before"]: b for b in timeline.bridges} if timeline is not None else {}
     found = []
     for entry in manifest.get("bridges", []):
         if entry["box"] not in keys:
             continue
         wanted = keys[entry["box"]]
+        if wanted.get("bypass"):
+            continue
+        br_spec = by_before.get(entry["box"])
+        if br_spec is not None and br_spec.get("bypass") is True:
+            continue
         after_idx = before_idx = None
         before_dir = after_dir = folder
         if timeline is not None:
@@ -390,21 +816,30 @@ def spliced(folder, manifest, keys, *, timeline=None):
             before_dir=before_dir, after_dir=after_dir,
             timeline=timeline, manifest=manifest,
             before_index=before_idx, after_index=after_idx,
+            bridge=br_spec,
         ):
             found.append((order, entry))
     return [entry for _, entry in sorted(found, key=lambda item: item[0])]
 
 
 def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None, after_dir=None,
-           timeline=None, manifest=None, before_index=None, after_index=None):
+           timeline=None, manifest=None, before_index=None, after_index=None, bridge=None):
     """Why saved bridge `entry` needs a render, against `wanted` and the segments it joins, or "" when it is current.
     Its video and latent are looked for in `files`, or in `folder`."""
     rec = entry.get("timeline") or {}
     recorded = rec.get("settings") or {}
     if rec.get("layout") != wanted["layout"]:
         return "its prompt, length or seed changed"
-    if not rules.settings_match(_source_settings(recorded, before), _source_settings(wanted['settings'], before)):
+    if wanted.get("mode", "insert") in ("flf2va", "edit"):
+        # FLF2VA/edit bridges do not depend on context_frames or audio_context_frames; compare width/height/carry_audio
+        for k in ("width", "height"):
+            if wanted["settings"].get(k) is not None and recorded.get(k) != wanted["settings"].get(k):
+                return "the node's width, height, context or audio changed"
+    elif not rules.settings_match(_source_settings(recorded, before), _source_settings(wanted['settings'], before)):
         return "the node's width, height, context or audio changed"
+    if wanted.get("pinned_audio_digest") != rec.get("pinned_audio_digest"):
+        if wanted.get("pinned_audio_digest") is not None or rec.get("pinned_audio_digest") is not None:
+            return "the pinned audio track changed"
 
     b_dir = before_dir or folder
     a_dir = after_dir or folder
@@ -442,10 +877,15 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
 
     want_before_digest = wanted.get("before_edge_digest")
     want_after_digest = wanted.get("after_edge_digest")
+    br_for_win = bridge or (
+        next((b for b in timeline.bridges if b["before"] == entry.get("box")), None) if timeline is not None else None
+    )
     if timeline is not None and before_index is not None and want_before_digest is None:
-        want_before_digest = edge_digest(folder, timeline, before_index, before, "before", manifest)
+        win_b = edge_window(br_for_win, "before") if br_for_win is not None else EDGE_WINDOW
+        want_before_digest = edge_digest(folder, timeline, before_index, before, "before", manifest, window=win_b)
     if timeline is not None and after_index is not None and want_after_digest is None:
-        want_after_digest = edge_digest(folder, timeline, after_index, after, "after", manifest)
+        win_a = edge_window(br_for_win, "after") if br_for_win is not None else EDGE_WINDOW
+        want_after_digest = edge_digest(folder, timeline, after_index, after, "after", manifest, window=win_a)
 
     rec_before_digest = rec.get("before_edge_digest")
     rec_after_digest = rec.get("after_edge_digest")
@@ -482,10 +922,10 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
     return ""
 
 
-def states(folder, timeline, manifest, done, known):
+def states(folder, timeline, manifest, done, known, *, pin_target_audio=False):
     """Each bridge's State, in Timeline order; `done` holds the indices of the boxes that are done. Adjacent clips
     that are `kept` (outdated), split (`source_take`), or `freeze` with resolvable footage are accepted. The first
-    pending bridge is next once every box has resolvable footage."""
+    non-bypassed pending bridge is next once every box has resolvable footage."""
     segments = {entry["index"]: entry for entry in manifest["segments"]}
     found = []
     for bridge in timeline.bridges:
@@ -493,6 +933,7 @@ def states(folder, timeline, manifest, done, known):
         prev_idx = rules.previous_index(timeline, index)
         entry = saved(manifest, bridge["before"])
         trouble = problem(timeline, bridge)
+        warns = dialogue_warnings(timeline, bridge)
         before_pair = _resolve_side(folder, timeline, manifest, prev_idx) if prev_idx is not None else None
         if before_pair is None and prev_idx is not None and prev_idx in done and (prev_idx + 1) in segments:
             before_pair = (folder, segments[prev_idx + 1])
@@ -510,48 +951,68 @@ def states(folder, timeline, manifest, done, known):
         if after_pair is None:
             waiting.append(index + 1)
         if trouble:
-            found.append(State(bridge, index, "problem", trouble, entry, edited_edges=edited))
+            found.append(State(bridge, index, "problem", trouble, entry, edited_edges=edited, dialogue_warnings=warns))
         elif waiting:
             found.append(State(bridge, index, "waiting",
-                               f"render {' and '.join(f'box {n}' for n in waiting)} first", entry, edited_edges=edited))
+                               f"render {' and '.join(f'box {n}' for n in waiting)} first", entry,
+                               edited_edges=edited, dialogue_warnings=warns))
         else:
             before_dir, before_entry = before_pair
             after_dir, after_entry = after_pair
-            wanted = key(timeline, bridge, known, folder=folder, manifest=manifest)
+            wanted = key(timeline, bridge, known, folder=folder, manifest=manifest, pin_target_audio=pin_target_audio)
             why = reason(
                 folder, entry, wanted, before_entry, after_entry,
                 before_dir=before_dir, after_dir=after_dir,
                 timeline=timeline, manifest=manifest,
                 before_index=prev_idx, after_index=index,
+                bridge=bridge,
             ) if entry else ""
             edge_stale = bool(entry and why and "edge changed" in why)
             found.append(State(bridge, index, "done" if entry and not why else "pending", why, entry,
-                               edited_edges=edited, edge_stale=edge_stale))
+                               edited_edges=edited, edge_stale=edge_stale, dialogue_warnings=warns))
     ready = {
         i for i in range(len(timeline.boxes))
         if i in done or _resolve_side(folder, timeline, manifest, i) is not None
     }
     if len(ready) == len(timeline.boxes):
-        upcoming = next((state for state in found if state.status == "pending"), None)
+        upcoming = next(
+            (state for state in found if state.status == "pending" and state.bridge.get("bypass") is not True),
+            None,
+        )
         if upcoming:
             upcoming.status = "next"
     return found
 
 
 def plan(timeline, bridge, context, carry_audio, width, height, before, after, *, audio_context_frames=0):
-    """The run that renders the bridge: T2VA without references, between C carried and E frozen frames."""
+    """The run that renders the bridge: T2VA for `insert`, or FLF2VA (N + 2 -> trimmed 1f/end) for `flf2va` and `edit`."""
     index = position(timeline, bridge)
     prev_idx = rules.previous_index(timeline, index)
+    mode = bridge_mode(bridge)
+    compiled_prompt = compile_bridge_prompt(timeline, bridge)
+    if mode in ("flf2va", "edit"):
+        target_frames = bridge_frames(bridge)
+        gen = flf2va_generated_frames(target_frames)
+        stand_in = rules.Box(bridge["before"], target_frames + 2, bridge.get("prompt") or "", bridge["seed"], True, "", "")
+        flf_settings = rules.box_settings(True, "flf2va", width, height, 0, carry_audio, None, audio_context_frames=0)
+        flf_settings.pop("ref_image_size", None)
+        return rules.BoxPlan(
+            index, stand_in, True, target_frames + 2, 0, gen,
+            rules.Slots("flf2va", [], [], "", "", {}),
+            compiled_prompt, layout(timeline, bridge), flf_settings, [],
+        )
+    left_taken_a, _ = adjacent_edit_margins(timeline, prev_idx, exclude_before=bridge["before"])
+    _, right_taken_b = adjacent_edit_margins(timeline, index, exclude_before=bridge["before"])
     carried, frozen = ends(
         context,
         before,
         after,
-        before_frames=rules.visible_frames(timeline, prev_idx),
-        after_frames=rules.visible_frames(timeline, index),
+        before_frames=max(0, rules.visible_frames(timeline, prev_idx) - left_taken_a),
+        after_frames=max(0, rules.visible_frames(timeline, index) - right_taken_b),
     )
     stand_in = rules.Box(bridge["before"], bridge["frames"], bridge["prompt"], bridge["seed"], True, "", "")
     return rules.BoxPlan(index, stand_in, False, bridge["frames"], carried,
                          carried + bridge["frames"] + frozen, rules.Slots("t2va", [], [], "", "", {}),
-                         prompt(timeline, bridge), layout(timeline, bridge),
+                         compiled_prompt, layout(timeline, bridge),
                          _source_settings(settings(width, height, context, carry_audio,
                                                    audio_context_frames=audio_context_frames), before), [])

@@ -1,11 +1,11 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=20b26397e4c2';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {MentionLayer} from './h3c_mentions.mjs?v=98dc8848e967';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=7b64407054fd';
+import {MentionLayer} from './h3c_mentions.mjs?v=a60a88db2c1b';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=884e488c635c';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=2a1ffe87c022';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=d94236326524';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=1720d00851df';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=911218957a0a';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',integrated_multimodal_description:'shots',

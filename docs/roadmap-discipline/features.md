@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 30 (`VC1`–`VC5`, Visual Camera Framing & Movement Picker) complete on `feat/visual-camera-picker` after merging `origin/main` (`v2.11.0`, Phases 28–29).
-**Current Phase:** Phase 30: Visual Camera Framing & Movement Picker
+**Status:** Phase 31 (`JB1`–`JB5`, Join Bridges: FLF2VA & Zero-Time In-Place Replace) complete on `feat/join-bridges` after merging `origin/main` (Phases 28–30).
+**Current Phase:** Phase 31: Join Bridges (FLF2VA & Zero-Time In-Place Replace)
 
 ## Phase Ledgers
+
+- [Join Bridges (FLF2VA & Zero-Time In-Place Replace)](phases/2026-12-21-join-bridges.md)
 
 - [Visual Camera Framing & Movement Picker](phases/2026-12-21-visual-camera-picker.md)
 
@@ -69,40 +71,40 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 291,
-  "phase": "Phase 30: Visual Camera Framing & Movement Picker",
+  "revision": 292,
+  "phase": "Phase 31: Join Bridges (FLF2VA & Zero-Time In-Place Replace)",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Merge Phase 30 (Visual Camera Framing & Movement Picker, VC1-VC5) cleanly onto main (v2.11.0).",
-  "done_when": "VC1-VC5 pass all verification gates cleanly with main merged.",
-  "last_completed": "VC5 complete and merged cleanly with origin/main (v2.11.0).",
+  "goal": "Merge Phase 31 (Join Bridges: insert, flf2va, and zero-time in-place edit, JB1-JB5) cleanly onto main.",
+  "done_when": "JB1-JB5 pass all verification gates cleanly with main merged.",
+  "last_completed": "JB5 complete and reconciled cleanly with origin/main (Phases 28-30).",
   "in_progress": "None",
   "next": {
-    "action": "Merge PR #157 into main.",
-    "reason": "Phase 30 (VC1-VC5) is cleanly reconciled with main and verified."
+    "action": "Merge PR #160 into main.",
+    "reason": "Phase 31 (JB1-JB5) is reconciled with main and verified."
   },
   "files": [
-    "web/h3c_camera_catalog.mjs",
-    "web/h3c_camera_picker.mjs",
-    "web/h3c_prompt_form.mjs",
-    "h3_continuity/camera_catalog.py"
+    "h3_continuity/bridges.py",
+    "h3_continuity/timeline.py",
+    "web/h3c_bridges.mjs",
+    "mcp_adapter/src/h3c_mcp/tools/timeline.py"
   ],
   "repository": {
-    "branch": "feat/visual-camera-picker",
-    "head": "8290b98",
+    "branch": "feat/join-bridges",
+    "head": "c3b48e8",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && roadmap.mjs check --strict",
-    "last_run": "Reconciled with origin/main (v2.11.0); running post-merge verification.",
+    "required": "node tools/module_versions.mjs --check && node --test tests/js/*.test.mjs tests/web/*.test.mjs && test_skill_pack.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -q && mkdocs build --strict && roadmap.mjs check --strict",
+    "last_run": "Reconciled with origin/main (Phases 28-30); running post-merge verification.",
     "status": "passed",
-    "detail": "VC1-VC5 passing; reconciled cleanly with main (Phases 28-29)."
+    "detail": "JB1-JB5 passing; reconciled cleanly with main (Phases 28-30)."
   },
   "blockers": [],
   "reload": [
     "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-12-21-visual-camera-picker.md"
+    "docs/roadmap-discipline/phases/2026-12-21-join-bridges.md"
   ]
 }
 ```

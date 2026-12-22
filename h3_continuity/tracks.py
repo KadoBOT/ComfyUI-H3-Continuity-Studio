@@ -28,8 +28,14 @@ def start_frame(data, box_id):
 
 
 def output_spans(data):
-    events = sorted((dict(at=start_frame(data, b["before"]), frames=b["frames"], id=b["before"])
-                     for b in data.get("bridges", []) if b.get("mode") != "replace"), key=lambda b: b["at"])
+    events = sorted(
+        (
+            dict(at=start_frame(data, b["before"]), frames=b["frames"], id=b["before"])
+            for b in data.get("bridges", [])
+            if b.get("mode", "insert") in ("insert", "flf2va") and not b.get("bypass")
+        ),
+        key=lambda b: b["at"],
+    )
     result, frame, output = [], 0, 0
     for event in events:
         at = event["at"]

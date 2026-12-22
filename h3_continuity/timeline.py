@@ -35,6 +35,17 @@ AUDIO_SLOTS = [f"audio{i}" for i in range(1, MAX_REF_AUDIOS + 1)]
 MAX_SEED = 2**64 - 1
 # A bridge's new frames: 17j - 5, so carried and frozen ends of 17k + 5 frames keep the run on H3's latent grid.
 BRIDGE_FRAMES = (12, 29, 46)
+# Grid-native 17k + 3 interior presets for FLF2VA insert and zero-time in-place edit bridges (generated = N + 2 on 17k + 5).
+FLF2VA_BRIDGE_PRESETS = (20, 37, 54, 71, 88)
+EDIT_BRIDGE_PRESETS = (20, 37, 54, 71, 88, 105)
+BRIDGE_MIN_FRAMES = 10
+BRIDGE_MAX_FRAMES = 120
+BRIDGE_MODES = ("insert", "flf2va", "edit", "replace")
+BRIDGE_SEAM_MODES = ("auto", "motion_blur", "rack_focus", "foreground_pass")
+BRIDGE_AUDIO_MODES = ("keep_original", "regenerate")
+BRIDGE_CAMERA_KEYS = frozenset(("movement_id", "variant_id", "movement", "direction", "speed", "amplitude"))
+BRIDGE_CAMERA_SPEEDS = ("", "slow", "normal", "fast")
+BRIDGE_CAMERA_AMPLITUDES = ("", "small", "normal", "large")
 MENTION = re.compile(r"(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)", re.IGNORECASE)
 CHUNK_MENTION = re.compile(r"(?<![\w@])@chunk(?!\w)", re.IGNORECASE)
 RAW_TAG = re.compile(r"<(?:Picture|Audio|Video) \d+>")
@@ -43,9 +54,10 @@ MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
 AUDIO_CONTINUATION_MODES = ("freeze", "guide")
 CLIP_EDITS_FEATURE = patches.FEATURE
 IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
+JOIN_BRIDGES_FEATURE = "join-bridges-1"
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, layers.FEATURE, tracks.FEATURE,
-            scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE)
+            scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, JOIN_BRIDGES_FEATURE)
 
 
 _BOX_MUTATION_GEN = 0
@@ -771,6 +783,58 @@ def _box(raw, n):
                beat, ending_summary, story_outdated, prompt_origin, loop_to_start)
 
 
+def _bridge_camera(raw, index):
+    if raw is None:
+        return None
+    n = index + 1
+    if not isinstance(raw, dict):
+        raise BridgeError(index, f"bridge {n} camera must be an object")
+    extra = sorted(set(raw) - BRIDGE_CAMERA_KEYS)
+    if extra:
+        raise BridgeError(index, f"bridge {n} camera has unknown key(s): {', '.join(extra)}")
+    out = {}
+    for key in ("movement_id", "variant_id", "movement", "direction", "speed", "amplitude"):
+        if key in raw and raw[key] is not None:
+            if not isinstance(raw[key], str):
+                raise BridgeError(index, f"bridge {n} camera.{key} must be text")
+            out[key] = raw[key].strip()
+    if out.get("speed", "") not in BRIDGE_CAMERA_SPEEDS:
+        raise BridgeError(index, f"bridge {n} camera.speed must be slow, normal or fast")
+    if out.get("amplitude", "") not in BRIDGE_CAMERA_AMPLITUDES:
+        raise BridgeError(index, f"bridge {n} camera.amplitude must be small, normal or large")
+    movement_id = out.get("movement_id") or ""
+    variant_id = out.get("variant_id") or ""
+    if variant_id and not movement_id:
+        raise BridgeError(index, f"bridge {n} camera.variant_id requires camera.movement_id")
+    if movement_id:
+        from . import camera_catalog
+        movements = camera_catalog.load_camera_catalog().get("movements", [])
+        move = next((m for m in movements if m.get("id") == movement_id), None)
+        if move is None:
+            raise BridgeError(index, f"bridge {n} camera.movement_id {movement_id!r} is not in the camera catalog")
+        variants = move.get("variants") or []
+        chosen_variant = None
+        if variant_id:
+            chosen_variant = next((v for v in variants if v.get("id") == variant_id), None)
+            if chosen_variant is None:
+                raise BridgeError(
+                    index,
+                    f"bridge {n} camera.variant_id {variant_id!r} does not belong to movement {movement_id!r}",
+                )
+        elif move.get("defaultVariant"):
+            chosen_variant = next((v for v in variants if v.get("id") == move["defaultVariant"]), None)
+        if chosen_variant is None and variants:
+            chosen_variant = variants[0]
+        cues = (chosen_variant or {}).get("cues") or {}
+        if not out.get("movement"):
+            out["movement"] = str(cues.get("camera_movement") or move.get("label") or "").strip()
+        if not out.get("direction") and cues.get("camera_direction"):
+            out["direction"] = str(cues["camera_direction"]).strip()
+    if not out.get("movement"):
+        raise BridgeError(index, f"bridge {n} camera needs a nonempty movement")
+    return out
+
+
 def _bridges(raw, parsed):
     if not isinstance(raw, list):
         raise BridgeError(0, "bridges must be a list")
@@ -784,7 +848,7 @@ def _bridges(raw, parsed):
         if before not in positions:
             raise BridgeError(index, f"bridge {n} leads into box {before!r}, which this Timeline doesn't have")
         position = positions[before]
-        previous=previous_index(parsed,position)
+        previous = previous_index(parsed, position)
         if previous is None:
             raise BridgeError(index, f"bridge {n} leads into box 1, which has no box before it")
         if not is_fresh(parsed, position):
@@ -793,14 +857,16 @@ def _bridges(raw, parsed):
         if before in taken:
             raise BridgeError(index, f"bridges {taken[before] + 1} and {n} both lead into box {position + 1}")
         mode = item.get("mode", "insert")
-        if mode not in ("insert", "replace"):
-            raise BridgeError(index, f"bridge {n} mode must be insert or replace")
+        if mode not in BRIDGE_MODES:
+            raise BridgeError(index, f"bridge {n} mode must be insert, flf2va, edit or replace")
+        bypass = item.get("bypass", False)
+        if type(bypass) is not bool:
+            raise BridgeError(index, f"bridge {n} bypass must be true or false")
         if mode == "replace":
             if layers.stacked(parsed, position):
                 raise BridgeError(index, f"bridge {n} leads into box {position + 1}, which has several videos")
             if layers.stacked(parsed, previous):
                 raise BridgeError(index, f"bridge {n} leads out of box {position}, which has several videos")
-        if mode == "replace":
             if "frames" in item:
                 raise BridgeError(index, f"bridge {n} replaces footage, so it has left and right coverage, not frames")
             left, right = item.get("left"), item.get("right")
@@ -811,12 +877,53 @@ def _bridges(raw, parsed):
             for key in ("review", "selected"):
                 if key in item and not isinstance(item[key], str):
                     raise BridgeError(index, f"bridge {n} {key} must be text")
-        else:
+        elif mode == "edit":
+            if "frames" in item:
+                raise BridgeError(index, f"bridge {n} replaces footage in-place, so it has left and right coverage, not frames")
+            left, right = item.get("left"), item.get("right")
+            if type(left) is not int or type(right) is not int or left < 1 or right < 1:
+                raise BridgeError(index, f"bridge {n} left and right must each be at least 1 frame")
+            total = left + right
+            if not BRIDGE_MIN_FRAMES <= total <= BRIDGE_MAX_FRAMES:
+                raise BridgeError(
+                    index,
+                    f"bridge {n} replaces {total} frames; an edit bridge covers {BRIDGE_MIN_FRAMES} to {BRIDGE_MAX_FRAMES} frames",
+                )
+            seam_mode = item.get("seam_mode", "auto")
+            if seam_mode not in BRIDGE_SEAM_MODES:
+                raise BridgeError(index, f"bridge {n} seam_mode must be auto, motion_blur, rack_focus or foreground_pass")
+            audio_mode = item.get("audio_mode", "keep_original")
+            if audio_mode not in BRIDGE_AUDIO_MODES:
+                raise BridgeError(index, f"bridge {n} audio_mode must be keep_original or regenerate")
+            camera = _bridge_camera(item.get("camera"), index)
+        elif mode == "flf2va":
+            if "left" in item or "right" in item:
+                raise BridgeError(index, f"bridge {n} inserts frames, so it has frames, not left or right")
+            frames = item.get("frames")
+            if type(frames) is not int or not BRIDGE_MIN_FRAMES <= frames <= BRIDGE_MAX_FRAMES:
+                raise BridgeError(
+                    index,
+                    f"bridge {n} frames must be a whole number from {BRIDGE_MIN_FRAMES} to {BRIDGE_MAX_FRAMES}",
+                )
+            seam_mode = item.get("seam_mode", "auto")
+            if seam_mode not in BRIDGE_SEAM_MODES:
+                raise BridgeError(index, f"bridge {n} seam_mode must be auto, motion_blur, rack_focus or foreground_pass")
+            if "audio_mode" in item and item["audio_mode"] is not None and item["audio_mode"] != "regenerate":
+                raise BridgeError(index, f"bridge {n} flf2va audio_mode can only be regenerate")
+            camera = _bridge_camera(item.get("camera"), index)
+        else:  # mode == "insert"
+            if "left" in item or "right" in item:
+                raise BridgeError(index, f"bridge {n} inserts frames, so it has frames, not left or right")
+            if "seam_mode" in item and item["seam_mode"] is not None:
+                raise BridgeError(index, f"bridge {n} insert mode does not support seam_mode; use flf2va or edit")
+            if "audio_mode" in item and item["audio_mode"] is not None and item["audio_mode"] != "regenerate":
+                raise BridgeError(index, f"bridge {n} insert audio_mode can only be regenerate")
             frames = item.get("frames")
             if type(frames) is not int:
                 raise BridgeError(index, f"bridge {n} frames must be 12, 29 or 46")
             if frames not in BRIDGE_FRAMES:
                 raise BridgeError(index, f"bridge {n} has {frames} frames; a bridge has 12, 29 or 46")
+            camera = _bridge_camera(item.get("camera"), index)
         seed = item.get("seed")
         if seed is None:
             seed = zlib.crc32(f"bridge:{before}".encode("utf-8"))
@@ -829,9 +936,35 @@ def _bridges(raw, parsed):
         if mode == "replace":
             bridges.append({"before": before, "mode": "replace", "left": left, "right": right, "seed": seed,
                             "prompt": prompt or "", **{key: item[key] for key in ("review", "selected") if key in item}})
+        elif mode == "edit":
+            entry = {
+                "before": before, "mode": "edit", "left": left, "right": right, "seed": seed,
+                "prompt": prompt or "", "seam_mode": seam_mode, "audio_mode": audio_mode,
+            }
+            if camera is not None:
+                entry["camera"] = camera
+            if "bypass" in item or bypass:
+                entry["bypass"] = bypass
+            bridges.append(entry)
+        elif mode == "flf2va":
+            entry = {
+                "before": before, "mode": "flf2va", "frames": frames, "seed": seed,
+                "prompt": prompt or "", "seam_mode": seam_mode,
+            }
+            if camera is not None:
+                entry["camera"] = camera
+            if "bypass" in item or bypass:
+                entry["bypass"] = bypass
+            bridges.append(entry)
         else:
-            bridges.append({"before": before, "frames": frames, "seed": seed, "prompt": prompt or "",
-                            **({"mode": "insert"} if "mode" in item else {})})
+            entry = {"before": before, "frames": frames, "seed": seed, "prompt": prompt or ""}
+            if "mode" in item:
+                entry["mode"] = "insert"
+            if camera is not None:
+                entry["camera"] = camera
+            if "bypass" in item or bypass:
+                entry["bypass"] = bypass
+            bridges.append(entry)
     return bridges
 
 
@@ -1440,7 +1573,11 @@ def total_timeline_frames(timeline):
         return spans[-1]["outputEnd"] if spans else 0
     return (
         sum(visible_frames(timeline, i) for i in range(len(timeline.boxes)))
-        + sum(bridge["frames"] for bridge in timeline.bridges)
+        + sum(
+            bridge["frames"]
+            for bridge in timeline.bridges
+            if bridge.get("mode", "insert") != "edit" and bridge.get("bypass") is not True
+        )
     )
 
 

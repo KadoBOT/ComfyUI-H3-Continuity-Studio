@@ -56,6 +56,9 @@ def instructions():
                                               note="Timeline field max_frames (17k+5) raises the box limit; boxes "
                                                    "past the default need H3 Context Windows when sampled."),
                               bridge_frames=list(rules.BRIDGE_FRAMES),
+                              bridge_modes=["insert", "flf2va", "edit"],
+                              flf2va_bridge_presets=list(rules.FLF2VA_BRIDGE_PRESETS),
+                              edit_bridge_presets=list(rules.EDIT_BRIDGE_PRESETS),
                               reference_images_per_box=rules.MAX_REF_IMAGES,
                               reference_audios_per_box=rules.MAX_REF_AUDIOS,
                               reference_videos_per_box=rules.MAX_REF_VIDEOS,

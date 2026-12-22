@@ -4590,6 +4590,8 @@ def _extract_bridge_edge_keyframes(
     side: str,
     *,
     count: int = BRIDGE_EDGE_KEYFRAMES,
+    bridge_mode: str = "insert",
+    anchor_inset: int | None = None,
 ) -> tuple[list[dict], str]:
     """Extract closing (`side='before'`) or opening (`side='after'`) keyframes via pure PyAV,
     respecting `trim_in`, `trim_out`, `source_take`, `freeze`, and composited `stack@` videos."""
@@ -4664,7 +4666,29 @@ def _extract_bridge_edge_keyframes(
 
     span = range_end - range_start
     edge_window = min(span, FPS)
-    if side == "before":
+    if bridge_mode == "edit" and anchor_inset is not None:
+        inset = max(1, int(anchor_inset))
+        if side == "before":
+            anchor = max(range_start, range_end - inset - 1)
+            cands = [max(range_start, anchor - offset) for offset in range(max(0, count - 1), -1, -1)]
+        else:
+            anchor = min(range_end - 1, range_start + inset)
+            cands = [min(range_end - 1, anchor + offset) for offset in range(max(1, count))]
+        local_indices = sorted(set(cands))
+    elif bridge_mode == "flf2va":
+        if side == "before":
+            anchor = range_end - 1
+            win_start = max(range_start, range_end - edge_window)
+            local_indices = story_backend._keyframe_indices(win_start, range_end, count)
+            if anchor not in local_indices:
+                local_indices = sorted(set([*local_indices[: max(0, count - 1)], anchor]))
+        else:
+            anchor = range_start
+            win_end = min(range_end, range_start + edge_window)
+            local_indices = story_backend._keyframe_indices(range_start, win_end, count)
+            if anchor not in local_indices:
+                local_indices = sorted(set([anchor, *local_indices[1:count]]))
+    elif side == "before":
         win_start = max(range_start, range_end - edge_window)
         local_indices = story_backend._keyframe_indices(win_start, range_end, count)
     else:
@@ -5038,9 +5062,15 @@ async def draft_bridge_prompt(
     *,
     instruction: str = "",
     bridge_frames: int | None = None,
+    bridge_mode: str | None = None,
+    left_frames: int | None = None,
+    right_frames: int | None = None,
+    camera: dict | None = None,
+    seam_mode: str | None = None,
+    audio_mode: str | None = None,
     backend_ctx=None,
 ) -> dict:
-    """Draft a transition bridge prompt from closing keyframes of `before` and opening keyframes of `after` via PyAV."""
+    """Draft a transition bridge prompt (`insert`, `flf2va`, or zero-time `edit`) from boundary keyframes via PyAV."""
     if not isinstance(timeline_dict, dict):
         raise ValueError("timeline must be a JSON object.")
     working = copy.deepcopy(timeline_dict)
@@ -5071,38 +5101,105 @@ async def draft_bridge_prompt(
     if clean_before_id == clean_after_id:
         raise ValueError("before_box_id and after_box_id must be different clips.")
 
+    existing_bridge = next(
+        (br for br in (working.get("bridges") or [])
+         if isinstance(br, dict) and str(br.get("before") or "") == clean_after_id),
+        None,
+    )
+    eff_mode = bridge_mode if bridge_mode is not None else (
+        str(existing_bridge.get("mode") or "insert") if existing_bridge else "insert"
+    )
+    if eff_mode not in ("insert", "flf2va", "edit"):
+        raise ValueError(f"bridge_mode must be 'insert', 'flf2va', or 'edit', got {eff_mode!r}.")
+
+    eff_left = left_frames if left_frames is not None else (
+        existing_bridge.get("left") if (existing_bridge and type(existing_bridge.get("left")) is int) else None
+    )
+    eff_right = right_frames if right_frames is not None else (
+        existing_bridge.get("right") if (existing_bridge and type(existing_bridge.get("right")) is int) else None
+    )
+    if eff_mode == "edit":
+        if eff_left is None or eff_right is None:
+            eff_left = eff_left if eff_left is not None else 18
+            eff_right = eff_right if eff_right is not None else 19
+        if isinstance(eff_left, bool) or not isinstance(eff_left, int) or eff_left < 1:
+            raise ValueError("left_frames must be a positive integer.")
+        if isinstance(eff_right, bool) or not isinstance(eff_right, int) or eff_right < 1:
+            raise ValueError("right_frames must be a positive integer.")
+
+    eff_camera = camera if camera is not None else (
+        existing_bridge.get("camera") if (existing_bridge and isinstance(existing_bridge.get("camera"), dict)) else None
+    )
+    if eff_camera is not None and not isinstance(eff_camera, dict):
+        raise ValueError("camera must be a JSON object.")
+
+    eff_seam_mode = seam_mode if seam_mode is not None else (
+        str(existing_bridge.get("seam_mode") or "auto") if existing_bridge else "auto"
+    )
+    if eff_seam_mode not in rules.BRIDGE_SEAM_MODES:
+        raise ValueError(f"seam_mode must be one of {rules.BRIDGE_SEAM_MODES}, got {eff_seam_mode!r}.")
+
+    eff_audio_mode = audio_mode if audio_mode is not None else (
+        str(existing_bridge.get("audio_mode") or "keep_original") if existing_bridge else "keep_original"
+    )
+    if eff_audio_mode not in rules.BRIDGE_AUDIO_MODES:
+        raise ValueError(f"audio_mode must be one of {rules.BRIDGE_AUDIO_MODES}, got {eff_audio_mode!r}.")
+
     before_box = boxes[before_idx]
     after_box = boxes[after_idx]
 
     def _extract_edges_sync():
         with nodes.SEQUENCE_LOCK:
             _, seq_folder, manifest = _resolve_sequence_folder(backend_ctx)
-            b_imgs, b_src = _extract_bridge_edge_keyframes(seq_folder, manifest, parsed, working, before_idx, "before")
-            a_imgs, a_src = _extract_bridge_edge_keyframes(seq_folder, manifest, parsed, working, after_idx, "after")
+            b_imgs, b_src = _extract_bridge_edge_keyframes(
+                seq_folder, manifest, parsed, working, before_idx, "before",
+                bridge_mode=eff_mode, anchor_inset=eff_left if eff_mode == "edit" else None,
+            )
+            a_imgs, a_src = _extract_bridge_edge_keyframes(
+                seq_folder, manifest, parsed, working, after_idx, "after",
+                bridge_mode=eff_mode, anchor_inset=eff_right if eff_mode == "edit" else None,
+            )
         return b_imgs, b_src, a_imgs, a_src
 
     before_imgs, before_src, after_imgs, after_src = await asyncio.to_thread(_extract_edges_sync)
     edge_images = [*before_imgs, *after_imgs]
 
     eff_bridge_frames = bridge_frames
-    if eff_bridge_frames is None:
-        for br in working.get("bridges") or []:
-            if isinstance(br, dict) and str(br.get("before") or "") == clean_after_id and type(br.get("frames")) is int:
-                eff_bridge_frames = br["frames"]
-                break
+    if eff_mode == "edit":
+        eff_bridge_frames = int(eff_left) + int(eff_right)
+    elif eff_bridge_frames is None and existing_bridge and type(existing_bridge.get("frames")) is int:
+        eff_bridge_frames = existing_bridge["frames"]
 
     story = _story_meta(working)
     template_block = story_templates.load_prompt_block(story["template"])
     json_example = '{"prompt": "...", "note": "..."}'
-    system_parts = [
-        "You write one concise MiniMax H3 insertion-bridge prompt that connects the closing moments of the BEFORE clip "
-        "smoothly into the opening moments of the AFTER clip.",
-        "H3 insertion bridges render between the carried tail of BEFORE and the frozen opening of AFTER without external "
-        "reference slots: describe subjects, clothing, setting, camera movement, lighting change, and continuous soundscape "
-        "directly in natural visual prose. Do NOT include `@imageN`, `@videoN`, `@audioN`, or `@chunk` tags.",
-        f"Reply with a single flat JSON object: {json_example}.",
-        "Put the ready-to-render bridge transition prompt in `prompt`, and a concise 1-sentence director's note in `note`.",
-    ]
+    if eff_mode in ("flf2va", "edit"):
+        mode_desc = (
+            "zero-time in-place FL2VA replacement bridge sweeping smoothly from outgoing anchor Picture 1 "
+            "into incoming anchor Picture 2"
+            if eff_mode == "edit"
+            else "FL2VA insertion bridge connecting Picture 1 (final frame of BEFORE) into Picture 2 (first frame of AFTER)"
+        )
+        system_parts = [
+            f"You write one concise MiniMax H3 {mode_desc}.",
+            "Write natural visual transition prose describing the continuous camera move, lighting shift, and "
+            "subjects connecting Picture 1 into Picture 2. Honor any requested camera movement and seam_mode.",
+            "STRICT RULES: Do NOT include `@imageN`, `@videoN`, `@audioN`, `@chunk`, or `<Video 1>` tags. "
+            "Do NOT use screen-FX or film-artifact words (`lens flare`, `light leak`, `flicker`, `overlay`, "
+            "`vignette`, `grain`, `35mm`, `16mm`, `anamorphic`, `vintage`, `analog`, `scratches`, `letterbox`, `VHS`, `CRT`).",
+            f"Reply with a single flat JSON object: {json_example}.",
+            "Put the ready-to-render bridge transition prose in `prompt`, and a concise 1-sentence director's note in `note`.",
+        ]
+    else:
+        system_parts = [
+            "You write one concise MiniMax H3 insertion-bridge prompt that connects the closing moments of the BEFORE clip "
+            "smoothly into the opening moments of the AFTER clip.",
+            "H3 insertion bridges render between the carried tail of BEFORE and the frozen opening of AFTER without external "
+            "reference slots: describe subjects, clothing, setting, camera movement, lighting change, and continuous soundscape "
+            "directly in natural visual prose. Do NOT include `@imageN`, `@videoN`, `@audioN`, or `@chunk` tags.",
+            f"Reply with a single flat JSON object: {json_example}.",
+            "Put the ready-to-render bridge transition prompt in `prompt`, and a concise 1-sentence director's note in `note`.",
+        ]
     if story["format"].strip():
         system_parts.append(f"Creative format / style guidance: {story['format'].strip()}")
     if story["rules"].strip():
@@ -5125,12 +5222,40 @@ async def draft_bridge_prompt(
     if cast_block:
         user_parts.append(cast_block)
 
-    if eff_bridge_frames:
+    if eff_mode == "edit":
+        user_parts.append(
+            f"Bridge mode: edit (zero-time in-place FL2VA replace across {eff_left} frames before cut + "
+            f"{eff_right} frames after cut = {eff_bridge_frames} frames, {eff_bridge_frames / FPS:.2f}s)."
+        )
+        user_parts.append(
+            f"Audio mode: {eff_audio_mode} "
+            + ("(original untouched audio is kept and pinned during generation)."
+               if eff_audio_mode == "keep_original"
+               else "(fresh synchronized transition audio will be generated).")
+        )
+    elif eff_mode == "flf2va":
+        if eff_bridge_frames:
+            user_parts.append(f"Bridge mode: flf2va insert, {eff_bridge_frames} frames ({eff_bridge_frames / FPS:.2f}s).")
+        else:
+            user_parts.append("Bridge mode: flf2va insert.")
+    elif eff_bridge_frames:
         user_parts.append(f"Bridge length: {eff_bridge_frames} frames ({eff_bridge_frames / FPS:.2f}s).")
+
+    if eff_camera:
+        cam_bits = [
+            f"{k}={eff_camera[k]}"
+            for k in ("movement", "direction", "speed", "amplitude", "movement_id", "variant_id")
+            if eff_camera.get(k)
+        ]
+        if cam_bits:
+            user_parts.append("Requested camera movement: " + ", ".join(cam_bits))
+    if eff_mode in ("flf2va", "edit"):
+        user_parts.append(f"Seam handling (seam_mode): {eff_seam_mode}")
 
     before_lines = [f"BEFORE clip: Clip {before_idx + 1} ({clean_before_id})"]
     if before_src:
-        before_lines.append(f"Visual source: {before_src} ({len(before_imgs)} closing keyframe(s) attached)")
+        anchor_lbl = "anchor keyframe(s) ending at outgoing Picture 1" if eff_mode in ("flf2va", "edit") else "closing keyframe(s)"
+        before_lines.append(f"Visual source: {before_src} ({len(before_imgs)} {anchor_lbl} attached)")
     if str(before_box.get("beat") or "").strip():
         before_lines.append(f"Beat: {str(before_box['beat']).strip()}")
     if str(before_box.get("prompt") or "").strip():
@@ -5141,7 +5266,8 @@ async def draft_bridge_prompt(
 
     after_lines = [f"AFTER clip: Clip {after_idx + 1} ({clean_after_id})"]
     if after_src:
-        after_lines.append(f"Visual source: {after_src} ({len(after_imgs)} opening keyframe(s) attached)")
+        anchor_lbl = "anchor keyframe(s) starting at incoming Picture 2" if eff_mode in ("flf2va", "edit") else "opening keyframe(s)"
+        after_lines.append(f"Visual source: {after_src} ({len(after_imgs)} {anchor_lbl} attached)")
     if str(after_box.get("beat") or "").strip():
         after_lines.append(f"Beat: {str(after_box['beat']).strip()}")
     if str(after_box.get("prompt") or "").strip():
@@ -5191,6 +5317,7 @@ async def draft_bridge_prompt(
             }
 
     stripped_bridge = rules._strip_chunk_mention(parsed_bridge["prompt"])
+    stripped_bridge = re.sub(r"<Video \d+>\s*", "", stripped_bridge, flags=re.IGNORECASE)
     no_refs = {"image": set(), "audio": set(), "video": set(), "video_audio": set()}
     no_shared = {"image": set(), "audio": set(), "video": set()}
     bridge_prompt = _sanitize_mentions(stripped_bridge, no_refs, no_shared, notes=[]).strip()

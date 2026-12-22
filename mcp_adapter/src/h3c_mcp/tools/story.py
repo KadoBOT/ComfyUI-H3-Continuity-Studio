@@ -238,8 +238,13 @@ class StoryTools(ToolGroup):
         before_box_id: str | None = None,
         after_box_id: str | None = None,
         bridge_frames: int | None = None,
+        bridge_mode: Literal['insert', 'flf2va', 'edit'] | None = None,
+        left_frames: StrictInt | None = None,
+        right_frames: StrictInt | None = None,
+        camera: dict[str, Any] | None = None,
+        seam_mode: Literal['auto', 'motion_blur', 'rack_focus', 'foreground_pass'] | None = None,
     ) -> dict[str, Any]:
-        """Draft a synchronous AI chunk-edit patch prompt (/h3c/story/chunk-edit) or bridge prompt (/h3c/story/bridge-draft)."""
+        """Draft a synchronous AI chunk-edit patch prompt (/h3c/story/chunk-edit) or Join Bridge prompt (/h3c/story/bridge-draft for insert, flf2va, or edit bridges)."""
         if target.kind != 'native':
             raise StudioError('Story drafting requires a native project target.', code='unsupported_target_operation')
         try:
@@ -270,10 +275,26 @@ class StoryTools(ToolGroup):
             return self.post('/h3c/story/chunk-edit', body, timeout=self.client.long_timeout)
         if not before_box_id or not after_box_id:
             raise StudioError('bridge draft requires before_box_id and after_box_id.', code='invalid_arguments')
+        if bridge_frames is not None and (isinstance(bridge_frames, bool) or bridge_frames <= 0):
+            raise StudioError('bridge_frames must be a positive integer.', code='invalid_arguments')
+        if left_frames is not None and left_frames < 1:
+            raise StudioError('left_frames must be >= 1.', code='invalid_arguments')
+        if right_frames is not None and right_frames < 1:
+            raise StudioError('right_frames must be >= 1.', code='invalid_arguments')
+        if audio_mode is not None and audio_mode not in ('keep_original', 'regenerate'):
+            raise StudioError('bridge audio_mode must be keep_original or regenerate.', code='invalid_arguments')
         body['before_box_id'] = before_box_id
         body['after_box_id'] = after_box_id
-        if bridge_frames is not None:
-            body['bridge_frames'] = bridge_frames
+        optional_bridge = dict(
+            bridge_frames=bridge_frames,
+            bridge_mode=bridge_mode,
+            left_frames=left_frames,
+            right_frames=right_frames,
+            camera=camera,
+            seam_mode=seam_mode,
+            audio_mode=audio_mode,
+        )
+        body.update({k: v for k, v in optional_bridge.items() if v is not None})
         return self.post('/h3c/story/bridge-draft', body, timeout=self.client.long_timeout)
 
     @studio_tool(

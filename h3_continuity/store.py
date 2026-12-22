@@ -155,7 +155,8 @@ def played_frames(entry):
 
 
 def sequence_seconds(manifest, bridges=()):
-    return seconds(sum(played_frames(e) for e in [*manifest["segments"], *bridges]))
+    inserting = [e for e in bridges if (e.get("timeline") or {}).get("mode", "insert") != "edit"]
+    return seconds(sum(played_frames(e) for e in [*manifest["segments"], *inserting]))
 
 
 def resolve_base(manifest, continue_from):

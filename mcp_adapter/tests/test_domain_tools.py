@@ -280,3 +280,70 @@ class DomainTest(unittest.TestCase):
         self.host.routes[('GET', '/view?filename=out.mp4&subfolder=&type=output')] = (200, b'mp4bytes', {'Content-Type': 'video/mp4'})
         dl = self.tools.h3_download_media(str(self.root / 'out.mp4'), filename='out.mp4')
         self.assertEqual(dl['size'], 8)
+
+    def test_story_draft_bridge_forwards_join_bridge_params(self):
+        self.route('POST', '/h3c/story/bridge-draft', {'ok': True, 'prompt': 'Whip pan right into the sunlit kitchen.'})
+        cam = {
+            'movement_id': 'move-whip-pan',
+            'variant_id': 'whip-right',
+            'movement': 'Whip-pan',
+            'direction': 'right',
+            'speed': 'fast',
+            'amplitude': 'large',
+        }
+        res = self.tools.h3_story_draft(
+            kind='bridge',
+            target=self.target,
+            expected_revision=self.rev,
+            instruction='Sweep smoothly from bar to kitchen',
+            before_box_id='a',
+            after_box_id='b',
+            bridge_mode='edit',
+            left_frames=18,
+            right_frames=19,
+            camera=cam,
+            seam_mode='motion_blur',
+            audio_mode='keep_original',
+        )
+        self.assertTrue(res['ok'])
+        posted = json.loads(self.host.requests[-1]['body'])
+        self.assertEqual(posted['before_box_id'], 'a')
+        self.assertEqual(posted['after_box_id'], 'b')
+        self.assertEqual(posted['bridge_mode'], 'edit')
+        self.assertEqual(posted['left_frames'], 18)
+        self.assertEqual(posted['right_frames'], 19)
+        self.assertEqual(posted['camera'], cam)
+        self.assertEqual(posted['seam_mode'], 'motion_blur')
+        self.assertEqual(posted['audio_mode'], 'keep_original')
+        self.assertNotIn('bridge_frames', posted)
+
+        res_flf = self.tools.h3_story_draft(
+            kind='bridge',
+            target=self.target,
+            expected_revision=self.rev,
+            before_box_id='a',
+            after_box_id='b',
+            bridge_mode='flf2va',
+            bridge_frames=37,
+            seam_mode='rack_focus',
+        )
+        self.assertTrue(res_flf['ok'])
+        posted_flf = json.loads(self.host.requests[-1]['body'])
+        self.assertEqual(posted_flf['bridge_mode'], 'flf2va')
+        self.assertEqual(posted_flf['bridge_frames'], 37)
+        self.assertEqual(posted_flf['seam_mode'], 'rack_focus')
+        self.assertNotIn('left_frames', posted_flf)
+        self.assertNotIn('right_frames', posted_flf)
+        self.assertNotIn('audio_mode', posted_flf)
+
+        with self.assertRaises(StudioError) as err:
+            self.tools.h3_story_draft(
+                kind='bridge',
+                target=self.target,
+                expected_revision=self.rev,
+                before_box_id='a',
+                after_box_id='b',
+                bridge_mode='edit',
+                audio_mode='invalid_audio_mode',
+            )
+        self.assertEqual(err.exception.code, 'invalid_arguments')

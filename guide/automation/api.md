@@ -43,7 +43,7 @@ An example body (no execution selectors or graph):
 }
 ```
 
-The three clips and the 29-frame bridge splice to exactly 277 frames. Native output is 24 fps, geometry is a multiple of 32, `context_frames` is 22, 39, 90 or 141, bridge lengths are 12, 29 or 46 frames, and at most nine reference pictures and three reference audios apply to a clip.
+The three clips and the 29-frame bridge splice to exactly 277 frames. Native output is 24 fps, geometry is a multiple of 32, `context_frames` is 22, 39, 90 or 141, `insert` bridge lengths are 12, 29 or 46 frames (`flf2va` and zero-time `edit` Join Bridges support `10..120` frames with `17k + 3` presets `20, 37, 54, 71, 88` / `105` and Managed API `selection: {"kind": "bridges", "ids": [...]}`), and at most nine reference pictures and three reference audios apply to a clip.
 
 ## Revisions, plans and idempotency
 
@@ -108,7 +108,7 @@ In addition to the managed `/h3c/api/v1/*` project API above, the Studio backend
 | Route | Purpose |
 | --- | --- |
 | `POST /h3c/story/chunk-edit` | Multi-turn **AI Assist** for an `[In, Out]` patch (`ai_chunk`, `keyframe_chunk`, or `audio_patch`). Routes chunk video/audio/keyframes through `H3C_ChunkMediaSource` according to the active model family and returns a drafted prompt plus recommended exit/audio/`@chunk` settings without queuing GPU renders. |
-| `POST /h3c/story/bridge-draft` | **AI Draft Bridge**: inspects both adjacent clips' closing/opening frames and prompts to propose an insertion-bridge prompt (never auto-renders). |
+| `POST /h3c/story/bridge-draft` | **AI Draft Bridge**: inspects both adjacent clips' boundary frames and prompts (supporting `insert`, `flf2va`, and zero-time `edit` modes with `camera`, `seam_mode`, and `audio_mode`) to propose a CFG=1-safe transition prompt (never auto-renders). |
 | `POST /h3c/patches/extract-frame` | Extracts a clip-local 24 fps frame (supporting 24/48/72 fps takes and archived `source_take` clips) as PNG via pure PyAV for **Download frame** and **Fix with AI**. |
 | `POST /h3c/timeline/flatten` | Two-tier **Bake edits** endpoint. Evaluates eligibility (`dry_run: true` supported), rejects active unrendered draft patches (`blocked: true`), executes lossless CPU **Instant Flatten** synchronously when eligible, or returns a **GPU Flatten** plan for ComfyUI execution. |
 

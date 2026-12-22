@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from pydantic import ValidationError
 
 from h3c_mcp.tools import StudioTools, Target, TimelineOperation
 from h3c_mcp.transport import StudioClient, StudioError
@@ -490,6 +491,218 @@ class TimelineEditTest(unittest.TestCase):
             TimelineOperation(op='set_story', story_patch={'dialogue_mode': 'opera'}),
             TimelineOperation(op='set_story', story_patch={'prompt_detail': 'ultra'}),
             TimelineOperation(op='set_story', story_patch={'idea_images': ['not-a-dict.png']}),
+        ]
+        for bad_op in bad_ops:
+            with self.subTest(op=bad_op.op, bad_op=bad_op.model_dump(exclude_none=True)):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(self.target, copy.deepcopy(self.rev), [bad_op])
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_upsert_and_remove_bridge_insert_flf2va_edit_and_requires(self):
+        self.doc['timeline']['boxes'].append({'id': 'b2', 'frames': 68, 'seed': 42, 'cut': True, 'prompt': 'Kitchen'})
+        self.doc['timeline']['boxes'].append({'id': 'b3', 'frames': 68, 'seed': 99, 'cut': True, 'prompt': 'Roof'})
+
+        # 1. Pure legacy insert bridge omits join-bridges-1 from requires and preserves uint64 seeds.
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(
+                op='upsert_bridge',
+                box_id='b2',
+                bridge_mode='insert',
+                bridge_frames=29,
+                seed='18446744073709551611',
+                bridge_prompt='Smooth dolly push across the corridor.',
+            )],
+        )
+        self.assertEqual(res1['applied_operations'], ['upsert_bridge:b2'])
+        saved1 = json.loads(res1['document_json'])
+        self.assertNotIn('requires', saved1['timeline'])
+        self.assertEqual(saved1['timeline']['boxes'][0]['seed'], 18446744073709551615)
+        self.assertEqual(len(saved1['timeline']['bridges']), 1)
+        br1 = saved1['timeline']['bridges'][0]
+        self.assertEqual(br1['before'], 'b2')
+        self.assertEqual(br1['mode'], 'insert')
+        self.assertEqual(br1['frames'], 29)
+        self.assertEqual(br1['seed'], 18446744073709551611)
+        self.assertEqual(br1['prompt'], 'Smooth dolly push across the corridor.')
+        self.assertNotIn('seam_mode', br1)
+        self.assertNotIn('audio_mode', br1)
+        self.assertNotIn('bypass', br1)
+
+        # 2. Switch b2 to flf2va via box_index with camera + seam_mode -> injects join-bridges-1.
+        cam = {
+            'movement_id': 'move-whip-pan',
+            'variant_id': 'whip-right',
+            'movement': 'Whip-pan',
+            'direction': 'right',
+            'speed': 'fast',
+            'amplitude': 'large',
+        }
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(
+                op='upsert_bridge',
+                box_index=1,
+                bridge_mode='flf2va',
+                bridge_frames=37,
+                bridge_camera=cam,
+                seam_mode='motion_blur',
+                bridge_prompt='Continuous whip-pan right from neon bar into warm kitchen.',
+            )],
+        )
+        saved2 = json.loads(res2['document_json'])
+        self.assertIn('join-bridges-1', saved2['timeline']['requires'])
+        self.assertEqual(len(saved2['timeline']['bridges']), 1)
+        br2 = saved2['timeline']['bridges'][0]
+        self.assertEqual(br2['mode'], 'flf2va')
+        self.assertEqual(br2['frames'], 37)
+        self.assertEqual(br2['camera'], cam)
+        self.assertEqual(br2['seam_mode'], 'motion_blur')
+        self.assertEqual(br2['seed'], 18446744073709551611)
+        self.assertNotIn('left', br2)
+        self.assertNotIn('right', br2)
+        self.assertNotIn('audio_mode', br2)
+
+        # 3. Switch b2 to zero-time edit bridge with left/right, audio_mode, bypass=True (drops frames).
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(
+                op='upsert_bridge',
+                box_id='b2',
+                bridge_mode='edit',
+                left_frames=18,
+                right_frames=19,
+                seam_mode='rack_focus',
+                bridge_audio_mode='keep_original',
+                bypass=True,
+            )],
+        )
+        saved3 = json.loads(res3['document_json'])
+        br3 = saved3['timeline']['bridges'][0]
+        self.assertEqual(br3['mode'], 'edit')
+        self.assertEqual(br3['left'], 18)
+        self.assertEqual(br3['right'], 19)
+        self.assertEqual(br3['seam_mode'], 'rack_focus')
+        self.assertEqual(br3['audio_mode'], 'keep_original')
+        self.assertIs(br3['bypass'], True)
+        self.assertEqual(br3['camera'], cam)
+        self.assertNotIn('frames', br3)
+        self.assertIn('join-bridges-1', saved3['timeline']['requires'])
+
+        # 4. Shorthand bridge dict merged with explicit overrides (also add insert bridge with bypass=True on b3).
+        res4 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 4, 'snapshot': 1},
+            [
+                TimelineOperation(
+                    op='upsert_bridge',
+                    bridge={'before': 'b2', 'audio_mode': 'regenerate', 'seam_mode': 'foreground_pass'},
+                    bridge_camera={
+                        'movement_id': '  move-whip-pan  ',
+                        'variant_id': '  whip-right  ',
+                        'movement': '  Whip-pan  ',
+                        'direction': '  right  ',
+                        'speed': ' fast ',
+                        'amplitude': ' large ',
+                    },
+                    bypass=False,
+                ),
+                TimelineOperation(
+                    op='upsert_bridge',
+                    box_id='b3',
+                    bridge_mode='insert',
+                    bridge_frames=12,
+                    bypass=True,
+                ),
+            ],
+        )
+        saved4 = json.loads(res4['document_json'])
+        by_before4 = {b['before']: b for b in saved4['timeline']['bridges']}
+        self.assertEqual(by_before4['b2']['audio_mode'], 'regenerate')
+        self.assertEqual(by_before4['b2']['seam_mode'], 'foreground_pass')
+        self.assertEqual(by_before4['b2']['camera'], {
+            'movement_id': 'move-whip-pan',
+            'variant_id': 'whip-right',
+            'movement': 'Whip-pan',
+            'direction': 'right',
+            'speed': 'fast',
+            'amplitude': 'large',
+        })
+        self.assertIs(by_before4['b2'].get('bypass', False), False)
+        self.assertIs(by_before4['b3']['bypass'], True)
+        self.assertIn('join-bridges-1', saved4['timeline']['requires'])
+
+        # 5. remove_bridge removes target bridges cleanly while leaving cut=True intact.
+        res5 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 5, 'snapshot': 1},
+            [
+                TimelineOperation(op='remove_bridge', box_id='b2'),
+                TimelineOperation(op='remove_bridge', box_index=2),
+            ],
+        )
+        self.assertEqual(res5['applied_operations'], ['remove_bridge:b2', 'remove_bridge:b3'])
+        saved5 = json.loads(res5['document_json'])
+        self.assertEqual(saved5['timeline']['bridges'], [])
+        boxes5 = {b['id']: b for b in saved5['timeline']['boxes']}
+        self.assertTrue(boxes5['b2']['cut'])
+        self.assertTrue(boxes5['b3']['cut'])
+        self.assertNotIn('join-bridges-1', saved5['timeline'].get('requires', []))
+
+    def test_upsert_and_remove_bridge_validation_errors(self):
+        self.doc['timeline']['boxes'] = [
+            {'id': 'b1', 'frames': 90, 'seed': 1, 'prompt': 'A'},
+            {'id': 'b2', 'frames': 68, 'seed': 2, 'cut': False, 'prompt': 'B continuing'},
+            {'id': 'b3', 'frames': 20, 'seed': 3, 'cut': True, 'loop_to_start': True, 'prompt': 'C looped'},
+        ]
+
+        # Reject retired/invented anchor_mode at the Pydantic model level.
+        with self.assertRaises(ValidationError):
+            TimelineOperation(op='upsert_bridge', box_id='b3', anchor_mode='strict')
+
+        bad_ops = [
+            # Missing target
+            TimelineOperation(op='upsert_bridge', bridge_mode='flf2va', bridge_frames=37),
+            # Box 0 has no predecessor
+            TimelineOperation(op='upsert_bridge', box_id='b1', bridge_mode='insert', bridge_frames=29),
+            # Continuing box (cut=False) cannot host a bridge
+            TimelineOperation(op='upsert_bridge', box_id='b2', bridge_mode='edit', left_frames=18, right_frames=19),
+            # Invalid insert preset length
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='insert', bridge_frames=20),
+            # flf2va out of 10..120 range
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_frames=9),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_frames=121),
+            # Mismatched bridge_frames on edit
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='edit', bridge_frames=37),
+            # Mismatched left/right on insert and flf2va
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='insert', left_frames=10, right_frames=10),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', left_frames=10, right_frames=10),
+            # seam_mode forbidden on insert
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='insert', bridge_frames=29, seam_mode='motion_blur'),
+            # keep_original audio_mode forbidden on insert and flf2va
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='insert', bridge_frames=29, bridge_audio_mode='keep_original'),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_frames=37, bridge_audio_mode='keep_original'),
+            # edit bounds: left < 1, total < 10, total > 120
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='edit', left_frames=0, right_frames=15),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='edit', left_frames=5, right_frames=4),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='edit', left_frames=60, right_frames=61),
+            # edit leaving < 2 surviving frames on loop_to_start final clip (20 - 19 = 1 < 2)
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='edit', left_frames=10, right_frames=19),
+            # Unknown field in shorthand bridge dict (e.g. anchor_mode)
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge={'mode': 'edit', 'left': 10, 'right': 10, 'anchor_mode': 'edge'}),
+            # Invalid camera object (unknown key, bad speed, empty movement, variant_id without movement_id)
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': 'pan', 'bogus': 1}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': 'pan', 'speed': 'warp'}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'direction': 'left'}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': '   '}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': 'Whip-pan', 'variant_id': 'whip-right'}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement_id': '   ', 'variant_id': 'whip-right', 'movement': 'Whip-pan'}),
+            # remove_bridge missing target or nonexistent bridge
+            TimelineOperation(op='remove_bridge'),
+            TimelineOperation(op='remove_bridge', box_id='b3'),
         ]
         for bad_op in bad_ops:
             with self.subTest(op=bad_op.op, bad_op=bad_op.model_dump(exclude_none=True)):
