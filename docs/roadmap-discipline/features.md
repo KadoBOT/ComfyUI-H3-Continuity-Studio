@@ -77,34 +77,35 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 299,
+  "revision": 300,
   "phase": "Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes",
-  "active_features": ["FV2"],
-  "focus_feature": "FV2",
+  "active_features": ["QH1"],
+  "focus_feature": "QH1",
   "goal": "Ship fast folder-first Project Library with mandatory General folder, instant dual-video sequential Full Video playback, QueueFeed/export hardening, and Mobile More & Bridge fixes.",
   "done_when": "LF1-VG1 pass all per-task reviews, whole-branch review, and full host/MCP/docs verification gates cleanly.",
-  "last_completed": "FV1 (Task 4) passing and review-approved at 69d81d9.",
-  "in_progress": "Dispatching Task 5 (FV2: Studio sequential Full Video integration, activePlayer transport, and explicit Export master/video).",
+  "last_completed": "FV2 (Task 5) passing and review-approved at 04667e2 (Full Video sequential playback workstream FV1-FV2 done).",
+  "in_progress": "Dispatching Task 6 (QH1: QueueFeed/lookupRunState/progressText reliability and backend export concurrency hardening).",
   "next": {
-    "action": "Implement and review Task 5 (FV2) in worktree feat/library-full-video-queue-mobile.",
-    "reason": "Wires Task 4's SequencePlayer into Studio and eliminates automatic buildVideo() calls on preview."
+    "action": "Implement and review Task 6 (QH1) in worktree feat/library-full-video-queue-mobile.",
+    "reason": "Eliminates silent QueueFeed stalls and isolates explicit Master/Video export from active render queues."
   },
   "files": [
-    "h3_continuity/timeline_node.py",
-    "web/h3c_sequence_player.mjs",
-    "tests/web/sequence_player.test.mjs"
+    "web/h3c_studio.mjs",
+    "web/h3c_timeline_editor.mjs",
+    "web/h3c_partial_video.mjs",
+    "tests/web/on_demand_video_ui.test.mjs"
   ],
   "repository": {
     "branch": "feat/library-full-video-queue-mobile",
-    "head": "69d81d9",
+    "head": "04667e2",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
     "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
-    "last_run": "Task 4 Fix Round 1: 18/18 Node, 10/10 test_on_demand_video_core.py, 8/8 test_on_demand_status_and_route.py; re-review clean.",
+    "last_run": "Task 5 Fix Round 1: 45/45 targeted + 540/540 tests/web/*.test.mjs OK; re-review clean.",
     "status": "passed",
-    "detail": "LF1-LF3 and FV1 passing and review-approved."
+    "detail": "LF1-LF3 and FV1-FV2 passing and review-approved."
   },
   "blockers": [],
   "reload": [

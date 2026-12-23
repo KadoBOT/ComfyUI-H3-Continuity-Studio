@@ -16,11 +16,11 @@
   - *Behavior:* `status.soundtrack_files` additive status field, pure `buildSequencePlaylist()`, and dual-`<video>` `SequencePlayer` (`<=2` videos, gap timer, soundtrack replacement, live append, `release()`).
   - *Evidence:* Commits `8f3ec72`, `69d81d9`; 18/18 Node (`sequence_player.test.mjs` + `web_syntax.test.mjs`), 10/10 `test_on_demand_video_core.py`, 8/8 `test_on_demand_status_and_route.py` OK; Fix Round 1 re-review confirmed all 4 findings resolved.
 
-- [ ] **FV2** (State: `active` | Verification: `node --test tests/web/on_demand_video_ui.test.mjs tests/web/partial_video.test.mjs`)
+- [x] **FV2** (State: `passing` | Verification: `node --test tests/web/on_demand_video_ui.test.mjs tests/web/partial_video.test.mjs`)
   - *Behavior:* Instant sequential Full Video / Video so far / Play join in `Studio`, unified `activePlayer()` transport, and explicit `Export master` / `Export video`.
-  - *Evidence:* Pending Task 5.
+  - *Evidence:* Commits `e700d73`, `04667e2`; 45/45 targeted + 540/540 `tests/web/*.test.mjs` OK; Fix Round 1 re-review confirmed all 3 findings addressed cleanly.
 
-- [ ] **QH1** (State: `not_started` | Verification: `node --test tests/web/queue_feed.test.mjs && python -m unittest tests/python/test_on_demand_video_core.py -v`)
+- [ ] **QH1** (State: `active` | Verification: `node --test tests/web/queue_feed.test.mjs && python -m unittest tests/python/test_on_demand_video_core.py -v`)
   - *Behavior:* Sequential `/queue`→`/history` `lookupRunState()`, single-flight `reconcile()`, 2-strike `'gone'`, transient `post()` retry, always-visible `feedNote`, `stacks.substitute` off `sequence_lock`, atomic `store._dump_manifest()` retry, bounded encoder threads.
   - *Evidence:* Pending Task 6.
 
