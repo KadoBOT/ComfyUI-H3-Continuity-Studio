@@ -1,0 +1,33 @@
+### Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes
+
+- [ ] **LF1** (State: `active` | Verification: `python -m unittest tests/python/test_studio_db.py -v`)
+  - *Behavior:* Mandatory `"General"` folder migration, `checkpoint_name` column, non-empty folder enforcement, protected `"General"`, `move_to` on folder delete, and targeted in-tx FTS folder updates.
+  - *Evidence:* Pending implementation (Task 1).
+
+- [ ] **LF2** (State: `not_started` | Verification: `python -m unittest tests/python/test_library_service.py tests/test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v`)
+  - *Behavior:* Scalar-only SQLite library listing, mtime `_RENDERED_CACHE`, `include_projects=0|1`, `O(1)` `_get_item()`, route updates, and MCP tool/doc/skill parity.
+  - *Evidence:* Pending Task 2.
+
+- [ ] **LF3** (State: `not_started` | Verification: `node --test tests/web/library_manager.test.mjs`)
+  - *Behavior:* Folder-first `<details>` lazy accordion Library UI, single-folder expansion, destination folder picker on folder delete, mandatory folder picker on New Project preserving blank drafts.
+  - *Evidence:* Pending Task 3.
+
+- [ ] **FV1** (State: `not_started` | Verification: `node --test tests/web/sequence_player.test.mjs && python -m unittest tests/python/test_on_demand_video_core.py -v`)
+  - *Behavior:* `status.soundtrack_files` additive status field, pure `buildSequencePlaylist()`, and dual-`<video>` `SequencePlayer` (`<=2` videos, gap timer, soundtrack replacement, live append, `release()`).
+  - *Evidence:* Pending Task 4.
+
+- [ ] **FV2** (State: `not_started` | Verification: `node --test tests/web/on_demand_video_ui.test.mjs tests/web/partial_video.test.mjs`)
+  - *Behavior:* Instant sequential Full Video / Video so far / Play join in `Studio`, unified `activePlayer()` transport, and explicit `Export master` / `Export video`.
+  - *Evidence:* Pending Task 5.
+
+- [ ] **QH1** (State: `not_started` | Verification: `node --test tests/web/queue_feed.test.mjs && python -m unittest tests/python/test_on_demand_video_core.py -v`)
+  - *Behavior:* Sequential `/queue`→`/history` `lookupRunState()`, single-flight `reconcile()`, 2-strike `'gone'`, transient `post()` retry, always-visible `feedNote`, `stacks.substitute` off `sequence_lock`, atomic `store._dump_manifest()` retry, bounded encoder threads.
+  - *Evidence:* Pending Task 6.
+
+- [ ] **MB1** (State: `not_started` | Verification: `node --test tests/web/studio_navigation.test.mjs tests/web/bridges_line.test.mjs`)
+  - *Behavior:* Mobile "More" page aligned icons/labels with desktop round-trip; Mobile Timeline bridge diamond/marker exemption + 44×44 `::after` touch targets + scrollIntoView + narrow-screen Bridge spacing.
+  - *Evidence:* Pending Task 7.
+
+- [ ] **VG1** (State: `not_started` | Verification: `node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site`)
+  - *Behavior:* Module version stamping, user docs sync (`docs/TIMELINE-FULL-VIDEO.md`, `guide/output/full-video-and-projects.md`), whole-branch final review, and full verification gate.
+  - *Evidence:* Pending Task 8.

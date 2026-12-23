@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 33 (`CA1`–`CA5`, Physical Axis Camera Categorization & 2-Axis Combiner + camera-spill guardrails) complete on `feat/camera-axis-combos` after merging `origin/main` (Phases 28–32).
-**Current Phase:** Phase 33: Physical Axis Camera Categorization & 2-Axis Combiner
+**Status:** Phase 34 (`LF1`–`VG1`, Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes) in progress on `feat/library-full-video-queue-mobile`.
+**Current Phase:** Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes
 
 ## Phase Ledgers
+
+- [Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes](phases/2026-12-23-library-full-video-queue-mobile.md)
 
 - [Physical Axis Camera Categorization & 2-Axis Combiner](phases/2026-12-22-camera-axis-combos.md)
 
@@ -75,44 +77,41 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 294,
-  "phase": "Phase 33: Physical Axis Camera Categorization & 2-Axis Combiner",
-  "active_features": [],
-  "focus_feature": "None",
-  "goal": "Merge Phase 33 (Physical Axis Camera Categorization, 2-Axis Combiner, and camera-spill guardrails, CA1-CA5) cleanly onto main for v2.12.0 release.",
-  "done_when": "CA1-CA5 pass full verification gates cleanly with main merged, PR #162 merges, and v2.12.0 is tagged and released.",
-  "last_completed": "CA5 complete on 44472a2 and reconciled cleanly with origin/main (Phases 28-32).",
-  "in_progress": "None",
+  "revision": 295,
+  "phase": "Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes",
+  "active_features": ["LF1"],
+  "focus_feature": "LF1",
+  "goal": "Ship fast folder-first Project Library with mandatory General folder, instant dual-video sequential Full Video playback, QueueFeed/export hardening, and Mobile More & Bridge fixes.",
+  "done_when": "LF1-VG1 pass all per-task reviews, whole-branch review, and full host/MCP/docs verification gates cleanly.",
+  "last_completed": "Approved design spec and 8-task implementation plan; isolated worktree created on feat/library-full-video-queue-mobile.",
+  "in_progress": "Dispatching Task 1 (LF1: SQLite mandatory folders schema, migration, and targeted FTS).",
   "next": {
-    "action": "Merge PR #162 into main and cut release v2.12.0.",
-    "reason": "Phases 30-33 (PRs #157, #160, #161, #162) are cleanly reconciled onto main."
+    "action": "Implement and review Task 1 (LF1) in worktree feat/library-full-video-queue-mobile.",
+    "reason": "Tasks 2 and 3 depend on studio_db.DEFAULT_FOLDER, checkpoint_name, and mandatory-folder semantics."
   },
   "files": [
-    "web/h3c_camera_catalog.mjs",
-    "web/h3c_camera_picker.mjs",
-    "h3_continuity/prompt_spec.py",
-    "web/h3c_prompt_spec.mjs",
-    "h3_continuity/agent_api/projects.py",
-    "mcp_adapter/src/h3c_mcp/tools/timeline.py"
+    "docs/superpowers/specs/2026-12-23-library-full-video-queue-mobile-design.md",
+    "docs/superpowers/plans/2026-12-23-library-full-video-queue-mobile.md",
+    "docs/roadmap-discipline/phases/2026-12-23-library-full-video-queue-mobile.md"
   ],
   "repository": {
-    "branch": "feat/camera-axis-combos",
-    "head": "826d1ab",
+    "branch": "feat/library-full-video-queue-mobile",
+    "head": "79bbcd1",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && test_skill_pack.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
-    "last_run": "Reconciled with origin/main (Phases 28-32); running final full verification gate.",
-    "status": "passed",
-    "detail": "CA1-CA5 passing; reconciled cleanly with main (Phases 28-32)."
+    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
+    "last_run": "Baseline node tests/run.mjs running in worktree.",
+    "status": "pending",
+    "detail": "Baseline test suite launched in isolated worktree."
   },
   "blockers": [],
   "reload": [
     "docs/roadmap-discipline/features.md",
-    "docs/roadmap-discipline/phases/2026-12-22-camera-axis-combos.md",
-    "docs/superpowers/specs/2026-12-22-camera-axis-combos-design.md",
-    "docs/superpowers/plans/2026-12-22-camera-axis-combos.md"
+    "docs/roadmap-discipline/phases/2026-12-23-library-full-video-queue-mobile.md",
+    "docs/superpowers/specs/2026-12-23-library-full-video-queue-mobile-design.md",
+    "docs/superpowers/plans/2026-12-23-library-full-video-queue-mobile.md"
   ]
 }
 ```
