@@ -937,3 +937,120 @@ test('test_lazy_per_step_preparation_and_rollback', () => {
     (err) => err.status === 400 && /Clip 2/.test(err.message) && /b2/.test(err.message),
   );
 });
+
+test('test_editor_queue_concurrent_stale_calls_run_single_preflight_and_dialog', async () => {
+  const body = setupDialogDom();
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, prompt: 'One', seed: 10},
+      {id: 'b2', frames: 39, prompt: 'Two', seed: 20},
+    ],
+  };
+  const plan = makePlan({
+    order: ['b1', 'b2'],
+    boxes: [
+      {id: 'b1', number: 1, status: 'outdated', reason: 'Prompt changed', following_id: 'b2'},
+      {id: 'b2', number: 2, status: 'done'},
+    ],
+  });
+  let resolveRefresh;
+  const refreshPromise = new Promise((resolve) => { resolveRefresh = resolve; });
+  const {editor, calls} = makeEditor(doc, {
+    refresh: async () => {
+      calls.refresh += 1;
+      await refreshPromise;
+      editor.setStatus({
+        ok: true,
+        message: '2/2 done',
+        boxes: [
+          {id: 'b1', status: 'outdated'},
+          {id: 'b2', status: 'done'},
+        ],
+      });
+    },
+    batchPreflight: async () => {
+      calls.preflight += 1;
+      return {plan, snapshot: 'snap-1', isUnchanged: () => true};
+    },
+  });
+  assert.equal(editor.stale, true);
+
+  const p1 = editor.queue();
+  const p2 = editor.queue();
+  resolveRefresh();
+  await flushMicrotasks();
+
+  const dialogs = findAll(body, (n) => n.tagName === 'DIALOG');
+  assert.equal(calls.preflight, 1, 'concurrent stale queue() calls must trigger only one batchPreflight()');
+  assert.equal(dialogs.length, 1, 'concurrent stale queue() calls must open only one dialog');
+
+  buttonNamed(dialogs[0], 'Cancel').click();
+  await Promise.all([p1, p2]);
+  assert.equal(editor.batchBusy, false);
+  assert.equal(calls.queue.length, 0);
+  assert.equal(calls.queueSteps.length, 0);
+});
+
+test('test_prepare_batch_step_rejects_mid_batch_ineligible_box_and_layer_without_mutation', () => {
+  const {prepareBatchStep} = editorMod;
+  const cases = [
+    {label: 'source_take', extra: {source_take: '2026-01-01T00-00-00'}},
+    {label: 'freeze', extra: {freeze: {source_take: '2026-01-01T00-00-00', frame: 0}}},
+    {label: 'imported', extra: {imported: true}},
+  ];
+
+  for (const {label, extra} of cases) {
+    const state = {
+      version: 1,
+      boxes: [
+        {
+          id: 'b2',
+          frames: 56,
+          trim_out: 39,
+          cut: true,
+          seed: 222,
+          seed_mode: 'randomize',
+          prompt: 'Pinned',
+          layers: [{id: 'l1', seed: 333, seed_mode: 'randomize', prompt: 'Alt'}],
+          ...extra,
+        },
+      ],
+    };
+    const before = structuredClone(state);
+    let commits = 0;
+    let undos = 0;
+
+    assert.throws(
+      () => prepareBatchStep({
+        state,
+        step: {kind: 'box', id: 'b2', number: 2, role: 'outdated', unfreeze_ending: false},
+        context: 22,
+        undoStep: () => { undos += 1; },
+        commit: () => { commits += 1; },
+        nextSeed: () => 9999,
+      }),
+      (err) => err.status === 400 && /b2/.test(err.message) && /eligible/i.test(err.message),
+      `box step must reject ${label} with status 400`,
+    );
+    assert.deepEqual(state, before, `box step must leave ${label} clip unmodified`);
+    assert.equal(commits, 0);
+    assert.equal(undos, 0);
+
+    assert.throws(
+      () => prepareBatchStep({
+        state,
+        step: {kind: 'layer', id: 'l1', box_id: 'b2', box_number: 2, label: '2.2', role: 'outdated'},
+        context: 22,
+        undoStep: () => { undos += 1; },
+        commit: () => { commits += 1; },
+        nextSeed: () => 9999,
+      }),
+      (err) => err.status === 400 && /b2/.test(err.message) && /eligible/i.test(err.message),
+      `layer step must reject ${label} parent with status 400`,
+    );
+    assert.deepEqual(state, before, `layer step must leave ${label} parent clip unmodified`);
+    assert.equal(commits, 0);
+    assert.equal(undos, 0);
+  }
+});

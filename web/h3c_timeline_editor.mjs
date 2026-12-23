@@ -105,6 +105,9 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
       throw batchStepError(`Clip ${step.number ?? step.id} (${step.id}) was removed before it could be rendered.`);
     }
     const box = state.boxes[idx];
+    if (!isBatchEligible(box)) {
+      throw batchStepError(`Clip ${step.number ?? idx + 1} (${step.id}) is no longer eligible for batch rendering.`);
+    }
     const hasEdits = model.hasRenderableClipEdits(state, idx);
     const editBackup = hasEdits ? structuredClone(box) : null;
     const hadSeedProp = Object.hasOwn(box, 'seed');
@@ -146,6 +149,9 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
       throw batchStepError(`Clip ${step.box_number ?? step.box_id} (${step.box_id}) was removed before video ${step.label ?? step.id} could be rendered.`);
     }
     const box = state.boxes[idx];
+    if (!isBatchEligible(box)) {
+      throw batchStepError(`Clip ${step.box_number ?? idx + 1} (${step.box_id}) is no longer eligible for batch rendering video ${step.label ?? step.id}.`);
+    }
     const layer = (box.layers ?? []).find((item) => item.id === step.id);
     if (!layer) {
       throw batchStepError(`Video ${step.label ?? step.id} (${step.id}) was removed from Clip ${idx + 1} before it could be rendered.`);
@@ -3339,6 +3345,7 @@ export class TimelineEditor {
     if (this.promptDraftsReady?.() === false) return;
     if (this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
     if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
+    if (this.promptDraftsReady?.() === false || this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
     const remaining = this.remaining();
     const outdated = this.outdatedCount();
     if (!remaining && !outdated) return;
