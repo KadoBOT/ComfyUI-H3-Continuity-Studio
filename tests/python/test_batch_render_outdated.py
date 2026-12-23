@@ -826,6 +826,54 @@ class BatchPlanTest(unittest.TestCase):
         with open(manifest_path, "rb") as handle:
             self.assertEqual(handle.read(), before_bytes)
 
+    def test_batch_plan_waiting_bridge_on_missing_imported_clip_not_auto_rendered(self):
+        line = document(
+            [
+                box("imp", 56, cut=True, imported=True, import_name="missing.mp4"),
+                box("b2", 107, cut=True, prompt="After missing"),
+            ],
+            requires=["imported-videos-1"],
+            bridges=[{"before": "b2", "frames": 12, "seed": 5, "prompt": "Bridge imp->b2"}],
+        )
+        parsed = rules.parse(json.dumps(line))
+        manifest = self._manifest()
+        # Only b2 is rendered; imported clip imp has no media file on disk.
+        _save_box(self.folder, manifest, parsed, 1, video=_dummy_video(self.folder, "seg_0002.mp4"))
+        store.write_manifest(self.folder, manifest)
+
+        plan = self._plan(line)
+        self.assertEqual(len(plan["bridges_meta"]), 1)
+        bridge_meta = plan["bridges_meta"][0]
+        self.assertEqual(bridge_meta["status"], "waiting")
+        self.assertFalse(bridge_meta["can_auto_render"])
+        self.assertEqual(plan["unrendered_count"], 0)
+        self.assertEqual(plan["steps"], [])
+
+    def test_batch_plan_mutual_hard_dependency_cycle_metadata(self):
+        # Without unrendered clips: b1 <-> b2 form a mutual hard-dependency cycle.
+        line = document([box("b1", 107), box("b2", 102)])
+        parsed = rules.parse(json.dumps(line))
+        manifest = self._manifest()
+        _save_box(self.folder, manifest, parsed, 0, width=64, height=64)
+        _save_box(self.folder, manifest, parsed, 1, width=64, height=64)
+        store.write_manifest(self.folder, manifest)
+
+        new_known = {**KNOWN, "width": 96, "height": 96}
+        plan = self._plan(line, known=new_known, selected_outdated=None)
+        self.assertEqual(plan["unrendered_count"], 0)
+        self.assertFalse(plan["locked_required"]["b1"]["by_unrendered"])
+        self.assertEqual(plan["locked_required"]["b1"]["mutual_group"], ["b1", "b2"])
+        self.assertFalse(plan["locked_required"]["b2"]["by_unrendered"])
+        self.assertEqual(plan["locked_required"]["b2"]["mutual_group"], ["b1", "b2"])
+
+        # With pending Clip 3 continuing b2: both b1 and b2 are locked by unrendered work.
+        line_with_pending = document([box("b1", 107), box("b2", 102), box("b3", 102)])
+        plan_pending = self._plan(line_with_pending, known=new_known, selected_outdated=None)
+        self.assertTrue(plan_pending["locked_required"]["b1"]["by_unrendered"])
+        self.assertEqual(plan_pending["locked_required"]["b1"]["mutual_group"], [])
+        self.assertTrue(plan_pending["locked_required"]["b2"]["by_unrendered"])
+        self.assertEqual(plan_pending["locked_required"]["b2"]["mutual_group"], [])
+
     def test_batch_plan_route_registered(self):
         self.assertEqual(routes.BATCH_PLAN_ROUTE, "/h3c/timeline/batch-plan")
 

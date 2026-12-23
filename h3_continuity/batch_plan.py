@@ -218,7 +218,7 @@ def resolve_steps(
     """Compute bidirectional prerequisite closure, checkbox lock state, and ordered steps."""
     selected = set(selected_outdated or ())
 
-    def expand(seed_boxes: set[str]):
+    def expand(seed_boxes: set[str], *, include_soft: bool = True):
         included = set(seed_boxes)
         hard_reasons: dict[str, dict] = {}
         auto_deps: dict[str, dict] = {}
@@ -257,20 +257,21 @@ def resolve_steps(
                     if pre_id not in included:
                         included.add(pre_id)
                         changed = True
-                for dep in meta.get("memory_loop_dependents", ()):
-                    dep_id = dep["id"]
-                    dep_meta = box_meta.get(dep_id)
-                    if not dep_meta or dep_meta.get("status") != "done":
-                        continue
-                    auto_deps.setdefault(dep_id, {
-                        "caused_by_id": box_id,
-                        "caused_by_number": meta["number"],
-                        "kind": dep.get("kind", ""),
-                        "reason": dep.get("reason", ""),
-                    })
-                    if dep_id not in included:
-                        included.add(dep_id)
-                        changed = True
+                if include_soft:
+                    for dep in meta.get("memory_loop_dependents", ()):
+                        dep_id = dep["id"]
+                        dep_meta = box_meta.get(dep_id)
+                        if not dep_meta or dep_meta.get("status") != "done":
+                            continue
+                        auto_deps.setdefault(dep_id, {
+                            "caused_by_id": box_id,
+                            "caused_by_number": meta["number"],
+                            "kind": dep.get("kind", ""),
+                            "reason": dep.get("reason", ""),
+                        })
+                        if dep_id not in included:
+                            included.add(dep_id)
+                            changed = True
         return included, hard_reasons, auto_deps
 
     unrendered_seeds = {box_id for box_id, meta in box_meta.items() if meta.get("status") == "pending"}
@@ -279,18 +280,42 @@ def resolve_steps(
         if meta.get("status") == "outdated" and f"box:{box_id}" in selected
     }
     included_boxes, full_hard, full_auto = expand(unrendered_seeds | user_selected_boxes)
+    unrendered_hard_inc, _, _ = expand(unrendered_seeds, include_soft=False)
+    hard_reach: dict[str, set[str]] = {}
+
+    def mutual_group_for(box_id: str) -> list[str]:
+        if box_id not in user_selected_boxes:
+            return []
+        if not hard_reach:
+            for sid in user_selected_boxes:
+                hard_reach[sid], _, _ = expand({sid}, include_soft=False)
+        group = [
+            other_id for other_id in order
+            if other_id in user_selected_boxes
+            and box_id in hard_reach[other_id]
+            and other_id in hard_reach[box_id]
+        ]
+        return group if len(group) >= 2 else []
 
     locked_required: dict[str, dict] = {}
     for box_id in order:
         meta = box_meta.get(box_id)
         if not meta:
             continue
+        reason_info = None
         if meta.get("status") == "outdated":
             without_inc, without_hard, _ = expand(unrendered_seeds | (user_selected_boxes - {box_id}))
             if box_id in without_inc and box_id in without_hard:
-                locked_required[box_id] = without_hard[box_id]
+                reason_info = without_hard[box_id]
         elif meta.get("status") == "done" and box_id in full_hard:
-            locked_required[box_id] = full_hard[box_id]
+            reason_info = full_hard[box_id]
+        if reason_info is not None:
+            by_unrendered = box_id in unrendered_hard_inc
+            locked_required[box_id] = {
+                **reason_info,
+                "by_unrendered": by_unrendered,
+                "mutual_group": [] if by_unrendered else mutual_group_for(box_id),
+            }
 
     auto_dependents = {
         box_id: info
@@ -593,13 +618,19 @@ def inspect(
             if state is None:
                 continue
             prev_idx = rules.previous_index(parsed, state.index)
+            endpoints_ready = (prev_idx is None or prev_idx in taken or prev_idx in eligible) and (
+                state.index in taken or state.index in eligible
+            )
+            can_auto_render = state.status in ("pending", "next") or (
+                state.status == "waiting" and endpoints_ready
+            )
             bridges_meta.append({
                 "id": bridge_id,
                 "number": state.index + 1,
                 "prev_id": parsed.boxes[prev_idx].id if prev_idx is not None else None,
                 "mode": mode,
                 "status": state.status,
-                "can_auto_render": state.status not in ("done", "problem"),
+                "can_auto_render": can_auto_render,
                 "is_replacement": False,
                 "has_selected_candidate": False,
             })
