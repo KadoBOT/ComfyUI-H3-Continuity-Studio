@@ -1583,6 +1583,20 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
                 db.execute("DELETE FROM projects WHERE id = ?", (pid,))
                 db.execute("DELETE FROM library_meta WHERE project_key = ?", (pid,))
                 db.execute("DELETE FROM projects_fts WHERE project_key = ?", (pid,))
+                other_shared = (
+                    db.execute(
+                        "SELECT 1 FROM projects WHERE sequence = ? AND revision > 0 LIMIT 1",
+                        (seq,),
+                    ).fetchone()
+                    is not None
+                    if seq
+                    else False
+                )
+
+            if seq and not other_shared:
+                from . import studio_batches
+
+                studio_batches.cancel_paused_for_sequence(seq)
 
             media_deleted = False
             if delete_media and media_target and os.path.isdir(media_target):
